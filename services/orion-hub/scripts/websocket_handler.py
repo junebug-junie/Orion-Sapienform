@@ -9,8 +9,9 @@ import json
 import logging
 import os
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from weakref import WeakKeyDictionary
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -52,6 +53,7 @@ from scripts.orion_day_order import DurableRunsClient
 from scripts.utils import split_sentences
 from scripts.turn_cancel import cancel_in_flight_turn
 from scripts.turn_lanes import (
+    FLUID_MODE,
     STILL_ANSWERING_KEY,
     ConnectionLanes,
     Lane,
@@ -79,6 +81,7 @@ from scripts.repair_pressure_wiring import attach_repair_pressure_contract
 from scripts.warm_start import mini_personality_summary
 from orion.schemas.cortex.contracts import CortexChatRequest, CortexChatResult
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
+from orion.hub.turn_depth import deep_link_fields, deep_parent_of, depth_meta
 from orion.schemas.thought import refusal_words
 from orion.schemas.tts import TTSRequestPayload, TTSResultPayload, STTRequestPayload, STTResultPayload
 from orion.cognition.verb_activation import is_active
@@ -181,6 +184,52 @@ def _restored_line(history: List[Dict[str, Any]], brief: Any) -> Optional[Dict[s
                 if abs((datetime.fromisoformat(str(item.get("ts"))) - brief.sent_at).total_seconds()) < 2:
                     return item
     return None
+
+
+@dataclass(eq=False)
+class DeepTurn:
+    """The deeper turn behind a short reply (orion/hub/thin_turn.py): the same message, answered again by the unified turn."""
+
+    correlation_id: str
+    session_id: Any
+    text: str
+    continuity: List[Dict[str, Any]]
+    data: Dict[str, Any]
+    client_meta: Dict[str, Any]
+    # When her message came off the socket. A later one means she has moved on: the deeper reply is then only shown.
+    sent_at: str
+    # Her line in the connection's history, which both replies answer.
+    her_item: Dict[str, Any]
+
+
+def _seconds_since(sent_at: str) -> float:
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(sent_at)).total_seconds()
+
+
+# When each thin reply's message arrived, until its first sound leaves for the page: correlation id -> (sent_at, path).
+_AWAITED_FIRST_AUDIO: Dict[str, Any] = {}
+
+
+def _await_first_audio(depth: Any, *, sent_at: str) -> None:
+    if len(_AWAITED_FIRST_AUDIO) >= 32:    # a reply whose voice failed is never picked up
+        _AWAITED_FIRST_AUDIO.pop(next(iter(_AWAITED_FIRST_AUDIO)))
+    _AWAITED_FIRST_AUDIO[depth.correlation_id] = (sent_at, depth)
+
+
+async def _note_first_audio(correlation_id: Any) -> None:
+    """The time from her message (or the clock's tick) to the first sound sent, on the turn's own cockpit record."""
+    waited = _AWAITED_FIRST_AUDIO.pop(str(correlation_id or ""), None)
+    if waited is None:
+        return
+    from orion.hub.cockpit_emit import publish_cockpit_frames
+    from orion.hub.turn_depth import turn_depth_hop
+    import scripts.main
+
+    sent_at, depth = waited
+    elapsed_ms = int(_seconds_since(sent_at) * 1000)
+    logger.info("thin_turn_first_audio corr=%s surface=%s depth=%s elapsed_ms=%d",
+                depth.correlation_id, depth.surface, depth.depth, elapsed_ms)
+    await publish_cockpit_frames(getattr(scripts.main, "bus", None), [turn_depth_hop(depth, first_audio_ms=elapsed_ms)])
 
 
 async def _safe_ws_send_json(websocket: WebSocket, payload: Any) -> bool:
@@ -610,6 +659,7 @@ async def drain_queue(
                 # Quiet does not start here. Hub finishing the send is not the
                 # speaker finishing. The Pi reports aplay's result as
                 # playback_done, and that is what arms the clock.
+                await _note_first_audio(msg.get("correlation_id"))
             queue.task_done()
             await asyncio.sleep(0.01)
     except asyncio.CancelledError:
@@ -667,6 +717,7 @@ def dispatch_tts_reply(
     extra_gate: bool = True,
     log_extra: Optional[dict] = None,
     bus: Any = None,
+    still_wanted: Optional[Callable[[], bool]] = None,
 ) -> bool:
     """Shared TTS gate + fire-and-forget dispatch, used by BOTH the classic
     lane and the orion (unified-turn) lane.
@@ -685,6 +736,9 @@ def dispatch_tts_reply(
     fields to the decision log line (again: classic lane's
     `workflow_metadata_only` value) without hardcoding classic-lane
     vocabulary here.
+
+    `still_wanted` is asked once the speaker is free, just before the first
+    word: False leaves the reply unspoken.
 
     Returns whether a synthesis task was actually dispatched -- the classic
     lane's own tts_debug payload branch needs this to decide whether to
@@ -742,7 +796,7 @@ def dispatch_tts_reply(
         try:
             await run_tts_remote(
                 text, tts_client, tts_q,
-                correlation_id=correlation_id, session_id=session_id, bus=bus,
+                correlation_id=correlation_id, session_id=session_id, bus=bus, still_wanted=still_wanted,
             )
         finally:
             tts_q.put_nowait({"kind": "tts_finished", "correlation_id": correlation_id})
@@ -936,6 +990,7 @@ async def run_tts_remote(
     correlation_id: str = "-",
     session_id: str = "-",
     bus: Any = None,
+    still_wanted: Optional[Callable[[], bool]] = None,
 ):
     """Synthesize `text` and push audio onto `queue` for the browser.
 
@@ -981,6 +1036,9 @@ async def run_tts_remote(
     total = len(chunks)
     try:
         async with _SPEECH_LOCKS.setdefault(queue, asyncio.Lock()):
+            if still_wanted is not None and not still_wanted():
+                logger.info("voice.tts.skipped_newer_turn corr=%s sid=%s", correlation_id, session_id)
+                return
             for index, chunk in enumerate(chunks):
                 result = await synthesize_tts_reply(
                     chunk,
@@ -1066,7 +1124,9 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.send_json(
         {"type": "connection_ready", "connection_id": connection_id, "turn_closed_frames": True,
          # "session_hello" is answered with "turns_resumed" (_resume_messages).
-         "turns_resumed_frames": True}
+         "turns_resumed_frames": True,
+         # The page offers Fluid only while this Hub answers it.
+         "fluid_enabled": bool(settings.HUB_THIN_TURN_DESK_ENABLED and settings.ORION_UNIFIED_TURN_ENABLED)}
     )
 
     # No sandbox git sync here any more (issue #4358): Orion can write the sandbox's .git/config, so
@@ -1156,9 +1216,16 @@ async def websocket_endpoint(websocket: WebSocket):
         await _safe_ws_send_json(websocket, {
             "kind": "turns_resumed",
             "turns": [{"correlation_id": b.chat_correlation_id, "message": b.message, "sent_at": b.sent_at.isoformat(),
-                       "mode": b.mode, "attachments": [a.model_dump(mode="json") for a in b.attachments]} for b in briefs]})
+                       "mode": b.mode, "attachments": [a.model_dump(mode="json") for a in b.attachments],
+                       # A deeper reply goes on from a turn whose message and first reply this page restores itself.
+                       **deep_link_fields(b.client_meta)} for b in briefs]})
         for brief in briefs:
-            if not lanes.holds(brief.chat_correlation_id):
+            if lanes.holds(brief.chat_correlation_id):
+                continue
+            if deep_parent_of(brief.client_meta):
+                lanes.start_deep(brief, correlation_id=brief.chat_correlation_id,
+                                 data={"session_id": session_id, "mode": brief.mode})
+            else:
                 lanes.submit(
                     lane_for_label(brief.fcc_model_label, unified_enabled=bool(settings.ORION_UNIFIED_TURN_ENABLED),
                                    parallel_enabled=bool(getattr(settings, "HUB_PARALLEL_LANE_TURNS_ENABLED", True))),
@@ -1167,11 +1234,14 @@ async def websocket_endpoint(websocket: WebSocket):
     async def _rejoin_turn(lane: Lane, message: LaneMessage) -> None:
         """A resumed message's place on its lane. Its run was made before, so nothing about her message is recorded again:
         no mood capture, no reply stamp, no claim."""
-        brief = message.resume
+        brief = message.resume or message.deep
         chat_id, turns = brief.chat_correlation_id, int(getattr(settings, "HUB_CONTEXT_TURNS", 10))
         lane.active_turn.update(correlation_id=chat_id, kind=brief.mode)
         her_item = _restored_line(history, brief)
         restored = her_item is not None
+        deep = deep_parent_of(brief.client_meta) is not None
+        if deep and her_item is None:
+            her_item, restored = {}, True    # its first reply's row is not in this list: nothing here to add to
         if her_item is None:
             her_item = {"role": "user", "content": brief.message, "ts": brief.sent_at.isoformat(), STILL_ANSWERING_KEY: True}
             history.append(her_item)
@@ -1189,18 +1259,119 @@ async def websocket_endpoint(websocket: WebSocket):
             message.stopped = False
             if page.open:
                 dispatch_tts_reply(text=reply_text, disable_tts=brief.disable_tts, tts_client=tts_client, tts_q=tts_q,
-                                   correlation_id=chat_id, session_id=brief.session_id, lane=brief.mode, bus=bus)
+                                   correlation_id=chat_id, session_id=brief.session_id, lane=brief.mode, bus=bus,
+                                   still_wanted=(lambda: not _she_spoke_after(brief.sent_at.isoformat(), her_item)) if deep else None)
+        # Her message is restored with its first reply. The deeper one is there too when its row was already saved.
+        if deep and her_item and not any(item.get("content") == (reply_text or "").strip() for item in history):
+            message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
+            trim_history_window(history, turns)
         if not restored:
             message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
             trim_history_window(history, turns)
+
+    def _she_spoke_after(sent_at: str, her_item: Dict[str, Any]) -> bool:
+        """She has said something since the message a deeper reply answers, on this page or on another one."""
+        her_text_at = str(her_item.get("ts") or sent_at)
+        return (any(lanes.last_heard_at > sent_at for lanes in _ACTIVE_TURNS_BY_CONNECTION.values())
+                or any(item.get("role") == "user" and item is not her_item and str(item.get("ts") or "") > max(sent_at, her_text_at)
+                       for item in history))
+
+    async def _answer_fluid(message: LaneMessage, *, data: Dict[str, Any], transcript: str, session_id: Any,
+                            continuity: List[Dict[str, Any]], her_item: Dict[str, Any], turn_page: TurnSocket) -> Any:
+        """Fluid's door to the short path (orion/hub/thin_turn.py). The caller runs the unified turn when it escalates."""
+        from orion.hub.thin_turn import ThinTurn, run_thin_turn
+        from orion.schemas.thin_turn import THIN_THEN_DEEP, TurnDepthV1
+
+        async def show(frames: List[Dict[str, Any]], text: str) -> None:
+            for frame in frames:
+                await turn_page.send_json(await _with_biometrics(frame, cache=biometrics_cache))
+            await turn_page.send_json(await _with_biometrics({"state": "idle"}, cache=biometrics_cache))
+            message.can_stop = False
+            if turn_page.open and dispatch_tts_reply(
+                    text=text, disable_tts=data.get("disable_tts", False), tts_client=tts_client, tts_q=tts_q,
+                    correlation_id=message.correlation_id, session_id=session_id, lane=FLUID_MODE):
+                _await_first_audio(
+                    TurnDepthV1(correlation_id=message.correlation_id, depth=frames[0]["turn_depth"], reason="first_audio",
+                                surface="desk"), sent_at=message.received_at)
+
+        async def start_deep(deep_id: str, first_reply: str) -> bool:
+            depth = TurnDepthV1(correlation_id=deep_id, depth=THIN_THEN_DEEP, reason="behind_first_reply", surface="desk",
+                                parent_correlation_id=message.correlation_id)
+            return lanes.start_deep(
+                DeepTurn(correlation_id=deep_id, session_id=session_id, text=transcript, continuity=continuity,
+                         data={k: v for k, v in data.items() if k not in ("audio", "client_turn_id")},
+                         client_meta=depth_meta(depth), sent_at=message.received_at, her_item=her_item),
+                correlation_id=deep_id, data={"session_id": session_id, "mode": "orion"})
+
+        async def send_hops(hops: List[Dict[str, Any]]) -> None:
+            for hop in hops:
+                await turn_page.send_json(await _with_biometrics(hop, cache=biometrics_cache))
+
+        return await run_thin_turn(
+            ThinTurn(message_id=message.correlation_id, surface="desk", user_message=transcript, session_id=session_id,
+                     sent_at=message.received_at, continuity=continuity, payload=data, client_meta=dict(message.reply_stamp),
+                     utterance_origin="juniper"),
+            bus=bus, settings=settings, show=show, start_deep=start_deep, stopped=lambda: message.stopped, send_hops=send_hops)
+
+    async def _run_deep_turn(lane: Lane, message: LaneMessage) -> None:
+        """The unified turn behind a short reply, as its own linked reply. It keeps the path her turns have, durable or
+        live, and can not move the car. Her message was recorded by the first reply (orion/hub/turn_orchestrator.py)."""
+        from orion.hub.turn_orchestrator import run_unified_turn
+
+        deep: DeepTurn = message.deep
+        page = TurnSocket(websocket, correlation_id=deep.correlation_id)
+        lane.active_turn.update(correlation_id=deep.correlation_id, kind="orion")
+        await page.send_json({"kind": "turn_started", "correlation_id": deep.correlation_id, "mode": "orion",
+                              **deep_link_fields(deep.client_meta)})
+        frames: Optional[List[Dict[str, Any]]] = None
+        durable = False
+        try:
+            brief = None
+            if _durable_chat_applies(data=deep.data, bus=bus, speaker="juniper", connection_id=connection_id,
+                                     no_write=bool(deep.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)),
+                                     session_id=deep.session_id):
+                brief = durable_chat_delivery.brief_for(
+                    deep.data, chat_id=deep.correlation_id, session_id=deep.session_id, text=deep.text, mode="orion",
+                    reply_stamp=deep.client_meta, sent_at=deep.sent_at, outside_docker=False,
+                    attempt_sec=float(settings.HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC))
+            if brief is not None and not message.stopped:
+                frames = await durable_chat_delivery.answer_durably(
+                    brief, bus=bus, page=_BrowserPage(page, biometrics_cache), reply_stamp=deep.client_meta,
+                    continuity=deep.continuity, presence=deep.data.get("presence_context"), source=_hub_source(),
+                    **_durable_chat_stores())
+                durable = frames is not None
+            if frames is None and not message.stopped:
+                frames = await run_unified_turn(
+                    page, bus=bus, correlation_id=deep.correlation_id, session_id=deep.session_id, user_message=deep.text,
+                    payload=deep.data, continuity_messages=deep.continuity, with_biometrics=_with_biometrics,
+                    biometrics_cache=biometrics_cache, harness_rpc_bus=rpc_bus or bus, harness_step_relay=harness_step_relay,
+                    client_meta=deep.client_meta, utterance_origin="juniper", caller_outside_docker=False,
+                    user_sent_at=deep.sent_at)
+        finally:
+            lane.active_turn.update(correlation_id=None, kind=None)
+            message.can_stop = False
+        text = extract_unified_turn_final_text(frames or [])
+        if not text:
+            return
+        message.stopped = False
+        if page.open:
+            dispatch_tts_reply(
+                text=text, disable_tts=bool(deep.data.get("disable_tts")), tts_client=tts_client, tts_q=tts_q,
+                correlation_id=deep.correlation_id, session_id=deep.session_id, lane="fluid_deep", bus=bus if durable else None,
+                still_wanted=lambda: not _she_spoke_after(deep.sent_at, deep.her_item))
+        message.answered = append_live_assistant_reply(history, text, answering=deep.her_item)
+        trim_history_window(history, int(getattr(settings, "HUB_CONTEXT_TURNS", 10)))
 
     async def _run_lane(lane: Lane) -> None:
         """One compute lane's turns, in order. Different lanes run at the same time (scripts/turn_lanes.py).
         Every `continue` below ends this turn: the page is told and the lane takes its next message."""
         active_turn = lane.active_turn
         async for message in lanes.messages(lane):
-            if message.resume is not None:
+            if message.resume is not None or (message.deep is not None and not isinstance(message.deep, DeepTurn)):
                 await _rejoin_turn(lane, message)
+                continue
+            if message.deep is not None:
+                await _run_deep_turn(lane, message)
                 continue
             data = message.data
             # Every frame of this turn goes through here: a page that left must not end the turn before its
@@ -1208,6 +1379,12 @@ async def websocket_endpoint(websocket: WebSocket):
             page = TurnSocket(websocket, correlation_id=message.client_turn_id or "unnamed")
             mode = data.get("mode") or ("auto" if settings.HUB_AUTO_DEFAULT_ENABLED else "brain")
             client_mode = str(mode or "").strip().lower()
+            # Fluid is Orion mode with a short answer first. With its switch off, or at the car, it is Orion mode.
+            fluid = client_mode == FLUID_MODE
+            if fluid:
+                fluid = bool(settings.HUB_THIN_TURN_DESK_ENABLED) and not explore_talk.is_car_socket(connection_id)
+                mode = client_mode = "orion"
+                data = {**data, "mode": "orion"}
             disable_tts = data.get("disable_tts", False)
             diagnostic = bool(
                 data.get("diagnostic")
@@ -1653,7 +1830,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             "kind": "turn_started",
                             "correlation_id": trace_id,
                             "client_turn_id": message.client_turn_id,
-                            "mode": client_mode,
+                            "mode": FLUID_MODE if fluid else client_mode,
                         },
                         cache=biometrics_cache,
                     ),
@@ -1715,9 +1892,17 @@ async def websocket_endpoint(websocket: WebSocket):
                 # (issue #4932: gates POST /api/body/move).
                 outside_docker = not is_docker_network_caller(getattr(websocket.client, "host", None))
                 durable_frames: Optional[List[Dict[str, Any]]] = None
+                thin = None
                 try:
+                    if fluid and retro_origin == "juniper":
+                        thin = await _answer_fluid(
+                            message, data=data, transcript=transcript, session_id=session_id, continuity=continuity,
+                            her_item=her_item, turn_page=turn_page)
+                        if thin.escalates:
+                            reply_stamp.update(depth_meta(thin.depth))
+                            thin = None
                     brief = None
-                    if _durable_chat_applies(data=data, bus=bus, speaker=retro_origin, connection_id=connection_id,
+                    if thin is None and _durable_chat_applies(data=data, bus=bus, speaker=retro_origin, connection_id=connection_id,
                                              no_write=no_write, session_id=session_id):
                         brief = durable_chat_delivery.brief_for(
                             data, chat_id=trace_id, session_id=session_id, text=transcript, mode=client_mode,
@@ -1730,7 +1915,12 @@ async def websocket_endpoint(websocket: WebSocket):
                             brief, bus=bus, page=_BrowserPage(turn_page, biometrics_cache), reply_stamp=reply_stamp, continuity=continuity,
                             presence=data.get("presence_context"),
                             source=_hub_source(), **_durable_chat_stores())
-                    if durable_frames is not None or message.stopped:
+                    if thin is not None:
+                        orion_turn_frames = thin.frames    # shown and spoken already
+                        if message.stopped and not orion_turn_frames:
+                            _drop_history_item(history, her_item)
+                            await turn_page.send_json({"state": "idle"})
+                    elif durable_frames is not None or message.stopped:
                         orion_turn_frames = durable_frames or []
                         await turn_page.send_json(await _with_biometrics({"state": "idle"}, cache=biometrics_cache))
                     else:
@@ -1821,7 +2011,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 if _retro_commentary is not None and _surface_ctx.get("surface") == "retro":
                     # The game page's chat: the reply joins the sitting's recent chat (a line turn shows it).
                     _retro_commentary.note_reply_frames(orion_turn_frames)
-                if websocket.client_state == WebSocketState.CONNECTED:
+                if thin is None and websocket.client_state == WebSocketState.CONNECTED:
                     orion_final_text = extract_unified_turn_final_text(orion_turn_frames)
                     _orion_will_tts = dispatch_tts_reply(
                         text=orion_final_text,
@@ -2825,7 +3015,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 ),
                 data,
                 can_stop=bool(settings.ORION_UNIFIED_TURN_ENABLED)
-                and str(data.get("mode") or "").strip().lower() in ("orion", "agent"),
+                and str(data.get("mode") or "").strip().lower() in ("orion", "agent", FLUID_MODE),
             )
 
     except WebSocketDisconnect:
@@ -2901,6 +3091,7 @@ async def run_car_clock_line(
     biometrics_cache = scripts.main.biometrics_cache
     harness_step_relay = scripts.main.harness_step_relay
     rpc_bus = scripts.main.rpc_bus
+    tick_at = datetime.now(timezone.utc).isoformat()
     # Fresh context for this thread, same restore a reconnecting tab gets --
     # the car socket's own `history` is cold and must not leak into her line.
     history: List[Dict[str, Any]] = [
@@ -2910,29 +3101,61 @@ async def run_car_clock_line(
     # Same guarded import shape as the live loop (issue #4407-era outage guard):
     # a broken import must not crash the clock task.
     from orion.hub.turn_orchestrator import run_unified_turn
+
+    payload = {"mode": "orion", "audio_origin": "car", "car_lease_id": lease_id, "turn_origin": explore_talk.TURN_ORIGIN_CAR_CLOCK}
+    row_meta: Dict[str, Any] = {"audio_origin": "car", "car_lease_id": lease_id}
+    continuity = build_continuity_messages(
+        history=history, latest_user_prompt=_CAR_CLOCK_PROMPT, turns=int(settings.HUB_CONTEXT_TURNS), keep_timestamps=True)
+
+    def speak(text: str) -> bool:
+        if not text or websocket.client_state != WebSocketState.CONNECTED:
+            return False
+        will_tts = dispatch_tts_reply(
+            text=text, disable_tts=False, tts_client=tts_client, tts_q=entry["tts_q"], correlation_id=correlation_id,
+            session_id=session_id, lane="car_clock")
+        # Review round 3 (Q1): register the line the moment it is dispatched.
+        # If the car process dies before reporting even one chunk, the socket
+        # drop still resolves this correlation_id as playback_line_unresolved
+        # instead of the line vanishing from the denominator. Only when bytes
+        # were actually queued: no TTS client means nothing was sent, and a
+        # line nobody sent must not count in anyone's denominator.
+        if will_tts:
+            explore_talk.register_line_at_send(correlation_id, lease_id=lease_id)
+        return will_tts
+
+    if settings.HUB_THIN_TURN_CAR_ENABLED:
+        from orion.hub.thin_turn import ThinTurn, run_thin_turn
+        from orion.schemas.thin_turn import TurnDepthV1
+
+        async def show(frames: List[Dict[str, Any]], text: str) -> None:
+            for frame in frames:
+                await _safe_ws_send_json(websocket, await _with_biometrics(frame, cache=biometrics_cache))
+            await _safe_ws_send_json(websocket, await _with_biometrics({"state": "idle"}, cache=biometrics_cache))
+            if speak(text):
+                _await_first_audio(TurnDepthV1(correlation_id=correlation_id, depth=frames[0]["turn_depth"],
+                                               reason="first_audio", surface="car"), sent_at=tick_at)
+
+        thin = await run_thin_turn(
+            ThinTurn(message_id=correlation_id, surface="car", user_message=_CAR_CLOCK_PROMPT, session_id=session_id,
+                     sent_at=tick_at, continuity=continuity, payload=payload, client_meta=row_meta,
+                     turn_origin=explore_talk.TURN_ORIGIN_CAR_CLOCK, mode="orion"),
+            bus=bus, settings=settings, show=show)
+        if not thin.escalates:
+            return thin.text
+        row_meta.update(depth_meta(thin.depth))
     frames = await run_unified_turn(
         websocket,
         bus=bus,
         correlation_id=correlation_id,
         session_id=session_id,
         user_message=_CAR_CLOCK_PROMPT,
-        payload={
-            "mode": "orion",
-            "audio_origin": "car",
-            "car_lease_id": lease_id,
-            "turn_origin": explore_talk.TURN_ORIGIN_CAR_CLOCK,
-        },
-        continuity_messages=build_continuity_messages(
-            history=history,
-            latest_user_prompt=_CAR_CLOCK_PROMPT,
-            turns=int(settings.HUB_CONTEXT_TURNS),
-            keep_timestamps=True,
-        ),
+        payload=payload,
+        continuity_messages=continuity,
         with_biometrics=_with_biometrics,
         biometrics_cache=biometrics_cache,
         harness_rpc_bus=rpc_bus or bus,
         harness_step_relay=harness_step_relay,
-        client_meta={"audio_origin": "car", "car_lease_id": lease_id},
+        client_meta=row_meta,
         # Orion's own line, not a turn Juniper typed. None, NOT "orion" and
         # NOT "juniper": the same marking endogenous outreach uses for an
         # unsolicited Orion turn (see tests/test_mind_tier_by_caller.py). Only
@@ -2949,24 +3172,7 @@ async def run_car_clock_line(
         turn_origin=explore_talk.TURN_ORIGIN_CAR_CLOCK,
     )
     final_text = extract_unified_turn_final_text(frames) or ""
-    if final_text and websocket.client_state == WebSocketState.CONNECTED:
-        _clock_will_tts = dispatch_tts_reply(
-            text=final_text,
-            disable_tts=False,
-            tts_client=tts_client,
-            tts_q=entry["tts_q"],
-            correlation_id=correlation_id,
-            session_id=session_id,
-            lane="car_clock",
-        )
-        # Review round 3 (Q1): register the line the moment it is dispatched.
-        # If the car process dies before reporting even one chunk, the socket
-        # drop still resolves this correlation_id as playback_line_unresolved
-        # instead of the line vanishing from the denominator. Only when bytes
-        # were actually queued: no TTS client means nothing was sent, and a
-        # line nobody sent must not count in anyone's denominator.
-        if _clock_will_tts:
-            explore_talk.register_line_at_send(correlation_id, lease_id=lease_id)
+    speak(final_text)
     return final_text
 
 

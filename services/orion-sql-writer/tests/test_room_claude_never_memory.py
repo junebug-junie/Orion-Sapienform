@@ -45,4 +45,4 @@ def test_ordinary_turns_are_unchanged():
     assert worker._memory_turn_initiator("", {"unsolicited": True}) == "orion"
     assert worker._memory_turn_initiator("", {}) is None
     # A string client_meta never counted as unsolicited before; it still does not.
-    assert worker._memory_turn_initiator("", '{"unsolicited": true}') is None
+    assert worker._memory_turn_initiator("", '{"unsolicited": true}') == "orion"

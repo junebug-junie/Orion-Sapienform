@@ -16,6 +16,7 @@ from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSu
 from .rpc_health import fold_bus
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.llm.resource_lease import GPU_LEASE_ROUTE
+from orion.llm.routes import is_thin_turn_route
 from orion.schemas.reverie_visual_run import (
     REVERIE_VISUAL_STEP_CHANNEL,
     REVERIE_VISUAL_STEP_REQUEST_KIND,

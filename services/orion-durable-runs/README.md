@@ -827,6 +827,9 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   "What I did about concerns I took on". With no rows the prompt is unchanged. A read that fails does not cost the day its
   letter: the rows wait for the next one, and `letter_inputs_unread` in the finish detail says so. `letter_inputs_cited`
   there counts the replies the letter cites as `[intention:<id>]`. It is reported, not enforced.
+- What Orion went after on purpose that day (`orion/orion_day/pursuit_day.py`, read by Hub) is a section of the record. When some of its
+  words may follow outside content, `write_letter` first writes that turn into `orion_pursuit_trail_read`, so the mark travels to what the
+  turn opens. A write that fails logs `orion_day_pursuit_mark_not_kept` and costs no letter.
 - The hold asks for `requirements.minimum_context_tokens` = record + frame + harness prefix + the
   letter's completion + 10,000 for Orion's own replies, so a heavy day is never placed on the 65,536-token chat card.
 - The hold is released as soon as the letter is checkpointed.

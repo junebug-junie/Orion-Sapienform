@@ -64,6 +64,8 @@ core_pages: dict[str, Any] = {}   # slug -> app.core_page_fold.CorePageFolder wh
 _core_pages_task: asyncio.Task | None = None
 reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REMINISCENCE_ENABLED (Patch 2)
 _reminiscence_task: asyncio.Task | None = None
+body_lens_cache: Any = None  # app.body_voyage.BodyLensCacheTicker while BODY_LENS_CACHE_ENABLED
+_body_lens_cache_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
@@ -894,7 +896,7 @@ def _build_personality():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
-    global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task, understanding
+    global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, understanding
     global integration_clock, _integration_clock_task
     global living_memory, _living_memory_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
@@ -1138,6 +1140,13 @@ async def lifespan(app: FastAPI):
                                                   ledger=ReminiscenceLedger(_settings.reminiscence_ledger_dir,
                                                                             _settings.reminiscence_repo_dir))
                 _reminiscence_task = asyncio.create_task(reminiscence.run_forever(_stop))
+            if _settings.body_lens_cache_enabled:
+                from app.body_voyage import BodyLensCacheTicker
+
+                body_lens_cache = BodyLensCacheTicker(settings=_settings)
+                _body_lens_cache_task = asyncio.create_task(
+                    body_lens_cache.run_forever(_stop), name="body-lens-cache",
+                )
             if _settings.dream_day_enabled:
                 # The day dream Patch 2: one dream.day run a Denver night, for the day that just closed.
                 from app.dream_day_poll import DreamDayTicker
@@ -1354,6 +1363,8 @@ async def lifespan(app: FastAPI):
             _field_notes_task.cancel()
         if _reminiscence_task is not None:
             _reminiscence_task.cancel()
+        if _body_lens_cache_task is not None:
+            _body_lens_cache_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
         if _integration_clock_task is not None:

@@ -4099,11 +4099,11 @@ Any other verdict stays neutral; the eval lists it under `unsorted_verdicts` so 
 Live by default; **Replay 12 h** scrubs the window at 60/240/960×. Narrower than 1100 px (the drawer when open) the page is compact; the drawer's ▶ (or the sky's own Widen link) takes the whole row and hides chat until ◀.
 Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`).
 
-### The Body tab: eight-lens voyage
+### The Body tab: interactive 3D/4D lens voyage (PR #5952)
 
-The same switch has **Body**. It walks the live body atlas as eight lenses, in the storyboard order: portrait placement, capacities, holding part, organ membership, members, part flows, organs placement, then time. Hosts are rooms and never sit inside organs. Labels are the live ids (`part:`, `organ:`, `cap:`, `host:`, `flow:`). Live parts draw brighter; dormant and declared-only draw dimmer. A source the atlas could not read prints `UNREAD`.
+The same switch has **Body**. It draws the live carried body atlas in Three.js across eight storyboard frames (portrait placement, capacities VSM, holding part, organ membership, members, part flows, organs placement, and 4D time split) and lets you click any host, capacity, organ, or part to descend, climb back with **← Back**, switch rungs and projections via **Lens**, and bookmark the current view (`#body?rung=...&projection=...&focus=...&at=...`). Hosts are rooms and never sit inside organs. Labels are the live ids (`part:`, `organ:`, `cap:`, `host:`, `flow:`). Live parts draw brighter; dormant and declared-only draw dimmer. Any source the atlas could not read prints `UNREAD`.
 
-The page reads `GET /api/inner-sky/body-voyage` (`scripts/body_voyage_routes.py`). That route proxies durable-runs `GET /body-voyage`, which reads the cached live carried atlas and the newest daily body snapshot ids. It does not keep a frozen snapshot as the only data. Open `/static/inner-sky.html#body`.
+Hub reads **only** the structure-only cache file (`HUB_BODY_LENS_CACHE_PATH`, default `/mnt/orion-fcc/body_lens/atlas_latest.json`, outside `self/`) written on a schedule by `orion-durable-runs` (`BodyLensCacheTicker`) and daily reminiscence. Hub never calls `build_atlas`, never opens any self ledger, and never blocks a click on a live rebuild. `GET /api/inner-sky/body-voyage` returns the eight-frame tour; `GET /api/inner-sky/body-lens` returns any `BodyLensV1` query. A cache older than 36 hours still draws with an explicit not-current banner. Open `/static/inner-sky.html#body`.
 
 ### The switch: Inner Sky | Mind (spec `docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md`)
 

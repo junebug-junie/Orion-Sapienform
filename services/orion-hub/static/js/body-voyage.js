@@ -15,9 +15,30 @@ if (pane) {
   const schematic = document.getElementById('bavSchematic');
   const timeView = document.getElementById('bavTimeView');
   const drawer = document.getElementById('bavDrawer');
+  const lensBar = document.getElementById('bavLensBar');
+  const staleBanner = document.getElementById('bavStaleBanner');
+  const backBtn = document.getElementById('bavBackBtn');
+  const lensBtn = document.getElementById('bavLensBtn');
   const idsBtn = document.getElementById('bavIdsBtn');
   const metaEl = pane.querySelector('.bav-meta');
   const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const RUNGS = ['portrait', 'capacities', 'organs', 'parts', 'flows'];
+  const PROJECTIONS = ['structure', 'placement', 'status', 'time', 'vsm'];
+  const DEFAULT_PROJECTION = {
+    portrait: 'structure',
+    capacities: 'vsm',
+    organs: 'structure',
+    parts: 'structure',
+    flows: 'structure',
+  };
+  const VALID_PROJECTIONS = {
+    portrait: ['structure', 'placement', 'status', 'time'],
+    capacities: ['vsm', 'structure', 'status', 'time'],
+    organs: ['structure', 'placement', 'status', 'time', 'vsm'],
+    parts: ['structure', 'placement', 'status', 'time', 'vsm'],
+    flows: ['structure', 'placement', 'status', 'time', 'vsm'],
+  };
 
   let loaded = false;
   let loadPromise = null;
@@ -25,6 +46,14 @@ if (pane) {
   let data = null;
   let frameNum = 1;
   let selectedSnapIdx = -1;
+  let showPreCutover = false;
+
+  // Interactive lens state & traversal history (PR #5952 section 4)
+  let currentSpec = null; // { rung, projection, focus_id, at, join_at, mode: 'voyage'|'lens', frame? }
+  let activeLensPayload = null;
+  let lensReqSeq = 0;
+  let lensAbort = null;
+  const navStack = []; // prior currentSpec snapshots for Back button
 
   // WebGL state (lazily created on first open)
   let renderer = null;
@@ -36,12 +65,16 @@ if (pane) {
   let rafId = 0;
   let lastTs = 0;
 
-  // Per-frame animated hooks, projected labels, and Frame 8 split scenes
-  let activeLabels = []; // { el, pos: THREE.Vector3, anchor?, camera?, viewportEl? }
+  // Per-frame animated hooks, projected labels, clickable 3D targets, and Frame 8 split scenes
+  let activeLabels = []; // { el, pos: THREE.Vector3, parent?, camera?, viewportEl? }
+  let clickTargets = []; // { obj: THREE.Object3D, node: object, rung: string, projection: string }
   let frameTick = null;
   let timeSplit = null; // { leftScene, rightScene, leftCam, rightCam, leftCard, rightCard, rotY, rotX, dragging }
   let sharedTextures = null;
   let studioEnvMap = null;
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
+  let pointerDownAt = null;
 
   // ------------------------------------------------------------------ utilities
   function el(tag, cls, text) {
@@ -324,6 +357,7 @@ if (pane) {
   function clearScene() {
     frameTick = null;
     activeLabels = [];
+    clickTargets = [];
     overlay.replaceChildren();
     schematic.replaceChildren();
     schematic.style.display = 'none';
@@ -349,9 +383,26 @@ if (pane) {
     }
   }
 
+  function makeInteractive(domEl, node, item) {
+    if (!domEl || !node || !node.id) return domEl;
+    domEl.classList.add('is-clickable');
+    domEl.title = `Click to zoom into ${node.id}`;
+    domEl.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      descendFromNode(node, item);
+    });
+    return domEl;
+  }
+
+  function registerClickMesh(obj, node, item, priority = 0) {
+    if (!obj || !node || !node.id) return;
+    clickTargets.push({ obj, node, item, priority });
+  }
+
   function addProjectedLabel(textOrEl, pos, opts = {}) {
     const node = typeof textOrEl === 'string' ? el('div', 'bav-lbl', textOrEl) : textOrEl;
     if (opts.cls) node.classList.add(...opts.cls.split(/\s+/).filter(Boolean));
+    if (opts.clickNode) makeInteractive(node, opts.clickNode, opts.clickItem);
     overlay.append(node);
     activeLabels.push({
       el: node,
@@ -822,8 +873,15 @@ if (pane) {
     // Top-center framed `whole` title pill + subtitle
     const titleWrap = el('div', 'bav-title-pill');
     const wholeNode = (item.nodes || []).find((n) => n.kind === 'whole');
+    const wholeBox = el('div', 'bav-whole-box', wholeNode ? wholeNode.id : 'whole');
+    if (wholeNode) {
+      wholeBox.style.pointerEvents = 'auto';
+      wholeBox.style.cursor = 'pointer';
+      wholeBox.title = 'Click to view capacities / vsm';
+      wholeBox.addEventListener('click', () => descendFromNode(wholeNode, item));
+    }
     titleWrap.append(
-      el('div', 'bav-whole-box', wholeNode ? wholeNode.id : 'whole'),
+      wholeBox,
       el('div', 'bav-subtitle', `${item.rung} / ${item.projection}`),
     );
     overlay.append(titleWrap);
@@ -876,13 +934,16 @@ if (pane) {
       room.position.set(...slot.pos);
       room.rotation.y = slot.rotY;
       roomsGroup.add(room);
+      registerClickMesh(room, h, item);
 
       const lbl = el('div', 'bav-lbl is-below');
       lbl.append(document.createTextNode(h.id));
-      const placed = Number((h.facts && h.facts.placed_parts) || 0);
+      const placed = Number((h.facts && (h.facts.placed_parts || h.facts.member_count)) || 0);
       const subText = placed > 0 ? `(${h.status} · ${placed} parts)` : `(${h.status || 'live'})`;
       lbl.append(el('span', 'bav-sub', subText));
-      addProjectedLabel(lbl, new THREE.Vector3(slot.pos[0], 0.02, slot.pos[2] + d * 0.62), { parent: roomsGroup });
+      addProjectedLabel(lbl, new THREE.Vector3(slot.pos[0], 0.02, slot.pos[2] + d * 0.62), {
+        parent: roomsGroup, clickNode: h, clickItem: item,
+      });
     });
 
     otherHosts.forEach((h, i) => {
@@ -896,11 +957,14 @@ if (pane) {
       room.position.set(...slot.pos);
       room.rotation.y = slot.rotY;
       roomsGroup.add(room);
+      registerClickMesh(room, h, item);
 
       const lbl = el('div', 'bav-lbl is-below is-dim');
       lbl.append(document.createTextNode(h.id));
       lbl.append(el('span', 'bav-sub', `(${String(h.status || 'declared_only').replace(/_/g, ' ')})`));
-      addProjectedLabel(lbl, new THREE.Vector3(slot.pos[0], 0.02, slot.pos[2] + d * 0.64), { parent: roomsGroup });
+      addProjectedLabel(lbl, new THREE.Vector3(slot.pos[0], 0.02, slot.pos[2] + d * 0.64), {
+        parent: roomsGroup, clickNode: h, clickItem: item,
+      });
     });
 
     let t = 0;
@@ -988,6 +1052,7 @@ if (pane) {
       const sphere = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 22), mat);
       sphere.position.copy(p);
       root.add(sphere);
+      registerClickMesh(sphere, c, item);
 
       const halo = new THREE.Sprite(new THREE.SpriteMaterial({
         map: tex.cyanGlow,
@@ -1001,7 +1066,9 @@ if (pane) {
       root.add(halo);
 
       const lbl = el('div', 'bav-lbl is-right', c.id);
-      addProjectedLabel(lbl, p.clone().add(new THREE.Vector3(r + 0.12, 0, 0)), { parent: root });
+      addProjectedLabel(lbl, p.clone().add(new THREE.Vector3(r + 0.12, 0, 0)), {
+        parent: root, clickNode: c, clickItem: item,
+      });
     });
 
     // Subtle VSM backbone ring connecting adjacent capacities
@@ -1044,6 +1111,7 @@ if (pane) {
       cube.position.copy(p);
       cube.rotation.set(0.18, 0.32, 0);
       root.add(cube);
+      registerClickMesh(cube, part, item);
 
       const wire = new THREE.LineSegments(
         new THREE.EdgesGeometry(boxGeo),
@@ -1065,7 +1133,9 @@ if (pane) {
       root.add(glow);
 
       const offset = labelSide === 'left' ? new THREE.Vector3(-0.42, 0, 0) : new THREE.Vector3(0.42, 0, 0);
-      addProjectedLabel(el('div', `bav-lbl ${labelSide === 'left' ? 'is-left' : 'is-right'}`, part.id), p.clone().add(offset), { parent: root });
+      addProjectedLabel(el('div', `bav-lbl ${labelSide === 'left' ? 'is-left' : 'is-right'}`, part.id), p.clone().add(offset), {
+        parent: root, clickNode: part, clickItem: item,
+      });
     };
 
     leftHolders.forEach((part, i) => {
@@ -1183,6 +1253,7 @@ if (pane) {
     );
     sphere.position.copy(sphereCenter);
     scene.add(sphere);
+    registerClickMesh(sphere, partNode, item);
 
     const sphereShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(5.6, 5.6),
@@ -1200,7 +1271,9 @@ if (pane) {
     const row2 = el('div', 'bav-face-kv');
     row2.append(el('span', '', 'kind'), el('span', '', partNode.kind || 'part'));
     face.append(row1, row2);
-    addProjectedLabel(face, sphereCenter.clone().add(new THREE.Vector3(-0.08, -0.05, sphereR * 0.92)));
+    addProjectedLabel(face, sphereCenter.clone().add(new THREE.Vector3(-0.08, -0.05, sphereR * 0.92)), {
+      clickNode: partNode, clickItem: item,
+    });
 
     // Grounded dark anodized host plinth + runs_on leader line only when host exists in payload
     if (hostNode) {
@@ -1243,7 +1316,10 @@ if (pane) {
       const hostShort = (hostNode.facts && hostNode.facts.host_id) || hostNode.id.replace(/^part:/, '');
       const plLbl = el('div', 'bav-lbl is-plinth-face');
       plLbl.append(el('div', '', hostShort), el('div', '', hostNode.id));
-      addProjectedLabel(plLbl, plinthPos.clone().add(new THREE.Vector3(-0.08, -0.02, plinthD * 0.55)));
+      registerClickMesh(plinthGroup, { ...hostNode, id: hostShort, kind: 'host' }, item);
+      addProjectedLabel(plLbl, plinthPos.clone().add(new THREE.Vector3(-0.08, -0.02, plinthD * 0.55)), {
+        clickNode: { ...hostNode, id: hostShort, kind: 'host' }, clickItem: item,
+      });
 
       const edge = item.edges && item.edges[0];
       if (edge) {
@@ -1344,13 +1420,17 @@ if (pane) {
       });
       membrane = new THREE.Mesh(memGeo, memMat);
       root.add(membrane);
+      // Lower priority (-1) so inner hub/spoke spheres inside the translucent membrane win clicks first
+      registerClickMesh(membrane, organNode, item, -1);
 
-      addProjectedLabel(el('div', 'bav-lbl is-organ-title', organNode.id), new THREE.Vector3(0, 2.55, 0.3), { parent: root });
+      addProjectedLabel(el('div', 'bav-lbl is-organ-title', organNode.id), new THREE.Vector3(0, 2.55, 0.3), {
+        parent: root, clickNode: organNode, clickItem: item,
+      });
 
-      // Inner hub-and-spoke glowing teal nodes inside membrane
-      const hubId = (organNode.facts && organNode.facts.hub) || (memberNodes[0] && memberNodes[0].id);
-      const hubNode = memberNodes.find((m) => m.id === hubId) || memberNodes[0];
-      const spokes = memberNodes.filter((m) => m !== hubNode);
+      // Inner hub-and-spoke glowing teal nodes inside membrane (cap spokes to 5 so none overlap)
+      const explicitHubId = organNode.facts && organNode.facts.hub;
+      const hubNode = (explicitHubId && memberNodes.find((m) => m.id === explicitHubId)) || memberNodes[0];
+      const spokes = memberNodes.filter((m) => m !== hubNode).slice(0, 5);
 
       const nodeMat = new THREE.ShaderMaterial({
         uniforms: {
@@ -1373,9 +1453,15 @@ if (pane) {
         const hm = new THREE.Mesh(new THREE.SphereGeometry(0.66, 28, 22), nodeMat);
         hm.position.copy(hubPos);
         root.add(hm);
+        registerClickMesh(hm, hubNode, item, 1);
         const lbl = el('div', 'bav-lbl');
-        lbl.append(document.createTextNode(hubNode.id), el('span', 'bav-sub', '(hub)'));
-        addProjectedLabel(lbl, hubPos.clone().add(new THREE.Vector3(0, 0, 0.4)), { parent: root });
+        lbl.append(document.createTextNode(hubNode.id));
+        if (explicitHubId && hubNode.id === explicitHubId) {
+          lbl.append(el('span', 'bav-sub', '(hub)'));
+        }
+        addProjectedLabel(lbl, hubPos.clone().add(new THREE.Vector3(0, 0, 0.4)), {
+          parent: root, clickNode: hubNode, clickItem: item,
+        });
       }
 
       const spokeCoords = [
@@ -1387,12 +1473,15 @@ if (pane) {
       ];
       const linePts = [];
       spokes.forEach((m, i) => {
-        const p = spokeCoords[i] || new THREE.Vector3(Math.cos(i) * 1.8, Math.sin(i) * 1.4, 0.1);
+        const p = spokeCoords[i];
         const sm = new THREE.Mesh(new THREE.SphereGeometry(0.46, 22, 18), nodeMat);
         sm.position.copy(p);
         root.add(sm);
+        registerClickMesh(sm, m, item, 1);
         linePts.push(hubPos.x, hubPos.y, hubPos.z, p.x, p.y, p.z);
-        addProjectedLabel(el('div', 'bav-lbl', m.id), p.clone().add(new THREE.Vector3(0, 0, 0.35)), { parent: root });
+        addProjectedLabel(el('div', 'bav-lbl', m.id), p.clone().add(new THREE.Vector3(0, 0, 0.35)), {
+          parent: root, clickNode: m, clickItem: item,
+        });
       });
       if (linePts.length) {
         const lg = new THREE.BufferGeometry();
@@ -1414,6 +1503,7 @@ if (pane) {
       room.position.set(...slot.pos);
       room.rotation.y = slot.rotY;
       root.add(room);
+      registerClickMesh(room, h, item, 0);
 
       const lbl = el('div', 'bav-lbl is-below is-host-note');
       lbl.append(el('div', '', h.id));
@@ -1421,7 +1511,9 @@ if (pane) {
         lbl.append(el('span', 'bav-sub', 'Hosts are not'));
         lbl.append(el('span', 'bav-sub', 'organ members'));
       }
-      addProjectedLabel(lbl, new THREE.Vector3(slot.pos[0], slot.pos[1] - 0.12, slot.pos[2] + 0.9), { parent: root });
+      addProjectedLabel(lbl, new THREE.Vector3(slot.pos[0], slot.pos[1] - 0.12, slot.pos[2] + 0.9), {
+        parent: root, clickNode: h, clickItem: item,
+      });
     });
 
     const cap = el('div', 'bav-caption-bottom');
@@ -1589,7 +1681,7 @@ if (pane) {
       const isHub = Boolean(node.facts && node.facts.is_hub);
       const grp = document.createElementNS(svgNS, 'g');
       grp.style.cursor = 'pointer';
-      grp.addEventListener('click', () => showFrame(6));
+      grp.addEventListener('click', () => descendFromNode(node, item));
 
       const rect = document.createElementNS(svgNS, 'rect');
       rect.setAttribute('x', x);
@@ -1687,6 +1779,11 @@ if (pane) {
     const center = { x: 476, y: 158, w: 264, h: 86 };
     const drawBox = (x, y, w, h, label, primary = false) => {
       const g = document.createElementNS(svgNS, 'g');
+      g.style.cursor = 'pointer';
+      g.addEventListener('click', () => {
+        const targetNode = (item.nodes || []).find((n) => n.id === label) || { id: label, kind: 'service' };
+        descendFromNode(targetNode, item);
+      });
       const r = document.createElementNS(svgNS, 'rect');
       r.setAttribute('x', x);
       r.setAttribute('y', y);
@@ -1840,7 +1937,7 @@ if (pane) {
       organPositions.set(o.id, pos);
 
       const totalM = Math.max(1, Number((o.facts && o.facts.member_count) || 1));
-      const liveM = Number((o.facts && o.facts.live_members) || 0);
+      const liveM = Number((o.facts && (o.facts.live_members || o.facts.live)) || 0);
       const isBright = (liveM / totalM) >= 0.5;
       const scale = Math.min(0.95, 0.62 + Math.log2(1 + totalM) * 0.055);
 
@@ -1854,6 +1951,7 @@ if (pane) {
       });
       group.position.copy(pos);
       scene.add(group);
+      registerClickMesh(group, o, item);
       organClusters.push({ group, phase: i * 0.9 });
 
       if (isBright) {
@@ -1870,7 +1968,7 @@ if (pane) {
       }
 
       const pill = el('div', `bav-lbl is-pill ${isBright ? 'is-violet' : 'is-muted'}`, o.id);
-      addProjectedLabel(pill, new THREE.Vector3(x, y - 1.38, z));
+      addProjectedLabel(pill, new THREE.Vector3(x, y - 1.38, z), { clickNode: o, clickItem: item });
     });
 
     // Graceful arched parabolic organ-to-organ flows (only real organ_flows from the atlas)
@@ -1910,9 +2008,10 @@ if (pane) {
       room.rotation.x = 0.56;
       room.rotation.y = i === 0 ? 0.12 : (i === displayHosts.length - 1 ? -0.12 : 0);
       scene.add(room);
+      registerClickMesh(room, h, item);
 
       const pill = el('div', `bav-lbl is-pill ${isLiveHost ? 'is-violet' : 'is-muted'}`, h.id);
-      addProjectedLabel(pill, new THREE.Vector3(hx, hy - 1.18, 1.35));
+      addProjectedLabel(pill, new THREE.Vector3(hx, hy - 1.18, 1.35), { clickNode: h, clickItem: item });
     });
 
     // Bottom legend capsule
@@ -1941,43 +2040,87 @@ if (pane) {
     bloomPass.strength = 0.72;
     bloomPass.threshold = 0.55;
 
-    const timeline = Array.isArray(item.timeline) ? item.timeline : [];
-    if (selectedSnapIdx < 0 || selectedSnapIdx >= timeline.length) {
-      selectedSnapIdx = timeline.length - 1;
+    const nowAsOf = (activeLensPayload && activeLensPayload.atlas_as_of) || (data && data.atlas_as_of) || '';
+    const allTimeline = Array.isArray(item.timeline) ? item.timeline : [];
+    const cutover = item.cutover_date || (data && data.cutover_date) || '2026-11-15';
+    const hasPreCutover = allTimeline.some((t) => (t.date || '') < cutover || t.id_space === 'member_hash');
+    const timeline = showPreCutover
+      ? allTimeline
+      : allTimeline.filter((t) => (t.date || '') >= cutover && t.id_space !== 'member_hash');
+    const visibleTimeline = timeline.length ? timeline : allTimeline;
+
+    if (selectedSnapIdx < 0 || selectedSnapIdx >= visibleTimeline.length) {
+      selectedSnapIdx = visibleTimeline.length - 1;
     }
-    const activeSnap = timeline[selectedSnapIdx] || null;
+    const activeSnap = visibleTimeline[selectedSnapIdx] || null;
+    const isPartsTime = item.rung === 'parts';
     const organNode = (item.nodes || []).find((n) => n.kind === 'organ') || null;
     const organId = (organNode && organNode.id) || item.focus_id || null;
-    const nowMembers = Number((organNode && organNode.facts && organNode.facts.now_members) || (activeSnap && activeSnap.now_members) || 0);
+    const nowMembers = Number((organNode && organNode.facts && (organNode.facts.now_members || organNode.facts.member_count)) || (activeSnap && activeSnap.now_members) || 0);
     const thenMembers = activeSnap
       ? Number(activeSnap.then_members || 0)
       : Number((organNode && organNode.facts && organNode.facts.then_members) || 0);
     const thenAt = activeSnap ? activeSnap.taken_at : item.join_at;
-    const born = activeSnap ? (activeSnap.born || []) : (item.born || []);
-    const gone = activeSnap ? (activeSnap.gone || []) : (item.gone || []);
+    const born = isPartsTime ? (item.born || []) : (activeSnap ? (activeSnap.born || []) : (item.born || []));
+    const gone = isPartsTime ? (item.gone || []) : (activeSnap ? (activeSnap.gone || []) : (item.gone || []));
+    const inferredMatch = activeSnap ? activeSnap.inferred_match : (item.inferred_match || (item.inferred_matches && item.inferred_matches[0]) || null);
+    const mixedWithNow = Boolean(activeSnap && (activeSnap.mixed_with_now || activeSnap.id_space === 'member_hash'));
     const snapUnread = item.snapshot_unread && !activeSnap;
-    const snapHasOrgan = !snapUnread && (!activeSnap || activeSnap.has_organ !== false) && Boolean(organId);
+    const snapHasOrgan = !snapUnread && !mixedWithNow && (!activeSnap || activeSnap.has_organ !== false) && Boolean(organId);
+
+    // Non-history rungs (flows, capacities, portrait) explicitly say so instead of drawing empty cards
+    if (item.rung === 'flows' || item.rung === 'capacities' || item.rung === 'portrait') {
+      timeView.style.display = 'none';
+      overlay.append(el('div', 'bav-warn-center', item.note || `The ${item.rung} rung has no history yet.`));
+      return;
+    }
 
     // Build Frame 8 split DOM (twin rounded cards + red UNREAD banner + timeline scrubber + footer)
     const grid = el('div', 'bav-time-grid');
 
     const leftCard = el('section', 'bav-time-card');
+    const leftIdSpace = activeSnap && activeSnap.id_space ? ` (${activeSnap.id_space})` : '';
     leftCard.append(
-      el('div', 'bav-time-head', snapUnread ? 'SNAPSHOT UNREAD' : `SNAPSHOT ${compactIso(thenAt || 'then')}`),
-      el('div', 'bav-time-sub', !organId
-        ? 'No focus organ on this read'
-        : (snapUnread
-          ? `${organId} • no earlier snapshot`
-          : (!snapHasOrgan
-            ? `${organId} • not on this snapshot as carried id`
-            : `${organId} • ${thenMembers} members`))),
+      el('div', 'bav-time-head', snapUnread ? 'SNAPSHOT UNREAD' : `SNAPSHOT ${compactIso(thenAt || 'then')}${leftIdSpace}`),
+      el('div', 'bav-time-sub', isPartsTime
+        ? (snapUnread ? 'No earlier snapshot' : `${gone.length} part(s) gone since then`)
+        : (!organId
+          ? 'No focus organ on this read'
+          : (snapUnread
+            ? `${organId} • no earlier snapshot`
+            : (mixedWithNow
+              ? `Mixed id_space join refused: ${compactIso(thenAt)} (member_hash) vs ${compactIso(nowAsOf)} (carried)`
+              : (!snapHasOrgan
+                ? `${organId} • not on this snapshot as carried id`
+                : `${inferredMatch ? inferredMatch.past_id : organId} • ${thenMembers} members`))))),
     );
+    if (inferredMatch && !isPartsTime) {
+      leftCard.append(el(
+        'div',
+        'bav-inferred-badge',
+        `Inferred match ${inferredMatch.past_id} → ${inferredMatch.now_id} (Jaccard ${Number(inferredMatch.jaccard).toFixed(3)}) — not identity`,
+      ));
+    }
+    if (isPartsTime && gone.length) {
+      const list = el('div', 'bav-parts-diff');
+      gone.slice(0, 20).forEach((pid) => list.append(el('div', 'bav-parts-diff-item is-gone', `- ${pid}`)));
+      leftCard.append(list);
+    }
 
     const rightCard = el('section', 'bav-time-card');
-    rightCard.append(el('div', 'bav-time-head', `NOW ${compactIso((data && data.atlas_as_of) || '')}`));
+    rightCard.append(el('div', 'bav-time-head', `NOW ${compactIso(nowAsOf)}`));
     const rightSub = el('div', 'bav-time-sub');
-    if (!organId) {
+    if (isPartsTime) {
+      rightSub.textContent = `${born.length} part(s) born since snapshot`;
+      rightCard.append(rightSub);
+      if (born.length) {
+        const list = el('div', 'bav-parts-diff');
+        born.slice(0, 20).forEach((pid) => list.append(el('div', 'bav-parts-diff-item is-born', `+ ${pid}`)));
+        rightCard.append(list);
+      }
+    } else if (!organId) {
       rightSub.textContent = 'No focus organ on this read';
+      rightCard.append(rightSub);
     } else {
       rightSub.append(document.createTextNode(`${organId} • `));
       if (snapHasOrgan && born.length === 0 && gone.length === 0 && thenMembers === nowMembers && nowMembers > 0) {
@@ -1991,8 +2134,8 @@ if (pane) {
           rightSub.append(document.createTextNode(' '), el('span', 'is-red', `(-${gone.length} gone)`));
         }
       }
+      rightCard.append(rightSub);
     }
-    rightCard.append(rightSub);
 
     grid.append(leftCard, rightCard);
     timeView.append(grid);
@@ -2023,8 +2166,11 @@ if (pane) {
     // Interactive Multi-Day Timeline Scrubber ending in hollow white NOW marker
     const scrubber = el('div', 'bav-scrubber');
     const track = el('div', 'bav-scrub-track');
-    const stops = timeline.length
-      ? timeline.map((t, idx) => ({ label: t.date || compactIso(t.taken_at).slice(0, 10), idx }))
+    const stops = visibleTimeline.length
+      ? visibleTimeline.map((t, idx) => ({
+        label: (t.date || compactIso(t.taken_at).slice(0, 10)) + (t.id_space === 'member_hash' ? ' [mh]' : ''),
+        idx,
+      }))
       : (thenAt ? [{ label: compactIso(thenAt).slice(0, 10), idx: 0 }] : []);
 
     stops.forEach((s) => {
@@ -2034,7 +2180,19 @@ if (pane) {
       btn.append(el('span', 'bav-pip'), el('span', '', s.label));
       btn.addEventListener('click', () => {
         selectedSnapIdx = s.idx;
-        drawFrame(data, 8);
+        const picked = visibleTimeline[s.idx];
+        if (currentSpec && currentSpec.mode === 'lens' && picked) {
+          if (picked.id_space === 'member_hash') {
+            // Re-render current lens item locally to show the clear mixed id_space refusal banner
+            clearScene();
+            renderFrame8(item);
+            renderOnce(0);
+          } else {
+            openLens({ ...currentSpec, join_at: picked.taken_at }, { pushHistory: false });
+          }
+        } else {
+          drawFrame(data, 8);
+        }
       });
       track.append(btn);
     });
@@ -2044,7 +2202,7 @@ if (pane) {
     scrubber.append(track);
     timeView.append(scrubber);
 
-    // Footer: clock icon + "flows rung has no history yet." + centered "organs / time"
+    // Footer: clock icon + "flows rung has no history yet." + centered "organs / time" + pre-cutover toggle
     const foot = el('div', 'bav-time-foot');
     const leftFoot = el('div', 'bav-time-foot-left');
     const clockSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2060,7 +2218,24 @@ if (pane) {
     hands.setAttribute('stroke-linecap', 'round');
     clockSvg.append(circ, hands);
     leftFoot.append(clockSvg, el('span', '', 'flows rung has no history yet.'));
-    foot.append(leftFoot, el('div', 'bav-time-foot-mid', `${item.rung} / ${item.projection}`), el('div', '', ''));
+    const rightFoot = el('div');
+    if (hasPreCutover) {
+      const tgl = el('button', 'bav-cutover-toggle', showPreCutover ? `Hide pre-${cutover}` : `Show pre-${cutover} (member_hash)`);
+      tgl.type = 'button';
+      tgl.addEventListener('click', () => {
+        showPreCutover = !showPreCutover;
+        selectedSnapIdx = -1;
+        if (currentSpec && currentSpec.mode === 'lens') {
+          clearScene();
+          renderFrame8(item);
+          renderOnce(0);
+        } else {
+          drawFrame(data, 8);
+        }
+      });
+      rightFoot.append(tgl);
+    }
+    foot.append(leftFoot, el('div', 'bav-time-foot-mid', `${item.rung} / ${item.projection}`), rightFoot);
     timeView.append(foot);
 
     // Build synced dual 3D obsidian blackberry cluster scenes (never invent a cluster when unread or missing)
@@ -2085,7 +2260,7 @@ if (pane) {
       cam.position.set(0, 0.18, 7.3);
       cam.lookAt(0, -0.25, 0);
 
-      const shouldDrawCluster = side === 'right' ? Boolean(organNode) : Boolean(organNode && snapHasOrgan);
+      const shouldDrawCluster = !isPartsTime && (side === 'right' ? Boolean(organNode) : Boolean(organNode && snapHasOrgan));
       if (!shouldDrawCluster) {
         return { sc, cam, pivot };
       }
@@ -2239,7 +2414,9 @@ if (pane) {
       el('span', 'bav-chip', `projection ${item.projection}`),
     );
     if (item.focus_id) chips.append(el('span', 'bav-chip', `focus ${item.focus_id}`));
-    chips.append(el('span', 'bav-chip', 'at now'));
+    const atLabel = (currentSpec && currentSpec.at) || 'now';
+    chips.append(el('span', 'bav-chip', `at ${atLabel}`));
+    if (item.join_at) chips.append(el('span', 'bav-chip', `join ${compactIso(item.join_at)}`));
     drawer.append(chips);
 
     const unread = unreadSummary(item, voyage);
@@ -2258,6 +2435,361 @@ if (pane) {
     }
   }
 
+  // ------------------------------------------------------------------ Interactive traversal, bookmarks & stale banner
+  function updateStaleBanner(payload) {
+    if (!staleBanner) return;
+    if (!payload) {
+      staleBanner.hidden = true;
+      pane.classList.remove('has-stale-banner');
+      return;
+    }
+    const stale = Boolean(payload.cache_stale);
+    const status = payload.cache_status;
+    const asOf = compactIso(payload.cache_as_of || payload.atlas_as_of || '');
+    const ageH = payload.cache_age_hours;
+    if (stale || status === 'unread') {
+      const parts = [];
+      if (stale && ageH != null) {
+        parts.push(`Cache from ${asOf || 'unknown'} is ${ageH} h old (> ${payload.cache_stale_threshold_hours || 36} h) — not current`);
+      } else if (stale) {
+        parts.push(`Cache from ${asOf || 'unknown'} is not current`);
+      }
+      if (status === 'unread' && payload.cache_detail) {
+        parts.push(`last refresh UNREAD: ${payload.cache_detail}`);
+      }
+      staleBanner.textContent = parts.join(' · ') || 'Cache is not current';
+      staleBanner.hidden = false;
+      pane.classList.add('has-stale-banner');
+    } else {
+      staleBanner.hidden = true;
+      pane.classList.remove('has-stale-banner');
+    }
+  }
+
+  function sameSpec(a, b) {
+    if (!a || !b) return false;
+    return a.rung === b.rung && a.projection === b.projection
+      && (a.focus_id || null) === (b.focus_id || null)
+      && (a.at || 'now') === (b.at || 'now')
+      && (a.join_at || null) === (b.join_at || null);
+  }
+
+  function updateBackButton() {
+    if (!backBtn) return;
+    backBtn.hidden = navStack.length === 0;
+  }
+
+  function writeBookmark(spec) {
+    if (!visible || !spec) return;
+    const qs = new URLSearchParams();
+    if (spec.rung) qs.set('rung', spec.rung);
+    if (spec.projection) qs.set('projection', spec.projection);
+    if (spec.focus_id) qs.set('focus_id', spec.focus_id);
+    if (spec.at && spec.at !== 'now') qs.set('at', spec.at);
+    if (spec.join_at) qs.set('join_at', spec.join_at);
+    const hash = qs.toString() ? `#body?${qs.toString()}` : '#body';
+    if (window.location.hash !== hash) {
+      try {
+        window.history.replaceState(null, '', hash);
+      } catch (_err) {
+        // Ignore restricted history origins in embedded iframes.
+      }
+    }
+  }
+
+  function parseBookmark() {
+    const h = window.location.hash || '';
+    if (!h.startsWith('#body?')) return null;
+    const qs = new URLSearchParams(h.slice('#body?'.length));
+    const rung = qs.get('rung');
+    if (!rung || !RUNGS.includes(rung)) return null;
+    return {
+      mode: 'lens',
+      rung,
+      projection: qs.get('projection') || DEFAULT_PROJECTION[rung] || 'structure',
+      focus_id: qs.get('focus_id') || qs.get('focus') || null,
+      at: qs.get('at') || 'now',
+      join_at: qs.get('join_at') || null,
+    };
+  }
+
+  function renderLensControls() {
+    if (!lensBar) return;
+    lensBar.replaceChildren();
+    const spec = currentSpec || { rung: 'portrait', projection: 'placement', focus_id: null, at: 'now' };
+    const validForRung = VALID_PROJECTIONS[spec.rung] || PROJECTIONS;
+
+    const g1 = el('div', 'bav-lens-group');
+    g1.append(el('div', 'bav-lens-group-title', 'Rung'));
+    const rRow = el('div', 'bav-pill-row');
+    RUNGS.forEach((r) => {
+      const b = el('button', 'bav-pill-btn', r);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(spec.rung === r));
+      b.addEventListener('click', () => {
+        const allowed = VALID_PROJECTIONS[r] || PROJECTIONS;
+        const nextProj = allowed.includes(spec.projection) ? spec.projection : DEFAULT_PROJECTION[r];
+        openLens({
+          mode: 'lens',
+          rung: r,
+          projection: nextProj,
+          focus_id: spec.focus_id || null,
+          at: spec.at || 'now',
+          join_at: nextProj === 'time' ? spec.join_at : null,
+        });
+      });
+      rRow.append(b);
+    });
+    g1.append(rRow);
+    lensBar.append(g1);
+
+    const g2 = el('div', 'bav-lens-group');
+    g2.append(el('div', 'bav-lens-group-title', 'Projection'));
+    const pRow = el('div', 'bav-pill-row');
+    PROJECTIONS.forEach((p) => {
+      const b = el('button', 'bav-pill-btn', p);
+      b.type = 'button';
+      const ok = validForRung.includes(p);
+      b.disabled = !ok;
+      b.setAttribute('aria-pressed', String(spec.projection === p));
+      if (!ok) b.title = `${p} is refused on rung ${spec.rung}`;
+      b.addEventListener('click', () => {
+        if (!ok) return;
+        openLens({
+          mode: 'lens',
+          rung: spec.rung,
+          projection: p,
+          focus_id: spec.focus_id || null,
+          at: spec.at || 'now',
+          join_at: p === 'time' ? (spec.join_at || null) : null,
+        });
+      });
+      pRow.append(b);
+    });
+    g2.append(pRow);
+    lensBar.append(g2);
+
+    if (spec.focus_id) {
+      const g3 = el('div', 'bav-lens-group');
+      g3.append(el('div', 'bav-lens-group-title', `Focus: ${spec.focus_id}`));
+      const fRow = el('div', 'bav-pill-row');
+      const clr = el('button', 'bav-pill-btn', 'Clear focus');
+      clr.type = 'button';
+      clr.addEventListener('click', () => openLens({ ...spec, mode: 'lens', focus_id: null }));
+      const copyBtn = el('button', 'bav-pill-btn', 'Copy id');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(spec.focus_id);
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => { copyBtn.textContent = 'Copy id'; }, 1200);
+        } catch (_err) {
+          copyBtn.textContent = spec.focus_id;
+        }
+      });
+      fRow.append(clr, copyBtn);
+      g3.append(fRow);
+      lensBar.append(g3);
+    }
+  }
+
+  function descendFromNode(node, item) {
+    if (!node || !node.id) return;
+    const rung = (item && item.rung) || (currentSpec && currentSpec.rung) || 'portrait';
+    const proj = (item && item.projection) || (currentSpec && currentSpec.projection) || 'structure';
+    const id = node.id;
+
+    // Fantastic voyage descent order (PR #5952 section 4):
+    // portrait -> capacities -> holding part -> organ (membership) -> members -> part flows
+    if (id === 'whole') {
+      openLens({ mode: 'lens', rung: 'capacities', projection: 'vsm', focus_id: null, at: 'now' });
+      return;
+    }
+    if (node.kind === 'host' || id.startsWith('host:')) {
+      const hostId = id.startsWith('host:') ? id : id.replace(/^part:/, '');
+      if (rung === 'organs' && currentSpec && currentSpec.focus_id === hostId) {
+        openLens({ mode: 'lens', rung: 'parts', projection: 'placement', focus_id: hostId, at: 'now' });
+      } else {
+        openLens({ mode: 'lens', rung: 'organs', projection: 'placement', focus_id: hostId, at: 'now' });
+      }
+      return;
+    }
+    if (node.kind === 'capacity' || id.startsWith('cap:')) {
+      openLens({ mode: 'lens', rung: 'capacities', projection: 'vsm', focus_id: id, at: 'now' });
+      return;
+    }
+    if (node.kind === 'organ' || id.startsWith('organ:')) {
+      if (rung === 'organs' && proj === 'structure' && currentSpec && currentSpec.focus_id === id) {
+        openLens({ mode: 'lens', rung: 'parts', projection: 'status', focus_id: id, at: 'now' });
+      } else if (rung === 'organs' && proj === 'placement') {
+        openLens({ mode: 'lens', rung: 'organs', projection: 'structure', focus_id: id, at: 'now' });
+      } else {
+        openLens({ mode: 'lens', rung: 'parts', projection: 'status', focus_id: id, at: 'now' });
+      }
+      return;
+    }
+    // Part node:
+    if (rung === 'capacities') {
+      openLens({ mode: 'lens', rung: 'parts', projection: 'placement', focus_id: id, at: 'now' });
+    } else if (rung === 'parts' && proj === 'placement') {
+      openLens({ mode: 'lens', rung: 'organs', projection: 'structure', focus_id: id, at: 'now' });
+    } else {
+      openLens({ mode: 'lens', rung: 'flows', projection: 'structure', focus_id: id, at: 'now' });
+    }
+  }
+
+  function frameTemplateForLens(lens) {
+    const spec = lens.spec || {};
+    const rung = spec.rung || 'organs';
+    const proj = spec.projection || 'structure';
+    if (proj === 'time') return 8;
+    if (rung === 'portrait') return 1;
+    if (rung === 'capacities') return 2;
+    if (rung === 'flows') return 6;
+    if (rung === 'parts') {
+      const nonHosts = (lens.nodes || []).filter((n) => n.kind !== 'host');
+      if (proj === 'placement' && nonHosts.length <= 1) return 3;
+      return 5;
+    }
+    // organs:
+    const organCount = (lens.nodes || []).filter((n) => n.kind === 'organ').length;
+    if (spec.focus_id && !spec.focus_id.startsWith('host:') && organCount <= 1) return 4;
+    return 7;
+  }
+
+  function adaptLensToItem(lens) {
+    const spec = lens.spec || {};
+    const moments = lens.available_moments || (data && data.available_moments) || [];
+    const pastMoment = (lens.moments || []).find((m) => m.at && m.at !== lens.atlas_as_of);
+    const organNode = (lens.nodes || []).find((n) => n.kind === 'organ');
+    const pastOrgan = (lens.nodes || []).find((n) => n.kind === 'organ_past');
+    const timeline = moments.map((m) => {
+      const isActive = Boolean(pastMoment && (m.taken_at === pastMoment.at || m.date === String(pastMoment.at).slice(0, 10)));
+      return {
+        taken_at: m.taken_at,
+        date: m.date,
+        id_space: m.id_space,
+        mixed_with_now: m.id_space === 'member_hash',
+        has_organ: isActive ? Boolean(pastOrgan) : true,
+        then_members: isActive && pastOrgan ? Number((pastOrgan.facts && pastOrgan.facts.member_count) || 0) : 0,
+        now_members: organNode ? Number((organNode.facts && organNode.facts.member_count) || 0) : 0,
+        born: isActive ? (lens.born || []) : [],
+        gone: isActive ? (lens.gone || []) : [],
+        inferred_match: isActive && lens.inferred_matches && lens.inferred_matches[0] ? lens.inferred_matches[0] : null,
+      };
+    });
+    return {
+      n: frameTemplateForLens(lens),
+      title: `${spec.rung} / ${spec.projection}`,
+      rung: spec.rung,
+      projection: spec.projection,
+      focus_id: spec.focus_id || null,
+      join_at: spec.join_at || (pastMoment && pastMoment.at) || null,
+      nodes: lens.nodes || [],
+      edges: lens.edges || [],
+      unread: lens.unread || [],
+      note: lens.note || '',
+      born: lens.born || [],
+      gone: lens.gone || [],
+      inferred_matches: lens.inferred_matches || [],
+      timeline,
+      cutover_date: lens.cutover_date || '2026-11-15',
+      snapshot_unread: (lens.unread || []).some((u) => u.source === 'reminiscence_body'),
+    };
+  }
+
+  async function openLens(spec, { pushHistory = true } = {}) {
+    const nextSpec = {
+      mode: 'lens',
+      rung: spec.rung,
+      projection: spec.projection || DEFAULT_PROJECTION[spec.rung] || 'structure',
+      focus_id: spec.focus_id || null,
+      at: spec.at || 'now',
+      join_at: spec.join_at || null,
+    };
+    const prevSnapshot = (pushHistory && currentSpec && !sameSpec(currentSpec, nextSpec)) ? { ...currentSpec } : null;
+    if (lensAbort) lensAbort.abort();
+    lensAbort = new AbortController();
+    const seq = ++lensReqSeq;
+
+    const qs = new URLSearchParams({ rung: nextSpec.rung, projection: nextSpec.projection, at: nextSpec.at });
+    if (nextSpec.focus_id) qs.set('focus_id', nextSpec.focus_id);
+    if (nextSpec.join_at) qs.set('join_at', nextSpec.join_at);
+
+    try {
+      const res = await fetch(`/api/inner-sky/body-lens?${qs.toString()}`, { cache: 'no-store', signal: lensAbort.signal });
+      const payload = await res.json();
+      if (seq !== lensReqSeq || !visible) return;
+      if (!res.ok) {
+        const reason = payload && payload.detail ? payload.detail : `HTTP ${res.status}`;
+        const warn = overlay.querySelector('.bav-warn-center') || el('div', 'bav-warn-center');
+        warn.textContent = `Refused: ${reason}`;
+        if (!warn.parentNode) overlay.append(warn);
+        return;
+      }
+      if (prevSnapshot) {
+        navStack.push(prevSnapshot);
+        if (navStack.length > 24) navStack.shift();
+      }
+      activeLensPayload = payload;
+      currentSpec = {
+        ...nextSpec,
+        join_at: (payload.spec && payload.spec.join_at) || nextSpec.join_at,
+      };
+      updateStaleBanner(payload);
+      updateBackButton();
+      writeBookmark(currentSpec);
+      renderLensControls();
+
+      const item = adaptLensToItem(payload);
+      frameNum = item.n;
+      pane.querySelectorAll('.bav-nav button').forEach((b) => {
+        b.setAttribute('aria-current', b.getAttribute('data-frame') === String(frameNum) ? 'true' : 'false');
+      });
+      if (item.timeline && item.join_at) {
+        const idx = item.timeline.findIndex((t) => t.taken_at === item.join_at || t.date === String(item.join_at).slice(0, 10));
+        if (idx >= 0) selectedSnapIdx = idx;
+      }
+      metaEl.textContent = `${compactIso(payload.atlas_as_of)} · ${item.rung}/${item.projection}${item.focus_id ? ` · ${item.focus_id}` : ''}`;
+      if (!initWebGL()) {
+        clearScene();
+        overlay.append(el('div', 'bav-warn-center', 'UNREAD WebGL is unavailable in this browser.'));
+        return;
+      }
+      clearScene();
+      updateDrawer(payload, item);
+      switch (item.n) {
+        case 1: renderFrame1(item); break;
+        case 2: renderFrame2(item); break;
+        case 3: renderFrame3(item); break;
+        case 4: renderFrame4(item); break;
+        case 5: renderFrame5(item); break;
+        case 6: renderFrame6(item); break;
+        case 7: renderFrame7(item); break;
+        case 8: renderFrame8(item); break;
+        default: renderFrame1(item);
+      }
+      renderOnce(0);
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (seq !== lensReqSeq || !visible) return;
+      clearScene();
+      overlay.append(el('div', 'bav-warn-center', `UNREAD lens error: ${err && err.message ? err.message : err}`));
+    }
+  }
+
+  function goBack() {
+    if (!navStack.length) return;
+    const prev = navStack.pop();
+    updateBackButton();
+    if (prev.mode === 'voyage' && data) {
+      currentSpec = prev;
+      showFrame(prev.frame || 1, { pushHistory: false });
+    } else {
+      openLens(prev, { pushHistory: false });
+    }
+  }
+
   // ------------------------------------------------------------------ Frame dispatcher & render loop
   function drawFrame(voyage, n) {
     if (!initWebGL()) {
@@ -2271,6 +2803,19 @@ if (pane) {
       overlay.append(el('div', 'bav-warn-center', 'UNREAD this frame is missing from the live voyage.'));
       return;
     }
+    currentSpec = {
+      mode: 'voyage',
+      frame: n,
+      rung: item.rung,
+      projection: item.projection,
+      focus_id: item.focus_id || null,
+      at: 'now',
+      join_at: item.join_at || null,
+    };
+    updateStaleBanner(voyage);
+    updateBackButton();
+    writeBookmark(currentSpec);
+    renderLensControls();
     updateDrawer(voyage, item);
 
     switch (n) {
@@ -2335,8 +2880,13 @@ if (pane) {
     renderOnce(dt);
   }
 
-  function showFrame(n) {
-    frameNum = ((n - 1 + 8) % 8) + 1;
+  function showFrame(n, { pushHistory = false } = {}) {
+    const targetFrame = ((n - 1 + 8) % 8) + 1;
+    if (pushHistory && currentSpec && !(currentSpec.mode === 'voyage' && currentSpec.frame === targetFrame)) {
+      navStack.push({ ...currentSpec });
+      if (navStack.length > 24) navStack.shift();
+    }
+    frameNum = targetFrame;
     pane.querySelectorAll('.bav-nav button').forEach((b) => {
       b.setAttribute('aria-current', b.getAttribute('data-frame') === String(frameNum) ? 'true' : 'false');
     });
@@ -2347,14 +2897,15 @@ if (pane) {
 
   async function load() {
     if (loadPromise) return loadPromise;
-    metaEl.textContent = 'Reading live atlas…';
+    metaEl.textContent = 'Reading body lens cache…';
     loadPromise = (async () => {
       try {
         const res = await fetch('/api/inner-sky/body-voyage', { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const payload = await res.json();
+        updateStaleBanner(payload);
         if (payload.source === 'unread' || !(payload.frames && payload.frames.length)) {
-          const detail = (payload.unread && payload.unread[0] && payload.unread[0].detail) || 'live atlas';
+          const detail = (payload.unread && payload.unread[0] && payload.unread[0].detail) || 'body lens cache';
           loaded = false;
           data = null;
           metaEl.textContent = `UNREAD ${detail}`;
@@ -2368,7 +2919,14 @@ if (pane) {
         const organ = (data.focus && data.focus.organ) || data.holder_organ;
         metaEl.textContent = `${compactIso(data.atlas_as_of)} · ${holder}${organ ? ` · ${organ}` : ''}`;
         selectedSnapIdx = -1;
-        if (visible) showFrame(frameNum);
+        if (visible) {
+          const bookmarked = parseBookmark();
+          if (bookmarked) {
+            await openLens(bookmarked, { pushHistory: false });
+          } else {
+            showFrame(frameNum);
+          }
+        }
       } catch (err) {
         const msg = err && err.message ? err.message : String(err);
         loaded = false;
@@ -2385,20 +2943,63 @@ if (pane) {
 
   // Navigation & controls wiring
   pane.querySelectorAll('.bav-nav button').forEach((b) => {
-    b.addEventListener('click', () => showFrame(Number(b.getAttribute('data-frame'))));
+    b.addEventListener('click', () => showFrame(Number(b.getAttribute('data-frame')), { pushHistory: true }));
   });
   const prevBtn = document.getElementById('bavPrev');
   const nextBtn = document.getElementById('bavNext');
   if (prevBtn) prevBtn.addEventListener('click', () => showFrame(frameNum - 1));
   if (nextBtn) nextBtn.addEventListener('click', () => showFrame(frameNum + 1));
+  if (backBtn) backBtn.addEventListener('click', goBack);
+
+  if (lensBtn && lensBar) {
+    lensBtn.addEventListener('click', () => {
+      const next = lensBar.hidden;
+      lensBar.hidden = !next;
+      lensBtn.setAttribute('aria-expanded', String(next));
+      if (next && drawer) {
+        drawer.hidden = true;
+        if (idsBtn) idsBtn.setAttribute('aria-expanded', 'false');
+      }
+      if (next) renderLensControls();
+    });
+  }
 
   if (idsBtn && drawer) {
     idsBtn.addEventListener('click', () => {
       const next = drawer.hidden;
       drawer.hidden = !next;
       idsBtn.setAttribute('aria-expanded', String(next));
+      if (next && lensBar) {
+        lensBar.hidden = true;
+        if (lensBtn) lensBtn.setAttribute('aria-expanded', 'false');
+      }
     });
   }
+
+  // 3D raycast click-to-descend (picks highest-priority, nearest hit; ignores orbit drags > 6 px)
+  canvas.addEventListener('pointerdown', (ev) => {
+    pointerDownAt = { x: ev.clientX, y: ev.clientY };
+  });
+  canvas.addEventListener('click', (ev) => {
+    if (!visible || timeSplit || !camera || !clickTargets.length) return;
+    if (pointerDownAt && Math.hypot(ev.clientX - pointerDownAt.x, ev.clientY - pointerDownAt.y) > 6) return;
+    const rect = canvas.getBoundingClientRect();
+    pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+    let best = null;
+    for (const target of clickTargets) {
+      const hits = raycaster.intersectObject(target.obj, true);
+      if (hits && hits.length) {
+        const dist = hits[0].distance;
+        const prio = target.priority || 0;
+        if (!best || prio > best.prio || (prio === best.prio && dist < best.dist)) {
+          best = { target, dist, prio };
+        }
+      }
+    }
+    if (best) descendFromNode(best.target.node, best.target.item);
+  });
 
   window.addEventListener('keydown', (ev) => {
     if (!visible) return;
@@ -2440,8 +3041,15 @@ if (pane) {
         syncSize();
         if (!loaded) {
           load();
-        } else if (data && Array.isArray(data.frames) && data.frames.length) {
-          drawFrame(data, frameNum);
+        } else {
+          const bm = parseBookmark();
+          if (bm && !sameSpec(bm, currentSpec)) {
+            openLens(bm, { pushHistory: false });
+          } else if (currentSpec && currentSpec.mode === 'lens') {
+            openLens(currentSpec, { pushHistory: false });
+          } else if (data && Array.isArray(data.frames) && data.frames.length) {
+            drawFrame(data, frameNum);
+          }
         }
         if (!rafId) {
           lastTs = 0;
@@ -2453,5 +3061,7 @@ if (pane) {
       }
     },
     showFrame,
+    openLens,
+    goBack,
   };
 }

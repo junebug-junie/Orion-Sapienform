@@ -1338,6 +1338,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_DURABLE_RUNS_URL: str = Field(
         default="http://127.0.0.1:8124", alias="HUB_CURIOSITY_DURABLE_RUNS_URL"
     )
+    # Read-only path to the structure-only carried body atlas cache written by durable-runs / reminiscence
+    # (PR #5952). Must not live under self/. Hub reads only this file and never rebuilds the atlas.
+    HUB_BODY_LENS_CACHE_PATH: str = Field(
+        default="/mnt/orion-fcc/body_lens/atlas_latest.json",
+        alias="HUB_BODY_LENS_CACHE_PATH",
+    )
     # Temporal Self rev 4 (#2369), "curiosity gets its day": the investigate kickoff gets one
     # fact line -- curiosity runs finished today, their minutes, and how many of the earlier
     # runs it lists were today, cited [arc:<id>] -- read from orion-durable-runs at

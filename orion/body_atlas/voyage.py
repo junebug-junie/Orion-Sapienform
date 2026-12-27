@@ -14,19 +14,23 @@ from pathlib import Path
 from typing import Any
 
 from orion.body_atlas.capacities import CapacityReadingV1, read_capacities
+from orion.body_atlas.lenses import (
+    CAP_IDS,
+    CARRIED_CUTOVER_DATE,
+    JOB_TO_CAP,
+    flow_id,
+    jaccard,
+    moment_id_space,
+)
 from orion.body_atlas.model import BodyAtlasV1, OrganV1, PartV1
+from orion.body_atlas.names import CARRY_MIN_OVERLAP
+from orion.body_atlas.organ_ids import LEDGER_FILE as ORGAN_IDS_FILE
+from orion.body_atlas.organ_ids import OrganIdV1, load as load_organ_ids
 from orion.body_atlas.reminiscence import load_bodies
 
-CAP_IDS = ("cap:s1", "cap:s2", "cap:s3", "cap:s4", "cap:s5", "cap:metabolism")
-JOB_TO_CAP = {"S1": "cap:s1", "S2": "cap:s2", "S3": "cap:s3", "S3*": "cap:s3",
-              "S4": "cap:s4", "S5": "cap:s5", "metabolism": "cap:metabolism"}
 MEMBER_DRAW_CAP = 24
 FLOW_DRAW_CAP = 12
 ORGAN_DRAW_CAP = 12
-
-
-def flow_id(source: str, target: str, relation: str) -> str:
-    return f"flow:{source}|{target}|{relation}"
 
 
 def portrait_id(part: PartV1) -> str:
@@ -406,39 +410,77 @@ def build_voyage(
         snap_list = [s for s in snapshots if isinstance(s, dict)]
     elif snapshot:
         snap_list = [snapshot]
-    active_snap = snap_list[-1] if snap_list else None
 
-    timeline: list[dict[str, Any]] = []
     now_members = set(organ.members) if organ else set()
+    timeline: list[dict[str, Any]] = []
     for s in snap_list:
         s_at = s.get("taken_at") or s.get("atlas_as_of") or ""
-        s_organs = {o.get("organ_id"): o for o in s.get("organs") or [] if o.get("organ_id")}
+        s_space = s.get("id_space") or "carried"
+        s_organs_list = [o for o in (s.get("organs") or []) if o.get("organ_id")]
+        s_organs = {o["organ_id"]: o for o in s_organs_list}
         s_match = s_organs.get(organ.organ_id) if organ else None
-        if s_match is not None:
-            s_members = set(s_match.get("members") or [])
+        inferred = None
+        if s_match is None and organ and s_space == "carried":
+            best = None
+            best_j = 0.0
+            for cand in s_organs_list:
+                j = jaccard(now_members, set(cand.get("members") or []))
+                if j > best_j:
+                    best_j, best = j, cand
+            if best is not None and best_j >= CARRY_MIN_OVERLAP:
+                s_match = best
+                inferred = {"past_id": best["organ_id"], "now_id": organ.organ_id, "jaccard": round(best_j, 3)}
+        if s_space != "carried":
+            # Mixed join against a pre-cutover member_hash snapshot is refused for diffing; keep readable.
             timeline.append({
                 "taken_at": s_at,
                 "date": str(s_at)[:10],
-                "has_organ": True,
-                "then_members": len(s_members),
-                "now_members": len(now_members),
-                "born": sorted(now_members - s_members),
-                "gone": sorted(s_members - now_members),
-            })
-        else:
-            timeline.append({
-                "taken_at": s_at,
-                "date": str(s_at)[:10],
+                "id_space": s_space,
+                "mixed_with_now": True,
                 "has_organ": False,
                 "then_members": 0,
                 "now_members": len(now_members),
                 "born": [],
                 "gone": [],
+                "inferred_match": None,
             })
+        elif s_match is not None:
+            s_members = set(s_match.get("members") or [])
+            timeline.append({
+                "taken_at": s_at,
+                "date": str(s_at)[:10],
+                "id_space": s_space,
+                "mixed_with_now": False,
+                "has_organ": True,
+                "then_members": len(s_members),
+                "now_members": len(now_members),
+                "born": sorted(now_members - s_members),
+                "gone": sorted(s_members - now_members),
+                "inferred_match": inferred,
+            })
+        else:
+            timeline.append({
+                "taken_at": s_at,
+                "date": str(s_at)[:10],
+                "id_space": s_space,
+                "mixed_with_now": False,
+                "has_organ": False,
+                "then_members": 0,
+                "now_members": len(now_members),
+                "born": [],
+                "gone": [],
+                "inferred_match": None,
+            })
+
+    # Prefer the newest carried snapshot as the default active comparison; fall back to newest snapshot.
+    carried_snaps = [t for t in timeline if t["id_space"] == "carried"]
+    active_entry = carried_snaps[-1] if carried_snaps else (timeline[-1] if timeline else None)
+    active_snap = snap_list[-1] if snap_list else None
 
     time_nodes = []
     born: list[str] = []
     gone: list[str] = []
+    inferred_match = None
     time_note = "4D here is the body across days, joined by id."
     then_at = None
     if not active_snap:
@@ -447,7 +489,9 @@ def build_voyage(
             "join_at": None,
             "born": [],
             "gone": [],
+            "inferred_match": None,
             "timeline": [],
+            "cutover_date": CARRIED_CUTOVER_DATE,
             "flows_history": False,
             "snapshot_unread": True,
         }
@@ -455,34 +499,48 @@ def build_voyage(
             time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
                                     facts={"now_members": len(organ.members), "id_space": "carried"}))
     elif not organ:
-        then_at = active_snap.get("taken_at") or active_snap.get("atlas_as_of")
+        then_at = active_entry["taken_at"] if active_entry else (active_snap.get("taken_at") or active_snap.get("atlas_as_of"))
         time_note = "No focus organ on this read."
         time_extra = {
             "join_at": then_at,
             "born": [],
             "gone": [],
+            "inferred_match": None,
             "timeline": timeline,
+            "cutover_date": CARRIED_CUTOVER_DATE,
             "flows_history": False,
             "snapshot_unread": False,
         }
     else:
-        then_at = active_snap.get("taken_at") or active_snap.get("atlas_as_of")
-        then_organs = {o.get("organ_id"): o for o in active_snap.get("organs") or [] if o.get("organ_id")}
-        then = then_organs.get(organ.organ_id)
-        if then is None:
+        assert active_entry is not None
+        then_at = active_entry["taken_at"]
+        if active_entry["mixed_with_now"]:
+            time_note = (
+                f"Mixed id_space join refused ({then_at} is member_hash; {atlas.as_of} is carried). "
+                "Earlier snapshots stay readable as member_hash."
+            )
+            time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
+                                    facts={"then_members": 0, "now_members": len(now_members),
+                                           "id_space": "mixed"}))
+        elif not active_entry["has_organ"]:
             time_note = (f"{organ.organ_id} is not on the earlier snapshot as that carried id. "
                          "A missing snapshot id is not drawn as gone.")
             time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
                                     facts={"then_members": 0, "now_members": len(now_members),
                                            "id_space": "carried"}))
         else:
-            then_members = set(then.get("members") or [])
-            born = sorted(now_members - then_members)
-            gone = sorted(then_members - now_members)
+            born = list(active_entry["born"])
+            gone = list(active_entry["gone"])
+            inferred_match = active_entry["inferred_match"]
+            if inferred_match:
+                time_note = (
+                    f"Inferred match {inferred_match['past_id']} -> {inferred_match['now_id']} "
+                    f"(Jaccard {inferred_match['jaccard']:.3f}), not identity."
+                )
             time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
-                                    facts={"then_members": len(then_members),
+                                    facts={"then_members": active_entry["then_members"],
                                            "now_members": len(now_members),
-                                           "id_space": "carried"}))
+                                           "id_space": active_entry["id_space"]}))
             for ident in born:
                 p = parts.get(ident)
                 time_nodes.append(_node(ident, kind=p.kind if p else "part",
@@ -492,7 +550,9 @@ def build_voyage(
             "join_at": then_at,
             "born": born,
             "gone": gone,
+            "inferred_match": inferred_match,
             "timeline": timeline,
+            "cutover_date": CARRIED_CUTOVER_DATE,
             "flows_history": False,
             "snapshot_unread": False,
         }
@@ -540,18 +600,25 @@ def _self_dir() -> Path:
     return Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
 
 
-def recent_snapshot_ids(limit: int = 7) -> list[dict[str, Any]]:
-    """Recent daily body snapshots as ids and members. Names stay out."""
+def recent_snapshot_ids(limit: int = 14) -> list[dict[str, Any]]:
+    """Recent daily body snapshots as ids, members, and as-of ``id_space``. Names stay out."""
+    sdir = _self_dir()
     try:
-        snaps, _skipped = load_bodies(_self_dir() / "reminiscence_body.jsonl")
+        snaps, _skipped = load_bodies(sdir / "reminiscence_body.jsonl")
     except OSError:
         return []
     if not snaps:
         return []
+    try:
+        organ_records: list[OrganIdV1] = load_organ_ids(sdir / ORGAN_IDS_FILE)[0]
+    except OSError:
+        organ_records = []
     return [
         {
+            "episode": snap.episode,
             "taken_at": snap.taken_at,
             "atlas_as_of": snap.atlas_as_of,
+            "id_space": moment_id_space(snap, organ_records),
             "parts": dict(snap.parts),
             "organs": [{"organ_id": o.organ_id, "members": list(o.members)} for o in snap.organs],
         }

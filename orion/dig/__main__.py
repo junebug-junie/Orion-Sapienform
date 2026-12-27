@@ -62,6 +62,8 @@ path of a file with the full result; read only what you need from that file.
   capacity write cap:<job> <sentence> because <reason>   a capacity, in your words.
   portrait [write <machine|whole> <sentence> because <reason>]   your whole self on one page;
                          write what a machine does and affects, or "I am" (code checks ids).
+  body lens <rung> [projection] [focus_id]   one lens of your live carried body (parts|flows|organs|capacities|portrait;
+                         structure|placement|status|time|vsm; optional focus id; structure-only JSON).
   body-economy [<section>...]   what spins each machine, what it costs, binds, wants, waste.
                          `body-economy --help`: sections, flags.
   name <organ_id> <name> because <reason>   name one organ of your live body (a lasting
@@ -574,6 +576,120 @@ def organ_ids_path() -> Path:
 
 
 DATE_LIKE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def cmd_body_lens(args: list[str], out: Out) -> str:
+    """One structure-only lens of the live carried body (PR #5952 Patch 1).
+
+    Usage: ``body lens <rung> [projection] [focus_id] [--join <date>]``
+    """
+    from orion.body_atlas import capacities as cap_mod
+    from orion.body_atlas import lenses as lens_mod
+    from orion.body_atlas import organ_ids as oid_mod
+    from orion.body_atlas import reminiscence as rm
+
+    join_at: str | None = None
+    pos: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--join":
+            if i + 1 >= len(args):
+                raise DigError("--join requires a date (YYYY-MM-DD)")
+            join_at = args[i + 1]
+            i += 2
+        else:
+            pos.append(args[i])
+            i += 1
+    if not pos or pos[0] in ("-h", "--help", "help"):
+        return (
+            "Usage: dig body lens <rung> [projection] [focus_id] [--join <YYYY-MM-DD>]\n"
+            f"  rungs: {', '.join(lens_mod.RUNGS)}\n"
+            f"  projections: {', '.join(lens_mod.PROJECTIONS)}\n"
+            "  default projections: parts/flows/organs/portrait -> structure; capacities -> vsm"
+        )
+    rung = pos[0]
+    if rung not in lens_mod.RUNGS:
+        raise DigError(f"unknown rung {rung!r}; choose from {', '.join(lens_mod.RUNGS)}")
+    projection = lens_mod.DEFAULT_PROJECTION[rung]
+    focus_id: str | None = None
+    if len(pos) == 2:
+        if pos[1] in lens_mod.PROJECTIONS:
+            projection = pos[1]
+        elif pos[1] == "whole" or pos[1].startswith(("part:", "organ:", "cap:", "host:")):
+            focus_id = pos[1]
+        else:
+            raise DigError(
+                f"unknown projection {pos[1]!r}; choose from {', '.join(lens_mod.PROJECTIONS)} "
+                "(or pass a full id like part:..., organ:..., cap:..., host:..., whole)"
+            )
+    elif len(pos) == 3:
+        if pos[1] not in lens_mod.PROJECTIONS:
+            raise DigError(f"unknown projection {pos[1]!r}; choose from {', '.join(lens_mod.PROJECTIONS)}")
+        projection = pos[1]
+        focus_id = pos[2]
+    elif len(pos) > 3:
+        raise DigError("usage: body lens <rung> [projection] [focus_id] [--join <YYYY-MM-DD>]")
+
+    atlas = _live_atlas()
+    reading = cap_mod.read_capacities(atlas) if rung == "capacities" else None
+    past_snap = None
+    oid_records = None
+    if projection == "time":
+        snaps, _ = rm.load_bodies(reminiscence_body_path())
+        oid_records, _ = oid_mod.load(organ_ids_path())
+        if join_at:
+            past_snap = next(
+                (s for s in reversed(snaps) if s.episode == join_at or s.taken_at.startswith(join_at)),
+                None,
+            )
+        elif snaps:
+            past_snap = snaps[-1]
+            join_at = past_snap.taken_at
+    try:
+        spec = lens_mod.LensSpecV1(
+            rung=rung, projection=projection, focus_id=focus_id, at="now", join_at=join_at,
+        )
+        lens = lens_mod.build_lens(
+            atlas, spec, capacities=reading, past=past_snap,
+            id_space="carried", organ_id_records=oid_records,
+        )
+    except (lens_mod.LensError, ValueError) as exc:
+        raise DigError(str(exc)) from exc
+
+    slug = f"body-lens-{_file_name(rung)}-{_file_name(projection)}"
+    path = out.write(slug, json.loads(lens.model_dump_json()))
+
+    lines = [
+        f"body lens: {lens.spec.rung} / {lens.spec.projection}"
+        + (f" focus={lens.spec.focus_id}" if lens.spec.focus_id else "")
+        + f" (id_space={lens.id_space}, as_of={lens.atlas_as_of})",
+        f"nodes: {len(lens.nodes)}  edges: {len(lens.edges)}  unread: {len(lens.unread)}",
+    ]
+    if lens.unread:
+        lines.append("UNREAD: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.unread[:6]))
+    if lens.inferred_matches:
+        lines.append("inferred: " + ", ".join(
+            f"{m.past_id}->{m.now_id} (J={m.jaccard:.3f})" for m in lens.inferred_matches[:4]
+        ))
+    if lens.wired.get("born") or lens.wired.get("gone"):
+        lines.append(f"born: {len(lens.born)}  gone: {len(lens.gone)}")
+    if lens.note:
+        lines.append(lens.note)
+    for node in lens.nodes[:18]:
+        st = f" [{node.status}]" if node.status else ""
+        lines.append(f"  {node.id} ({node.kind}){st}")
+    if len(lens.nodes) > 18:
+        lines.append(f"  ... ({len(lens.nodes) - 18} more nodes in file)")
+    for edge in lens.edges[:8]:
+        lines.append(f"  {edge.id}")
+    if len(lens.edges) > 8:
+        lines.append(f"  ... ({len(lens.edges) - 8} more edges in file)")
+    lines.append(f"full json: {path}")
+    text = "\n".join(lines[:40])
+    if len(text) > 4000:
+        footer = f"\nfull json: {path}"
+        text = text[: 4000 - len(footer)] + footer
+    return text
 
 
 def cmd_body(arg: str | None, out: Out) -> str:
@@ -2166,6 +2282,11 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
                 if need_body:
                     rm.append(reminiscence_body_path(), rm.snapshot(atlas, rec.episode))
                     parts.append("body")
+                    try:
+                        from orion.body_atlas import cache as lens_cache
+                        lens_cache.write_cache(atlas, path=lens_cache.default_cache_path(home()), self_dir=home() / "self")
+                    except OSError:
+                        pass
                 if need_gaps:
                     wires_read, broadcast_n = _gap_wire_tells(reading)
                     rm.append(reminiscence_gaps_path(),
@@ -2849,6 +2970,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_history(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "history" and len(a) == 1:
             text = cmd_history(*_last_days(a[0]), out)
+        elif ns.command == "body" and a[:1] == ["lens"]:
+            text = cmd_body_lens(a[1:], out)
         elif ns.command == "body" and a[:1] == ["car"]:
             text = cmd_body_car(a[1:], out)
         elif ns.command == "body" and a[:1] == ["move"]:

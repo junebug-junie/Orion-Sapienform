@@ -1,0 +1,72 @@
+"""Tests for ``dig body lens`` (PR #5952 Patch 1 acceptance check #13)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from orion.body_atlas.model import (
+    AtlasSourcesV1, AtlasStatsV1, BodyAtlasV1, FlowV1, OrganV1, PartV1, SourceReadV1,
+)
+from orion.dig import __main__ as dig
+
+
+def _atlas() -> BodyAtlasV1:
+    parts = [
+        PartV1(part_id="part:host:athena", name="host:athena", kind="host", status="live", declared=True),
+        PartV1(part_id="part:orion-bus", name="orion-bus", kind="service", status="live", declared=True),
+        PartV1(part_id="part:orion-hub", name="orion-hub", kind="service", status="live", declared=True),
+    ]
+    return BodyAtlasV1(
+        as_of="2026-12-26T07:00:00+00:00",
+        sources=AtlasSourcesV1(
+            catalog_path="x", catalog_channels=1, live=True,
+            reads=[SourceReadV1(name="live:chroma", origin="live", status="unread", detail="refused")],
+        ),
+        parts=parts,
+        flows=[
+            FlowV1(source="part:orion-hub", target="part:orion-bus", weight=5.0,
+                   evidence=["observed_publish"], relation="signals"),
+            FlowV1(source="part:orion-bus", target="part:host:athena", weight=1.0,
+                   evidence=["observed_placement"], relation="runs_on"),
+        ],
+        organs=[OrganV1(organ_id="organ:1234567890", member_hash="organ:0000000000",
+                        members=["part:orion-bus", "part:orion-hub"], hub="part:orion-bus",
+                        internal_weight=1.0, external_weight=0.2, name="should-stay-hidden")],
+        organ_flows=[],
+        stats=AtlasStatsV1(parts_total=3, parts_in_organs=2, hosts=1, transient_parts=0, flows=2,
+                           organs=1, singleton_organs=0, modularity=0.4, largest_organ_share=1.0),
+    )
+
+
+def test_dig_body_lens_writes_json_and_caps_printout(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(dig, "_live_atlas", lambda: _atlas())
+    out = dig.Out("2026-12-26")
+
+    text = dig.cmd_body_lens(["organs", "structure"], out)
+    assert len(text.splitlines()) <= 40
+    assert len(text) <= 4000
+    assert "organ:1234567890" in text
+    assert "UNREAD: live:chroma" in text
+    assert "should-stay-hidden" not in text
+    assert "full json:" in text
+
+    json_path = Path(text.splitlines()[-1].split("full json:", 1)[1].strip())
+    assert json_path.is_file()
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == "body_lens.v1"
+    assert payload["id_space"] == "carried"
+    assert "should-stay-hidden" not in json.dumps(payload)
+
+
+def test_dig_body_lens_refuses_invalid_pair(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(dig, "_live_atlas", lambda: _atlas())
+    out = dig.Out("2026-12-26")
+
+    with pytest.raises(dig.DigError, match="vsm on rung portrait"):
+        dig.cmd_body_lens(["portrait", "vsm"], out)
+    with pytest.raises(dig.DigError, match="unknown rung"):
+        dig.cmd_body_lens(["bogus"], out)

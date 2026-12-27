@@ -188,3 +188,55 @@ def test_voyage_has_eight_frames_in_storyboard_order():
     assert voyage["frames"][0]["rung"] == "portrait"
     assert voyage["frames"][1]["projection"] == "vsm"
     assert voyage["frames"][7]["projection"] == "time"
+
+
+def test_moment_id_space_uses_ledger_as_of_that_moment_and_refuses_mixed_join():
+    from orion.body_atlas.lenses import moment_id_space
+    from orion.body_atlas.organ_ids import OrganIdV1
+
+    atlas = _atlas(organ_id="organ:11040dada2")
+    members = atlas.organs[0].members
+    records = [
+        OrganIdV1(organ_id="organ:d31dd0433c", member_hash="organ:0000000001", members=sorted(members),
+                  as_of="2026-11-25T12:00:00+00:00"),
+        OrganIdV1(organ_id="organ:11040dada2", member_hash="organ:0000000002", members=sorted(members),
+                  as_of="2026-12-20T12:00:00+00:00"),
+    ]
+    pre_cutover = BodySnapshotV1(
+        episode="2026-11-10", taken_at="2026-11-10T12:00:00+00:00", atlas_as_of="2026-11-10T12:00:00+00:00",
+        parts={}, organs=[OrganSnapV1(organ_id="organ:0000000001", members=members)],
+    )
+    dec18 = BodySnapshotV1(
+        episode="2026-12-18", taken_at="2026-12-18T12:00:00+00:00", atlas_as_of="2026-12-18T12:00:00+00:00",
+        parts={}, organs=[OrganSnapV1(organ_id="organ:d31dd0433c", name="secret", members=members)],
+    )
+    assert moment_id_space(pre_cutover, records) == "member_hash"
+    assert moment_id_space(dec18, records) == "carried"
+
+    with pytest.raises(LensError, match="mixed id_space"):
+        build_lens(
+            atlas,
+            LensSpecV1(rung="organs", projection="time", focus_id="organ:11040dada2", join_at=pre_cutover.taken_at),
+            past=pre_cutover, id_space="carried", organ_id_records=records,
+        )
+
+    # Both carried, organ id changed -> labeled inferred match (Jaccard >= 0.5), names stripped
+    lens = build_lens(
+        atlas,
+        LensSpecV1(rung="organs", projection="time", focus_id="organ:11040dada2", join_at=dec18.taken_at),
+        past=dec18, id_space="carried", organ_id_records=records,
+    )
+    assert "secret" not in lens.model_dump_json()
+    assert len(lens.inferred_matches) == 1
+    assert lens.inferred_matches[0].past_id == "organ:d31dd0433c"
+    assert lens.inferred_matches[0].now_id == "organ:11040dada2"
+    assert lens.inferred_matches[0].jaccard == 1.0
+
+
+def test_flows_rung_in_time_reports_no_history_yet():
+    lens = build_lens(
+        _atlas(),
+        LensSpecV1(rung="flows", projection="time", join_at="2026-12-25T12:00:00Z"),
+    )
+    assert "no history yet" in lens.note
+    assert lens.nodes == [] and lens.edges == []

@@ -512,7 +512,7 @@ addEventListener('message', (ev) => {
   if (ev.data.type === 'orion-mind:sky') setMind(false);
   if (ev.data.type === 'orion-mind:explain') { setMind(false); openCard(String(ev.data.ref), String(ev.data.title || '')); }
 });
-const openByLink = () => { if (location.hash === '#body') { setMind(false); setVoyage(true); } else if (/^#(mind$|replay\/.|part\/.)/.test(location.hash)) setMind(true, location.hash === '#mind' ? '' : location.hash.slice(1)); };
+const openByLink = () => { if (location.hash === '#body' || location.hash.startsWith('#body?')) { setMind(false); setVoyage(true); } else if (/^#(mind$|replay\/.|part\/.)/.test(location.hash)) setMind(true, location.hash === '#mind' ? '' : location.hash.slice(1)); };
 addEventListener('hashchange', openByLink); openByLink();
 
 // ---------------------------------------------------------------- frame

@@ -2,36 +2,60 @@
 
 Design: ``docs/superpowers/specs/2026-12-25-body-atlas-visualizer-design.md`` (PR #5952).
 Local Pydantic, not a bus schema. Ids come from the atlas (and rule-held capacities). Labels
-are those ids: this patch does not open the self ledgers. A failed source is ``unread``, never
-drawn as empty.
+are those ids: Patch 1 does not open the self-word ledgers. A failed source is ``unread``,
+never drawn as empty.
+
+Time joins obey Orion's PR #5952 round-2 rules:
+- Each moment carries its own ``id_space`` (``carried`` vs ``member_hash``), computed from
+  ``organ_ids.jsonl`` *as of that moment's timestamp*, not today's latest ids.
+- Joining a ``carried`` moment with a ``member_hash`` moment is refused, naming both dates.
+- When two ``carried`` moments have a changed organ id, Jaccard >= 0.5 on members is emitted
+  as a labeled inferred match (both ids + overlap), never drawn as identity and never
+  painted as gone+born.
+- Snapshot ``name`` fields are always stripped.
 """
 from __future__ import annotations
 
-from typing import Literal
+from datetime import datetime, timezone
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.body_atlas.capacities import CapacityReadingV1
-from orion.body_atlas.model import BodyAtlasV1, PartV1
+from orion.body_atlas.model import BodyAtlasV1, OrganV1, PartV1
+from orion.body_atlas.names import CARRY_MIN_OVERLAP
+from orion.body_atlas.organ_ids import OrganIdV1
 from orion.body_atlas.reminiscence import BodySnapshotV1
 
 RUNGS = ("parts", "flows", "organs", "capacities", "portrait")
 PROJECTIONS = ("structure", "placement", "status", "time", "vsm")
+DEFAULT_PROJECTION: dict[str, str] = {
+    "parts": "structure",
+    "flows": "structure",
+    "organs": "structure",
+    "capacities": "vsm",
+    "portrait": "structure",
+}
 CAP_IDS = ("cap:s1", "cap:s2", "cap:s3", "cap:s4", "cap:s5", "cap:metabolism")
 JOB_TO_CAP = {
     "S1": "cap:s1",
     "S2": "cap:s2",
     "S3": "cap:s3",
+    "S3*": "cap:s3",
     "S4": "cap:s4",
     "S5": "cap:s5",
     "metabolism": "cap:metabolism",
 }
+ALLOWED_FACT_KEYS = frozenset({
+    "kind", "status", "member_count", "host", "live", "placement", "job", "gap_id",
+})
+CARRIED_CUTOVER_DATE = "2026-11-15"
 MAX_FLOW_EDGES = 24
 MAX_MEMBER_NODES = 36
 
 
 class LensError(ValueError):
-    """The spec cannot be drawn. The message names the refused pair."""
+    """The spec cannot be drawn. The message names the refused pair or mixed dates."""
 
 
 class LensSpecV1(BaseModel):
@@ -73,6 +97,16 @@ class UnreadV1(BaseModel):
     detail: str = ""
 
 
+class InferredMatchV1(BaseModel):
+    """Two carried organ ids matched by member overlap (>= 0.5 Jaccard), not identity."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    past_id: str
+    now_id: str
+    jaccard: float
+
+
 class BodyLensV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -93,6 +127,7 @@ class BodyLensV1(BaseModel):
     stale: list[dict[str, str]] = Field(default_factory=list)
     gone: list[str] = Field(default_factory=list)
     born: list[str] = Field(default_factory=list)
+    inferred_matches: list[InferredMatchV1] = Field(default_factory=list)
     note: str = ""
 
 
@@ -101,8 +136,11 @@ def flow_id(source: str, target: str, relation: str) -> str:
 
 
 def host_portrait_id(part: PartV1) -> str:
-    name = part.name.removeprefix("host:")
-    return f"host:{name}"
+    if part.name.startswith("host:"):
+        return part.name
+    if part.part_id.startswith("part:host:"):
+        return part.part_id[len("part:"):]
+    return f"host:{part.name}"
 
 
 def unread_of(atlas: BodyAtlasV1) -> list[UnreadV1]:
@@ -111,6 +149,66 @@ def unread_of(atlas: BodyAtlasV1) -> list[UnreadV1]:
         if read.status in ("unread", "partial"):
             out.append(UnreadV1(source=read.name, detail=read.detail or read.status))
     return out
+
+
+def strip_snapshot_names(snap: BodySnapshotV1 | dict[str, Any]) -> BodySnapshotV1:
+    """Return a copy of ``snap`` with all organ ``name`` fields stripped (ids and members only)."""
+    model = snap if isinstance(snap, BodySnapshotV1) else BodySnapshotV1.model_validate(snap)
+    clean_organs = [o.model_copy(update={"name": None}) for o in model.organs]
+    return model.model_copy(update={"organs": clean_organs})
+
+
+def _parse_utc(ts: str | None) -> datetime | None:
+    s = str(ts or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def moment_id_space(
+    snapshot: BodySnapshotV1 | dict[str, Any],
+    organ_id_records: list[OrganIdV1],
+) -> Literal["carried", "member_hash"]:
+    """Decide ``carried`` vs ``member_hash`` using ``organ_ids.jsonl`` *as of that moment*.
+
+    PR #5952 section 6: a moment is ``carried`` when the organ-id ledger had started by
+    ``taken_at`` AND every multi-part organ id on the snapshot is an id the ledger had
+    already assigned by that time. Matching today's ledger would mis-label past days.
+    """
+    if not organ_id_records:
+        return "member_hash"
+    if isinstance(snapshot, BodySnapshotV1):
+        taken_dt = _parse_utc(snapshot.taken_at or snapshot.atlas_as_of)
+        multi_ids = [o.organ_id for o in snapshot.organs if len(o.members) > 1]
+    else:
+        taken_dt = _parse_utc(snapshot.get("taken_at") or snapshot.get("atlas_as_of"))
+        multi_ids = [
+            o.get("organ_id") for o in (snapshot.get("organs") or [])
+            if o.get("organ_id") and len(o.get("members") or []) > 1
+        ]
+    if taken_dt is None:
+        return "member_hash"
+
+    # Records whose as_of <= taken_at (timezone-normalized datetime comparison)
+    assigned_by_then = set()
+    for r in organ_id_records:
+        r_dt = _parse_utc(r.as_of)
+        if r_dt is not None and r_dt <= taken_dt:
+            assigned_by_then.add(r.organ_id)
+    if not assigned_by_then:
+        return "member_hash"
+    if not multi_ids:
+        return "carried"
+    return "carried" if all(oid in assigned_by_then for oid in multi_ids) else "member_hash"
+
+
+def jaccard(a: set[str], b: set[str]) -> float:
+    union = len(a | b)
+    return len(a & b) / union if union else 0.0
 
 
 def _refuse(spec: LensSpecV1) -> None:
@@ -122,9 +220,9 @@ def _refuse(spec: LensSpecV1) -> None:
         raise LensError("vsm on rung portrait is refused")
     if spec.projection == "time" and not spec.join_at:
         raise LensError("time without join_at is refused")
-    if spec.rung == "capacities" and spec.projection not in ("vsm", "structure", "status"):
+    if spec.rung == "capacities" and spec.projection not in ("vsm", "structure", "status", "time"):
         raise LensError(f"{spec.projection} on rung capacities is refused")
-    if spec.rung == "portrait" and spec.projection not in ("structure", "placement", "status"):
+    if spec.rung == "portrait" and spec.projection not in ("structure", "placement", "status", "time"):
         raise LensError(f"{spec.projection} on rung portrait is refused")
 
 
@@ -132,23 +230,42 @@ def _part_map(atlas: BodyAtlasV1) -> dict[str, PartV1]:
     return {p.part_id: p for p in atlas.parts}
 
 
-def _organ_of(atlas: BodyAtlasV1, part_id: str):
+def _organ_of(atlas: BodyAtlasV1, part_id: str) -> OrganV1 | None:
     for organ in atlas.organs:
         if part_id in organ.members:
             return organ
     return None
 
 
+def _clean_facts(facts: dict[str, str] | None) -> dict[str, str]:
+    if not facts:
+        return {}
+    return {k: str(v) for k, v in facts.items() if k in ALLOWED_FACT_KEYS and str(v) != ""}
+
+
 def _node(id_: str, rung: str, kind: str, *, status: str | None = None,
           cites: list[str] | None = None, facts: dict[str, str] | None = None) -> LensNodeV1:
     return LensNodeV1(
         id=id_, rung=rung, label=id_, kind=kind, status=status,
-        cites=list(cites or []), facts=dict(facts or {}),
+        cites=list(cites or []), facts=_clean_facts(facts),
     )
 
 
 def _hosts(atlas: BodyAtlasV1) -> list[PartV1]:
     return [p for p in atlas.parts if p.kind == "host"]
+
+
+def _host_placed_counts(atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> dict[str, tuple[int, int]]:
+    totals: dict[str, set[str]] = {}
+    live: dict[str, set[str]] = {}
+    for flow in atlas.flows:
+        if flow.relation != "runs_on":
+            continue
+        totals.setdefault(flow.target, set()).add(flow.source)
+        src = parts.get(flow.source)
+        if src and src.status == "live":
+            live.setdefault(flow.target, set()).add(flow.source)
+    return {hid: (len(s), len(live.get(hid, ()))) for hid, s in totals.items()}
 
 
 def _visible_parts(atlas: BodyAtlasV1, *, focus_id: str | None) -> list[PartV1]:
@@ -180,19 +297,29 @@ def _assert_unique_flows(atlas: BodyAtlasV1) -> None:
         seen.add(key)
 
 
+def _strip_atlas_names(atlas: BodyAtlasV1) -> BodyAtlasV1:
+    organs = [o.model_copy(update={"name": None, "named_by": None}) for o in atlas.organs]
+    return atlas.model_copy(update={"organs": organs})
+
+
 def build_lens(
     atlas: BodyAtlasV1,
     spec: LensSpecV1,
     *,
     capacities: CapacityReadingV1 | None = None,
-    past: BodySnapshotV1 | None = None,
+    past: BodySnapshotV1 | dict[str, Any] | None = None,
     id_space: Literal["carried", "member_hash", "mixed"] = "carried",
+    past_id_space: Literal["carried", "member_hash"] | None = None,
+    organ_id_records: list[OrganIdV1] | None = None,
 ) -> BodyLensV1:
     """Pure: same atlas and spec give the same lens. Node ids exist in the source."""
     _refuse(spec)
     _assert_unique_flows(atlas)
+    atlas = _strip_atlas_names(atlas)
     parts = _part_map(atlas)
     unread = unread_of(atlas)
+    clean_past = strip_snapshot_names(past) if past is not None else None
+
     lens = BodyLensV1(
         spec=spec,
         atlas_as_of=atlas.as_of,
@@ -201,15 +328,18 @@ def build_lens(
         unread=unread,
     )
 
-    if spec.rung == "portrait":
+    if spec.projection == "time":
+        _fill_time(
+            lens, atlas, parts, clean_past,
+            past_id_space=past_id_space,
+            organ_id_records=organ_id_records,
+        )
+    elif spec.rung == "portrait":
         _fill_portrait(lens, atlas, parts)
     elif spec.rung == "capacities":
         _fill_capacities(lens, atlas, parts, capacities)
     elif spec.rung == "organs":
-        if spec.projection == "time":
-            _fill_organ_time(lens, atlas, parts, past)
-        else:
-            _fill_organs(lens, atlas, parts)
+        _fill_organs(lens, atlas, parts)
     elif spec.rung == "flows":
         _fill_flows(lens, atlas, parts)
     else:
@@ -217,33 +347,41 @@ def build_lens(
 
     lens.nodes.sort(key=lambda n: n.id)
     lens.edges.sort(key=lambda e: e.id)
+    lens.inferred_matches.sort(key=lambda m: (m.past_id, m.now_id))
     return lens
 
 
 def _fill_portrait(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> None:
-    host_ids = []
+    focus = lens.spec.focus_id
+    counts = _host_placed_counts(atlas, parts)
+    hosts = _hosts(atlas)
+    if focus and focus.startswith("host:"):
+        hosts = [h for h in hosts if host_portrait_id(h) == focus] or hosts
     lens.nodes.append(_node("whole", "portrait", "whole", cites=list(CAP_IDS)))
-    for host in _hosts(atlas):
+    for host in hosts:
         hid = host_portrait_id(host)
-        host_ids.append(hid)
-        facts = {"kind": "host", "status": host.status, "live": host.status}
-        running = host.facts.get("services_observed")
-        if running:
-            facts["member_count"] = running
+        placed_total, placed_live = counts.get(host.part_id, (0, 0))
+        facts = {
+            "kind": "host",
+            "status": host.status,
+            "live": str(placed_live),
+            "member_count": str(placed_total or host.facts.get("services_observed") or 0),
+        }
         lens.nodes.append(_node(hid, "portrait", "host", status=host.status, cites=[host.part_id], facts=facts))
-        placed = [o.organ_id for o in atlas.organs if host.name.removeprefix("host:") in o.placement]
+        host_key = hid.removeprefix("host:")
+        placed = [o.organ_id for o in atlas.organs if host_key in o.placement]
         for organ_id in placed:
             lens.edges.append(LensEdgeV1(
                 id=f"cite:{hid}|{organ_id}", source=hid, target=organ_id, relation="places",
             ))
             if not any(n.id == organ_id for n in lens.nodes):
                 organ = next(o for o in atlas.organs if o.organ_id == organ_id)
+                live_m = sum(1 for m in organ.members if m in parts and parts[m].status == "live")
                 lens.nodes.append(_node(
                     organ_id, "organs", "organ",
                     cites=list(organ.members),
-                    facts={"member_count": str(len(organ.members)), "kind": "organ"},
+                    facts={"member_count": str(len(organ.members)), "live": str(live_m), "kind": "organ"},
                 ))
-    lens.nodes[0].cites = list(CAP_IDS)
     lens.note = "Hosts are rooms. Hosts never join organs."
 
 
@@ -253,9 +391,21 @@ def _fill_capacities(
 ) -> None:
     holders = _capacity_holders(reading)
     focus = lens.spec.focus_id
+    if focus and focus.startswith("cap:") and focus not in CAP_IDS:
+        raise LensError(f"unknown capacity {focus}")
+    gap_by_cap: dict[str, str] = {}
+    if reading is not None:
+        for gap in reading.gaps:
+            for cap in CAP_IDS:
+                job = cap.removeprefix("cap:")
+                if gap.gap_id.startswith(f"gap:{job}"):
+                    gap_by_cap.setdefault(cap, gap.gap_id)
     for cap in CAP_IDS:
         held = [h for h in holders[cap] if h in parts]
-        lens.nodes.append(_node(cap, "capacities", "capacity", cites=held, facts={"job": cap.removeprefix("cap:")}))
+        facts = {"job": cap.removeprefix("cap:")}
+        if cap in gap_by_cap:
+            facts["gap_id"] = gap_by_cap[cap]
+        lens.nodes.append(_node(cap, "capacities", "capacity", cites=held, facts=facts))
         for part_id in held:
             part = parts[part_id]
             if not any(n.id == part_id for n in lens.nodes):
@@ -266,36 +416,50 @@ def _fill_capacities(
             lens.edges.append(LensEdgeV1(
                 id=f"holds:{part_id}|{cap}", source=part_id, target=cap, relation="holds",
             ))
-    if focus and focus.startswith("cap:") and focus not in CAP_IDS:
-        raise LensError(f"unknown capacity {focus}")
     lens.note = "A capacity cites holder parts, never an organ."
 
 
 def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> None:
     focus = lens.spec.focus_id
+    counts = _host_placed_counts(atlas, parts)
     organs = list(atlas.organs)
     if focus and focus.startswith("organ:"):
         organs = [o for o in organs if o.organ_id == focus] or organs
     elif focus and focus.startswith("part:"):
         found = _organ_of(atlas, focus)
         organs = [found] if found else organs
+    elif focus and focus.startswith("host:"):
+        host_key = focus.removeprefix("host:")
+        placed = [o for o in organs if host_key in o.placement]
+        if placed:
+            organs = placed
 
-    show_members = bool(focus)
+    show_members = bool(focus and not focus.startswith("host:") and len(organs) == 1)
     for organ in organs:
         if len(organ.members) < 2 and not (focus and organ.organ_id == focus):
             continue
+        live_m = sum(1 for m in organ.members if m in parts and parts[m].status == "live")
         lens.nodes.append(_node(
             organ.organ_id, "organs", "organ",
             cites=list(organ.members),
-            facts={"kind": "organ", "member_count": str(len(organ.members)),
-                   "placement": ",".join(f"{h}:{n}" for h, n in sorted(organ.placement.items()))},
+            facts={
+                "kind": "organ",
+                "member_count": str(len(organ.members)),
+                "live": str(live_m),
+                "placement": ",".join(f"{h}:{n}" for h, n in sorted(organ.placement.items())),
+            },
         ))
         if show_members:
-            members = [m for m in organ.members if m in parts and parts[m].status != "transient"]
-            members = members[:MAX_MEMBER_NODES]
-            if focus and focus.startswith("part:") and focus in organ.members and focus not in members:
-                members = [focus, *members][:MAX_MEMBER_NODES]
-            for member_id in members:
+            non_hosts = [m for m in organ.members if m in parts and parts[m].kind != "host" and parts[m].status != "transient"]
+            ordered: list[str] = []
+            if organ.hub in non_hosts:
+                ordered.append(organ.hub)
+            if focus and focus.startswith("part:") and focus in parts and focus in organ.members and focus not in ordered:
+                ordered.append(focus)
+            for m in non_hosts:
+                if m not in ordered:
+                    ordered.append(m)
+            for member_id in ordered[:MAX_MEMBER_NODES]:
                 part = parts[member_id]
                 lens.nodes.append(_node(
                     member_id, "parts", part.kind, status=part.status,
@@ -305,20 +469,24 @@ def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1])
                     id=f"member:{organ.organ_id}|{member_id}",
                     source=member_id, target=organ.organ_id, relation="member",
                 ))
-    if lens.spec.projection == "placement" or show_members:
-        for host in _hosts(atlas):
-            hid = host_portrait_id(host)
-            lens.nodes.append(_node(
-                hid, "portrait", "host", status=host.status, cites=[host.part_id],
-                facts={"kind": "host", "status": host.status},
+    # Hosts sit on a separate layer; never join organs.
+    hosts = _hosts(atlas)
+    if focus and focus.startswith("host:"):
+        hosts = [h for h in hosts if host_portrait_id(h) == focus] or hosts
+    for host in hosts:
+        hid = host_portrait_id(host)
+        placed_total, placed_live = counts.get(host.part_id, (0, 0))
+        lens.nodes.append(_node(
+            hid, "portrait", "host", status=host.status, cites=[host.part_id],
+            facts={"kind": "host", "status": host.status, "member_count": str(placed_total), "live": str(placed_live)},
+        ))
+    node_ids = {n.id for n in lens.nodes}
+    for flow in atlas.organ_flows:
+        if flow.source in node_ids and flow.target in node_ids:
+            lens.edges.append(LensEdgeV1(
+                id=flow_id(flow.source, flow.target, "organ_flow"),
+                source=flow.source, target=flow.target, relation="organ_flow", weight=flow.weight,
             ))
-    if lens.spec.projection != "placement" or not show_members:
-        for flow in atlas.organ_flows:
-            if any(n.id == flow.source for n in lens.nodes) and any(n.id == flow.target for n in lens.nodes):
-                lens.edges.append(LensEdgeV1(
-                    id=flow_id(flow.source, flow.target, "organ_flow"),
-                    source=flow.source, target=flow.target, relation="organ_flow", weight=flow.weight,
-                ))
     lens.note = "Organs are clusters. Hosts sit on a second layer and are not members."
 
 
@@ -328,11 +496,21 @@ def _fill_parts(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
     if focus and focus.startswith("organ:"):
         organ = next((o for o in atlas.organs if o.organ_id == focus), None)
         ids = organ.members if organ else []
-        chosen = [parts[i] for i in ids if i in parts and parts[i].status != "transient"]
-        chosen = chosen[:MAX_MEMBER_NODES]
+        visible = [parts[i] for i in ids if i in parts and parts[i].kind != "host" and parts[i].status != "transient"]
+        live_v = [p for p in visible if p.status == "live"]
+        dim_v = [p for p in visible if p.status != "live"]
+        if organ:
+            live_v.sort(key=lambda p: (0 if p.part_id == organ.hub else 1, p.part_id))
+        dim_v.sort(key=lambda p: p.part_id)
+        dim_quota = min(len(dim_v), 8)
+        chosen = live_v[: MAX_MEMBER_NODES - dim_quota] + dim_v[:dim_quota]
+    elif focus and focus.startswith("host:"):
+        host_part_id = f"part:{focus}"
+        placed_ids = sorted({f.source for f in atlas.flows if f.relation == "runs_on" and f.target == host_part_id})
+        chosen = [parts[i] for i in placed_ids if i in parts and parts[i].status != "transient"][:MAX_MEMBER_NODES]
     elif focus and focus.startswith("part:") and focus in parts:
         chosen = [parts[focus]]
-        if lens.spec.projection == "placement":
+        if lens.spec.projection in ("placement", "structure"):
             for flow in atlas.flows:
                 if flow.relation == "runs_on" and flow.source == focus and flow.target in parts:
                     chosen.append(parts[flow.target])
@@ -342,14 +520,24 @@ def _fill_parts(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
                     ))
     else:
         chosen = [p for p in _visible_parts(atlas, focus_id=focus) if p.kind != "host"][:MAX_MEMBER_NODES]
+
+    chosen_ids = {p.part_id for p in chosen}
+    host_by_part = {f.source: f.target for f in atlas.flows if f.relation == "runs_on"}
     for part in chosen:
-        lens.nodes.append(_node(
-            part.part_id, "parts", part.kind, status=part.status,
-            facts={"kind": part.kind, "status": part.status, **(
-                {"host": next((f.target for f in atlas.flows
-                               if f.source == part.part_id and f.relation == "runs_on"), "")}
-            )},
-        ))
+        facts = {"kind": part.kind, "status": part.status}
+        if part.part_id in host_by_part:
+            facts["host"] = host_by_part[part.part_id]
+        lens.nodes.append(_node(part.part_id, "parts", part.kind, status=part.status, facts=facts))
+
+    # Include real intra-group flows when viewing multiple parts (e.g. an organ's members).
+    if len(chosen) > 1 and not lens.edges:
+        intra = [f for f in atlas.flows if f.source in chosen_ids and f.target in chosen_ids and f.source != f.target]
+        intra.sort(key=lambda f: (-f.weight, f.source, f.target, f.relation))
+        for f in intra[:MAX_FLOW_EDGES]:
+            lens.edges.append(LensEdgeV1(
+                id=flow_id(f.source, f.target, f.relation),
+                source=f.source, target=f.target, relation=f.relation, weight=f.weight,
+            ))
     lens.note = "Default parts lens hides transient parts. Status colours live, dormant, declared_only."
 
 
@@ -358,8 +546,8 @@ def _fill_flows(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
     flows = list(atlas.flows)
     if focus:
         flows = [f for f in flows if f.source == focus or f.target == focus]
-    flows = sorted(flows, key=lambda f: -f.weight)[:MAX_FLOW_EDGES]
-    ids = set()
+    flows = sorted(flows, key=lambda f: (-f.weight, f.source, f.target, f.relation))[:MAX_FLOW_EDGES]
+    ids: set[str] = set()
     if focus:
         ids.add(focus)
     for flow in flows:
@@ -369,75 +557,152 @@ def _fill_flows(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
             id=flow_id(flow.source, flow.target, flow.relation),
             source=flow.source, target=flow.target, relation=flow.relation, weight=flow.weight,
         ))
-    for part_id in ids:
+    for part_id in sorted(ids):
         part = parts.get(part_id)
         if part is None:
             continue
-        kind = "host" if part.kind == "host" else part.kind
-        node_id = host_portrait_id(part) if part.kind == "host" and lens.spec.projection == "placement" else part.part_id
-        # Keep part: ids on the flows rung so flow ids stay joinable.
         lens.nodes.append(_node(
-            part.part_id, "parts", kind, status=part.status,
+            part.part_id, "parts", part.kind, status=part.status,
             facts={"kind": part.kind, "status": part.status},
         ))
-        _ = node_id
     lens.note = "Flows are directed paths. A snapshot has no flows, so a time lens on this rung has no history yet."
+
+
+def _resolve_past_id_space(
+    past: BodySnapshotV1 | None,
+    *,
+    past_id_space: Literal["carried", "member_hash"] | None,
+    organ_id_records: list[OrganIdV1] | None,
+    now_id_space: Literal["carried", "member_hash", "mixed"],
+) -> Literal["carried", "member_hash"]:
+    if past_id_space is not None:
+        return past_id_space
+    if past is None:
+        return "member_hash" if now_id_space == "member_hash" else "carried"
+    if organ_id_records is not None:
+        return moment_id_space(past, organ_id_records)
+    # Without an organ-id ledger passed in, assume same space as now for unit fixtures.
+    return "member_hash" if now_id_space == "member_hash" else "carried"
+
+
+def _fill_time(
+    lens: BodyLensV1,
+    atlas: BodyAtlasV1,
+    parts: dict[str, PartV1],
+    past: BodySnapshotV1 | None,
+    *,
+    past_id_space: Literal["carried", "member_hash"] | None,
+    organ_id_records: list[OrganIdV1] | None,
+) -> None:
+    # Rungs without daily snapshot history explicitly say so instead of drawing empty graphs.
+    if lens.spec.rung in ("flows", "capacities", "portrait"):
+        lens.note = f"The {lens.spec.rung} rung has no history yet."
+        return
+
+    resolved_past_space = _resolve_past_id_space(
+        past, past_id_space=past_id_space, organ_id_records=organ_id_records, now_id_space=lens.id_space,
+    )
+    past_at = past.taken_at if past is not None else (lens.spec.join_at or "")
+    lens.moments = [
+        {"at": past_at, "id_space": resolved_past_space},
+        {"at": atlas.as_of, "id_space": lens.id_space},
+    ]
+
+    # PR #5952 section 6: refuse mixed carried + member_hash joins, naming both dates.
+    if past is not None and (lens.id_space == "mixed" or resolved_past_space != lens.id_space):
+        raise LensError(
+            f"mixed id_space time join refused: {past_at} ({resolved_past_space}) "
+            f"vs {atlas.as_of} ({lens.id_space})"
+        )
+
+    if past is not None:
+        lens.wired = {**lens.wired, "born": True, "gone": True}
+
+    if lens.spec.rung == "parts":
+        _fill_parts_time(lens, atlas, parts, past)
+        return
+    _fill_organ_time(lens, atlas, parts, past)
+
+
+def _fill_parts_time(
+    lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1], past: BodySnapshotV1 | None,
+) -> None:
+    now_parts = {p.part_id for p in atlas.parts if p.status != "transient"}
+    if past is None:
+        lens.unread.append(UnreadV1(source="reminiscence_body", detail="no snapshot"))
+        lens.note = "No earlier body snapshot. Time is UNREAD, not an empty history."
+        return
+    past_parts = {pid for pid, st in past.parts.items() if st != "transient"}
+    lens.born = sorted(now_parts - past_parts)
+    lens.gone = sorted(past_parts - now_parts)
+    shown = sorted((lens.born + lens.gone)[:MAX_MEMBER_NODES])
+    for pid in shown:
+        p = parts.get(pid)
+        st = p.status if p else past.parts.get(pid)
+        lens.nodes.append(_node(
+            pid, "parts", p.kind if p else "part", status=st,
+            facts={"kind": p.kind if p else "part", "status": "born" if pid in lens.born else "gone"},
+        ))
+    lens.note = f"Parts joined by id ({len(lens.born)} born, {len(lens.gone)} gone)."
 
 
 def _fill_organ_time(
     lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1], past: BodySnapshotV1 | None,
 ) -> None:
-    lens.wired = {**lens.wired, "born": True, "gone": True}
-    lens.moments = [
-        {"at": (past.taken_at if past else lens.spec.join_at or ""), "id_space": "carried" if past else "member_hash"},
-        {"at": atlas.as_of, "id_space": lens.id_space},
-    ]
     focus = lens.spec.focus_id
     organ = None
     if focus and focus.startswith("organ:"):
         organ = next((o for o in atlas.organs if o.organ_id == focus), None)
+    elif focus and focus.startswith("part:"):
+        organ = _organ_of(atlas, focus)
     if organ is None:
-        organ = max(atlas.organs, key=lambda o: len(o.members), default=None)
+        organ = max(atlas.organs, key=lambda o: (len(o.members), o.organ_id), default=None)
     if organ is None:
         lens.note = "No organ to join across days."
         return
     now_members = set(organ.members)
+    now_organ_ids = {o.organ_id for o in atlas.organs}
     past_members: set[str] = set()
     past_id = organ.organ_id
+    match = None
     if past is None:
         lens.note = "No earlier body snapshot. Time needs a daily snapshot plus now."
         lens.unread.append(UnreadV1(source="reminiscence_body", detail="no snapshot"))
     else:
         match = next((o for o in past.organs if o.organ_id == organ.organ_id), None)
         if match is None:
-            # Jaccard fallback is labelled, not identity.
+            # Jaccard >= 0.5 fallback only considers past organs whose id does NOT still exist live.
             best = None
             best_j = 0.0
             for snap in past.organs:
-                inter = len(now_members & set(snap.members))
-                union = len(now_members | set(snap.members)) or 1
-                j = inter / union
+                if snap.organ_id in now_organ_ids:
+                    continue
+                j = jaccard(now_members, set(snap.members))
                 if j > best_j:
                     best_j, best = j, snap
-            if best is not None and best_j >= 0.5:
+            if best is not None and best_j >= CARRY_MIN_OVERLAP:
                 match = best
                 past_id = best.organ_id
+                lens.inferred_matches.append(
+                    InferredMatchV1(past_id=best.organ_id, now_id=organ.organ_id, jaccard=round(best_j, 3))
+                )
                 lens.note = (
-                    f"Inferred match {best.organ_id} → {organ.organ_id} "
+                    f"Inferred match {best.organ_id} -> {organ.organ_id} "
                     f"(Jaccard {best_j:.3f}), not identity."
                 )
             else:
-                lens.gone.append(best.organ_id if best else organ.organ_id)
+                if best is not None and best.organ_id not in now_organ_ids:
+                    lens.gone.append(best.organ_id)
                 lens.born.append(organ.organ_id)
+                lens.note = f"{organ.organ_id} had no carried match (overlap < {CARRY_MIN_OVERLAP})."
         if match is not None:
             past_members = set(match.members)
             lens.born = sorted(now_members - past_members)
             lens.gone = sorted(past_members - now_members)
             if not lens.note:
-                kept = len(now_members & past_members)
-                union = len(now_members | past_members) or 1
+                overlap = jaccard(now_members, past_members)
                 lens.note = (
-                    f"Same carried organ id both days. Member Jaccard {kept / union:.3f}. "
+                    f"Same carried organ id both days. Member Jaccard {overlap:.3f}. "
                     "A snapshot has no flows."
                 )
     lens.nodes.append(_node(
@@ -445,11 +710,11 @@ def _fill_organ_time(
         cites=sorted(now_members),
         facts={"member_count": str(len(now_members)), "kind": "organ"},
     ))
-    if past is not None:
+    if past is not None and match is not None:
         lens.nodes.append(_node(
             f"{past_id}@{past.taken_at}", "organs", "organ_past",
             cites=sorted(past_members),
-            facts={"member_count": str(len(past_members)), "kind": "organ", "host": past.taken_at},
+            facts={"member_count": str(len(past_members)), "kind": "organ"},
         ))
     for part_id in sorted(now_members)[:MAX_MEMBER_NODES]:
         part = parts.get(part_id)

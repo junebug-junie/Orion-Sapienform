@@ -51,6 +51,33 @@ body.voyage-on .hud, body.voyage-on .label, body.voyage-on #card, body.voyage-on
 #voyagePane #bavSchematic { position: absolute; inset: 0; overflow: hidden; display: none; }
 #voyagePane #bavTimeView { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: space-between; padding: 58px 28px 64px; box-sizing: border-box; gap: 14px; pointer-events: none; }
 #voyagePane .bav-top-bar { position: fixed; z-index: 14; top: calc(env(safe-area-inset-top, 0px) + 14px); left: 18px; right: 18px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
+#voyagePane .bav-top-left { pointer-events: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+#voyagePane .bav-back-btn { background: rgba(14, 18, 28, 0.86); color: #dce6f8; border: 1px solid rgba(156, 200, 255, 0.35); border-radius: 999px; padding: 5px 12px; font: 500 11px var(--f-mono); cursor: pointer; backdrop-filter: blur(8px); }
+#voyagePane .bav-back-btn:hover { border-color: rgba(156, 200, 255, 0.78); color: #ffffff; }
+#voyagePane .bav-back-btn[hidden] { display: none; }
+#voyagePane .bav-stale-banner { position: fixed; z-index: 14; top: 52px; left: 50%; transform: translateX(-50%); max-width: min(760px, calc(100vw - 40px)); padding: 6px 16px; border-radius: 999px; border: 1px solid rgba(224, 150, 36, 0.65); background: rgba(30, 20, 6, 0.9); color: #f5b342; font: 500 11.5px var(--f-mono); letter-spacing: 0.02em; text-align: center; pointer-events: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#voyagePane .bav-stale-banner[hidden] { display: none; }
+#voyagePane.has-stale-banner .bav-title-pill, #voyagePane.has-stale-banner .bav-hairline-top { top: 94px; }
+#voyagePane.has-stale-banner #bavTimeView { padding-top: 96px; }
+#voyagePane .bav-pill-btn:disabled { opacity: 0.34; cursor: not-allowed; }
+#voyagePane .bav-parts-diff { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 300px; font: 400 12px var(--f-mono); }
+#voyagePane .bav-parts-diff-item { padding: 4px 8px; border-radius: 5px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1); }
+#voyagePane .bav-parts-diff-item.is-born { border-color: rgba(76, 232, 120, 0.45); color: #64f08d; }
+#voyagePane .bav-parts-diff-item.is-gone { border-color: rgba(255, 107, 107, 0.45); color: #ff8585; }
+#voyagePane .bav-lens-bar { position: fixed; z-index: 15; top: 52px; right: 18px; width: min(340px, calc(100vw - 36px)); background: rgba(8, 10, 15, 0.95); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(12px); font: 400 11px var(--f-mono); color: #cfd7e6; }
+#voyagePane .bav-lens-bar[hidden] { display: none; }
+#voyagePane .bav-lens-group { margin-bottom: 10px; }
+#voyagePane .bav-lens-group:last-child { margin-bottom: 0; }
+#voyagePane .bav-lens-group-title { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: #7e8799; margin-bottom: 6px; }
+#voyagePane .bav-pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+#voyagePane .bav-pill-btn { background: rgba(255, 255, 255, 0.04); color: #aeb8ca; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 999px; padding: 4px 9px; font: 500 11px var(--f-mono); cursor: pointer; }
+#voyagePane .bav-pill-btn:hover { color: #eef3ff; border-color: rgba(156, 200, 255, 0.45); }
+#voyagePane .bav-pill-btn[aria-pressed="true"] { background: #dfe7f7; color: #05070c; border-color: #dfe7f7; }
+#voyagePane .bav-lbl.is-clickable { pointer-events: auto; cursor: pointer; transition: color 0.15s, border-color 0.15s, transform 0.15s; }
+#voyagePane .bav-lbl.is-clickable:hover { color: #ffffff; border-color: rgba(156, 200, 255, 0.85); }
+#voyagePane .bav-inferred-badge { display: inline-block; margin-top: 8px; padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(90, 204, 240, 0.55); background: rgba(12, 34, 46, 0.72); color: #8de4ff; font: 500 11.5px var(--f-mono); }
+#voyagePane .bav-cutover-toggle { background: none; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 999px; color: #9ea7b8; font: 400 11px var(--f-mono); padding: 3px 10px; cursor: pointer; pointer-events: auto; }
+#voyagePane .bav-cutover-toggle:hover { color: #eef3ff; border-color: rgba(255, 255, 255, 0.4); }
 #voyagePane .bav-meta { pointer-events: auto; font: 400 11px var(--f-mono); color: #7e8799; letter-spacing: 0.03em; background: rgba(7, 9, 13, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 999px; padding: 5px 11px; backdrop-filter: blur(8px); max-width: min(36vw, 380px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #voyagePane .bav-tools { pointer-events: auto; display: flex; gap: 6px; align-items: center; }
 #voyagePane .bav-tool-btn { background: rgba(10, 13, 20, 0.78); color: #aeb7c9; border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 999px; padding: 5px 11px; font: 500 11px var(--f-mono); cursor: pointer; backdrop-filter: blur(8px); transition: border-color 0.2s, color 0.2s; }
@@ -114,8 +141,8 @@ body.voyage-on .hud, body.voyage-on .label, body.voyage-on #card, body.voyage-on
 #voyagePane .bav-time-sub .is-red { color: #ff6b6b; }
 #voyagePane .bav-time-banner { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-radius: 8px; border: 1px solid rgba(212, 62, 62, 0.52); background: rgba(110, 18, 22, 0.30); color: #f0655d; font: 500 14.5px var(--f-mono); letter-spacing: 0.02em; }
 #voyagePane .bav-time-banner svg { flex: none; }
-#voyagePane .bav-scrubber { pointer-events: auto; padding: 6px 8px 0; }
-#voyagePane .bav-scrub-track { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 8px 18px 2px; }
+#voyagePane .bav-scrubber { pointer-events: auto; padding: 6px 8px 0; overflow-x: auto; scrollbar-width: thin; }
+#voyagePane .bav-scrub-track { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 18px; min-width: max-content; width: 100%; box-sizing: border-box; padding: 8px 18px 2px; }
 #voyagePane .bav-scrub-track::before { content: ""; position: absolute; left: 24px; right: 24px; top: 18px; height: 1px; background: rgba(255, 255, 255, 0.34); z-index: 0; }
 #voyagePane .bav-scrub-stop { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; background: none; border: 0; padding: 0; cursor: pointer; color: #9ea6b5; font: 400 12px var(--f-mono); }
 #voyagePane .bav-scrub-stop .bav-pip { width: 10px; height: 10px; border-radius: 50%; background: #7f8694; border: 2px solid #06070a; transition: transform 0.15s, background 0.15s; }
@@ -199,7 +226,11 @@ h1 { margin: 0; font-family: var(--f-display); font-weight: 600; font-size: 26px
 body.embed #card { right: 12px; }
 body.embed #viewSwitch { left: auto; right: 12px; top: 8px; transform: none; }
 body.embed #voyagePane .bav-top-bar { top: calc(env(safe-area-inset-top, 0px) + 46px); }
-body.embed #voyagePane .bav-drawer { top: 84px; }
+body.embed #voyagePane .bav-drawer, body.embed #voyagePane .bav-lens-bar { top: 84px; }
+body.embed #voyagePane .bav-stale-banner { top: 84px; }
+body.embed #voyagePane .bav-title-pill, body.embed #voyagePane .bav-hairline-top { top: 86px; }
+body.embed #voyagePane.has-stale-banner .bav-title-pill, body.embed #voyagePane.has-stale-banner .bav-hairline-top { top: 124px; }
+body.embed #voyagePane.has-stale-banner #bavTimeView { padding-top: 126px; }
 body.embed #viewSwitch button { padding: 5px 9px; }
 body.embed #feed, body.embed #legend, body.embed #bar, body.embed .sub, body.embed #focus { display: none; }
 body.embed #top { top: 10px; left: 12px; }
@@ -229,11 +260,17 @@ body.embed .label { font-size: 10px; }
     <div id="bavOverlay"></div>
   </div>
   <div class="bav-top-bar">
-    <div class="bav-meta">Live atlas</div>
+    <div class="bav-top-left">
+      <button type="button" id="bavBackBtn" class="bav-back-btn" hidden aria-label="Climb back one step">← Back</button>
+      <div class="bav-meta">Live atlas</div>
+    </div>
     <div class="bav-tools">
+      <button type="button" id="bavLensBtn" class="bav-tool-btn" aria-expanded="false" aria-controls="bavLensBar">Lens</button>
       <button type="button" id="bavIdsBtn" class="bav-tool-btn" aria-expanded="false" aria-controls="bavDrawer">IDs &amp; lens</button>
     </div>
   </div>
+  <div id="bavStaleBanner" class="bav-stale-banner" hidden role="status"></div>
+  <aside id="bavLensBar" class="bav-lens-bar" hidden aria-label="Rung and projection controls"></aside>
   <aside id="bavDrawer" class="bav-drawer" hidden aria-label="Current lens ids and details"></aside>
   <div class="bav-dock">
     <button type="button" id="bavPrev" class="bav-step" aria-label="Previous lens">‹</button>
@@ -339,7 +376,7 @@ body.embed .label { font-size: 10px; }
   setTimeout(function () { if (!window.__skyStarted) showErr('Nothing started after 15 s. The 3D library or the feed did not load.'); }, 15000);
 </script>
 <script src="/static/js/inner-sky-core.js?v=5"></script>
-<script type="module" src="/static/js/body-voyage.js?v=2"></script>
-<script type="module" src="/static/js/inner-sky.js?v=7"></script>
+<script type="module" src="/static/js/body-voyage.js?v=3"></script>
+<script type="module" src="/static/js/inner-sky.js?v=8"></script>
 </body>
 </html>

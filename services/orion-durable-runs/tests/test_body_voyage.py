@@ -44,3 +44,17 @@ def test_missing_atlas_is_unread_not_empty_body(monkeypatch):
     assert payload["source"] == "unread"
     assert payload["frames"] == []
     assert payload["unread"][0]["source"] == "live_atlas"
+
+
+def test_refresh_body_lens_cache_writes_clean_cache_and_unread_receipt(monkeypatch, tmp_path):
+    monkeypatch.setattr(bv, "_cached_live_atlas", lambda: _atlas())
+    ok = bv.refresh_body_lens_cache(tmp_path / "body_lens", self_dir=tmp_path / "self")
+    assert ok.status == "ok"
+    cache_file = tmp_path / "body_lens" / "atlas_latest.json"
+    assert cache_file.is_file()
+    assert "must-not-leak" not in cache_file.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(bv, "_cached_live_atlas", lambda: None)
+    err = bv.refresh_body_lens_cache(tmp_path / "body_lens", self_dir=tmp_path / "self")
+    assert err.status == "unread"
+    assert err.atlas is not None  # preserves prior valid atlas with unread status

@@ -341,8 +341,6 @@ in through `World`, so the check runs the same in tests, the eval and the dig CL
   truth against an independent oracle, five mutations must each be caught; `--live` re-resolves every
   stored ref in the real ledger).
 
-## Lenses and the Inner Sky voyage
+## Lenses, cache, and the Inner Sky voyage (PR #5952)
 
-`lenses.py` builds `BodyLensV1`: one rung plus one projection, ids from the atlas. `voyage.py` walks
-the eight Inner Sky frames from a live carried atlas. Durable-runs serves that JSON at `GET /body-voyage`;
-Hub proxies it at `GET /api/inner-sky/body-voyage`. Labels are ids. Snapshot names stay stripped.
+`lenses.py` builds `BodyLensV1`: one rung plus one projection, ids from the atlas, per-moment `id_space` decided from `organ_ids.jsonl` as of that moment, refused mixed `carried`+`member_hash` joins, labeled Jaccard ≥ 0.5 inferred matches, and snapshot organ names stripped. `cache.py` writes and reads the structure-only cache at `$ORION_DIG_HOME/body_lens/atlas_latest.json` (36-hour staleness clock, atomic write, unread receipts). `voyage.py` walks the eight Inner Sky frames. `dig body lens` is Orion's CLI consumer; Hub reads only the cache file at `GET /api/inner-sky/body-voyage` and `GET /api/inner-sky/body-lens`. Eval: `evals/run_lens_eval.py`.

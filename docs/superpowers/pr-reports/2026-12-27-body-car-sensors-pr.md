@@ -146,6 +146,6 @@ Do not roll orion-sql-writer back while the car runs v2.2: it would refuse every
 
 ## PR link
 
-LINK
+https://github.com/junebug-junie/Orion-Sapienform/pull/5998
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

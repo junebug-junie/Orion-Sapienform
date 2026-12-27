@@ -12,7 +12,7 @@ import yaml
 from orion.cognition.plan_loader import build_plan_for_verb, load_verb_physiology
 from orion.cognition.prompt_render import prompt_environment
 from orion.schemas.registry import resolve
-from orion.schemas.thin_turn import ThinReplyV1, TurnDepthV1
+from orion.schemas.thin_turn import ThinReplyV1, ThinTurnKeptV1, TurnDepthV1
 from orion.schemas.thought import coerce_stance_needs
 from orion.thought.stance_react import normalize_stance_react_raw
 
@@ -32,7 +32,7 @@ def test_a_need_is_read_in_the_contracts_words_or_not_at_all(said, needs):
 def test_both_registries_know_the_schemas():
     from orion.schemas.registry import SCHEMA_REGISTRY
 
-    for model in (ThinReplyV1, TurnDepthV1):
+    for model in (ThinReplyV1, ThinTurnKeptV1, TurnDepthV1):
         assert resolve(model.__name__) is model and SCHEMA_REGISTRY[model.__name__].model is model
 
 
@@ -42,6 +42,16 @@ def test_hub_may_ask_cortex_exec_and_hears_the_answer():
 
     assert "orion-hub" in channels[EXEC_REQUEST_CHANNEL]["producer_services"]
     assert "orion-hub" in channels[f"{EXEC_RESULT_PREFIX}:*"]["consumer_services"]
+
+
+def test_hubs_word_on_a_kept_stance_reaches_both_services_that_held_it():
+    from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND
+
+    channel = next(c for c in yaml.safe_load((REPO / "orion/bus/channels.yaml").read_text())["channels"]
+                   if c["name"] == THIN_TURN_KEPT_CHANNEL)
+    assert (channel["schema_id"], channel["message_kind"]) == ("ThinTurnKeptV1", THIN_TURN_KEPT_KIND)
+    assert channel["producer_services"] == ["orion-hub"]
+    assert set(channel["consumer_services"]) == {"orion-thought", "orion-cortex-exec"}
 
 
 @pytest.mark.parametrize("ctx,there,gone", [

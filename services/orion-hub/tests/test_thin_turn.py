@@ -307,9 +307,9 @@ async def test_what_goes_wrong_is_left_to_the_unified_turn_with_no_trace(stance,
 @pytest.mark.asyncio
 async def test_a_stance_that_takes_too_long_is_not_waited_for(stance, monkeypatch):
     monkeypatch.setattr(thin, "THIN_STANCE_WAIT_SEC", 0.02)
-    stance.gate = asyncio.Event()
-    out = await _Door().run(_turn(), _Bus())
-    assert out.escalates and out.depth.reason == "stance_timeout"
+    stance.gate, bus = asyncio.Event(), _Bus()
+    out = await _Door().run(_turn(), bus)
+    assert out.escalates and out.depth.reason == "stance_timeout" and bus.published == []
 
 
 @pytest.mark.parametrize("who", ["stance", "reply"])
@@ -348,6 +348,19 @@ async def test_a_stop_while_the_deep_turn_is_being_set_up_starts_nothing(stance,
     bus, door = _Bus(), _Door()
     out = await door.run(_turn(), bus, stopped=lambda: bool(pressed))
     assert pressed and out.stopped and door.deep == [] and door.shown == [] and bus.rows() == []
+
+
+@pytest.mark.parametrize("no,by_reply", [(None, False), ("I would rather not.", True)])
+@pytest.mark.asyncio
+async def test_hub_says_once_which_stance_it_answered_with(stance, no, by_reply):
+    """orion-thought and cortex-exec store that stance as Orion's only then (orion/cognition/thin_turn_hold.py). The tests
+    above show that nothing at all is published for one that escalated, ran out of time or was stopped."""
+    bus = _Bus({"disposition": "refuse", "text": no} if by_reply else None)
+    await _Door().run(_turn(), bus)
+    [kept] = bus.sent("thin.turn.kept.v1")
+    assert kept == {"schema_version": "thin.turn.kept.v1", "correlation_id": MESSAGE_ID,
+                    "thin_correlation_id": stance.requests[0].correlation_id, "reply_refusal": no}
+    assert [c for c, e in bus.published if e.kind == "thin.turn.kept.v1"] == ["orion:thin_turn:kept"]
 
 
 @pytest.mark.asyncio
@@ -532,6 +545,30 @@ def test_she_can_go_on_talking_while_the_deep_turn_runs(fluid):
         assert model.finished == []
         model.finish("which bench?", "")
     fluid.run(scenario)
+
+
+def test_no_gpu_for_the_short_path_spends_no_attempt_of_the_durable_message(durable, stance, monkeypatch):  # noqa: F811
+    """The short path runs before the durable run is made. A thin stance that got no GPU leaves all its attempts."""
+    from orion.thought.stance_react import build_stance_react_failure_thought
+
+    monkeypatch.setattr(wh.settings, "HUB_THIN_TURN_DESK_ENABLED", True, raising=False)
+    stance.thought = build_stance_react_failure_thought(
+        correlation_id=MESSAGE_ID, session_id="s", reason="stance_react_failed: gpu_pool_unavailable")
+    stance.gate = asyncio.Event()
+
+    async def scenario(page, world):
+        page.send(_fluid("is the camera up?"))
+        await _until(lambda: stance.requests)
+        await _quiet()
+        assert world.briefs == [] and world.turns == [], "no run exists while the short path asks for its GPU"
+        stance.gate.set()
+        await _until(lambda: world.briefs)
+        brief = world.briefs[0]
+        assert brief.client_meta["turn_depth_reason"] == "stance_failed"
+        await world.attempt(1, {"type": "final", "llm_response": "It is up."})
+        await _until(lambda: "is the camera up?" in page.closed())
+        assert world.shown["shown_attempt"] == 1 and len(world.turns) == 1 and len(world.briefs) == 1
+    durable(scenario)
 
 
 def test_an_escalated_message_is_answered_by_the_unified_turn_as_before(fluid):

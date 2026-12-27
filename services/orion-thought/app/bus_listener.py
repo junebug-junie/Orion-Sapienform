@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.cognition.recall_query import cap_retrieval_query
+from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, hold, keep
 from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSubWatchdog
 
 from .rpc_health import fold_bus
@@ -33,6 +34,7 @@ from orion.schemas.stance_context_prepare import (
     StanceContextPrepareResultV1,
     stance_context_prepare_channel,
 )
+from orion.schemas.thin_turn import ThinTurnKeptV1
 from orion.schemas.thought import (
     AutonomySliceV1,
     GroundingCapsuleV1,
@@ -712,7 +714,11 @@ async def run_stance_react(
                     len(dc.rejected_unknown), dc.uncited_day_sentences)
     # Integration patch 7d: the arcs the cue showed and the ones the gate kept become chat's experience use.
     # Background and bounded: never adds wait to the turn, never fails it.
-    schedule_arc_use(request.correlation_id, day_cue, enriched.day_citations, request.turn_workflow)
+    if thin_turn:    # Hub may still throw this stance away: only a kept one used Orion's day
+        hold(request.correlation_id, "arc_use", lambda kept, _bus: schedule_arc_use(
+            kept.correlation_id, day_cue, enriched.day_citations, request.turn_workflow))
+    else:
+        schedule_arc_use(request.correlation_id, day_cue, enriched.day_citations, request.turn_workflow)
     capsule = _extract_grounding_capsule(exec_result)
     if capsule is not None:
         enriched = enriched.model_copy(update={"grounding_capsule": capsule})
@@ -758,6 +764,17 @@ def _log_stance_prepare_overlap(
     )
 
 
+async def _publish_kept_thought(
+    kept: ThinTurnKeptV1, bus: OrionBusAsync, thought: ThoughtEventV1, causality: list[str]
+) -> None:
+    changes: dict[str, Any] = {"correlation_id": kept.correlation_id}
+    if kept.reply_refusal:    # the short reply said no after the stance had said go on
+        changes |= {"disposition": "refuse", "disposition_reasons": [kept.reply_refusal]}
+    await bus.publish(settings.channel_thought_artifact, BaseEnvelope(
+        kind="thought.event.v1", source=_source(), correlation_id=_envelope_correlation_id(kept.correlation_id),
+        causality_chain=causality, payload=thought.model_copy(update=changes).model_dump(mode="json")))
+
+
 async def handle_stance_react_request(
     bus: OrionBusAsync,
     request: StanceReactRequestV1,
@@ -777,13 +794,19 @@ async def handle_stance_react_request(
         causality_chain=causality,
         payload=payload,
     )
+    # The artifact is Orion's decision to every reader. A thin turn may still throw its stance away and ask again, so
+    # that one waits for Hub's word (held before the reply goes out: Hub answers only after it).
+    thin_turn = is_thin_turn_route(request.llm_route)
+    if thin_turn:
+        hold(request.correlation_id, "thought_artifact", lambda kept, kept_bus: _publish_kept_thought(kept, kept_bus, thought, causality))
     await bus.publish(reply_to, envelope)
-    await bus.publish(settings.channel_thought_artifact, envelope)
+    if not thin_turn:
+        await bus.publish(settings.channel_thought_artifact, envelope)
     logger.info(
         "stance_react complete corr=%s reply=%s artifact=%s disposition=%s",
         corr,
         reply_to,
-        settings.channel_thought_artifact,
+        "held" if thin_turn else settings.channel_thought_artifact,
         thought.disposition,
     )
     return thought
@@ -844,7 +867,7 @@ async def run_bus_worker(stop_event: asyncio.Event | None = None) -> None:
         return
 
     channel = settings.channel_thought_request
-    channels = (channel, REVERIE_VISUAL_STEP_CHANNEL)
+    channels = (channel, REVERIE_VISUAL_STEP_CHANNEL, THIN_TURN_KEPT_CHANNEL)
     backoff_sec = 1.0
 
     while True:
@@ -936,6 +959,9 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
         return
 
     env = decoded.envelope
+    if env.kind == THIN_TURN_KEPT_KIND:
+        await keep(ThinTurnKeptV1.model_validate(env.payload), bus)
+        return
     reply_channel = env.reply_to or (env.payload or {}).get("reply_channel")
     if not reply_channel:
         logger.warning("missing reply_to corr=%s", env.correlation_id)

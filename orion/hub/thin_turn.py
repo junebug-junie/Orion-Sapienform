@@ -9,8 +9,9 @@ answers ``escalate``, runs the unified turn exactly as it did before this existe
 3. The ``thin_reply`` verb writes one or two sentences, or says no, or asks for the full turn.
 4. The door shows and speaks it. Then the turn is recorded once, with ``client_meta.turn_depth``.
 
-Nothing is shown, spoken or recorded before the path is settled, so an escalated turn leaves no trace here. Anything
-that fails, times out or is unclear escalates. Only a chosen refuse is Orion's no; a failed stance is not.
+Nothing is shown, spoken or recorded before the path is settled, so an escalated turn leaves no trace here. The two
+services that work on the stance hold what they would store as Orion's until ``_keep_stance`` says that it was answered with
+(orion/cognition/thin_turn_hold.py): one thrown away after an escalate, a timeout or a Stop never counts. Anything that fails, times out or is unclear escalates. Only a chosen refuse is Orion's no; a failed stance is not.
 This path has no motor and no entry in ``live_turns``, so it can not move the car.
 """
 
@@ -27,6 +28,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
 
+from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND
 from orion.harness.finalize import sensitive_turn_reason
 from orion.harness.prefix import format_recent_turns
 from orion.harness.repair import map_repair_pressure_contract
@@ -38,7 +40,7 @@ from orion.hub.cockpit_emit import begin_cockpit_timeline, emit_stance_hops, pub
 from orion.hub.turn_depth import depth_meta, turn_depth_hop
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
 from orion.schemas.thin_turn import (
-    ESCALATE, THIN_REPLY, THIN_REPLY_VERB, THIN_THEN_DEEP, ThinReplyV1, ThinSurface, TurnDepthV1,
+    ESCALATE, THIN_REPLY, THIN_REPLY_VERB, THIN_THEN_DEEP, ThinReplyV1, ThinSurface, ThinTurnKeptV1, TurnDepthV1,
 )
 from orion.schemas.thought import StanceReactRequestV1, ThoughtEventV1, refusal_words
 
@@ -333,6 +335,7 @@ async def run_thin_turn(
 
     outcome = ThinOutcome(decided(path, reason), frames=[{**frame, "turn_depth": path}], text=text)
     await show(outcome.frames, text)
+    await _keep_stance(turn, outcome, bus=bus, settings=settings)
     try:
         await _record(turn, outcome, state, bus=bus, settings=settings, send_hops=send_hops)
     except Exception:  # noqa: BLE001 -- she has the reply; what is missing is in the log
@@ -391,6 +394,21 @@ async def _record(turn: ThinTurn, outcome: ThinOutcome, state: _Thinking, *, bus
     await publish_cockpit_frames(bus, hops)
     if send_hops is not None:
         await send_hops(hops)
+
+
+async def _keep_stance(turn: ThinTurn, outcome: ThinOutcome, *, bus: Any, settings: Any) -> None:
+    """She has this answer, so the stance behind it is Orion's: orion-thought and cortex-exec now store what they held."""
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    kept = ThinTurnKeptV1(
+        correlation_id=turn.message_id, thin_correlation_id=_rpc_correlation_id(turn.message_id),
+        reply_refusal=outcome.text if outcome.depth.reason == "reply_refused" else None)
+    try:
+        await bus.publish(THIN_TURN_KEPT_CHANNEL, BaseEnvelope(
+            kind=THIN_TURN_KEPT_KIND, correlation_id=turn.message_id, payload=kept.model_dump(mode="json"),
+            source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME)))
+    except Exception:  # noqa: BLE001 -- the rest of the turn is still recorded
+        logger.warning("thin_turn_keep_not_sent corr=%s", turn.message_id, exc_info=True)
 
 
 async def _save_row(turn: ThinTurn, text: str, *, bus: Any, settings: Any, meta: dict[str, Any], refused: bool,

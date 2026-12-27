@@ -20,7 +20,7 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 ## What this changes
 
 - After a flash, every stretch of a roam also holds what the car's own sensors read, about 15 times a second. Orion can read it after one read grant.
-- Every stretch also says which firmware ran, and how many readings were kept, left out or damaged. So an empty one explains itself.
+- Every stretch (except one that a restart cut off) also says which firmware ran, and how many readings were kept, left out or damaged. So an empty one explains itself.
 - The planner is told which choice led the car into trouble. In the first roam it chose "right" four times into the same box.
 
 ## What this does not do
@@ -87,7 +87,7 @@ None.
 ## Tests run
 
 ```text
-services/orion-body-runtime (real firmware core in a simulator): 435 passed
+services/orion-body-runtime (real firmware core in a simulator): 440 passed
 services/orion-body-roam: 64 passed, 2 skipped (need a Postgres)
 orion/embodiment + tests/test_body_roam_contract.py + tests/test_agents_wiki.py: 371 passed
 sql-writer body roam tests: 24 passed, 12 skipped (need a Postgres; CI runs them)
@@ -106,9 +106,9 @@ No image was built.
 
 ## Review findings fixed
 
-- Finding (Orion, question 9): the planner guessed which choice led into trouble from its own copies of the Pi's timings. Code review had already found four wrong cases in that guess.
+- Finding (Orion, question 9): the planner guessed which choice led into trouble from its own copies of the Pi's timings. Code review had already found four wrong cases in that guess, and then three more in the first version of the fix (a hold or a dark frame in the middle of the trouble, a turn that had worked, a choice that had expired).
   - Fix: the Pi names the decision (`stuck_decision_id`). The guess is deleted.
-  - Evidence: `test_an_escape_names_the_decision_in_force_when_the_view_went_still`, `test_an_escape_from_turning_in_place_names_the_decision_that_led_there`, `test_the_choice_the_pi_names_is_marked_for_kev`
+  - Evidence: `test_an_escape_names_the_decision_in_force_when_the_view_went_still`, `test_an_escape_from_turning_in_place_names_the_decision_that_led_there`, `test_the_choice_the_pi_names_is_marked_for_kev`, and one test for each of the three
 - Finding (Orion, questions 3 and 6): readings past the cap vanished without a word, and only the first segment of a roam named the firmware.
   - Fix: the `senses` event on every segment.
   - Evidence: `test_sensor_readings_past_the_cap_are_left_out_and_the_segment_is_still_stored`, `test_every_segment_says_which_firmware_sent_its_readings_and_how_many_were_damaged`

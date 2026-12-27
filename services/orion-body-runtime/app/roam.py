@@ -526,9 +526,9 @@ class Run:
     escapes: int = 0
     segments_stored: int = 0
     # Which decision led the car into trouble (still view, or turning in place): the one in force when it began.
-    last_decision_id: Optional[str] = None     # of the newest steer, also after it expired
-    tick_decision_id: Optional[str] = None     # last_decision_id at the end of the last tick
+    tick_decision_id: Optional[str] = None     # of the steer in force at the end of the last tick
     in_trouble: bool = False
+    turning: bool = False                      # the trouble is a turn in place
     trouble_decision_id: Optional[str] = None
     stuck_decision_id: Optional[str] = None    # of the newest escape
     lines_sent: int = 0
@@ -931,19 +931,21 @@ class RoamDriver:
 
     @staticmethod
     def _note_trouble(r: Run, drive: Drive, shift_px: Optional[float]) -> None:
-        """Remember which decision was in force when the car's trouble began, for the escape that may follow. The
-        escape comes 1.5 to 5 s later, and a new decision can fall in between. What this tick sees happened under
-        the decision of the tick before."""
+        """Remember which decision was in force when the car's trouble (a still view, or turning in place) began, for
+        the escape that may follow 1.5 to 5 s later: a new decision can fall in between. What this tick sees happened
+        under the decision of the tick before. A hold or an escape does not end trouble: only a turn that opened the
+        floor does, or the car seen moving. r.phase is still the phase of the tick before."""
         if any(word == "escape" for word, _ in drive.events):
             r.stuck_decision_id = r.trouble_decision_id if r.in_trouble else r.tick_decision_id
-            r.in_trouble = False
-        else:
-            trouble = (r.reflex.still_since is not None or r.reflex.avoid_since is not None or drive.learned is not None
-                       or (r.in_trouble and shift_px is None and drive.phase == "cruising"))   # not measured: no news
-            if trouble and not r.in_trouble:
-                r.trouble_decision_id = r.tick_decision_id
-            r.in_trouble = trouble
-        r.tick_decision_id = r.last_decision_id
+            r.in_trouble, r.trouble_decision_id, r.turning = True, r.stuck_decision_id, False
+        elif drive.phase in ("cruising", "avoiding"):
+            if r.reflex.still_since is not None or r.reflex.avoid_since is not None or drive.learned is not None:
+                if not r.in_trouble:
+                    r.in_trouble, r.trouble_decision_id = True, r.tick_decision_id
+                r.turning = drive.phase == "avoiding"
+            elif r.turning or (r.phase == "cruising" and shift_px is not None and shift_px >= STALL_SHIFT_PX):
+                r.in_trouble = r.turning = False
+        r.tick_decision_id = r.steer.decision_id if r.steer is not None else None
 
     def on_ack(self, p: MotorAck) -> bool:
         r = self.run
@@ -1428,7 +1430,6 @@ class RoamDriver:
                 r.steer = Steer(bias=float(req.bias), pace=str(req.pace), received_wall=wall,
                                 expires_wall=wall + float(req.steer_ttl_s),
                                 expires_mono=now + float(req.steer_ttl_s), decision_id=req.decision_id)
-                r.last_decision_id = req.decision_id
                 r.seg.events.append([self._t_ms(r, now), "steer_applied", [round(r.steer.bias, 3), r.steer.pace]])
                 if req.decision_id and req.decision_id not in r.seg.decision_ids:
                     r.seg.decision_ids.append(req.decision_id)

@@ -481,6 +481,79 @@ def test_an_escape_from_turning_in_place_names_the_decision_that_led_there(rig):
     assert rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
 
 
+def boxed_in(rig, decision_id="d-into-the-corner") -> str:
+    roam_id = rig.start_roam()
+    rig.run(0.6)
+    steered(rig, roam_id, decision_id)
+    rig.run(0.6)
+    rig.fake.nav_free = [0.1] * 9
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "avoiding"
+    return roam_id
+
+
+def test_a_hold_in_the_middle_of_the_trouble_does_not_move_the_blame(rig):
+    roam_id = boxed_in(rig)
+    st = rig.roam_req("steer", chooser="planner", roam_id=roam_id, bias=0.0, pace="hold", steer_ttl_s=6.0,
+                      decision_id="d-hold")
+    assert st["accepted"]
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "holding"
+    steered(rig, roam_id, "d-after")
+    rig.run(5.0)
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
+
+
+def test_a_dark_flicker_in_the_middle_of_the_trouble_does_not_move_the_blame(rig):
+    roam_id = boxed_in(rig)
+    steered(rig, roam_id, "d-too-late")
+    rig.fake.nav_floor_seen = False
+    rig.run(0.4)
+    assert rig.rt.roam.run.phase == "holding"
+    rig.fake.nav_floor_seen = True
+    rig.run(5.0)
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
+
+
+def test_a_choice_that_came_during_an_escape_is_not_blamed_for_the_same_box(rig):
+    roam_id = boxed_in(rig)
+    while rig.rt.roam.run.phase != "escaping":
+        rig.run(0.1)
+    steered(rig, roam_id, "d-in-the-escape")
+    rig.run(6.0)
+    assert rig.rt.roam.run.escapes == 2 and rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
+
+
+def test_a_turn_that_opened_the_floor_ends_the_trouble(rig):
+    lease_id = rig.open_window(speed_ceiling=110)
+    roam_id = rig.start_roam(lease_id)
+    rig.run(0.6)
+    steered(rig, roam_id, "d-first")
+    rig.run(0.6)
+    free = rig.fake.nav_free
+    rig.fake.nav_free = [0.1] * 9
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "avoiding"
+    rig.fake.nav_free, rig.fake.nav_shift = free, None      # floor again, and the shift not measured for a moment
+    rig.run(0.8)
+    steered(rig, roam_id, "d-second")
+    rig.run(0.6)
+    rig.fake.nav_shift = 0.0
+    rig.run(2.5)
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_id"] == "d-second"
+
+
+def test_a_choice_that_expired_before_the_trouble_is_not_blamed(rig):
+    lease_id = rig.open_window(speed_ceiling=110)
+    roam_id = rig.start_roam(lease_id)
+    rig.run(0.6)
+    steered(rig, roam_id, "d-long-ago")
+    rig.run(8.0)
+    rig.fake.nav_shift = 0.0
+    rig.run(2.5)
+    assert rig.rt.roam.run.escapes == 1 and "stuck_decision_id" not in rig.statuses()[-1]
+
+
 def test_an_escape_with_no_steer_before_it_names_none(rig):
     lease_id = rig.open_window(speed_ceiling=110)
     rig.fake.nav_shift = 0.0

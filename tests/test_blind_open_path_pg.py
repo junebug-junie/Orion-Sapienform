@@ -1,0 +1,94 @@
+"""An open experiment's arm is left out of the live blind check by its one path, and nothing else is (issue #5249).
+
+The real sweep SQL runs against a real Postgres. A reader of the SQL text alone could not tell that a second arm in the same
+column still fails. Database: BLIND_ARM_GUARD_TEST_POSTGRES_URI (CI), else a throwaway local cluster, else skipped.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+
+psycopg2 = pytest.importorskip("psycopg2")
+
+from tests.test_blind_experiment_arms_sql import _exec, server  # noqa: E402,F401  (server: fixture)
+
+ROOT = Path(__file__).resolve().parents[1]
+OPEN = {"feeling_transitions": {"arm": "shown", "in_window": 2, "event_ids": ["e1"]}}
+NULL_CHARACTER = json.dumps(chr(0)).strip('"')  # as JSON writes it: json keeps it, jsonb refuses it
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location("blind_live_open_path", ROOT / "scripts/check_orion_readonly_blind_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture()
+def sweep(server):  # noqa: F811
+    """sweep(details) -> (findings, unswept): the live sweep over both run tables, holding these run records."""
+    admin = {**server, "dbname": f"open_path_{uuid.uuid4().hex[:10]}"}
+    _exec(server, f"CREATE DATABASE {admin['dbname']}")
+    _exec(admin, "CREATE TABLE public.durable_resource_events (payload jsonb, created_at timestamptz DEFAULT now());"
+                 "CREATE TABLE public.substrate_durable_run_state (detail json, updated_at timestamptz DEFAULT now())")
+    g = _gate()
+    cols = [("public.durable_resource_events", "payload", "created_at", "table", ""),
+            ("public.substrate_durable_run_state", "detail", "updated_at", "table", "")]
+
+    def section(sql, full=False):
+        try:
+            return True, [f"{k}|{n}" for k, n in _exec(admin, sql)]
+        except psycopg2.Error:
+            return False, []
+
+    def run(*details: str, full=False):
+        _exec(admin, "TRUNCATE public.durable_resource_events, public.substrate_durable_run_state")
+        for d in details:
+            _exec(admin, "INSERT INTO public.substrate_durable_run_state (detail) VALUES (%s)", (d,))
+            if NULL_CHARACTER not in d:
+                _exec(admin, "INSERT INTO public.durable_resource_events (payload) VALUES (%s)", (f'{{"detail": {d}}}',))
+        found, unswept, _rows, _retried = g.sweep(cols, section, full=full)
+        return found, unswept
+
+    yield run
+    _exec(server, f"DROP DATABASE {admin['dbname']} WITH (FORCE)")
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_the_open_arm_passes_and_plain_rows_are_still_read(sweep, full):
+    assert sweep(json.dumps(OPEN), json.dumps({"claims": 3}), "[]", "null", full=full) == ([], [])
+
+
+@pytest.mark.parametrize("other", [
+    {**OPEN, "arm": "treated"},                                                      # one level up
+    {**OPEN, "other": {"arm": "treated"}},                                           # the same key under another name
+    {**OPEN, "stored": json.dumps({"arm": "treated"})},                              # inside JSON stored as a string
+    {"feeling_transitions": {"arm": "shown", "curiosity_arm": "treated"}},           # beside the open one
+    {"feeling_transitions": {"in_window": 1, "inner": {"arm": "treated"}}},          # below the open path's parent
+    {"other": {"arm": "treated"}},                                                   # a row without the open path
+])
+def test_any_other_arm_in_the_same_column_still_fails(sweep, other):
+    found, unswept = sweep(json.dumps(other))
+    assert len(found) == 2 and not unswept, found
+
+
+def test_a_row_the_path_cannot_be_taken_out_of_is_unswept_never_clean(sweep):
+    odd = '{"feeling_transitions": {"arm": "shown"}, "x": "' + NULL_CHARACTER + '"}'
+    assert sweep(odd)[1] == ["public.substrate_durable_run_state.detail"]
+    assert sweep('{"feeling_transitions": [{"arm": "treated"}]}')[1] != []
+
+
+def test_a_blind_experiment_cannot_name_an_open_path():
+    reg = _gate().REGISTRY
+    assert "open_paths" not in reg.Experiment._fields
+    hidden, closed = reg.hidden_names(), reg.closed_columns()
+    for table, columns in reg.open_paths().items():
+        for column, paths in columns.items():
+            assert not closed.get(table, {}).get(column), f"{table}.{column} is blind"
+            for path in paths:
+                assert len(path) >= 2, f"{table}.{column}: name the object the arm sits in, not a bare key"
+                assert _gate()._shape_arm(path[-1]) and ".".join((column, *path)) not in hidden.get(table, ())

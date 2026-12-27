@@ -221,15 +221,12 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     if shown:
         payload["shown_to_juniper"] = shown
     related = [str(session)] if session else []
-    meta = _json(row.get("client_meta"))
-    path = {key: row.get(key) if row.get(key) is not None else (meta.get(key) if isinstance(meta, dict) else None)
-            for key in ("turn_depth", "parent_correlation_id", "revises_parent")}
-    parent = path["parent_correlation_id"]
-    if path["turn_depth"]:
-        payload["turn_depth"] = str(path["turn_depth"])
-    if path["turn_depth"] == "thin_then_deep" and parent and speaker == "orion":
+    depth, parent = row.get("turn_depth"), row.get("parent_correlation_id")
+    if depth:
+        payload["turn_depth"] = str(depth)
+    if depth == "thin_then_deep" and parent and speaker == "orion":
         payload["parent_correlation_id"] = str(parent)
-        revises = str(path["revises_parent"]).lower()
+        revises = str(row.get("revises_parent")).lower()
         if revises in ("true", "false"):
             payload["revises_parent"] = revises == "true"
         related.append(f"chat_turn:{parent}")

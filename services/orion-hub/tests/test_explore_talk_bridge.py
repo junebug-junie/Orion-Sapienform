@@ -1159,8 +1159,8 @@ def test_clock_line_registers_at_dispatch():
     runner = source[source.index("async def run_car_clock_line"):]
     runner = runner[: runner.index("def car_turn_running")]
     assert "register_line_at_send(correlation_id, lease_id=lease_id)" in runner
-    assert "_clock_will_tts = dispatch_tts_reply(" in runner
-    assert "if _clock_will_tts:" in runner
+    assert " will_tts = dispatch_tts_reply(" in runner
+    assert "if will_tts:" in runner
 
 
 def test_both_car_voice_lanes_pass_the_correlation_id():

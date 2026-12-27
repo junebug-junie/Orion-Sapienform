@@ -66,6 +66,22 @@ def lane_for_message(data: Dict[str, Any], *, unified_enabled: bool, parallel_en
 
 
 @dataclass(eq=False)
+class DeepTurn:
+    """The deeper turn behind a short reply (orion/hub/thin_turn.py): the same message, answered again by the unified turn."""
+
+    correlation_id: str
+    session_id: Any
+    text: str
+    continuity: List[Dict[str, Any]]
+    data: Dict[str, Any]
+    client_meta: Dict[str, Any]
+    # When her message came off the socket. A later one means she has moved on: the deeper reply is then only shown.
+    sent_at: str
+    # Her line in the connection's history, which both replies answer.
+    her_item: Dict[str, Any]
+
+
+@dataclass(eq=False)
 class LaneMessage:
     data: Dict[str, Any]
     client_turn_id: Optional[str] = None

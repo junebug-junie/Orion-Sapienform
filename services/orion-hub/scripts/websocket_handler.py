@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 from weakref import WeakKeyDictionary
@@ -56,6 +55,7 @@ from scripts.turn_lanes import (
     FLUID_MODE,
     STILL_ANSWERING_KEY,
     ConnectionLanes,
+    DeepTurn,
     Lane,
     LaneMessage,
     TurnSocket,
@@ -184,22 +184,6 @@ def _restored_line(history: List[Dict[str, Any]], brief: Any) -> Optional[Dict[s
                 if abs((datetime.fromisoformat(str(item.get("ts"))) - brief.sent_at).total_seconds()) < 2:
                     return item
     return None
-
-
-@dataclass(eq=False)
-class DeepTurn:
-    """The deeper turn behind a short reply (orion/hub/thin_turn.py): the same message, answered again by the unified turn."""
-
-    correlation_id: str
-    session_id: Any
-    text: str
-    continuity: List[Dict[str, Any]]
-    data: Dict[str, Any]
-    client_meta: Dict[str, Any]
-    # When her message came off the socket. A later one means she has moved on: the deeper reply is then only shown.
-    sent_at: str
-    # Her line in the connection's history, which both replies answer.
-    her_item: Dict[str, Any]
 
 
 def _seconds_since(sent_at: str) -> float:

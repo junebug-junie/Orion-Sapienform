@@ -146,7 +146,7 @@ car voice on the thin path (later patch)
 - **A second press while the first turn runs** starts its own turn beside it. Neither waits for the other in Hub. The second one knows that the first is still being answered. At the speaker the answers follow each other.
 - **The quiet clock** stops at her clip, stays stopped while the turn runs, and starts at the report that the answer played. The chime starts nothing.
 - **A no from Orion** is spoken at the car in their words.
-- **It takes minutes,** as any full turn does. If the turn window ends or the socket drops, the answer is only in her thread. 
+- **It takes minutes,** as any full turn does. If the turn window ends or the socket drops, the answer is only in her thread.
 - **A promise made there is held.** Hub's own stamp on the car's socket (`car_voice` or `typed`) lets the turn read and write the promise ledger, as a turn from a browser page does. It gives no other right: the rights over the car and over pursuits are asked of the live turn, which stays "at the car". Orion's own clock lines hold no promises. A client that names the stamp itself is not believed. Prime does not take such a promise on by itself yet: its hand-back still knows her chat only by the browser page.
 
 **Thin reply.** Inputs: transcript or clock prompt, last 4 turns, identity, a short stance brief, and a small recall slice if one can be had fast enough (Missing question 9). Output: one or two spoken sentences, or `refuse`, or `escalate`. The stance can still defer or refuse. A refuse is spoken as Orion's no. It is not rewritten into a helpful answer.

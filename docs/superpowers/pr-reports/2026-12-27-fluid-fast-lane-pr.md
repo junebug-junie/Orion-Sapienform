@@ -95,15 +95,17 @@ Hub's socket, turn lanes and pages. Stance and its prompt. Cortex verbs. The cha
 
 ```text
 On the final code, joined with main, 2026-12-27:
-orion-hub, whole folder: 7540 passed, 737 skipped, 2 failed. The 2 also fail on main:
+orion-hub, whole folder: 7638 passed, 747 skipped, 2 failed. The 2 also fail on main:
   test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
 Hub JavaScript, all files: 853 passed, 0 skipped
 orion-body-runtime, whole folder: 477 passed
-orion-thought, whole folder: 756 passed, 36 skipped
+orion-thought, whole folder: 788 passed, 36 skipped
 orion-cortex-exec, one file at a time (the whole folder does not collect, on main either): 11 files fail, the same 11 as on main
-hub_spoken_continuer on a real Postgres, also as Hub's own login: 3 passed. The read grant applies on it.
+On a real Postgres: hub_spoken_continuer, also as Hub's own login, 4 passed. The rows of a reply at the car, 4 passed.
+  The count of lost short-turn records, 1 passed; its query also ran on the live database with Orion's login (no short turn yet)
 Each new rule was taken out once, in a copy: its test failed (moves, aims and pursuits from the car, the
-thread, the open page, the held stance, the clock of the car's clients)
+thread, the open page, the held stance, the clock of the car's clients, the closed chime rows, her thread on the car's
+rows, the promise at the car, the lost records)
 
 Earlier in the branch, on the short path alone:
 orion-durable-runs 1932 passed, orion-sql-writer 1681 passed, orion-memory-consolidation 395 passed, orion-recall 821 passed

@@ -1,4 +1,5 @@
-"""Orion's pursuits: the only writer of the four orion_pursuit tables (design docs/superpowers/specs/2026-12-25-orion-pursuit-design.md).
+"""Orion's pursuits: the writer of the four orion_pursuit tables (design docs/superpowers/specs/2026-12-25-orion-pursuit-design.md).
+The next turn of one is app/pursuit_turns.py, which writes through this class and under the same lock.
 
 * ``act``: a choice (open, pick up, next, stop), sent by the cortex verb skills.pursuit.v1. Stored with its moment in one transaction, and
   only then filed as an act. A refusal stores nothing and says why.
@@ -21,6 +22,7 @@ import asyncio
 import json
 import logging
 import uuid
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
@@ -31,11 +33,13 @@ from psycopg import sql as pgsql
 from orion.experience_graph.refs import kind_spec, parse_ref
 from orion.grammar.publish import GRAMMAR_EVENT_CHANNEL
 from orion.pursuit.acts import act_events, act_id_for, files_an_act
+from orion.pursuit.promises import PROMISE_KIND, TurnPromises, act_ids, ended_turns, firm, parse_step_ref, turn_promises
 from orion.pursuit.trail import marked_turns, open_question, trail_text
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
 from orion.schemas.orion_pursuit import (
     ENDED_STATES, LIVE_STATES, MAX_OPEN, RESTING_STATES, WAIT_RECORD_PREFIX, OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1,
-    PursuitActRequestV1, PursuitAnswerV1, PursuitLeftRefV1, PursuitListV1, PursuitStepRequestV1, PursuitTrailV1, PursuitTurnEndV1,
+    PursuitActRequestV1, PursuitAnswerV1, PursuitLeftRefV1, PursuitListV1, PursuitOwedPromiseV1, PursuitPromisesV1, PursuitStepRequestV1,
+    PursuitTrailV1, PursuitTurnEndV1,
     names_a_person, new_pursuit_id,
 )
 from orion.schemas.orion_want import WAIT_NEXT_TOUCH
@@ -62,15 +66,21 @@ WHERE r.terminal IS NULL AND r.request->>'workflow' = %(workflow)s AND e.event =
 """
 # A chat row is stored when its turn ends, minutes after she wrote. So the message Orion was answering when they asked has a created_at later than
 # the question. When she sent it: the claim of the message (durable chat), or the turn's first cockpit stage. The asking turn never counts.
-JUNIPER_SAID_SQL = """
+SENT_AT = """least(c.created_at, (SELECT p.claimed_at AT TIME ZONE 'UTC' FROM chat_turn_path p WHERE p.chat_correlation_id = c.correlation_id),
+            (SELECT min(s.created_at) FROM cockpit_turn_sighting s WHERE s.correlation_id IN (c.correlation_id, c.reply_turn_id)))"""
+JUNIPER_SAID_SQL = f"""
 SELECT 1 AS y FROM chat_history_log c
 WHERE (c.correlation_id = ANY(%(ids)s::text[]) OR c.id = ANY(%(ids)s::text[]) OR c.reply_turn_id = ANY(%(ids)s::text[]))
   AND c.source = 'hub_orion' AND btrim(coalesce(c.prompt, '')) <> ''
   AND c.id IS DISTINCT FROM %(asked_in)s AND c.correlation_id IS DISTINCT FROM %(asked_in)s AND c.reply_turn_id IS DISTINCT FROM %(asked_in)s
-  AND least(c.created_at, (SELECT p.claimed_at AT TIME ZONE 'UTC' FROM chat_turn_path p WHERE p.chat_correlation_id = c.correlation_id),
-            (SELECT min(s.created_at) FROM cockpit_turn_sighting s WHERE s.correlation_id IN (c.correlation_id, c.reply_turn_id)))
+  AND {SENT_AT}
       > (%(since)s::timestamptz AT TIME ZONE 'UTC') LIMIT 1
 """
+# What Orion promised in a turn, as the turn's own record has it. Index: the primary key.
+PROMISES_SQL = """
+SELECT correlation_id AS turn_id, run_artifact->'reflection'->'promises_made' AS made FROM harness_turn_trace WHERE correlation_id = ANY(%(turns)s::text[])
+"""
+PROMISE_ACTS_SQL = "SELECT act_id, outcome_value, closed_at FROM grammar_acts WHERE act_id = ANY(%(ids)s::text[])"
 MISSING_ACTS_SQL = """
 SELECT m.*, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
 WHERE m.act_id IS NOT NULL AND m.at < %(before)s AND m.at > %(after)s
@@ -110,6 +120,7 @@ class Pursuits:
                  now: Callable[[], datetime] = _utc_now) -> None:
         self.pool, self.publish, self.turns_start, self.now = pool, publish, turns_start, now
         self.counts: dict[str, int] = {}
+        self.on_stopped: Callable[[str], None] = lambda pursuit_id: None     # app/pursuit_turns.py ends the turn that is running
         self.last_error: Optional[str] = None
         self.last_sweep_at: Optional[datetime] = None
 
@@ -128,6 +139,8 @@ class Pursuits:
         logger.info("pursuit_act op=%s status=%s pursuit=%s turn=%s", req.op, answer.status, answer.pursuit_id, req.turn_id)
         for moment, pursuit in filed:       # after the commit: an act never says "stored" of something that was rolled back
             await self._file(moment, pursuit.want_id, pursuit.parent_act_id)
+        if req.op == "stop" and answer.status == "stored":
+            self.on_stopped(str(req.pursuit_id))
         return answer
 
     async def _open(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
@@ -191,7 +204,7 @@ class Pursuits:
         if req.next != "let_go" and not (p.active_turn_id == turn and p.state in LIVE_STATES):
             raise Refused(f"this turn does not hold it. Pick it up first: dig pursue pick-up {p.pursuit_id}")
         if ending:
-            left = await self._left(conn, req.left_refs, req.seen_in_sandbox)
+            left = await self._left(conn, p, req.left_refs, req.seen_in_sandbox)
             p = await self._set(conn, p, **self._own_number(p, turn, now), state=ending, state_at=now, ended_at=now, next_kind=None, next_because=None, wake_at=None, wait_ref=None,
                                 due_seen_at=None, left_refs=[x.model_dump() for x in left])
             m = await self._moment(conn, p, ending, "orion", filed, because=req.because, turn_id=turn, at=now, left_refs=left)
@@ -209,8 +222,8 @@ class Pursuits:
                             wait_ref=req.wait_ref, due_seen_at=None)
         m = await self._moment(conn, p, "waiting", "orion", filed, because=req.because, turn_id=turn, at=now, next_kind=req.next, wake_at=p.wake_at,
                                wait_ref=req.wait_ref)
-        later = "" if self.turns_start() else (" It is stored, but turns do not start by themselves yet: that part is not switched on. "
-                                               "Until it is, a later turn can pick this up.")
+        later = "" if self.turns_start() else (" It is stored, but turns do not start by themselves now: that is switched off, or its loop has stopped. "
+                                               "Until it runs, a later turn can pick this up.")
         return self._stored(p, f"Stored: {req.next}.{later}", moment_id=m.moment_id)
 
     async def _stop(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
@@ -256,7 +269,7 @@ class Pursuits:
         for ref in [*req.refs, *([f"act:{req.act_id}"] if req.act_id else [])]:
             if ref.split(":", 1)[0] in CHAT_KINDS or ref.split(":", 1)[0] in SANDBOX_KINDS:
                 continue
-            status, why = await self._look(conn, ref, pursuit_id=p.pursuit_id)
+            status, why = await (self._look_promise(conn, ref) if ref.startswith(f"{PROMISE_KIND}:") else self._look(conn, ref, pursuit_id=p.pursuit_id))
             if status == "gone":
                 raise Refused(f"not on record: {why}. A record can take a few seconds to land")
         if req.kind == "broke_my_rule":
@@ -296,7 +309,8 @@ class Pursuits:
                 return None
             return await self._trail(conn, p, turn_id, whole=whole)
 
-    async def _trail(self, conn: Any, p: OrionPursuitV1, turn_id: Optional[str], *, whole: bool = False) -> PursuitTrailV1:
+    async def _trail(self, conn: Any, p: OrionPursuitV1, turn_id: Optional[str], *, whole: bool = False, took_in: bool = False) -> PursuitTrailV1:
+        """``took_in``: this turn was given more than the trail, and that may hold outside content."""
         moments, steps = await self._moments(conn, p.pursuit_id), await self._steps(conn, p.pursuit_id)
         marked = marked_turns(p, moments, steps)
         left_now = []
@@ -305,9 +319,23 @@ class Pursuits:
             left_now.append(PursuitLeftRefV1(ref=x.ref, status=status, checked_by="orion-durable-runs"))
         if turn_id:
             await conn.execute("INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, at) VALUES (%s, %s, %s, %s) ON CONFLICT (turn_id, pursuit_id)"
-                               " DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked", (turn_id, p.pursuit_id, bool(marked), self.now()))
-        text = trail_text(p, moments, steps, left_now=left_now, **({"limit": 10**9} if whole else {}))
-        return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text)
+                               " DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked", (turn_id, p.pursuit_id, took_in or bool(marked), self.now()))
+        owed = await self._promises(conn, moments, steps)
+        text = trail_text(p, moments, steps, left_now=left_now, promises=owed, **({"limit": 10**9} if whole else {}))
+        return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text,
+                              promises=PursuitPromisesV1(owed=[PursuitOwedPromiseV1(**asdict(x)) for x in owed.owed], unlisted=list(owed.unlisted), read=owed.read))
+
+    async def _promises(self, conn: Any, moments: Sequence[OrionPursuitMomentV1], steps: Sequence[OrionPursuitStepV1]) -> TurnPromises:
+        turns = ended_turns(moments)
+        if not turns:
+            return TurnPromises()
+        rows = await self._rows_or_none(conn, PROMISES_SQL, turns=list(turns))
+        made = {r["turn_id"]: r["made"] for r in rows or ()}
+        ids = act_ids(made)
+        acts = await self._rows_or_none(conn, PROMISE_ACTS_SQL, ids=ids) if ids else []
+        if rows is None or acts is None:        # without the acts a kept promise would read as owed
+            return TurnPromises(read=False)
+        return turn_promises(turns, made, {a["act_id"]: a for a in acts}, steps)
 
     async def listing(self, ended: int = 20) -> PursuitListV1:
         async with self.pool.connection() as conn:
@@ -336,9 +364,14 @@ class Pursuits:
             return []
         shown = await _rows(conn, "SELECT pursuit_id FROM orion_pursuit_trail_read WHERE turn_id = %(t)s AND marked ORDER BY pursuit_id", t=end.turn_id)
         sources = None if end.outside_sources is None else sorted({*end.outside_sources, *(f"trail:{r['pursuit_id']}" for r in shown)})
+        # A turn that started by itself can be tried again by its run. So this pursuit stays open, and app/pursuit_turns.py pauses it when the run is over.
+        runs = {r["pursuit_id"]: r for r in await _rows(
+            conn, "SELECT pursuit_id, run_id, ended_at FROM orion_pursuit_turn WHERE %(t)s = ANY(turn_ids)", t=end.turn_id)}
         for p in held:
-            await self._moment(conn, p, "turn_ended", "code", [], because=end.note, turn_id=end.turn_id, at=now, ran=end.ran, outside_sources=sources)
-            unsaid = p.state == "open"
+            run = runs.get(p.pursuit_id)
+            await self._moment(conn, p, "turn_ended", "code", [], because=end.note, turn_id=end.turn_id, at=now, ran=end.ran, outside_sources=sources,
+                               run_id=run["run_id"] if run else None, self_started=run is not None)
+            unsaid = p.state == "open" and (run is None or run["ended_at"] is not None)
             p = await self._set(conn, p, active_turn_id=None, active_since=None, **({"state": "paused", "state_at": now} if unsaid else {}))
             if unsaid:
                 await self._moment(conn, p, "paused", "code", [], because="the turn ended with no choice of what is next", turn_id=end.turn_id, at=now)
@@ -474,7 +507,10 @@ class Pursuits:
         if not any(w.want_id == want_id for w in held_wants(events)):
             raise Refused(f"{want_id} is not a want you hold now. Hold it first (dig want hold), or open the pursuit without it")
 
-    async def _left(self, conn: Any, refs: Sequence[str], seen: Sequence[str]) -> list[PursuitLeftRefV1]:
+    async def _left(self, conn: Any, p: OrionPursuitV1, refs: Sequence[str], seen: Sequence[str]) -> list[PursuitLeftRefV1]:
+        """A pursuit's own record is no work it left behind: a step of any trail, the pursuit itself, its moments and the acts of its choices.
+        An act that a step names as the try itself is work, and counts."""
+        own = {p.pursuit_id, p.opening_act_id, *(x for m in await self._moments(conn, p.pursuit_id) for x in (m.moment_id, m.act_id))} - {None}
         out = []
         for ref in refs:
             if ref.split(":", 1)[0] in SANDBOX_KINDS:
@@ -482,6 +518,9 @@ class Pursuits:
                     raise Refused(f"{ref} is not in your sandbox")
                 out.append(PursuitLeftRefV1(ref=ref, status="there", checked_by="dig"))
                 continue
+            if ref.split(":", 1)[0] == "step" or any(x in ref for x in own):
+                raise Refused(f"{ref} is a note or a choice on a trail, and not something this left behind. Name what exists apart from the trail, or end "
+                              "with no --left: then it is shown as told only, which is fine")
             status, why = await self._look(conn, ref)
             if status == "gone":
                 raise Refused(f"not on record: {why}. Name only what exists")
@@ -520,6 +559,14 @@ class Pursuits:
         except PgError as exc:
             return "could_not_check", f"{ref} ({type(exc).__name__})"
         return ("there" if rows else "gone"), ref
+
+    async def _look_promise(self, conn: Any, ref: str) -> tuple[str, str]:
+        """Like ``_look``, and only for a step: a promise is nothing to wait for, and nothing an ending left behind."""
+        named = parse_step_ref(ref)
+        rows = await self._rows_or_none(conn, PROMISES_SQL, turns=[named[0]]) if named else []
+        if rows is None:
+            return "could_not_check", ref
+        return ("there" if any(i == named[1] for r in rows for i, _ in firm(r["made"])) else "gone"), ref
 
     @staticmethod
     async def _rows_or_none(conn: Any, sql: str, **params: Any) -> Optional[list[dict[str, Any]]]:

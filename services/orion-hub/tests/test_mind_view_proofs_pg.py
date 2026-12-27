@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[3]
 TABLES = {
     "temporal_self_event": "event_id text, source_kind text, source_ref text, correlation_id text, occurred_at timestamptz, payload_json jsonb",
     "temporal_self_arc": "began_at timestamptz, arc_json jsonb",
-    "grammar_acts": "act_id text, parent_act_id text, actor text, correlation_id text, opened_at timestamptz",
+    "grammar_acts": "act_id text, parent_act_id text, actor text, object_ref text, correlation_id text, opened_at timestamptz",
     "chat_history_log": "correlation_id text",
     "bus_tract": "correlation_id text, segment_started_at timestamptz",
     "attention_salience_trace": "trace_id text, correlation_id text, loop_id text, created_at timestamptz",
@@ -31,7 +31,9 @@ TABLES = {
     "understanding_miss_answer": "answer text, answered_at timestamptz",
     "harness_turn_trace": "correlation_id text",
     "orion_pursuit": "opened_turn_id text, opened_at timestamptz",
-    "orion_pursuit_moment": "moment_id text, verdict text, self_started boolean, at timestamptz",
+    "orion_pursuit_moment": "moment_id text, verdict text, said_by text, self_started boolean, at timestamptz",
+    "orion_pursuit_step": "kind text, act_id text, at timestamptz",
+    "orion_pursuit_turn": "run_id text, began_at timestamptz",
 }
 
 
@@ -79,6 +81,13 @@ CASES = {
     "pursuit_moment_reached_now": ([*(("orion_pursuit_moment", {"moment_id": m, "verdict": v, "self_started": s, "at": 1})
                                       for m, v, s in (("m1", "opened", False), ("m2", "paused", False), ("m3", "turn_ended", False), ("m4", "turn_ended", True))),
                                     _sky("pursuit_moment", 1, source_ref="m1"), _sky("pursuit_moment", 1, source_ref="m4"), _sky("other", 1, source_ref="m2")], 2, 3, None),
+    # A turn that never got its seat did not begin, so it is not counted as missing an act.
+    "pursuit_turn_is_act": ([_act(1, actor="durable.pursuit", object_ref="durable_run:r1"), _act(1, actor="durable.curiosity", object_ref="durable_run:r2"),
+                             *(("orion_pursuit_turn", {"run_id": r, "began_at": b}) for r, b in (("r1", 1), ("r2", 1), ("r3", None), ("r1", 40)))], 1, 2, None),
+    "pursuit_step_names_act": ([_act(1, act_id="a"), *(("orion_pursuit_step", {"kind": k, "act_id": a, "at": 1}) for k, a in (("try", "a"), ("try", None), ("try", "gone"), ("think", "a"))),
+                                ("orion_pursuit_step", {"kind": "try", "act_id": "a", "at": 40})], 1, 3, None),
+    "pursuit_stopped_by_prime": ([("orion_pursuit_moment", {"moment_id": m, "verdict": v, "said_by": b, "at": d})
+                                  for m, v, b, d in (("m1", "stopped", "prime", 1), ("m2", "stopped", "juniper", 1), ("m3", "finished", "prime", 1), ("m4", "stopped", "prime", 40))], 1, 2, None),
     "place_row_cited_by_organ": ([_sky("presence_transition", 1, event_id="e1"), _sky("chat_turn", 1, event_id="e2"),
                                   *(("experience_use", {"event_id": e, "citing_organ": o, "cited_at": 1}) for e, o in (("e1", "curiosity"), ("e1", "stranger"), ("e2", "curiosity")))], 1, 2, None),
 }

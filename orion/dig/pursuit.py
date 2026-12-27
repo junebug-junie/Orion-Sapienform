@@ -45,6 +45,7 @@ pursue note "<words>" --because "<why>" [--kind {'|'.join(KINDS)}]
       one step on the trail (kind: note). A try also needs --expected "<..>" and --result "<..>".
       More: --ref <kind:id> (again for more), --act <act id>, --closes <step id> --as done|dropped|answered.
       A next-step is a note to yourself. It starts no turn.
+      A promise you made in one of its turns stays on the trail until a step names it: --ref promise:<turn id>/<n>, as the trail shows it.
 pursue next --now | --at <time with zone> | --wait juniper-chat|next-touch|record:<kind:id> | --finish | --let-go  --because "<why>"
       say it before the turn ends. With no choice the pursuit is paused, and nothing restarts it.
       --finish and --let-go take --left <kind:id> for what now exists (file:<path>, commit:<sha>, act:<id> ...). None is fine: "told only".
@@ -255,7 +256,7 @@ def list_lines(got: dict[str, Any], now: datetime) -> list[str]:
     live = [OrionPursuitV1.model_validate(p) for p in got["live"]]
     resting = [OrionPursuitV1.model_validate(p) for p in got["resting"]]
     out = [f"{len(live)} of {MAX_OPEN} open. " + ("Turns start by themselves when a choice is due." if got["turns_start_by_themselves"] else
-                                                  "Turns do not start by themselves yet: a later turn of yours can pick one up.")]
+                                                  "Turns do not start by themselves now: a later turn of yours can pick one up.")]
     for p in live:
         now_doing = "a turn is on it now" if p.active_turn_id else choice_words(p.next_kind, p.wake_at, p.wait_ref)
         if p.state == "waiting" and not p.active_turn_id:

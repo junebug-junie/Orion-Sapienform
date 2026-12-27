@@ -18,7 +18,7 @@ from app import experience_graph as G  # noqa: E402
 from app.temporal_self_sources import SourceReader  # noqa: E402
 from orion.experience_graph.refs import parse_ref  # noqa: E402
 
-GRANT = (REPO_ROOT / "scripts/sql/2026-12-26_grant_orion_readonly_orion_pursuit.sql").read_text()
+GRANT = "\n".join((REPO_ROOT / f"scripts/sql/2026-12-26_grant_orion_readonly_{n}.sql").read_text() for n in ("orion_pursuit", "orion_pursuit_turn"))
 WRITER = next(w for w in G.WRITERS if w.name == "pursuit")
 
 
@@ -102,7 +102,7 @@ async def test_one_lasting_node_is_joined_to_its_want_its_turns_what_began_it_an
 async def test_the_read_grant_names_every_column_of_the_four_tables(w):
     body = re.sub(r"--[^\n]*", "", GRANT)
     named = {t: {c.strip() for c in cols.split(",")} for cols, t in re.findall(r"GRANT SELECT \(([^)]*)\) ON public\.(\w+) TO orion_readonly;", body)}
-    assert body.count("GRANT") == len(named) == 4
+    assert body.count("GRANT") == len(named) == 5
     for table, cols in named.items():
         there = {r["column_name"] for r in await w.sql(
             "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = %s", table)}

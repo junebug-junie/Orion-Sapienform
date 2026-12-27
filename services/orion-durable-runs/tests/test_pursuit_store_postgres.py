@@ -5,6 +5,7 @@ Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one)."""
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,7 +18,7 @@ from app.pursuit_store import STALE_TURN, Pursuits  # noqa: E402
 from orion.schemas.orion_pursuit import PursuitActRequestV1, PursuitStepRequestV1, PursuitTurnEndV1  # noqa: E402
 
 SQL_DB = REPO_ROOT / "services/orion-sql-db"
-MIGRATIONS = ("orion_want_v1", "orion_want_life_v1", "orion_pursuit_v1", "orion_pursuit_v1")     # the last one twice: safe to run again
+MIGRATIONS = ("orion_want_v1", "orion_want_life_v1", "orion_pursuit_v1", "orion_pursuit_v1", "orion_pursuit_turn_v1", "orion_pursuit_turn_v1")     # twice: safe to run again
 T = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
 WANT = "want_aaaaaaaaaaaa"
 TABLES = """
@@ -32,6 +33,8 @@ CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, request jsonb, ter
 DROP TABLE IF EXISTS durable_resource_events;
 CREATE TABLE durable_resource_events (entry_id text PRIMARY KEY, run_id text, event text, payload jsonb);
 CREATE TABLE orion_project (project_id text);
+DROP TABLE IF EXISTS harness_turn_trace;
+CREATE TABLE harness_turn_trace (correlation_id text PRIMARY KEY, run_artifact jsonb);
 ALTER TABLE grammar_acts ADD COLUMN IF NOT EXISTS closed_at timestamptz;
 """
 
@@ -108,7 +111,7 @@ async def test_a_turn_that_ends_with_no_choice_leaves_it_paused_and_next_steps_c
 async def test_a_choice_is_kept_through_the_end_and_the_answer_says_turns_do_not_start_yet(w):
     pid = await w.open()
     a = await w.act("next", next="at", at=T + timedelta(hours=3))
-    assert a.status == "stored" and "do not start by themselves yet" in a.summary
+    assert a.status == "stored" and "do not start by themselves now" in a.summary
     assert (await w.act("next", next="at", at=T + timedelta(hours=3))).moment_id == a.moment_id   # cortex sent it twice
     await w.end()
     p = await w.state(pid)
@@ -286,6 +289,23 @@ async def test_endings_name_only_what_exists_and_are_looked_at_again(w):
 
 
 @db
+async def test_a_trail_is_not_what_its_ending_left_behind(w):
+    pid = await w.open()
+    mine = (await w.step(kind="next_step", words="read the pond log")).step_id
+    other = await w.open("t2", words="other")
+    theirs = (await w.step("t2", words="a note")).step_id
+    [m] = (await w.desk.trail(pid)).moments
+    for ref in (f"step:{mine}", f"step:{theirs}", f"pursuit:{pid}", f"act:{m.act_id}"):
+        a = await w.act("next", next="finish", left_refs=[f"pursuit:{other}", ref])
+        assert a.status == "refused" and "on a trail" in a.reason, ref
+    assert (await w.state(pid)).state == "open"
+    await w.sql("INSERT INTO grammar_acts (act_id) VALUES ('act_0000000a')")
+    assert (await w.act("next", next="finish", left_refs=["act:act_0000000a"])).status == "stored"
+    text = (await w.desk.trail(pid)).text
+    assert "Next steps left open when it ended" in text and "you left yourself" not in text
+
+
+@db
 async def test_a_stop_ends_it_keeps_the_trail_and_only_primes_is_an_act(w):
     pid, two = await w.open(), await w.open("t2", words="two")
     await w.step()
@@ -363,3 +383,49 @@ async def test_opens_at_once_cannot_all_take_the_last_place(w):
         await w.open(f"o{n}", words=f"thing {n}")
     got = await asyncio.gather(*(w.desk.act(PursuitActRequestV1(op="open", turn_id=f"r{n}", because="b", words=f"race {n}", about="thing")) for n in range(3)))
     assert sorted(a.status for a in got) == ["refused", "refused", "stored"]
+
+
+def made(*quotes, offer=False):
+    return [{"quote": q, "offer": offer, "force": "offers" if offer else "commits", "doer": "orion", "done_when": "a file with the count exists", "settles_in": "run"} for q in quotes]
+
+
+@db
+async def test_a_promise_of_its_turns_stays_owed_on_the_trail_also_after_a_stop(w):
+    from orion.grammar.promise_acts import promise_act_id, promise_ref
+
+    async def trace(turn, items):
+        await w.sql("INSERT INTO harness_turn_trace VALUES (%s, %s::jsonb)", turn, json.dumps({"reflection": {"promises_made": items}} if items is not None else {}))
+    pid = await w.open("t1")
+    await trace("t1", [*made("I could also paint it.", offer=True), *made("I'll count the frogs tonight.", "I'll write\nthe count down.")])
+    assert "frogs" not in (await w.desk.trail(pid)).text       # the turn that made it still runs
+    await w.act("next", "t1", next="wait", wait_ref="juniper_chat")
+    await w.desk.turn_ended(PursuitTurnEndV1(turn_id="t1", outside_sources=[], ran=True))
+    text = (await w.desk.trail(pid)).text
+    assert "[promise:t1/1] turn 1" in text and "> I'll count the frogs tonight." in text and "[promise:t1/2]" in text and "paint" not in text
+
+    await w.act("pick_up", "t2", pursuit_id=pid)
+    sent = (await w.desk.trail(pid)).promises                 # what Juniper's page draws, the same list as the text
+    assert sent.read and [(o.ref, o.turn_no) for o in sent.owed] == [("promise:t1/1", 1), ("promise:t1/2", 1)] and sent.owed[0].quote == "I'll count the frogs tonight."
+    assert "not on record" in (await w.step("t2", refs=["promise:t1/7"])).reason
+    assert "not on record" in (await w.step("t2", refs=["promise:t1/0"])).reason       # an offer is no promise
+    assert (await w.step("t2", words="counted 4 frogs", refs=["promise:t1/1"])).status == "stored"
+    await w.act("stop", None, "enough", pursuit_id=pid, stopped_by="juniper")
+    await w.desk.turn_ended(PursuitTurnEndV1(turn_id="t2", outside_sources=[], ran=True))
+    text = (await w.desk.trail(pid)).text
+    assert "[promise:t1/1]" not in text and "> I'll write the count down." in text and "No list of promises is stored for turn 2" in text
+
+    act = promise_act_id(promise_ref("t1", 2))
+    cols = {r["column_name"] for r in await w.sql("SELECT column_name FROM information_schema.columns WHERE table_name = 'grammar_acts' AND is_nullable = 'NO' AND column_default IS NULL")}
+    row = {**{c: "x" for c in cols if c not in ("created_at", "updated_at")}, **{c: T for c in cols if c in ("created_at", "updated_at")}, "act_id": act, "outcome_value": 0.0, "closed_at": T}
+    await w.sql(f"INSERT INTO grammar_acts ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})", *row.values())
+    assert "its time is over" in (await w.desk.trail(pid)).text
+    await w.sql("UPDATE grammar_acts SET outcome_value = 1 WHERE act_id = %s", act)
+    assert "promised" not in (await w.desk.trail(pid)).text.split("No list of promises")[0]
+
+
+@db
+async def test_promises_that_can_not_be_read_are_not_read_as_none(w):
+    pid = await w.open("t1")
+    await w.desk.turn_ended(PursuitTurnEndV1(turn_id="t1", outside_sources=[], ran=True))
+    await w.sql("DROP TABLE harness_turn_trace")
+    assert "could not be read just now" in (await w.desk.trail(pid, "t2")).text

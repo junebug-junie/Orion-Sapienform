@@ -4503,6 +4503,9 @@ database away or orion-notify down, every take-on works as before.
   emailed. A chore's block is not either: its own desk sends that email when the reply is delivered, and the gate does it only when
   no delivery came. The same need is emailed once in 24 h. A reply that was only `published` leaves the act open: it is `done` when
   the chat row is there, and `not_confirmed` when that never happened by the deadline. An order answered too late writes no row.
+- **Orion's pursuits** (`scripts/prime_gate_pursuits.py`). One email when a pursuit opens and one for each `ask` on a trail. Nobody asks the gate for
+  them: each minute it reads `orion_pursuit` and `orion_pursuit_step` (last 24 h) and writes a row and an email for what has none, so a restart
+  loses nothing and sends nothing twice. Kinds `pursuit` and `pursuit_ask`, actor `orion`, no thought and no run. Not counted as Prime's acts or messages.
 - **Needs Juniper.** A carry turn may end its reply with `NEEDS_JUNIPER: <what it needs>`. The email quotes it, and adds what the Docker
   door refused in that turn.
 - **Never two emails.** One `prime_gate_email` row for each act and step, claimed and committed before the send. An email that may
@@ -6005,9 +6008,9 @@ Route: `GET /api/wants` (`scripts/wants_routes.py`; page: `static/js/wants.js`).
 
 ## Orion's pursuits card
 
-What Orion took up on purpose with `dig pursue`, in their words: first the ones that go on, then the paused and starved ones with how long, then the ended ones. An ending with nothing named on record reads "told only". "Open the trail" shows every turn in order. A turn that took in outside content is marked with what it took in, and a turn whose end nobody saw is marked too. A Hub restart cuts the running turns, so at startup Hub ends the ones that held a pursuit (`scripts/pursuit_turn_end.py`). All words are drawn as text.
+What Orion took up on purpose with `dig pursue`, in their words: first the ones that go on, then the paused and starved ones with how long, then the ended ones. An ending with nothing named on record reads "told only". "Open the trail" shows every turn in order. A turn that took in outside content is marked with what it took in, and a turn whose end nobody saw is marked too. Above the turns stands what Orion promised in them and nothing says was kept (`promises` in `PursuitTrailV1`; an older orion-durable-runs sends none, and then nothing is shown). A Hub restart cuts the running turns, so at startup Hub ends the ones that held a pursuit (`scripts/pursuit_turn_end.py`). All words are drawn as text.
 
-The one button that changes something is Stop. It needs a reason, and Orion reads that reason on the trail. The answer is one of three: stored, refused with the reason, or "nobody knows whether it was stopped". Hub never shows the third as a stop. A turn that is working on the pursuit is not cut off yet; it can add nothing more to the trail. Turns do not start by themselves yet either, and the card says so while that is true.
+The one button that changes something is Stop. It needs a reason, and Orion reads that reason on the trail. The answer is one of three: stored, refused with the reason, or "nobody knows whether it was stopped". Hub never shows the third as a stop. A turn that started by itself for the pursuit is cut off (`services/orion-durable-runs/app/pursuit_turns.py`). A chat turn that holds it is not; it can add nothing more to the trail. When turns do not start by themselves (`turns_start_by_themselves` is false), the card says so.
 
 Routes: `GET /api/pursuits`, `GET /api/pursuits/{id}`, `POST /api/pursuits/{id}/stop` (`scripts/pursuit_routes.py`; page: `static/js/pursuits.js`). orion-durable-runs owns the rows. Design: `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`. Browser check: `tests/test_pursuits_panel_browser_smoke.py` (Firefox and WebKit).
 

@@ -80,7 +80,7 @@
     if (p.state === "waiting") return held + "Orion chose to " + choice(p.next_kind, p.wake_at, p.wait_ref) + ", because “" + fold(p.next_because) + "”." +
       (p.active_turn_id ? "" : " Waiting for " + since + (isDue(p, now) ? ", due since " + when(p.wake_at) : p.wake_at ? ", not due yet" : "") + ".") +
       (startsAlone || p.active_turn_id || p.next_kind !== "wait" ? "" : " Nothing checks yet whether that has come.") +
-      (startsAlone ? "" : " Turns do not start by themselves yet, so this waits until a later turn picks it up.");
+      (startsAlone ? "" : " Turns do not start by themselves now, so this waits until a later turn picks it up.");
     return held + "Orion has not said yet what is next.";
   }
 
@@ -97,7 +97,7 @@
     // While no turn starts by itself nothing can starve, so a zero would say something nobody checked.
     const starved = n("starved") || body.turns_start_by_themselves ? ", " + n("starved") + " starved." : ".";
     return live.length + " going on, " + n("paused") + " paused" + starved +
-      (body.turns_start_by_themselves ? "" : " Turns do not start by themselves yet" + (n("starved") ? "." : ", so none can starve."));
+      (body.turns_start_by_themselves ? "" : " Turns do not start by themselves now" + (n("starved") ? "." : ", so none can starve."));
   }
 
   function quote(doc, label, text, cls) {
@@ -162,6 +162,24 @@
     return "Written after outside content: " + end.outside_sources.map(fold).join(", ");
   }
 
+  // What Orion promised in its turns and nothing says was kept. No answer is not "nothing is owed", and the words say which it is.
+  function promisesNode(doc, p) {
+    if (!p || (p.read !== false && !(p.owed || []).length && !(p.unlisted || []).length)) return null;
+    const box = el(doc, "div", "space-y-1");
+    box.setAttribute("data-pursuit-promises", String((p.owed || []).length));
+    if (p.read === false) {
+      box.appendChild(el(doc, "div", "text-[11px] text-amber-300", "What Orion promised in its turns could not be read just now."));
+      return box;
+    }
+    if ((p.owed || []).length) box.appendChild(el(doc, "div", "text-[11px] text-gray-300", "Orion promised this in its turns, and nothing on record says it was kept:"));
+    (p.owed || []).forEach(function (o) {
+      box.appendChild(quote(doc, "Turn " + o.turn_no + (o.ended ? ", its time is over:" : ":"), o.quote, "text-[11px] text-gray-100"));
+    });
+    if ((p.unlisted || []).length) box.appendChild(el(doc, "div", "text-[10px] text-gray-400",
+      "No list of promises is stored for turn " + p.unlisted.join(", ") + ", so nobody knows whether Orion promised something there."));
+    return box;
+  }
+
   function renderTrail(doc, t) {
     const box = el(doc, "div", "space-y-2 border-t border-gray-700 pt-2");
     box.setAttribute("data-pursuit-trail", String((t.pursuit || {}).pursuit_id || ""));
@@ -172,6 +190,8 @@
       left.setAttribute("data-pursuit-left-now", "1");
       box.appendChild(left);
     }
+    const owed = promisesNode(doc, t.promises);
+    if (owed) box.appendChild(owed);
     const turns = new Map();
     const at = function (n) { if (!turns.has(n)) turns.set(n, []); return turns.get(n); };
     const time = function (x) { return new Date(x.at || "").getTime() || 0; };
@@ -324,7 +344,7 @@
       why.addEventListener("input", function () { note.textContent = ""; });
       label.appendChild(why);
       form.appendChild(label);
-      form.appendChild(el(doc, "div", "text-[10px] text-gray-400", "What is on the trail stays. A turn that is working on it now is not cut off, but it can add nothing more."));
+      form.appendChild(el(doc, "div", "text-[10px] text-gray-400", "What is on the trail stays. A turn that started by itself is cut off. A chat that is working on it is not, but it can add nothing more."));
       const bar = el(doc, "div", "flex gap-2");
       const send = button(doc, "Stop this pursuit", "border-red-500/50 bg-red-600 text-white", async function () {
         const because = String(why.value || "").trim();

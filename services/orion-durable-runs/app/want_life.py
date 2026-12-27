@@ -14,9 +14,8 @@ notes when a need went quiet. Its offers share the day's room with all the other
 A link Orion drew by hand (a mark that names a want and a record) becomes a touch first, held or not (``store_links``).
 
 **One timer.** While a turn holds an open pursuit for a want (app/pursuit_store.py), the want makes no offer, not for its plan and not for a need
-that rose: Orion is on it now. Touches are still kept, and what came due meanwhile is offered after the turn. A pursuit that only waits does not quiet its want:
-no turn starts by itself yet, so the want's own plan is the one timer that works. When a due pursuit starts its next turn (part 2 of the
-design), a waiting one quiets its want too, and this query changes with it.
+that rose: Orion is on it now. Touches are still kept, and what came due meanwhile is offered after the turn. A pursuit that waits quiets its
+want too, because its own choice starts the next turn (app/pursuit_turns.py). With ORION_PURSUIT_ENABLED=false, or when that loop has not passed for 5 minutes, nothing starts, so then it does not.
 
 Code never holds, changes or drops a want. ORION_WANT_OFFERS_ENABLED=false stops step 2 at once, plans too; touches are still kept,
 and a plan that came due meanwhile fires when it is on again. Until the migration and its grants are in place the loop says so once and waits.
@@ -153,7 +152,7 @@ TOUCHES_SQL = "SELECT * FROM orion_want_touch WHERE want_id = ANY(%(ids)s::text[
 MARKS_SQL = "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = ANY(%(ids)s::text[])"
 OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[])"
 PURSUIT_TABLE_SQL = "SELECT to_regclass('orion_pursuit') IS NOT NULL AS y"
-HELD_PURSUIT_SQL = "SELECT want_id FROM orion_pursuit WHERE want_id IS NOT NULL AND state = ANY(%(live)s::text[]) AND active_turn_id IS NOT NULL"
+HELD_PURSUIT_SQL = "SELECT want_id FROM orion_pursuit WHERE want_id IS NOT NULL AND state = ANY(%(live)s::text[]) AND (active_turn_id IS NOT NULL OR %(start)s)"
 ALL_OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[]) OR offered_at > %(since)s"
 TODAY_SQL = "SELECT count(*) AS n FROM orion_want_offer WHERE offered_at > %(since)s"
 IN_LEDGER_SQL = "SELECT want_id FROM want_ledger WHERE want_id = ANY(%(ids)s::text[]) AND outcome = 'funded'"
@@ -259,9 +258,11 @@ class WantLifeLoop:
     def __init__(self, pool: Any, market_getter: Callable[[], Any], *, offers_enabled: bool = True, interval_sec: float = INTERVAL_SEC,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  need_inputs: Optional[Callable[[], Awaitable[Any]]] = None,
-                 learning: Optional[Callable[[], Awaitable[Any]]] = None) -> None:
+                 learning: Optional[Callable[[], Awaitable[Any]]] = None,
+                 pursuits_start: Callable[[], bool] = lambda: False) -> None:
         self.pool, self.market_getter, self.now = pool, market_getter, now
         self.offers_enabled, self.interval_sec = bool(offers_enabled), interval_sec
+        self.pursuits_start = pursuits_start
         self.need_inputs, self.learning = need_inputs, learning
         self.needs_state = "starting" if need_inputs is not None else "off"
         self.need_totals = {"reached_with_a_want": 0, "reached_open": 0, "went_quiet": 0, "bids_not_funded": 0, "bid_again": 0}
@@ -417,12 +418,11 @@ class WantLifeLoop:
                 stored += (await conn.execute(INSERT_TOUCH_SQL, t.row())).rowcount
         return stored
 
-    @staticmethod
-    async def _in_a_turn(conn: Any) -> set[str]:
-        """The wants whose pursuit a turn holds now: Orion is on them, so neither their plan, a touch nor a need offers them."""
+    async def _in_a_turn(self, conn: Any) -> set[str]:
+        """The wants whose pursuit a turn holds now, or whose waiting pursuit starts its own next turn: neither their plan, a touch nor a need offers them."""
         if not (await _rows(conn, PURSUIT_TABLE_SQL))[0]["y"]:
             return set()
-        return {r["want_id"] for r in await _rows(conn, HELD_PURSUIT_SQL, live=list(LIVE_STATES))}
+        return {r["want_id"] for r in await _rows(conn, HELD_PURSUIT_SQL, live=list(LIVE_STATES), start=bool(self.pursuits_start()))}
 
     async def _bid_lost(self, conn: Any, bids: Sequence[WantV1], now: datetime) -> int:
         """Funded and stored, but not in the ledger: the decision was lost on its way, so Prime's list never had it. The same want again,

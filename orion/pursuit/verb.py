@@ -1,7 +1,7 @@
-"""The cortex verb skills.pursuit.v1: Orion opens a pursuit, says what is next, or picks one up; Juniper stops one.
+"""The cortex verb skills.pursuit.v1: Orion opens a pursuit, says what is next, or picks one up; Juniper or Prime stops one.
 
 Spec: docs/superpowers/specs/2026-12-25-orion-pursuit-design.md. Hub (scripts/pursuit_routes.py) checks that the turn is running now and sends
-the verb. The adapter in orion-cortex-exec calls ``forward``: it checks who asked and posts the act to orion-durable-runs, which owns the
+the verb. Prime's stop comes from orion-mind (``prime_stop_request``), and a stop is all Prime can send. The adapter in orion-cortex-exec calls ``forward``: it checks who asked and posts the act to orion-durable-runs, which owns the
 rows and answers stored or refused. No answer is ``outcome_unknown``, never stored. No model call and no retry here.
 
 The words of an act are Orion's. They go in the request and nowhere else from here.
@@ -16,18 +16,28 @@ from typing import Any, Callable, Mapping, Optional
 
 from pydantic import ValidationError
 
+from orion.exploration.commission_look import PRIME_TRIGGER, origin_refusal as not_primes_thought
 from orion.schemas.orion_pursuit import PURSUIT_SKILL, PursuitActRequestV1, PursuitAnswerV1
 
 ACTS_PATH = "/pursuits/acts"
-JUNIPER, ORION = "juniper", "orion"
+JUNIPER, ORION, PRIME = "juniper", "orion", "prime"
 CLIENT_TRIGGER_SOURCE = "cortex-orch"       # what cortex-orch sets on a client's request; machine dispatch sets its own
 STORED, REFUSED, UNKNOWN = "stored", "refused", "outcome_unknown"
 
 
 def origin_refusal(origin: Optional[Mapping[str, Any]], req: Optional[PursuitActRequestV1] = None) -> Optional[str]:
-    """None when Hub sent this for a running turn or for Juniper's stop button, else why not. Fails closed. The mark is Hub's word."""
+    """None when Hub sent this for a running turn or for Juniper's stop button, or when Prime's own thought sent a stop. Else why not. Fails
+    closed. The mark is Hub's word."""
     if not isinstance(origin, Mapping):
         return "the request does not say who started it"
+    if origin.get("trigger_source") == PRIME_TRIGGER:
+        if why := not_primes_thought(origin):
+            return why
+        if origin.get("utterance_origin") or origin.get("options_source"):
+            return "it says that both Prime and a turn started it"
+        if req is not None and (req.op != "stop" or req.stopped_by != PRIME or req.turn_id is not None):
+            return "Prime can stop a pursuit and nothing else"
+        return None
     mark = str(origin.get("utterance_origin") or "").strip().lower()
     if mark not in (JUNIPER, ORION):
         return f"utterance_origin is {mark or 'not set'}"
@@ -36,8 +46,33 @@ def origin_refusal(origin: Optional[Mapping[str, Any]], req: Optional[PursuitAct
     if (trigger := origin.get("trigger_source")) != CLIENT_TRIGGER_SOURCE:
         return f"it was started by {trigger or 'nobody named'}"
     if req is not None and req.op == "stop" and (req.stopped_by != JUNIPER or mark != JUNIPER or req.turn_id is not None):
-        return "a stop comes from Juniper's button, not from a turn"
+        return "a stop comes from Juniper's button or from Prime, not from a turn"
     return None
+
+
+def prime_stop_request(act: PursuitActRequestV1, *, request_id: str) -> Any:
+    """What orion-mind sends for Prime's stop. No recall and no chat stance: both would use up the time orion-mind waits."""
+    from orion.cognition.plan_loader import build_plan_for_verb
+    from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+
+    return PlanExecutionRequest(
+        plan=build_plan_for_verb(PURSUIT_SKILL, mode="brain"),
+        args=PlanExecutionArgs(request_id=request_id, trigger_source=PRIME_TRIGGER, extra={
+            "mode": "brain", "recall": {"enabled": False, "required": False}, "options": {"skip_brain_reply_context": True}}),
+        context={"skill_args": {"act": act.model_dump(mode="json", exclude_defaults=True)}})
+
+
+def result_of(reply: Any) -> tuple[str, Optional[str]]:
+    """(stored | refused | outcome_unknown, why) from orion-cortex-exec's reply. Anything that can not be read is unknown, never stored."""
+    if not isinstance(reply, Mapping):
+        return UNKNOWN, "cortex-exec sent something that is not an answer"
+    body = reply.get("result")
+    for step in reversed((body.get("steps") if isinstance(body, Mapping) else None) or []):
+        out = ((step.get("result") if isinstance(step, Mapping) else None) or {}).get(PURSUIT_SKILL)
+        said = ((out.get("metadata") if isinstance(out, Mapping) else None) or {}).get("skill_result")
+        if isinstance(said, Mapping) and said.get("status") in (STORED, REFUSED, UNKNOWN):
+            return str(said["status"]), (str(said["reason"])[:300] if said.get("reason") else None)
+    return UNKNOWN, str(reply.get("error") or "cortex-exec's answer does not say what became of it")[:300]
 
 
 def _post(url: str, body: dict[str, Any], timeout: float) -> Any:
@@ -80,4 +115,4 @@ def forward(*, args: Mapping[str, Any], origin: Optional[Mapping[str, Any]], run
     return said(answer.status, answer.reason, answer.summary, answer)
 
 
-__all__ = ["ACTS_PATH", "JUNIPER", "ORION", "REFUSED", "STORED", "UNKNOWN", "forward", "origin_refusal"]
+__all__ = ["ACTS_PATH", "JUNIPER", "ORION", "PRIME", "REFUSED", "STORED", "UNKNOWN", "forward", "origin_refusal", "prime_stop_request", "result_of"]

@@ -238,6 +238,7 @@ from orion.prime.handback import (
 from orion.prime import slots
 from orion.prime import presence as pres
 from orion.prime.look import OBJECT_PREFIX as LOOK_OBJECT_PREFIX, LookMoveV1, move_problem as look_problem
+from orion.prime.pursuits import StopPursuitMoveV1
 from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeReadingV1, build_reading, test_in_view
 from orion.prime.stretch import SHOWN_NOTE_MAX, episode_ids, shown_note, split_cites
 from orion.prime.state import (
@@ -345,6 +346,7 @@ from .prime_agenda import DIRECTION_NOTE_MAX, AgendaSide, direction_note
 from .prime_decide_side import DecideSide
 from .prime_gate_side import GateSide
 from .prime_look_side import LookSide
+from .prime_pursuit_side import PursuitSide
 from .prime_run_now_side import RunNowSide
 
 logger = logging.getLogger("orion-mind.prime")
@@ -581,7 +583,7 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
 ACT_NOTE_WITH_FOUND = 500 + 700
 
 
-class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindLoopRuntime):
+class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``directions:``, " | ", ``shown_episodes:``, and last the wake as data
@@ -638,6 +640,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         self._init_gate_side()
         self._init_run_now()
         self._init_look()
+        self._init_pursuits()
         self._intention_checked_at: dict[str, datetime] = {}
         # One look at the chore board per CHECK_SEC. A lived POST that failed is tried again without that wait.
         # The list keeps an unstored offer and an unstored refusal. One slot would let the no drop the offer.
@@ -1659,7 +1662,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         return " | ".join([base[:500], *ids]) + wake_note(self._wake_data)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
-        answer, err = self._parse_look(parsed, self._work_moves())
+        answer, err = self._parse_look(parsed, (*self._work_moves(), *self._pursuit_moves()))
         return self._several_take_ons(answer), err
 
     async def _after_think(self) -> None:
@@ -2626,8 +2629,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
             self._act_track_ids = ids
         # The move check depends on the cheap pending-focus read (#3366). Curiosity's runs arrive through the now
         # (integration patch 3): the frame no longer reads Hub's curiosity dashboard. Both reads run at once.
-        (focus_pending, focus_unread), orion_now, inputs.told_juniper, inputs.run_now = await asyncio.gather(
-            self._read_pending_focus(inputs), self._read_now(), self._read_told(), self._read_run_now())
+        (focus_pending, focus_unread), orion_now, inputs.told_juniper, inputs.run_now, _ = await asyncio.gather(
+            self._read_pending_focus(inputs), self._read_now(), self._read_told(), self._read_run_now(), self._read_pursuits(inputs, now))
         inputs.orion_now, inputs.now = orion_now, now
         inputs.stretch_on = self._stretch_on()
         if inputs.stretch_on:
@@ -2680,7 +2683,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
                                                     wants=shows_want(self.state, inputs), **shows_needs(self.state, inputs),
-                                                    work_moves=self._work_moves(),
+                                                    work_moves=self._work_moves(), pursuits=bool(self._pursuit_moves()),
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed)), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
@@ -3329,6 +3332,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
             why = await self._look_check(applied.move)
             if why:
                 applied.move, applied.move_refusal = None, why
+        if isinstance(applied.move, StopPursuitMoveV1) and (why := self._stop_problem(applied.move)):
+            applied.move, applied.move_refusal, applied.move_malformed = None, why, True
         if applied.move is not None and applied.refs:
             unopened = await self._unresolved(applied.refs)
             if unopened:
@@ -3338,7 +3343,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                     applied.move, applied.refs, [ref for ref, _ in unopened])
                 if applied.move_refusal:
                     applied.move, applied.refs, applied.move_malformed = None, [], True
-        if applied.move is not None:
+        # A stop does not ask the act gate: it places no bet and only ends work, so a faculty that is held back must not keep Prime from it.
+        if applied.move is not None and not isinstance(applied.move, StopPursuitMoveV1):
             gate_refusal = await self._move_refusal(applied.move, thought_id=thought_id)
             if gate_refusal:
                 applied.move, applied.refs = None, []
@@ -3358,8 +3364,14 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
             why = await self._look_send(applied.move, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
             if why:
                 applied.move, applied.move_refusal = None, why
+        lead = "my move was not sent"
+        if isinstance(applied.move, StopPursuitMoveV1):
+            lead = "what came of my stop"      # it was sent, or nobody knows
+            why = await self._stop_pursuit(applied.move, thought_id=thought_id)
+            if why:
+                applied.move, applied.move_refusal = None, why
         if applied.move_refusal:
-            self.state = _with_outcome_line(self.state, f"my move was not sent: {applied.move_refusal}")
+            self.state = _with_outcome_line(self.state, f"{lead}: {applied.move_refusal}")
         if words_kept:
             self._tell(words_kept)
         took_on, not_sent = False, applied.move_refusal

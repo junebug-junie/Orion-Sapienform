@@ -108,6 +108,17 @@ PROOFS: dict[str, tuple[str, str, str]] = {
         SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(at) FILTER (WHERE hit) AS last FROM (
           SELECT m.at, EXISTS (SELECT 1 FROM temporal_self_event e WHERE e.source_kind = 'pursuit_moment' AND e.source_ref = m.moment_id) AS hit
           FROM orion_pursuit_moment m WHERE (m.verdict <> 'turn_ended' OR m.self_started) AND m.at > now() - make_interval(days => :days)) x"""),
+    "pursuit_turn_is_act": ("turns of pursuits that started by themselves", "have a stored act", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(began_at) FILTER (WHERE hit) AS last FROM (
+          SELECT t.began_at, EXISTS (SELECT 1 FROM grammar_acts a WHERE a.actor = 'durable.pursuit' AND a.object_ref = 'durable_run:' || t.run_id) AS hit
+          FROM orion_pursuit_turn t WHERE t.began_at > now() - make_interval(days => :days)) x"""),
+    "pursuit_step_names_act": ("tries on the trail of a pursuit", "name a stored act (the rest are Orion's own account)", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(at) FILTER (WHERE hit) AS last FROM (
+          SELECT s.at, EXISTS (SELECT 1 FROM grammar_acts a WHERE a.act_id = s.act_id) AS hit
+          FROM orion_pursuit_step s WHERE s.kind = 'try' AND s.at > now() - make_interval(days => :days)) x"""),
+    "pursuit_stopped_by_prime": ("stops of pursuits", "were Prime's (the rest were Juniper's; that Prime was shown one is not stored here)", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE said_by = 'prime') AS n, max(at) FILTER (WHERE said_by = 'prime') AS last
+        FROM orion_pursuit_moment WHERE verdict = 'stopped' AND at > now() - make_interval(days => :days)"""),
     "place_row_cited_by_organ": ("cites of Place's rows", "were made by an organ of this part", """
         SELECT count(*) AS total, count(*) FILTER (WHERE u.citing_organ = ANY(:organs)) AS n,
                max(u.cited_at) FILTER (WHERE u.citing_organ = ANY(:organs)) AS last

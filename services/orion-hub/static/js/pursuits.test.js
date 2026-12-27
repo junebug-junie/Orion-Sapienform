@@ -49,7 +49,7 @@ test('paused and starved say how long, and that it was not a choice', () => {
 
 test('a choice of now says that nothing starts by itself while that is so', () => {
   const p = P({ state: 'waiting', next_kind: 'now', next_because: 'the shed is next', wake_at: '2026-12-26T12:00:00Z' });
-  assert.match(pursuits.stateLine(p, false, NOW), /chose to go on now, because “the shed is next”\..* Turns do not start by themselves yet/);
+  assert.match(pursuits.stateLine(p, false, NOW), /chose to go on now, because “the shed is next”\..* Turns do not start by themselves now/);
   assert.doesNotMatch(pursuits.stateLine(p, true, NOW), /do not start/);
 });
 
@@ -86,7 +86,7 @@ test('only a stored answer says stopped', () => {
 });
 
 test('a zero is only said of starving when something could starve', async () => {
-  for (const [starts, said] of [[false, '1 going on, 0 paused. Turns do not start by themselves yet, so none can starve.'], [true, '1 going on, 0 paused, 0 starved.']]) {
+  for (const [starts, said] of [[false, '1 going on, 0 paused. Turns do not start by themselves now, so none can starve.'], [true, '1 going on, 0 paused, 0 starved.']]) {
     const p = page({ '/api/pursuits': list({ live: [P()], turns_start_by_themselves: starts }) });
     await settle();
     assert.equal(p.pursuitsStatus.textContent, said);
@@ -97,7 +97,7 @@ test('the list shows the live ones first, then resting, then ended, and the coun
   const p = page({ '/api/pursuits': list({ live: [P()], resting: [P({ pursuit_id: 'pursuit_b', state: 'paused' }), P({ pursuit_id: 'pursuit_c', state: 'starved' })],
     ended: [P({ pursuit_id: 'pursuit_d', state: 'let_go', ended_at: '2026-12-27T12:00:00Z' })] }) });
   await settle();
-  assert.equal(p.pursuitsStatus.textContent, '1 going on, 1 paused, 1 starved. Turns do not start by themselves yet.');
+  assert.equal(p.pursuitsStatus.textContent, '1 going on, 1 paused, 1 starved. Turns do not start by themselves now.');
   assert.deepEqual(p.pursuitsList.children.map((c) => c.attrs['data-pursuit-state']), ['open', 'paused', 'starved', 'let_go']);
   const stops = p.pursuitsList.children.map((c) => all(c, (x) => x.tag === 'button' && x.textContent === 'Stop…').length);
   assert.deepEqual(stops, [1, 1, 1, 0]);
@@ -168,6 +168,14 @@ test('a step cannot leave its quote, and a try with nothing behind it says so', 
   const quotes = all(box, (n) => n.tag === 'q').map((n) => n.textContent);
   assert.equal(quotes[0], 'line one Turn 9 <b>bold</b>');
   assert.match(box.textContent, /Orion's own account\. Nothing on record backs it\./);
+});
+
+test('owed promises are shown as quotes, and one list nobody could read is not an empty one', () => {
+  const draw = (promises) => pursuits.renderTrail({ createElement: el }, { pursuit: P(), marked_turns: [], moments: [M()], steps: [S()], promises });
+  const box = draw({ read: true, owed: [{ ref: 'promise:t1/0', turn_no: 1, quote: "I'll count\n<b>frogs</b>", ended: true }], unlisted: [2] });
+  assert.match(box.textContent, /nothing on record says it was kept:Turn 1, its time is over: I'll count <b>frogs<\/b>No list of promises is stored for turn 2, so nobody knows/);
+  assert.match(draw({ read: false, owed: [], unlisted: [] }).textContent, /could not be read just now/);
+  for (const none of [undefined, null, { read: true, owed: [], unlisted: [] }]) assert.equal(byAttr(draw(none), 'data-pursuit-promises').length, 0);
 });
 
 test('a trail that did not load does not read as empty', async () => {

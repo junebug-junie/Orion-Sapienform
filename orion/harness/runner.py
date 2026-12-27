@@ -66,6 +66,7 @@ from orion.harness.reading_receipts import (
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
+from orion.schemas.orion_pursuit import PURSUIT_TURN_MARKED_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
@@ -259,7 +260,7 @@ def is_chat_reply_request(request: Any) -> bool:
 
 
 def is_gh_read_only_request(request: Any) -> bool:
-    """True for a session round-up turn.
+    """True for a session round-up turn, and for a pursuit turn that starts from a marked trail.
 
     The harness workflow is Hub's source tag ``session_roundup:<roundup_id>``
     (``_session_roundup_step``). A durable re-send (#4127) uses that same tag.
@@ -272,6 +273,9 @@ def is_gh_read_only_request(request: Any) -> bool:
     workflow = str(getattr(request, "workflow", None) or "").strip()
     if not workflow:
         return False
+    # A pursuit turn whose trail was written after outside content (services/orion-durable-runs/app/pursuit_turns.py): GitHub is public.
+    if workflow.startswith(PURSUIT_TURN_MARKED_TAG + ":"):
+        return True
     if workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":"):
         return True
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")

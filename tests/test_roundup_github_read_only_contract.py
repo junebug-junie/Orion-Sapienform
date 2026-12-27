@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT))
 from orion.fcc import mesh_edge_hook as hook  # noqa: E402
 from orion.harness import fcc_motor  # noqa: E402
 from orion.harness.runner import is_gh_read_only_request  # noqa: E402
+from orion.schemas.orion_pursuit import PURSUIT_TURN_MARKED_TAG, PURSUIT_TURN_TAG  # noqa: E402
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW  # noqa: E402
 
 
@@ -52,6 +53,12 @@ def test_layer1_roundup_workflows_are_marked_read_only():
     assert is_gh_read_only_request(SimpleNamespace(workflow=SESSION_ROUNDUP_WORKFLOW))
     assert not is_gh_read_only_request(SimpleNamespace(workflow="chat"))
     assert not is_gh_read_only_request(SimpleNamespace(workflow="consult_orion_turn:t1"))
+
+
+def test_layer1_a_pursuit_turn_is_read_only_only_when_its_trail_is_marked():
+    """The tag is made in services/orion-durable-runs/app/pursuit_turns.py. A trail written after a web page may carry a planted instruction."""
+    assert is_gh_read_only_request(SimpleNamespace(workflow=f"{PURSUIT_TURN_MARKED_TAG}:pursuit_aaaaaaaaaaaa"))
+    assert not is_gh_read_only_request(SimpleNamespace(workflow=f"{PURSUIT_TURN_TAG}:pursuit_aaaaaaaaaaaa"))
 
 
 def test_layer2_the_bash_hook_is_installed_read_only_and_refuses_writes():

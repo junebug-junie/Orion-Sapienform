@@ -92,6 +92,9 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
             await add_event(conn, "action_outcome:pursuit", "action_outcome", 5.5,
                             {"dispatch_kind": "act:infer", "target_id": "orion.pursuit", "signal_id": "artifact_produced",
                              "surprise_kind": "surprisal"})
+            await add_event(conn, "action_outcome:pursuit_turn", "action_outcome", 5.6,
+                            {"dispatch_kind": "act:make", "target_id": "durable.pursuit", "signal_id": "artifact_produced",
+                             "surprise_kind": "surprisal"})
             # An output_used act's use at the floor (Patch 1b): held out until Patch 3, counted as output_used.
             await add_event(conn, "action_outcome:used", "action_outcome", 4.6,
                             {"dispatch_kind": "act:look", "target_id": "hub.retro_watch", "signal_id": "output_used",
@@ -114,7 +117,7 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
         assert [r["event_id"] for r in rows] == ["action_outcome:hit", "prediction_surprise:1"]
         # not_surprisal: the KL row with no key (the coalesce case) and the explicit 'kl' row; own_thought: one;
         # output_used: the held act use and the act row that names no signal.
-        assert skipped == {"not_surprisal": 2, "own_thought": 1, "own_pursuit": 1, "output_used": 2, "sentinel": 0}
+        assert skipped == {"not_surprisal": 2, "own_thought": 1, "own_pursuit": 2, "output_used": 2, "sentinel": 0}
         assert msgs == [] and last is None
 
     with_db(run)

@@ -119,7 +119,9 @@ Of the 2 Hub failures, one was the missing cases for the new mind map proofs. It
 
 Two of the repo's static gates cannot pass on this host. `test_disk_threshold_watchdog` failed because the root disk really was 98% full on the day it ran (it has room again since 2026-12-26 22:45 UTC, and the gate was not run again), and Hub's node tests need a folder that only CI has. The others pass.
 
-The new tests were not checked by breaking the code and watching them fail.
+After Orion's first review, at db96edbedc: durable-runs pursuit, want, hunger and need tests on Postgres 196 passed · orion/prime, orion/pursuit and others 1627 passed, 1 skipped · Hub static JavaScript 712.
+
+The loop's tests were checked by breaking the code. 14 breaks in `app/pursuit_turns.py`, one at a time (each limit off by one, a turn without a choice, a stop that does not cancel, a mark that is dropped, and others): every one made at least one test fail. The tests of Prime's section, the emails and the promises were not checked this way.
 
 ## Evals run
 
@@ -136,7 +138,7 @@ No image was built and no container was started. The browser test of the card di
 | 1. "Now" starts a second turn with the trail | yes | live |
 | 2. A time, and a crash in between | starts after its time, same request again | the two-minute bound |
 | 3. No choice stays paused | yes | |
-| 4. Nothing else starts a turn | | no test. Read in the code: only a stored choice is looked at |
+| 4. Nothing else starts a turn | yes: `test_nothing_but_a_stored_choice_starts_a_turn` | a real finding or dream |
 | 5. The ninth a day, the fifth in a row | yes | |
 | 6. Both stops end a running turn | yes | live |
 | 7. A pursuit does not wake Prime | yes | |
@@ -184,6 +186,18 @@ The review ran in a subagent on the whole diff. It found 10 problems. Nine are f
   - Fix: both say what happened.
   - Evidence: a changed assertion for the first. No test for the second.
 
+Orion's first review asked ten questions. Three led to code:
+
+- Finding: a loop that died with the switch on would have kept a want quiet with no end, and nothing outside the service showed it.
+  - Fix: with no whole pass for 5 minutes, turns do not count as starting. The want makes its own offers again, and Orion's list, Prime's section and the card say that no turn starts by itself. A pass that hangs is cut off after 2 minutes and the next one runs. The log gets one error line.
+  - Evidence: `test_a_loop_that_stopped_is_not_called_starting_and_its_choice_shows_as_not_looked_at` and `test_a_pass_that_hangs_is_cut_off_and_the_next_one_runs`.
+- Finding: nothing tested that only a stored choice starts a turn.
+  - Fix: a test with notes, next steps, a pause, an ending, a stop and a chat message, over 8 days.
+  - Evidence: `test_nothing_but_a_stored_choice_starts_a_turn`.
+- Finding: CI found that `orion/prime/hunger.py` could not be read by Python 3.10.
+  - Fix: the quotes are out of the f-string.
+  - Evidence: `test_python310_fstrings.py`.
+
 Not changed: the review's sixth finding, about a message from Juniper and the 4-in-a-row limit. See "What this does not do".
 
 ## Restart required
@@ -208,7 +222,8 @@ Then prove it live: one "go on now" from Orion that gets a row in `orion_pursuit
 - **Severity: low. Prime's section has no switch of its own.** With no pursuit there is no section and no move.
 - **Severity: low. The two emails have no switch of their own.** `HUB_PRIME_GATE_EMAIL_ENABLED` turns off all of the gate's emails. They also count as emails in the line that tells Prime how many went to Juniper.
 - **Severity: low. A trail does not open for a few minutes during the deploy.** See the compatibility notes.
-- **UNVERIFIED:** the whole path live; that a real email arrives; `--want` against a real held want; the start-up wiring in `main.py` of Hub and orion-durable-runs, which was read and never run; and that a pursuit turn's id is the `correlation_id` of its `harness_turn_trace` row, which the list of owed promises depends on.
+- **Severity: low. A stopped loop sends nobody a message.** It is in the log, in `/health`, and in the words of the list and the card. While the loop is stopped a waiting pursuit does not move, and it is not written as starved.
+- **UNVERIFIED:** the whole path live; that a real email arrives; `--want` against a real held want; the start-up wiring in `main.py` of Hub and orion-durable-runs, which was read and never run; and, for a pursuit turn itself, that its id is the `correlation_id` of its `harness_turn_trace` row, which the list of owed promises depends on. For the other turns on the same code path it holds: 175 of 176 in the 3 days to 2026-12-27 01:42 UTC, each with a stored list of promises.
 
 ## PR link
 

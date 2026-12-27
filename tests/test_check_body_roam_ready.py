@@ -62,11 +62,13 @@ def test_a_stop_the_car_never_took_is_not_ready():
     # The newest press counts, not the newest good one: an unanswered STOP must not hide behind an older answer.
     ok, text = ready.stop(lambda _cmd: _stop(taken=False, taken_at=None, ms=None, state="no_answer"))
     assert ok is False and "no_answer" in text
+    ok, text = ready.stop(lambda _cmd: _stop(ms=4200, state="no_answer"))  # a yes after the wait: taken, but late
+    assert ok is False and "late, 4200 ms" in text
     ok, text = ready.stop(lambda _cmd: _stop(days=ready.STOP_MAX_AGE_DAYS + 1))
     assert ok is False and "8 days ago" in text
     seen = []
     ready.stop(lambda cmd: seen.append(cmd) or "[]")  # sql_argv refuses a query that is not one plain read
-    assert "WHERE op = 'stop' ORDER BY asked_at DESC LIMIT 1" in " ".join(seen[0])
+    assert "WHERE route = 'operator' AND op = 'stop' ORDER BY asked_at DESC LIMIT 1" in " ".join(seen[0])
 
     def down(_cmd):
         raise RuntimeError("no database")

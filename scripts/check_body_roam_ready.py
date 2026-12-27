@@ -90,10 +90,10 @@ def stop(run: Callable[[list[str]], str] = _run) -> Line:
     """Did the car take the newest STOP from the Hub, and was that lately? Taken means the car said yes. It does not
     prove how fast the wheels stood still, and not that it was moving."""
     sql = ("SELECT coalesce(json_agg(s), '[]'::json) FROM (SELECT asked_at, taken_at, state, "
-           "coalesce(ok, false) AND taken_at IS NOT NULL AS taken, "
+           "taken_at IS NOT NULL AS taken, "
            "round(extract(epoch FROM taken_at - asked_at) * 1000) AS ms, "
            "extract(epoch FROM now() - asked_at) / 86400 AS days FROM body_operator_request "
-           "WHERE op = 'stop' ORDER BY asked_at DESC LIMIT 1) s")
+           "WHERE route = 'operator' AND op = 'stop' ORDER BY asked_at DESC LIMIT 1) s")
     try:
         got = json.loads(run(sql_argv(sql)))
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -104,6 +104,8 @@ def stop(run: Callable[[list[str]], str] = _run) -> Line:
     last = got[0]
     if not last["taken"]:
         return False, f"STOP: the car did not take the newest one, sent at {last['asked_at']} ({last['state']}). {press}"
+    if last["state"] != "answered":  # the car's yes came after the Hub had stopped waiting
+        return False, f"STOP: the car took the newest one late, {last['ms']:.0f} ms after the press. {press}"
     if last["days"] > STOP_MAX_AGE_DAYS:
         return False, f"STOP: the car last took one {last['days']:.0f} days ago, {STOP_MAX_AGE_DAYS} is the limit. {press}"
     return True, f"STOP from the Hub: the car took the newest one at {last['taken_at']}, {last['ms']:.0f} ms after the press"

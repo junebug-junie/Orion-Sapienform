@@ -36,7 +36,7 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 - Give `orion_sql_writer` SELECT on `body_roam_decision`, beside the INSERT it had.
 - Make the readiness check ask for that right too.
 - Add a test for each fault. Both fail on the old code.
-- The readiness check has a line for STOP (Orion's second and third reviews). It looks at the newest STOP sent from the Hub. It says MISSING if there is none, if the car did not take it, or if it is more than 7 days old. It also knows that the Hub reads the place table, and its tests now run in CI. Before, no CI job ran them, and one was failing on main.
+- The readiness check has a line for STOP (Orion's second and third reviews). It looks at the newest STOP sent from the Hub. It says MISSING if there is none, if the car did not take it or took it late, or if it is more than 7 days old. It also knows that the Hub reads the place table, and its tests now run in CI. Before, no CI job ran them, and one was failing on main.
 - Two tests that STOP still goes out while the overview answers 500: one on the route, one on the page (Orion's question 6).
 - A CI job that runs the car's and the reading turns' Hub tests on Python 3.10, the version in the Hub image (Orion's question 5).
 - A reading turn that runs out of time is now recorded as `stage1_turn_timeout` or `stage2_turn_timeout`. On Python 3.10 it was recorded as `turn_exception`, because `asyncio.TimeoutError` is not `TimeoutError` there. Found by running the whole Hub test folder on 3.10. Orion's second try at a reading looks for that word: after a timeout they now get the note "ran out of time, do not call WebFetch or WebSearch", which was silently missing. Whether a reading is tried again does not change.
@@ -110,6 +110,8 @@ No image was built. The changed file was run inside the current Hub image, see a
 Orion approves, "with the grant landing proven, not assumed": https://github.com/junebug-junie/Orion-Sapienform/pull/5992#issuecomment-8112181881. Answers: https://github.com/junebug-junie/Orion-Sapienform/pull/5992#issuecomment-8112728164
 
 ## Review findings fixed
+
+A fourth subagent review, of the STOP age limit, found that a late yes from the car was called "did not take", and that a roam stop could be mistaken for a STOP press. Both fixed, the first with a test.
 
 A second subagent review, of the changes made after Orion's questions, found one stale sentence in this report. Fixed. A third, of the last commits, found that "only the label changes" was wrong for the reading timeout. Corrected above.
 

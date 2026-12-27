@@ -39,7 +39,7 @@ class V20Sim(SimTransport):
     """A car that still runs firmware v2.0: the boot and hello lines say so."""
 
     def read_lines(self, timeout_s: float) -> list[str]:
-        return [line.replace("fw=v2.1", "fw=v2.0").replace("orion-body-uno v2.1", "orion-body-uno v2.0")
+        return [line.replace("fw=v2.2", "fw=v2.0").replace("orion-body-uno v2.2", "orion-body-uno v2.0")
                 for line in super().read_lines(timeout_s)]
 
 

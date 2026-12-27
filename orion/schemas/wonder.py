@@ -64,3 +64,19 @@ class WonderHandResponseV1(BaseModel):
     image_base64: Optional[str] = None
     mime_type: Optional[str] = None
     refused: bool = False
+
+
+def redact_wonder_run_artifact(run: Any, pointer: str) -> Any:
+    """Replace prompt/reply/draft words with the wonder_turn pointer before harness_turn_trace publish."""
+    return run.model_copy(
+        update={
+            "final_text": pointer,
+            "draft_text": pointer,
+            "draft_preview_text": None,
+            "memory_digest": None,
+            "recall_debug": None,
+            "reflection": None,
+            "reading_receipts": [],
+            "source_fetches": [],
+        }
+    )

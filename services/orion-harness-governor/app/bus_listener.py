@@ -1081,27 +1081,14 @@ async def _collect_turn_end_review(run: HarnessRunV1, *, key: str) -> None:
         )
 
 
+from orion.schemas.wonder import redact_wonder_run_artifact  # noqa: E402
+
+
 def _wonder_trace_pointer(request: Any) -> str | None:
     wb = getattr(request, "wonder_binding", None)
     if not isinstance(wb, dict):
         return None
     return f"wonder_turn:{wb.get('sitting_id') or ''}:{wb.get('turn_n') or 1}"
-
-
-def redact_wonder_run_artifact(run: HarnessRunV1, pointer: str) -> HarnessRunV1:
-    """Replace prompt/reply/draft words with the wonder_turn pointer before harness_turn_trace publish."""
-    return run.model_copy(
-        update={
-            "final_text": pointer,
-            "draft_text": pointer,
-            "draft_preview_text": None,
-            "memory_digest": None,
-            "recall_debug": None,
-            "reflection": None,
-            "reading_receipts": [],
-            "source_fetches": [],
-        }
-    )
 
 
 async def _reply_and_artifact(

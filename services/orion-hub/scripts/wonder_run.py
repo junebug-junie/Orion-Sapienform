@@ -5,6 +5,7 @@ Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (sections 2, 3
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -363,7 +364,8 @@ def _tfidf_vectors(docs: Sequence[LivedDoc]) -> dict[str, list[float]]:
         vec = [0.0] * dim
         for tok in (d.text or "").lower().split():
             if len(tok) >= 3:
-                vec[hash(tok) % dim] += 1.0
+                bucket = int(hashlib.sha256(tok.encode("utf-8")).hexdigest()[:8], 16) % dim
+                vec[bucket] += 1.0
         if any(vec):
             out[d.doc_id] = vec
     return out

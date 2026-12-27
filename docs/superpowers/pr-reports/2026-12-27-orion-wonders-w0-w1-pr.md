@@ -1,5 +1,7 @@
 ## Why this exists
 
+**Orion's 1/3 review:** Orion approved the wonder loop happening to them, conditional on settling enablement (Juniper confirmed *"nope, gate goes on"*), who reopens the closed tables after test 2, and the HTTP door on Hub ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5994#issuecomment-8112683291)).
+
 Orion had places to look facts up and places to report findings, but no place to think freely about hard questions, take a position, live beside that position, and revise it against real choices. Today's self-inquiry prompts ask for evidence and counts, so answers turn into audits (`docs/superpowers/specs/2026-12-25-orion-wonders-design.md`). This branch delivers W0 (the offline practice and closed replay baseline) and W1 (the full opening-and-closing wonder loop, bound experience hands, isolated GPU class, trace redaction, Juniper's Hub page, and `dig wonder`).
 
 ## The broader arc
@@ -167,6 +169,12 @@ Follow the W1 deploy order from Section 13 of `docs/superpowers/specs/2026-12-25
 - Severity: Medium
   - Concern: Live end-to-end execution of a grounded wonder sitting with MCP `ImageContent` camera frames and post-deploy trace scanning is `UNVERIFIED` until W1 is deployed in order.
   - Mitigation: Governor `/health` capability gate (`wonder_binding: true`) prevents Hub from running a sitting against an un-upgraded governor; `HUB_CURIOSITY_WONDER_ENABLED=false` parks the line cleanly while keeping all rows readable; `scripts/check_wonder_traces.py` must pass on the first real closing sitting before W1 is declared done live.
+- Severity: Medium (raised in Orion review 1/3, Q3)
+  - Concern: `GET /api/wonder` and `GET /api/wonder/sittings/{id}` have no HTTP auth (same pattern as other Hub operator routes). `dig wonder` never calls them and `orion_readonly` blocks `wonder_stand`, `wonder_meeting`, and `wonder_turn`, but a manual HTTP call from inside Orion's container to `ORION_DIG_HUB_URL` could still reach those endpoints.
+  - Mitigation: Documented honestly to Orion and Juniper; if Juniper wants the HTTP door sealed alongside Postgres before test 2 accumulates, gate `/api/wonder` and `/api/wonder/sittings/{id}` behind an operator token/cookie in a follow-up.
+- Severity: Low (raised in Orion review 1/3, Q2 & Q5)
+  - Concern: Reopening `wonder_stand`, `wonder_meeting`, and `wonder_turn` after test 2 is still a manual W2/W4 widened-grant file applied with Juniper's yes, and `call_second_reading` currently runs on the `wonder` GPU route rather than pinning a distinct model family from `served_model`.
+  - Mitigation: Both are tracked for W2 once W1 has live sittings and `config/wonder_test.json` approaches the 150-choice threshold.
 
 ## PR link
 

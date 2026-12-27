@@ -620,12 +620,17 @@ PREVIOUS_LIVED_SQL = (
 )
 
 
+_WONDER_COOLDOWN_KEY = "orion:curiosity:wonder:cooldown"
+_WONDER_DAILY_COUNT_KEY_PREFIX = "orion:curiosity:wonder:daily:"
+_WONDER_LAST_RUN_KEY = "orion:curiosity:wonder:last"
+
+
 def _line_keys(line: str) -> tuple[str, str, str]:
     """(cooldown key, daily-count key prefix, last-run key) for a line."""
     if line == LINE_SELF_INQUIRY:
         return _SELF_COOLDOWN_KEY, _SELF_DAILY_COUNT_KEY_PREFIX, _SELF_LAST_RUN_KEY
     if line == LINE_WONDER:
-        return "orion:curiosity:wonder:cooldown", "orion:curiosity:wonder:daily:", "orion:curiosity:wonder:last"
+        return _WONDER_COOLDOWN_KEY, _WONDER_DAILY_COUNT_KEY_PREFIX, _WONDER_LAST_RUN_KEY
     if line == LINE_SELF_SENSE_EVAL:
         return (
             _SENSE_EVAL_COOLDOWN_KEY,
@@ -8637,14 +8642,12 @@ class CuriosityInvestigation:
             try:
                 if measured:
                     await self._spend_turn_started(request.run_id)
-                if request.prompt == WONDER_SITTING_PROMPT:
-                    status = await self._wonder_turn(request, received=received)
-                    if measured:
-                        await self._spend_turn_ended(request.run_id, turn_ok=True)
-                    return CuriosityTurnResultV1(
-                        run_id=request.run_id, correlation_id=request.correlation_id, text=status, ok=True)
-                if is_sitting_prompt(request.prompt):
-                    status = await self._self_now_turn(request, received=received)
+                if request.prompt == WONDER_SITTING_PROMPT or is_sitting_prompt(request.prompt):
+                    status = (
+                        await self._wonder_turn(request, received=received)
+                        if request.prompt == WONDER_SITTING_PROMPT
+                        else await self._self_now_turn(request, received=received)
+                    )
                     if measured:
                         await self._spend_turn_ended(request.run_id, turn_ok=True)
                     return CuriosityTurnResultV1(

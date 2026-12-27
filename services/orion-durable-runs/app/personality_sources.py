@@ -73,7 +73,7 @@ CURIOSITY_SQL = ("SELECT d.run_id, d.offered, d.stale_offered, d.turn_started_at
 
 CHOICE_COLUMNS = ("choice_id, lane, occurred_at, chosen, alternatives, chosen_market_rank, declined_all, "
                   "care_promoted, picks_in_decision, situation, act_id, correlation_id, written_by, created_at")
-CHOICE_SQL = f"SELECT {CHOICE_COLUMNS} FROM personality_choice WHERE lane <> 'wonder' AND " + _keyset("created_at", "choice_id")
+CHOICE_SQL = f"SELECT {CHOICE_COLUMNS} FROM personality_choice WHERE coalesce(lane, '') <> 'wonder' AND " + _keyset("created_at", "choice_id")
 
 _OFFER_KEYS = ("run_id", "offered", "stale_offered", "turn_started_at", "decided_at", "arm")
 _OUTCOME_KEYS = ("run_id", "per_prior", "completed_at", "turn_ok")

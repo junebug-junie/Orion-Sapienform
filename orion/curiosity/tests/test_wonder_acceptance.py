@@ -311,11 +311,8 @@ def test_gpu_pool_class_and_route_never_use_chat_card():
 
 
 def test_traces_redaction_and_check_wonder_traces_zero_leaks(tmp_path):
+    from orion.schemas.wonder import redact_wonder_run_artifact
     from scripts.check_wonder_traces import count_hits
-    import sys
-
-    sys.path.insert(0, str(REPO / "services" / "orion-harness-governor"))
-    from app.bus_listener import redact_wonder_run_artifact
 
     secret = "UNIQUE_PLANTED_WONDER_STAND_SENTENCE_XYZ"
     raw = HarnessRunV1(

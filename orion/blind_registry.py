@@ -249,6 +249,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
         "orion/mood_arc/fit_encoder.py:train_autoencoder",
         "services/orion-heartbeat/app/substrate/mps_state.py:HeartbeatSubstrate.__init__",
         "services/orion-heartbeat/app/substrate/mps_state.py:_build_generators",
+        "services/orion-hub/scripts/wonder_run.py:_tfidf_vectors",
         "services/orion-vector-host/app/tissue_feed.py:_projection_matrix",
     ),
     "Variety: which question, place, line order or test picture. No two groups are compared.": (

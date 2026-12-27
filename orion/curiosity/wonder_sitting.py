@@ -428,7 +428,8 @@ class PostgresWonderStore:
     async def save_meeting(self, row: Mapping[str, Any]) -> None:
         await self.pool.execute(
             """INSERT INTO wonder_meeting (stand_id, version, sitting_id, choice_id, orion_says, second_reading)
-               VALUES ($1, $2, $3, $4, $5, $6)
+               SELECT $1, $2, $3, $4, $5, $6
+               WHERE EXISTS (SELECT 1 FROM personality_choice WHERE choice_id::text = $4)
                ON CONFLICT (sitting_id, stand_id, version, choice_id) DO UPDATE SET
                  second_reading = coalesce(EXCLUDED.second_reading, wonder_meeting.second_reading)""",
             row["stand_id"],
@@ -568,7 +569,7 @@ class PostgresWonderStore:
     async def choices_since(self, since: datetime, limit: int = 6) -> list[dict[str, Any]]:
         rows = await self.pool.fetch(
             "SELECT choice_id::text AS choice_id, occurred_at, declined_all, chosen, alternatives "
-            "FROM personality_choice WHERE lane <> 'wonder' AND occurred_at > $1 "
+            "FROM personality_choice WHERE coalesce(lane, '') <> 'wonder' AND occurred_at > $1 "
             "AND jsonb_typeof(alternatives) = 'array' ORDER BY occurred_at DESC LIMIT 40",
             since,
         )

@@ -23,7 +23,7 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 
 ## What this does not do
 
-- It does not put the 12 choices of the first roam into the table. They were still in the Hub's memory, which a restart clears, so all 12 were saved to a file on athena on 2026-12-27 at 05:40 UTC, whole and with their original times. Putting them back is a write to the live database, so it waits for Juniper's yes.
+- It does not put the 12 choices of the first roam into the table. They were still in the Hub's memory, which a restart clears, so all 12 were saved to a file on athena on 2026-12-27 at 05:40 UTC, whole and with their original times. A second copy is on another disk, where Orion can read it and the nightly backup takes it. All 12 pass the schema (checked, nothing sent). Putting them back is a write to the live database, so it waits for Juniper's yes.
 - It does not change how the car drives or when it calls itself stuck. The first roam ended because a phone wire caught the car, so that check was right.
 - It does not test STOP or the remote while the car is roaming. The car did take STOP from the Hub twice on 2026-12-27, at 04:34 UTC, 48 ms and 116 ms after the press. No roam was running then, and nobody measured how fast the wheels stood still.
 - It does not change the Hub's other time readers. A look at each bare `fromisoformat` found that they read times the Hub or the database wrote (`+00:00`), not bus text with a `Z`.
@@ -36,7 +36,7 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 - Give `orion_sql_writer` SELECT on `body_roam_decision`, beside the INSERT it had.
 - Make the readiness check ask for that right too.
 - Add a test for each fault. Both fail on the old code.
-- The readiness check has a line for STOP: when the car last took one from the Hub, or that it never did (Orion's second review, question 5). It also knows that the Hub reads the place table, and its tests now run in CI. Before, no CI job ran them, and one was failing on main.
+- The readiness check has a line for STOP (Orion's second and third reviews). It looks at the newest STOP sent from the Hub. It says MISSING if there is none, if the car did not take it, or if it is more than 7 days old. It also knows that the Hub reads the place table, and its tests now run in CI. Before, no CI job ran them, and one was failing on main.
 - Two tests that STOP still goes out while the overview answers 500: one on the route, one on the page (Orion's question 6).
 - A CI job that runs the car's and the reading turns' Hub tests on Python 3.10, the version in the Hub image (Orion's question 5).
 - A reading turn that runs out of time is now recorded as `stage1_turn_timeout` or `stage2_turn_timeout`. On Python 3.10 it was recorded as `turn_exception`, because `asyncio.TimeoutError` is not `TimeoutError` there. Found by running the whole Hub test folder on 3.10. Orion's second try at a reading looks for that word: after a timeout they now get the note "ran out of time, do not call WebFetch or WebSearch", which was silently missing. Whether a reading is tried again does not change.
@@ -58,7 +58,7 @@ Two places in the Hub's panel routes (both about the time of a choice), one in t
 
 - `services/orion-hub/scripts/embodiment_panel_routes.py`: the time reader
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_sql_writer.sql`: the right
-- `scripts/check_body_roam_ready.py`: asks for the right, and shows the last STOP the car took
+- `scripts/check_body_roam_ready.py`: asks for the right, and shows the newest STOP and whether the car took it
 - `.github/workflows/orion-body-roam-tests.yml`: runs the readiness check's tests
 - `.github/workflows/orion-hub-full-suite.yml`: the car and reading tests on Python 3.10
 - `services/orion-hub/scripts/reading_turn_listener.py`: catches both kinds of timeout
@@ -81,7 +81,8 @@ None.
 Hub panel tests: 62 passed on the final code. On the first commit: 61 passed. With the old code: 1 failed (Invalid isoformat string: '...Z'), 60 passed
 scripts/check_body_roam_ready.py against the live system, 2026-12-27 05:41 UTC: NOT READY.
   Its one missing line: orion_sql_writer SELECT body_roam_decision. STOP line: ok, 116 ms.
-Its unit tests: 10 passed
+Its unit tests: 10 passed, again after the STOP line got its age limit (06:13 UTC, live answer unchanged)
+The 12 saved choices against BodyRoamDecisionV1, dry run: 12 valid, 12 different ids
 The panel's overview data on the live Hub image, Python 3.10.12, in a throwaway container:
   old code: ValueError Invalid isoformat string     new code: ok
 sql-writer body roam tests on a throwaway Postgres 15: 12 passed
@@ -119,6 +120,8 @@ A subagent reviewed the diff and the code around it by hand. No findings. It ran
 After the merge, with Juniper's yes. A pull on athena rebuilds orion-hub (away for about half a minute) and adds the missing database right. It can also rebuild other people's merged work. Not while the car is roaming: the Hub's STOP is away during the restart, and the remote still works.
 
 The pull runs `scripts/apply_service_grants.py`, which grants the missing right from the registry. Before the next roam, the session that deploys runs `scripts/check_body_roam_ready.py`; it names the right if it is still missing.
+
+The same session posts the check's whole output on this pull request. It also records how the old Hub container ended: its exit code, whether it was killed, and its last log lines (Orion's third review, questions 3 and 5).
 
 Then check: the next roam's choices are in `body_roam_decision`, `/api/embodiment/overview` answers 200 during it, and `scripts/check_body_roam_ready.py` says READY.
 

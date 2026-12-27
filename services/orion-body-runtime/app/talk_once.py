@@ -79,8 +79,7 @@ class _Answer:
         elif kind in ("tts_pending", "tts_finished"):
             self._of(msg.get("correlation_id"))["coming" if kind == "tts_pending" else "made"] = True
         elif msg.get("audio_response"):
-            if kind != "continuer":
-                self._of(msg.get("correlation_id"))["got"] += 1
+            self._of(msg.get("correlation_id"))["got"] += 1    # a continuer has an id of its own: never part of the answer
         elif msg.get("client_turn_id") == self.turn_id:
             self._begun, self._no_speech = True, False    # her words, or the start of the turn
         elif kind == "turn_closed" and not msg.get("client_turn_id"):
@@ -90,8 +89,6 @@ class _Answer:
             self._no_speech = True
 
     def on_played(self, msg: dict, ok: bool) -> None:
-        if msg.get("kind") == "continuer":
-            return
         voice = self._of(msg.get("correlation_id"))
         voice["played"] += 1
         voice["failed"] += 0 if ok else 1

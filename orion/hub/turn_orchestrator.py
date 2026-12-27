@@ -961,8 +961,9 @@ def _with_staged_count(frames: list[dict[str, Any]], staged: Any) -> list[dict[s
 
 
 # The pages that draw a reply's pictures (static/js/orion-picture.js, called by app.js). A page that learns to
-# draw them is added here; any other surface, and a caller that names none, cannot show one.
-_SURFACES_THAT_DRAW_PICTURES = frozenset({"hub_desktop"})
+# draw them is added here; any other surface, and a caller that names none, cannot show one. The Embodiment panel is a
+# window over the Hub page, and its turns are drawn in the same Hub thread.
+_SURFACES_THAT_DRAW_PICTURES = frozenset({"hub_desktop", "hub_embodiment"})
 
 
 def _reply_can_draw_a_picture(payload: dict[str, Any], turn_origin: str | None) -> bool:

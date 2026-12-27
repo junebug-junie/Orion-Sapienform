@@ -102,6 +102,8 @@ class LaneMessage:
     refused_stamp: Optional[Dict[str, Any]] = None
     # True once Orion's reply is there.
     answered: bool = False
+    # A first reply is on its way to the page: nothing may confirm hearing after it.
+    replied: bool = False
     # When it came off the socket (submit), before any wait for its lane: the saved row's send time.
     received_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     # Set only by Hub: a durable message given back to a page that connected (its ChatOrionTurnBriefV1). Its run exists
@@ -109,6 +111,14 @@ class LaneMessage:
     resume: Optional[Any] = None
     # Set only by Hub: the deeper turn behind a short reply (websocket_handler.DeepTurn). It is not a new message of hers.
     deep: Optional[Any] = None
+    # A voice message only: her words being written out, started when it came off the socket and not when its lane is
+    # free. Behind a long turn she would otherwise not learn for minutes that she was heard.
+    hearing: Optional["asyncio.Task[Any]"] = None
+    # The chat id a voice message gets when it is heard. It becomes ``correlation_id`` when its lane starts it: the
+    # cockpit looks for turns that run by that one. Stop knows both.
+    turn_id: Optional[str] = None
+    # A voice message only: what she said, once it is written out and shown.
+    words: Optional[str] = None
 
 
 @dataclass(eq=False)
@@ -144,11 +154,13 @@ class ConnectionLanes:
         send: Callable[[Dict[str, Any]], Awaitable[Any]],
         on_crash: Callable[[Lane, Exception], Awaitable[None]],
         on_idle: Callable[[], None],
+        on_drop: Optional[Callable[[LaneMessage], None]] = None,
     ) -> None:
         self._run_lane = run_lane
         self._send = send
         self._on_crash = on_crash
         self._on_idle = on_idle
+        self._on_drop = on_drop
         self._unfinished = 0
         self._closed = False
         # When her newest message came off this socket ("": none yet).
@@ -165,7 +177,7 @@ class ConnectionLanes:
         return any(message is not None and message.correlation_id == correlation_id
                    for lane in self.lanes.values() for message in [lane.current, *lane.waiting])
 
-    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True, resume: Any = None) -> None:
+    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True, resume: Any = None) -> LaneMessage:
         lane = self.lanes.get(lane_name)
         if lane is None:
             lane = self.lanes[lane_name] = Lane(lane_name)
@@ -176,6 +188,11 @@ class ConnectionLanes:
         if resume is None:
             self.last_heard_at = message.received_at
         self._add(lane, message)
+        return message
+
+    async def tell(self, frame: Dict[str, Any]) -> Any:
+        """Send this page one frame that belongs to no turn of its own."""
+        return await self._send(frame)
 
     def _add(self, lane: Lane, message: LaneMessage) -> None:
         self._unfinished += 1
@@ -255,7 +272,7 @@ class ConnectionLanes:
             if not correlation_id and not client_turn_id:
                 return True
             return bool(
-                (correlation_id and message.correlation_id == correlation_id)
+                (correlation_id and correlation_id in (message.correlation_id, message.turn_id))
                 or (client_turn_id and message.client_turn_id == client_turn_id)
             )
 
@@ -304,6 +321,9 @@ class ConnectionLanes:
         for message in lane.waiting:
             if message.resume is not None or message.deep is not None:
                 continue    # its run goes on without this page, or the short reply is already saved
+            message.closed = True  # its words may still be on their way: nothing is to be confirmed now
+            if self._on_drop is not None:
+                self._on_drop(message)
             # A dropped message gets no chat row, so this line is the only trace of it.
             logger.warning(
                 "hub_lane_message_dropped lane=%s sid=%s client_turn_id=%s text_head=%r",

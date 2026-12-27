@@ -2825,6 +2825,23 @@ Empty-transcript WebSocket errors include `audio_debug` with client and STT meta
 Hub sends `{"kind": "tts_pending"}` when speech is dispatched, `chunk_chars` (the length of each part) on
 every clip, and `{"kind": "tts_finished"}` when no more clips will come, also after a failure.
 
+**"Heard you."** (the continuer: `scripts/continuer.py`, `static/js/continuer.js`, switch `HUB_CONTINUER_ENABLED`):
+
+- As soon as Hub has the words of a spoken message, it sends one short fixed line to the surface that heard her: the
+  Hub chat, the Embodiment panel, or the car. Her message also gets a small "heard you" mark. It is not a reply, not
+  Orion's words, and not in chat history or in any prompt.
+- The clips are made when Hub starts and kept in memory. Until they exist, only the mark appears.
+- It plays at once or not at all. A reply that arrives cuts it, and it never waits in the queue.
+- Each spoken message leaves one row in `hub_spoken_continuer`. To see how long she waits for a first sound, and why
+  a line stayed silent:
+
+  ```bash
+  POSTGRES_URI=... python3 scripts/analysis/report_time_to_first_sound.py --days 7
+  ```
+
+- Browser check, in Chromium, Firefox and WebKit: `python services/orion-hub/evals/continuer_browser.py`. Firefox needs
+  a sound device; on a server, start PulseAudio with a null sink first.
+
 ### Runtime activity marquee ("Running right now")
 
 The pill in the top-right of the header shows what Orion is running at this

@@ -33,6 +33,10 @@ Three jobs, all behind ONE switch (``HUB_EXPLORE_TALK_ENABLED``, default off):
    Speech refreshes neither ``last_activity_mono`` nor ``last_rc_mono`` -- this
    module never touches the Pi's lease; talking does not keep the session
    alive, and no spoken turn reaches a motor (it is a normal chat turn).
+   A car that never reports playback does not end the clock (idea t-360d56): when no
+   report comes for ``HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC``, the line is closed as
+   ``playback_line_unresolved`` (reason=report_timeout) and the quiet starts. A turn of hers
+   that ended with nothing to play starts it too.
 
 The clock line is one short question: no frame path in this patch selects a
 body frame, so it must not pretend Orion noticed something. It never calls
@@ -48,6 +52,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
@@ -324,8 +329,16 @@ class ExploreTalkClock:
         browser_session_getter: Callable[[], Optional[str]],
         runner: Optional[Callable[..., Any]] = None,
         turn_running_getter: Optional[Callable[[], bool]] = None,
+        report_timeout_getter: Callable[[], float] = lambda: 300.0,
     ) -> None:
         self._store = store
+        self._report_timeout = report_timeout_getter
+        # Runs while audio is out and the car has not said how it went.
+        self._report_timer: Optional[asyncio.TimerHandle] = None
+        # Her turn cancelled the quiet and nothing has started it again yet.
+        self._her_turn = False
+        # A clock line's own turn runs. It is in no lane, so ``turn_running_getter`` does not see it.
+        self._line_running = False
         self._quiet_sec = quiet_sec_getter
         self._enabled = enabled_getter
         self._lease_state = lease_state_getter
@@ -380,7 +393,51 @@ class ExploreTalkClock:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
+        self._stop_waiting_for_report()
+        self._her_turn = False
         self._connection_id = None
+
+    def _stop_waiting_for_report(self) -> None:
+        if self._report_timer is not None:
+            self._report_timer.cancel()
+            self._report_timer = None
+
+    def expect_playback_report(self, connection_id: str, correlation_id: str) -> None:
+        """Audio for this line went to the car. Wait for its report, but not for ever: each report starts the wait
+        again until the line is settled, and when none comes the quiet starts without it."""
+        if connection_id != self._connection_id or self._latched_off or not self._enabled():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._stop_waiting_for_report()
+        self._report_timer = loop.call_later(float(self._report_timeout()), self._report_overdue, correlation_id)
+
+    def playback_settled(self, *, accepted: bool) -> bool:
+        """Every part of the line was reported. The quiet runs from the last accepted part. When the car accepted no
+        part of it nothing has started the quiet, so the wait goes on and starts it. Returns whether it is settled."""
+        if not accepted and self._timer is None:
+            return False
+        self._stop_waiting_for_report()
+        return True
+
+    def _report_overdue(self, correlation_id: str) -> None:
+        self._report_timer = None
+        close_unreported_line(correlation_id)
+        logger.warning("explore_talk_playback_report_overdue corr=%s", correlation_id)
+        # In the middle of a turn of hers the line is only closed. Her turn's own end starts the quiet.
+        if self._timer is None and not self._her_turn and self._connection_id is not None:
+            self.note_playback_done(self._connection_id)
+
+    def note_turns_over(self, connection_id: str) -> None:
+        """No turn of hers runs or waits on the car socket. If the last ones ended with nothing to play (an error, a
+        clip with no words in it), nothing will ever report, so the quiet starts here."""
+        if connection_id != self._connection_id or not self._her_turn:
+            return
+        self._her_turn = False
+        if self._timer is None and self._report_timer is None:
+            self.note_playback_done(connection_id)
 
     def note_session_ended(self) -> None:
         """A session_ended state change arrived: latch off NOW, and store it."""
@@ -388,6 +445,7 @@ class ExploreTalkClock:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
+        self._stop_waiting_for_report()
         self._store.record("session_ended_latch")
 
     def note_playback_done(self, connection_id: str) -> None:
@@ -398,17 +456,21 @@ class ExploreTalkClock:
             return
         if self._latched_off or not self._enabled():
             return
+        if self._line_running:
+            return  # every way that line ends starts the next quiet, or the wait for its report
         quiet = float(self._quiet_sec())
         if quiet <= 0:
             # Zero means Orion only answers her. No clock line ever.
             return
         self._schedule(quiet)
 
-    def note_user_turn(self, connection_id: str) -> None:
+    def note_user_turn(self, connection_id: str, *, opens_turn: bool = True) -> None:
         """Juniper held talk during the quiet: her turn wins. The clock waits;
         the next quiet restarts when her reply finishes playing."""
         if connection_id != self._connection_id:
             return
+        if opens_turn:
+            self._her_turn = True
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -470,7 +532,7 @@ class ExploreTalkClock:
             self._store.record("skipped_no_runner", lease_id=lease_id)
             self._rearm_after_skip()
             return
-        if self._turn_running():
+        if self._turn_running() or self._line_running:
             # A slow turn can take five minutes; the clock waits. The gate is
             # "any live turn on any socket", so a browser-tab turn in flight at
             # tick time skips this one -- and the same gap is re-armed here,
@@ -498,6 +560,7 @@ class ExploreTalkClock:
             self._rearm_after_skip()
             return
         correlation_id = str(uuid4())
+        self._line_running = True
         try:
             text = await self._runner(
                 connection_id=self._connection_id,
@@ -516,6 +579,8 @@ class ExploreTalkClock:
             # loop, and the failure is stored either way.
             self._rearm_after_skip()
             return
+        finally:
+            self._line_running = False
         if not str(text or "").strip():
             # An empty line is a failed tick (spec).
             self._store.record(
@@ -542,6 +607,8 @@ class ExploreTalkClock:
                 ).hexdigest(),
             },
         )
+        if self._timer is None and self._report_timer is None and not self._her_turn:
+            self._rearm_after_skip()  # nothing went to the speaker, so no report will start the quiet
 
 
 # Process singletons. Hub startup wires the runner and getters; tests build
@@ -591,6 +658,7 @@ def wire_clock_at_startup() -> None:
 
     clock._quiet_sec = lambda: float(hub_settings.HUB_EXPLORE_TALK_QUIET_SEC)
     clock._enabled = lambda: bool(hub_settings.HUB_EXPLORE_TALK_ENABLED)
+    clock._report_timeout = lambda: float(hub_settings.HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC)
     try:
         from scripts.physical_body_presence import physical_body_presence
 
@@ -702,11 +770,9 @@ def note_car_turn_dispatch(
     ``disable_tts``, empty final text). Without this, one silent reply ends the
     clock for the rest of the session.
 
-    Re-arms the gap and stores nothing: there was no playback to record. The
-    other half of that hole is NOT closed here -- if audio WAS dispatched and
-    synthesis died before any chunk reached the Pi, no report arrives either,
-    and only a dispatch-side timeout would notice. That is a wider change than
-    this bridge, so it is named rather than silently left.
+    Re-arms the gap and stores nothing: there was no playback to record. If
+    audio WAS dispatched and no report ever arrives (synthesis died, the car
+    hangs), expect_playback_report's timeout starts the gap instead.
 
     Review round 3 (Q1): when audio WAS dispatched to a car socket, the line
     is registered in the per-line map at that moment, not when the first
@@ -721,13 +787,46 @@ def note_car_turn_dispatch(
     if will_tts:
         entry = _car_sockets.get(connection_id) or {}
         register_line_at_send(correlation_id or "", lease_id=entry.get("lease_id"))
+        expect_playback_report(connection_id, correlation_id or "")
         return
     clock.note_playback_done(connection_id)
 
 
-def note_user_turn(connection_id: str) -> None:
+def expect_playback_report(connection_id: str, correlation_id: str) -> None:
     if connection_id in _car_sockets:
-        clock.note_user_turn(connection_id)
+        clock.expect_playback_report(connection_id, correlation_id)
+
+
+def note_user_turn(connection_id: str, *, opens_turn: bool = True) -> None:
+    if connection_id in _car_sockets:
+        clock.note_user_turn(connection_id, opens_turn=opens_turn)
+
+
+def note_turns_over(connection_id: str) -> None:
+    if connection_id in _car_sockets:
+        clock.note_turns_over(connection_id)
+
+
+def browser_connections(session_id: Optional[str]) -> list[str]:
+    """The open pages in this thread."""
+    sid = str(session_id or "").strip()
+    return [cid for cid, open_sid in _browser_sessions.items() if sid and open_sid == sid]
+
+
+def car_is_speaking() -> bool:
+    """A reply went to the car and the car is still reporting on it. A continuer now would wait behind it. One lost
+    report must not silence every later continuer, so a line with no news for a while does not count."""
+    now = time.monotonic()
+    return any(not line["decided"] and now - line["news_at"] < _SPEAKING_NEWS_SEC for line in _playback_lines.values())
+
+
+def close_unreported_line(correlation_id: str) -> None:
+    """No report came in time. The entry stays, marked decided, so a late report cannot give the line a second
+    verdict."""
+    line = _playback_lines.get(correlation_id)
+    if line is not None and not line["decided"]:
+        _record_unresolved(correlation_id, line, reason="report_timeout")
+        line["decided"] = 1
 
 
 # A socket that claimed audio_origin=car and was refused. It must not later
@@ -825,6 +924,12 @@ def note_device_playback(
         correlation_id, ok=ok, chunk_index=chunk_index, chunk_total=chunk_total,
         lease_id=lease_id, device=device,
     )
+    line = _playback_lines.get(str(correlation_id or "").strip())
+    if line is None or (line["decided"] and clock.playback_settled(accepted=ok)):
+        return
+    if start_quiet:
+        # More parts to come: the next report may be the one that is lost.
+        clock.expect_playback_report(connection_id, str(correlation_id))
 
 
 def register_line_at_send(correlation_id: str, *, lease_id: Optional[str]) -> None:
@@ -855,7 +960,7 @@ def register_line_at_send(correlation_id: str, *, lease_id: Optional[str]) -> No
         return  # a re-dispatch for one correlation_id would double-register
     _playback_lines[cid] = {
         "total": None, "ok": 0, "bad": 0, "decided": 0,
-        "lease_id": lease_id, "device": None,
+        "lease_id": lease_id, "device": None, "news_at": time.monotonic(),
     }
     # The durable half of the send-time registration: a Hub crash loses the
     # in-memory map, and the sweep needs to tell "this line was dispatched
@@ -912,6 +1017,8 @@ def _chunk_extra(chunk_index: Optional[int], chunk_total: Optional[int]) -> Dict
 # vanish from "how many clock lines did she hear to the end").
 _playback_lines: Dict[str, Dict[str, Any]] = {}
 _PLAYBACK_LINES_MAX = 64
+# Longer than the car needs to play one part of a reply.
+_SPEAKING_NEWS_SEC = 60.0
 
 
 def _note_line_chunk(
@@ -943,12 +1050,13 @@ def _note_line_chunk(
         line = _playback_lines.setdefault(
             cid,
             {"total": int(chunk_total), "ok": 0, "bad": 0, "decided": 0,
-             "lease_id": lease_id, "device": None},
+             "lease_id": lease_id, "device": None, "news_at": time.monotonic()},
         )
     elif has_total and line["total"] is None:
         line["total"] = int(chunk_total)
     if line["decided"]:
         return  # a duplicate report after the verdict must not double-count the line
+    line["news_at"] = time.monotonic()
     line["ok"] += 1 if ok else 0
     line["bad"] += 0 if ok else 1
     if device and not line["device"]:
@@ -992,6 +1100,10 @@ def _drop_unresolved(cid: str, *, reason: str) -> None:
     line = _playback_lines.pop(cid, None)
     if line is None or line["decided"]:
         return
+    _record_unresolved(cid, line, reason=reason)
+
+
+def _record_unresolved(cid: str, line: Dict[str, Any], *, reason: str) -> None:
     store.record(
         "playback_line_unresolved",
         reason=reason,

@@ -862,7 +862,7 @@ def test_the_button_sits_next_to_rest_mode_and_the_page_loads_the_panel():
         assert wanted == "embodimentPanelStyle" or html.count(f'id="{wanted}"') == 1, wanted
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
     assert "new CustomEvent('orion-hub-chat-message'" in app_js and "CHAT_EVENT = 'orion-hub-chat-message'" in panel_js
-    assert "startTalking: () => startRecording()" in app_js and "stopTalking: () => stopRecording()" in app_js
+    assert "startTalking: (surface) => startRecording(surface)" in app_js and "stopTalking: () => stopRecording()" in app_js
     assert "new WebSocket" not in panel_js, "the panel uses the Hub chat's socket, never its own"
 
 

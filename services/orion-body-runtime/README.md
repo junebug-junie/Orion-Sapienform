@@ -187,7 +187,7 @@ Status of the running daemon: `docker exec orion-orion-body-runtime python -m ap
 
 ## Explore-talk at the car (spec 2026-12-11, PRs #5022/#5093)
 
-`python -m app.cli talk` holds-to-talk into Hub `/ws` and plays Orion's reply on the Jieli speaker. Two lanes:
+`python -m app.cli talk` holds-to-talk into Hub `/ws` and plays Orion's reply on the Jieli speaker. While a clip plays the client keeps reading, so Hub's short "Heard you." is dropped when a newer clip is already here or when it waited longer than `play_within_sec`; it still reports `playback_done` with `ok: false` and the reason. Two lanes:
 
 - **Hand-run hold-to-talk** (what the attended test uses): needs a TTY — two Enters start and send one clip. Requires a live session lease and both switches (`ORION_BODY_TALK_ENABLED`, Hub's `HUB_EXPLORE_TALK_ENABLED`). Run it from the laptop: `ssh hermes` then `docker exec -it orion-orion-body-runtime python -m app.cli talk`.
 - **Supervised clock-only** (`talk --clock-only`): never records, idles through switch-off and unarmed sessions, follows the live lease. This is what answers Hub's quiet-clock lines at the car. Started at boot on Hermes by `deploy/systemd/orion-body-talk.service` (`Restart=always`, `docker exec … talk --clock-only`) — install it once: copy the unit, `systemctl daemon-reload && systemctl enable --now orion-body-talk`. If it dies, Hub sees a socket drop: the clock detaches and any in-flight line gets a `playback_line_unresolved` row.

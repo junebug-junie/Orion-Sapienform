@@ -1952,6 +1952,12 @@ class Settings(BaseSettings):
     )
 
 
+    # The continuer (scripts/continuer.py): a short fixed line, "Heard you.", on the surface where she spoke, within
+    # about 2 s of the end of her speech. Not a reply, not saved as chat. Off: no sound and no mark until the reply.
+    HUB_CONTINUER_ENABLED: bool = Field(default=True, alias="HUB_CONTINUER_ENABLED")
+    # A continuer that could not start within this time of its arrival is dropped. A late one would sound like an answer.
+    HUB_CONTINUER_PLAY_WITHIN_SEC: float = Field(default=3.0, gt=0.0, alias="HUB_CONTINUER_PLAY_WITHIN_SEC")
+
     # --- Hub Prompt Context (UI-side rolling history) ---
     # Number of *turns* (user+assistant pairs) to include as inline context
     HUB_CONTEXT_TURNS: int = Field(default=12, alias="HUB_CONTEXT_TURNS")
@@ -2012,6 +2018,11 @@ class Settings(BaseSettings):
     # Production sets this to the Hermes Pi's address.
     HUB_EXPLORE_TALK_CAR_IPS: str = Field(
         default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
+    )
+    # How long the clock waits for the car to say that it played a part of a reply. When nothing comes, the line is
+    # closed as unresolved and the quiet starts, so a car that never reports does not end the clock.
+    HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC: float = Field(
+        default=300.0, gt=0.0, alias="HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC"
     )
     # Embodiment panel: where the car's own camera answers (the Pi's Tailscale
     # address, orion-body-retina). Hub proxies /frame.jpg and /nav from here

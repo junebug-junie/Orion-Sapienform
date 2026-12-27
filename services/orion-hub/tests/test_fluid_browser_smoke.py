@@ -145,6 +145,7 @@ def test_the_embodiment_page_sends_fluid_too(browser):
         hub.page.wait_for_timeout(100)
     [sent] = [m for m in hub.got if m.get("text_input")]
     assert (sent["text_input"], sent["mode"]) == ("[what do you see?]", "fluid")
+    assert sent["surface_context"] == {"surface": "hub_embodiment", "input_modality": "typed"}
     hub.page.close()
 
 
@@ -168,4 +169,21 @@ def test_a_page_that_comes_back_shows_what_the_deeper_reply_goes_on_from_once(br
     # A correction is always said, on the first reply when it is there and on the deeper one when it is not.
     assert hub.note(FIRST) == ("Orion revised this" if kept else None)
     assert hub.note(DEEP) == ("after thinking further" if kept else "after thinking further: this corrects the first answer")
+    hub.page.close()
+
+
+def test_a_voice_message_hub_heard_and_lost_is_shown_unless_this_page_said_so_already(browser):
+    hub = _Hub(browser, offers=True)
+    hub.tell(kind="voice_unanswered", messages=[{"client_turn_id": "from-another-page", "text": "[look left]", "heard_at": "x"}])
+    [hers, said] = hub.bubbles()
+    assert hers == ("You", "[look left]") and said[0] == "System" and "not answered" in said[1]
+    # This page saw its own socket go and has already said that about this message.
+    sent = hub.say("[mine]")
+    hub.ws.close()
+    hub.page.wait_for_timeout(500)
+    before = hub.bubbles()
+    assert ("You", "[mine]") in before and hub.page.locator("text=connection lost").count()
+    hub.page.evaluate("frame => socket.onmessage({data: JSON.stringify(frame)})",
+                      {"kind": "voice_unanswered", "messages": [{"client_turn_id": sent["client_turn_id"], "text": "[mine]"}]})
+    assert hub.bubbles() == before
     hub.page.close()

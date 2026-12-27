@@ -174,7 +174,7 @@ async def test_the_time_to_the_first_sound_is_on_the_turns_record(monkeypatch):
     await wh._note_first_audio(PARENT)    # the second sentence is not the first sound
     [hop] = published
     assert hop["correlation_id"] == PARENT and hop["hop"]["stage"] == "turn_depth"
-    assert 3000 <= hop["hop"]["summary"]["first_audio_ms"] < 60000 and hop["hop"]["summary"]["surface"] == "car"
+    assert 3000 <= hop["hop"]["summary"]["reply_first_audio_ms"] < 60000 and hop["hop"]["summary"]["surface"] == "car"
 
 
 # --- the car's clock line ----------------------------------------------------------------------------------------------
@@ -186,7 +186,7 @@ def car(monkeypatch, stance):  # noqa: F811
 
     from starlette.websockets import WebSocketState
 
-    seen = SimpleNamespace(bus=_Bus(), frames=[], spoken=[], unified=[], registered=[], stance=stance)
+    seen = SimpleNamespace(bus=_Bus(), frames=[], spoken=[], unified=[], registered=[], awaited=[], queued=True, stance=stance)
 
     class _Socket:
         client_state = WebSocketState.CONNECTED
@@ -206,8 +206,9 @@ def car(monkeypatch, stance):  # noqa: F811
     monkeypatch.setattr(hub_main, "bus", seen.bus, raising=False)
     monkeypatch.setattr(turn_orchestrator, "run_unified_turn", _unified)
     monkeypatch.setattr(wh, "_rehydrate_connection_history", _nothing)
-    monkeypatch.setattr(wh, "dispatch_tts_reply", lambda **kw: bool(seen.spoken.append(kw)) or True)
+    monkeypatch.setattr(wh, "dispatch_tts_reply", lambda **kw: bool(seen.spoken.append(kw)) or seen.queued)
     monkeypatch.setattr(wh.explore_talk, "register_line_at_send", lambda corr, **kw: seen.registered.append((corr, kw)))
+    monkeypatch.setattr(wh.explore_talk, "expect_playback_report", lambda conn, corr: seen.awaited.append((conn, corr)))
     monkeypatch.setitem(wh._CAR_SOCKETS, "car-1", {"websocket": _Socket(), "tts_q": asyncio.Queue(), "lease_id": "lease-1"})
     wh._AWAITED_FIRST_AUDIO.clear()
 
@@ -228,6 +229,7 @@ async def test_a_clock_line_takes_the_short_path_and_is_registered_and_timed(car
     assert await car.line() == "The short answer."
     assert car.unified == [] and [s["text"] for s in car.spoken] == ["The short answer."]
     assert car.registered == [(PARENT, {"lease_id": "lease-1"})]
+    assert car.awaited == [("car-1", PARENT)], "a line that is never reported must still end in a quiet"
     assert list(wh._AWAITED_FIRST_AUDIO) == [PARENT]
     [row] = car.bus.rows()
     assert (row["prompt"], row["turn_origin"], row["client_meta"]["audio_origin"]) == ("", "car_clock", "car")
@@ -246,6 +248,16 @@ async def test_a_clock_line_that_does_not_is_the_unified_turn_as_before(car, mon
     assert turn["client_meta"].get("turn_depth") == (None if case == "off" else ESCALATE)
     assert len(car.stance.requests) == (0 if case == "off" else 1)
     assert car.bus.rows() == [] and len(car.spoken) == 1 and len(car.registered) == 1
+    assert car.awaited == [("car-1", PARENT)]
+
+
+@pytest.mark.parametrize("thin_path", [True, False])
+@pytest.mark.asyncio
+async def test_a_clock_line_with_no_sound_waits_for_no_report(car, monkeypatch, thin_path):
+    _switch(monkeypatch, thin_path)
+    car.queued = False
+    await car.line()
+    assert len(car.spoken) == 1 and car.registered == [] and car.awaited == [] and not wh._AWAITED_FIRST_AUDIO
 
 
 @pytest.mark.asyncio

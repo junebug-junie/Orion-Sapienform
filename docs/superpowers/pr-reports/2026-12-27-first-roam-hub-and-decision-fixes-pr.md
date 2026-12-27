@@ -121,7 +121,7 @@ Then check: the next roam's choices are in `body_roam_decision`, `/api/embodimen
 
 - Severity: medium
 - Concern: outside the car's and the reading turns' code, CI still tests the Hub on 3.12 while the image runs 3.10.
-- Mitigation: the whole folder was run on 3.10 once. 14 tests still fail there. 11 are about cancelling a task: on 3.10 `asyncio.wait_for` can lose a cancel, so a listener may not stop when the Hub shuts down. Two are test code that needs a newer Python, and one needs a git checkout, which the test copy did not have. Listening and reconnecting are not affected.
+- Mitigation: the whole folder was run on 3.10 once. 14 tests still fail there. 10 cancel a task and then find it still running or not marked cancelled. The likely cause, not proven, is that `asyncio.wait_for` on 3.10 can lose a cancel, which would matter only when the Hub shuts down. Three are test code that expects a newer Python, and one needs a git checkout, which the test copy did not have. Listening and reconnecting are not affected.
 
 ## PR link
 

@@ -17,11 +17,15 @@ from app import living_memory_persist as P  # noqa: E402
 from app.settings import Settings  # noqa: E402
 from orion.living_memory.sql import CURRENT_MARK  # noqa: E402
 from orion.living_memory.tests import world as WORLD  # noqa: E402
-from orion.schemas.living_memory import MEMORY_HOLD_CHANNEL, MEMORY_USE_CHANNEL, MemoryHoldV1, MemoryUseReadingV1  # noqa: E402
+from orion.schemas.living_memory import (  # noqa: E402
+    MEMORY_HOLD_CHANNEL, MEMORY_MARK_VOID_CHANNEL, MEMORY_USE_CHANNEL, MemoryHoldV1, MemoryMarkVoidV1, MemoryUseReadingV1,
+)
 
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_living_memory_v1.sql"
 INDEX = REPO / "services/orion-sql-db/manual_migration_recall_telemetry_corr_id_idx_v1.sql"
 GRANT = REPO / "scripts/sql/2026-12-25_grant_orion_readonly_living_memory.sql"
+VOID_MIGRATION = REPO / "services/orion-sql-db/manual_migration_memory_mark_void_v1.sql"
+VOID_GRANT = REPO / "scripts/sql/2026-12-27_grant_orion_readonly_memory_mark_void.sql"
 DSN = os.getenv("ORION_TEST_PG_URI")
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 
@@ -37,12 +41,12 @@ def reading(**kw):
 LISTS = {"2": [WORLD.KILN, WORLD.CANAL]}
 
 
-def test_subscribed_even_with_a_stale_env_and_both_kinds_are_handled():
+def test_subscribed_even_with_a_stale_env_and_every_kind_is_handled():
     stale = Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=[]).effective_subscribe_channels
     template = (SERVICE_ROOT / ".env_example").read_text(encoding="utf-8")
-    for channel in (MEMORY_USE_CHANNEL, MEMORY_HOLD_CHANNEL):
+    for channel in (MEMORY_USE_CHANNEL, MEMORY_HOLD_CHANNEL, MEMORY_MARK_VOID_CHANNEL):
         assert channel in stale and channel in template
-    assert P.KINDS == {"memory.use_reading.v1", "memory.hold.v1"}
+    assert P.KINDS == {"memory.use_reading.v1", "memory.hold.v1", "memory.mark_void.v1"} == set(P.WRITERS)
 
 
 def test_the_migration_auto_applies_and_the_grant_names_every_column():
@@ -56,6 +60,11 @@ def test_the_migration_auto_applies_and_the_grant_names_every_column():
     assert need is not None and not need.errors
     for name in set(MemoryUseReadingV1.model_fields) - {"schema_version"} | set(MemoryHoldV1.model_fields) - {"schema_version"}:
         assert name in sql and name in grant
+    void = VOID_MIGRATION.read_text(encoding="utf-8")
+    assert drift.auto_apply_refusals(void, {"memory_mark", "memory_use_reading"}) == []
+    assert not drift.parse_required_by(void).errors
+    for name in set(MemoryMarkVoidV1.model_fields) - {"schema_version"}:
+        assert name in void and name in VOID_GRANT.read_text(encoding="utf-8")
 
 
 def test_a_reading_that_agrees_with_the_store_passes():
@@ -100,8 +109,10 @@ def test_on_real_postgres_a_reply_is_marked_once_and_a_bad_reading_leaves_nothin
         with engine.begin() as c:
             c.exec_driver_sql(WORLD.TABLES)
             c.exec_driver_sql(WORLD.rows())
+            c.exec_driver_sql("CREATE TABLE orion_turn_step (correlation_id text, step_index int, recorded_at timestamptz, step jsonb)")
             for _ in range(2):  # twice: changes nothing
                 c.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))
+                c.exec_driver_sql(VOID_MIGRATION.read_text(encoding="utf-8"))
         with pytest.raises(P.RefusedReading):
             P.write("memory.use_reading.v1", reading(marks=[{"memory_ref": WORLD.KILN, "quote": "words never said"}]).model_dump(mode="json"))
         assert one("SELECT (SELECT count(*) FROM memory_use_reading), (SELECT count(*) FROM memory_mark)") == (0, 0)
@@ -133,6 +144,31 @@ def test_on_real_postgres_a_reply_is_marked_once_and_a_bad_reading_leaves_nothin
         assert P.write("memory.hold.v1", hold.model_dump(mode="json")) is True
         assert P.write("memory.hold.v1", hold.model_dump(mode="json")) is False
         assert one("SELECT memory_ref, action, because FROM memory_hold_event") == (WORLD.CANAL, "hold", "It was a good day.")
+
+        def void(n, action="void", ref=WORLD.CANAL):
+            return P.write("memory.mark_void.v1", MemoryMarkVoidV1(
+                event_id=f"memvoid_{n:012x}", output_ref="chat_history_log:chat-a", memory_ref=ref, action=action, because="I did not.",
+                at=NOW + timedelta(days=20, minutes=n)).model_dump(mode="json"))
+
+        with pytest.raises(P.RefusedVoid, match="no mark of"):
+            void(1, ref=WORLD.BAKERY)
+        assert void(2) is True and void(2) is False and one(current) == (None,)
+        # A still newer reader makes the same false mark again: it stays out.
+        newest = fixed.model_copy(update={"reading_id": "memuse_eeeeeeeeeeee", "prompt_version": "memory_use.v4", "read_at": NOW + timedelta(days=30)})
+        assert P.write("memory.use_reading.v1", newest.model_dump(mode="json")) is True and one(current) == (None,)
+        from orion.dig import holding as D
+
+        with engine.connect() as c:
+            [mark] = c.exec_driver_sql(D.ALL_MARKS_SQL).scalars().all()
+            assert (mark["memory_ref"], mark["last"], mark["because"]) == (WORLD.CANAL, "void", "I did not.")
+            assert c.exec_driver_sql(D.MARKS_SQL).all() == []
+            [v4] = c.exec_driver_sql(R.ROWS_SQL, {"since": NOW - timedelta(days=1), "version": "memory_use.v4"}).mappings()
+            assert (v4["used"], v4["named"]) == ([], 1)
+            [gone] = c.exec_driver_sql(R.VOIDED_SQL).mappings()
+            assert gone["ref"] == WORLD.CANAL and gone["said_before_newest_reading"] is True and gone["counted_from"] is not None and gone["known_turn"] is False and mark["known_turn"] is False
+            assert c.exec_driver_sql(R.LOOKED_SQL, {"since": NOW}).scalar() == 0
+        assert void(3, "restore") is True and one(current) == (WORLD.CANAL,)
+        assert one("SELECT count(*) FROM memory_mark") == (3,)  # nothing was deleted
     finally:
         engine.dispose()
         with admin.connect() as c:

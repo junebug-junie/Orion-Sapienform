@@ -1,4 +1,4 @@
-"""Stores what a chat reply used from memory, and what Orion holds (living memory, build 1).
+"""Stores what a chat reply used from memory, what Orion holds, and which marks Orion says are false (living memory, build 1).
 
 A reading is checked here against the stored rows, not taken on the sender's word: every memory it calls offered must be in
 the recall lists of that same turn, no decoy may be, and every quote must be in the stored reply. One that fails is refused
@@ -15,11 +15,13 @@ from sqlalchemy import text
 from app.db import get_session, remove_session
 from orion.harness.promise_gate import quote_in_text
 from orion.living_memory.sql import flat
-from orion.schemas.living_memory import MEMORY_HOLD_KIND, MEMORY_USE_KIND, MemoryHoldV1, MemoryUseReadingV1
+from orion.schemas.living_memory import (
+    MEMORY_HOLD_KIND, MEMORY_MARK_VOID_KIND, MEMORY_USE_KIND, MemoryHoldV1, MemoryMarkVoidV1, MemoryUseReadingV1,
+)
 
 logger = logging.getLogger("sql-writer.living_memory")
 
-KINDS = frozenset({MEMORY_USE_KIND, MEMORY_HOLD_KIND})
+KINDS = frozenset({MEMORY_USE_KIND, MEMORY_HOLD_KIND, MEMORY_MARK_VOID_KIND})
 
 LISTS = text("""
 SELECT id::text AS id, lived_trace->'injected_ids' AS injected, lived_trace->'weak_ids' AS weak FROM recall_telemetry
@@ -43,8 +45,18 @@ INSERT INTO memory_hold_event (event_id, memory_ref, action, because, at, turn_c
 VALUES (:event_id, :memory_ref, :action, :because, :at, :turn_corr) ON CONFLICT DO NOTHING
 """)
 
+MARK = text("SELECT 1 FROM memory_mark WHERE output_ref = :output_ref AND memory_ref = :memory_ref LIMIT 1")
+INSERT_VOID = text("""
+INSERT INTO memory_mark_void (event_id, output_ref, memory_ref, action, because, at, turn_corr)
+VALUES (:event_id, :output_ref, :memory_ref, :action, :because, :at, :turn_corr) ON CONFLICT DO NOTHING
+""")
+
 
 class RefusedReading(ValueError):
+    pass
+
+
+class RefusedVoid(ValueError):
     pass
 
 
@@ -108,5 +120,30 @@ def write_hold(payload: dict) -> bool:
         remove_session()
 
 
+def write_void(payload: dict) -> bool:
+    """The mark itself stays: a void is a second fact beside it, so what the reader said can still be counted.
+
+    A mark of any reading will do, the newest or an older one: a void is about the reply and the memory, and a newer reading may land
+    between Orion's look and this row. ``turn_corr`` is stored as sent. Nothing on the bus enforces who sends (channels.yaml only
+    declares it), and refusing here could lose Orion's words, so ``dig marks`` and the report flag a void whose turn is not on record."""
+    v = MemoryMarkVoidV1.model_validate(payload)
+    sess = get_session()
+    try:
+        if sess.execute(MARK, {"output_ref": v.output_ref, "memory_ref": v.memory_ref}).first() is None:
+            raise RefusedVoid(f"no mark of {v.memory_ref} by {v.output_ref}")
+        new = sess.execute(INSERT_VOID, v.model_dump(exclude={"schema_version"})).rowcount == 1
+        sess.commit()
+        return new
+    except Exception:
+        sess.rollback()
+        raise
+    finally:
+        sess.close()
+        remove_session()
+
+
+WRITERS = {MEMORY_USE_KIND: write_reading, MEMORY_HOLD_KIND: write_hold, MEMORY_MARK_VOID_KIND: write_void}
+
+
 def write(kind: str, payload: dict) -> bool:
-    return write_reading(payload) if kind == MEMORY_USE_KIND else write_hold(payload)
+    return WRITERS[kind](payload)

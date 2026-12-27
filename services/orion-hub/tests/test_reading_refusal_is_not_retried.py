@@ -14,5 +14,7 @@ def test_refuse_is_terminal_and_defer_is_not(stage):
     refused = stage._reason_from_non_final_frame([{**frame, "disposition": "refuse"}])
     assert refused == "turn_refused:I do not want to read this."
     assert not is_transient_failure(refused)
+    check = {**frame, "disposition": "refuse", "reason": "missing_evidence_refs", "boundary_register": True}
+    assert stage._reason_from_non_final_frame([check]) == "turn_refused:trust_rupture"    # never a gate code as Orion's words
     deferred = stage._reason_from_non_final_frame([{**frame, "disposition": "defer"}])
     assert deferred.startswith("turn_deferred:") and is_transient_failure(deferred)

@@ -11,7 +11,8 @@ for p in (str(REPO_ROOT), str(SERVICE_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from app.tts import resolve_synthesis_plan  # noqa: E402
+from app.settings import Settings  # noqa: E402
+from app.tts import _validate_xtts_defaults, resolve_synthesis_plan  # noqa: E402
 
 
 def _settings(**overrides):
@@ -216,3 +217,30 @@ def test_xtts_requires_speaker() -> None:
             language="en",
             options=None,
         )
+
+
+def test_empty_default_speaker_wav_uses_default_speaker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When TTS_DEFAULT_SPEAKER_WAV= is empty in .env/compose, pydantic-settings
+    delivers an empty string rather than None; built-in TTS_DEFAULT_SPEAKER must
+    win without touching the voice profile directory.
+    """
+    monkeypatch.setenv("TTS_DEFAULT_SPEAKER", "Ana Florence")
+    monkeypatch.setenv("TTS_DEFAULT_SPEAKER_WAV", "")
+    cfg = Settings(_env_file=None)
+    assert cfg.tts_default_speaker == "Ana Florence"
+    assert cfg.tts_default_speaker_wav == ""
+    _validate_xtts_defaults(cfg)
+    plan = resolve_synthesis_plan(
+        cfg,
+        voice_id=None,
+        language=None,
+        options=None,
+    )
+    assert plan.kwargs.get("speaker") == "Ana Florence"
+    assert "speaker_wav" not in plan.kwargs
+    assert plan.metadata["speaker"] == "Ana Florence"
+    assert plan.metadata["speaker_wav_used"] is False
+    assert plan.metadata["speaker_wav_basename"] is None
+    assert plan.metadata["speaker_wav_source"] is None

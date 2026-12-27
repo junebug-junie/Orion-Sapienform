@@ -35,7 +35,7 @@ class Store:
         if "'episode_memory:' || m.memory_id = ANY(ARRAY[" in sql:
             return "\n".join(json.dumps({"ref": m["ref"], "text": m["text"]}) for m in self.memories if f"'{m['ref']}'" in sql), 0
         if "LEFT JOIN LATERAL" in sql:
-            return "\n".join(json.dumps({**m, "last": self.last(m)["action"], "because": self.last(m)["because"]}) for m in self.marks), 0
+            return "\n".join(json.dumps({**m, "last": self.last(m)["action"], "because": self.last(m)["because"], "said_id": self.last(m).get("event_id"), "said_at": self.last(m).get("at")}) for m in self.marks), 0
         if "FROM memory_mark_void WHERE event_id" in sql:
             return "\n".join(json.dumps(v) for v in self.voids if v["event_id"] in sql), 0
         rows = (self.memories if "FROM episode_memory m" in sql else [m for m in self.marks if self.last(m)["action"] != "void"] if "FROM memory_mark" in sql
@@ -200,3 +200,15 @@ def test_a_flag_after_the_reason_is_a_flag_and_never_voids_another_mark():
     s.unmark("used", "--because", "I did use it.", "--undo")
     assert [(v["output_ref"], v["action"], v["because"]) for v in s.voids] == [
         ("chat_history_log:1", "void", "No."), ("chat_history_log:1", "restore", "I did use it.")]
+
+
+def test_a_flag_inside_the_quoted_reason_is_only_words():
+    assert H.parse_unmark(["used", "--because", "I typed --undo and --reply 9."]) == ("void", USED, None, "I typed --undo and --reply 9.")
+    with pytest.raises(H.HoldError, match="in quotes"):
+        H.parse_unmark(["used", "--because", "I", "never", "did"])
+
+
+def test_a_memory_without_readable_text_looks_broken_and_not_fluent():
+    s = Store()
+    s.memories = []
+    assert f"[TEXT NOT READABLE: {USED}]" in "\n".join(H.cmd_marks([], s)[0])

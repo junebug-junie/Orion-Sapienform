@@ -48,8 +48,14 @@ def test_an_order_a_voided_mark_had_lifted_is_not_compared():
         return {"today": [B, A], "with_marks": [A, B], "rows": [{"id": A, "age": 0.1, "near": near}, {"id": B, "age": 0.5, "near": 0.5}, {"id": C}]}
     rows = [row(1, [A, B], [B], why=why(0.9)), row(2, [A, B], [B], why=why(0.1))]
     assert order_change(rows)["lower_with_marks"] == 2
-    got = order_change(rows, {A})
-    assert (got["used_and_ranked"], got["lower_with_marks"], got["recalls_left_out_voided_mark"]) == (1, 1, 1)
+    rows[0]["whys"][0]["at"] = rows[1]["whys"][0]["at"] = (NOW - timedelta(days=5)).isoformat()
+    void = {"ref": A, "counted_from": NOW - timedelta(days=9), "counted_until": NOW - timedelta(days=3)}
+    got = order_change(rows, [void])
+    assert (got["used_and_ranked"], got["lower_with_marks"], got["recalls_left_out_voided_mark"], got["recalls_compared"]) == (1, 1, 1, 1)
+    # Before the mark or after the void, whatever lifted the memory was another, true mark.
+    for days in (10, 2):
+        rows[0]["whys"][0]["at"] = (NOW - timedelta(days=days)).isoformat()
+        assert order_change(rows, [void])["recalls_left_out_voided_mark"] == 0
 
 
 def test_a_voided_mark_is_in_no_figure_and_is_counted_apart():

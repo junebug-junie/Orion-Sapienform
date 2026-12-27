@@ -32,7 +32,7 @@ Part of issue #5159, the epic for Orion's understanding of their own life. This 
 
 - One event (`MemoryMarkVoidV1`), one channel, one insert-only table (`memory_mark_void`), written by `orion-sql-writer`. It refuses a void of a mark that does not exist.
 - `CURRENT_MARK`, the rule every reader of marks repeats, now leaves voided marks out. Tests keep the copies equal.
-- Recall no longer refuses the steering switch in code, because the condition that refusal guarded is now met. The constant `A_MARK_CAN_BE_VOIDED` and the stored key `steer_refused` are gone.
+- The steering switch stays refused in code, now for the two conditions still open: a hand read that says go, and the 8-week figures. Each needs its evidence written in `orion/living_memory/steering.py`. This replaces the constant `A_MARK_CAN_BE_VOIDED`.
 
 ## Outcome moved
 
@@ -58,7 +58,7 @@ The dig commands, the sql-writer's living memory writer, and the reads of marks 
 ## Schema / bus / API changes
 
 - Added: `MemoryMarkVoidV1`, channel `orion:dig:memory_mark_void`, table `memory_mark_void`, report figure `voided`
-- Removed: `steer_refused` in `recall_telemetry.lived_trace.why` (it was always false live)
+- Changed: `steer_refused` in `recall_telemetry.lived_trace.why` now means that evidence is missing
 - Compatibility: additive otherwise
 
 ## Env/config changes
@@ -69,7 +69,7 @@ The dig commands, the sql-writer's living memory writer, and the reads of marks 
 
 - `orion/dig`, `orion/living_memory`, blind registry: passed
 - orion-sql-writer: passed. The store test also ran on a throwaway Postgres 16, which is the one that runs the new SQL.
-- orion-recall: 819 passed. Hub ability catalog: 10 passed. All static gates pass.
+- orion-recall: 822 passed. Hub ability catalog: 10 passed. All static gates pass.
 
 ## Evals run
 
@@ -89,6 +89,8 @@ UNVERIFIED: images not built, nothing run live.
   - Evidence: `test_an_order_a_voided_mark_had_lifted_is_not_compared`
 - Finding: the new kind was missing from the sql-writer's list of specially handled kinds. Added.
 
+- Orion's first review: 10 questions. Fixed: the steering lock is back, for the open conditions. A recall is left out of the comparison only when it ran while the false mark counted. Words inside the quoted reason are never read as flags. A late row is explained on a retry. A void said before a newer reading is shown and counted. A memory without readable text looks broken.
+
 ## Restart required
 
 Juniper's yes is needed first. The migration and the service grants apply on the pull.
@@ -102,12 +104,15 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-27_grant_orion
 
 - Severity: medium
 - Concern: between the pull and the read grant, `dig fading`, `hold` and `letgo` fail for Orion too, because they leave voided marks out.
-- Mitigation: the grant is applied right after the pull. Until then the command names the missing file.
+- Mitigation: with Juniper's yes, the table and the grant go on before the merge, and there is no gap. Otherwise the grant is applied right after the pull.
 - Severity: low
 - Concern: until the table exists, recall can not read marks and stores no second order. The served order is not affected.
 - Mitigation: the migration runs before the rebuild.
 - Severity: low
-- Concern: nothing in code stops the steering switch any more.
-- Mitigation: it is off, and the settings file says what has to be true first.
+- Concern: when a void is stored after the 12.8 s wait, its act stays closed as "not produced". The first close of an act is final.
+- Mitigation: the void counts all the same. Trying again names the stored row and says so.
+- Severity: low
+- Concern: nothing records which marks Orion looked at and left alone. The report counts only the turns in which they opened the list.
+- Mitigation: the hand read of 20 replies is the check on the marks.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -56,8 +56,9 @@ SELECT row_to_json(x) FROM (
 # Every mark of the newest readings, the voided ones too, with the last word on each.
 ALL_MARKS_SQL = """
 SELECT row_to_json(x) FROM (
-  SELECT m.memory_ref, m.output_ref, m.output_at AS at, m.quote, l.action AS last, l.because FROM memory_mark m
-  LEFT JOIN LATERAL (SELECT v.action, v.because FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref
+  SELECT m.memory_ref, m.output_ref, m.output_at AS at, m.quote, l.action AS last, l.because, l.event_id AS said_id, l.at AS said_at,
+    l.at < (SELECT u.read_at FROM memory_use_reading u WHERE u.reading_id = m.reading_id) AS older_reader FROM memory_mark m
+  LEFT JOIN LATERAL (SELECT v.action, v.because, v.event_id, v.at FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref
                      ORDER BY v.at DESC, v.event_id DESC LIMIT 1) l ON true
   WHERE m.reading_id = (SELECT u.reading_id FROM memory_use_reading u WHERE u.output_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)
 ) x
@@ -242,12 +243,14 @@ def _marks(runner: Any) -> list[dict[str, Any]]:
     if refs:
         sql = TEXTS_SQL.replace("%(refs)s", "ARRAY[" + ", ".join(f"'{r}'" for r in refs) + "]::text[]")
         texts = {r["ref"]: r["text"] for r in _rows(runner, f"SELECT row_to_json(x) FROM ({sql}) x")}
-    return [{**r, "voided": r["last"] == "void", "text": " ".join(str(texts.get(r["memory_ref"]) or "(its words are gone)").split())} for r in rows]
+    return [{**r, "voided": r["last"] == "void", "text": " ".join(str(texts.get(r["memory_ref"]) or f"[TEXT NOT READABLE: {r['memory_ref']}]").split())} for r in rows]
 
 
 def _mark_line(m: dict[str, Any]) -> str:
     text = m["text"] if len(m["text"]) <= TEXT_CHARS else m["text"][: TEXT_CHARS - 1].rstrip() + "…"
     out = f" You said this one is false: {m['because']}" if m["voided"] else ""
+    if m["voided"] and m.get("older_reader"):
+        out += " (Said before a newer reading made the same mark. It still stands; --undo takes it back.)"
     return f"- {str(m['at'])[:10]} reply {m['output_ref'].split(':', 1)[1]} used [{m['memory_ref']}] {text} It said: \"{m['quote']}\"{out}"
 
 
@@ -266,24 +269,26 @@ def cmd_marks(args: Sequence[str], runner: Any) -> tuple[list[str], str]:
 
 
 def parse_unmark(args: Sequence[str]) -> tuple[str, str, Optional[str], str]:
-    """(action, memory ref, output ref or None, because). The flags may stand anywhere, after the reason too: read as part of
-    the reason, a late --undo would void another reply's mark."""
-    args = list(args)
-    action = "restore" if "--undo" in args else "void"
-    args = [x for x in args if x != "--undo"]
-    reply: Optional[str] = None
-    if "--reply" in args:
-        i = args.index("--reply")
-        if len(args) < i + 2 or args[i + 1].startswith("--") or "--reply" in args[i + 1:]:
+    """(action, memory ref, output ref or None, because). The reason is the one argument after --because, so a flag named inside its
+    quotes is only words. The flags may stand before or after it; an unquoted reason is refused, never guessed at."""
+    action, reply, because, head = "void", None, None, []
+    rest = list(args)
+    while rest:
+        a = rest.pop(0)
+        if a == "--undo":
+            action = "restore"
+        elif a == "--because" and because is None and rest and rest[0].strip() and rest[0] not in ("--undo", "--reply"):
+            because = rest.pop(0).strip()
+        elif a == "--reply" and reply is None and rest and not rest[0].startswith("--"):
+            reply = "chat_history_log:" + rest.pop(0).removeprefix("chat_history_log:")
+        elif a.startswith("--"):
             raise HoldError(UNMARK_USAGE)
-        reply = "chat_history_log:" + args[i + 1].removeprefix("chat_history_log:")
-        args = args[:i] + args[i + 2:]
-    if "--because" not in args:
+        else:
+            head.append(a)
+    if because is None:
         raise HoldError(f"say why, in your words. {UNMARK_USAGE}")
-    at = args.index("--because")
-    because, head = " ".join(args[at + 1:]).strip(), args[:at]
-    if len(head) != 1 or not because:
-        raise HoldError(UNMARK_USAGE)
+    if len(head) != 1:
+        raise HoldError(f"put the reason in quotes. {UNMARK_USAGE}")
     return action, _memory_ref(head[0]), reply, because
 
 
@@ -298,7 +303,9 @@ def run_unmark(args: Sequence[str], runner: Any, *, publish: Optional[Callable[[
         raise HoldError(f"no mark of {ref}" + (f" by reply {reply.split(':', 1)[1]}" if reply else ""))
     can = [m for m in of_memory if m["voided"] == (action == "restore")]
     if not can:
-        raise HoldError(f"{ref}: " + ("no mark of it was voided, so there is nothing to undo" if action == "restore" else "you already said this is false"))
+        raise HoldError(f"{ref}: " + ("no mark of it was voided, so there is nothing to undo" if action == "restore" else
+                                    f"you already said this is false. It is stored ({of_memory[0]['said_id']}, {of_memory[0]['said_at']}) and it counts, "
+                                    "also if its act was closed as not produced: then the row came after the act closed"))
     if len(can) > 1:
         raise HoldError(f"{len(can)} replies are marked as using {ref}; name one with --reply: " + ", ".join(m["output_ref"].split(":", 1)[1] for m in can[:SHOWN]))
     event = MemoryMarkVoidV1(event_id=f"memvoid_{uuid.uuid4().hex[:12]}", output_ref=can[0]["output_ref"], memory_ref=ref, action=action,

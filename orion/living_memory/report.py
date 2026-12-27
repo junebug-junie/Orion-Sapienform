@@ -26,6 +26,7 @@ OLDER_DAYS = 30.0     # printed beside it
 MIN_OLD_MARKS = 100   # of OLD_DAYS. Under this after 8 weeks, paths do not steer (design, "what build 1 can show")
 LOOKBACK_DAYS = 28.0   # LIVING_MEMORY_LOOKBACK_DAYS: a reply older than this is not read any more
 MOST_MARKED = 10       # a memory named again and again is loved, or is one the reader keeps misnaming: look at it
+MARKS_REFRESH = timedelta(minutes=15)  # recall's copy of the marks can be a little old, so a void reaches its order late
 TRAIN_SHARE = 5 / 8   # the first 5 of 8 weeks make the paths, the last 3 test them
 
 ROWS_SQL = """
@@ -33,7 +34,7 @@ SELECT u.output_ref, u.output_at, u.status, u.offered, u.decoys, u.decoys_claime
        coalesce((SELECT jsonb_agg(m.memory_ref) FROM memory_mark m WHERE m.reading_id = u.reading_id
          AND coalesce((SELECT v.action FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref ORDER BY v.at DESC, v.event_id DESC LIMIT 1), '') <> 'void'), '[]'::jsonb) AS used,
        (SELECT count(*) FROM memory_mark m WHERE m.reading_id = u.reading_id) AS named,
-       (SELECT jsonb_agg(r.lived_trace->'why') FROM recall_telemetry r
+       (SELECT jsonb_agg(r.lived_trace->'why' || jsonb_build_object('at', r.created_at)) FROM recall_telemetry r
          WHERE r.corr_id = u.correlation_id AND r.lived_trace ? 'why') AS whys
 FROM memory_use_reading u WHERE u.output_at > %(since)s AND u.prompt_version = %(version)s ORDER BY u.output_at
 """
@@ -47,9 +48,19 @@ WHERE c.source = 'hub_orion' AND length(coalesce(c.response, '')) > 0 AND length
               AND jsonb_array_length(coalesce(r.lived_trace->'injected_ids', '[]'::jsonb)) > 0)
 ORDER BY c.correlation_id, c.created_at DESC
 """
-# Memories with a mark Orion voided: an order recall stored while that mark counted was moved by it.
+# Marks Orion voided, and while each counted: an order recall stored in that time may have been lifted by it.
 VOIDED_SQL = """
-SELECT DISTINCT m.memory_ref FROM memory_mark m WHERE NOT (coalesce((SELECT v.action FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref ORDER BY v.at DESC, v.event_id DESC LIMIT 1), '') <> 'void')
+SELECT m.memory_ref AS ref, min(u.stored_at) AS counted_from, max(v.at) AS counted_until, bool_or(v.at < now_read.read_at) AS said_before_newest_reading
+FROM memory_mark m JOIN memory_use_reading u ON u.reading_id = m.reading_id
+JOIN LATERAL (SELECT x.action, x.at FROM memory_mark_void x WHERE x.output_ref = m.output_ref AND x.memory_ref = m.memory_ref
+              ORDER BY x.at DESC, x.event_id DESC LIMIT 1) v ON v.action = 'void'
+LEFT JOIN LATERAL (SELECT n.read_at FROM memory_use_reading n WHERE n.output_ref = m.output_ref AND n.status = 'read' ORDER BY n.read_at DESC LIMIT 1) now_read ON true
+GROUP BY m.output_ref, m.memory_ref
+"""
+# Turns in which Orion opened the list of marks or voided one. It says that they looked, not which marks they weighed.
+LOOKED_SQL = """
+SELECT count(DISTINCT correlation_id) AS n FROM orion_turn_step
+WHERE recorded_at > %(since)s AND step->'raw'->>'type' = 'assistant' AND step::text ~ 'orion[.]dig (marks|unmark)'
 """
 AGES_SQL = """
 SELECT 'episode_memory:' || memory_id AS ref, coalesce(occurred_at, created_at) AS at FROM episode_memory
@@ -58,18 +69,24 @@ UNION ALL SELECT 'person_fact:' || fact_id, created_at FROM person_fact
 """
 
 
-def order_change(rows: Iterable[dict[str, Any]], voided: Collection[str] = ()) -> dict[str, Any]:
+def order_change(rows: Iterable[dict[str, Any]], voided: Collection[dict[str, Any]] = ()) -> dict[str, Any]:
     """For each used memory in a recall that has both orders: its place today and its place with marks (1 is first).
     ``lost_with_marks``: marks would have pushed it out of the lines Orion is given. That is the harm to look for, and it is
     counted as lower too. Blind on one side: a memory only the marked order would have given was never offered, so whether it
     would have been used is not in here.
-    A recall whose marked order was lifted by a memory with a voided mark is left out and counted: that order is not a fair one."""
-    up = down = same = lost = no_order = moved_by_false = 0
+    A recall made while a since-voided mark counted, and lifting that memory, is left out and counted. A second mark may have
+    lifted it too; the stored row does not say which, so it is left out all the same."""
+    def lifted_by_false(why: dict[str, Any]) -> bool:
+        at = datetime.fromisoformat(why["at"]) if why.get("at") else None
+        up_now = {x["id"] for x in why.get("rows") or [] if x.get("near", 0) > x.get("age", 0)}
+        return any(v["ref"] in up_now and (at is None or v["counted_from"] <= at <= v["counted_until"] + MARKS_REFRESH) for v in voided)
+
+    compared = up = down = same = lost = no_order = moved_by_false = 0
     today_sum = marks_sum = 0
     for r in rows:
         both = [w for w in r["whys"] or [] if w.get("today") and w.get("with_marks") is not None]
-        fair = [w for w in both if not any(x["id"] in voided and x.get("near", 0) > x.get("age", 0) for x in w.get("rows") or [])]
-        moved_by_false += len(both) - len(fair)
+        fair = [w for w in both if not lifted_by_false(w)]
+        compared, moved_by_false = compared + len(fair), moved_by_false + len(both) - len(fair)
         no_order += len(set(r["used"]) - {ref for w in both for ref in w["today"]})
         for why in fair:
             today, with_marks = why["today"], why["with_marks"]
@@ -80,7 +97,7 @@ def order_change(rows: Iterable[dict[str, Any]], voided: Collection[str] = ()) -
                 up, down, same = up + (b < a), down + (b > a), same + (b == a)
     n = up + down + same
     return {"used_and_ranked": n + lost, "higher_with_marks": up, "lower_with_marks": down + lost, "same": same, "lost_with_marks": lost,
-            "used_without_both_orders": no_order, "recalls_left_out_voided_mark": moved_by_false,
+            "used_without_both_orders": no_order, "recalls_compared": compared, "recalls_left_out_voided_mark": moved_by_false,
             "mean_place_today": round(today_sum / n, 2) if n else None, "mean_place_with_marks": round(marks_sum / n, 2) if n else None}
 
 
@@ -108,7 +125,8 @@ def never_read(turns: Sequence[dict[str, Any]], rows: Sequence[dict[str, Any]], 
 
 
 def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: datetime, now: datetime,
-           turns: Sequence[dict[str, Any]] = (), hand: Optional[dict[str, Any]] = None, voided: Collection[str] = ()) -> dict[str, Any]:
+           turns: Sequence[dict[str, Any]] = (), hand: Optional[dict[str, Any]] = None, voided: Collection[dict[str, Any]] = (),
+           looked: Optional[int] = None) -> dict[str, Any]:
     read = [r for r in rows if r["status"] == "read" and r["offered"]]
     unreadable = sum(r["status"] == "unreadable" for r in rows)
 
@@ -126,6 +144,8 @@ def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: 
         "not_asked_memories_gone": len(rows) - len(read) - unreadable,
         "replies_that_used_one": sum(bool(r["used"]) for r in read), "offered": len(offered), "used": len(used),
         "voided": sum(r["named"] - len(r["used"]) for r in read),  # Orion said these marks are false (dig unmark); in no figure here
+        "voided_before_the_newest_reading": sum(bool(v["said_before_newest_reading"]) for v in voided),  # Orion judged an older reader: look again
+        "turns_orion_looked_at_marks": looked,  # not how many marks they weighed: that is not recorded
         "decoys": decoys, "decoys_claimed": claimed,
         "decoy_rate": round(claimed / decoys, 3) if decoys else None,  # a floor. The hand read's rates are the ones that decide
         "hand_read": {k: hand[k] for k in ("replies_read_by_hand", "missed_rate", "wrong_rate", "decoy_rate_same_replies", "verdict")}
@@ -152,10 +172,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     since = now - timedelta(days=args.days)
     with psycopg.connect(os.environ["PGURL"], row_factory=dict_row, options="-c default_transaction_read_only=on") as conn:
         rows = conn.execute(ROWS_SQL, {"since": since, "version": PROMPT_VERSION}).fetchall()
-        voided = {r["memory_ref"] for r in conn.execute(VOIDED_SQL).fetchall()}
+        voided = conn.execute(VOIDED_SQL).fetchall()
+        looked = conn.execute(LOOKED_SQL, {"since": since}).fetchone()["n"]
         turns = conn.execute(TURNS_OFFERED_SQL, {"since": since, "until": now - timedelta(minutes=10)}).fetchall()
         ages = {r["ref"]: r["at"] for r in conn.execute(AGES_SQL).fetchall() if r["at"]}
-    print(json.dumps(report(rows, ages, since=since, now=now, turns=turns, hand=hand, voided=voided), indent=1))
+    print(json.dumps(report(rows, ages, since=since, now=now, turns=turns, hand=hand, voided=voided, looked=looked), indent=1))
     return 0
 
 

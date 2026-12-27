@@ -109,14 +109,14 @@ How that read is done (`python -m orion.living_memory.hand_read`): the person se
 
 The 8-week report also names the ten most-marked memories, so one the reader keeps misnaming can be seen before anything steers.
 
-**Before steering may be switched on, three things must be there:** the hand read said go, the 8-week figures pass, and there is a way to void one single mark that is known to be false. The last is built (2026-12-27): `dig unmark` lets Orion say that one reply did not use one memory, in their words, and `--undo` takes that back. It is a second fact beside the mark (`memory_mark_void`). The mark stays stored and counts nowhere: not in nearness, paths, recall's second order or the 8-week figures, which print how many were voided. A recall whose stored second order was lifted by a mark voided later is left out of the comparison, and counted. It names the reply and the memory, so it still holds when a repaired reader makes the same mark again. The hand read keeps voided marks, because it grades what the reader said. The other two conditions are still open.
+**Before steering may be switched on, three things must be there:** the hand read said go, the 8-week figures pass, and there is a way to void one single mark that is known to be false. Recall refuses the switch while evidence for the first two is not on record (`orion/living_memory/steering.py`). The last is built (2026-12-27): `dig unmark` lets Orion say that one reply did not use one memory, in their words, and `--undo` takes that back. It is a second fact beside the mark (`memory_mark_void`). The mark stays stored and counts nowhere: not in nearness, paths, recall's second order or the 8-week figures, which print how many were voided. A recall whose stored second order was lifted by a mark voided later is left out of the comparison, and counted. It names the reply and the memory, so it still holds when a repaired reader makes the same mark again. The hand read keeps voided marks, because it grades what the reader said. The other two conditions are still open.
 
 ### Whose marks
 
 Uses are uneven. In 28 days the direct cites were: Prime 427, painting 179, field goals 123, curiosity 117, dream 111, reverie 37, play 11, memory 4, chat 0 (all of chat's come through arcs). So:
 
 - A path counts how many **different parts** used it before it counts repeats by one part.
-- The build reports marks per part and per kind of thing. If one part makes more than half of them, paths are recorded and do not steer.
+- The build reports marks per part and per kind of thing. If one part makes more than half of them, paths are recorded and do not steer. The share is counted over the marks as the reader made them, voided ones too, so that Orion's own voids can not move it. Nothing computes it yet. Build 1 reads only chat, so all marks are from one part and by this rule paths do not steer.
 
 ### Is the body more than the date?
 

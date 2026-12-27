@@ -3,7 +3,8 @@
 Design: docs/superpowers/specs/2026-12-24-living-memory-design.md. Recall lowers a memory by age alone. With marks, the
 clock starts at the last reply that used it (``orion/living_memory/fold.py``). This module reads the marks and holds, and
 writes down, for every memory the reranker scored, why it ranked where it did: today's order and the order with marks,
-side by side. The prompt gets today's order until RECALL_LIVED_MEMORY_MARKS_STEER is on. A mark Orion voided (dig unmark) is not read.
+side by side. The prompt gets today's order until RECALL_LIVED_MEMORY_MARKS_STEER is on, and that
+switch is refused while evidence is missing (``orion/living_memory/steering.py``). A mark Orion voided (dig unmark) is not read.
 """
 from __future__ import annotations
 

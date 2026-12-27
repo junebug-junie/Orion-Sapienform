@@ -110,6 +110,12 @@ _BASH_FETCH = re.compile(
 # What `dig pursue` prints on a pursuit's trail with words that followed outside content, and writes first in its saved file
 # (orion/pursuit/trail.py MARKED_TRAIL). Any tool can bring it in: the command, Read, cat.
 _MARKED_TRAIL = re.compile(r"MARKED TRAIL (pursuit_[0-9a-f]{12})")
+# The same for a skill page (orion/dig/wiki.py MARKED_PAGE).
+_MARKED_PAGE = re.compile(r"MARKED PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
+
+
+def _marked_words(text: str) -> set[str]:
+    return {f"trail:{x}" for x in _MARKED_TRAIL.findall(text)} | {f"page:{x}" for x in _MARKED_PAGE.findall(text)}
 
 _SUSPICIOUS = (
     re.compile(r"\b(?:curl|wget)\b[^\n]*\|\s*(?:ba|z)?sh\b", re.I),
@@ -241,6 +247,10 @@ class OutsideContent:
     def add(self, reason: str) -> None:
         self._reasons.add(reason)
 
+    def observe_prompt(self, prompt: str) -> None:
+        """A turn that starts with a marked trail in its prompt read it, and no tool result shows that."""
+        self._reasons |= _marked_words(prompt)
+
     def observe(self, step: dict[str, Any]) -> None:
         for block in _blocks(step):
             if block.get("type") == "tool_use":
@@ -257,7 +267,7 @@ class OutsideContent:
                 name = self._pending.pop(str(block.get("tool_use_id") or ""), None)
                 if name is not None and outside_result(name, block.get("content")):
                     self._reasons.add(name)
-                self._reasons.update(f"trail:{pid}" for pid in _MARKED_TRAIL.findall(result_text(block.get("content"))))
+                self._reasons |= _marked_words(result_text(block.get("content")))
 
     def reasons(self) -> list[str]:
         return sorted(self._reasons)

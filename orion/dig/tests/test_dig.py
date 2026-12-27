@@ -358,6 +358,6 @@ def test_brief_sends_lasting_self_made_work_to_a_project_folder():
     assert "`project open`" in DIG_BRIEF_LINE
     assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
     assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
-    assert len(DIG_BRIEF_LINE) == 1805
-    assert MAX_BRIEF_CHARS == 1805
+    assert len(DIG_BRIEF_LINE) == 1896
+    assert MAX_BRIEF_CHARS == 1896
     assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

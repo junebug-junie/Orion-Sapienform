@@ -155,7 +155,7 @@ def test_left_refs_are_looked_for_here(tmp_path, monkeypatch):
     body = hub.sent[0][2]
     here = [f"file:{tmp_path}/made.txt", f"commit:{sha}"]
     assert body["seen_in_sandbox"] == here and body["left_refs"] == [*here, "act:act_1"]
-    for ref, why in ((f"file:{tmp_path}/no.txt", "not there"), ("commit:deadbeefdead", "not there"), ("page:leaks@3", "nothing this command can look for")):
+    for ref, why in ((f"file:{tmp_path}/no.txt", "not there"), ("commit:deadbeefdead", "not there"), ("page:leaks@3", "not there")):
         with pytest.raises(p.PursuitError, match=why):
             run(["next", "--finish", "--because", "x", "--left", ref], hub)
     assert len(hub.sent) == 1
@@ -164,6 +164,18 @@ def test_left_refs_are_looked_for_here(tmp_path, monkeypatch):
     trail = {"text": "PURSUIT x\nend", "pursuit": {"left_refs": [{"ref": r, "status": "there", "checked_by": "dig"} for r in here]}}
     _, lines, _ = run(["show", PID], Hub(trail))
     assert "made.txt (gone since)" in lines[1] and f"commit:{sha} (still there)" in lines[1]
+
+
+def test_a_skill_step_sends_the_exact_version_of_the_page_and_refuses_one_that_is_not_there(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "wiki" / "small-picture.v2.md").write_text("x")
+    hub = Hub(STORED)
+    run(["note", "used it", "--because", "x", "--kind", "skill", "--ref", "page:small-picture", "--ref", "chat:c1"], hub)
+    assert hub.sent[0][2]["refs"] == ["page:small-picture@2", "chat:c1"]
+    with pytest.raises(p.PursuitError, match="not there"):
+        run(["note", "used it", "--because", "x", "--kind", "skill", "--ref", "page:small-picture@1"], hub)
+    assert len(hub.sent) == 1
 
 
 def test_show_in_a_turn_is_kept_and_outside_one_is_not():

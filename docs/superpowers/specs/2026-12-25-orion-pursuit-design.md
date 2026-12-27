@@ -201,6 +201,10 @@ The gate's email code is reused, with one row per pursuit. Three things must cha
 
 When something works, Orion can save a skill page: what it is for, the steps, and when it last worked. The pages belong in the scratch wiki of PR #5967, which is still open. Orion searches them. They are not pushed into the prompt. A trail names the skills it used, and says when Orion looked for one and found none. That record is where a later design about what to show Orion can start.
 
+Built on 2026-12-27 as `wiki skill`, `wiki worked` and `wiki find`, with the forms in `wiki help`. A skill page is a wiki page whose first line ends in `kind:skill`. A page is named `page:<slug>@<version>`. "Last worked" is Orion's own account, kept for the version that was used.
+
+The harness judges a turn when it ends, so a page cannot carry the outside mark when it is saved. The mark is looked up from the writing turn's own record (`harness_turn_trace.run_artifact`) each time the page is opened. A missing record counts as marked. Two limits are known: a shell command that reads the file itself, without `wiki`, shows no mark, and an ordinary wiki page has none.
+
 ## Missing questions
 
 **Decided.** Juniper answered all five on 2026-12-26 with "defaults": each recommendation below stands. For question 4 that means to decide after the two-week review. It is not a yes to the test. None of it is a yes to a merge or a deploy.

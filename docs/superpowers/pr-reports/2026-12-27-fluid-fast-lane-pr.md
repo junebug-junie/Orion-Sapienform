@@ -77,7 +77,7 @@ Hub's socket, turn lanes and pages. Stance and its prompt. Cortex verbs. The cha
 
 ## Schema / bus / API changes
 
-- Added: `TurnDepthV1`, `ThinReplyV1`, `StanceHarnessSliceV1.needs`, the surface `hub_embodiment`, table `hub_spoken_continuer` (with `speech_end_from` and `sound_key`), channel `orion:thin_turn:kept` with `ThinTurnKeptV1`, and `turn_depth`, `parent_correlation_id` and `revises_parent` inside `client_meta`
+- Added: `TurnDepthV1`, `ThinReplyV1`, `StanceHarnessSliceV1.needs`, the surface `hub_embodiment`, table `hub_spoken_continuer` (with `speech_end_from` and `sound_key`), channel `orion:thin_turn:kept` with `ThinTurnKeptV1`, and `turn_depth`, `parent_correlation_id` and `revises_parent` inside `client_meta`, and `ThoughtEventV1.recorded_by_caller`. Hub is now a second producer of `orion:thought:artifact`, only for short answers
 - Removed: none
 - Renamed: none
 - Behavior changed: a voice message is transcribed on arrival. At the car, the quiet clock waits up to 300 s for a playback report, also with both short-reply switches off. That is intended. A clip from the car runs the full turn whatever `mode` it names.
@@ -94,11 +94,11 @@ Hub's socket, turn lanes and pages. Stance and its prompt. Cortex verbs. The cha
 
 ```text
 On the final code, joined with main, 2026-12-27:
-orion-hub, whole folder: 7530 passed, 737 skipped, 2 failed. The 2 also fail on main:
+orion-hub, whole folder: 7540 passed, 737 skipped, 2 failed. The 2 also fail on main:
   test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
 Hub JavaScript, all files: 853 passed, 0 skipped
 orion-body-runtime, whole folder: 477 passed
-orion-thought, one file at a time: 758 passed
+orion-thought, whole folder: 756 passed, 36 skipped
 orion-cortex-exec, one file at a time (the whole folder does not collect, on main either): 11 files fail, the same 11 as on main
 hub_spoken_continuer on a real Postgres, also as Hub's own login: 3 passed. The read grant applies on it.
 Each new rule was taken out once, in a copy: its test failed (moves, aims and pursuits from the car, the

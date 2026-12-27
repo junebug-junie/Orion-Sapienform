@@ -1,7 +1,7 @@
 # Chat that answers in seconds, at the car and at the desk, and still speaks as Orion
 
 - **Date:** 2026-12-25
-- **Status:** proposal, with one part built. Juniper said yes on 2026-12-26 to asking stance for a disposition on the normal lane. That is in the same pull request as this document. The rest needs Juniper's yes to this document, and each deploy needs its own yes.
+- **Status:** proposal, with one part built. Juniper said yes on 2026-12-26 to asking stance for a disposition on the normal lane. That is in the same pull request as this document. Juniper approved building the rest on 2026-12-27. The first patch below is built, with both switches off, and is not deployed. Each deploy needs its own yes. What the build settled or changed is under "As built".
 - **Parent:** `docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md` (the production chat path). Sibling: `docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md` (how the car hears and speaks). Latency history: `docs/superpowers/specs/2026-10-06-unified-turn-latency-design.md`.
 - **Privacy:** this repo is public. Every example is invented. Real chats stay on the host.
 - **Scope change, 2026-12-25:** the first draft was car only. Juniper then asked for the desk and the car in parallel. The file keeps its old name.
@@ -165,11 +165,33 @@ A first turn that needs memory or tools takes thin now, deep behind. A clock lin
 
 **Desk, Fluid mode.** Fluid is a new entry in the Hub mode picker, beside Orion and Quick. Orion mode is unchanged. Quick mode is unchanged. A Fluid turn can be typed or spoken with hold to talk. It takes the shared path above. The reply is spoken through the sentence-by-sentence speech Hub already has. Cutting Orion off mid-sentence, and an open mic that knows when she has stopped talking, are a later patch.
 
-**Durable chat.** Juniper's desk turns can run as durable chat today. The deep turn behind a thin reply keeps whatever path it has today. How the thin reply itself sits beside durable chat is UNVERIFIED, and the first desk patch has to settle it before any code.
+**Durable chat.** Juniper's desk turns can run as durable chat today. The deep turn behind a thin reply keeps whatever path it has today. The thin reply itself is live only: Hub answers it, and it is never a durable run. It is saved once, under her message's own id. Hub gives the deep turn its own id, made from hers, so two rows never fight over one id, and a retry of the same message finds the same deep turn. An escalated turn starts today's path as if Fluid did not exist. See "As built".
 
 **Follow-up chain (later patch).** After one deep turn, the next human turns may stay thin while they continue that same act. Juniper's starting budget is 5. Each thin follow spends one. The chain ends when the budget hits 0, stance refuses, or the escalate check fires. The escalate check still runs every turn.
 
 **Move.** Speech can be short. The wheels move only on a live unified turn that Hub lists in `live_turns.py`, after stance proceeds. The thin path never calls `body move`.
+
+## As built, 2026-12-27
+
+The shared path is `orion/hub/thin_turn.py`. Both doors call it from `services/orion-hub/scripts/websocket_handler.py`.
+
+**Beside durable chat.** A thin reply takes seconds, so a run that can be retried for an hour adds nothing to it. If Hub stops during one, the message is unanswered, as for any live turn, and nothing was saved. The deep turn carries `turn_depth` and `parent_correlation_id` in `client_meta`, which already travels inside a durable run's brief. Only Hub writes `client_meta`. The words she already heard are kept for 7 days in Redis under the deep turn's id, so an attempt after a Hub restart still has them.
+
+**Changed from the text above:**
+
+- **Order.** The thin text is written first. Then the deep turn starts. Then the text is shown and spoken. So the thin reply can say Orion will think further only once that is true, and a thin reply that says `refuse` or `escalate` never leaves a deep turn running.
+- **The stance's memory is the recall slice.** The thin stance already reads `chat.continuity.v1`. On this path lived memory is left out of it, and its text goes to the thin reply too. There is no second recall call.
+- **Mind is skipped** for a thin stance. It runs before stance on the normal lane, and it alone can take longer than the whole time bar.
+- **An attachment escalates.** The thin reply cannot open a picture or a file.
+- **A clock line stays thin** when it wants a tool or memory. It has no deep turn behind it. A look or a move still escalates.
+- **A refuse with no words** shows the same declined frame Orion mode shows. It is not spoken and not saved, because there are no words of Orion's to save.
+- **No judgment is not "false".** When the deep turn's finalize step did not say whether its answer differs, `revises_parent` is absent, and the page draws no mark.
+- **Fluid is a page mode.** A request over HTTP with `mode: fluid` runs as Orion mode.
+- **The deep reply waits for the speaker.** It takes the same turn-taking lock as other speech on that connection. Then it checks again that she has sent nothing newer on any connection.
+
+**Still UNVERIFIED.** Nothing here has run on live models. Building the stance's context took 11 to 22 s under load on the normal lane, before any model call. The appraisal and the stance share 20 s here, and the reply gets 8 s. So the 5 s and 8 s bars may not hold, and many turns may escalate on time alone. Check 0c and the attended checks decide.
+
+**The switches ship off.** On the turns Orion labelled, the live stance caught 0 of 8 waits and 4 of 7 refusals. Until that check passes, a fast reply could speak over Orion's no.
 
 ## Missing questions
 
@@ -200,6 +222,7 @@ Additive. Old turns omit the new fields.
 - Follow chain (later): session fields `follow_budget` and `parent_correlation_id`.
 - A deep reply behind a thin one: its chat row carries `client_meta.turn_depth=thin_then_deep` and `parent_correlation_id`. Its `prompt` is empty (see "Juniper's message is stored once"). It also carries `client_meta.revises_parent`. All three are keys inside `client_meta`, not new columns, and they are written with the row. The chat turn payload schema documents them.
 - Hub mode `fluid`: a new option in the mode picker and the mode table. Hub sends it as a typed mode field on the turn.
+- Finalize: the deep turn's judge gets the first reply's text and answers `revises_first_reply`, true or false.
 - Env, first patch: `HUB_THIN_TURN_CAR_ENABLED` and `HUB_THIN_TURN_DESK_ENABLED` (code default false until each surface passes its attended check; then `.env_example` true, per the ship-flags-on rule). `HUB_THIN_STANCE_ROUTE=quick_turn`.
 - Cortex verb file: `orion/cognition/verbs/thin_reply.yaml`. Physiology: tier 0, family `turn`, lanes `[fast]`.
 - Thin stance: no new verb. `stance_react` lanes become `[chat, fast]`, and the thin caller sets `llm_route=quick_turn`. The verb's own `timeout_ms` stays 240000. Hub waits at most 20 s for a thin stance, then escalates.

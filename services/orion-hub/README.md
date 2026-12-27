@@ -702,6 +702,29 @@ message was stopped or declined: `manual_migration_chat_turn_path_v3.sql`. Apply
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
 
+### 4.0d The thin turn: Fluid and the car's clock lines (`HUB_THIN_TURN_DESK_ENABLED`, `HUB_THIN_TURN_CAR_ENABLED`)
+
+A short reply in seconds, from Orion, with a real stance and a working no. Both switches ship **false**: on the turns Orion
+labelled, the live stance caught 0 of 8 waits and 4 of 7 refusals.
+
+**The path** (`orion/hub/thin_turn.py`, one module for both doors). Stance on the `quick_turn` route, then one of three:
+
+| Path | When | What she gets |
+|---|---|---|
+| `thin_reply` | Orion proceeds and needs nothing more, or refuses | One or two sentences, shown and spoken |
+| `thin_then_deep` | Orion needs a tool or memory | The short reply now. The unified turn runs behind it, and its reply is a second bubble linked to the first |
+| `escalate` | A look, a move, an attachment, a sensitive turn, a deferred, failed or late stance, or any doubt | The unified turn alone, as in Orion mode |
+
+**Fluid** is in the Mode picker, and on the embodiment page as "Short answer first (Fluid)", only while the desk switch is on.
+With the switch off a turn sent as `fluid` runs as Orion mode. The deeper reply is spoken only if she has sent nothing newer
+and the speaker is free. If Orion's longer answer changes the first, the first bubble says "Orion revised this".
+
+**It can not move the car.** The path has no motor and is not in `live_turns`. The deep turn behind a reply is refused a move too.
+
+**Stored.** Her message is on the first row only. The deep row has an empty prompt and, in `client_meta`, `turn_depth`,
+`parent_correlation_id` and `revises_parent`. The path and its reason are in the cockpit stage `turn_depth`, with the time to
+the first sound. Log lines start with `thin_turn`. Design: `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md`.
+
 ### 4.1 Endogenous outreach — Orion speaks first
 
 `scripts/endogenous_outreach.py`. The only path by which Hub emits chat text

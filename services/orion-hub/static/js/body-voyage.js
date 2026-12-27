@@ -458,7 +458,9 @@ if (pane) {
       }
       if (item.viewportEl) {
         const r = item.viewportEl.getBoundingClientRect();
-        const x = r.left + (v.x * 0.5 + 0.5) * r.width;
+        // Labels are centred on x. Keep a long one inside its own card.
+        const half = Math.min(item.el.offsetWidth, r.width - 12) / 2 + 6;
+        const x = Math.min(Math.max(r.left + (v.x * 0.5 + 0.5) * r.width, r.left + half), r.right - half);
         const y = r.top + (-v.y * 0.5 + 0.5) * r.height;
         item.el.style.left = `${x.toFixed(1)}px`;
         item.el.style.top = `${y.toFixed(1)}px`;
@@ -2479,6 +2481,12 @@ if (pane) {
     });
     const ids = (item.nodes || []).map((x) => x.id).join(' · ');
     if (ids) drawer.append(el('p', 'bav-ids', `ids: ${ids}`));
+    // The Time frame names a few changed parts; here is every one.
+    const day = (item.timeline || []).find((t) => t.taken_at === item.join_at) || item;
+    ['born', 'gone'].forEach((k) => {
+      const list = day[k] || [];
+      if (list.length) drawer.append(el('p', 'bav-ids', `${k} since ${compactIso(item.join_at).slice(0, 10)} (${list.length}): ${list.join(' · ')}`));
+    });
     const flows = (item.edges || []).filter((e) => String(e.id).startsWith('flow:'));
     if (flows.length) {
       drawer.append(el('p', 'bav-ids', flows.slice(0, 10).map((e) => e.id).join(' · ')));

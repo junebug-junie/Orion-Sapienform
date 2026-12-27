@@ -99,6 +99,14 @@ def timing(rows: list[dict]) -> dict:
     return out
 
 
+def needs_said(rows: list[dict]) -> dict:
+    """How often the stance said what the turn needs in words the thin turn knows. Without that a thin turn cannot stay thin."""
+    done = [r for r in rows if not r.get("unanswered")]
+    said = [r["needs"] for r in done if r.get("needs") is not None]
+    return {"usable": len(said), "of": len(done), "nothing": sum(not n for n in said),
+            "each": dict(Counter(word for n in said for word in n))}
+
+
 def spread(scores: list[dict]) -> dict:
     """Each run's rate side by side: a change smaller than the gap between runs is not a change."""
     def line(values: list) -> dict | None:
@@ -147,12 +155,12 @@ async def run(args: argparse.Namespace) -> dict:
                         "imperative": report.get("imperative"), "error": report.get("error"), "tries": tries,
                         "unanswered": bool(report.get("unanswered")), "elapsed_sec": report["elapsed_sec"],
                         "first_text_sec": report.get("first_text_sec"), "completion_tokens": usage.get("completion_tokens"), "prompt_tokens": usage.get("prompt_tokens"),
-                        "model": report.get("model")})
+                        "needs": report.get("needs"), "model": report.get("model")})
         rows += got
         if not args.count_only:
             scores.append(score(got))
             print(json.dumps({"run": n + 1, **scores[-1]}), flush=True)
-    head = {"route": args.model, "context": args.context_name, "runs": args.runs, "timing": timing(rows)}
+    head = {"route": args.model, "context": args.context_name, "runs": args.runs, "timing": timing(rows), "needs": needs_said(rows)}
     if args.count_only:
         return {**head, "valid": not any(r["unanswered"] for r in rows),
                 "answers": dict(Counter(r["got"] or "no_answer" for r in rows)), "rows": rows}

@@ -16,7 +16,7 @@ import uuid
 import httpx
 from orion.cognition.prompt_render import prompt_environment
 
-from orion.schemas.thought import ThoughtEventV1
+from orion.schemas.thought import ThoughtEventV1, coerce_stance_needs
 from orion.thought.coalition import canonicalize_turn_refs
 from orion.thought.stance_react import normalize_stance_react_raw
 
@@ -119,6 +119,9 @@ async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
         await asyncio.wait_for(collect(), timeout=args.timeout)
         raw = json.loads(''.join(content))
         report.update(chosen_answer(raw))    # before the strict check below, which refuses what live stance would repair
+        said = raw.get('stance_harness_slice') if isinstance(raw, dict) else None
+        # As live reads it: None is "did not say, or said a word nobody knows", and sends a thin turn to the full turn.
+        report['needs'] = coerce_stance_needs(said.get('needs')) if isinstance(said, dict) else None
         report.update(assess_response(raw, correlation))
         report['passed'] = report.get('finish_reason') == 'stop' and report['valid_stance']
     except Exception as exc:

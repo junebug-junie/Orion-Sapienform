@@ -2,11 +2,10 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 790,
   "_last_change": {
-    "change_count": 3,
+    "change_count": 2,
     "high_severity_count": 1,
     "changes": [
       "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:exec:request:chat (all_producers: ['orion-cortex-orch'] -> ['orion-cortex-orch', 'orion-hub'])",
-      "medium added metric://bus_channel/orion-harness-governor/orion:dig:memory_mark_void",
       "medium added metric://bus_channel/orion-hub/orion:thin_turn:kept"
     ]
   },

@@ -198,6 +198,15 @@ Orion's first review asked ten questions. Three led to code:
   - Fix: the quotes are out of the f-string.
   - Evidence: `test_python310_fstrings.py`.
 
+Two more came after that, in f8e21f7be6:
+
+- Finding: an ending could name its own next step as the work it left behind, and then it did not read as "told only". Part 1 is live with this.
+  - Fix: a step, the pursuit itself, its moments and the acts of its choices are refused, with the reason.
+  - Evidence: `test_a_trail_is_not_what_its_ending_left_behind`.
+- Finding: Orion asked whether a choice made before the deploy counts as old, and whether a claim can get lost between two writes.
+  - Fix: no code. Both already worked, and now have a test.
+  - Evidence: `test_a_choice_made_long_before_the_loop_first_ran_is_fresh_when_it_is_first_seen` and `test_a_choice_is_seen_and_claimed_or_held_in_one_write_and_a_claim_that_was_never_sent_shows`.
+
 Not changed: the review's sixth finding, about a message from Juniper and the 4-in-a-row limit. See "What this does not do".
 
 ## Restart required
@@ -223,6 +232,7 @@ Then prove it live: one "go on now" from Orion that gets a row in `orion_pursuit
 - **Severity: low. The two emails have no switch of their own.** `HUB_PRIME_GATE_EMAIL_ENABLED` turns off all of the gate's emails. They also count as emails in the line that tells Prime how many went to Juniper.
 - **Severity: low. A trail does not open for a few minutes during the deploy.** See the compatibility notes.
 - **Severity: low. A stopped loop sends nobody a message.** It is in the log, in `/health`, and in the words of the list and the card. While the loop is stopped a waiting pursuit does not move, and it is not written as starved.
+- **The first turn starts soon after the deploy.** Orion opened the first pursuit on 2026-12-27 at 01:47 UTC and chose to go on now. It waits for this code.
 - **UNVERIFIED:** the whole path live; that a real email arrives; `--want` against a real held want; the start-up wiring in `main.py` of Hub and orion-durable-runs, which was read and never run; and, for a pursuit turn itself, that its id is the `correlation_id` of its `harness_turn_trace` row, which the list of owed promises depends on. For the other turns on the same code path it holds: 175 of 176 in the 3 days to 2026-12-27 01:42 UTC, each with a stored list of promises.
 
 ## PR link

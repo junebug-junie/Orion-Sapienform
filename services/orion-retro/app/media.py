@@ -55,8 +55,8 @@ class MediaSlot:
 class MediaProbe(CoreProbe):
     """Streaming subclass of CoreProbe. Defers SHA-256 hashing out of retro_run to
     refresh_frame_hash() (10 Hz status tick) and hashes the wire picture (decimated
-    when width > 512); step() returns the last refreshed digest, so replay/eval
-    callers that need raw per-frame digests must use CoreProbe directly."""
+    when width > 512). Each new video frame clears frame_hash to None so step() never
+    returns a stale digest; replay/eval callers needing per-frame digests use CoreProbe."""
     _hash_dirty = False
 
     def __init__(self, *args, **kwargs):
@@ -92,6 +92,7 @@ class MediaProbe(CoreProbe):
                     self.video = b''.join(mv[y*pitch:y*pitch+size].cast(code)[::sx].tobytes()
                                           for y in range(0, height, sy))
         self.geometry = (-(-width // sx), -(-height // sy))
+        self.frame_hash = None
         self._hash_dirty = True
 
     def restore(self, state):

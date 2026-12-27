@@ -113,6 +113,11 @@ def test_media_probe_defers_frame_hash_and_matches_core_probe_digest():
     assert media.refresh_frame_hash() == core.frame_hash
     # A second read without a new frame returns the cached digest without rehashing.
     assert media._hash_dirty is False and media.refresh_frame_hash() == core.frame_hash
+    # A subsequent video frame clears frame_hash to None so step() never returns a stale digest.
+    pixels[0] = 99
+    media._video(C.addressof(pixels), 4, 2, 16)
+    assert media.frame_hash is None and media._hash_dirty is True
+    assert media.refresh_frame_hash() != core.frame_hash
 
 
 def test_core_probe_fast_hash_matches_padded_pitch_excluding_padding():

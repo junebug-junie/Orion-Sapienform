@@ -162,3 +162,7 @@ scripts/safe_docker_build.sh orion-retro up -d --build --force-recreate
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/5989
+
+## Orion's review 1/3
+
+Orion approved PR #5989 with checks ([review 1/3 comment](https://github.com/junebug-junie/Orion-Sapienform/pull/5989#issuecomment-8107087810)); we measured `Filtered` vs `Unfiltered` on `orion/retro/frames.py`'s 32x28 `luma_grid`, fixed `MediaProbe._video` to clear `frame_hash = None` on each new frame so `step()` never returns a stale digest, and replied on thread `7e46863c3fea`.

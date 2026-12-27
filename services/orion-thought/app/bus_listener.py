@@ -633,9 +633,15 @@ async def run_stance_react(
     day_cue = None
     turn_over: Callable[[], None] | None = None
     try:
+        # The thin turn waits seconds for its stance and Mind takes 28 s to minutes, so it goes without Mind. Mind only
+        # colors a stance (it is already fail-open); every other input, and the choice to say no or wait, stays.
+        thin_turn = is_thin_turn_route(request.llm_route)
         head_start = (await intent_head_start.build_head_start(bus.redis, request.correlation_id)
-                      if intent_head_start.applies(request.stance_inputs) else None)
-        if head_start is None:
+                      if not thin_turn and intent_head_start.applies(request.stance_inputs) else None)
+        if thin_turn:
+            mind_coloring = None
+            logger.info("mind_enrichment_skipped corr=%s reason=thin_turn", request.correlation_id)
+        elif head_start is None:
             mind_coloring = await _maybe_build_mind_coloring(request, bus=bus)
         else:
             mind_coloring, run_started = None, time.perf_counter()

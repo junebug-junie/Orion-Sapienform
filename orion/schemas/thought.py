@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,6 +20,25 @@ class CoalitionSnapshotV1(BaseModel):
     open_loop_ids: list[str]
     generated_at: datetime
     broadcast_stale: bool = False
+
+
+# What a turn needs beyond a short reply. look and move can not be done by a thin turn.
+StanceNeed = Literal["tool", "memory", "look", "move"]
+STANCE_NEEDS: tuple[str, ...] = get_args(StanceNeed)
+
+
+def coerce_stance_needs(value: object) -> list[str] | None:
+    """The stance's ``needs`` list, or None when the stance did not say in words this contract knows.
+
+    None is doubt, not "nothing": the thin turn reads it as "use the unified turn". One unknown word makes the whole
+    answer None, so a need this build does not know is never dropped quietly.
+    """
+    if not isinstance(value, list):
+        return None
+    needs = [str(item).strip().lower() for item in value]
+    if any(need not in STANCE_NEEDS for need in needs):
+        return None
+    return [need for need in STANCE_NEEDS if need in needs]
 
 
 class StanceHarnessSliceV1(BaseModel):
@@ -50,6 +69,10 @@ class StanceHarnessSliceV1(BaseModel):
     # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
     # None: the producer predates this field (unknown), never read as "not supplied".
     invites_emergence_supplied: bool | None = None
+    # What answering this turn needs beyond a short spoken reply (the thin turn, docs/superpowers/specs/
+    # 2026-12-25-car-low-latency-chat-design.md). []: nothing. None: the stance did not say, or said a word
+    # coerce_stance_needs does not know. Only orion/hub/thin_turn.py reads it; the unified turn does not.
+    needs: list[StanceNeed] | None = None
 
 
 def coerce_needs_self_model_check(value: object) -> bool:

@@ -2551,6 +2551,9 @@ async def process_recall(
         and recall_phase == "continuity"
         and bool(settings.RECALL_LIVED_MEMORY_ENABLED)
         and not context_only
+        # The thin turn (orion/hub/thin_turn.py) has seconds: lived memory makes model calls (median 2.3 s), so its caller
+        # leaves it out and says so. An older recall ignores the hint and is only slower.
+        and (q.task_hints or {}).get("skip_lived_memory") is not True
     ):
         lived_budget_ms = _recall_deadline_budget_ms(q)
         lived_task = _start_lived_recall(

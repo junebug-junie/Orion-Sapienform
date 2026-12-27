@@ -969,6 +969,7 @@ from orion.schemas.harness_step_run import HarnessEchoSmokeBriefV1
 from orion.schemas.consult_turn_run import ConsultOrionTurnBriefV1
 from orion.schemas.session_roundup_run import SessionRoundupBriefV1
 from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
+from orion.schemas.thin_turn import ThinReplyV1, TurnDepthV1
 from orion.schemas.prime_gate import (
     PrimeGateAnswerV1, PrimeGateCuriosityV1, PrimeGateNoticeV1, PrimeGateQuestionV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateRunNowAskV1,
     PrimeGateTodayV1, PrimeGateWordsV1,
@@ -1265,6 +1266,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Durable chat turns (orion/schemas/chat_turn_run.py): one Juniper chat turn brief (nested in
     # DurableRunRequestV1; Hub submits through cortex-orch behind HUB_CHAT_DURABLE_ENABLED).
     "ChatOrionTurnBriefV1": ChatOrionTurnBriefV1,
+    "ThinReplyV1": ThinReplyV1,
+    "TurnDepthV1": TurnDepthV1,
     # Intentions Prime takes on (orion/schemas/intention.py): the carry run's brief (nested in DurableRunRequestV1),
     # Prime's order and delivery calls to Hub and Hub's answers (HTTP, not bus kinds), and an adapter's output.
     "IntentionCarryBriefV1": IntentionCarryBriefV1,
@@ -2424,6 +2427,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         model=HarnessRunDraftPreviewV1,
         kind="harness.run.draft_preview.v1",
     ),
+    "ThinReplyV1": SchemaRegistration(model=ThinReplyV1, kind="thin.reply.v1"),
+    "TurnDepthV1": SchemaRegistration(model=TurnDepthV1, kind="turn.depth.v1"),
     "CockpitHopV1": SchemaRegistration(
         model=CockpitHopV1,
         kind="cockpit.hop.v1",

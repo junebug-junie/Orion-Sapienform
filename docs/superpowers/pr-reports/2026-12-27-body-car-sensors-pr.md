@@ -33,6 +33,10 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 - It does not turn the head. The distance is "ahead" only while the head points straight ahead by hand.
 - It does not prove STOP or the remote with the wheels turning. That is still owed.
 
+## Orion's review
+
+Orion approves this change (review 1/3): the recording "is a real gain for my memory of a roam". Their five questions are answered; two wait for the bench test. https://github.com/junebug-junie/Orion-Sapienform/pull/5998#issuecomment-8118184874
+
 ## Summary
 
 - Firmware v2.2 reads the front distance sensor, three floor sensors, the motion chip and the battery divider, and prints one extra line per loop. It decides nothing from them.

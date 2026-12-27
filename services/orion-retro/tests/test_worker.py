@@ -478,6 +478,23 @@ def test_two_separate_hitches_do_not_pause_a_healthy_game(monkeypatch, tmp_path)
     assert not pauses
 
 
+@pytest.mark.parametrize('at', range(330, 450, 10))
+def test_one_hitch_in_a_slow_but_playable_scene_does_not_pause(monkeypatch, tmp_path, at):
+    # Review regression: a 52.6 fps scene almost always has a window open, and one 0.5 s
+    # hitch alone used up its 25% budget, wherever in the window it fell.
+    log, pauses = play_cadence(monkeypatch, tmp_path, lambda n: .5 if n == at else (.030, .008)[n % 2], 700)
+    assert not pauses
+
+
+@pytest.mark.parametrize('seconds', [1.0, 2.5])
+def test_near_frozen_core_still_pauses(monkeypatch, tmp_path, seconds):
+    # The lease would lapse first at this speed, so renew it on every frame.
+    import app.control
+    monkeypatch.setattr(app.control, 'LEASE_TTL', 60.0)
+    log, pauses = play_cadence(monkeypatch, tmp_path, lambda n: seconds, 20)
+    assert pauses and pauses[0]['frame'] <= 4
+
+
 def test_heavy_stall_after_long_mild_slowness_still_pauses(monkeypatch, tmp_path):
     # Minutes of mild slowness must not average away a later real stall: 20 fps from frame 600.
     log, pauses = play_cadence(monkeypatch, tmp_path,

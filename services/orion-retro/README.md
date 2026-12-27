@@ -89,8 +89,8 @@ it; this render path never calls it. Titles in the heaviest microcode class (Gol
 `DEADLINE_SLIP_FRAMES` (3 frames, ~50 ms) of slip so uneven 20/30 Hz internal render
 bursts (one heavy 3D frame followed by 1–2 cheap frames) hold 60 fps average without
 sleeping away the cheap frames, while capping catch-up after a real stall. When the loop stays behind
-for `DEADLINE_STALL_SECONDS` (2 s) and loses more than `DEADLINE_LOST_SHARE` (25%) of that time,
-so play runs below 45 fps, the worker pauses the session with `deadline_overrun`
+for `DEADLINE_STALL_SECONDS` (2 s) and loses more than `DEADLINE_LOST_SHARE` (25%) of that time
+(its largest single hitch left out), so play runs below about 45 fps, the worker pauses the session with `deadline_overrun`
 rather than burst-catching-up — a transient hitch only logs one `stutter` evidence row
 and keeps the controller live, because on 2026-11-22 the old 3-frame gate turned GoldenEye's
 heavy areas into freeze-then-jerk cycles at ~59 fps. Live `MediaProbe` sessions hash

@@ -31,7 +31,8 @@ DEADLINE_SLIP_FRAMES = 3
 
 # A stall window hard-pauses only if play lost more than this share of wall time, i.e. ran
 # below 45 fps on a 60 fps game. An uneven scene at 50-58 fps never fully catches up, so
-# "still behind" alone would pause a playable game every 2 s.
+# "still behind" alone would pause a playable game every 2 s. The window's largest single
+# loss is left out, so one hitch in such a scene stays a `stutter`.
 DEADLINE_LOST_SHARE = 0.25
 
 
@@ -121,7 +122,7 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
         send(dict(kind='ready', identity=core.identity, runtime_sha256=runtime_sha, fps=core.av.timing.fps,
                   game_profile=ZELDA_PROFILE if zelda else None))
         period = 1 / core.av.timing.fps
-        deadline = time.monotonic(); last_status = deadline; misses = 0; missed_since = 0.0; lost = 0.0; stuttered = False
+        deadline = time.monotonic(); last_status = deadline; misses = 0; missed_since = 0.0; lost = biggest = 0.0; stuttered = False
         acquire_deadline = deadline+5
         pending = {}
         def not_running():
@@ -284,8 +285,10 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
                 # while an uneven core that keeps losing time still trips stutter/overrun.
                 dropped = now - deadline > max_slip
                 if dropped:
-                    if misses == 0: missed_since = now; lost = 0.0
-                    else: lost += now - max_slip - deadline
+                    if misses == 0: missed_since = now; lost = biggest = 0.0
+                    else:
+                        gone = now - max_slip - deadline
+                        lost += gone; biggest = max(biggest, gone)
                     deadline = now - max_slip
                     misses += 1
                 elif now <= deadline:
@@ -296,9 +299,10 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
                     stuttered = True
                     record('stutter', late_frames=misses, late_seconds=round(now-missed_since, 3))
                 stalled_for = now-missed_since if misses else 0.0
-                if stalled_for >= DEADLINE_STALL_SECONDS and lost <= DEADLINE_LOST_SHARE*stalled_for:
+                judge = misses >= 3 and stalled_for >= DEADLINE_STALL_SECONDS
+                if judge and lost-biggest <= DEADLINE_LOST_SHARE*stalled_for:
                     misses = 0; stuttered = False  # slow but playable: judge the next window afresh
-                elif misses >= 3 and stalled_for >= DEADLINE_STALL_SECONDS:
+                elif judge:
                     scripted.cancel('deadline_overrun')
                     state = 'paused'; paused_by = 'deadline_overrun'; authority.clear(); reject_pending('deadline_overrun')
                     core.buttons = (0, 0); misses = 0; stuttered = False

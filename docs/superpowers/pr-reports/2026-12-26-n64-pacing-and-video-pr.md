@@ -98,7 +98,7 @@ GoldenEye 007 and Majora's Mask run near full 60 fps instead of ~42–47 fps in 
 
 ```text
 PYTHONPATH=<wt>:<wt>/services/orion-retro .venv/bin/python -m pytest tests/retro services/orion-retro/tests -q
--> 305 passed in 7.06s (2026-12-27, with the input-age and stall-window tests)
+-> 319 passed in 7.01s (2026-12-27, with the input-age and stall-window tests)
 
 PYTHONPATH=<wt>:<wt>/services/orion-hub .venv/bin/python -m pytest services/orion-hub/tests/test_retro_frames.py services/orion-hub/tests/retro -q
 -> 291 passed in 6.00s
@@ -142,6 +142,9 @@ Verified inside the existing `orion-retro-retro` image with `--network none --re
 - Finding (High, 2026-12-27): The stall count cleared only when the loop fully caught up. A scene at 50 to 58 fps never does, so it hard-paused about every 2 s. On `main` the same scene keeps playing. Two hitches 6 s apart could also pause a healthy game.
   - Fix: A stall window hard-pauses only if more than `DEADLINE_LOST_SHARE` (25%) of its time was lost. Otherwise the next window starts afresh. A game that runs steadily at 45 to 59 fps now also keeps playing; `main` paused it.
   - Evidence: `test_slow_but_playable_scene_never_hard_pauses` (58, 55.6, 52.6 fps), `test_two_separate_hitches_do_not_pause_a_healthy_game`, `test_heavy_stall_after_long_mild_slowness_still_pauses`. All five cases fail with the share check removed. The real-core benchmark was not rerun after this fix.
+- Finding (Medium, 2026-12-27): With that share check alone, one 0.3 to 0.5 s hitch in a 50 to 58 fps scene still paused the game in most positions.
+  - Fix: The window's largest single loss is left out, and a window is judged only after three drops.
+  - Evidence: `test_one_hitch_in_a_slow_but_playable_scene_does_not_pause` (12 positions), `test_near_frozen_core_still_pauses`. Each fails when its check is removed.
 - Finding (Material): Flat 1D `mv.cast(code)[::sx]` fast path in `services/orion-retro/app/media.py` corrupted odd rows and shortened `video_bytes` for odd `width > 512` with `sy == 1`.
   - Fix: Added `and width % sx == 0` guard so odd widths use per-row slicing.
   - Evidence: `services/orion-retro/tests/test_media.py::test_media_probe_handles_padded_and_odd_width_and_16bit_decimation`.
@@ -149,7 +152,7 @@ Verified inside the existing `orion-retro-retro` image with `--network none --re
   - Fix: Removed `capture_video` skipping completely from `media.py` and `worker.py` (standard N64 runs `sx == 1` under `Unfiltered`, and `memoryview` decimation already handles `sx > 1`).
   - Evidence: `services/orion-retro/tests/test_media.py`, `298 passed`.
 - Finding (Material): Resetting `misses = 0` whenever `now - deadline <= max_slip` let degraded uneven N64 cadences (e.g., 50 ms + 5 ms) reset `misses` on every cheap frame, disabling `stutter` and `DEADLINE_STALL_SECONDS`.
-  - Fix: Increment `misses` on `dropped = now - deadline > max_slip`, clear `misses` / `stuttered` only when caught up to wall time (`now <= deadline`), require `misses >= 2` for `deadline_overrun`, and reset `misses = 0; stuttered = False` on `load` and `deadline_overrun`.
+  - Fix: Increment `misses` on `dropped = now - deadline > max_slip`, clear `misses` / `stuttered` only when caught up to wall time (`now <= deadline`), require `misses >= 2` for `deadline_overrun` (now 3, see the first two findings), and reset `misses = 0; stuttered = False` on `load` and `deadline_overrun`.
   - Evidence: `services/orion-retro/tests/test_worker.py::test_degraded_uneven_n64_cadence_still_stutters_and_overruns` and real-worker benchmark (59.7 fps GoldenEye, 59.2 fps Majora's Mask, 0 stutters).
 - Finding (Minor): Missing tests for `worker.run(..., media=...)` calling `refresh_frame_hash()`, `MediaProbe.restore()`, padded `sx == 1`, 16-bit decimation, and duplicate frames.
   - Fix: Added all missing tests in `test_worker.py` and `test_media.py`.
@@ -178,6 +181,10 @@ scripts/safe_docker_build.sh orion-retro up -d --build --force-recreate
 - Severity: Low
 - Concern: End-to-end controller-to-screen latency is UNVERIFIED. `input_age_ms` leaves out the browser legs, the every-other-frame video publish, and the game's own input lag. After a real stall, up to 3 catch-up frames still run without sleep.
 - Mitigation: After the deploy, read `input_age_ms` from one real GoldenEye sitting.
+
+- Severity: Low
+- Concern: A stall that begins inside an already slow window can take up to about 5 s to pause, not 2 s. A core with one very heavy frame followed by many cheap ones catches up each cycle, so it never logs `stutter` or pauses; `main` behaves the same way.
+- Mitigation: Accepted. Low fps still shows in the journal.
 
 - Severity: Medium (exists before this PR)
 - Concern: The evidence folder holds 1.83 GB of its 2.15 GB hard limit (85%, 2026-12-27). At the limit the service ends the session, and nothing evicts old journals. It grew about 0.32 GB in December so far. `input_age_ms` adds about 20 bytes to each controller row.

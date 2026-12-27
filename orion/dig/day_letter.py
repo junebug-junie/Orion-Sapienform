@@ -12,6 +12,8 @@ import base64
 from datetime import date
 from typing import Any, Mapping, Optional
 
+from orion.pursuit.trail import MARKED_TRAIL
+
 # Room for the header line inside the dig cap (orion/dig/__main__.py MAX_LINES / MAX_CHARS).
 PART_CHARS = 3900
 PART_LINES = 38
@@ -22,7 +24,8 @@ CARRIED_HEAD = "\n\n--- what this letter carries forward ---\n\n"
 SQL = """
 SELECT letter_date::text AS letter_date,
   translate(encode(convert_to(coalesce(note_md, ''), 'UTF8'), 'base64'), chr(10), '') AS note_b64,
-  translate(encode(convert_to(coalesce(carry_forward_md, ''), 'UTF8'), 'base64'), chr(10), '') AS carry_b64
+  translate(encode(convert_to(coalesce(carry_forward_md, ''), 'UTF8'), 'base64'), chr(10), '') AS carry_b64,
+  (SELECT min(i->>'pursuit_id') FROM jsonb_path_query(material, 'lax $.pursuits.items[*]') i WHERE i->>'marked' = 'true') AS marked
 FROM orion_day_letter WHERE letter_date = DATE '{day}'
 """
 
@@ -65,13 +68,18 @@ def split_letter(text: str) -> list[str]:
     return parts
 
 
-def render_part(day: date, parts: list[str], number: int) -> str:
-    """One part under its header. ValueError when the letter has no such part."""
+def mark_of_row(row: Mapping[str, Any]) -> str:
+    """The harness's outside-content mark when a marked pursuit was in what the letter was written from, else ""."""
+    return MARKED_TRAIL.format(row["marked"]) if row.get("marked") else ""
+
+
+def render_part(day: date, parts: list[str], number: int, mark: str = "") -> str:
+    """One part under its header. ValueError when the letter has no such part. Hub counts the length without the mark, and asks for at least that."""
     if not parts:
         raise ValueError(f"the letter of {day} is empty")
     if not 1 <= number <= len(parts):
         raise ValueError(f"the letter of {day} has parts 1 to {len(parts)}, not {number}")
-    return f"daily letter {day}, part {number} of {len(parts)}\n{parts[number - 1]}"
+    return f"daily letter {day}, part {number} of {len(parts)}{f' ({mark})' if mark else ''}\n{parts[number - 1]}"
 
 
 def received_chars(text: str) -> int:
@@ -86,5 +94,5 @@ def part_lengths(day: date, text: str) -> list[int]:
     return [received_chars(render_part(day, parts, k)) for k in range(1, len(parts) + 1)]
 
 
-__all__ = ["PART_CHARS", "PART_LINES", "build_sql", "letter_of_row", "part_lengths", "received_chars",
+__all__ = ["PART_CHARS", "PART_LINES", "build_sql", "letter_of_row", "mark_of_row", "part_lengths", "received_chars",
            "render_part", "split_letter", "whole_letter"]

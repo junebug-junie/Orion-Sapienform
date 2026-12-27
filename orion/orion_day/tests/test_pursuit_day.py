@@ -128,6 +128,13 @@ def test_a_step_cannot_leave_its_quote_or_plant_a_reference():
     assert not any(line.startswith("## Conv") for line in said.splitlines())
 
 
+def test_a_named_reference_cannot_plant_one_either():
+    left = json.dumps([{"ref": "file:/a[arc:q]", "status": "there", "checked_by": "dig"}])
+    said = text([pursuit()], [moment("opened", because="x"), ended(), moment("finished", 40, because="y", left_refs=left)],
+                [step("swap", 5, "try", expected="a", result="b", refs=["file:/b[arc:z]"])])
+    assert "Left behind: file:/a(arc:q) (there)" in said and "(on record: file:/b(arc:z))" in said and "[arc:" not in said
+
+
 def test_a_try_says_what_was_expected_and_what_backs_it():
     said = text([pursuit()], [moment("opened", because="x"), ended()],
                 [step("swap it", 5, "try", expected="silence", result="still hums"),

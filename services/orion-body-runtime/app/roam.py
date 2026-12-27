@@ -555,6 +555,7 @@ class RoamDriver:
         self._had_window = False
         self._deaf_since: Optional[float] = None
         self._talk: Optional[threading.Thread] = None
+        self._talk_sending = False    # recording or sending a clip. Listening for its answer does not count.
         self._shown_move: Optional[str] = None   # the single move or jog the last status line was sent for
 
     # ------------------------------------------------------------- small facts
@@ -769,18 +770,27 @@ class RoamDriver:
             return False, "talk_disabled", {"set": "ORION_BODY_TALK_ENABLED=true"}
         if not os.environ.get(HUB_WS_ENV, "").strip():
             return False, "talk_no_hub_url", {"set": HUB_WS_ENV}
-        if self._talk is not None and self._talk.is_alive():
+        if self._talk_sending:
             return False, "talk_busy", {}
 
         def answer(res: dict) -> None:
-            # Runs on the talk thread, as soon as the clip is sent or has failed. The spoken reply
-            # may still be playing after this.
+            # Runs on the talk thread, as soon as the clip is sent or has failed. The thread then listens for the
+            # spoken reply, which can take many minutes. She can press Talk again now: that press has its own
+            # thread and socket, and the replies wait for each other at the speaker.
+            self._talk_sending = False
             self._reply(req, bool(res.get("sent")), None if res.get("sent") else str(res.get("reason") or "talk_failed"),
                         detail={k: v for k, v in res.items() if k != "reason"})
 
         def work() -> None:
-            talk_once.talk(float(req.talk_seconds), ls.lease_id, on_result=answer)
+            res = talk_once.talk(float(req.talk_seconds), ls.lease_id, on_result=answer, lease_live=lease_live)
+            if res.get("sent"):
+                log(f"talk ended request_id={req.request_id} lease={ls.lease_id} why={res.get('listen_ended')}")
 
+        def lease_live() -> bool:
+            now = self.window()
+            return now is not None and now.lease_id == ls.lease_id
+
+        self._talk_sending = True
         self._talk = threading.Thread(target=work, name="car-talk", daemon=True)
         self._talk.start()
         return None

@@ -1158,7 +1158,7 @@ def test_clock_line_registers_at_dispatch():
     source = WS_PATH.read_text(encoding="utf-8")
     runner = source[source.index("async def run_car_clock_line"):]
     runner = runner[: runner.index("def car_turn_running")]
-    assert "register_line_at_send(correlation_id, lease_id=lease_id)" in runner
+    assert "register_line_at_send(correlation_id, lease_id=lease_id, connection_id=connection_id)" in runner
     assert " will_tts = dispatch_tts_reply(" in runner
     assert "if will_tts:" in runner
 
@@ -1314,4 +1314,48 @@ def test_a_line_the_car_could_not_play_at_all_still_ends_in_a_quiet(car):
         assert c._timer is None, "nothing was heard, so not at once"
         await asyncio.sleep(0.15)
         assert c._timer is not None
+    _run(main())
+
+
+# --------------------------------------------------------------------------
+# Several car sockets under one lease: one stays open for the clock, and each
+# press of Talk opens one until its answer has played.
+# --------------------------------------------------------------------------
+
+
+def test_a_talk_socket_that_closes_gives_the_clock_back_with_its_quiet(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+
+    async def main():
+        et.register_car_socket("clock", lease_id="lease-1")
+        et.register_car_socket("press", lease_id="lease-1")
+        et.note_user_turn("press")
+        et.note_car_turn_dispatch("press", True, correlation_id="answer")
+        et.note_device_playback("press", ok=True, correlation_id="answer", chunk_index=0, chunk_total=1)
+        quiet = c._timer
+        assert quiet is not None
+        et.drop_car_socket("press")
+        assert c.armed_connection == "clock" and c._timer is quiet, "the quiet after her answer runs on"
+        et.drop_car_socket("clock")
+        assert c.armed_connection is None and c._timer is None, "the last socket takes the clock with it"
+    _run(main())
+
+
+def test_a_socket_that_closes_leaves_the_other_reply_alone(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+
+    async def main():
+        for cid in ("first", "second"):
+            et.register_car_socket(cid, lease_id="lease-1")
+        et.note_car_turn_dispatch("first", True, correlation_id="answer-1")
+        et.note_car_turn_dispatch("second", True, correlation_id="answer-2")
+        et.drop_car_socket("first")
+        assert c.armed_connection == "second", "the clock was not the first one's to take"
+        assert [r["correlation_id"] for r in _unresolved(rows)] == ["answer-1"]
+        et.note_device_playback("second", ok=True, correlation_id="answer-2", chunk_index=0, chunk_total=1)
+        assert [kw["correlation_id"] for d, kw in rows.rows if d == "playback_line_complete"] == ["answer-2"]
+        et.drop_car_socket("second")
+        assert len(_unresolved(rows)) == 1
     _run(main())

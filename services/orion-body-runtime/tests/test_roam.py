@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 
 import pytest
@@ -1167,7 +1168,7 @@ def test_talk_records_sends_and_answers_from_its_own_thread(rig, monkeypatch):
         seen["seconds"] = seconds
         return "UklGRg==", {"capture_device": "card1 (C920)"}
 
-    async def fake_send(url, lease_id, clip, meta, *, on_sent):
+    async def fake_send(url, lease_id, clip, meta, *, on_sent, lease_live):
         seen.update(url=url, lease_id=lease_id, clip=clip, meta=meta)
         on_sent()
 
@@ -1184,6 +1185,47 @@ def test_talk_records_sends_and_answers_from_its_own_thread(rig, monkeypatch):
     assert seen == {"seconds": 4.0, "url": "ws://hub.test/ws", "lease_id": lease_id, "clip": "UklGRg==",
                     "meta": {"capture_device": "card1 (C920)"}}
     assert rig.motor_lines() == [], "talk never moves the car"
+
+
+def test_talk_can_be_pressed_again_while_the_first_answer_is_on_its_way(rig, monkeypatch):
+    import threading
+
+    from app import talk_once
+
+    mic, answer, live, calls = threading.Event(), threading.Event(), [], []
+
+    def talk(seconds, lease_id, *, on_result, lease_live):
+        calls.append(lease_id)
+        mic.wait(5)
+        on_result({"sent": True, "reason": None})
+        answer.wait(5)
+        live.append(lease_live())
+        return {"sent": True, "listen_ended": "answer_played"}
+
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+    monkeypatch.setenv("ORION_BODY_HUB_WS_URL", "ws://hub.test/ws")
+    monkeypatch.setattr(talk_once, "talk", talk)
+    lease_id = rig.open_window()
+    assert rig.operator("talk", talk_seconds=3, request_id="one") is None
+    assert rig.operator("talk", talk_seconds=3, request_id="too-soon")["reason"] == "talk_busy", "the mic is still hers"
+    mic.set()
+    until = time.time() + 5
+    while not [r for r in rig.replies() if r["request_id"] == "one"] and time.time() < until:
+        time.sleep(0.01)
+    first = rig.rt.roam._talk
+    assert first.is_alive(), "still listening for its answer"
+    assert rig.operator("talk", talk_seconds=3, request_id="two") is None
+    second = rig.rt.roam._talk
+    assert second is not first and first.is_alive()
+    until = time.time() + 5
+    while not [r for r in rig.replies() if r["request_id"] == "two"] and time.time() < until:
+        time.sleep(0.01)
+    assert calls == [lease_id, lease_id]
+    assert rig.operator("close_window")["ok"] is True
+    answer.set()
+    first.join(5)
+    second.join(5)
+    assert live == [False, False], "the window closed, so both stop listening"
 
 
 def test_talk_once_says_why_nothing_was_sent():

@@ -244,7 +244,7 @@ async def test_a_clock_line_takes_the_short_path_and_is_registered_and_timed(car
     _switch(monkeypatch, True)
     assert await car.line() == "The short answer."
     assert car.unified == [] and [s["text"] for s in car.spoken] == ["The short answer."]
-    assert car.registered == [(PARENT, {"lease_id": "lease-1"})]
+    assert car.registered == [(PARENT, {"lease_id": "lease-1", "connection_id": "car-1"})]
     assert car.awaited == [("car-1", PARENT)], "a line that is never reported must still end in a quiet"
     assert list(wh._AWAITED_FIRST_AUDIO) == [PARENT]
     [row] = car.bus.rows()

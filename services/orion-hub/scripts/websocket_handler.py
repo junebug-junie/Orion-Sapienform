@@ -101,6 +101,13 @@ logger = logging.getLogger("orion-hub.ws")
 _ACTIVE_TURNS_BY_CONNECTION: Dict[str, ConnectionLanes] = {}
 
 
+def longest_live_turn_sec() -> float:
+    """The longest a live turn can take from her clip to the first word of the answer: every wait Hub itself puts a limit
+    on, added up. The motor's limit is nearly all of it. The car listens this long (orion-body-runtime app/talk_once.py)."""
+    return (float(settings.HUB_STT_TIMEOUT_SEC) + settings.PRE_TURN_APPRAISAL_TIMEOUT_MS / 1000.0 + float(settings.TIMEOUT_SEC)
+            + float(settings.HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC) + float(settings.HUB_TTS_TIMEOUT_SEC))
+
+
 def _durable_chat_stores() -> Dict[str, Any]:
     """What a durable chat message needs beside the bus: Hub's database pool and durable-runs' HTTP API."""
     import scripts.main
@@ -1173,6 +1180,7 @@ async def websocket_endpoint(websocket: WebSocket):
     # process. It ends a turn on turn_closed only when Hub says here that it sends one.
     await websocket.send_json(
         {"type": "connection_ready", "connection_id": connection_id, "turn_closed_frames": True,
+         "longest_turn_sec": longest_live_turn_sec(),
          # "session_hello" is answered with "turns_resumed" (_resume_messages).
          "turns_resumed_frames": True,
          # The places a message may say it came from. A page newer than this Hub names only these: an unknown one fails
@@ -3197,7 +3205,7 @@ async def run_car_clock_line(
         # were actually queued: no TTS client means nothing was sent, and a
         # line nobody sent must not count in anyone's denominator.
         if will_tts:
-            explore_talk.register_line_at_send(correlation_id, lease_id=lease_id)
+            explore_talk.register_line_at_send(correlation_id, lease_id=lease_id, connection_id=connection_id)
             explore_talk.expect_playback_report(connection_id, correlation_id)
         return will_tts
 

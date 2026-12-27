@@ -277,6 +277,71 @@ def test_the_car_hears_it_and_its_report_is_not_a_reply_report(talk, monkeypatch
     talk.run(scenario)
 
 
+@pytest.fixture
+def car(monkeypatch):
+    """The car's switch is on, and its rows go nowhere. Returns her open pages, one for a start."""
+    import scripts.explore_talk as et
+    monkeypatch.setattr(et.store, "record", lambda *_a, **_kw: None)
+    pages = {"her-page": "sid-lanes"}
+    for name, value in {"_browser_sessions": pages, "_car_sockets": {}, "_playback_lines": {}}.items():
+        monkeypatch.setattr(et, name, value)
+    for name, value in {"HUB_EXPLORE_TALK_ENABLED": True, "HUB_EXPLORE_TALK_CAR_IPS": "127.0.0.1"}.items():
+        monkeypatch.setattr(wh.settings, name, value, raising=False)
+    return pages
+
+
+CAR_HELLO = {"type": "car_hello", "audio_origin": "car", "car_lease_id": "lease-1"}
+CAR_CLIP = {"audio": "car", "audio_origin": "car", "car_lease_id": "lease-1", "client_turn_id": "car-1", "disable_tts": False,
+            "mode": "orion"}
+
+
+def test_the_car_can_tell_when_its_answer_is_over(talk, car):
+    """The frames that orion-body-runtime's app/talk_once.py listens for."""
+    async def scenario(page, model):
+        page.send(CAR_HELLO)
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started)
+        limit = page.frames[0]["longest_turn_sec"]
+        assert limit > wh.settings.HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC, "no turn Hub still waits for is given up"
+        assert page.closed() == [None], "the hello is closed too, without the clip's name"
+        assert next(f for f in page.frames if "transcript" in f)["client_turn_id"] == "car-1"
+        model.finish("words of car", "The answer.")
+        await _until(lambda: any(f.get("kind") == "tts_finished" for f in page.frames))
+        corr = model.corr["words of car"]
+        closed = next(f for f in page.frames if f.get("kind") == "turn_closed" and f["client_turn_id"])
+        assert (closed["client_turn_id"], closed["correlation_id"], closed["stopped"]) == ("car-1", corr, False)
+        about = [f for f in page.frames if f.get("correlation_id") == corr and (
+            f.get("audio_response") or str(f.get("kind")).startswith("tts_"))]
+        assert [f.get("kind") for f in about] == ["tts_pending", None, "tts_finished"]
+        assert (about[1]["chunk_index"], about[1]["chunk_total"]) == (0, 1)
+    talk.run(scenario)
+
+
+def test_a_car_clip_that_hub_refuses_gets_an_error_and_no_turn_closed(talk, car):
+    car.clear()
+
+    async def scenario(page, model):
+        page.send(CAR_HELLO)
+        page.send(CAR_CLIP)
+        await _until(lambda: sum("error" in f for f in page.frames) == 2)
+        assert page.closed() == [] and model.started == []
+    talk.run(scenario)
+
+
+def test_an_answer_for_a_car_that_is_gone_is_not_spoken(talk, car):
+    """Live chat: the turn runs to its end and is saved, and there is no socket to speak on."""
+    async def scenario(page, model):
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started)
+        page.leave()
+        await _quiet()
+        model.finish("words of car", "The answer.")
+        await _until(lambda: model.finished)
+        await _quiet()
+        assert talk.voice.spoken == []
+    talk.run(scenario)
+
+
 def test_a_report_counts_once_and_only_from_its_own_connection(talk):
     async def scenario(page, model):
         page.send(_spoken("clip"))

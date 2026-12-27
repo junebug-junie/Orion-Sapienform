@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from app.talk_client import TalkClient, talk_enabled
+from app.talk_client import TalkClient, pump_replies, talk_enabled
 
 
 def test_switch_off_by_default(monkeypatch):
@@ -137,7 +137,7 @@ def test_audio_response_plays_and_other_frames_do_not():
     async def _main():
         stop = asyncio.Event()
         task = asyncio.create_task(
-            TalkClient._pump_replies(ws, lambda b64: played.append(b64), stop)
+            pump_replies(ws, lambda b64: played.append(b64), stop)
         )
         await asyncio.sleep(0.2)
         stop.set()
@@ -171,7 +171,7 @@ def test_playback_report_echoes_chunk_position():
     async def _main():
         stop = asyncio.Event()
         task = asyncio.create_task(
-            TalkClient._pump_replies(ws, lambda b64: None, stop)
+            pump_replies(ws, lambda b64: None, stop)
         )
         await asyncio.sleep(0.2)
         stop.set()
@@ -206,7 +206,7 @@ def test_playback_failure_is_logged_not_raised():
 
     async def _main():
         stop = asyncio.Event()
-        task = asyncio.create_task(TalkClient._pump_replies(ws, _boom, stop))
+        task = asyncio.create_task(pump_replies(ws, _boom, stop))
         await asyncio.sleep(0.2)
         stop.set()
         task.cancel()
@@ -298,7 +298,7 @@ def test_playback_report_stamps_the_device_used():
     async def _main():
         stop = asyncio.Event()
         task = asyncio.create_task(
-            TalkClient._pump_replies(ws, lambda b64: "card4 (Jieli USB Audio)", stop)
+            pump_replies(ws, lambda b64: "card4 (Jieli USB Audio)", stop)
         )
         await asyncio.sleep(0.2)
         stop.set()
@@ -578,7 +578,7 @@ def _pump(frames, *, clip_sec=0.0, gaps=None):
         played.append(b64)
 
     async def _main():
-        task = asyncio.create_task(TalkClient._pump_replies(_WS(), _play, asyncio.Event()))
+        task = asyncio.create_task(pump_replies(_WS(), _play, asyncio.Event()))
         for _ in range(300):
             await asyncio.sleep(0.01)
             if len(sent) == len(frames):
@@ -636,9 +636,9 @@ def test_a_continuer_does_not_sound_into_her_next_clip():
 
     cli._capture_loop(5, stop_check=lambda: False, read_key=keys, spawn=_Proc, clock=lambda: 0.0)
     assert seen == [False, True] and not mic_open.is_set(), "open only while arecord runs"
+    import threading
+
     mic_open.set()
-    try:
-        played, sent = _pump([_heard(), _reply()])
-    finally:
-        mic_open.clear()
-    assert played == ["REPLY"] and sent[0]["reason"] == "mic_open"
+    threading.Timer(0.3, mic_open.clear).start()
+    played, sent = _pump([_heard(), _reply()])
+    assert played == ["REPLY"] and sent[0]["reason"] == "mic_open", "the reply came once she had finished"

@@ -28,10 +28,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import fcntl
 import json
 import logging
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -117,7 +119,7 @@ class TalkClient:
                 "audio_origin": "car",
                 "car_lease_id": self._lease_id_provider() or "",
             }))
-            recv_task = asyncio.create_task(self._pump_replies(ws, self._play_fn, stop))
+            recv_task = asyncio.create_task(pump_replies(ws, self._play_fn, stop))
             try:
                 while not stop.is_set():
                     clip = await asyncio.to_thread(self._capture_fn)
@@ -144,87 +146,182 @@ class TalkClient:
             finally:
                 recv_task.cancel()
 
-    @staticmethod
-    async def _pump_replies(ws: Any, play_fn: Callable[[str], None], stop: asyncio.Event) -> None:
-        """Read the socket and play what Hub sends, one clip at a time and in order. Reading goes on while a clip
-        plays, so a continuer (Hub's short "Heard you.") can be dropped when something newer is already here."""
-        clips: asyncio.Queue = asyncio.Queue()
-        player = asyncio.create_task(TalkClient._play_clips(ws, play_fn, clips))
-        try:
-            while not stop.is_set():
-                raw = await ws.recv()
-                try:
-                    msg = json.loads(raw)
-                except (json.JSONDecodeError, TypeError):
-                    continue
-                if msg.get("audio_response"):
-                    clips.put_nowait((msg, time.monotonic()))
-                    await asyncio.sleep(0)  # the player gets its turn, however fast frames come
-                elif msg.get("error"):
-                    logger.info("talk_client_hub_error error=%r", msg.get("error"))
-        except asyncio.CancelledError:
-            player.cancel()
-            raise
-        except Exception as exc:  # noqa: BLE001 -- the outer loop reconnects
-            logger.warning("talk_client_recv_error err=%s", exc)
-        clips.put_nowait(None)  # what has arrived is still played
-        try:
-            await player
-        except asyncio.CancelledError:
-            player.cancel()
-            raise
 
-    @staticmethod
-    async def _play_clips(ws: Any, play_fn: Callable[[str], None], clips: asyncio.Queue) -> None:
-        while True:
-            item = await clips.get()
-            if item is None:
-                return
-            msg, arrived = item
-            report: dict = {"type": "playback_done", "audio_origin": "car", "ok": False}
-            corr = msg.get("correlation_id")
-            if corr:
-                report["correlation_id"] = corr
-            # Echo the chunk position Hub put on the frame, so Hub can
-            # tell which part of a multi-chunk reply this covers and
-            # write one verdict row per line instead of one per chunk.
-            for _k in ("chunk_index", "chunk_total"):
-                if isinstance(msg.get(_k), int):
-                    report[_k] = msg[_k]
-            skip = _continuer_skip_reason(msg, waited=time.monotonic() - arrived, newer_clip=not clips.empty())
-            if skip:
-                report["reason"] = skip
-                logger.info("talk_client_continuer_skipped reason=%s", skip)
-            else:
-                # Play, then tell Hub whether aplay accepted the bytes.
-                # Hub starts the quiet on that report, not on its own send.
-                # Accepted is still not proof she heard it.
-                try:
-                    played_on = await asyncio.to_thread(play_fn, msg["audio_response"])
-                    report["ok"] = True
-                    # Stamp which ALSA device accepted the bytes: card numbers
-                    # move on replug, so Hub's playback_line_complete row can
-                    # be read against the card that was actually used.
-                    if isinstance(played_on, str) and played_on:
-                        report["device"] = played_on
-                    logger.info(
-                        "talk_client_playback_submitted b64_chars=%d device=%s",
-                        len(msg["audio_response"]), report.get("device") or "?",
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("talk_client_playback_failed err=%s", exc)
+async def pump_replies(ws: Any, play_fn: Callable[[str], Any], stop: asyncio.Event, *,
+                       on_frame: Optional[Callable[[dict], None]] = None,
+                       on_played: Optional[Callable[[dict, bool], None]] = None) -> None:
+    """Read the socket and play what Hub sends, one clip at a time and in order. Reading goes on while a clip plays, so a
+    continuer (Hub's short "Heard you.") can be dropped when something newer is already here. ``on_frame`` sees every
+    frame, ``on_played`` every clip once its report is out, with whether the speaker took it."""
+    player = _Player(ws, play_fn, on_played)
+    playing = asyncio.create_task(player.run())
+    try:
+        while not stop.is_set():
+            raw = await ws.recv()
             try:
-                await ws.send(json.dumps(report))
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("talk_client_playback_report_failed err=%s", exc)
+                msg = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if on_frame is not None:
+                on_frame(msg)
+            if msg.get("audio_response") or msg.get("kind") == "tts_finished":
+                player.add(msg)
+                await asyncio.sleep(0)  # the player gets its turn, however fast frames come
+            elif msg.get("error"):
+                logger.info("talk_client_hub_error error=%r", msg.get("error"))
+    except asyncio.CancelledError:
+        await _end(playing)
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the outer loop reconnects
+        logger.warning("talk_client_recv_error err=%s", exc)
+    player.add(None)  # what has arrived is still played
+    try:
+        await playing
+    except asyncio.CancelledError:
+        await _end(playing)
+        raise
 
 
-# Set while arecord runs (app.cli._capture_loop). A continuer must not sound into her next clip.
+async def _end(task: asyncio.Task) -> None:
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+class _Player:
+    """Plays one socket's clips. A reply holds the speaker from its first part to its last, so two replies on two sockets
+    follow each other and never mix."""
+
+    def __init__(self, ws: Any, play_fn: Callable[[str], Any], on_played: Optional[Callable[[dict, bool], None]]) -> None:
+        self._ws, self._play_fn, self._on_played = ws, play_fn, on_played
+        self._items: asyncio.Queue = asyncio.Queue()
+        self._clips_waiting = 0
+        self._speaker = _Speaker()
+
+    def add(self, msg: Optional[dict]) -> None:
+        if msg is not None and msg.get("audio_response"):
+            self._clips_waiting += 1
+        self._items.put_nowait((msg, time.monotonic()))
+
+    async def run(self) -> None:
+        try:
+            while True:
+                msg, arrived = await self._items.get()
+                if msg is None:
+                    return
+                if not msg.get("audio_response"):
+                    self._speaker.release()  # tts_finished: no more parts, also when the last one was never made
+                    continue
+                self._clips_waiting -= 1
+                await self._clip(msg, arrived)
+        finally:
+            self._speaker.release()
+
+    async def _clip(self, msg: dict, arrived: float) -> None:
+        report: dict = {"type": "playback_done", "audio_origin": "car", "ok": False}
+        corr = msg.get("correlation_id")
+        if corr:
+            report["correlation_id"] = corr
+        # Echo the chunk position Hub put on the frame, so Hub can
+        # tell which part of a multi-chunk reply this covers and
+        # write one verdict row per line instead of one per chunk.
+        for _k in ("chunk_index", "chunk_total"):
+            if isinstance(msg.get(_k), int):
+                report[_k] = msg[_k]
+        continuer = msg.get("kind") == "continuer"
+        between_parts = self._speaker.held
+        skip = _continuer_skip_reason(msg, waited=time.monotonic() - arrived, newer_clip=self._clips_waiting > 0)
+        if continuer and not skip and not self._speaker.take():
+            skip = "speaker_busy"
+        if skip:
+            report["reason"] = skip
+            logger.info("talk_client_continuer_skipped reason=%s", skip)
+        else:
+            # A reply is never dropped. It waits for the reply before it, and for her to finish speaking.
+            while not continuer and (mic_open.is_set() or not self._speaker.take()):
+                await asyncio.sleep(_SPEAKER_LOOK_S)
+            await self._sound(msg, report)
+            if not (between_parts if continuer else _more_parts(msg)):
+                self._speaker.release()
+        try:
+            await self._ws.send(json.dumps(report))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("talk_client_playback_report_failed err=%s", exc)
+        if self._on_played is not None:
+            self._on_played(msg, report["ok"])
+
+    async def _sound(self, msg: dict, report: dict) -> None:
+        # Play, then tell Hub whether aplay accepted the bytes.
+        # Hub starts the quiet on that report, not on its own send.
+        # Accepted is still not proof she heard it.
+        clip = asyncio.create_task(asyncio.to_thread(self._play_fn, msg["audio_response"]))
+        try:
+            played_on = await asyncio.shield(clip)
+            report["ok"] = True
+            # Stamp which ALSA device accepted the bytes: card numbers
+            # move on replug, so Hub's playback_line_complete row can
+            # be read against the card that was actually used.
+            if isinstance(played_on, str) and played_on:
+                report["device"] = played_on
+            logger.info(
+                "talk_client_playback_submitted b64_chars=%d device=%s",
+                len(msg["audio_response"]), report.get("device") or "?",
+            )
+        except asyncio.CancelledError:
+            await asyncio.gather(clip, return_exceptions=True)  # aplay runs on: the speaker is free when it ends
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("talk_client_playback_failed err=%s", exc)
+
+
+def _more_parts(msg: dict) -> bool:
+    index, total = msg.get("chunk_index"), msg.get("chunk_total")
+    return isinstance(index, int) and isinstance(total, int) and index + 1 < total
+
+
+_SPEAKER_LOOK_S = 0.1
+SPEAKER_LOCK = os.path.join(tempfile.gettempdir(), "orion-body-speaker.lock")
+
+
+class _Speaker:
+    """The car's one speaker. The daemon's Talk threads and the ``app.cli talk`` processes all play on it, and a second
+    aplay on a busy card fails, which would lose that part of the reply. The lock is a file, so it holds between processes
+    and ends with the process that had it."""
+
+    def __init__(self) -> None:
+        self._file: Any = None
+
+    @property
+    def held(self) -> bool:
+        return self._file is not None
+
+    def take(self) -> bool:
+        if self._file is None:
+            try:
+                handle = open(SPEAKER_LOCK, "a")
+            except OSError as exc:
+                logger.warning("talk_client_speaker_lock_failed err=%s", exc)
+                return True    # better heard without the lock than not at all
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.close()
+                return False
+            self._file = handle
+        return True
+
+    def release(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+
+
+# Set while arecord runs (app.cli._capture_loop, app.talk_once.record_clip). Nothing may sound into her clip: a continuer
+# is dropped, and a reply waits.
 mic_open = threading.Event()
 
 
 def _continuer_skip_reason(msg: dict, *, waited: float, newer_clip: bool) -> Optional[str]:
-    """Why a continuer must stay silent now, or None. A clip of a reply is always played."""
+    """Why a continuer must stay silent now, or None. A clip of a reply is always played, if need be later."""
     if msg.get("kind") != "continuer":
         return None
     if mic_open.is_set():

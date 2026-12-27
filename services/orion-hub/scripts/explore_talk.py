@@ -397,6 +397,17 @@ class ExploreTalkClock:
         self._her_turn = False
         self._connection_id = None
 
+    def release_car_socket(self, connection_id: str, *, heir: Optional[str]) -> None:
+        """This socket is gone. The car can hold several: one stays open all session for the clock, and each press of
+        Talk opens one until its answer has played. The clock goes on, with its running quiet, on a socket that is still
+        open. A socket that did not have the clock takes nothing with it."""
+        if connection_id != self._connection_id:
+            return
+        if heir is None:
+            self.detach_car_socket()
+        else:
+            self._connection_id = heir
+
     def _stop_waiting_for_report(self) -> None:
         if self._report_timer is not None:
             self._report_timer.cancel()
@@ -741,10 +752,12 @@ def clock_browser_session() -> Optional[str]:
 def drop_car_socket(connection_id: str) -> None:
     entry = _car_sockets.pop(connection_id, None)
     if entry is not None:
-        clock.detach_car_socket()
+        # The oldest one left: the socket that stays open for the clock, when there is one.
+        clock.release_car_socket(connection_id, heir=next(iter(_car_sockets), None))
         # A socket that dies mid-reply leaves chunks unaccounted for; their
-        # line verdict must not be written against the next session.
-        clear_playback_line_state()
+        # line verdict must not be written against the next session. Another
+        # car socket's reply may still be playing: its lines stay.
+        clear_playback_line_state(connection_id=connection_id)
         store.record("socket_dropped", reason="car_socket_closed",
                      lease_id=entry.get("lease_id"))
 
@@ -786,7 +799,7 @@ def note_car_turn_dispatch(
         return
     if will_tts:
         entry = _car_sockets.get(connection_id) or {}
-        register_line_at_send(correlation_id or "", lease_id=entry.get("lease_id"))
+        register_line_at_send(correlation_id or "", lease_id=entry.get("lease_id"), connection_id=connection_id)
         expect_playback_report(connection_id, correlation_id or "")
         return
     clock.note_playback_done(connection_id)
@@ -922,7 +935,7 @@ def note_device_playback(
         )
     _note_line_chunk(
         correlation_id, ok=ok, chunk_index=chunk_index, chunk_total=chunk_total,
-        lease_id=lease_id, device=device,
+        lease_id=lease_id, device=device, connection_id=connection_id,
     )
     line = _playback_lines.get(str(correlation_id or "").strip())
     if line is None or (line["decided"] and clock.playback_settled(accepted=ok)):
@@ -932,7 +945,7 @@ def note_device_playback(
         clock.expect_playback_report(connection_id, str(correlation_id))
 
 
-def register_line_at_send(correlation_id: str, *, lease_id: Optional[str]) -> None:
+def register_line_at_send(correlation_id: str, *, lease_id: Optional[str], connection_id: Optional[str] = None) -> None:
     """Hub registers the line when it dispatches TTS to a car socket
     (review round 3, Q1).
 
@@ -960,7 +973,7 @@ def register_line_at_send(correlation_id: str, *, lease_id: Optional[str]) -> No
         return  # a re-dispatch for one correlation_id would double-register
     _playback_lines[cid] = {
         "total": None, "ok": 0, "bad": 0, "decided": 0,
-        "lease_id": lease_id, "device": None, "news_at": time.monotonic(),
+        "lease_id": lease_id, "device": None, "news_at": time.monotonic(), "connection_id": connection_id,
     }
     # The durable half of the send-time registration: a Hub crash loses the
     # in-memory map, and the sweep needs to tell "this line was dispatched
@@ -1029,6 +1042,7 @@ def _note_line_chunk(
     chunk_total: Optional[int],
     lease_id: Optional[str],
     device: Optional[str] = None,
+    connection_id: Optional[str] = None,
 ) -> None:
     """Accumulate chunk reports and write the line verdict when complete.
 
@@ -1050,7 +1064,7 @@ def _note_line_chunk(
         line = _playback_lines.setdefault(
             cid,
             {"total": int(chunk_total), "ok": 0, "bad": 0, "decided": 0,
-             "lease_id": lease_id, "device": None, "news_at": time.monotonic()},
+             "lease_id": lease_id, "device": None, "news_at": time.monotonic(), "connection_id": connection_id},
         )
     elif has_total and line["total"] is None:
         line["total"] = int(chunk_total)
@@ -1118,8 +1132,8 @@ def _record_unresolved(cid: str, line: Dict[str, Any], *, reason: str) -> None:
     )
 
 
-def clear_playback_line_state(*, record_unresolved: bool = True) -> None:
-    """Drop per-line accounting (socket drop / session end / tests).
+def clear_playback_line_state(*, record_unresolved: bool = True, connection_id: Optional[str] = None) -> None:
+    """Drop per-line accounting (socket drop / session end / tests): all of it, or that of one car socket.
 
     Review round 2: a line that was mid-reply when the socket died used to
     vanish -- neither complete nor partial -- so the count of lines she heard
@@ -1127,7 +1141,9 @@ def clear_playback_line_state(*, record_unresolved: bool = True) -> None:
     default, what drop_car_socket uses), each undecided line gets a
     ``playback_line_unresolved`` row first, naming how far it got. Tests pass
     False when they only want the map cleared against a throwaway store."""
-    if record_unresolved:
-        for cid in list(_playback_lines):
+    gone = [cid for cid, line in _playback_lines.items()
+            if connection_id is None or line.get("connection_id") in (connection_id, None)]
+    for cid in gone:
+        if record_unresolved:
             _drop_unresolved(cid, reason="socket_dropped")
-    _playback_lines.clear()
+        _playback_lines.pop(cid, None)

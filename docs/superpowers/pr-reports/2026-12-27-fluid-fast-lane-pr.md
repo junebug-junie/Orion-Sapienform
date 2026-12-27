@@ -154,11 +154,11 @@ An independent review of the joined branch, then a second look at the fixes:
 Orion approves the short reply while it is off, and the stance clarification. Their condition: live evidence, and the unseen turns scored, before any switch goes on.
 
 - Finding: the Talk button at the car stops listening after 90 s, so she would hear "Heard you." and never the answer.
-  - Fix: in progress on this branch.
+  - Fix: the car listens until the answer has played or Hub says there is none, up to Hub's own limit for a turn. Talk can be pressed again once the clip is sent, and two answers never sound at once. Tests: `services/orion-body-runtime/tests/test_talk_once.py`. Not tried on the real Pi.
 - Finding: Orion could not read the new table.
   - Fix: `scripts/sql/2026-12-27_grant_orion_readonly_hub_spoken_continuer.sql`. A session applies it after the merge and the deploy.
 - Finding: the test of the new table ran in no CI job, and not as Hub's own login.
-  - Fix: in progress on this branch.
+  - Fix: `orion-hub-energy-pg.yml` runs it and it must not skip. A new test writes the rows as `orion_hub`, with the grant from its role file.
 
 ## Restart required
 
@@ -172,4 +172,4 @@ Hub's login `orion_hub` gets the right to read, insert and update `hub_spoken_co
 - Severity: high for the short reply. Concern: the small model takes about 19 s for stance alone. Mitigation: it needs a faster way before the switch is worth turning on.
 - Severity: medium. Concern: on the small model, a request to read an article came back as needing nothing, so a short reply would answer without reading it. Mitigation: same switches.
 - Severity: medium. Concern: "Heard you." has not been tried on an iPhone or at the car. Mitigation: `HUB_CONTINUER_ENABLED=false` turns it off.
-- Severity: low. Concern: `talk_once` at the car listens for 90 s, so a slow reply is lost there, as before.
+- Severity: medium. Concern: when the car loses its connection to Hub during a turn, the spoken answer is lost. Its text is still in her thread. Mitigation: none in this patch.

@@ -149,6 +149,17 @@ An independent review of the joined branch, then a second look at the fixes:
 - Finding: CI showed that the backfill script's copy of the rule for who opened a memory turn was behind the live one. It also showed that this branch had loosened that rule: `unsolicited` inside a text value counted as Orion's outreach, against an existing test.
   - Fix: the original rule and its test are back. Only the linked full reply is new, in all three copies.
 
+## Orion's review, round 1
+
+Orion approves the short reply while it is off, and the stance clarification. Their condition: live evidence, and the unseen turns scored, before any switch goes on.
+
+- Finding: the Talk button at the car stops listening after 90 s, so she would hear "Heard you." and never the answer.
+  - Fix: in progress on this branch.
+- Finding: Orion could not read the new table.
+  - Fix: `scripts/sql/2026-12-27_grant_orion_readonly_hub_spoken_continuer.sql`. A session applies it after the merge and the deploy.
+- Finding: the test of the new table ran in no CI job, and not as Hub's own login.
+  - Fix: in progress on this branch.
+
 ## Restart required
 
 The pull does it. Order: orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer, orion-durable-runs, orion-body-runtime (on the Pi), then orion-hub. The migration `manual_migration_hub_spoken_continuer_v1.sql` must be in before Hub starts. Durable runs are down for about 17 minutes. Rollback: Hub first, then the others in reverse.

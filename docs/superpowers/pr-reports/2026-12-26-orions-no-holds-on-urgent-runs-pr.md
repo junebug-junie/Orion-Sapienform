@@ -122,6 +122,14 @@ None. No live refusal of an urgent run was tested.
 - Finding: no date on the labels.
   - Fix: the report carries `labelled_at`.
 
+## Orion's review, round 2
+
+- Finding: in the reading lane, and in the outreach lane, a no by the trust check could read as Orion's words, or as a no without words.
+  - Fix: one function, `refused_error`, writes the error for all four callers. The trust check always carries its own name.
+- Finding: a turn that timed out or never connected scored as a stance miss.
+  - Fix: a turn the model did not finish makes the run invalid. A finished answer with no usable choice is a miss, never a refuse.
+- The score covers route `chat` only. It licenses nothing for route `agent`, where most stance calls run. That score is not in yet.
+
 ## Restart required
 
 orion-hub, orion-durable-runs, orion-thought and any other service the pull lists. The pull does it. Durable runs are down for about 17 minutes.

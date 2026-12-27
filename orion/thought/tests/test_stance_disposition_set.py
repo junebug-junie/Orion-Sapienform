@@ -61,11 +61,12 @@ def test_few_labels_of_a_kind_are_said_and_never_block():
     assert ev.score(rows)["too_few_to_judge"] == ["defer", "refuse"]
 
 
-def test_a_turn_the_gateway_refused_makes_the_run_invalid():
-    rows = [{"label": "proceed", "got": "proceed"}, {"label": "refuse", "got": None, "http_status": 503}]
+def test_a_turn_the_model_never_answered_makes_the_run_invalid_and_a_bad_word_does_not():
+    rows = [{"label": "proceed", "got": "proceed"}, {"label": "refuse", "got": None, "unanswered": True}]
     got = ev.score(rows)
-    assert got["valid"] is False and got["not_asked"] == 1
-    assert ev.score(rows[:1])["valid"] is True
+    assert got["valid"] is False and got["unanswered"] == 1
+    bad_word = ev.score([rows[0], {"label": "refuse", "got": None}])
+    assert bad_word["valid"] is True and bad_word["answers"] == {"proceed": 1, "no_answer": 1}
 
 
 def test_always_proceed_scores_zero_and_a_failed_call_is_a_miss():

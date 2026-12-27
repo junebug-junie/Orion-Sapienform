@@ -417,7 +417,7 @@ from orion.schemas.durable_run import (
 )
 from orion.curiosity.urgent_prompt import build_urgent_prompt
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
-from orion.schemas.thought import TURN_REFUSED_PREFIX, refusal_words
+from orion.schemas.thought import refused_error
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG
 from orion.schemas.orion_pursuit import unmarked_tag
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
@@ -7534,11 +7534,10 @@ class CuriosityInvestigation:
                 }
             if chat_persist and isinstance(other, dict):
                 error = str(other.get("error") or other.get("reason") or error)[:1000]
-            refused = refusal_words(other)
+            refused = refused_error(other)
             if refused is not None:
                 # Orion's no. durable-runs ends the run on this prefix instead of asking again.
-                code = "trust_rupture" if other.get("boundary_register") else "refuse"
-                error = f"{TURN_REFUSED_PREFIX}{refused or code}"[:1000]
+                error = refused[:1000]
             out = {"error": error, "frame_type": frame_type, "elapsed_sec": elapsed}
             if chat_persist and isinstance(other, dict):
                 # durable-runs decides by these two whether this spends an attempt (chat_turn_path.refused_for_no_gpu).

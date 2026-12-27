@@ -336,7 +336,8 @@ class ExploreTalkClock:
         # Runs while audio is out and the car has not said how it went.
         self._report_timer: Optional[asyncio.TimerHandle] = None
         # Her turn cancelled the quiet and nothing has started it again yet.
-        self._her_turn = False
+        # Kept per socket: another press of hers may still be answered on its own one.
+        self._her_turns: set[str] = set()
         # A clock line's own turn runs. It is in no lane, so ``turn_running_getter`` does not see it.
         self._line_running = False
         self._quiet_sec = quiet_sec_getter
@@ -354,9 +355,8 @@ class ExploreTalkClock:
         self._turn_running = turn_running_getter or (lambda: False)
         self._timer: Optional[asyncio.TimerHandle] = None
         self._latched_off = False
-        # The car connection this clock belongs to. One car socket at a time;
-        # a second car socket replaces the first's clock (the spec allows one
-        # live session).
+        # The car socket a clock line goes to: the newest one. The car can have
+        # several under its one live session (_clock_socket).
         self._connection_id: Optional[str] = None
 
     @property
@@ -382,7 +382,8 @@ class ExploreTalkClock:
         verified claim reaches here -- a disabled lane or a wrong host writes
         ``car_claim_refused`` instead and never arms -- so the pair distinguishes
         "armed and enabled" from "the switch was off"."""
-        self.detach_car_socket()
+        # A second socket of the same car (a press of Talk, or one that connects again) takes over what already runs: a
+        # quiet, or the wait for a report. If Hub then refuses its clip, nothing is lost.
         self._connection_id = connection_id
         self._latched_off = False
         self._store.record("clock_armed", extra={"connection_id": connection_id})
@@ -394,13 +395,14 @@ class ExploreTalkClock:
             self._timer.cancel()
             self._timer = None
         self._stop_waiting_for_report()
-        self._her_turn = False
+        self._her_turns.clear()
         self._connection_id = None
 
     def release_car_socket(self, connection_id: str, *, heir: Optional[str]) -> None:
         """This socket is gone. The car can hold several: one stays open all session for the clock, and each press of
         Talk opens one until its answer has played. The clock goes on, with its running quiet, on a socket that is still
         open. A socket that did not have the clock takes nothing with it."""
+        self._her_turns.discard(connection_id)
         if connection_id != self._connection_id:
             return
         if heir is None:
@@ -438,16 +440,17 @@ class ExploreTalkClock:
         close_unreported_line(correlation_id)
         logger.warning("explore_talk_playback_report_overdue corr=%s", correlation_id)
         # In the middle of a turn of hers the line is only closed. Her turn's own end starts the quiet.
-        if self._timer is None and not self._her_turn and self._connection_id is not None:
+        if self._timer is None and not self._her_turns and self._connection_id is not None:
             self.note_playback_done(self._connection_id)
 
-    def note_turns_over(self, connection_id: str) -> None:
+    def note_turns_over(self, connection_id: str, *, spoken_on: Optional[str] = None) -> None:
         """No turn of hers runs or waits on the car socket. If the last ones ended with nothing to play (an error, a
         clip with no words in it), nothing will ever report, so the quiet starts here."""
-        if connection_id != self._connection_id or not self._her_turn:
+        spoken_on = spoken_on or connection_id
+        if connection_id != self._connection_id or spoken_on not in self._her_turns:
             return
-        self._her_turn = False
-        if self._timer is None and self._report_timer is None:
+        self._her_turns.discard(spoken_on)
+        if not self._her_turns and self._timer is None and self._report_timer is None:
             self.note_playback_done(connection_id)
 
     def note_session_ended(self) -> None:
@@ -475,13 +478,12 @@ class ExploreTalkClock:
             return
         self._schedule(quiet)
 
-    def note_user_turn(self, connection_id: str, *, opens_turn: bool = True) -> None:
+    def note_user_turn(self, connection_id: str, *, opens_turn: bool = True, spoken_on: Optional[str] = None) -> None:
         """Juniper held talk during the quiet: her turn wins. The clock waits;
         the next quiet restarts when her reply finishes playing."""
-        if connection_id != self._connection_id:
+        if connection_id != self._connection_id or not opens_turn:
             return
-        if opens_turn:
-            self._her_turn = True
+        self._her_turns.add(spoken_on or connection_id)
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -543,12 +545,13 @@ class ExploreTalkClock:
             self._store.record("skipped_no_runner", lease_id=lease_id)
             self._rearm_after_skip()
             return
-        if self._turn_running() or self._line_running:
+        if self._turn_running() or self._line_running or car_is_speaking():
             # A slow turn can take five minutes; the clock waits. The gate is
             # "any live turn on any socket", so a browser-tab turn in flight at
             # tick time skips this one -- and the same gap is re-armed here,
             # because a browser turn never produces a car playback_done report
-            # to re-arm it (review round 3).
+            # to re-arm it (review round 3). An answer of hers that is still
+            # playing from another car socket counts too.
             self._store.record("skipped_turn_running", lease_id=lease_id)
             self._rearm_after_skip()
             return
@@ -618,7 +621,7 @@ class ExploreTalkClock:
                 ).hexdigest(),
             },
         )
-        if self._timer is None and self._report_timer is None and not self._her_turn:
+        if self._timer is None and self._report_timer is None and not self._her_turns:
             self._rearm_after_skip()  # nothing went to the speaker, so no report will start the quiet
 
 
@@ -749,6 +752,12 @@ def clock_browser_session() -> Optional[str]:
     return resolve_car_browser_session(cid)
 
 
+def _clock_socket(connection_id: str) -> str:
+    """There is one car and one quiet, however many sockets it has. What happens on any of them counts for the clock; its
+    own socket is only the one that a clock line goes to."""
+    return (clock.armed_connection or connection_id) if connection_id in _car_sockets else connection_id
+
+
 def drop_car_socket(connection_id: str) -> None:
     entry = _car_sockets.pop(connection_id, None)
     if entry is not None:
@@ -768,7 +777,7 @@ def is_car_socket(connection_id: str) -> bool:
 
 def note_playback_done(connection_id: str) -> None:
     if connection_id in _car_sockets:
-        clock.note_playback_done(connection_id)
+        clock.note_playback_done(_clock_socket(connection_id))
 
 
 def note_car_turn_dispatch(
@@ -802,22 +811,22 @@ def note_car_turn_dispatch(
         register_line_at_send(correlation_id or "", lease_id=entry.get("lease_id"), connection_id=connection_id)
         expect_playback_report(connection_id, correlation_id or "")
         return
-    clock.note_playback_done(connection_id)
+    clock.note_playback_done(_clock_socket(connection_id))
 
 
 def expect_playback_report(connection_id: str, correlation_id: str) -> None:
     if connection_id in _car_sockets:
-        clock.expect_playback_report(connection_id, correlation_id)
+        clock.expect_playback_report(_clock_socket(connection_id), correlation_id)
 
 
 def note_user_turn(connection_id: str, *, opens_turn: bool = True) -> None:
     if connection_id in _car_sockets:
-        clock.note_user_turn(connection_id, opens_turn=opens_turn)
+        clock.note_user_turn(_clock_socket(connection_id), opens_turn=opens_turn, spoken_on=connection_id)
 
 
 def note_turns_over(connection_id: str) -> None:
     if connection_id in _car_sockets:
-        clock.note_turns_over(connection_id)
+        clock.note_turns_over(_clock_socket(connection_id), spoken_on=connection_id)
 
 
 def browser_connections(session_id: Optional[str]) -> list[str]:
@@ -924,7 +933,7 @@ def note_device_playback(
             extra=extra,
         )
         if start_quiet:
-            clock.note_playback_done(connection_id)
+            clock.note_playback_done(_clock_socket(connection_id))
     else:
         store.record(
             "playback_device_failed",
@@ -942,7 +951,7 @@ def note_device_playback(
         return
     if start_quiet:
         # More parts to come: the next report may be the one that is lost.
-        clock.expect_playback_report(connection_id, str(correlation_id))
+        clock.expect_playback_report(_clock_socket(connection_id), str(correlation_id))
 
 
 def register_line_at_send(correlation_id: str, *, lease_id: Optional[str], connection_id: Optional[str] = None) -> None:

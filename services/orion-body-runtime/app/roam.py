@@ -790,9 +790,13 @@ class RoamDriver:
             now = self.window()
             return now is not None and now.lease_id == ls.lease_id
 
-        self._talk_sending = True
         self._talk = threading.Thread(target=work, name="car-talk", daemon=True)
-        self._talk.start()
+        self._talk_sending = True
+        try:
+            self._talk.start()
+        except RuntimeError as exc:    # no thread could be made
+            self._talk_sending = False
+            return False, "talk_failed", {"error": str(exc)}
         return None
 
     # -------------------------------------------------------------------- roam

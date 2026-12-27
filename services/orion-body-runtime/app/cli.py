@@ -552,28 +552,29 @@ def _capture_loop(max_sec, *, stop_check, read_key, spawn, clock) -> str | None:
             return None
         if key == "\n":
             break
+    mic_open.open_quietly()
     try:
-        proc = spawn()
-    except OSError as exc:
-        print(f"capture failed to start: {exc}", file=sys.stderr)
-        return None
-    start = clock()
-    mic_open.set()
-    try:
-        while clock() - start < max_sec:
-            key = read_key()
-            if key == "" or key == "\n":
-                break
-    except Exception as exc:  # noqa: BLE001
-        print(f"capture aborted: {exc}", file=sys.stderr)
         try:
-            proc.kill()
-        except Exception:
-            pass
-        return None
+            proc = spawn()
+        except OSError as exc:
+            print(f"capture failed to start: {exc}", file=sys.stderr)
+            return None
+        start = clock()
+        try:
+            while clock() - start < max_sec:
+                key = read_key()
+                if key == "" or key == "\n":
+                    break
+        except Exception as exc:  # noqa: BLE001
+            print(f"capture aborted: {exc}", file=sys.stderr)
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return None
+        return finish_arecord(proc)
     finally:
         mic_open.clear()
-    return finish_arecord(proc)
 
 
 def _live_lease_id(sess: dict) -> str | None:

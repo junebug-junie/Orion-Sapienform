@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
 from typing import Any, Callable, Optional
 
 from app.talk_client import HUB_WS_ENV, _aplay_b64, mic_open, pump_replies
+
+logger = logging.getLogger("orion-body.talk_once")
 
 LOOK_EVERY_S = 0.25
 # Hub says "turn_closed" and "a voice is coming" on two paths, so they can cross. This is only that gap.
@@ -41,7 +44,7 @@ def record_clip(seconds: float, *, spawn: Optional[Callable[[], Any]] = None,
     Raises RuntimeError when the mic card is unset or is not a USB capture card (same check as explore-talk)."""
     from app import cli
 
-    mic_open.set()
+    mic_open.open_quietly()
     try:
         proc = (spawn or cli._spawn_arecord)()
         sleep(max(0.0, float(seconds)))
@@ -59,7 +62,8 @@ class _Answer:
         self.longest_turn_sec: Optional[float] = None    # Hub's own limit; None from a Hub that does not say it
         self.closed_at: Optional[float] = None
         self._corr: Any = None
-        self._no_speech = False
+        self._stopped = False
+        self._refused = False
         self._begun = False
         self._other_answers = 0
         self._voice: dict = {}    # correlation_id -> what is known of that reply's sound
@@ -75,18 +79,18 @@ class _Answer:
         if kind == "turn_closed" and msg.get("client_turn_id") == self.turn_id:
             self.closed_at = time.monotonic()
             self._corr = msg.get("correlation_id")
-            self._no_speech = self._no_speech or bool(msg.get("stopped"))
+            self._stopped = bool(msg.get("stopped"))
         elif kind in ("tts_pending", "tts_finished"):
             self._of(msg.get("correlation_id"))["coming" if kind == "tts_pending" else "made"] = True
         elif msg.get("audio_response"):
             self._of(msg.get("correlation_id"))["got"] += 1    # a continuer has an id of its own: never part of the answer
         elif msg.get("client_turn_id") == self.turn_id:
-            self._begun, self._no_speech = True, False    # her words, or the start of the turn
+            self._begun = True    # her words, or the start of the turn
         elif kind == "turn_closed" and not msg.get("client_turn_id"):
             self._other_answers += 1    # the hello is a message too
         elif msg.get("error"):
             self._other_answers += 1
-            self._no_speech = True
+            self._refused = True
 
     def on_played(self, msg: dict, ok: bool) -> None:
         voice = self._of(msg.get("correlation_id"))
@@ -97,14 +101,14 @@ class _Answer:
     def over(self) -> Optional[str]:
         if self.closed_at is None:
             # Hub answers the hello and the clip once each. A clip it refuses gets an error and never a turn_closed.
-            return "hub_refused" if not self._begun and self._other_answers >= 2 and self._no_speech else None
+            return "hub_refused" if not self._begun and self._other_answers >= 2 and self._refused else None
         voice = self._of(self._corr)
         if voice["last"] or (voice["made"] and voice["played"] == voice["got"]):
             if voice["failed"]:
                 return "speaker_failed"
             return "answer_played" if voice["last"] else "answer_cut_short"
         if not voice["coming"] and not voice["got"] and (
-                self._no_speech or time.monotonic() - self.closed_at > SPEECH_NEWS_S):
+                self._stopped or not self._corr or time.monotonic() - self.closed_at > SPEECH_NEWS_S):
             return "no_spoken_answer"
         return None
 
@@ -164,7 +168,10 @@ def talk(seconds: float, lease_id: str, *, env: Optional[dict] = None, record: C
         if not done["told"]:
             done["told"] = True
             if on_result is not None:
-                on_result(dict(result))
+                try:
+                    on_result(dict(result))
+                except Exception:  # noqa: BLE001 - the clip is out: her answer still has to be heard
+                    logger.exception("talk_once_result_not_told")
 
     try:
         clip, meta = record(seconds)

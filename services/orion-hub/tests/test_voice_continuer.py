@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from orion.schemas.cortex.contracts import CortexChatResult, CortexClientResult
 from orion.schemas.situation import SurfaceContextV1
 from orion.schemas.tts import TTSResultPayload
 
@@ -291,15 +292,41 @@ def car(monkeypatch):
 
 
 CAR_HELLO = {"type": "car_hello", "audio_origin": "car", "car_lease_id": "lease-1"}
-CAR_CLIP = {"audio": "car", "audio_origin": "car", "car_lease_id": "lease-1", "client_turn_id": "car-1", "disable_tts": False,
-            "mode": "orion"}
+CAR_CLIP = {"audio": "car", "audio_origin": "car", "car_lease_id": "lease-1", "client_turn_id": "car-1", "disable_tts": False}
+ORION = {"mode": "orion"}
 
 
-def test_the_car_can_tell_when_its_answer_is_over(talk, car):
-    """The frames that orion-body-runtime's app/talk_once.py listens for."""
+def _chat(answer: str):
+    """The classic lane's model call."""
+    async def chat(_req, correlation_id):
+        return CortexChatResult(final_text=answer, cortex_result=CortexClientResult(
+            ok=True, mode="brain", verb="chat_general", status="success", final_text=answer, correlation_id=correlation_id))
+    return SimpleNamespace(chat=chat)
+
+
+def test_the_car_can_tell_when_the_answer_of_the_classic_lane_is_over(talk, car, monkeypatch):
+    """The clip exactly as orion-body-runtime sends it. It names no mode, so Hub does not run the unified turn."""
+    monkeypatch.setattr(talk.main, "cortex_client", _chat("The answer."))
+
     async def scenario(page, model):
         page.send(CAR_HELLO)
         page.send(CAR_CLIP)
+        await _until(lambda: any(f.get("kind") == "tts_finished" for f in page.frames))
+        assert model.started == []
+        await _until(lambda: page.closed() == [None, "car-1"])
+        corr = next(f["correlation_id"] for f in page.frames if f.get("client_turn_id") == "car-1" and f.get("kind") == "turn_closed")
+        about = [f for f in page.frames if f.get("correlation_id") == corr and (
+            f.get("audio_response") or str(f.get("kind")).startswith("tts_"))]
+        assert [f.get("kind") for f in about] == ["tts_pending", None, "tts_finished"]
+        assert (about[1]["chunk_index"], about[1]["chunk_total"]) == (0, 1)
+    talk.run(scenario)
+
+
+def test_the_car_can_tell_when_its_answer_is_over(talk, car):
+    """The frames that orion-body-runtime's app/talk_once.py listens for, from the unified turn."""
+    async def scenario(page, model):
+        page.send(CAR_HELLO)
+        page.send({**CAR_CLIP, **ORION})
         await _until(lambda: model.started)
         limit = page.frames[0]["longest_turn_sec"]
         assert limit > wh.settings.HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC, "no turn Hub still waits for is given up"
@@ -331,7 +358,7 @@ def test_a_car_clip_that_hub_refuses_gets_an_error_and_no_turn_closed(talk, car)
 def test_an_answer_for_a_car_that_is_gone_is_not_spoken(talk, car):
     """Live chat: the turn runs to its end and is saved, and there is no socket to speak on."""
     async def scenario(page, model):
-        page.send(CAR_CLIP)
+        page.send({**CAR_CLIP, **ORION})
         await _until(lambda: model.started)
         page.leave()
         await _quiet()

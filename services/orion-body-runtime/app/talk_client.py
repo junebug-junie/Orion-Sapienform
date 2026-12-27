@@ -34,7 +34,6 @@ import logging
 import os
 import subprocess
 import tempfile
-import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -122,6 +121,8 @@ class TalkClient:
             recv_task = asyncio.create_task(pump_replies(ws, self._play_fn, stop))
             try:
                 while not stop.is_set():
+                    if recv_task.done():
+                        raise ConnectionError("Hub closed the socket")    # run_forever connects again
                     clip = await asyncio.to_thread(self._capture_fn)
                     if clip is None:
                         await _sleep_or_stop(stop, 0.5)
@@ -237,9 +238,15 @@ class _Player:
             logger.info("talk_client_continuer_skipped reason=%s", skip)
         else:
             # A reply is never dropped. It waits for the reply before it, and for her to finish speaking.
-            while not continuer and (mic_open.is_set() or not self._speaker.take()):
-                await asyncio.sleep(_SPEAKER_LOOK_S)
-            await self._sound(msg, report)
+            while True:
+                while not continuer and (mic_open.is_set() or not self._speaker.take()):
+                    await asyncio.sleep(_SPEAKER_LOOK_S)
+                if await self._sound(msg, report):
+                    break
+                if continuer:
+                    report["reason"] = "mic_open"
+                    break
+                # She pressed Talk while this part sounded. It plays again, from its start, when she has finished.
             if not (between_parts if continuer else _more_parts(msg)):
                 self._speaker.release()
         try:
@@ -249,7 +256,8 @@ class _Player:
         if self._on_played is not None:
             self._on_played(msg, report["ok"])
 
-    async def _sound(self, msg: dict, report: dict) -> None:
+    async def _sound(self, msg: dict, report: dict) -> bool:
+        """False when it was cut off because she started to speak."""
         # Play, then tell Hub whether aplay accepted the bytes.
         # Hub starts the quiet on that report, not on its own send.
         # Accepted is still not proof she heard it.
@@ -266,11 +274,14 @@ class _Player:
                 "talk_client_playback_submitted b64_chars=%d device=%s",
                 len(msg["audio_response"]), report.get("device") or "?",
             )
+        except CutOff:
+            return False
         except asyncio.CancelledError:
             await asyncio.gather(clip, return_exceptions=True)  # aplay runs on: the speaker is free when it ends
             raise
         except Exception as exc:  # noqa: BLE001
             logger.warning("talk_client_playback_failed err=%s", exc)
+        return True
 
 
 def _more_parts(msg: dict) -> bool:
@@ -280,6 +291,23 @@ def _more_parts(msg: dict) -> bool:
 
 _SPEAKER_LOOK_S = 0.1
 SPEAKER_LOCK = os.path.join(tempfile.gettempdir(), "orion-body-speaker.lock")
+MIC_LOCK = os.path.join(tempfile.gettempdir(), "orion-body-mic.lock")
+
+
+def _try_lock(path: str, how: int) -> Any:
+    """The locked file. False when someone else has it, None when a lock can not be had here at all."""
+    handle = None
+    try:
+        handle = open(path, "a")
+        fcntl.flock(handle, how | fcntl.LOCK_NB)
+        return handle
+    except OSError as exc:
+        if handle is not None:
+            handle.close()
+        if isinstance(exc, BlockingIOError):
+            return False
+        logger.warning("talk_client_lock_failed path=%s err=%s", path, exc)
+        return None
 
 
 class _Speaker:
@@ -296,17 +324,10 @@ class _Speaker:
 
     def take(self) -> bool:
         if self._file is None:
-            try:
-                handle = open(SPEAKER_LOCK, "a")
-            except OSError as exc:
-                logger.warning("talk_client_speaker_lock_failed err=%s", exc)
-                return True    # better heard without the lock than not at all
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                handle.close()
+            got = _try_lock(SPEAKER_LOCK, fcntl.LOCK_EX)
+            if got is False:
                 return False
-            self._file = handle
+            self._file = got    # None: better heard without the lock than not at all
         return True
 
     def release(self) -> None:
@@ -315,9 +336,49 @@ class _Speaker:
             self._file = None
 
 
-# Set while arecord runs (app.cli._capture_loop, app.talk_once.record_clip). Nothing may sound into her clip: a continuer
-# is dropped, and a reply waits.
-mic_open = threading.Event()
+class _Mic:
+    """Set while arecord runs in any process here (app.cli._capture_loop, app.talk_once.record_clip). Orion's voice must not
+    get into her clip: a continuer is dropped, a reply waits, and one that sounds is cut off and played again."""
+
+    def __init__(self) -> None:
+        self._file: Any = None
+
+    def set(self) -> None:
+        for _ in range(100):    # is_set() elsewhere has it for a moment
+            if self._file is not None:
+                break
+            self._file = _try_lock(MIC_LOCK, fcntl.LOCK_EX) or None
+            time.sleep(0 if self._file else 0.005)
+
+    def is_set(self) -> bool:
+        got = self._file is not None or _try_lock(MIC_LOCK, fcntl.LOCK_SH)
+        if got is True:
+            return True
+        if got:
+            got.close()
+        return got is False
+
+    def clear(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+
+    def open_quietly(self) -> None:
+        """set(), and back only when a clip that was sounding has had the time to stop."""
+        self.set()
+        speaker = _Speaker()
+        if speaker.take():
+            speaker.release()
+        else:
+            time.sleep(4 * _MIC_LOOK_S)
+
+
+_MIC_LOOK_S = 0.05
+mic_open = _Mic()
+
+
+class CutOff(Exception):
+    """The mic opened while this clip sounded."""
 
 
 def _continuer_skip_reason(msg: dict, *, waited: float, newer_clip: bool) -> Optional[str]:
@@ -389,12 +450,20 @@ def _aplay_b64(audio_b64: str) -> str:
         )
     device = _resolve_play_card(card, env)
     args = ["aplay", "-q", "-D", f"plughw:{card},0"]
-    proc = subprocess.run(
-        args,
-        input=base64.b64decode(audio_b64),
-        timeout=CLIP_MAX_SEC * 4,
-        env=env,
-    )
+    proc = subprocess.Popen(args, stdin=subprocess.PIPE, env=env)
+    data: Optional[bytes] = base64.b64decode(audio_b64)
+    until = time.monotonic() + CLIP_MAX_SEC * 4
+    while True:
+        try:
+            proc.communicate(data, timeout=_MIC_LOOK_S)
+            break
+        except subprocess.TimeoutExpired:
+            data = None    # aplay has it already
+        cut = mic_open.is_set()
+        if cut or time.monotonic() > until:
+            proc.kill()
+            proc.wait()
+            raise CutOff() if cut else RuntimeError(f"aplay ran past {CLIP_MAX_SEC * 4} s")
     if proc.returncode != 0:
         raise RuntimeError(f"aplay exit {proc.returncode}")
     return device

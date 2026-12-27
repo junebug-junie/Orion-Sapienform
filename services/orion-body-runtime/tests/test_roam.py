@@ -1221,12 +1221,21 @@ def test_talk_can_be_pressed_again_while_the_first_answer_is_on_its_way(rig, mon
     while not [r for r in rig.replies() if r["request_id"] == "two"] and time.time() < until:
         time.sleep(0.01)
     assert calls == [lease_id, lease_id]
+    mic.clear()
+    assert rig.operator("talk", talk_seconds=3, request_id="three") is None
+    answer.set()
+    first.join(5)
+    answer.clear()
+    assert rig.operator("talk", talk_seconds=3, request_id="four")["reason"] == "talk_busy", "the first answer ended, not her clip"
+    mic.set()
+    third = rig.rt.roam._talk
+    live.clear()
     assert rig.operator("close_window")["ok"] is True
     assert rig.open_window() != lease_id
     answer.set()
-    first.join(5)
     second.join(5)
-    assert live == [False, False], "their window closed, so both stop listening; a new one is not theirs"
+    third.join(5)
+    assert not second.is_alive() and live == [False], "their window closed, so both stop listening; a new one is not theirs"
 
 
 def test_talk_once_says_why_nothing_was_sent():

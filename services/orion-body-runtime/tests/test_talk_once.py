@@ -78,6 +78,7 @@ class _Hub:
 @pytest.fixture(autouse=True)
 def _own_speaker(monkeypatch, tmp_path):
     monkeypatch.setattr(talk_client, "SPEAKER_LOCK", str(tmp_path / "speaker.lock"))
+    monkeypatch.setattr(talk_client, "MIC_LOCK", str(tmp_path / "mic.lock"))
     monkeypatch.setattr(talk_client, "_SPEAKER_LOOK_S", 0.005)
     monkeypatch.setattr(talk_once, "LOOK_EVERY_S", 0.01)
     monkeypatch.setattr(talk_once, "SPEECH_NEWS_S", 0.15)
@@ -264,6 +265,61 @@ def test_a_reply_waits_until_she_has_finished_her_next_clip():
     hub = _Hub(READY, HELLO_DONE, _transcript(), _closed(), PENDING, _part(0, 1))
     why, played = _send(hub, play=lambda b64: seen.append(mic_open.is_set()))
     assert (why, played, seen[-1]) == ("answer_played", ["t1-0"], False)
+
+
+def test_the_mic_is_seen_open_from_another_process():
+    import subprocess
+    import sys
+
+    code = ("import fcntl, sys\n" f"f = open({talk_client.MIC_LOCK!r}, 'a'); fcntl.flock(f, fcntl.LOCK_EX)\n"
+            "print('open', flush=True); sys.stdin.read()")
+    other = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert other.stdout.readline().strip() == b"open" and mic_open.is_set()
+    finally:
+        other.stdin.close()
+        other.wait(5)
+    assert not mic_open.is_set(), "a process that dies leaves no mic open"
+
+
+def test_a_part_that_her_clip_cut_off_plays_again_from_its_start():
+    tried = []
+
+    def sound(b64):
+        tried.append(b64)
+        if len(tried) == 2:
+            mic_open.set()
+            threading.Timer(0.1, mic_open.clear).start()
+            raise talk_client.CutOff()
+
+    hub = _Hub(READY, HELLO_DONE, _transcript(), _closed(), PENDING, _part(0, 2), _part(1, 2))
+    assert _send(hub, play=sound) == ("answer_played", ["t1-0", "t1-1"])
+    assert tried == ["t1-0", "t1-1", "t1-1"] and [ok for _, ok, _ in hub.reports] == [True, True], "reported once"
+
+
+def test_a_lock_that_can_not_be_had_does_not_silence_the_answer(monkeypatch):
+    def no_locks(*_a):
+        raise OSError(37, "No locks available")
+    monkeypatch.setattr(talk_client.fcntl, "flock", no_locks)
+    hub = _Hub(READY, HELLO_DONE, _transcript(), _closed(), PENDING, _part(0, 1))
+    assert _send(hub) == ("answer_played", ["t1-0"])
+
+
+def test_an_error_on_the_way_does_not_hide_an_answer_that_still_comes():
+    hub = _Hub(READY, HELLO_DONE, _transcript(), {"error": "something small"}, _closed(), lambda: time.sleep(0.05), PENDING,
+               _part(0, 1))
+    assert _send(hub) == ("answer_played", ["t1-0"])
+
+
+def test_a_result_that_can_not_be_told_does_not_end_the_listening():
+    async def send(*_a, on_sent, **_kw):
+        on_sent()
+        return "answer_played"
+
+    def broken(_res):
+        raise RuntimeError("bus is down")
+    res = talk_once.talk(2, "l", env={}, record=lambda s: ("CLIP", None), send=send, on_result=broken)
+    assert res["listen_ended"] == "answer_played"
 
 
 def test_talk_says_why_it_stopped_listening():

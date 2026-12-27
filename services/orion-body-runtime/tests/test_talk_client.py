@@ -348,19 +348,81 @@ def test_aplay_names_the_measured_device_and_refuses_a_moved_card(monkeypatch, t
     monkeypatch.setenv("ORION_BODY_AUDIO_CARD", "4")
     ran = {}
 
-    def _fake_run(args, **kw):
-        ran["args"] = list(args)
+    class _P:
+        returncode = 0
 
-        class _P:
-            returncode = 0
+        def __init__(self, args, **kw):
+            ran["args"] = list(args)
 
-        return _P()
+        def communicate(self, data, timeout):
+            ran["data"] = data
 
-    monkeypatch.setattr("app.talk_client.subprocess.run", _fake_run)
+    monkeypatch.setattr("app.talk_client.subprocess.Popen", _P)
     device = _aplay_b64("QUFB")
     assert device.startswith("card4 (Jieli")
     assert ran["args"][:2] == ["aplay", "-q"]
-    assert "plughw:4,0" in ran["args"]
+    assert "plughw:4,0" in ran["args"] and ran["data"] == b"AAA"
+
+
+def test_aplay_is_cut_off_when_the_mic_opens(monkeypatch, tmp_path):
+    """A real process stands in for aplay: it takes the clip and sounds for 5 s."""
+    import time as _time
+    import threading
+
+    from app import talk_client
+
+    monkeypatch.setenv("ORION_BODY_PROC_ASOUND", str(_fake_asound(tmp_path)))
+    monkeypatch.setenv("ORION_BODY_AUDIO_CARD", "4")
+    fake = tmp_path / "bin" / "aplay"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\ncat > /dev/null\nexec sleep 5\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:/usr/bin:/bin")
+    monkeypatch.setattr(talk_client, "MIC_LOCK", str(tmp_path / "mic.lock"))
+    threading.Timer(0.3, talk_client.mic_open.set).start()
+    began = _time.monotonic()
+    try:
+        _aplay = talk_client._aplay_b64
+        try:
+            _aplay("QUFB" * 100_000)
+            assert False, "it played to its end, into her clip"
+        except talk_client.CutOff:
+            assert _time.monotonic() - began < 2
+    finally:
+        talk_client.mic_open.clear()
+
+
+def test_a_socket_that_hub_closed_is_opened_again(monkeypatch):
+    """The clock-only client never sends a clip, so nothing but the reader sees that Hub is gone."""
+    import sys
+    import types
+
+    opened = []
+
+    class _WS:
+        async def __aenter__(self):
+            opened.append(1)
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, raw): ...
+
+        async def recv(self):
+            raise OSError("gone")
+
+    fake = types.ModuleType("websockets")
+    fake.connect = lambda url, **kw: _WS()
+    monkeypatch.setitem(sys.modules, "websockets", fake)
+    client = TalkClient(ws_url="ws://hub.invalid/ws", lease_id_provider=lambda: "l", capture_fn=lambda: None)
+
+    async def _main():
+        try:
+            await asyncio.wait_for(client._run_once(asyncio.Event()), 3)
+        except ConnectionError:
+            return True
+    assert asyncio.run(_main()) and opened == [1]
 
 
 # --------------------------------------------------------------------------

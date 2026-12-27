@@ -1359,3 +1359,50 @@ def test_a_socket_that_closes_leaves_the_other_reply_alone(car, monkeypatch):
         et.drop_car_socket("second")
         assert len(_unresolved(rows)) == 1
     _run(main())
+
+
+def test_a_press_that_hub_refuses_does_not_end_the_quiet(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+
+    async def main():
+        et.register_car_socket("clock", lease_id="lease-1")
+        et.note_device_playback("clock", ok=True, correlation_id="line", chunk_index=0, chunk_total=1)
+        quiet = c._timer
+        et.register_car_socket("press", lease_id="lease-1")
+        et.note_user_turn("press", opens_turn=False)    # its hello
+        et.drop_car_socket("press")
+        assert quiet is not None and c._timer is quiet and c.armed_connection == "clock"
+    _run(main())
+
+
+def test_the_quiet_after_her_answer_starts_whichever_socket_holds_the_clock(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+
+    async def main():
+        et.register_car_socket("press", lease_id="lease-1")
+        et.note_user_turn("press")
+        et.register_car_socket("clock", lease_id="lease-1")    # it connected again during her turn
+        et.note_turns_over("clock")
+        assert c._timer is None, "that socket is idle; her turn on the other one is not over"
+        et.note_car_turn_dispatch("press", True, correlation_id="answer")
+        et.note_turns_over("press")
+        et.note_device_playback("press", ok=True, correlation_id="answer", chunk_index=0, chunk_total=1)
+        et.drop_car_socket("press")
+        assert c._timer is not None and c.armed_connection == "clock"
+    _run(main())
+
+
+def test_no_clock_line_while_an_answer_plays_on_another_socket(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+    c._lease_state = lambda: _State(_Sess())
+
+    async def main():
+        for cid in ("first", "second"):
+            et.register_car_socket(cid, lease_id="lease-1")
+        et.note_car_turn_dispatch("first", True, correlation_id="long-answer")
+        await c._tick()
+        assert rows.rows[-1][0] == "skipped_turn_running" and c._timer is not None, "asked again after the next quiet"
+    _run(main())

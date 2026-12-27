@@ -177,7 +177,9 @@ void readImu(unsigned long now) {
   senses.imu = true;
 }
 
-// At most about 15 ms: 3 ms for the echo to start, 12 ms for it to end.
+// At most about 15 ms. The sensor raises the echo line by itself just after the
+// ping is sent, whatever is in front of it: 3 ms is the wait for that, and no line
+// up means no sensor. How long the line then stays up is the distance: 12 ms, 2 m.
 int readDistance(unsigned long now) {
   if (digitalRead(DIST_ECHO_PIN) == HIGH) {  // still waiting for the last ping, or no sensor there
     if (!echoHigh) echoHighFrom = now;

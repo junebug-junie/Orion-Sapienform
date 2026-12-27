@@ -141,6 +141,12 @@ Do not roll orion-sql-writer back while the car runs v2.2: it would refuse every
 - Concern: the car reverses without seeing behind it, longer than before (1.0 to 1.8 s, was 0.6 s).
 - Mitigation: STOP, the remote and a stale camera frame all end an escape, in the simulator. Watch the first roam after the deploy.
 - Severity: low
+- Concern: how long this kit's distance sensor holds its echo line up with nothing in front is not measured. If it is over 0.3 s, open space would read "not fitted" instead of "far".
+- Mitigation: the bench test covers nothing in front, 30 cm, 1 m, 2 m and unplugged. No rule reads the value before that.
+- Severity: low
+- Concern: the planned emergency stop button and the right floor sensor share pin A0.
+- Mitigation: nothing is lost today. Which one gets the pin is Juniper's choice when the button is bought (issue #4449).
+- Severity: low
 - Concern: the firmware loop is longer, about 90 to 100 ms at worst by calculation, not measured.
 - Mitigation: the watchdog resets at 500 ms, and a motor order lives 600 ms.
 

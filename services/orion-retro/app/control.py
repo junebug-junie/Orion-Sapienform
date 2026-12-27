@@ -87,6 +87,8 @@ class Arbiter:
             for axis in (48, 192):  # a newer latched direction replaces an older one
                 if item['mask'] & axis: item['latch'] &= ~axis
             item['latch'] |= item['mask']
+        else:
+            item['received'] = now  # oldest input still waiting for a frame; see input_age_ms
         item.update(seq=data['seq'], mask=data['mask'], expires=now+LEASE_TTL, pending=data['seq'],
                     axes=tuple(data.get('axes') or CENTRED))
 

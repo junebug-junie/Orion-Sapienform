@@ -342,6 +342,17 @@ def test_warm_check_reuses_merged_guard_without_copying_dicts(tmp_path, monkeypa
     assert mesh_edge._wiki_index is None and mesh_edge._wiki_merged is None
 
 
+def test_archived_wiki_page_stays_in_mesh_edge_guard(tmp_path, monkeypatch):
+    home = _wiki(tmp_path, old=None)
+    (home / "wiki" / ".status.jsonl").write_text(
+        '{"slug":"cats","status":"archived","at":"2026-12-27T00:00:00Z","reason":"unused_30d"}\n',
+        encoding="utf-8",
+    )
+    guard = _guard_with_wiki(monkeypatch, home)
+    with pytest.raises(MeshEdgeLeak):
+        guard.check(f"Quote: {CURRENT}", surface="github")
+
+
 def test_a_wiki_module_that_cannot_be_imported_holds_instead_of_crashing(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "orion.dig.wiki", None)
     with pytest.raises(MeshEdgeUnavailable, match="could not be loaded"):

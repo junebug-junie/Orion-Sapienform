@@ -79,7 +79,7 @@ def test_a_record_with_no_words_says_why_and_never_its_id():
     assert {r: x.why for r, x in got.items()} == {
         M + "num": "no_content", M + "gone": "not_found", "energy_hour:hecate:20261220T09": "fields_missing", "energy_hour:not-an-hour": "not_found",
         "gpu_wait:g": "bookkeeping", "visual_run:v": "no_content", "chat_turn:t": "body_missing", "prior:9f3a2b7c": "no_name",
-        "graph_node:4": "only_in_the_graph", "made_up:1": "unknown_kind", "dream_hypothesis:h": "held", "feeling_transition:i": "held",
+        "graph_node:4": "only_in_the_graph", "made_up:1": "unknown_kind", "dream_hypothesis:h": "held", "feeling_transition:i": "not_found",
         "act:none": "no_content"}
     assert not any(x.text for x in got.values())
 
@@ -104,9 +104,9 @@ def test_words_made_from_an_id_say_so():
 
 
 def test_a_held_kind_is_held_by_any_name():
-    got = read({w.ORGAN_SQL: [{"id": "feeling_transition", "n": 9, "at": AT}],
-                w.SCOUT_SQL: [{"id": "s", "region_id": "chronicle:feeling_transition", "status": "changed", "surprise_nats": 4.0, "reason": None}]},
-               "organ:feeling_transition", "scout_look:s", "feeling_transition:x")
+    got = read({w.ORGAN_SQL: [{"id": "dream_hypothesis", "n": 9, "at": AT}],
+                w.SCOUT_SQL: [{"id": "s", "region_id": "chronicle:dream_hypothesis", "status": "changed", "surprise_nats": 4.0, "reason": None}]},
+               "organ:dream_hypothesis", "scout_look:s", "dream_hypothesis:x")
     assert {x.why for x in got.values()} == {"held"}
 
 

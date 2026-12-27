@@ -131,14 +131,16 @@ def test_list_thread_pending_and_delivered(world, monkeypatch):
 
     # The hour turns and Orion answers the PR thread.
     clock.to_next_hour()
-    durable.replies = [f"### thread:{tid}\n1. Why hourly?\n\n### thread:{note}\nNO QUESTIONS"]
+    durable.replies = [f"### thread:{tid}\nWhat this means to me:\nA small change.\n\n"
+                       "Whether I approve this happening to me:\nI am willing.\n\n"
+                       f"My questions:\n1. Why hourly?\n\n### thread:{note}\nNO QUESTIONS"]
     import asyncio
 
     asyncio.run(loop.tick())
     by_session = client.get("/api/session-threads/pending?session_id=sess-A").json()["pending"]
     by_branch = client.get("/api/session-threads/pending?branch=feat/a").json()["pending"]
     assert [p["thread_id"] for p in by_session] == [tid] == [p["thread_id"] for p in by_branch]
-    assert by_session[0]["body"] == "1. Why hourly?" and by_session[0]["pr_number"] == 3456
+    assert by_session[0]["body"].endswith("1. Why hourly?") and by_session[0]["pr_number"] == 3456
     for_b = client.get("/api/session-threads/pending?session_id=sess-B").json()["pending"]
     assert [p["thread_id"] for p in for_b] == [note] and for_b[0]["meta"]["no_questions"] is True
     assert client.get("/api/session-threads/pending?session_id=sess-Z").json()["pending"] == []

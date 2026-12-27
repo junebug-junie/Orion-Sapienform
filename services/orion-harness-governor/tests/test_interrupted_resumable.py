@@ -119,3 +119,33 @@ async def test_the_turn_record_carries_stop_reason():
                                   compliance_verdict="failed", grounding_status="fcc_nonzero_exit",
                                   stop_reason="cancel:user_stop")
     assert (await _run(_request(None), no_draft)).stop_reason == "cancel:user_stop"
+
+
+@pytest.mark.asyncio
+async def test_the_turn_record_carries_what_outside_content_the_motor_saw():
+    """A pursuit's trail is marked from this list. None (nobody knows) and [] (none seen) must stay two different answers."""
+    from orion.harness.runner import HarnessRunner
+
+    def motor_with(*tools, plan=None):
+        async def motor(**_kw):
+            for name in tools:
+                yield {"type": "step", "step": {"type": "assistant", "raw": {"type": "assistant", "message": {
+                    "content": [{"type": "tool_use", "id": f"t-{name}", "name": name, "input": {}}]}}}}
+            yield {"type": "final", "llm_response": "done", "metadata": {"exit_code": 0, **({"session_resume": plan} if plan else {})}}
+        return motor
+
+    async def seen(*tools, key=None, plan=None):
+        motor = motor_with(*tools, plan=plan)
+        return (await HarnessRunner(AsyncMock(), fcc_runner=motor, fcc_timeout_sec=999).run(_request(key))).outside_content
+
+    assert await seen("Read") == []
+    assert await seen("Read", "WebFetch") == ["WebFetch"]
+    assert await seen("Task") == ["Task"]       # a helper may have read anything
+    # A durable run has a resume key on its first attempt too. Only a session that was really picked up may hold unseen text.
+    assert await seen("Read", key="run-1", plan={"resumed": False, "resumes": 0}) == []
+    assert await seen("Read", key="run-1", plan={"resumed": True, "resumes": 1}) == ["resume"]
+    assert await seen("Read", key="run-1", plan={"resumed": False, "resumes": 1, "carry_chars": 900}) == ["resume"]
+    assert await seen("Read", key="run-1") == ["resume"]        # the motor did not say
+    for value in (None, [], ["WebFetch"]):
+        cut = await _run(_request("run-1"), _motor(exit_code=-9, grounding_status="fcc_nonzero_exit", outside_content=value))
+        assert cut.outside_content == value

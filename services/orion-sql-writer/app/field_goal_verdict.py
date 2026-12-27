@@ -20,8 +20,8 @@ Once a minute:
    orion-attention-runtime app/goal_now.py) are copied into verdict_detail_json, so the goal_episode experience names
    the experiences the want was about.
 
-The verdict is written to field_goal_episode ONLY (never proposal_status). Shadow: the discount is computed and
-stored here whatever the consumer does; goal_context applies it only when its shadow constant is off.
+The verdict is written to field_goal_episode ONLY (never proposal_status). The discount is computed and stored
+here whatever the consumer does; goal_context applies it while GOAL_FAILURE_DISCOUNT_SHADOW is off.
 """
 
 from __future__ import annotations

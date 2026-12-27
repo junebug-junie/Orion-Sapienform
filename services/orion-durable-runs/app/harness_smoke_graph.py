@@ -47,6 +47,7 @@ from orion.schemas.consult_turn_run import (
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_TAG, INTENTION_SESSION_ID, IntentionCarryBriefV1,
 )
+from orion.schemas.orion_pursuit import PURSUIT_SESSION_ID, PURSUIT_TURN_STEP_KEY, PURSUIT_TURN_TAG, PursuitTurnBriefV1
 from orion.schemas.session_roundup_run import (
     SESSION_ROUNDUP_STEP_KEY, SESSION_ROUNDUP_TAG, SessionRoundupBriefV1,
 )
@@ -198,6 +199,13 @@ def intention_carry_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def pursuit_turn_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
+    out = _finish_detail(state, line="pursuit_turn", step_key=PURSUIT_TURN_STEP_KEY)
+    brief = state.get("brief") or {}
+    out.update({k: brief.get(k) for k in ("pursuit_id", "claim_no")})
+    return out
+
+
 # Slim facts Hub needs to close a project_step without the carry prompt (GET /runs ``carry``).
 _CARRY_VIEW_KEYS = (
     "source", "route", "workdir", "quote_ref", "head_before", "head_before_ok", "concern_id", "route_target", "horizon_at",
@@ -251,6 +259,12 @@ def _intention_step(brief: IntentionCarryBriefV1) -> dict[str, Any]:
     return {"prompt": brief.prompt, "source_tag": f"{INTENTION_CARRY_TAG}:{brief.concern_id}",
             "session_id": INTENTION_SESSION_ID, "retrieval_query": brief.retrieval_query, "require_lookup": False,
             "workdir": brief.workdir}
+
+
+def _pursuit_step(brief: PursuitTurnBriefV1) -> dict[str, Any]:
+    # The trail goes into the prompt, and the tag says whether it is marked, when the turn has its seat (app/pursuit_turns.py PursuitTurnRunner).
+    return {"prompt": brief.prompt, "source_tag": f"{PURSUIT_TURN_TAG}:{brief.pursuit_id}", "session_id": PURSUIT_SESSION_ID,
+            "retrieval_query": brief.retrieval_query, "require_lookup": False}
 
 
 def _session_roundup_step(brief: SessionRoundupBriefV1) -> dict[str, Any]:
@@ -326,6 +340,12 @@ def build_intention_carry_graph(run_turn: RunTurn, admission: AdmissionDeps, che
     return build_single_step_harness_graph(run_turn, admission, checkpointer, step_key=INTENTION_CARRY_STEP_KEY,
                                            brief_model=IntentionCarryBriefV1, step_args=_intention_step,
                                            retry_cut_short=True)
+
+
+def build_pursuit_turn_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
+    """pursuit.turn: the same one-step graph; the step is the next turn of a pursuit. ``run_turn`` is a PursuitTurnRunner."""
+    return build_single_step_harness_graph(run_turn, admission, checkpointer, step_key=PURSUIT_TURN_STEP_KEY, brief_model=PursuitTurnBriefV1,
+                                           step_args=_pursuit_step, retry_cut_short=True)
 
 
 def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any, *,

@@ -258,6 +258,16 @@
           "source": "orion/dig/holding.py; orion/dig/__main__.py"
         },
         {
+          "id": "play-ledger",
+          "title": "How did your play go?",
+          "description": "Orion reads their own play ledger: how often each skill worked, the last misses, and how the world-model shadow is graded against the chance each bet was served. Row ids included. Read-only.",
+          "message": "Please look at your play ledger and tell me how your skills are doing, what you last missed, and whether the world-model shadow is beating the served chance.",
+          "hint": "(dig: `python -P -m orion.dig play`)",
+          "keywords": ["play", "zelda", "skill", "bet", "ledger", "shadow"],
+          "covers": {"dig": ["play"]},
+          "source": "orion/dig/play.py; orion/dig/__main__.py:cmd_play"
+        },
+        {
           "id": "library-shelf",
           "title": "What is on the shelf?",
           "description": "Orion lists or searches the books, papers, and notes Juniper put on the reference shelf. A hit is a document, not a memory, and it is not written into lived memory.",
@@ -276,6 +286,16 @@
           "keywords": ["recent", "PRs", "commits", "changes"],
           "covers": {"dig": ["history"]},
           "source": "orion/dig/__main__.py:cmd_history"
+        },
+        {
+          "id": "arcs-work-in-play",
+          "title": "What work is in play?",
+          "description": "Orion reads the stored daily page of design specs with their pull requests and coding sessions. A failed GitHub or universe read is marked UNREAD, never a zero.",
+          "message": "Please read the daily work-in-play page and tell me which specs are open, with their PRs and sessions.",
+          "hint": "(dig: `python -P -m orion.dig arcs`)",
+          "keywords": ["arcs", "specs", "PRs", "sessions", "work"],
+          "covers": {"dig": ["arcs"]},
+          "source": "orion/dig/arcs.py; orion/dig/__main__.py:cmd_arcs"
         },
         {
           "id": "history-range",
@@ -468,6 +488,16 @@
           "source": "orion/dig/__main__.py:cmd_notes"
         },
         {
+          "id": "dig-wiki",
+          "title": "Keep or reopen a scratch wiki page",
+          "description": "Not live until deploy and sandbox sync. Then Orion can write a named scratch page, keep every version, list the pages, and open one later. A scratch page is not a memory and not a core page.",
+          "message": "If you wrote a scratch wiki page about this, open it. If this is worth keeping for a later turn, write it as a wiki page in your own words.",
+          "hint": "(dig: `python -P -m orion.dig wiki`; `wiki <slug>`; `wiki write <slug> \"<title>\" \"<body>\"`)",
+          "keywords": ["wiki", "scratch", "page", "notes to self"],
+          "covers": {"dig": ["wiki"]},
+          "source": "orion/dig/wiki.py; orion/dig/__main__.py:cmd_wiki"
+        },
+        {
           "id": "dig-turn-steps",
           "title": "See the steps of earlier turns in this chat",
           "description": "Each message starts fresh, so Orion sees earlier replies but not the commands behind them. This prints the tool calls and the start of each result from the last few turns of a chat. Results of web or GitHub reads are not shown.",
@@ -536,6 +566,16 @@
           "keywords": ["wants", "wanted", "find", "history", "origin", "chat"],
           "covers": {"dig": ["wants"]},
           "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
+        },
+        {
+          "id": "dig-pursue",
+          "title": "Take something up, and go on with it later",
+          "description": "Orion can take up a thing, a question or something to make, and go on with it over several turns, with a trail of what they tried and why. Only Orion opens one, never about a person. Read them, or stop one, on Hub's \"Orion's pursuits\" card. Turns do not start by themselves yet.",
+          "message": "Is there something you would like to take up and go on with over a few turns?",
+          "hint": "(dig: `python -P -m orion.dig pursue \"<what>\" --about thing|question|make --because \"<why>\"` / `pursue note`, `pursue next`, `pursue pick-up <id>`, `pursue show <id>` / `pursue` lists them / `pursue help`)",
+          "keywords": ["pursue", "pursuit", "go on", "continue", "trail", "project", "try"],
+          "covers": {"dig": ["pursue"]},
+          "source": "orion/dig/__main__.py:cmd_pursue; orion/dig/pursuit.py"
         },
         {
           "id": "dig-mind-now",

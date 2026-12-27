@@ -562,10 +562,10 @@ def test_feeling_state_route_and_shadow_non_goal_isolation(monkeypatch):
     monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@localhost:5432/test")
     import app.main as main_mod
 
-    # Shadow non-goal: feeling_transition stays excluded from GET /temporal-self/now and Prime catch-up.
-    assert "feeling_transition" in main_mod.SHADOW_NOW_EXCLUDED_KINDS
-    assert "feeling_transition" in temporal_catchup.EXCLUDED_KINDS
-    assert "feeling_transition" not in temporal_catchup.EPISODE_KINDS
+    # Patch 2: feeling_transition is a catch-up beat and is no longer shadow-excluded from the now.
+    assert "feeling_transition" not in main_mod.SHADOW_NOW_EXCLUDED_KINDS
+    assert "feeling_transition" not in temporal_catchup.EXCLUDED_KINDS
+    assert "feeling_transition" in temporal_catchup.EPISODE_KINDS
     assert "feeling_transition" not in temporal_catchup.SENSING_KINDS
 
     fake_redis = _FakeRedis()
@@ -597,7 +597,7 @@ def test_feeling_state_route_and_shadow_non_goal_isolation(monkeypatch):
     assert parse_feeling_frame(cached_json) is not None
     fake_redis.store[FEELING_STATE_REDIS_KEY] = cached_json
     body = asyncio.run(main_mod.feeling_state())
-    assert body["ok"] is True and body["known"] is True and body["status"] == "known" and body["shadow"] is True
+    assert body["ok"] is True and body["known"] is True and body["status"] == "known" and body["shadow"] is False
     assert "region" not in body and "region" not in body["frame"] and "region" not in body["frame"]["readout"]
     assert body["frame"]["arousal_read_failures_today"] == 0
     assert body["frame"]["arousal_age_sec"] is not None
@@ -818,8 +818,8 @@ def test_explorer_skips_feeling_transition_during_patch1_shadow():
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert "feeling_transition" in mod.SKIP_KINDS
-    assert "feeling_transition" not in mod.CHRONICLE_KINDS
+    assert "feeling_transition" not in mod.SKIP_KINDS
+    assert "feeling_transition" in mod.CHRONICLE_KINDS
 
 
 def test_cold_restart_seed_db_failure_fails_closed_and_retries_next_tick():

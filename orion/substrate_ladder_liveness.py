@@ -142,6 +142,7 @@ RUNGS: tuple[Rung, ...] = (
     Rung("signal:substrate.strain", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.strain"),
     Rung("signal:substrate.street", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.street"),
     Rung("signal:substrate.room_arrival", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.room_arrival"),
+    Rung("signal:substrate.feeling", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.feeling"),
     # What Orion attends to. Not the "attention" rung below: that is the field-attention frame.
     Rung("attention_broadcast", "substrate_attention_broadcast_log", "generated_at", ATTENTION_BROADCAST_MAX_AGE),
     # The ladder proper, bottom to top.

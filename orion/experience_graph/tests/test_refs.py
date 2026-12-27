@@ -102,6 +102,7 @@ def test_known_kinds_covers_temporal_sources_and_honest_non_experience_nodes():
         "prime_concern",
         "memory_crystallization",
         "body_state",
+        "pursuit",
     ):
         assert expected in kinds
 

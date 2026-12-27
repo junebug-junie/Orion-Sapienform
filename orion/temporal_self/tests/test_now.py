@@ -71,7 +71,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "exploration_finding", "chore", "letter_chore", "feeling_transition",
                                        "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
                                        "name_told", "name_correction",
-                                       "camera_answer", "understanding_version"}
+                                       "camera_answer", "understanding_version", "pursuit_moment"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -168,6 +168,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
         if kind == "name_told":
             return {"belief_id": "b1", "visit_id": "v1", "said_label": "Zelda", "stream_id": "walkway", "top_clue": "face", "last_seen_at": T,
                     "correlation_id": "c", "seq": 2, "told_at": T, "traced_at": T}
+        if kind == "pursuit_moment":
+            return {"moment_id": "pmoment_1", "pursuit_id": "pursuit_aaaaaaaaaaaa", "words": "a small bridge", "verdict": "opened", "at": T}
         if kind == "name_correction":
             return {"correction_id": "n1", "said_label": "Zelda", "stream_id": "walkway", "seen_at": T, "corrected_at": T}
         if kind == "expectation_result":
@@ -693,6 +695,26 @@ def test_pinned_rows_come_first_outside_the_organ_cap_and_inside_the_total():
     assert "prime_thought:mine" not in ids and len(ids) == 12 and len(set(ids)) == 12
     # Pins stand outside the per-organ cap: chat shows its 2 pins plus up to 2 ranked rows.
     assert sum(1 for i in now.items if i.organ == "chat") <= 2 + 2
+
+
+def test_on_path_only_prime_may_pin_past_three(monkeypatch):
+    """Track-record ids pin into Prime's now. Other readers keep the old cap of 3."""
+    import orion.act_consequence as ac
+
+    monkeypatch.setattr(ac, "ACT_CONSEQUENCE_READERS_LIVE", True)
+    rows = []
+    for organ_kind in ("reverie_chain", "curiosity_run", "reading_turn", "prediction_surprise", "dream_cycle",
+                       "vision_percept", "gpu_wait", "metacog_observation", "memory_episode", "chat_turn"):
+        for j in range(3):
+            rows.append(row(f"{organ_kind}:{j}", organ_kind, sal=round(0.1 * j + 0.01 * len(rows), 3)))
+    pins = [row(f"chat_turn:p{i}", "chat_turn", at=T - timedelta(days=2)) for i in range(5)]
+    prime = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG,
+                      pinned=pins, max_items=12)
+    other = build_now(rows, "reverie", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG,
+                      pinned=pins, max_items=12)
+    assert [i.event_id for i in prime.items][:5] == [f"chat_turn:p{i}" for i in range(5)]
+    assert [i.event_id for i in other.items][:3] == [f"chat_turn:p{i}" for i in range(3)]
+    assert "chat_turn:p3" not in [i.event_id for i in other.items]
 
 
 def test_no_pins_is_exactly_the_old_now():

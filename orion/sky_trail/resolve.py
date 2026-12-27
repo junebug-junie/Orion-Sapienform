@@ -553,11 +553,15 @@ def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     subject = a.get("subject_label") or a.get("subject_ref")
     trail: list[SkyHopV1] = []
     gaps: list[str] = []
+    # A pursuit's experiences have no subject: they name the pursuit in their payload.
+    joined, subject_id = "subject_ref = :s", str(a.get("subject_ref"))
+    if a.get("kind") == "pursuit":
+        joined, subject_id = "source_kind = 'pursuit_moment' AND payload_json->>'pursuit_id' = :s", subject_id.removeprefix("pursuit:")
     try:
         evs = ctx.db.query(
             f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, label, verdict, payload_json "
-            f"FROM {rel('temporal_self_event')} WHERE subject_ref = :s ORDER BY occurred_at DESC LIMIT {ARC_RECENT}",
-            {"s": str(a.get("subject_ref"))})
+            f"FROM {rel('temporal_self_event')} WHERE {joined} ORDER BY occurred_at DESC LIMIT {ARC_RECENT}",
+            {"s": subject_id})
     except SkyDbError as exc:
         evs, gaps = [], [gap_of(exc)]
     for e in evs:
@@ -565,7 +569,7 @@ def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
         payload = e.get("payload_json") if isinstance(e.get("payload_json"), Mapping) else {}
         trail.append(SkyHopV1(ref=f"experience:{e['event_id']}", relation="experience in this arc",
                               label=f"{clock(_epoch(e.get('at')))} {now_label(kind, e.get('label'), e.get('verdict'), payload)}"[:200],
-                              source="temporal_self_event.subject_ref"))
+                              source="temporal_self_event." + ("payload_json.pursuit_id" if a.get("kind") == "pursuit" else "subject_ref")))
     if not evs and not gaps:
         gaps.append("no stored experience names this arc's subject")
     status = str(a.get("status") or "?")

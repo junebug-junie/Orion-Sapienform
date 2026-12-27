@@ -141,3 +141,76 @@ def test_an_old_page_without_a_kind_still_opens(world, capsys, marks):
         (root / name).write_text("wiki:cats v1 turn:old written:2026-12-26T00:00:00Z\nCats\nThe office cat.\n")
     out = run(capsys, "wiki", "cats")[1]
     assert "The office cat." in out and "MARKED" not in out and "worked" not in out
+
+
+def test_the_saved_file_of_a_page_marks_a_later_turn_even_when_its_own_turn_opened_it(world, capsys, marks, monkeypatch):
+    """The turn that wrote the page is not judged yet, and the file stays. A search of the file prints one line, so the mark is on that line."""
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    for form in (["small-picture"], ["history", "small-picture", "1"]):
+        out = run(capsys, "wiki", *form)[1]
+        assert STEPS in out and "MARKED" not in out
+        (line,) = [ln for ln in open(out.strip().splitlines()[-1].removeprefix("full: ")) if STEPS in ln]
+        assert outside_content_reasons([result(line)]) == ["page:small-picture@1"]
+    for form in ([], ["find", "picture"]):
+        out = run(capsys, "wiki", *form)[1]
+        assert FOR in out and FOR not in open(out.strip().splitlines()[-1].removeprefix("full: ")).read()
+
+
+def test_a_turn_that_sees_only_the_end_of_a_marked_page_is_marked_all_the_same(world, capsys, marks, monkeypatch):
+    from orion.harness.working_notes import OutsideContent
+
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    as_turn(monkeypatch, "reader")
+    out = run(capsys, "wiki", "small-picture")[1]
+    seen = OutsideContent()
+    seen.observe(result(out.splitlines()[-1]))
+    assert seen.reasons() == []
+    seen.observe_digs("reader")
+    assert seen.reasons() == ["page:small-picture@1"]
+    again = OutsideContent()
+    for turn in ("reader", "writer", "../x", ""):       # taken once, by its own turn only
+        again.observe_digs(turn)
+    assert again.reasons() == []
+
+
+def test_marks_that_cannot_be_read_count_as_a_mark(world, monkeypatch):
+    from orion.harness import working_notes as wn
+
+    path = wn._shown_path("reader")
+    path.mkdir(parents=True)
+    assert wn.take_shown_marks("reader") == {"dig_marks_unread"}
+
+
+def test_worked_never_credits_a_version_this_turn_did_not_open(world, capsys, marks, monkeypatch):
+    as_turn(monkeypatch, "a")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    run(capsys, "wiki", "small-picture")
+    as_turn(monkeypatch, "b")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS + " Twice.")
+    as_turn(monkeypatch, "a")
+    code, _, err = run(capsys, "wiki", "worked", "small-picture")
+    assert code != 0 and "wiki worked small-picture@1" in err
+    assert "page:small-picture@1 worked" in run(capsys, "wiki", "worked", "small-picture@1")[1]
+    assert run(capsys, "wiki", "worked", "small-picture@9")[0] != 0
+
+
+def test_a_skill_step_names_a_skill_page_and_never_an_ordinary_one(world, capsys, marks):
+    run(capsys, "wiki", "write", "cats", "Cats", "The office cat.")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    assert pursuit.look_in_sandbox("page:small-picture@01") == ("page:small-picture@1", "there")
+    assert wiki.names_skill("page:small-picture@1") and not wiki.names_skill("page:cats@1") and not wiki.names_skill("page:cats@x")
+    with pytest.raises(pursuit.PursuitError, match="not a skill page"):
+        pursuit.pursue(["note", "used it", "--because", "x", "--kind", "skill", "--ref", "page:cats@1"], call=lambda *a: pytest.fail("sent"))
+
+
+def test_a_search_still_finds_an_archived_skill_and_opening_it_brings_it_back(world, capsys, marks):
+    from datetime import datetime, timedelta, timezone
+
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    assert wiki.archive_unused(now=datetime.now(timezone.utc) + timedelta(days=60))["archived_slugs"] == ["small-picture"]
+    assert "small-picture" not in run(capsys, "wiki")[1]
+    out = run(capsys, "wiki", "find", "picture")[1]
+    assert "looked in 1 page, 1 of them skill" in out and "ARCHIVED" in out
+    assert "restored from archived" in run(capsys, "wiki", "small-picture")[1] and "small-picture" in run(capsys, "wiki")[1]

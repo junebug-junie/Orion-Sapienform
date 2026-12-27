@@ -347,6 +347,8 @@ def pursue(args: list[str], *, call: Optional[Call] = None, environ: Optional[di
         if kind not in KINDS:
             raise PursuitError(f"--kind is one of {', '.join(KINDS)}. Nothing was sent.")
         refs = [_left([r])[0][0] if r.startswith("page:") else r for r in flags.get("--ref", [])]      # only this command can see a page
+        if kind == "skill" and (plain := [r for r in refs if r.startswith("page:") and not wiki.names_skill(r)]):
+            raise PursuitError(f"{plain[0]} is not a skill page, so it cannot be the skill you used. Nothing was sent.")
         answer = _write(call, steps, _built(
             PursuitStepRequestV1, turn_id=tid, pursuit_id=_pursuit_id(_one(flags, "--pursuit")) if "--pursuit" in flags else None,
             kind=kind.replace("-", "_"), words=head, because=_one(flags, "--because"), expected=_one(flags, "--expected"), result=_one(flags, "--result"),

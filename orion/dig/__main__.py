@@ -3318,6 +3318,9 @@ def main(argv: list[str] | None = None) -> int:
             if cause is not None:
                 traceback.print_exception(type(cause), cause, cause.__traceback__, file=sys.stderr)
         return 1
+    from orion.harness.working_notes import keep_shown_marks
+
+    keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", ""))
     print(text)
     return 0
 

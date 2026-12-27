@@ -117,6 +117,49 @@ _MARKED_PAGE = re.compile(r"MARKED PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
 def _marked_words(text: str) -> set[str]:
     return {f"trail:{x}" for x in _MARKED_TRAIL.findall(text)} | {f"page:{x}" for x in _MARKED_PAGE.findall(text)}
 
+
+# A dig says here that it printed a mark. The result a turn sees can be cut (`dig ... | tail`), and then the mark in it is gone.
+_SHOWN_MARK = re.compile(r"trail:pursuit_[0-9a-f]{12}|page:[a-z0-9][a-z0-9-]{0,62}@\d+")
+
+
+def _shown_path(correlation_id: str) -> Path | None:
+    if not _SAFE_ID.fullmatch(correlation_id or ""):
+        return None
+    return Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "marks" / correlation_id
+
+
+def keep_shown_marks(text: str, correlation_id: str) -> None:
+    """Called by dig with what it is about to print. The mark in the text itself still counts when this cannot be written."""
+    path, words = _shown_path(correlation_id), _marked_words(text)
+    if path is None or not words:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("".join(f"{w}\n" for w in sorted(words)))
+    except OSError:
+        logger.warning("dig_shown_mark_not_kept corr=%s", correlation_id, exc_info=True)
+
+
+def take_shown_marks(correlation_id: str) -> set[str]:
+    """What digs of this turn printed under a mark. The file goes away. One that cannot be read counts as a mark."""
+    path = _shown_path(correlation_id)
+    if path is None:
+        return set()
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        logger.warning("dig_shown_marks_unread corr=%s", correlation_id, exc_info=True)
+        return {"dig_marks_unread"}
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("dig_shown_marks_not_removed corr=%s", correlation_id, exc_info=True)
+    return {line if _SHOWN_MARK.fullmatch(line) else "dig_marks_unread" for line in lines if line}
+
+
 _SUSPICIOUS = (
     re.compile(r"\b(?:curl|wget)\b[^\n]*\|\s*(?:ba|z)?sh\b", re.I),
     re.compile(r"[A-Za-z0-9+/]{80,}={0,2}"),
@@ -250,6 +293,10 @@ class OutsideContent:
     def observe_prompt(self, prompt: str) -> None:
         """A turn that starts with a marked trail in its prompt read it, and no tool result shows that."""
         self._reasons |= _marked_words(prompt)
+
+    def observe_digs(self, correlation_id: str) -> None:
+        """At the turn's end: marks its digs printed, also when only a part of the output reached the turn."""
+        self._reasons |= take_shown_marks(correlation_id)
 
     def observe(self, step: dict[str, Any]) -> None:
         for block in _blocks(step):

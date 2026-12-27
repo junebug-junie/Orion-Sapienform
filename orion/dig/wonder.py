@@ -18,10 +18,53 @@ TURN_ID_ENV = "ORION_TURN_CORRELATION_ID"
 PostFn = Callable[[str, Mapping[str, Any]], tuple[int, dict[str, Any]]]
 
 
-def render(pages: list[dict[str, Any]], line: dict[str, Any] | None) -> str:
+def _format_unreadable(raw: Any) -> str:
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw or raw == "{}":
+            return ""
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return raw[:120]
+    if not isinstance(raw, Mapping) or not raw:
+        return ""
+    parts: list[str] = []
+    av = raw.get("anchor_voice")
+    if isinstance(av, Mapping):
+        vid = av.get("voice_id") or ""
+        st = av.get("status") or ""
+        parts.append(f"anchor_voice={vid}:{st}" if vid else f"anchor_voice={st}")
+    if raw.get("surprise"):
+        parts.append(f"surprise={raw['surprise']}")
+    if raw.get("surprise_mode"):
+        parts.append(f"surprise_mode={raw['surprise_mode']}")
+    for k, v in sorted(raw.items()):
+        if k not in ("anchor_voice", "surprise", "surprise_mode"):
+            parts.append(f"{k}={v}")
+    return " ".join(parts)
+
+
+def render(
+    pages: list[dict[str, Any]],
+    line: dict[str, Any] | None,
+    *,
+    sittings: list[dict[str, Any]] | None = None,
+) -> str:
     state = (line or {}).get("state") or "off"
     at = (line or {}).get("at") or ""
     lines = [f"wonder line: {state} {at}".strip()]
+    if sittings:
+        receipt_lines: list[str] = []
+        for s in sittings[:10]:
+            rec = _format_unreadable(s.get("unreadable"))
+            if rec:
+                sid = s.get("sitting_id") or ""
+                outcome = s.get("outcome") or "open"
+                receipt_lines.append(f"  {sid} ({outcome}) {rec}")
+        if receipt_lines:
+            lines.append("sitting receipts:")
+            lines.extend(receipt_lines)
     if not pages:
         lines.append("no pages yet")
         return "\n".join(lines)

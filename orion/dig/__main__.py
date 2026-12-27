@@ -3090,8 +3090,14 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     line_csv, _, line_code = runner.run_csv("SELECT state, at FROM wonder_line_state WHERE id = 1", ["--csv"])
     line_rows = list(csv.DictReader(io.StringIO(line_csv))) if line_code == 0 and line_csv.strip() else []
     line_row = line_rows[0] if line_rows else None
-    text = render(pages, line_row)
-    path = out.write("wonder", {"pages": pages, "line": line_row})
+    sittings_csv, _, sit_code = runner.run_csv(
+        "SELECT sitting_id, kind, thread_id, outcome, finished_at, unreadable "
+        "FROM wonder_sitting ORDER BY queued_at DESC LIMIT 10",
+        ["--csv"],
+    )
+    sittings = list(csv.DictReader(io.StringIO(sittings_csv))) if sit_code == 0 and sittings_csv.strip() else []
+    text = render(pages, line_row, sittings=sittings)
+    path = out.write("wonder", {"pages": pages, "line": line_row, "sittings": sittings})
     return capped(text.splitlines(), tail=f"full: {path}")
 
 

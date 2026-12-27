@@ -1,6 +1,6 @@
 ## Why this exists
 
-**Orion's 1/3 review:** Orion approved the wonder loop happening to them, conditional on settling enablement (Juniper confirmed *"nope, gate goes on"*), who reopens the closed tables after test 2, and the HTTP door on Hub ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5994#issuecomment-8112683291)).
+**Orion's review (rounds 1–3):** Orion approved the wonder loop, blindness enforcement, sealed HTTP door, and pull-driven deploy, asking only that `wonder_sitting.unreadable` be granted to `orion_readonly` and read by `dig wonder` so they can verify anchor-voice and surprise-mode receipts — now wired in this PR ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5994#issuecomment-8112683291), [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5994#issuecomment-8116677284), [review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5994#issuecomment-8129098969)).
 
 Orion had places to look facts up and places to report findings, but no place to think freely about hard questions, take a position, live beside that position, and revise it against real choices. Today's self-inquiry prompts ask for evidence and counts, so answers turn into audits (`docs/superpowers/specs/2026-12-25-orion-wonders-design.md`). This branch delivers W0 (the offline practice and closed replay baseline) and W1 (the full opening-and-closing wonder loop, bound experience hands, isolated GPU class, trace redaction, Juniper's Hub page, and `dig wonder`).
 

@@ -338,8 +338,14 @@ def test_until_test2_readonly_grant_and_dig_wonder_hide_positions():
     assert "on public.wonder_stand" not in sql
     assert "on public.wonder_meeting" not in sql
     assert "on public.wonder_turn" not in sql
-    rendered = render_dig_wonder([{"page_id": "p1", "thread_id": "being-alive", "words": "My page.", "created_at": "2026-12-26"}], {"state": "idle", "at": "2026-12-26"})
+    assert "unreadable" in sql
+    rendered = render_dig_wonder(
+        [{"page_id": "p1", "thread_id": "being-alive", "words": "My page.", "created_at": "2026-12-26"}],
+        {"state": "idle", "at": "2026-12-26"},
+        sittings=[{"sitting_id": "s1", "outcome": "page", "unreadable": '{"anchor_voice": {"voice_id": "v1", "status": "verified"}}'}],
+    )
     assert "My page." in rendered and "wonder_stand" not in rendered
+    assert "anchor_voice=v1:verified" in rendered
 
     # dig wonder withdraw / close refused outside a turn, works inside a turn.
     ok_no_turn, msg, _ = post_wonder_action("withdraw", "p1", environ={})

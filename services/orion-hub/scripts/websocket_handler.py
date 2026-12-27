@@ -203,7 +203,7 @@ def _restored_line(history: List[Dict[str, Any]], brief: Any) -> Optional[Dict[s
 
 
 # Spoken messages that were heard and then lost, because the socket dropped while they waited behind another turn: thread
-# -> what to say about each. She was told "Heard you.", so a page of the thread says that no answer comes. An entry stays
+# -> what to say about each. She heard the chime, so a page of the thread says that no answer comes. An entry stays
 # until a page says it showed it: a send into a socket that is already dead looks like a good one.
 _UNANSWERED_VOICE: Dict[str, List[Dict[str, Any]]] = {}
 _UNANSWERED_VOICE_MAX = 32
@@ -267,7 +267,7 @@ def _await_first_audio(depth: Any, *, sent_at: str) -> None:
 
 async def _note_first_audio(correlation_id: Any) -> None:
     """The time from the end of her speech (her message when typed, the tick for a clock line) to the first sound of
-    Orion's short reply sent, on the turn's own cockpit record. "Heard you." does not count here: it is not Orion's reply,
+    Orion's short reply sent, on the turn's own cockpit record. The chime does not count here: it is not Orion's reply,
     and its own time is in hub_spoken_continuer."""
     waited = _AWAITED_FIRST_AUDIO.pop(str(correlation_id or ""), None)
     if waited is None:
@@ -1362,7 +1362,7 @@ async def websocket_endpoint(websocket: WebSocket):
         from orion.schemas.thin_turn import THIN_THEN_DEEP, TurnDepthV1
 
         async def show(frames: List[Dict[str, Any]], text: str) -> None:
-            message.replied = True    # from here a "Heard you." is too late, also one that is still on its way
+            message.replied = True    # from here a chime is too late, also one that is still on its way
             for frame in frames:
                 await turn_page.send_json(await _with_biometrics(frame, cache=biometrics_cache))
             await turn_page.send_json(await _with_biometrics({"state": "idle"}, cache=biometrics_cache))

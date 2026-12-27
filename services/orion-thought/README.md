@@ -1,6 +1,6 @@
 # orion-thought
 
-Bus worker service for unified Hub turns. Listens on `orion:thought:request`, runs cortex `stance_react`, applies stance quality and disposition policy, replies with `ThoughtEventV1`, and publishes audit artifacts.
+Bus worker service for unified Hub turns. A thin request (route `quick_turn`) publishes nothing by itself: its thought and its arc use are held until Hub says on `orion:thin_turn:kept` that it answered with that stance (`orion/cognition/thin_turn_hold.py`). Listens on `orion:thought:request`, runs cortex `stance_react`, applies stance quality and disposition policy, replies with `ThoughtEventV1`, and publishes audit artifacts.
 
 Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
 `HEARTBEAT_INTERVAL_SEC` (default 10s), independent of the bus worker/reverie/reasoning tasks above.

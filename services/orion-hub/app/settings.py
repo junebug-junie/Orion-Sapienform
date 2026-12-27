@@ -1952,8 +1952,8 @@ class Settings(BaseSettings):
     )
 
 
-    # The continuer (scripts/continuer.py): a short fixed line, "Heard you.", on the surface where she spoke, within
-    # about 2 s of the end of her speech. Not a reply, not saved as chat. Off: no sound and no mark until the reply.
+    # The continuer (scripts/continuer.py): a short soft chime on the surface where she spoke, within about 2 s of
+    # the end of her speech. Never speech. Not a reply, not saved as chat. Off: no sound and no mark until the reply.
     HUB_CONTINUER_ENABLED: bool = Field(default=True, alias="HUB_CONTINUER_ENABLED")
     # A continuer that could not start within this time of its arrival is dropped. A late one would sound like an answer.
     HUB_CONTINUER_PLAY_WITHIN_SEC: float = Field(default=3.0, gt=0.0, alias="HUB_CONTINUER_PLAY_WITHIN_SEC")

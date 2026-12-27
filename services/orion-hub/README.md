@@ -2836,18 +2836,20 @@ Empty-transcript WebSocket errors include `audio_debug` with client and STT meta
 Hub sends `{"kind": "tts_pending"}` when speech is dispatched, `chunk_chars` (the length of each part) on
 every clip, and `{"kind": "tts_finished"}` when no more clips will come, also after a failure.
 
-**"Heard you."** (the continuer: `scripts/continuer.py`, `static/js/continuer.js`, switch `HUB_CONTINUER_ENABLED`):
+**The chime that says she was heard** (the continuer: `scripts/continuer.py`, `static/js/continuer.js`, switch `HUB_CONTINUER_ENABLED`):
 
-- As soon as Hub has the words of a spoken message, it sends one short fixed line to the surface that heard her: the
-  Hub chat, the Embodiment panel, or the car. Her message also gets a small "heard you" mark. It is not a reply, not
-  Orion's words, and not in chat history or in any prompt.
-- The clips are made when Hub starts and kept in memory. Until they exist, only the mark appears.
+- As soon as Hub has the words of a spoken message, it sends one short chime to the surface that heard her: the
+  Hub chat, the Embodiment panel, or the car. Her message also gets a small mark, "Hub got your words". It is not a
+  reply, never speech, and not in chat history or in any prompt: nothing speaks as Orion before Orion has read the message.
+- The sound is computed in code when Hub loads, so it plays also when the speech service can not make speech.
 - It plays at once or not at all. A reply that arrives cuts it, and it never waits in the queue. A newer one replaces an older one.
+- What she says at the car runs as Orion's full turn in her open thread, whatever the car's program asks for. Hub
+  refuses that turn every move of the car (`why_code=said_at_the_car`).
 - Clips are written out one at a time on a connection, in the order she spoke. `HUB_STT_TIMEOUT_SEC` counts from a clip's turn.
 - At the car, the quiet clock waits up to `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC` (300 s) for a playback report after a spoken
   line, then starts anyway. This holds with every thin switch off too, and is intended: a lost report used to leave it closed.
 - Each spoken message leaves one row in `hub_spoken_continuer`. To see how long she waits for a first sound, and why
-  a line stayed silent:
+  a chime stayed silent. Times by the surface's clock and times from the message's arrival are printed apart:
 
   ```bash
   POSTGRES_URI=... python3 scripts/analysis/report_time_to_first_sound.py --days 7

@@ -1,4 +1,4 @@
-"""A spoken Fluid turn: where "Heard you." (scripts/continuer.py) and the short reply (orion/hub/thin_turn.py) meet."""
+"""A spoken Fluid turn: where the chime (scripts/continuer.py) and the short reply (orion/hub/thin_turn.py) meet."""
 from __future__ import annotations
 
 import asyncio

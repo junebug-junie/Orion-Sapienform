@@ -1,8 +1,8 @@
 # Workflow: GET /api/energy/orion (services/orion-hub/scripts/energy_routes.py) through its real SQL, on tables
 # built from sql-writer's own models. The hub full-suite job has no database, so this test skips there;
 # here it must not skip. The GPU history route (biometrics_preview_routes.py) and the proofs behind the Mind view's
-# arrows (orion/integration/mind_map.py) run here for the same reason. So do the rows of "Heard you."
-# (scripts/continuer.py), written as Hub's own login.
+# arrows (orion/integration/mind_map.py) run here for the same reason. So do the rows of the chime
+# that says she was heard (scripts/continuer.py), written as Hub's own login.
 
 name: orion-hub-energy-pg
 

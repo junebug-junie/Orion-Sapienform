@@ -15,13 +15,12 @@ from typing import Any
 import pytest
 
 import orion.hub.thin_turn as thin
-import scripts.websocket_handler as wh
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, chat_turn_fact
 from orion.hub.turn_depth import deep_parent_of, depth_meta, depth_of
 from orion.schemas.thin_turn import ESCALATE, THIN_REPLY, THIN_THEN_DEEP, ThinReplyV1, TurnDepthV1
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
-from test_durable_chat_delivery import _one_set_of_modules, durable  # noqa: F401 -- fixtures
+from test_durable_chat_delivery import _one_set_of_modules, durable, wh  # noqa: F401 -- fixtures, and Hub as they know it
 from test_durable_chat_turn_patch1 import _FakeBus, _FakeRedis
 from test_turn_lanes import _msg, _quiet, _until, hub  # noqa: F401 -- hub is the fixture
 

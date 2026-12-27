@@ -11,7 +11,6 @@ from uuid import uuid4
 
 import pytest
 
-import scripts.websocket_handler as wh
 from orion.hub import live_turns, turn_orchestrator
 from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, keep_chat_turn_fact
 from orion.hub.turn_depth import depth_meta
@@ -19,7 +18,7 @@ from orion.schemas.thin_turn import ESCALATE, THIN_THEN_DEEP, TurnDepthV1
 from test_durable_chat_one_reply_one_count import SENT_AT, _Stop, heard  # noqa: F401 -- heard is the fixture
 from test_durable_chat_turn_patch1 import _FakeBus, _FakeRedis, _make_run
 from test_thin_turn import _Bus, _thought, _until, stance  # noqa: F401 -- stance is the fixture
-from test_durable_chat_delivery import _one_set_of_modules  # noqa: F401 -- fixture
+from test_durable_chat_delivery import _one_set_of_modules, wh  # noqa: F401 -- fixture, and Hub as it knows it
 from test_turn_orchestrator_ws_frames import _hub_client_patches
 
 PARENT = "00000000-0000-4000-8000-000000000701"

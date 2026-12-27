@@ -3,9 +3,9 @@
   "metric_count": 788,
   "_last_change": {
     "change_count": 1,
-    "high_severity_count": 0,
+    "high_severity_count": 1,
     "changes": [
-      "medium added metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm"
+      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:exec:request:chat (all_producers: ['orion-cortex-orch'] -> ['orion-cortex-orch', 'orion-hub'])"
     ]
   },
   "definitions": {
@@ -1178,7 +1178,8 @@
     "metric://bus_channel/orion-cortex-orch/orion:cortex:exec:request:chat": {
       "schema_id": "CortexExecRequestPayload",
       "all_producers": [
-        "orion-cortex-orch"
+        "orion-cortex-orch",
+        "orion-hub"
       ],
       "declared_consumers": [
         "orion-cortex-exec"

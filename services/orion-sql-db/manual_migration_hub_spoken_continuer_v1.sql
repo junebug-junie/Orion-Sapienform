@@ -8,7 +8,7 @@
 -- Single writer: services/orion-hub/scripts/continuer.py. Without this table the clip still plays and each write is
 -- one warning line in the Hub log. orion-hub is named so the table exists before the first spoken message.
 -- Reader: scripts/analysis/report_time_to_first_sound.py.
--- Write grant for Hub: scripts/sql/2026-12-27_grant_orion_hub_spoken_continuer.sql
+-- Hub writes as orion_hub: the pull grants it from config/integration/postgres_table_writers.yaml.
 --
 -- Time to first sound = played_at - speech_ended_at.
 -- played_at is null when the surface never reported. That means unknown, not silent.

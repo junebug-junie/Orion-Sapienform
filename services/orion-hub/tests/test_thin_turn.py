@@ -492,7 +492,7 @@ def test_the_deep_turn_is_told_what_it_goes_on_from_and_can_not_move_the_car(flu
         await _until(lambda: seen)
         first = _finals(page)[0]["correlation_id"]
         assert deep_parent_of(seen["client_meta"]) == first
-        assert seen["caller_outside_docker"] is False and seen["utterance_origin"] == "juniper"
+        assert seen["utterance_origin"] == "juniper"    # execute_unified_turn takes the move away: test_thin_turn_deep_reply.py
     fluid.run(scenario)
 
 
@@ -591,7 +591,7 @@ def test_the_short_reply_is_live_and_the_deep_turn_is_a_durable_run_of_its_own(d
         assert brief.chat_correlation_id == thin.deep_correlation_id(first["correlation_id"])
         # The link rides on the run, so another Hub can go on with it.
         assert deep_parent_of(brief.client_meta) == first["correlation_id"] and brief.message == "which bench?"
-        assert brief.caller_outside_docker is False
+        assert brief.caller_outside_docker is True
         await world.attempt(1, {"type": "final", "llm_response": "Bench two."})
         await _until(lambda: len(_finals(page)) == 2)
         await _until(lambda: len(world.spoken) == 2)

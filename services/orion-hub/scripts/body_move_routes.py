@@ -144,6 +144,10 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
                            "this turn was stopped; a move already sent is not recalled", "stopped")
         return _refuse(req, None, "origin_not_allowed",
                        f"turn {req.turn_id} is not a chat turn running on this Hub now", "not_live")
+    if turn.deeper_turn:
+        from scripts.body_roam_routes import DEEPER_TURN_REFUSAL
+
+        return _refuse(req, turn, "origin_not_allowed", DEEPER_TURN_REFUSAL, "deeper_turn")
     if not turn.browser_turn_outside_docker:
         return _refuse(req, turn, "origin_not_allowed",
                        "this turn did not come from Juniper's Hub chat (a background, API or game turn)",

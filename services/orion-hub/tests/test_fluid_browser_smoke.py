@@ -30,7 +30,7 @@ def browser(request):
 
 
 class _Hub:
-    def __init__(self, browser, *, offers: bool) -> None:
+    def __init__(self, browser, *, offers: bool, names_surfaces: bool = True) -> None:
         self.page, sockets = _open(browser, 1440, 1000)
         for _ in range(50):
             if sockets:
@@ -38,6 +38,7 @@ class _Hub:
             self.page.wait_for_timeout(100)
         self.ws, self.got = sockets[-1], []
         self.ws.on_message(lambda raw: self.got.append(json.loads(raw)))
+        self.names_surfaces = names_surfaces
         self.offer(offers)
 
     def tell(self, **frame) -> None:
@@ -45,7 +46,8 @@ class _Hub:
         self.page.wait_for_timeout(60)
 
     def offer(self, on: bool) -> None:
-        self.tell(type="connection_ready", connection_id="c1", turn_closed_frames=True, turns_resumed_frames=True, fluid_enabled=on)
+        self.tell(type="connection_ready", connection_id="c1", turn_closed_frames=True, turns_resumed_frames=True, fluid_enabled=on,
+                  **({"surfaces": ["hub_desktop", "hub_embodiment"]} if self.names_surfaces else {}))
 
     def modes(self) -> list[str]:
         return self.page.eval_on_selector_all("#hubModeSelect option", "all => all.map(o => o.value)")
@@ -127,8 +129,10 @@ def test_the_deeper_reply_is_a_second_bubble_linked_to_the_first(browser, deep_n
     hub.page.close()
 
 
-def test_the_embodiment_page_sends_fluid_too(browser):
-    hub = _Hub(browser, offers=False)
+@pytest.mark.parametrize("names_surfaces", [True, False])
+def test_the_embodiment_page_sends_fluid_too(browser, names_surfaces):
+    """A page can be newer than its Hub. A Hub that does not name the panel would lose the turn's time and place."""
+    hub = _Hub(browser, offers=False, names_surfaces=names_surfaces)
     hub.page.click("#embodimentOpenBtn")
     fluid = hub.page.locator('[data-emb="fluid"]')
     assert not fluid.is_visible()
@@ -145,7 +149,7 @@ def test_the_embodiment_page_sends_fluid_too(browser):
         hub.page.wait_for_timeout(100)
     [sent] = [m for m in hub.got if m.get("text_input")]
     assert (sent["text_input"], sent["mode"]) == ("[what do you see?]", "fluid")
-    assert sent["surface_context"] == {"surface": "hub_embodiment", "input_modality": "typed"}
+    assert sent["surface_context"] == {"surface": "hub_embodiment" if names_surfaces else "hub_desktop", "input_modality": "typed"}
     hub.page.close()
 
 

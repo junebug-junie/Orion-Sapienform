@@ -10,7 +10,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, get_args
 from weakref import WeakKeyDictionary
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -84,6 +84,7 @@ from orion.schemas.cortex.contracts import CortexChatRequest, CortexChatResult
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
 from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, chat_turn_fact
 from orion.hub.turn_depth import deep_link_fields, deep_parent_of, depth_meta
+from orion.schemas.situation import SurfaceContextV1
 from orion.schemas.thought import refusal_words
 from orion.schemas.tts import TTSRequestPayload, TTSResultPayload, STTRequestPayload, STTResultPayload
 from orion.cognition.verb_activation import is_active
@@ -1170,6 +1171,9 @@ async def websocket_endpoint(websocket: WebSocket):
         {"type": "connection_ready", "connection_id": connection_id, "turn_closed_frames": True,
          # "session_hello" is answered with "turns_resumed" (_resume_messages).
          "turns_resumed_frames": True,
+         # The places a message may say it came from. A page newer than this Hub names only these: an unknown one fails
+         # the turn's situation brief.
+         "surfaces": list(get_args(SurfaceContextV1.model_fields["surface"].annotation)),
          # The page offers Fluid only while this Hub answers it.
          "fluid_enabled": bool(settings.HUB_THIN_TURN_DESK_ENABLED and settings.ORION_UNIFIED_TURN_ENABLED)}
     )
@@ -1321,9 +1325,9 @@ async def websocket_endpoint(websocket: WebSocket):
     def _she_spoke_after(sent_at: str, her_item: Dict[str, Any]) -> bool:
         """She has said something since the message a deeper reply answers, on this page or on another one."""
         her_text_at = str(her_item.get("ts") or sent_at)
-        return (any(lanes.last_heard_at > sent_at for lanes in _ACTIVE_TURNS_BY_CONNECTION.values())
+        return (any(other.last_heard_at > sent_at for other in _ACTIVE_TURNS_BY_CONNECTION.values())
                 or any(item.get("role") == "user" and item is not her_item and str(item.get("ts") or "") > max(sent_at, her_text_at)
-                       for item in history))
+                       and not lanes.took_back(item) for item in history))
 
     async def _answer_fluid(message: LaneMessage, *, data: Dict[str, Any], transcript: str, session_id: Any,
                             continuity: List[Dict[str, Any]], her_item: Dict[str, Any], turn_page: TurnSocket) -> Any:
@@ -1351,7 +1355,8 @@ async def websocket_endpoint(websocket: WebSocket):
             return lanes.start_deep(
                 DeepTurn(correlation_id=deep_id, session_id=session_id, text=transcript, continuity=continuity,
                          data={k: v for k, v in data.items() if k not in ("audio", "client_turn_id")},
-                         client_meta=depth_meta(depth), sent_at=message.received_at, her_item=her_item),
+                         client_meta=depth_meta(depth), sent_at=message.received_at, her_item=her_item,
+                         outside_docker=not is_docker_network_caller(getattr(websocket.client, "host", None))),
                 correlation_id=deep_id, data={"session_id": session_id, "mode": "orion"})
 
         async def send_hops(hops: List[Dict[str, Any]]) -> None:
@@ -1363,6 +1368,12 @@ async def websocket_endpoint(websocket: WebSocket):
                      sent_at=message.received_at, continuity=continuity, payload=data, client_meta=dict(message.reply_stamp),
                      utterance_origin="juniper"),
             bus=bus, settings=settings, show=show, start_deep=start_deep, stopped=lambda: message.stopped, send_hops=send_hops)
+
+    async def _note_a_guest(message: LaneMessage) -> None:
+        """Someone else types at the game page: that is no new word of Juniper's (scripts/retro_commentary.py)."""
+        from scripts.retro_commentary import who_plays
+
+        message.not_her_words = (await who_plays(bus))[0] != "juniper"
 
     async def _run_deep_turn(lane: Lane, message: LaneMessage) -> None:
         """The unified turn behind a short reply, as its own linked reply. It keeps the path her turns have, durable or
@@ -1383,7 +1394,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                      session_id=deep.session_id):
                 brief = durable_chat_delivery.brief_for(
                     deep.data, chat_id=deep.correlation_id, session_id=deep.session_id, text=deep.text, mode="orion",
-                    reply_stamp=deep.client_meta, sent_at=deep.sent_at, outside_docker=False,
+                    reply_stamp=deep.client_meta, sent_at=deep.sent_at, outside_docker=deep.outside_docker,
                     attempt_sec=float(settings.HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC))
             if brief is not None and not message.stopped:
                 frames = await durable_chat_delivery.answer_durably(
@@ -1396,8 +1407,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     page, bus=bus, correlation_id=deep.correlation_id, session_id=deep.session_id, user_message=deep.text,
                     payload=deep.data, continuity_messages=deep.continuity, with_biometrics=_with_biometrics,
                     biometrics_cache=biometrics_cache, harness_rpc_bus=rpc_bus or bus, harness_step_relay=harness_step_relay,
-                    client_meta=deep.client_meta, utterance_origin="juniper", caller_outside_docker=False,
-                    user_sent_at=deep.sent_at)
+                    client_meta=deep.client_meta, utterance_origin="juniper",
+                    caller_outside_docker=deep.outside_docker, user_sent_at=deep.sent_at)
         finally:
             lane.active_turn.update(correlation_id=None, kind=None)
             message.can_stop = False
@@ -1413,10 +1424,13 @@ async def websocket_endpoint(websocket: WebSocket):
         message.answered = append_live_assistant_reply(history, text, answering=deep.her_item)
         trim_history_window(history, int(getattr(settings, "HUB_CONTEXT_TURNS", 10)))
 
+    one_clip_at_a_time = asyncio.Lock()    # first come, first served
+
     async def _hear(message: LaneMessage) -> Optional[str]:
         """Write out one voice message, show her the words, and start the continuer. Returns the words, or None when
         there are none; then she has been told. It runs beside the lanes, from the moment the message arrives: a
-        message that waits behind a long turn is heard now, and answered when its lane is free."""
+        message that waits behind a long turn is heard now, and answered when its lane is free. One clip at a time on a
+        connection, in the order she spoke, and each clip's time limit starts when it is its turn."""
         data = message.data
         session_id = data.get("session_id")
         page = TurnSocket(websocket, correlation_id=message.client_turn_id or "unnamed")
@@ -1428,6 +1442,7 @@ async def websocket_endpoint(websocket: WebSocket):
         message.turn_id = str(uuid.uuid4())
 
         async def not_heard(error: str, reason: str, *, debug: bool = True, **meta: Any) -> None:
+            message.not_her_words = reason == "no_words"    # a clip Hub failed to write out may well hold words
             if message.closed:
                 return
             frame: Dict[str, Any] = {"error": error, "state": "idle"}
@@ -1454,6 +1469,16 @@ async def websocket_endpoint(websocket: WebSocket):
         )
         if not tts_client:
             return await not_heard("STT service unavailable", "stt_unavailable", debug=False)
+        async with one_clip_at_a_time:
+            if message.closed:
+                return None    # taken back, or its page went, before its turn came
+            return await _write_out(message, page=page, ticket=ticket, is_car=is_car, received_at=received_at,
+                                    client_audio_meta=client_audio_meta, audio_byte_len=audio_byte_len, not_heard=not_heard)
+
+    async def _write_out(message: LaneMessage, *, page: TurnSocket, ticket: int, is_car: bool, received_at: datetime,
+                         client_audio_meta: Any, audio_byte_len: int, not_heard: Callable[..., Any]) -> Optional[str]:
+        data = message.data
+        session_id = data.get("session_id")
         audio_format = data.get("audio_format") or data.get("format") or "wav"
         logger.info("voice.stt.start session_id=%s format=%s", session_id, audio_format)
         try:
@@ -3055,6 +3080,9 @@ async def websocket_endpoint(websocket: WebSocket):
             )
             if data.get("audio") and not (data.get("text_input") or data.get("text") or data.get("content")):
                 message.hearing = _keep_task(asyncio.create_task(_hear(message)))
+            where = data.get("surface_context")
+            if isinstance(where, dict) and where.get("surface") == "retro":
+                _keep_task(asyncio.create_task(_note_a_guest(message)))
 
     except WebSocketDisconnect:
         logger.info("Client disconnected.")

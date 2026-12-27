@@ -105,7 +105,7 @@ async def test_only_her_own_turn_can_let_a_move_through(monkeypatch, meta, moves
     real = live_turns.opened
 
     def _opened(corr, *, browser_turn_outside_docker, **kw):
-        seen["moves"] = browser_turn_outside_docker
+        seen["moves"], seen["deeper"] = browser_turn_outside_docker, kw["deeper_turn"]
         return real(corr, browser_turn_outside_docker=browser_turn_outside_docker, **kw)
 
     monkeypatch.setattr(live_turns, "opened", _opened)
@@ -114,7 +114,23 @@ async def test_only_her_own_turn_can_let_a_move_through(monkeypatch, meta, moves
         bus=MagicMock(), correlation_id=str(uuid4()), session_id="s", user_message="go",
         payload={"mode": "orion", "surface_context": {"surface": "hub_desktop", "input_modality": "typed"}},
         utterance_origin="juniper", client_meta=_deep_meta() if meta == "deep" else meta, caller_outside_docker=True)
-    assert seen["moves"] is moves
+    assert seen["moves"] is moves and seen["deeper"] is not moves
+
+
+@pytest.mark.asyncio
+async def test_a_deeper_turn_that_did_not_come_from_her_has_no_rights_at_all(monkeypatch):
+    seen: list = []
+
+    async def _body(**kw):
+        seen.append(live_turns.lookup(kw["correlation_id"]))
+        return []
+
+    monkeypatch.setattr(turn_orchestrator, "_execute_unified_turn_body", _body)
+    await turn_orchestrator.execute_unified_turn(
+        bus=MagicMock(), correlation_id=str(uuid4()), session_id="s", user_message="go",
+        payload={"mode": "orion", "surface_context": {"surface": "hub_desktop", "input_modality": "typed"}},
+        utterance_origin="juniper", client_meta=_deep_meta(), caller_outside_docker=False)
+    assert (seen[0].browser_turn_outside_docker, seen[0].deeper_turn) == (False, False)
 
 
 # --- spoken -----------------------------------------------------------------------------------------------------------

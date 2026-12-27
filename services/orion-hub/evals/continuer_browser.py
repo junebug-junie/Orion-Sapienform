@@ -13,6 +13,8 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
   6. The Embodiment panel's own mic and box mark their messages hub_embodiment, and the panel says she was heard.
   7. A spoken Fluid message from that panel: the short reply cuts the continuer, and a continuer that comes late cuts
      neither the short reply nor the deeper one behind it.
+  8. A second continuer replaces one that still sounds.
+  9. An older Hub, which does not say that it knows the panel, gets hub_desktop.
 
     python services/orion-hub/evals/continuer_browser.py [chromium firefox webkit]
 
@@ -117,7 +119,8 @@ def run(p, engine: str) -> list:
                 sent.append(data)
         ws.on_message(on_message)
         ws.send(json.dumps({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True,
-                            "turns_resumed_frames": True, "fluid_enabled": True}))
+                            "turns_resumed_frames": True, "fluid_enabled": True,
+                            "surfaces": ["hub_desktop", "hub_embodiment"]}))
 
     def frame(obj: dict) -> None:
         sockets[-1].send(json.dumps(obj))
@@ -277,6 +280,29 @@ def run(p, engine: str) -> list:
     check(sent[-1].get("surface_context") == {"surface": "hub_embodiment", "input_modality": "typed"},
           f"the panel's text box marks its messages {sent[-1].get('surface_context')}")
     close(sent[-1], "corr-typed")
+
+    # 8
+    eight = speak('[data-emb="mic"]')
+    written(eight, "Two in a row")
+    before = len(voice())
+    heard("continuer-a", eight, seconds=2.5, surface="hub_embodiment")
+    until(lambda: len(voice()) == before + 1)
+    heard("continuer-b", eight, surface="hub_embodiment")
+    until(lambda: len(voice()) == before + 2)
+    pair = voice()[before:]
+    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"] and ("continuer-b", "played", None) in reports,
+          f"a second one replaces the first and is heard {pair} {reports[-1:]}")
+    page.wait_for_timeout(1200)
+    close(eight, "corr-eight")
+
+    # 9
+    frame({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True, "turns_resumed_frames": True})
+    old = speak('[data-emb="mic"]')
+    check(old.get("surface_context") == {"surface": "hub_desktop", "input_modality": "spoken"},
+          f"a Hub that does not name the panel gets the place it knows {old.get('surface_context')}")
+    close(old, "corr-old")
+    frame({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True, "turns_resumed_frames": True,
+           "fluid_enabled": True, "surfaces": ["hub_desktop", "hub_embodiment"]})
 
     # 7
     page.check('[data-emb="fluid"]')

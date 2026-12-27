@@ -77,9 +77,14 @@ def _answer(status: str, reason: str, detail: str, **extra: Any) -> dict[str, An
     return out
 
 
+# The deeper turn behind a short reply is Juniper's chat, and it may stop the car. It can not set it moving.
+DEEPER_TURN_REFUSAL = ("this turn goes on behind a short reply Juniper already heard, and she may have moved on, so it can not "
+                       "set the car moving. She can ask again")
+
+
 def turn_origin(turn: live_turns.LiveTurn) -> Optional[str]:
     """The origin mark for the verb: "juniper" for her chat turn, "orion" for Orion's own run, else None."""
-    if turn.browser_turn_outside_docker:
+    if turn.browser_turn_outside_docker or turn.deeper_turn:
         return CHAT_ORIGIN
     if turn.origin == OWN_RUN_ORIGIN:
         return OWN_RUN_ORIGIN
@@ -128,6 +133,8 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
         return _refuse(req, "origin_not_allowed",
                        "this turn is neither Juniper's Hub chat nor one of Orion's own runs (an API or game turn)",
                        "not_orions_turn")
+    if turn.deeper_turn and req.op != "stop":
+        return _refuse(req, "origin_not_allowed", DEEPER_TURN_REFUSAL, "deeper_turn")
     if not _verb_in_this_build():
         return _refuse(req, "verb_not_deployed", f"{ROAM_VERB} is not in this build; nothing was sent to the car",
                        "verb_not_deployed")

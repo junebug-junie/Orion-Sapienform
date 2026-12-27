@@ -105,6 +105,10 @@ const turnTracker = window.OrionTurnTracker.createTurnTracker();
 // runs one socket turn at a time, so there its idle frame does end the turn. Hub says
 // which kind it is on "connection_ready".
 let hubSendsTurnClosed = false;
+// The places this Hub knows a message can come from. A page can be newer than its Hub: static files change with a pull,
+// Hub only when it is rebuilt.
+let hubSurfaces = [];
+const surfaceHubKnows = (surface) => (hubSurfaces.includes(surface) ? surface : 'hub_desktop');
 // Orion's replies that are on the page already, by message id: a reply is drawn once, also when Hub sends it again
 // after a reconnect.
 const turnRepliesShown = new Set();
@@ -12087,6 +12091,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (d.type === 'connection_ready') {
             activeConnectionId = d.connection_id || null;
             hubSendsTurnClosed = d.turn_closed_frames === true;
+            hubSurfaces = Array.isArray(d.surfaces) ? d.surfaces : [];
             // An older Hub never says which turns go on.
             if (d.turns_resumed_frames !== true) loseTurns(turnTracker.reconnecting());
             if (window.OrionThinTurn.offerFluid(hubModeSelect, d.fluid_enabled === true)) applyHubModeSelection('orion');
@@ -12667,7 +12672,7 @@ document.addEventListener("DOMContentLoaded", () => {
        skill_runner_origin: Boolean(opts && opts.skillRunnerOrigin),
        skill_runner_lane: opts && opts.skillRunnerLane ? String(opts.skillRunnerLane) : null,
        presence_context: presenceContext,
-       surface_context: { surface: (opts && opts.surface) || 'hub_desktop', input_modality: 'typed' },
+       surface_context: { surface: surfaceHubKnows(opts && opts.surface), input_modality: 'typed' },
        llm_route: effectiveRoute,
        social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
        social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
@@ -13089,7 +13094,7 @@ document.addEventListener("DOMContentLoaded", () => {
             recallProfileSelect && recallProfileSelect.value !== 'auto',
           recall_required: recallRequiredToggle ? recallRequiredToggle.checked : false,
           presence_context: presenceContext,
-          surface_context: { surface: spokenOn, input_modality: 'spoken' },
+          surface_context: { surface: surfaceHubKnows(spokenOn), input_modality: 'spoken' },
           speech_ended_ms_ago: Math.max(0, Date.now() - speechEndedAt),
           llm_route: voiceRoute,
           social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
@@ -13294,6 +13299,7 @@ document.addEventListener("DOMContentLoaded", () => {
       try { if (src) src.stop(); } catch (_) { /* already stopped */ }
       isPlayingAudio = false;
       continuer.drop('playback_stuck');
+      continuer.ended(playingCorr);    // onended may never come; a reply's id is no continuer's
       speechGate.ended(audioQueue);
       noteSpeechOver();
       processAudioQueue();
@@ -13301,10 +13307,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   continuer = window.OrionContinuer.createContinuer({
-    blockedBy: () => {
+    blockedBy: (own) => {
       if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
       if (voiceCapture.starting || (pcmCapture && pcmCapture.capturing)) return 'mic_open';
-      return isPlayingAudio || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
+      return (isPlayingAudio && !own) || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
     },
     soundReady: () => window.OrionContinuer.contextReady(audioContext),
     play: (clip) => {

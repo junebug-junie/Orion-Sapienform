@@ -166,10 +166,11 @@ def test_a_newer_spoken_message_silences_a_continuer_that_is_not_out_yet(talk):
         page.send(_spoken("slow"))
         await _until(lambda: talk.voice.asked == ["slow"])
         page.send(_spoken("fast"))
-        await _until(lambda: _continuers(page))
+        await _quiet()
+        assert talk.voice.asked == ["slow"] and not _continuers(page), "one clip at a time"
         talk.voice.hold["slow"].set()
         await _until(lambda: len(_continuers(page)) == 2)
-        fast, slow = _continuers(page)
+        slow, fast = _continuers(page)
         assert fast["client_turn_id"] == "fast" and "audio_response" in fast
         assert slow["client_turn_id"] == "slow" and "audio_response" not in slow, "the mark, without a sound"
         assert talk.rows.rows[slow["continuer_id"]]["reason"] == "newer_message"
@@ -402,3 +403,35 @@ def test_the_readers_of_surface_know_the_embodiment_panel():
 def test_speech_end_comes_from_the_page_or_is_the_arrival(ms, seconds):
     now = datetime(2026, 12, 27, tzinfo=timezone.utc)
     assert now - speech_end_of({"speech_ended_ms_ago": ms}, now) == timedelta(seconds=seconds)
+
+
+def test_each_clip_waits_for_its_turn_in_order_and_its_time_starts_then(talk, monkeypatch):
+    monkeypatch.setattr(wh.settings, "HUB_STT_TIMEOUT_SEC", 1.0, raising=False)
+
+    async def scenario(page, model):
+        for clip in ("one", "two", "back", "three"):
+            talk.voice.hold[clip] = asyncio.Event()
+            page.send(_spoken(clip))
+        await _until(lambda: talk.voice.asked == ["one"])
+        await asyncio.sleep(0.25)
+        assert talk.voice.asked == ["one"]
+        lanes = wh._ACTIVE_TURNS_BY_CONNECTION[page.connection_id]
+        await lanes.stop(None, client_turn_id="back")
+        for clip in ("one", "two", "three"):
+            await _until(lambda: talk.voice.asked[-1] == clip)
+            await asyncio.sleep(0.4)    # together longer than one clip's limit
+            talk.voice.hold[clip].set()
+        await _until(lambda: [f["transcript"] for f in page.frames if "transcript" in f] == ["words of one", "words of two", "words of three"])
+        assert talk.voice.asked == ["one", "two", "three"], "one she took back is never written out"
+        assert not any(f.get("error") for f in page.frames)
+    talk.run(scenario)
+
+
+def test_hub_names_the_places_it_knows_when_a_page_connects(talk):
+    """The page sends "hub_embodiment" only to a Hub that says it knows it (static/js/app.js)."""
+    async def scenario(page, _model):
+        await _until(lambda: page.frames)
+        for surface in page.frames[0]["surfaces"]:
+            SurfaceContextV1(surface=surface)
+        assert {"hub_desktop", "hub_embodiment"} <= set(page.frames[0]["surfaces"])
+    talk.run(scenario)

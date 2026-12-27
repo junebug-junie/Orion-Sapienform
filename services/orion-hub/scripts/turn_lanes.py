@@ -79,6 +79,8 @@ class DeepTurn:
     sent_at: str
     # Her line in the connection's history, which both replies answer.
     her_item: Dict[str, Any]
+    # Her message came from outside Docker's networks (scripts/docker_caller_guard.py). One from Orion's sandbox did not.
+    outside_docker: bool = False
 
 
 @dataclass(eq=False)
@@ -119,6 +121,13 @@ class LaneMessage:
     turn_id: Optional[str] = None
     # A voice message only: what she said, once it is written out and shown.
     words: Optional[str] = None
+    # Known to be no new word from her: a clip with no words in it, or a guest at the game page.
+    not_her_words: bool = False
+
+    @property
+    def is_new_word(self) -> bool:
+        """She said this, and has not taken it back. A clip still being written out counts: she did speak."""
+        return not self.not_her_words and not (self.stopped and not self.answered)
 
 
 @dataclass(eq=False)
@@ -163,14 +172,37 @@ class ConnectionLanes:
         self._on_drop = on_drop
         self._unfinished = 0
         self._closed = False
-        # When her newest message came off this socket ("": none yet).
-        self.last_heard_at = ""
+        # Her messages that are not over yet, and when the newest word of hers among the finished ones came in.
+        self._open: List[LaneMessage] = []
+        self._heard_until = ""
+        # Her lines in the history that are no new word: taken back before an answer.
+        self._not_words: Deque[Dict[str, Any]] = deque(maxlen=64)
         self.lanes: Dict[str, Lane] = {}
         self.any_turn = _AnyTurn(self)
 
     @property
     def idle(self) -> bool:
         return self._unfinished == 0
+
+    @property
+    def last_heard_at(self) -> str:
+        """When her newest word came off this socket ("": none yet), also while it waits for its lane."""
+        return max([self._heard_until, *(m.received_at for m in self._open if m.is_new_word)])
+
+    def took_back(self, item: Dict[str, Any]) -> bool:
+        """This line of the history is no new word of hers."""
+        return (any(item is line for line in self._not_words)
+                or any(m.history_item is item and not m.is_new_word for m in self._open))
+
+    def _settle(self, message: LaneMessage) -> None:
+        """The message is over: keep only what it says about when she last spoke."""
+        if message not in self._open:
+            return
+        self._open.remove(message)
+        if message.is_new_word:
+            self._heard_until = max(self._heard_until, message.received_at)
+        elif message.history_item is not None:
+            self._not_words.append(message.history_item)
 
     def holds(self, correlation_id: str) -> bool:
         """This connection already runs that message, or has it waiting."""
@@ -186,7 +218,7 @@ class ConnectionLanes:
             # A resumed message has its id already, so Stop finds it while it waits for its lane.
             correlation_id=resume.chat_correlation_id if resume is not None else None)
         if resume is None:
-            self.last_heard_at = message.received_at
+            self._open.append(message)
         self._add(lane, message)
         return message
 
@@ -322,6 +354,7 @@ class ConnectionLanes:
             if message.resume is not None or message.deep is not None:
                 continue    # its run goes on without this page, or the short reply is already saved
             message.closed = True  # its words may still be on their way: nothing is to be confirmed now
+            self._settle(message)
             if self._on_drop is not None:
                 self._on_drop(message)
             # A dropped message gets no chat row, so this line is the only trace of it.
@@ -351,6 +384,7 @@ class ConnectionLanes:
         if message.closed:
             return
         message.closed = True
+        self._settle(message)
         if message.history_item is not None:
             message.history_item.pop(STILL_ANSWERING_KEY, None)
         self._hand_over_stamp(message)

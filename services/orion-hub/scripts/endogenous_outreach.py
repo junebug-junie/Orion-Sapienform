@@ -298,7 +298,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
 from orion.schemas.notify import HubNotificationEvent
-from orion.schemas.thought import TURN_REFUSED_PREFIX, refusal_words
+from orion.schemas.thought import TURN_REFUSED_PREFIX, refused_error
 from orion.situational.perception_reader import fetch_presence, fetch_room_visits, presence_fragment
 from orion.regulation.arousal_view import AROUSAL_STRAINED_REASON
 from scripts.arousal_reader import ArousalReader
@@ -1734,7 +1734,7 @@ def is_pass_response(text: str) -> bool:
 
 
 def orion_refused(debug: Any) -> bool:
-    """The turn behind an empty text ended in Orion's own no (``refusal_words``), not in a failure."""
+    """The turn behind an empty text ended in Orion's own no (``refused_error``), not in a failure."""
     return isinstance(debug, dict) and str(debug.get("error") or "").startswith(TURN_REFUSED_PREFIX)
 
 
@@ -4151,9 +4151,9 @@ class EndogenousOutreach:
             detail = ""
             if isinstance(other, dict):
                 detail = str(other.get("error") or other.get("reason") or "")[:240]
-            refused = refusal_words(other)
+            refused = refused_error(other)
             return "", {
-                "error": "no_final_frame" if refused is None else f"{TURN_REFUSED_PREFIX}{refused or 'refuse'}"[:240],
+                "error": "no_final_frame" if refused is None else refused[:240],
                 "frame_type": other_type,
                 "detail": detail,
                 "elapsed_sec": elapsed,

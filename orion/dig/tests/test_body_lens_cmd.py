@@ -52,6 +52,8 @@ def test_dig_body_lens_writes_json_and_caps_printout(monkeypatch, tmp_path: Path
     assert "UNREAD: live:chroma" in text
     assert "should-stay-hidden" not in text
     assert "full json:" in text
+    assert "organs: 1 of 1" in text
+    assert "last published to Hub's Body tab: no publish recorded" in text
 
     json_path = Path(text.splitlines()[-1].split("full json:", 1)[1].strip())
     assert json_path.is_file()
@@ -70,3 +72,15 @@ def test_dig_body_lens_refuses_invalid_pair(monkeypatch, tmp_path: Path):
         dig.cmd_body_lens(["portrait", "vsm"], out)
     with pytest.raises(dig.DigError, match="unknown rung"):
         dig.cmd_body_lens(["bogus"], out)
+
+
+def test_dig_body_lens_says_unread_when_the_ledgers_are_missing_and_names_the_last_publish(monkeypatch, tmp_path: Path):
+    from orion.body_atlas import cache
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(dig, "_live_atlas", lambda: _atlas())
+    out = dig.Out("2026-12-26")
+    with pytest.raises(dig.DigError, match="UNREAD.*missing"):
+        dig.cmd_body_lens(["organs", "time"], out)
+    cache.write_unread_receipt("timeout", cache.default_cache_path(tmp_path), writer="a test")
+    assert "(unread)" in dig.cmd_body_lens(["organs"], out)

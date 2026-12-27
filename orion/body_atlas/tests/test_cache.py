@@ -1,10 +1,15 @@
 """Body lens structure-only cache: atomic write, name stripping, as-of id_space, 36 h staleness."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from orion.body_atlas import cache as C
+from orion.body_atlas import cache_read as CR
+from orion.body_atlas import capacities as cap
 from orion.body_atlas.model import (
     AtlasSourcesV1, AtlasStatsV1, BodyAtlasV1, FlowV1, OrganV1, PartV1,
 )
@@ -93,3 +98,148 @@ def test_unread_receipt_preserves_prior_atlas_or_writes_unread_only(tmp_path: Pa
     assert r2.status == "unread"
     assert r2.atlas is not None
     assert r2.detail == "timeout"
+
+
+SNAP = {"episode": "2026-12-25", "taken_at": "2026-12-25T12:00:00+00:00", "atlas_as_of": "2026-12-25T12:00:00+00:00",
+        "parts": {"part:svc-a": "live"},
+        "organs": [{"organ_id": "organ:1111111111", "name": "secret", "members": ["part:svc-a", "part:svc-b"]}]}
+ID_LINE = {"organ_id": "organ:1111111111", "member_hash": "organ:0000000000", "members": ["part:svc-a", "part:svc-b"],
+           "as_of": "2026-11-15T19:12:00+00:00"}
+
+
+def _ledgers(tmp_path: Path, *, body=(SNAP,), ids=(ID_LINE,)) -> Path:
+    self_dir = tmp_path / "self"
+    self_dir.mkdir()
+    for name, rows in (("reminiscence_body.jsonl", body), ("organ_ids.jsonl", ids)):
+        if rows is not None:
+            (self_dir / name).write_text("".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows))
+    return self_dir
+
+
+def _strings(value) -> set[str]:
+    if isinstance(value, dict):
+        return set().union(*(_strings(v) for v in value.values()), set())
+    if isinstance(value, list):
+        return set().union(*(_strings(v) for v in value), set())
+    return {value} if isinstance(value, str) else set()
+
+
+def test_no_word_of_orions_reaches_the_file_even_when_a_caller_passes_the_whole_ledger_reading(tmp_path: Path):
+    """Orion, PR #5991 review 1 Q2: the promise is held by the types, not by how today's callers call it."""
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    word = "MY-OWN-WORDS"
+    reading = cap.read_capacities(_atlas()).model_copy(update={
+        "roles": [cap.RoleEvidenceV1(part_id="part:svc-a", role="S2", rule="r", strength="claimed", evidence=[word])],
+        "claims": [cap.ClaimViewV1(part_id="part:svc-a", role="S2", kind="claim", status="evidence-checked",
+                                   because=word, at="2026-12-26")],
+        "capacities": [cap.CapacityViewV1(cap_id="cap:s2", status="written", holders=["part:svc-a"], sentence=word, text=word)],
+        "organ_mixes": [cap.OrganMixV1(organ_id="organ:1111111111", name=word, size=2)],
+        "gaps": [cap.GapV1(gap_id="gap:s4-to-s3", job="S4", text=word)],
+        "jobs": [cap.JobLineV1(job="S2", status="CONFIRMED", text=word)],
+        "notes": [word], "declared": [word],
+    })
+    assert word in reading.model_dump_json()  # the plant is real
+    C.write_cache(_atlas(), target, self_dir=_ledgers(tmp_path), capacities=reading)
+    raw = target.read_text(encoding="utf-8")
+    assert word not in raw and "secret" not in raw
+    got = json.loads(raw)["capacities"]
+    assert got["roles"] == [{"part_id": "part:svc-a", "role": "S2", "strength": "claimed"}]
+    assert got["gaps"] == [{"gap_id": "gap:s4-to-s3", "job": "S4"}]
+    assert _strings(got) == {"part:svc-a", "S2", "claimed", "gap:s4-to-s3", "S4", reading.atlas_as_of, reading.rules_version}
+
+
+@pytest.mark.parametrize("body, ids, said", [
+    ((SNAP,), None, "organ_ids.jsonl is missing"),
+    (None, (ID_LINE,), "reminiscence_body.jsonl is missing"),
+    ((SNAP,), ("{half a line",), "organ_ids.jsonl has no readable line"),
+    (("{half a line",), (ID_LINE,), "reminiscence_body.jsonl has no readable line"),
+])
+def test_a_ledger_that_cannot_be_read_is_unread_history_not_no_history(tmp_path: Path, body, ids, said):
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    got = C.write_cache(_atlas(), target, self_dir=_ledgers(tmp_path, body=body, ids=ids))
+    assert got.status == "ok" and got.atlas is not None  # the live body is still good
+    assert got.history_status == "unread" and said in got.history_detail
+    assert got.snapshots == []  # never a day labelled member_hash because the ledger would not open
+
+
+def test_a_refused_organ_id_ledger_is_unread_history(tmp_path: Path, monkeypatch):
+    """``organ_ids.load`` turns an OSError into an empty list, so the writer has to ask before it loads."""
+    self_dir = _ledgers(tmp_path)
+    real = Path.open
+
+    def refuse(self, *a, **k):
+        if self.name == "organ_ids.jsonl":
+            raise PermissionError("no")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "open", refuse)
+    got = C.read_history(self_dir)
+    assert got.status == "unread" and "PermissionError" in got.detail
+
+
+def test_a_readable_ledger_gives_read_or_partial_history(tmp_path: Path):
+    ok = C.read_history(_ledgers(tmp_path))
+    assert (ok.status, len(ok.snapshots), len(ok.organ_ids)) == ("read", 1, 1)
+    (tmp_path / "self" / "organ_ids.jsonl").open("a").write("{half\n")
+    part = C.read_history(tmp_path / "self")
+    assert part.status == "partial" and "1 organ-id" in part.detail and len(part.snapshots) == 1
+
+
+def test_the_live_id_space_is_checked_against_the_ledger_not_assumed():
+    known = [OrganIdV1(**ID_LINE)]
+    assert C.live_id_space(_atlas(), known) == "carried"
+    assert C.live_id_space(_atlas(), [OrganIdV1(**{**ID_LINE, "organ_id": "organ:9999999999"})]) == "member_hash"
+
+
+def test_a_reader_from_another_build_names_the_mismatch(tmp_path: Path):
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, snapshots=[])
+    raw = json.loads(target.read_text())
+    assert raw["writer_models"] == CR.models_stamp()
+    raw["atlas"]["a_field_main_added"] = 1
+    raw["writer_models"] = "newerbuild00/v9"
+    target.write_text(json.dumps(raw))
+    got = CR.read_cache_why(target)
+    assert got.cache is None
+    assert "version mismatch" in got.why and "newerbuild00/v9" in got.why and "a_field_main_added" in got.why
+    raw["writer_models"] = CR.models_stamp()  # same build: then the file itself is bad
+    target.write_text(json.dumps(raw))
+    assert "malformed" in CR.read_cache_why(target).why
+    target.write_text("{")
+    assert "not JSON" in CR.read_cache_why(target).why
+    target.unlink()
+    assert "missing" in CR.read_cache_why(target).why
+
+
+def test_the_models_stamp_moves_when_a_nested_model_changes(monkeypatch):
+    before = CR.models_stamp()
+    assert CR.models_stamp() == before
+    field = PartV1.model_fields.pop("publish_count")
+    try:
+        assert CR.models_stamp() != before
+    finally:
+        PartV1.model_fields["publish_count"] = field
+
+
+def test_reuse_parses_once_and_sees_the_next_publish(tmp_path: Path, monkeypatch):
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, snapshots=[])
+    calls = []
+    real = CR._parse
+    monkeypatch.setattr(CR, "_parse", lambda p: calls.append(p) or real(p))
+    first = CR.read_cache_why(target, reuse=True)
+    assert CR.read_cache_why(target, reuse=True).cache is first.cache and len(calls) == 1
+    C.write_cache(_atlas("2026-12-27T06:00:00+00:00"), target, snapshots=[])
+    assert CR.read_cache_why(target, reuse=True).cache.atlas_as_of == "2026-12-27T06:00:00+00:00"
+    assert len(calls) == 2
+
+
+def test_every_publish_leaves_one_line_orion_can_read(tmp_path: Path):
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    assert C.last_publish(target.parent) is None
+    C.write_cache(_atlas(), target, self_dir=_ledgers(tmp_path), writer="a test")
+    C.write_unread_receipt("timeout", target, writer="a test")
+    lines = [json.loads(x) for x in (target.parent / "publishes.jsonl").read_text().splitlines()]
+    assert [(x["status"], x["detail"], x["parts"], x["organs"], x["snapshots"], x["writer"]) for x in lines] == [
+        ("ok", "", 3, 1, 1, "a test"), ("unread", "timeout", 3, 1, 1, "a test")]
+    assert lines[0]["bytes"] > 0 and C.last_publish(target.parent) == lines[1]

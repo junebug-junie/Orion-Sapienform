@@ -107,6 +107,17 @@ class InferredMatchV1(BaseModel):
     jaccard: float
 
 
+class CountV1(BaseModel):
+    """How much of the body a frame holds: ``shown`` of ``total``, and the rule that picked them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    what: str
+    shown: int
+    total: int
+    picked_by: str = ""
+
+
 class BodyLensV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -123,6 +134,7 @@ class BodyLensV1(BaseModel):
     )
     nodes: list[LensNodeV1] = Field(default_factory=list)
     edges: list[LensEdgeV1] = Field(default_factory=list)
+    counts: list[CountV1] = Field(default_factory=list)
     unread: list[UnreadV1] = Field(default_factory=list)
     stale: list[dict[str, str]] = Field(default_factory=list)
     gone: list[str] = Field(default_factory=list)
@@ -382,6 +394,7 @@ def _fill_portrait(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1
                     cites=list(organ.members),
                     facts={"member_count": str(len(organ.members)), "live": str(live_m), "kind": "organ"},
                 ))
+    lens.counts.append(CountV1(what="hosts", shown=len(hosts), total=len(_hosts(atlas)), picked_by="the focused host"))
     lens.note = "Hosts are rooms. Hosts never join organs."
 
 
@@ -416,6 +429,9 @@ def _fill_capacities(
             lens.edges.append(LensEdgeV1(
                 id=f"holds:{part_id}|{cap}", source=part_id, target=cap, relation="holds",
             ))
+    held_by = {h for hs in holders.values() for h in hs}
+    lens.counts.append(CountV1(what="holding parts", shown=len(held_by & set(parts)), total=len(held_by),
+                               picked_by="holders this atlas has"))
     lens.note = "A capacity cites holder parts, never an organ."
 
 
@@ -459,6 +475,10 @@ def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1])
             for m in non_hosts:
                 if m not in ordered:
                     ordered.append(m)
+            lens.counts.append(CountV1(
+                what="members", shown=min(len(ordered), MAX_MEMBER_NODES), total=len(organ.members),
+                picked_by="hub, then strongest first; transient left out",
+            ))
             for member_id in ordered[:MAX_MEMBER_NODES]:
                 part = parts[member_id]
                 lens.nodes.append(_node(
@@ -469,6 +489,10 @@ def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1])
                     id=f"member:{organ.organ_id}|{member_id}",
                     source=member_id, target=organ.organ_id, relation="member",
                 ))
+    lens.counts.append(CountV1(
+        what="organs", shown=sum(1 for n in lens.nodes if n.kind == "organ"), total=len(atlas.organs),
+        picked_by="in focus" if focus else "organs of two or more parts",
+    ))
     # Hosts sit on a separate layer; never join organs.
     hosts = _hosts(atlas)
     if focus and focus.startswith("host:"):
@@ -480,6 +504,7 @@ def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1])
             hid, "portrait", "host", status=host.status, cites=[host.part_id],
             facts={"kind": "host", "status": host.status, "member_count": str(placed_total), "live": str(placed_live)},
         ))
+    lens.counts.append(CountV1(what="hosts", shown=len(hosts), total=len(_hosts(atlas)), picked_by="the focused host"))
     node_ids = {n.id for n in lens.nodes}
     for flow in atlas.organ_flows:
         if flow.source in node_ids and flow.target in node_ids:
@@ -493,6 +518,7 @@ def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1])
 def _fill_parts(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> None:
     focus = lens.spec.focus_id
     chosen: list[PartV1]
+    what, total, picked_by = "parts", 0, "transient left out"
     if focus and focus.startswith("organ:"):
         organ = next((o for o in atlas.organs if o.organ_id == focus), None)
         ids = organ.members if organ else []
@@ -503,13 +529,17 @@ def _fill_parts(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
             live_v.sort(key=lambda p: (0 if p.part_id == organ.hub else 1, p.part_id))
         dim_v.sort(key=lambda p: p.part_id)
         dim_quota = min(len(dim_v), 8)
+        what, total = "members", len(ids)
+        picked_by = "live ones by id, plus a few dim ones; transient left out"
         chosen = live_v[: MAX_MEMBER_NODES - dim_quota] + dim_v[:dim_quota]
     elif focus and focus.startswith("host:"):
         host_part_id = f"part:{focus}"
         placed_ids = sorted({f.source for f in atlas.flows if f.relation == "runs_on" and f.target == host_part_id})
         chosen = [parts[i] for i in placed_ids if i in parts and parts[i].status != "transient"][:MAX_MEMBER_NODES]
+        what, total, picked_by = "parts placed here", len(placed_ids), "first by id; transient left out"
     elif focus and focus.startswith("part:") and focus in parts:
         chosen = [parts[focus]]
+        what = ""  # one part, asked for by id
         if lens.spec.projection in ("placement", "structure"):
             for flow in atlas.flows:
                 if flow.relation == "runs_on" and flow.source == focus and flow.target in parts:
@@ -519,7 +549,11 @@ def _fill_parts(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
                         source=flow.source, target=flow.target, relation=flow.relation, weight=flow.weight,
                     ))
     else:
+        everything = [p for p in atlas.parts if p.kind != "host"]
         chosen = [p for p in _visible_parts(atlas, focus_id=focus) if p.kind != "host"][:MAX_MEMBER_NODES]
+        total, picked_by = len(everything), "first in atlas order; transient left out"
+    if what:
+        lens.counts.append(CountV1(what=what, shown=len(chosen), total=total, picked_by=picked_by))
 
     chosen_ids = {p.part_id for p in chosen}
     host_by_part = {f.source: f.target for f in atlas.flows if f.relation == "runs_on"}
@@ -533,6 +567,8 @@ def _fill_parts(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
     if len(chosen) > 1 and not lens.edges:
         intra = [f for f in atlas.flows if f.source in chosen_ids and f.target in chosen_ids and f.source != f.target]
         intra.sort(key=lambda f: (-f.weight, f.source, f.target, f.relation))
+        lens.counts.append(CountV1(what="flows between them", shown=min(len(intra), MAX_FLOW_EDGES), total=len(intra),
+                                   picked_by="highest weight"))
         for f in intra[:MAX_FLOW_EDGES]:
             lens.edges.append(LensEdgeV1(
                 id=flow_id(f.source, f.target, f.relation),
@@ -546,7 +582,9 @@ def _fill_flows(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
     flows = list(atlas.flows)
     if focus:
         flows = [f for f in flows if f.source == focus or f.target == focus]
+    total = len(flows)
     flows = sorted(flows, key=lambda f: (-f.weight, f.source, f.target, f.relation))[:MAX_FLOW_EDGES]
+    lens.counts.append(CountV1(what="flows", shown=len(flows), total=total, picked_by="highest weight"))
     ids: set[str] = set()
     if focus:
         ids.add(focus)
@@ -636,6 +674,8 @@ def _fill_parts_time(
     lens.born = sorted(now_parts - past_parts)
     lens.gone = sorted(past_parts - now_parts)
     shown = sorted((lens.born + lens.gone)[:MAX_MEMBER_NODES])
+    lens.counts.append(CountV1(what="changed parts", shown=len(shown), total=len(lens.born) + len(lens.gone),
+                               picked_by="born, then gone, by id"))
     for pid in shown:
         p = parts.get(pid)
         st = p.status if p else past.parts.get(pid)
@@ -716,6 +756,8 @@ def _fill_organ_time(
             cites=sorted(past_members),
             facts={"member_count": str(len(past_members)), "kind": "organ"},
         ))
+    lens.counts.append(CountV1(what="members", shown=min(len(now_members), MAX_MEMBER_NODES), total=len(now_members),
+                               picked_by="first by id"))
     for part_id in sorted(now_members)[:MAX_MEMBER_NODES]:
         part = parts.get(part_id)
         status = part.status if part else None

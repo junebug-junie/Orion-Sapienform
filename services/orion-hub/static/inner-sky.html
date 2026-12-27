@@ -59,6 +59,11 @@ body.voyage-on .hud, body.voyage-on .label, body.voyage-on #card, body.voyage-on
 #voyagePane .bav-stale-banner[hidden] { display: none; }
 #voyagePane.has-stale-banner .bav-title-pill, #voyagePane.has-stale-banner .bav-hairline-top { top: 94px; }
 #voyagePane.has-stale-banner #bavTimeView { padding-top: 96px; }
+#voyagePane .bav-counts { position: absolute; z-index: 5; top: 56px; right: 18px; max-width: min(420px, 40vw); text-align: right; font: 400 11.5px/1.5 var(--f-mono); color: #9ea8ba; pointer-events: none; text-shadow: 0 1px 6px #000; }
+#voyagePane .bav-counts .is-cut { color: #f0b45a; }
+#voyagePane .bav-counts.is-inline { position: static; max-width: none; text-align: left; margin-left: 14px; }
+#voyagePane.has-stale-banner .bav-counts { top: 94px; }
+#voyagePane .bav-counts.is-low { top: auto; bottom: 150px; max-width: 60vw; }
 #voyagePane .bav-pill-btn:disabled { opacity: 0.34; cursor: not-allowed; }
 #voyagePane .bav-parts-diff { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 300px; font: 400 12px var(--f-mono); }
 #voyagePane .bav-parts-diff-item { padding: 4px 8px; border-radius: 5px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1); }
@@ -376,7 +381,7 @@ body.embed .label { font-size: 10px; }
   setTimeout(function () { if (!window.__skyStarted) showErr('Nothing started after 15 s. The 3D library or the feed did not load.'); }, 15000);
 </script>
 <script src="/static/js/inner-sky-core.js?v=6"></script>
-<script type="module" src="/static/js/body-voyage.js?v=3"></script>
+<script type="module" src="/static/js/body-voyage.js?v=4"></script>
 <script type="module" src="/static/js/inner-sky.js?v=8"></script>
 </body>
 </html>

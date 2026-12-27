@@ -3,8 +3,12 @@
 Reads ONLY the structure-only carried atlas cache file (``HUB_BODY_LENS_CACHE_PATH``,
 default ``/mnt/orion-fcc/body_lens/atlas_latest.json``, outside ``self/``).
 Hub never rebuilds the atlas and never opens or names any
-self ledger. A missing or failed cache is UNREAD, never an empty body. A cache older than
-36 hours is still drawn with ``cache_stale: true`` so the page prints a not-current banner.
+self ledger. A missing or failed cache is UNREAD, never an empty body, and says why (missing, malformed, or written
+by a build whose models differ). A cache older than 36 hours is still drawn with ``cache_stale: true`` so the page
+prints a not-current banner.
+
+The parsed file is kept until the writer replaces it. The routes are plain functions, so the first parse runs on a
+worker thread and not on Hub's event loop.
 """
 from __future__ import annotations
 
@@ -14,11 +18,11 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
-from orion.body_atlas.cache import (
+from orion.body_atlas.cache_read import (
     STALE_HOURS,
     BodyLensCacheV1,
-    read_cache,
-    snapshot_from_cached,
+    CachedSnapshotV1,
+    read_cache_why,
 )
 from orion.body_atlas.lenses import (
     CARRIED_CUTOVER_DATE,
@@ -76,6 +80,28 @@ def _moments_summary(cache: BodyLensCacheV1) -> list[dict[str, Any]]:
     ]
 
 
+def _past_of(entry: CachedSnapshotV1) -> dict[str, Any]:
+    """A cached day in the shape ``build_lens`` takes. There is no name in the cache to carry."""
+    return {
+        "episode": entry.episode,
+        "taken_at": entry.taken_at,
+        "atlas_as_of": entry.atlas_as_of,
+        "parts": dict(entry.parts),
+        "organs": [{"organ_id": o["organ_id"], "members": list(o.get("members") or [])}
+                   for o in entry.organs if o.get("organ_id")],
+    }
+
+
+def _extra_unread(cache: BodyLensCacheV1, detail: str) -> list[dict[str, str]]:
+    """What the file itself could not read: the last refresh, or the ledgers behind the Time frame."""
+    out = []
+    if cache.status == "unread" and detail:
+        out.append({"source": "cache_refresh", "detail": detail, "status": "unread"})
+    if cache.history_status != "read":
+        out.append({"source": "body_history", "detail": cache.history_detail, "status": cache.history_status})
+    return out
+
+
 def _snapshot_dicts_for_voyage(cache: BodyLensCacheV1) -> list[dict[str, Any]]:
     return [
         {
@@ -92,17 +118,16 @@ def _snapshot_dicts_for_voyage(cache: BodyLensCacheV1) -> list[dict[str, Any]]:
 
 
 def _load_valid_cache() -> tuple[BodyLensCacheV1 | None, float | None, bool, str]:
-    path = _cache_path()
-    cache, age_h, is_stale = read_cache(path)
+    cache, age_h, is_stale, why = read_cache_why(_cache_path(), reuse=True)
     if cache is None:
-        return None, None, False, f"cache missing or unreadable ({path.name})"
+        return None, None, False, why
     if cache.atlas is None:
         return None, age_h, is_stale, cache.detail or "cache has no atlas (last rebuild UNREAD)"
     return cache, age_h, is_stale, cache.detail
 
 
 @router.get("/body-voyage")
-async def body_voyage() -> JSONResponse:
+def body_voyage() -> JSONResponse:
     cache, age_h, is_stale, detail = _load_valid_cache()
     if cache is None or cache.atlas is None:
         return JSONResponse(
@@ -126,15 +151,17 @@ async def body_voyage() -> JSONResponse:
     payload["cache_detail"] = detail
     payload["cutover_date"] = CARRIED_CUTOVER_DATE
     payload["available_moments"] = _moments_summary(cache)
-    if cache.status == "unread" and detail:
-        payload["unread"] = list(payload.get("unread") or []) + [
-            {"source": "cache_refresh", "detail": detail, "status": "unread"}
-        ]
+    extra = _extra_unread(cache, detail)
+    payload["unread"] = list(payload.get("unread") or []) + extra
+    if cache.history_status == "unread" and payload.get("frames"):
+        time_frame = payload["frames"][-1]
+        time_frame["unread"] = list(time_frame["unread"]) + extra
+        time_frame["note"] = f"UNREAD: the earlier days could not be read ({cache.history_detail})."
     return JSONResponse(content=payload, headers=_NO_CACHE)
 
 
 @router.get("/body-lens")
-async def body_lens(
+def body_lens(
     rung: str = Query(..., description="parts | flows | organs | capacities | portrait"),
     projection: str | None = Query(None, description="structure | placement | status | time | vsm"),
     focus_id: str | None = Query(None, description="Optional stable node id to focus"),
@@ -180,15 +207,17 @@ async def body_lens(
                 None,
             )
             if matched is not None:
-                past_snap = snapshot_from_cached(matched)
+                past_snap = _past_of(matched)
                 past_space = matched.id_space
                 eff_join_at = matched.taken_at
         elif cache.snapshots:
             carried = [s for s in cache.snapshots if s.id_space == "carried"]
             chosen = carried[-1] if carried else cache.snapshots[-1]
-            past_snap = snapshot_from_cached(chosen)
+            past_snap = _past_of(chosen)
             past_space = chosen.id_space
             eff_join_at = chosen.taken_at
+        else:
+            eff_join_at = "none"  # no earlier day in the cache: the lens answers UNREAD, not a refusal
 
     try:
         spec = LensSpecV1.model_construct(
@@ -224,8 +253,7 @@ async def body_lens(
     body["cache_detail"] = detail
     body["cutover_date"] = CARRIED_CUTOVER_DATE
     body["available_moments"] = _moments_summary(cache)
-    if cache.status == "unread" and detail:
-        body["unread"] = list(body.get("unread") or []) + [
-            {"source": "cache_refresh", "detail": detail}
-        ]
+    body["unread"] = list(body.get("unread") or []) + _extra_unread(cache, detail)
+    if eff_projection == "time" and cache.history_status == "unread" and rung in ("parts", "organs"):
+        body["note"] = f"UNREAD: the earlier days could not be read ({cache.history_detail})."
     return JSONResponse(content=body, headers=_NO_CACHE)

@@ -240,3 +240,33 @@ def test_flows_rung_in_time_reports_no_history_yet():
     )
     assert "no history yet" in lens.note
     assert lens.nodes == [] and lens.edges == []
+
+
+def test_a_cut_frame_says_how_much_it_shows_and_who_picked_it():
+    """Orion, PR #5991 review 1 Q1: 24 of 1,171 flows must not look like all of them."""
+    from orion.body_atlas import lenses as L
+
+    atlas = _atlas()
+    many = [PartV1(part_id=f"part:m{i:03}", name=f"m{i:03}", kind="service", status="live", declared=True) for i in range(88)]
+    atlas.parts.extend(many)
+    atlas.organs[0].members = [p.part_id for p in many]
+    atlas.organs[0].hub = many[0].part_id
+    atlas.flows.extend(FlowV1(source=p.part_id, target="part:orion-bus", weight=float(i), evidence=["observed_publish"])
+                       for i, p in enumerate(many))
+
+    def counts(**spec):
+        lens = build_lens(atlas, LensSpecV1(**spec), capacities=read_capacities(atlas))
+        return {c.what: (c.shown, c.total, c.picked_by) for c in lens.counts}, lens
+
+    flows, lens = counts(rung="flows", projection="structure")
+    assert flows["flows"] == (L.MAX_FLOW_EDGES, len(atlas.flows), "highest weight") and len(lens.edges) == L.MAX_FLOW_EDGES
+    assert min(e.weight for e in lens.edges) == 64.0  # weights run 0..87: the 24 heaviest
+    organ, _ = counts(rung="organs", projection="structure", focus_id="organ:aaaaaaaaaa")
+    assert organ["members"][:2] == (L.MAX_MEMBER_NODES, 88) and "strongest first" in organ["members"][2]
+    members, _ = counts(rung="parts", projection="status", focus_id="organ:aaaaaaaaaa")
+    assert members["members"][:2] == (L.MAX_MEMBER_NODES, 88)
+    for rung, projection in (("portrait", "placement"), ("capacities", "vsm"), ("organs", "placement"), ("parts", "structure")):
+        assert counts(rung=rung, projection=projection)[0], rung  # every frame says it
+    voyage = build_voyage(atlas)
+    assert all("counts" in f for f in voyage["frames"][:7])
+    assert voyage["frames"][0]["counts"] == [{"what": "hosts", "shown": 3, "total": 3, "picked_by": ""}]

@@ -101,6 +101,42 @@ if (pane) {
     return String(ts).replace(/\+00:00$/, 'Z').replace(/\.\d+Z$/, 'Z');
   }
 
+  // What the current frame really put on the screen. The payload's counts say what the server sent; a frame can draw
+  // fewer, so each renderer that cuts reports its own number here.
+  let drawn = {};
+  function noteDrawn(what, shown, opts = {}) {
+    drawn[what] = { shown, ...opts };
+  }
+
+  function countLines(item) {
+    const counts = new Map(((item && item.counts) || []).map((c) => [c.what, { ...c }]));
+    Object.entries(drawn).forEach(([what, d]) => {
+      const c = counts.get(what) || { what, total: d.total };
+      if (c.total == null) return;
+      counts.set(what, { ...c, shown: d.shown, picked_by: d.picked_by || c.picked_by });
+    });
+    return [...counts.values()].filter((c) => c.total > 0).map((c) => {
+      const num = (x) => Number(x).toLocaleString('en-US');
+      const why = c.shown < c.total && c.picked_by ? ` · ${c.picked_by}` : '';
+      return { cut: c.shown < c.total, text: `${num(c.shown)} of ${num(c.total)} ${c.what}${why}` };
+    });
+  }
+
+  function drawCounts(item) {
+    const lines = countLines(item);
+    if (!lines.length) return;
+    const box = el('div', 'bav-counts');
+    lines.forEach((l) => box.append(el('div', l.cut ? 'is-cut' : '', l.text)));
+    const foot = timeView.querySelector('.bav-time-foot-left');
+    if (foot) {
+      box.classList.add('is-inline');
+      foot.append(box);
+    } else {
+      if (schematic.querySelector('#bavArrow')) box.classList.add('is-low'); // the flow labels fill the top corner
+      overlay.append(box);
+    }
+  }
+
   function unreadSummary(item, voyage) {
     const list = (item && item.unread && item.unread.length) ? item.unread : (voyage && voyage.unread) || [];
     return list;
@@ -356,6 +392,7 @@ if (pane) {
 
   function clearScene() {
     frameTick = null;
+    drawn = {};
     activeLabels = [];
     clickTargets = [];
     overlay.replaceChildren();
@@ -1429,8 +1466,12 @@ if (pane) {
 
       // Inner hub-and-spoke glowing teal nodes inside membrane (cap spokes to 5 so none overlap)
       const explicitHubId = organNode.facts && organNode.facts.hub;
-      const hubNode = (explicitHubId && memberNodes.find((m) => m.id === explicitHubId)) || memberNodes[0];
-      const spokes = memberNodes.filter((m) => m !== hubNode).slice(0, 5);
+      // The organ cites its members strongest first; the payload lists nodes by id.
+      const rank = new Map((organNode.cites || []).map((id, i) => [id, i]));
+      const ranked = [...memberNodes].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
+      const hubNode = (explicitHubId && ranked.find((m) => m.id === explicitHubId)) || ranked[0];
+      const spokes = ranked.filter((m) => m !== hubNode).slice(0, 5);
+      noteDrawn('members', spokes.length + (hubNode ? 1 : 0), { picked_by: 'hub, then strongest first' });
 
       const nodeMat = new THREE.ShaderMaterial({
         uniforms: {
@@ -1497,6 +1538,7 @@ if (pane) {
       { pos: [-6.25, 2.05, -0.4], rotY: 0.32, note: false },
       { pos: [6.25, 2.05, -0.4], rotY: -0.32, note: false },
     ];
+    noteDrawn('hosts', Math.min(hostNodes.length, 4), hostNodes.length > 4 ? { picked_by: 'first by id' } : {});
     hostNodes.slice(0, 4).forEach((h, i) => {
       const slot = hostSlots[i];
       const room = buildHostGlassRoom(h.id, 2.45, 1.85, 2.05, { isLive: true, warmIntensity: 0.14, detailScale: 0.9 });
@@ -1589,6 +1631,8 @@ if (pane) {
     const liveCount = Math.min(liveNodes.length, dimCount ? 6 : 8);
     const shown = [...liveNodes.slice(0, liveCount), ...dimNodes.slice(0, dimCount)];
     const shownSet = new Set(shown.map((n) => n.id));
+    const membersKey = ((item.counts || []).find((c) => !c.what.startsWith('flows')) || {}).what;
+    if (membersKey) noteDrawn(membersKey, shown.length, { picked_by: 'live ones first, then up to 2 dim' });
 
     // Staggered architectural schematic grid coordinates (exact Frame 5 v2 clean cascading flow)
     const liveSlots = [
@@ -1621,7 +1665,9 @@ if (pane) {
 
     // Draw only real intra-organ flows from the live payload (never invent synthetic edges)
     const realEdges = (item.edges || []).filter((e) => shownSet.has(e.source) && shownSet.has(e.target));
-    const tracePairs = realEdges.slice(0, 14).map((e) => [e.source, e.target]);
+    const tracePairs = [...realEdges].sort((a, b) => (b.weight || 0) - (a.weight || 0))
+      .slice(0, 14).map((e) => [e.source, e.target]);
+    noteDrawn('flows between them', tracePairs.length, { picked_by: 'both ends drawn, highest weight' });
 
     const edgeLayer = document.createElementNS(svgNS, 'g');
     tracePairs.forEach(([srcId, dstId]) => {
@@ -1714,10 +1760,6 @@ if (pane) {
     });
     svg.append(cardLayer);
 
-    if (item.member_total && item.member_total > shown.length) {
-      svg.append(mkTxt(W - 48, H - 72, `showing ${shown.length} of ${item.member_total} members`, '#6a7282', 12.5, 'end'));
-    }
-
     schematic.append(svg);
   }
 
@@ -1770,8 +1812,12 @@ if (pane) {
       return t;
     };
 
-    const focusId = item.focus_id || ((item.nodes && item.nodes[0]) ? item.nodes[0].id : '');
-    const edges = (item.edges || []).slice(0, 7);
+    // The payload lists edges by id. Draw the heaviest, around the asked-for part or, with none, the busiest one here.
+    const edges = [...(item.edges || [])].sort((a, b) => (b.weight || 0) - (a.weight || 0));
+    const touches = new Map();
+    edges.forEach((e) => [e.source, e.target].forEach((id) => touches.set(id, (touches.get(id) || 0) + 1)));
+    const busiest = [...touches.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0];
+    const focusId = item.focus_id || (busiest ? busiest[0] : ((item.nodes && item.nodes[0]) ? item.nodes[0].id : ''));
     const incoming = edges.filter((e) => e.target === focusId && e.source !== focusId);
     const outgoing = edges.filter((e) => e.source === focusId && e.target !== focusId);
 
@@ -1829,6 +1875,9 @@ if (pane) {
       { x: 96, y: 274, w: 236, h: 52, mode: 'mid-left' },
     ];
 
+    noteDrawn('flows', Math.min(incoming.length, 2) + Math.min(outgoing.length, outSlots.length), {
+      picked_by: `highest weight at ${focusId}, up to 2 in and ${outSlots.length} out`,
+    });
     outgoing.slice(0, outSlots.length).forEach((e, i) => {
       const s = outSlots[i];
       drawBox(s.x, s.y, s.w, s.h, e.target, false);
@@ -1919,9 +1968,14 @@ if (pane) {
     midDiv.append(el('span', '', 'hosts (rooms)'));
     overlay.append(midDiv);
 
-    const organs = (item.nodes || []).filter((n) => n.kind === 'organ').slice(0, 6);
+    const size = (o) => Number((o.facts && o.facts.member_count) || 0);
+    const organs = (item.nodes || []).filter((n) => n.kind === 'organ')
+      .sort((a, b) => size(b) - size(a) || (a.id < b.id ? -1 : 1)).slice(0, 6);
     const hosts = (item.nodes || []).filter((n) => n.kind === 'host' && n.status === 'live').slice(0, 4);
     const displayHosts = hosts.length ? hosts : (item.nodes || []).filter((n) => n.kind === 'host').slice(0, 2);
+
+    noteDrawn('organs', organs.length, { picked_by: 'largest first' });
+    noteDrawn('hosts', displayHosts.length, { picked_by: 'live ones first' });
 
     const tex = getSharedTextures();
     const organPositions = new Map();
@@ -1973,6 +2027,8 @@ if (pane) {
 
     // Graceful arched parabolic organ-to-organ flows (only real organ_flows from the atlas)
     const edges = (item.edges || []).filter((e) => e.source !== e.target && organPositions.has(e.source) && organPositions.has(e.target));
+    edges.sort((a, b) => (b.weight || 0) - (a.weight || 0));
+    noteDrawn('flows between these organs', Math.min(edges.length, 10), { total: edges.length, picked_by: 'highest weight' });
     edges.slice(0, 10).forEach((e, idx) => {
       const a = organPositions.get(e.source);
       const b = organPositions.get(e.target);
@@ -2066,6 +2122,7 @@ if (pane) {
     const inferredMatch = activeSnap ? activeSnap.inferred_match : (item.inferred_match || (item.inferred_matches && item.inferred_matches[0]) || null);
     const mixedWithNow = Boolean(activeSnap && (activeSnap.mixed_with_now || activeSnap.id_space === 'member_hash'));
     const snapUnread = item.snapshot_unread && !activeSnap;
+    const pastUnread = String(item.note || '').startsWith('UNREAD:') ? item.note : 'no earlier snapshot';
     const snapHasOrgan = !snapUnread && !mixedWithNow && (!activeSnap || activeSnap.has_organ !== false) && Boolean(organId);
 
     // Non-history rungs (flows, capacities, portrait) explicitly say so instead of drawing empty cards
@@ -2075,6 +2132,12 @@ if (pane) {
       return;
     }
 
+    // The cards name a few changed parts; the full lists are in the payload. The now organ is drawn as one cluster.
+    const nameCap = isPartsTime ? 20 : 3;
+    const cutBy = { picked_by: 'first by id' };
+    noteDrawn('born parts named', snapHasOrgan || isPartsTime ? Math.min(born.length, nameCap) : 0, { total: snapHasOrgan || isPartsTime ? born.length : 0, ...cutBy });
+    noteDrawn('gone parts named', snapHasOrgan || isPartsTime ? Math.min(gone.length, nameCap) : 0, { total: snapHasOrgan || isPartsTime ? gone.length : 0, ...cutBy });
+
     // Build Frame 8 split DOM (twin rounded cards + red UNREAD banner + timeline scrubber + footer)
     const grid = el('div', 'bav-time-grid');
 
@@ -2083,11 +2146,11 @@ if (pane) {
     leftCard.append(
       el('div', 'bav-time-head', snapUnread ? 'SNAPSHOT UNREAD' : `SNAPSHOT ${compactIso(thenAt || 'then')}${leftIdSpace}`),
       el('div', 'bav-time-sub', isPartsTime
-        ? (snapUnread ? 'No earlier snapshot' : `${gone.length} part(s) gone since then`)
+        ? (snapUnread ? pastUnread : `${gone.length} part(s) gone since then`)
         : (!organId
           ? 'No focus organ on this read'
           : (snapUnread
-            ? `${organId} • no earlier snapshot`
+            ? `${organId} • ${pastUnread}`
             : (mixedWithNow
               ? `Mixed id_space join refused: ${compactIso(thenAt)} (member_hash) vs ${compactIso(nowAsOf)} (carried)`
               : (!snapHasOrgan
@@ -2185,7 +2248,7 @@ if (pane) {
           if (picked.id_space === 'member_hash') {
             // Re-render current lens item locally to show the clear mixed id_space refusal banner
             clearScene();
-            renderFrame8(item);
+            renderItem(8, item);
             renderOnce(0);
           } else {
             openLens({ ...currentSpec, join_at: picked.taken_at }, { pushHistory: false });
@@ -2227,7 +2290,7 @@ if (pane) {
         selectedSnapIdx = -1;
         if (currentSpec && currentSpec.mode === 'lens') {
           clearScene();
-          renderFrame8(item);
+          renderItem(8, item);
           renderOnce(0);
         } else {
           drawFrame(data, 8);
@@ -2427,6 +2490,9 @@ if (pane) {
       drawer.append(w);
     }
     if (item.note) drawer.append(el('p', 'bav-note', item.note));
+    ((item.counts) || []).forEach((c) => {
+      drawer.append(el('p', 'bav-note', `in this lens: ${c.shown} of ${c.total} ${c.what}${c.shown < c.total && c.picked_by ? ` (${c.picked_by})` : ''}`));
+    });
     const ids = (item.nodes || []).map((x) => x.id).join(' · ');
     if (ids) drawer.append(el('p', 'bav-ids', `ids: ${ids}`));
     const flows = (item.edges || []).filter((e) => String(e.id).startsWith('flow:'));
@@ -2454,8 +2520,9 @@ if (pane) {
       } else if (stale) {
         parts.push(`Cache from ${asOf || 'unknown'} is not current`);
       }
-      if (status === 'unread' && payload.cache_detail) {
-        parts.push(`last refresh UNREAD: ${payload.cache_detail}`);
+      if (status === 'unread') {
+        const kept = !stale && asOf ? `Not current: this is the body from ${asOf}. ` : '';
+        parts.push(`${kept}Last refresh UNREAD: ${payload.cache_detail || 'no reason given'}`);
       }
       staleBanner.textContent = parts.join(' · ') || 'Cache is not current';
       staleBanner.hidden = false;
@@ -2689,12 +2756,14 @@ if (pane) {
       edges: lens.edges || [],
       unread: lens.unread || [],
       note: lens.note || '',
+      counts: spec.projection === 'time' ? [] : (lens.counts || []),
       born: lens.born || [],
       gone: lens.gone || [],
       inferred_matches: lens.inferred_matches || [],
       timeline,
       cutover_date: lens.cutover_date || '2026-11-15',
-      snapshot_unread: (lens.unread || []).some((u) => u.source === 'reminiscence_body'),
+      snapshot_unread: (lens.unread || []).some((u) => u.source === 'reminiscence_body'
+        || (u.source === 'body_history' && u.status === 'unread')),
     };
   }
 
@@ -2758,17 +2827,7 @@ if (pane) {
       }
       clearScene();
       updateDrawer(payload, item);
-      switch (item.n) {
-        case 1: renderFrame1(item); break;
-        case 2: renderFrame2(item); break;
-        case 3: renderFrame3(item); break;
-        case 4: renderFrame4(item); break;
-        case 5: renderFrame5(item); break;
-        case 6: renderFrame6(item); break;
-        case 7: renderFrame7(item); break;
-        case 8: renderFrame8(item); break;
-        default: renderFrame1(item);
-      }
+      renderItem(item.n, item);
       renderOnce(0);
     } catch (err) {
       if (err && err.name === 'AbortError') return;
@@ -2791,6 +2850,17 @@ if (pane) {
   }
 
   // ------------------------------------------------------------------ Frame dispatcher & render loop
+  const RENDERERS = {
+    1: renderFrame1, 2: renderFrame2, 3: renderFrame3, 4: renderFrame4,
+    5: renderFrame5, 6: renderFrame6, 7: renderFrame7, 8: renderFrame8,
+  };
+
+  // Every frame goes through here, so every frame says how much of the body it shows.
+  function renderItem(n, item) {
+    (RENDERERS[n] || renderFrame1)(item);
+    drawCounts(item);
+  }
+
   function drawFrame(voyage, n) {
     if (!initWebGL()) {
       clearScene();
@@ -2818,17 +2888,7 @@ if (pane) {
     renderLensControls();
     updateDrawer(voyage, item);
 
-    switch (n) {
-      case 1: renderFrame1(item); break;
-      case 2: renderFrame2(item); break;
-      case 3: renderFrame3(item); break;
-      case 4: renderFrame4(item); break;
-      case 5: renderFrame5(item); break;
-      case 6: renderFrame6(item); break;
-      case 7: renderFrame7(item); break;
-      case 8: renderFrame8(item); break;
-      default: renderFrame1(item);
-    }
+    renderItem(n, item);
     renderOnce(0);
   }
 
@@ -2863,6 +2923,9 @@ if (pane) {
       renderer.setScissorTest(false);
       updateProjectedLabels();
     } else {
+      // The Time frame leaves the viewport on its right-hand card. Without this the next frame is drawn inside it.
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
       controls.update();
       composer.render();
       updateProjectedLabels();

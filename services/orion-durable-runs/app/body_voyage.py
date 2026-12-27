@@ -1,8 +1,9 @@
-"""Live body voyage JSON & scheduled structure-only cache producer for Hub.
+"""The scheduled producer of the structure-only body cache Hub's Body tab reads.
 
-Reads the live carried atlas via ``_cached_live_atlas()`` (never hop text or ledger names)
-and writes ``$BODY_LENS_CACHE_DIR/atlas_latest.json`` on a scheduled cadence so Hub reads
-only that cache file and never blocks a UI click on a 75–200 s rebuild.
+Reads the live carried atlas via ``_cached_live_atlas()`` and writes ``$BODY_LENS_CACHE_DIR/atlas_latest.json``
+(``orion/body_atlas/cache.py``), so Hub reads only that file and a click never waits for a 75-200 s rebuild.
+
+Proof that it ran: the log line ``body_lens_cache_tick status=...``, and one line in ``publishes.jsonl`` beside the file.
 """
 from __future__ import annotations
 
@@ -12,19 +13,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from orion.body_atlas.cache import (
-    CACHE_FILENAME,
-    BodyLensCacheV1,
-    read_cache,
-    write_cache,
-    write_unread_receipt,
-)
-from orion.body_atlas.capacities import read_capacities
+from orion.body_atlas.cache import write_cache, write_unread_receipt
+from orion.body_atlas.cache_read import CACHE_FILENAME, BodyLensCacheV1, read_cache
 from orion.body_atlas.model import BodyAtlasV1
-from orion.body_atlas.voyage import build_voyage, recent_snapshot_ids
 from orion.dig.body_map import _cached_live_atlas
 
 log = logging.getLogger("orion.durable_runs.body_voyage")
+WRITER = "orion-durable-runs ticker"
 
 
 def _as_atlas(raw: Any) -> BodyAtlasV1 | None:
@@ -39,20 +34,6 @@ def _as_atlas(raw: Any) -> BodyAtlasV1 | None:
     return None
 
 
-def unread_voyage(detail: str) -> dict[str, Any]:
-    return {
-        "schema_version": "body_voyage.v1",
-        "atlas_as_of": None,
-        "id_space": "carried",
-        "source": "unread",
-        "focus": {"capacity": "cap:s2", "holder": None, "organ": None, "host": None},
-        "unread": [{"source": "live_atlas", "detail": detail, "status": "unread"}],
-        "frames": [],
-        "holder_part": None,
-        "holder_organ": None,
-    }
-
-
 def refresh_body_lens_cache(
     cache_dir: str | Path,
     *,
@@ -64,25 +45,10 @@ def refresh_body_lens_cache(
         atlas = _as_atlas(_cached_live_atlas())
     except Exception as exc:
         log.warning("body_lens_cache_rebuild_error err=%s", exc)
-        return write_unread_receipt(f"live atlas error: {type(exc).__name__}", target)
+        return write_unread_receipt(f"live atlas error: {type(exc).__name__}", target, writer=WRITER)
     if atlas is None:
-        return write_unread_receipt("live atlas unavailable", target)
-    reading = read_capacities(atlas)
-    resolved_self = Path(self_dir) if self_dir else None
-    return write_cache(atlas, target, self_dir=resolved_self, capacities=reading)
-
-
-def live_voyage() -> dict[str, Any]:
-    """The eight-frame voyage, or an UNREAD payload when the live atlas could not be read."""
-    atlas = _as_atlas(_cached_live_atlas())
-    if atlas is None:
-        return unread_voyage("live atlas unavailable")
-    reading = read_capacities(atlas)
-    snapshots = recent_snapshot_ids(limit=14)
-    snapshot = snapshots[-1] if snapshots else None
-    payload = build_voyage(atlas, reading=reading, snapshot=snapshot, snapshots=snapshots)
-    payload["source"] = "live_atlas"
-    return payload
+        return write_unread_receipt("live atlas unavailable", target, writer=WRITER)
+    return write_cache(atlas, target, self_dir=Path(self_dir) if self_dir else None, writer=WRITER)
 
 
 class BodyLensCacheTicker:
@@ -127,14 +93,16 @@ class BodyLensCacheTicker:
         )
         self.last_status = receipt.status
         self.last_as_of = receipt.atlas_as_of
-        log.info("body_lens_cache_tick status=%s as_of=%s", receipt.status, receipt.atlas_as_of)
+        log.info("body_lens_cache_tick status=%s as_of=%s history=%s detail=%s", receipt.status, receipt.atlas_as_of,
+                 receipt.history_status, receipt.detail or receipt.history_detail)
         return receipt
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         poll_sec = max(60.0, min(600.0, float(self._settings.body_lens_cache_refresh_sec) / 4.0))
         while not stop.is_set():
             try:
-                if self._needs_refresh():
+                # On a thread: it parses the whole file.
+                if await asyncio.to_thread(self._needs_refresh):
                     await self.tick_once()
             except asyncio.CancelledError:
                 raise

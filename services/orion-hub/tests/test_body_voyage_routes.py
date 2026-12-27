@@ -14,7 +14,7 @@ for p in (str(REPO_ROOT), str(HUB_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from orion.body_atlas.cache import BodyLensCacheV1, CachedSnapshotV1  # noqa: E402
+from orion.body_atlas.cache_read import BodyLensCacheV1, CachedSnapshotV1  # noqa: E402
 from orion.body_atlas.model import (  # noqa: E402
     AtlasSourcesV1, AtlasStatsV1, BodyAtlasV1, FlowV1, OrganV1, PartV1,
 )
@@ -178,3 +178,52 @@ def test_missing_cache_is_unread_not_an_empty_body(monkeypatch, tmp_path: Path):
     lens = client.get("/api/inner-sky/body-lens", params={"rung": "organs"})
     assert lens.status_code == 503
     assert lens.json()["source"] == "unread"
+
+
+def _put(monkeypatch, tmp_path: Path, **over) -> Path:
+    cache_file = tmp_path / "atlas_latest.json"
+    now = datetime.now(timezone.utc).isoformat()
+    fields = {"written_at": now, "atlas_as_of": now, "atlas": _live_atlas(as_of=now), **over}
+    cache_file.write_text(BodyLensCacheV1(**fields).model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(bvr.settings, "HUB_BODY_LENS_CACHE_PATH", str(cache_file), raising=False)
+    return cache_file
+
+
+def test_a_history_that_could_not_be_read_is_unread_on_the_time_frame(monkeypatch, tmp_path: Path):
+    """Orion, PR #5991 review 1 Q7. The live body is still drawn; the past says UNREAD, and why."""
+    _put(monkeypatch, tmp_path, history_status="unread", history_detail="the id ledger is missing")
+    client = _client()
+    voyage = client.get("/api/inner-sky/body-voyage").json()
+    assert voyage["source"] == "cache" and len(voyage["frames"]) == 8
+    assert {"source": "body_history", "detail": "the id ledger is missing", "status": "unread"} in voyage["unread"]
+    time_frame = voyage["frames"][7]
+    assert time_frame["snapshot_unread"] is True and "the id ledger is missing" in time_frame["note"]
+    for rung in ("organs", "parts"):
+        lens = client.get("/api/inner-sky/body-lens", params={"rung": rung, "projection": "time"})
+        assert lens.status_code == 200  # UNREAD, not "Refused"
+        assert "the id ledger is missing" in lens.json()["note"]
+        assert "body_history" in {u["source"] for u in lens.json()["unread"]}
+
+
+def test_a_failed_refresh_keeps_the_body_and_says_so(monkeypatch, tmp_path: Path):
+    _put(monkeypatch, tmp_path, status="unread", detail="live atlas unavailable")
+    data = _client().get("/api/inner-sky/body-voyage").json()
+    assert len(data["frames"]) == 8 and data["cache_stale"] is False
+    assert data["cache_status"] == "unread" and data["cache_detail"] == "live atlas unavailable"
+    assert "Not current: this is the body from" in JS
+
+
+def test_a_cache_from_another_build_names_the_mismatch(monkeypatch, tmp_path: Path):
+    cache_file = _put(monkeypatch, tmp_path, writer_models="otherbuild00/v9")
+    cache_file.write_text(cache_file.read_text().replace('"parts":[', '"a_new_field":1,"parts":[', 1))
+    data = _client().get("/api/inner-sky/body-voyage").json()
+    assert data["source"] == "unread"
+    assert "version mismatch" in data["unread"][0]["detail"] and "otherbuild00/v9" in data["unread"][0]["detail"]
+
+
+def test_every_frame_says_how_much_of_the_body_it_draws():
+    """Each renderer goes through renderItem, which prints the counts; a renderer that cuts reports what it drew."""
+    assert JS.count("drawCounts(item);") == 1 and JS.count("renderItem(") == 5  # 1 definition, 4 callers
+    for what in ("'members'", "'hosts'", "'organs'", "'flows'", "'flows between them'", "'born parts named'", "'gone parts named'"):
+        assert f"noteDrawn({what}" in JS, what
+    assert "bav-counts" in PAGE

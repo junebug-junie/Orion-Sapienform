@@ -1,5 +1,13 @@
-"""Durable-runs body voyage: live cache in, ids out, unread when the atlas is missing."""
+"""The body lens cache ticker: atlas in, ids out, UNREAD when the atlas is missing, and the loop around it."""
 from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
 
 from orion.body_atlas.model import (
     AtlasSourcesV1, AtlasStatsV1, BodyAtlasV1, OrganV1, PartV1,
@@ -26,26 +34,6 @@ def _atlas() -> BodyAtlasV1:
     )
 
 
-def test_live_voyage_uses_cached_atlas_ids(monkeypatch):
-    monkeypatch.setattr(bv, "_cached_live_atlas", lambda: _atlas())
-    monkeypatch.setattr(bv, "recent_snapshot_ids", lambda limit=7: [])
-    payload = bv.live_voyage()
-    assert payload["source"] == "live_atlas"
-    blob = str(payload)
-    assert "must-not-leak" not in blob
-    ids = {n["id"] for frame in payload["frames"] for n in frame["nodes"]}
-    assert "organ:dddddddddd" in ids
-    assert "part:live-pool" in ids
-
-
-def test_missing_atlas_is_unread_not_empty_body(monkeypatch):
-    monkeypatch.setattr(bv, "_cached_live_atlas", lambda: None)
-    payload = bv.live_voyage()
-    assert payload["source"] == "unread"
-    assert payload["frames"] == []
-    assert payload["unread"][0]["source"] == "live_atlas"
-
-
 def test_refresh_body_lens_cache_writes_clean_cache_and_unread_receipt(monkeypatch, tmp_path):
     monkeypatch.setattr(bv, "_cached_live_atlas", lambda: _atlas())
     ok = bv.refresh_body_lens_cache(tmp_path / "body_lens", self_dir=tmp_path / "self")
@@ -58,3 +46,89 @@ def test_refresh_body_lens_cache_writes_clean_cache_and_unread_receipt(monkeypat
     err = bv.refresh_body_lens_cache(tmp_path / "body_lens", self_dir=tmp_path / "self")
     assert err.status == "unread"
     assert err.atlas is not None  # preserves prior valid atlas with unread status
+
+
+def _ticker(tmp_path, **over):
+    fields = {"body_lens_cache_dir": str(tmp_path / "body_lens"), "body_lens_cache_refresh_sec": 21600.0,
+              "reminiscence_ledger_dir": str(tmp_path / "self"), "falkordb_uri": "redis://x", "falkordb_bus_graph": "g"}
+    return bv.BodyLensCacheTicker(settings=SimpleNamespace(**{**fields, **over}))
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """The live read is faked; the thread pool, the env publish and the file are the real ones."""
+    state = {"atlas": _atlas().model_copy(update={"as_of": datetime.now(timezone.utc).isoformat()}), "reads": 0}
+
+    def read():
+        state["reads"] += 1
+        if isinstance(state["atlas"], Exception):
+            raise state["atlas"]
+        return state["atlas"]
+
+    monkeypatch.setattr(bv, "_cached_live_atlas", read)
+    for key in ("FALKORDB_URI", "FALKORDB_BUS_GRAPH"):
+        monkeypatch.setenv(key, "before")  # so whatever the tick publishes is undone after the test
+    return state
+
+
+def test_tick_once_writes_the_file_and_the_line_that_proves_it_ran(world, tmp_path, caplog):
+    ticker = _ticker(tmp_path)
+    assert ticker._needs_refresh() is True
+    with caplog.at_level(logging.INFO, logger="orion.durable_runs.body_voyage"):
+        receipt = asyncio.run(ticker.tick_once())
+    assert receipt.status == "ok" and ticker.last_status == "ok"
+    assert any(m.startswith("body_lens_cache_tick status=ok as_of=") for m in caplog.messages)
+    line = json.loads((tmp_path / "body_lens" / "publishes.jsonl").read_text())
+    assert line["writer"] == bv.WRITER and line["status"] == "ok"
+    assert ticker._needs_refresh() is False  # fresh now
+    world["atlas"] = _atlas().model_copy(update={"as_of": (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()})
+    asyncio.run(ticker.tick_once())
+    assert ticker._needs_refresh() is True  # older than the six-hour clock
+
+
+@pytest.mark.parametrize("failure", [None, TypeError("'<' not supported between instances of 'str' and 'NoneType'")])
+def test_a_killed_atlas_keeps_the_last_good_body_and_backs_off(world, tmp_path, failure):
+    """Orion, PR #5991 review 1 Q6: one bad entry can kill the whole body map (issue #4596's shape)."""
+    ticker = _ticker(tmp_path)
+    good = asyncio.run(ticker.tick_once())
+    world["atlas"] = failure
+    bad = asyncio.run(ticker.tick_once())
+    assert bad.status == "unread" and "live atlas" in bad.detail
+    assert bad.atlas is not None and bad.atlas_as_of == good.atlas_as_of  # not current, and it says from when
+    assert ticker._needs_refresh() is False  # no new 200 s rebuild right away
+    path = tmp_path / "body_lens" / "atlas_latest.json"
+    raw = json.loads(path.read_text())
+    raw["written_at"] = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()
+    path.write_text(json.dumps(raw))
+    assert ticker._needs_refresh() is True
+
+
+def test_the_loop_ticks_when_needed_survives_an_error_and_stops(world, tmp_path, monkeypatch):
+    ticker = _ticker(tmp_path)
+    waits = []
+
+    async def go():
+        stop = asyncio.Event()
+        real = asyncio.wait_for
+
+        async def no_wait(aw, timeout):
+            waits.append(timeout)
+            if len(waits) == 1:
+                monkeypatch.setattr(ticker, "tick_once", real_tick)  # the second pass runs the real tick
+                aw.close()
+                raise asyncio.TimeoutError
+            stop.set()
+            return await real(aw, 1)
+
+        real_tick = ticker.tick_once
+
+        async def boom():
+            raise RuntimeError("first pass fails")
+
+        monkeypatch.setattr(ticker, "tick_once", boom)
+        monkeypatch.setattr(bv.asyncio, "wait_for", no_wait)
+        await ticker.run_forever(stop)
+
+    asyncio.run(go())
+    assert len(waits) == 2 and waits[0] == 600.0
+    assert world["reads"] == 1 and ticker.last_status == "ok"

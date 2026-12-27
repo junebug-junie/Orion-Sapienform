@@ -55,9 +55,17 @@ DREAM_JUDGE_STORE = "services/orion-durable-runs/app/dream_day_store.py"
 # (services/orion-recall/app/worker.py) does not name a ledger file, so it is not a reader here.
 SELF_LEDGER_READER = "services/orion-recall/app/self_ledger.py"
 SELF_LEDGER_WORKER = "services/orion-recall/app/worker.py"
-# Schema-skew discovery names the organ-name and organ-id models so the live
+# Schema-skew discovery names the organ-name, organ-id and body-snapshot models so the live
 # skew check knows their writer. It does not open the ledger files.
 SKEW_WRITER_REGISTRY = "orion/schema_skew_discovery.py"
+# The sixth named exception, for the body lens cache ONLY (PR #5991): ``orion/body_atlas/cache.py`` opens the body
+# snapshots and the organ-id ledger and copies ids, members and statuses into a file Hub draws. It names no ledger to its
+# caller, so before this entry any module could have read the two ledgers by calling it. The durable-runs ticker is the
+# one caller outside the atlas and dig. Hub reads the file with ``cache_read.py``, which opens nothing else
+# (test_what_hub_imports_from_the_atlas_opens_no_ledger below).
+BODY_LENS_WRITER = "services/orion-durable-runs/app/body_voyage.py"
+BODY_LENS_READ_SIDE = ("orion/body_atlas/cache_read.py", "orion/body_atlas/lenses.py", "orion/body_atlas/voyage.py")
+HUB_BODY_ROUTES = "services/orion-hub/scripts/body_voyage_routes.py"
 # Ledgers the recall reader is allowed to open. A glob of the directory is not on this list.
 SELF_LEDGER_NAMES = (
     "organ_names.jsonl",
@@ -129,8 +137,9 @@ def test_only_the_atlas_and_dig_read_the_reminiscence_ledgers():
     assert DREAM_JUDGE_READER in hits
     assert LETTER_READER in hits
     assert SELF_LEDGER_READER in hits
+    assert SKEW_WRITER_REGISTRY in hits  # names the snapshot model's writer; opens no file
     assert [h for h in hits if not h.startswith(ALLOWED) and h not in (
-        REMINISCENCE_READER, DREAM_JUDGE_READER, LETTER_READER, SELF_LEDGER_READER)] == []
+        REMINISCENCE_READER, DREAM_JUDGE_READER, LETTER_READER, SELF_LEDGER_READER, SKEW_WRITER_REGISTRY)] == []
 
 
 def test_only_the_atlas_and_dig_read_the_pr_review_briefs_ledger():
@@ -144,7 +153,8 @@ def test_only_the_atlas_and_dig_read_the_pr_review_briefs_ledger():
     assert [h for h in hits if not h.startswith(ALLOWED) and h not in (REVIEW_BRIEF_WRITER, SELF_LEDGER_READER)] == []
 
 
-LEDGER_MODULES = ("names", "claims", "field_notes", "portrait", "reminiscence", "organ_ids", "review_briefs")  # orion.body_atlas.<module> reads a self ledger
+LEDGER_MODULES = ("names", "claims", "field_notes", "portrait", "reminiscence", "organ_ids", "review_briefs",
+                  "cache")  # orion.body_atlas.<module> reads a self ledger
 
 
 def _ledger_imports(tree) -> list[str]:
@@ -186,11 +196,28 @@ def test_no_module_outside_the_atlas_and_dig_imports_a_ledger_module_in_any_form
             found = [m for m in found if m not in ("review_briefs", "orion.body_atlas.review_briefs")]
         if rel in (REMINISCENCE_READER, DREAM_JUDGE_READER, LETTER_READER):  # may import reminiscence, nothing else of the ledgers
             found = [m for m in found if m not in ("reminiscence", "orion.body_atlas.reminiscence")]
+        if rel == BODY_LENS_WRITER:  # may import the cache writer, and no ledger module itself
+            found = [m for m in found if m not in ("cache", "orion.body_atlas.cache")]
         if rel == SELF_LEDGER_READER:  # issue #4546: may import every named self-ledger module, and nothing else
             found = [m for m in found if m not in LEDGER_MODULES and m not in {f"orion.body_atlas.{m}" for m in LEDGER_MODULES}]
         if found:
             bad.append(rel)
     assert bad == []
+
+
+def test_what_hub_imports_from_the_atlas_opens_no_ledger():
+    """The modules behind Hub's Body routes take types from the ledger modules, never a function that opens one."""
+    import ast
+
+    opens = {"load", "load_bodies", "load_gaps", "load_organ_ids", "append", "carry", "write_cache", "read_history"}
+    for rel in (*BODY_LENS_READ_SIDE, HUB_BODY_ROUTES):
+        tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
+        taken = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("orion.body_atlas")
+                 for a in n.names}
+        assert taken, rel  # the check really looked at an import
+        assert not taken & (opens | set(LEDGER_MODULES)), rel
+    ticker = ast.parse((_REPO / BODY_LENS_WRITER).read_text(encoding="utf-8"))
+    assert _ledger_imports(ticker) == ["orion.body_atlas.cache"]  # the exception is real, and it is the only one
 
 
 def test_the_field_note_writer_never_hands_back_note_text():
@@ -281,6 +308,8 @@ def test_the_ast_check_sees_every_import_form():
     assert _ledger_imports(ast.parse("from orion.body_atlas import field_notes as fn"))
     assert _ledger_imports(ast.parse("from orion.body_atlas import portrait"))
     assert _ledger_imports(ast.parse("from orion.body_atlas import reminiscence as rm"))
+    assert _ledger_imports(ast.parse("from orion.body_atlas.cache import write_cache"))
+    assert not _ledger_imports(ast.parse("from orion.body_atlas.cache_read import read_cache_why"))
     assert not _ledger_imports(ast.parse("from orion.body_atlas import capacities"))
 
 

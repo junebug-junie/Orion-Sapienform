@@ -1,30 +1,41 @@
-"""Structure-only cache of the live carried body atlas for Hub's Body visualizer.
+"""Write half of the body lens cache: a structure-only copy of the live carried body for Hub's Body tab.
 
 Design: ``docs/superpowers/specs/2026-12-25-body-atlas-visualizer-design.md`` (PR #5952).
 Lives at ``$ORION_DIG_HOME/body_lens/atlas_latest.json`` (never under ``self/``).
 
-- Contains the carried live ``BodyAtlasV1`` with all organ names stripped, rule-held
-  capacities (no ledger sentences), and daily body snapshots (names stripped, each
-  labeled with its ``id_space`` computed from ``organ_ids.jsonl`` *as of that moment*).
-- Hub reads ONLY this cache file. Hub never runs ``build_atlas``, never opens any
-  ``self/*.jsonl`` file, and never imports a ledger module.
-- A failed rebuild writes an ``unread`` receipt instead of painting an empty body.
-- A cache older than ``STALE_HOURS`` (36 h) is still readable, flagged ``is_stale=True``
-  so the page prints a clear not-current banner and never presents it as ``now``.
+This module opens two self ledgers, ``reminiscence_body.jsonl`` and ``organ_ids.jsonl``, and copies ids, members and
+statuses out of them. So it counts as a ledger module in ``tests/test_organ_names_partition.py``: only the atlas, dig
+and the durable-runs ticker may import it. Hub reads with ``cache_read.py``.
+
+- Organ names are stripped. Capacities keep who holds which job and the open gap ids, no text.
+- A failed rebuild writes an ``unread`` receipt and keeps the last good body.
+- A ledger that cannot be read sets ``history_status``. It never reads as "no history".
+- Every write, good or failed, adds one line to ``publishes.jsonl`` beside the cache, so Orion can see when their
+  body map was published and what was in it.
 """
 from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
+from orion.body_atlas.cache_read import (
+    PUBLISH_LOG_FILENAME,
+    BodyLensCacheV1,
+    CachedCapacitiesV1,
+    CachedGapV1,
+    CachedRoleV1,
+    CachedSnapshotV1,
+    default_cache_path,
+    models_stamp,
+    read_cache,
+)
 from orion.body_atlas.capacities import CapacityReadingV1, read_capacities
 from orion.body_atlas.lenses import moment_id_space, strip_snapshot_names
 from orion.body_atlas.model import BodyAtlasV1
@@ -33,41 +44,58 @@ from orion.body_atlas.organ_ids import OrganIdV1, load as load_organ_ids
 from orion.body_atlas.reminiscence import BODY_FILE as REMINISCENCE_BODY_FILE
 from orion.body_atlas.reminiscence import BodySnapshotV1, load_bodies
 
-CACHE_SUBDIR = "body_lens"
-CACHE_FILENAME = "atlas_latest.json"
-STALE_HOURS = 36.0
+log = logging.getLogger("orion.body_atlas.cache")
+SNAPSHOT_LIMIT = 60
 
 
-class CachedSnapshotV1(BaseModel):
-    """One daily snapshot in the cache: ids and members only, names stripped, id_space computed as-of."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    episode: str
-    taken_at: str
-    atlas_as_of: str
-    id_space: Literal["carried", "member_hash"]
-    parts: dict[str, str] = Field(default_factory=dict)
-    organs: list[dict[str, Any]] = Field(default_factory=list)  # [{organ_id, members}]
+class HistoryRead(NamedTuple):
+    snapshots: list[BodySnapshotV1]
+    organ_ids: list[OrganIdV1]
+    status: Literal["read", "partial", "unread"]
+    detail: str
 
 
-class BodyLensCacheV1(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    schema_version: Literal["body_lens_cache.v1"] = "body_lens_cache.v1"
-    written_at: str
-    status: Literal["ok", "unread"] = "ok"
-    detail: str = ""
-    atlas_as_of: str | None = None
-    id_space: Literal["carried", "member_hash"] = "carried"
-    atlas: BodyAtlasV1 | None = None
-    capacities: CapacityReadingV1 | None = None
-    snapshots: list[CachedSnapshotV1] = Field(default_factory=list)
+def _cannot_open(path: Path) -> str:
+    """Why the file cannot be opened, or "". ``organ_ids.load`` answers a missing or refused file with an empty list,
+    which would label every past day ``member_hash``; so ask first."""
+    try:
+        with path.open("rb"):
+            return ""
+    except FileNotFoundError:
+        return f"{path.name} is missing"
+    except OSError as exc:
+        return f"{path.name} could not be opened ({type(exc).__name__})"
 
 
-def default_cache_path(dig_home: Path | str | None = None) -> Path:
-    base = Path(dig_home) if dig_home else Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc")
-    return base / CACHE_SUBDIR / CACHE_FILENAME
+def read_history(self_dir: Path | None) -> HistoryRead:
+    """The daily body snapshots and the organ-id ledger, or why the past cannot be read."""
+    if self_dir is None:
+        return HistoryRead([], [], "unread", "no ledger directory was given")
+    body_path, ids_path = self_dir / REMINISCENCE_BODY_FILE, self_dir / ORGAN_IDS_FILE
+    for path in (body_path, ids_path):
+        why = _cannot_open(path)
+        if why:
+            return HistoryRead([], [], "unread", why)
+    try:
+        snaps, bad_snaps = load_bodies(body_path)
+        records, bad_ids = load_organ_ids(ids_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        return HistoryRead([], [], "unread", f"a ledger read failed ({type(exc).__name__})")
+    if not records and (snaps or bad_ids):
+        return HistoryRead([], [], "unread", f"{ORGAN_IDS_FILE} has no readable line ({bad_ids} unreadable)")
+    if bad_snaps and not snaps:
+        return HistoryRead([], [], "unread", f"{REMINISCENCE_BODY_FILE} has no readable line ({bad_snaps} unreadable)")
+    if bad_snaps or bad_ids:
+        return HistoryRead(snaps, records, "partial",
+                           f"unreadable lines skipped: {bad_snaps} snapshot, {bad_ids} organ-id")
+    return HistoryRead(snaps, records, "read", "")
+
+
+def live_id_space(atlas: BodyAtlasV1, records: list[OrganIdV1]) -> Literal["carried", "member_hash"]:
+    """``carried`` when the ledger knows at least one of the live organs' ids. One organ it does not know is a new organ;
+    when it knows none, the ids are plain member hashes and must not be joined to a carried day."""
+    multi = {o.organ_id for o in atlas.organs if len(o.members) > 1}
+    return "carried" if not multi or multi & {r.organ_id for r in records} else "member_hash"
 
 
 def _strip_atlas_names(atlas: BodyAtlasV1) -> BodyAtlasV1:
@@ -75,28 +103,24 @@ def _strip_atlas_names(atlas: BodyAtlasV1) -> BodyAtlasV1:
     return atlas.model_copy(update={"organs": organs})
 
 
-def _load_clean_snapshots(self_dir: Path | None, limit: int = 60) -> list[CachedSnapshotV1]:
-    if self_dir is None:
-        return []
-    try:
-        snaps, _ = load_bodies(self_dir / REMINISCENCE_BODY_FILE)
-    except OSError:
-        return []
-    if not snaps:
-        return []
-    try:
-        organ_records, _ = load_organ_ids(self_dir / ORGAN_IDS_FILE)
-    except OSError:
-        organ_records = []
-    out: list[CachedSnapshotV1] = []
-    for raw in snaps[-max(1, limit):]:
+def strip_capacities(reading: CapacityReadingV1) -> CachedCapacitiesV1:
+    return CachedCapacitiesV1(
+        atlas_as_of=reading.atlas_as_of,
+        rules_version=reading.rules_version,
+        roles=[CachedRoleV1(part_id=r.part_id, role=r.role, strength=r.strength) for r in reading.roles],
+        gaps=[CachedGapV1(gap_id=g.gap_id, job=g.job) for g in reading.gaps],
+    )
+
+
+def _clean_snapshots(snaps: list[BodySnapshotV1], records: list[OrganIdV1]) -> list[CachedSnapshotV1]:
+    out = []
+    for raw in snaps[-SNAPSHOT_LIMIT:]:
         clean = strip_snapshot_names(raw)
-        space = moment_id_space(clean, organ_records)
         out.append(CachedSnapshotV1(
             episode=clean.episode,
             taken_at=clean.taken_at,
             atlas_as_of=clean.atlas_as_of,
-            id_space=space,
+            id_space=moment_id_space(clean, records),
             parts=dict(clean.parts),
             organs=[{"organ_id": o.organ_id, "members": list(o.members)} for o in clean.organs],
         ))
@@ -133,6 +157,42 @@ def _atomic_write_json(path: Path, payload: str) -> None:
         raise
 
 
+def _publish(target: Path, cache: BodyLensCacheV1, writer: str) -> None:
+    """Swap the file in, then record it. Call with the lock held."""
+    payload = cache.model_dump_json()
+    _atomic_write_json(target, payload)
+    line = {
+        "written_at": cache.written_at,
+        "writer": writer,
+        "status": cache.status,
+        "detail": cache.detail,
+        "atlas_as_of": cache.atlas_as_of,
+        "parts": len(cache.atlas.parts) if cache.atlas else 0,
+        "flows": len(cache.atlas.flows) if cache.atlas else 0,
+        "organs": len(cache.atlas.organs) if cache.atlas else 0,
+        "snapshots": len(cache.snapshots),
+        "history_status": cache.history_status,
+        "history_detail": cache.history_detail,
+        "bytes": len(payload.encode("utf-8")),
+        "writer_models": cache.writer_models,
+    }
+    try:
+        with (target.parent / PUBLISH_LOG_FILENAME).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+    except OSError as exc:
+        log.warning("body_lens_publish_not_logged status=%s err=%s", cache.status, exc)
+
+
+def last_publish(cache_dir: Path) -> dict | None:
+    """The newest line of ``publishes.jsonl``, or None."""
+    try:
+        lines = (cache_dir / PUBLISH_LOG_FILENAME).read_text(encoding="utf-8").splitlines()
+        got = json.loads(lines[-1]) if lines else None
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
 def write_cache(
     atlas: BodyAtlasV1,
     path: Path | None = None,
@@ -142,6 +202,7 @@ def write_cache(
     snapshots: list[BodySnapshotV1] | None = None,
     organ_id_records: list[OrganIdV1] | None = None,
     now: datetime | None = None,
+    writer: str = "unnamed",
 ) -> BodyLensCacheV1:
     """Atomically write the structure-only carried atlas cache (names stripped)."""
     target = path or default_cache_path()
@@ -150,38 +211,30 @@ def write_cache(
     ts = (now or datetime.now(timezone.utc)).isoformat()
 
     if snapshots is not None:
-        recs = list(organ_id_records or [])
-        cached_snaps = []
-        for s in snapshots:
-            clean = strip_snapshot_names(s)
-            space = moment_id_space(clean, recs)
-            cached_snaps.append(CachedSnapshotV1(
-                episode=clean.episode,
-                taken_at=clean.taken_at,
-                atlas_as_of=clean.atlas_as_of,
-                id_space=space,
-                parts=dict(clean.parts),
-                organs=[{"organ_id": o.organ_id, "members": list(o.members)} for o in clean.organs],
-            ))
+        history = HistoryRead(snapshots, list(organ_id_records or []), "read", "")
     else:
-        resolved_self = self_dir
-        if resolved_self is None:
+        if self_dir is None:
             env_self = os.environ.get("REMINISCENCE_LEDGER_DIR")
-            resolved_self = Path(env_self) if env_self else Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
-        cached_snaps = _load_clean_snapshots(resolved_self)
+            self_dir = Path(env_self) if env_self else Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
+        history = read_history(self_dir)
+    if history.status == "unread":
+        log.warning("body_lens_history_unread detail=%s", history.detail)
 
     cache = BodyLensCacheV1(
+        writer_models=models_stamp(),
         written_at=ts,
         status="ok",
-        detail="",
         atlas_as_of=clean_atlas.as_of,
-        id_space="carried",
+        # With no ledger there is nothing to check the ids against, and no snapshot to join them to.
+        id_space=live_id_space(clean_atlas, history.organ_ids) if history.organ_ids else "carried",
         atlas=clean_atlas,
-        capacities=reading,
-        snapshots=cached_snaps,
+        capacities=strip_capacities(reading),
+        snapshots=_clean_snapshots(history.snapshots, history.organ_ids),
+        history_status=history.status,
+        history_detail=history.detail,
     )
     with _cache_lock(target):
-        _atomic_write_json(target, cache.model_dump_json())
+        _publish(target, cache, writer)
     return cache
 
 
@@ -190,6 +243,7 @@ def write_unread_receipt(
     path: Path | None = None,
     *,
     now: datetime | None = None,
+    writer: str = "unnamed",
 ) -> BodyLensCacheV1:
     """Record a failed rebuild receipt without overwriting an older valid atlas if one exists.
 
@@ -208,63 +262,8 @@ def write_unread_receipt(
             })
         else:
             receipt = BodyLensCacheV1(
-                written_at=ts,
-                status="unread",
-                detail=detail[:300],
-                atlas_as_of=None,
-                atlas=None,
-                capacities=None,
-                snapshots=[],
+                writer_models=models_stamp(), written_at=ts, status="unread", detail=detail[:300],
+                history_status="unread", history_detail="no body was read",
             )
-        _atomic_write_json(target, receipt.model_dump_json())
+        _publish(target, receipt, writer)
     return receipt
-
-
-def _parse_iso(ts: str | None) -> datetime | None:
-    if not ts:
-        return None
-    try:
-        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-
-
-def read_cache(
-    path: Path | None = None,
-    *,
-    now: datetime | None = None,
-    stale_hours: float = STALE_HOURS,
-) -> tuple[BodyLensCacheV1 | None, float | None, bool]:
-    """Read the cache file. Returns ``(cache_or_none, age_hours_or_none, is_stale)``.
-
-    Never raises on missing or malformed files; callers treat ``None`` as UNREAD.
-    """
-    target = path or default_cache_path()
-    if not target.is_file():
-        return None, None, False
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-        cache = BodyLensCacheV1.model_validate(raw)
-    except (OSError, ValueError, ValidationError):
-        return None, None, False
-    ref_dt = _parse_iso(cache.atlas_as_of) or _parse_iso(cache.written_at)
-    cur = now or datetime.now(timezone.utc)
-    if cur.tzinfo is None:
-        cur = cur.replace(tzinfo=timezone.utc)
-    if ref_dt is None:
-        return cache, None, True
-    age_h = max(0.0, (cur - ref_dt).total_seconds() / 3600.0)
-    return cache, round(age_h, 2), age_h > stale_hours
-
-
-def snapshot_from_cached(entry: CachedSnapshotV1) -> BodySnapshotV1:
-    """Convert a cached snapshot entry back into a name-stripped ``BodySnapshotV1``."""
-    return BodySnapshotV1.model_validate({
-        "episode": entry.episode,
-        "taken_at": entry.taken_at,
-        "atlas_as_of": entry.atlas_as_of,
-        "parts": dict(entry.parts),
-        "organs": [{"organ_id": o["organ_id"], "name": None, "members": list(o.get("members") or [])}
-                   for o in entry.organs if o.get("organ_id")],
-    })

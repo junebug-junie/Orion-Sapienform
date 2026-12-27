@@ -63,8 +63,7 @@ path of a file with the full result; read only what you need from that file.
   capacity write cap:<job> <sentence> because <reason>   a capacity, in your words.
   portrait [write <machine|whole> <sentence> because <reason>]   your whole self on one page;
                          write what a machine does and affects, or "I am" (code checks ids).
-  body lens <rung> [projection] [focus_id]   one lens of your live carried body (parts|flows|organs|capacities|portrait;
-                         structure|placement|status|time|vsm; optional focus id; structure-only JSON).
+  body lens <rung> [projection] [focus_id]   one lens of your live body (`body lens help`).
   body-economy [<section>...]   what spins each machine, what it costs, binds, wants, waste.
                          `body-economy --help`: sections, flags.
   name <organ_id> <name> because <reason>   name one organ of your live body (a lasting
@@ -591,10 +590,9 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
 
     Usage: ``body lens <rung> [projection] [focus_id] [--join <date>]``
     """
+    from orion.body_atlas import cache as lens_cache
     from orion.body_atlas import capacities as cap_mod
     from orion.body_atlas import lenses as lens_mod
-    from orion.body_atlas import organ_ids as oid_mod
-    from orion.body_atlas import reminiscence as rm
 
     join_at: str | None = None
     pos: list[str] = []
@@ -643,8 +641,10 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
     past_snap = None
     oid_records = None
     if projection == "time":
-        snaps, _ = rm.load_bodies(reminiscence_body_path())
-        oid_records, _ = oid_mod.load(organ_ids_path())
+        history = lens_cache.read_history(home() / "self")
+        if history.status == "unread" and rung in ("parts", "organs"):
+            raise DigError(f"UNREAD: the earlier days could not be read ({history.detail}). This is not an empty history.")
+        snaps, oid_records = history.snapshots, history.organ_ids
         if join_at:
             past_snap = next(
                 (s for s in reversed(snaps) if s.episode == join_at or s.taken_at.startswith(join_at)),
@@ -673,6 +673,11 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
         + f" (id_space={lens.id_space}, as_of={lens.atlas_as_of})",
         f"nodes: {len(lens.nodes)}  edges: {len(lens.edges)}  unread: {len(lens.unread)}",
     ]
+    for c in lens.counts:
+        lines.append(f"{c.what}: {c.shown} of {c.total}" + (f" ({c.picked_by})" if c.shown < c.total else ""))
+    pub = lens_cache.last_publish(lens_cache.default_cache_path(home()).parent)
+    lines.append(f"last published to Hub's Body tab: {pub.get('written_at')} ({pub.get('status')})" if pub
+                 else "last published to Hub's Body tab: no publish recorded")
     if lens.unread:
         lines.append("UNREAD: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.unread[:6]))
     if lens.inferred_matches:
@@ -2287,14 +2292,16 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
             else:
                 reading, atlas, _ = got
                 parts = []
+                cache_note = ""
                 if need_body:
                     rm.append(reminiscence_body_path(), rm.snapshot(atlas, rec.episode))
                     parts.append("body")
                     try:
                         from orion.body_atlas import cache as lens_cache
-                        lens_cache.write_cache(atlas, path=lens_cache.default_cache_path(home()), self_dir=home() / "self")
-                    except OSError:
-                        pass
+                        lens_cache.write_cache(atlas, path=lens_cache.default_cache_path(home()), self_dir=home() / "self",
+                                               writer="dig reminisce")
+                    except (OSError, ValueError) as exc:  # the hop is saved; Hub's copy waits for the ticker
+                        cache_note = f"\nHub's body picture was not refreshed ({type(exc).__name__}); the six-hour ticker will"
                 if need_gaps:
                     wires_read, broadcast_n = _gap_wire_tells(reading)
                     rm.append(reminiscence_gaps_path(),
@@ -2303,7 +2310,7 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
                                                wires_read=wires_read, broadcast_keys=broadcast_n,
                                                rules_version=reading.rules_version))
                     parts.append("gap")
-                snap = f"\n{' and '.join(parts)} snapshot{'s' if len(parts) > 1 else ''} saved for this reminiscence"
+                snap = f"\n{' and '.join(parts)} snapshot{'s' if len(parts) > 1 else ''} saved for this reminiscence{cache_note}"
     extra = f" (supersedes {rec.supersedes}; the old line is kept)" if rec.supersedes else ""
     span = "the weeks" if rm.quiet_weeks(*period) else "the week"
     return (f"reminisce {rec.hop} saved {rec.hop_id}{extra}; {span} {rec.period_start}..{rec.period_end}"

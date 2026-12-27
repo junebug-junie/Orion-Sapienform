@@ -9,24 +9,20 @@ membership → members → part flows → organs placement → time/4D.
 """
 from __future__ import annotations
 
-import os
-from pathlib import Path
 from typing import Any
 
+from orion.body_atlas.cache_read import CachedCapacitiesV1
 from orion.body_atlas.capacities import CapacityReadingV1, read_capacities
 from orion.body_atlas.lenses import (
     CAP_IDS,
     CARRIED_CUTOVER_DATE,
     JOB_TO_CAP,
+    CountV1,
     flow_id,
     jaccard,
-    moment_id_space,
 )
 from orion.body_atlas.model import BodyAtlasV1, OrganV1, PartV1
 from orion.body_atlas.names import CARRY_MIN_OVERLAP
-from orion.body_atlas.organ_ids import LEDGER_FILE as ORGAN_IDS_FILE
-from orion.body_atlas.organ_ids import OrganIdV1, load as load_organ_ids
-from orion.body_atlas.reminiscence import load_bodies
 
 MEMBER_DRAW_CAP = 24
 FLOW_DRAW_CAP = 12
@@ -92,7 +88,7 @@ def _edge(source: str, target: str, relation: str, weight: float = 1.0) -> dict[
     }
 
 
-def _s2_holder(reading: CapacityReadingV1, atlas: BodyAtlasV1) -> str | None:
+def _s2_holder(reading: CapacityReadingV1 | CachedCapacitiesV1, atlas: BodyAtlasV1) -> str | None:
     rules = [r.part_id for r in reading.roles if r.role == "S2" and r.strength == "rule"]
     if rules:
         return rules[0]
@@ -165,7 +161,12 @@ def _frame(n: int, title: str, rung: str, projection: str, *, focus_id: str | No
     return out
 
 
-def _holders_by_cap(reading: CapacityReadingV1) -> dict[str, list[str]]:
+def _count(what: str, shown: int, total: int, picked_by: str = "") -> dict[str, Any]:
+    """How much of the body a frame holds, and the rule that picked it (``lenses.CountV1``)."""
+    return CountV1(what=what, shown=shown, total=total, picked_by=picked_by).model_dump()
+
+
+def _holders_by_cap(reading: CapacityReadingV1 | CachedCapacitiesV1) -> dict[str, list[str]]:
     held: dict[str, list[str]] = {cap: [] for cap in CAP_IDS}
     for role in reading.roles:
         cap = JOB_TO_CAP.get(role.role)
@@ -191,7 +192,7 @@ def _host_counts(atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> dict[str, tupl
 def build_voyage(
     atlas: BodyAtlasV1 | dict[str, Any],
     *,
-    reading: CapacityReadingV1 | None = None,
+    reading: CapacityReadingV1 | CachedCapacitiesV1 | None = None,
     snapshot: dict[str, Any] | None = None,
     snapshots: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -233,6 +234,7 @@ def build_voyage(
         nodes=portrait_nodes, edges=[],
         note="Hosts are rooms. Hosts never join organs.",
         unread=unread,
+        extra={"counts": [_count("hosts", len(hosts), len(hosts))]},
     )]
 
     # 2. Capacities / VSM: cap ids and holder parts. A capacity cites parts, never an organ.
@@ -253,11 +255,13 @@ def build_voyage(
         if node["id"] not in seen:
             seen.add(node["id"])
             uniq_nodes.append(node)
+    all_holders = {h for hs in holders.values() for h in hs}
     frames.append(_frame(
         2, "Capacity", "capacities", "vsm", focus_id="cap:s2",
         nodes=uniq_nodes, edges=cap_edges,
         note="A capacity cites holder parts, never an organ.",
         unread=unread,
+        extra={"counts": [_count("holding parts", len(all_holders), len(all_holders))]},
     ))
 
     # 3. Holding part on its host.
@@ -279,11 +283,14 @@ def build_voyage(
         nodes=hold_nodes, edges=hold_edges,
         note="Placement is a separate axis from organ membership.",
         unread=unread,
+        extra={"counts": [_count("coordination (S2) holders", 1, len(holders["cap:s2"]), "a rule result first")]
+               if holders["cap:s2"] and hold_nodes else []},
     ))
 
     # 4. Organ reached by membership. Hosts stay outside.
     mem_nodes = []
     mem_edges = []
+    mem_counts = []
     if organ:
         non_hosts = [m for m in organ.members if m in parts and parts[m].kind != "host"]
         ordered = []
@@ -295,6 +302,8 @@ def build_voyage(
             if m not in ordered:
                 ordered.append(m)
         shown = ordered[:6]
+        mem_counts = [_count("members", len(shown), len(organ.members), "hub, then the S2 holder, then strongest first"),
+                      _count("hosts", sum(1 for h in hosts if h.status == "live"), len(hosts), "live ones")]
         mem_nodes.append(_node(organ.organ_id, kind="organ", rung="organs", cites=list(organ.members),
                                facts={"member_count": len(organ.members), "hub": organ.hub,
                                       "member_hash": organ.member_hash}))
@@ -312,11 +321,13 @@ def build_voyage(
         nodes=mem_nodes, edges=mem_edges,
         note="There is no capacity-to-organ cite. The next step is atlas membership.",
         unread=unread,
+        extra={"counts": mem_counts},
     ))
 
     # 5. Organ members as parts. Transient parts stay off the default lens.
     member_nodes = []
     member_edges = []
+    member_counts = []
     if organ:
         visible = []
         for mid in organ.members:
@@ -342,18 +353,24 @@ def build_voyage(
         intra.sort(key=lambda f: (-f.weight, f.source, f.target, f.relation))
         for f in intra[:32]:
             member_edges.append(_edge(f.source, f.target, f.relation, f.weight))
+        member_counts = [
+            _count("members", len(member_nodes), len(organ.members),
+                   "hub and S2 holder, then live ones by id, plus a few dim ones; transient left out"),
+            _count("flows between them", len(member_edges), len(intra), "highest weight"),
+        ]
     frames.append(_frame(
         5, "Members", "parts", "status", focus_id=organ.organ_id if organ else None,
         nodes=member_nodes, edges=member_edges,
         note="Default parts lens hides transient parts. Live is brighter; dormant and declared_only are dimmer.",
         unread=unread,
         extra={"member_total": len(organ.members) if organ else 0,
-               "drawn": len(member_nodes)},
+               "drawn": len(member_nodes), "counts": member_counts},
     ))
 
     # 6. One part's flows.
     flow_nodes = []
     flow_edges = []
+    related: list[Any] = []
     if holder:
         related = [f for f in atlas.flows if f.source == holder or f.target == holder]
         related.sort(key=lambda f: (-f.weight, f.source, f.target, f.relation))
@@ -377,7 +394,8 @@ def build_voyage(
         nodes=flow_nodes, edges=flow_edges,
         note="Flows are directed paths. UNREAD sources are missing, not empty.",
         unread=unread,
-        extra={"flow_total": sum(1 for f in atlas.flows if holder and (f.source == holder or f.target == holder))},
+        extra={"flow_total": len(related),
+               "counts": [_count("flows", len(flow_edges), len(related), "highest weight")]},
     ))
 
     # 7. Organs above host rooms.
@@ -401,7 +419,9 @@ def build_voyage(
         nodes=place_nodes, edges=place_edges,
         note="Organs are clusters. Hosts sit on a second layer.",
         unread=unread,
-        extra={"organ_total": len(atlas.organs), "modularity": atlas.stats.modularity},
+        extra={"organ_total": len(atlas.organs), "modularity": atlas.stats.modularity,
+               "counts": [_count("organs", min(len(ranked), ORGAN_DRAW_CAP), len(ranked), "largest first"),
+                          _count("hosts", len(hosts), len(hosts))]},
     ))
 
     # 8. Time: join by carried id. Snapshot names stay stripped.
@@ -591,42 +611,3 @@ def build_voyage(
             for p in atlas.parts
         ),
     }
-
-
-def _self_dir() -> Path:
-    ledger = os.environ.get("REMINISCENCE_LEDGER_DIR")
-    if ledger:
-        return Path(ledger)
-    return Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
-
-
-def recent_snapshot_ids(limit: int = 14) -> list[dict[str, Any]]:
-    """Recent daily body snapshots as ids, members, and as-of ``id_space``. Names stay out."""
-    sdir = _self_dir()
-    try:
-        snaps, _skipped = load_bodies(sdir / "reminiscence_body.jsonl")
-    except OSError:
-        return []
-    if not snaps:
-        return []
-    try:
-        organ_records: list[OrganIdV1] = load_organ_ids(sdir / ORGAN_IDS_FILE)[0]
-    except OSError:
-        organ_records = []
-    return [
-        {
-            "episode": snap.episode,
-            "taken_at": snap.taken_at,
-            "atlas_as_of": snap.atlas_as_of,
-            "id_space": moment_id_space(snap, organ_records),
-            "parts": dict(snap.parts),
-            "organs": [{"organ_id": o.organ_id, "members": list(o.members)} for o in snap.organs],
-        }
-        for snap in snaps[-max(1, limit):]
-    ]
-
-
-def latest_snapshot_ids() -> dict[str, Any] | None:
-    """Newest daily body snapshot as ids and members. Names stay out. Missing is None."""
-    recent = recent_snapshot_ids(limit=1)
-    return recent[-1] if recent else None

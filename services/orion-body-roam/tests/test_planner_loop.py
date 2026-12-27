@@ -21,6 +21,7 @@ from orion.schemas.physical_body_roam import (
     PhysicalBodyRoamRequestV1,
     PhysicalBodyRoamSegmentV1,
     PhysicalBodyRoamStatusV1,
+    PhysicalBodyRoamSteerV1,
 )
 
 T0 = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
@@ -264,6 +265,46 @@ def test_the_choice_that_led_into_the_trouble_is_marked_not_the_newest_one():
     first, second = run(go())
     assert first == ["right (got stuck)", "left"]
     assert second == ["right (got stuck)", "left (got stuck)", "ahead"]
+
+
+def test_a_slow_stall_marks_the_choice_it_began_under():
+    """The Pi tries two faster speeds before it says stuck: 5 s in which Kev chooses again."""
+    async def go():
+        rig = await started(Rig())
+        rig.world.kev_choice = "right"
+        await rig.svc.tick()
+        rig.clock.t += 1.0
+        await rig.svc.on_envelope(env(status(left=150, right=60, shift_px=3.0)))     # it drives
+        rig.clock.t += 1.0
+        await rig.svc.on_envelope(env(status(left=150, right=60, shift_px=0.1)))     # it pushes and stands still
+        rig.world.kev_choice = "left"
+        await rig.svc.tick()
+        for shift in (0.2, None, 0.0):
+            rig.clock.t += 1.0
+            await rig.svc.on_envelope(env(status(left=165, right=165, shift_px=shift)))
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1)))
+        return list(rig.svc.roam.recent_choices)
+
+    assert run(go()) == ["right (got stuck)", "left"]
+
+
+def test_a_hold_kev_asked_for_is_not_trouble():
+    async def go():
+        rig = await started(Rig())
+        held = PhysicalBodyRoamSteerV1(bias=0.0, pace="hold", received_at=T0, expires_at=T0 + timedelta(seconds=6))
+        rig.world.kev_choice = "hold"
+        await rig.svc.tick()
+        rig.clock.t += 1.0
+        await rig.svc.on_envelope(env(status(phase="holding", steer=held)))
+        rig.world.kev_choice = "left"
+        await rig.svc.tick()
+        rig.clock.t += 1.0
+        await rig.svc.on_envelope(env(status(phase="avoiding")))
+        rig.clock.t += 4.0
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1)))
+        return list(rig.svc.roam.recent_choices)
+
+    assert run(go()) == ["hold", "left (got stuck)"]
 
 
 def test_kev_names_the_detector_word_the_intent_means():

@@ -291,11 +291,17 @@ def test_a_nose_that_stays_hidden_gets_one_escape_and_then_holds():
         assert d.end is None
         phases.append(d.phase)
     assert len(state.escape_times) == 1 and phases[-1] == "holding"
-    # Floor seen again, then hidden again after driving: that is a new thing at the nose.
+    # One frame of floor is a flicker in a dark room: the car may drive on it, but not escape blind again.
     state, d = step(state, now=12.25)
+    for i in range(1, 9):
+        state, d = _nose(state, 12.25 + 0.25 * i, last_left=d.left, last_right=d.right)
+        assert (d.left, d.right, d.phase) == (0, 0, "holding")
+    # Floor for a second, then hidden again after driving: that is a new thing at the nose.
+    for i in range(5):
+        state, d = step(state, now=15.0 + 0.25 * i, last_left=d.left, last_right=d.right)
     assert d.phase == "cruising" and not state.nose_tried
     for i in range(1, 4):
-        state, d = _nose(state, 12.25 + 0.25 * i, last_left=d.left, last_right=d.right)
+        state, d = _nose(state, 16.0 + 0.25 * i, last_left=d.left, last_right=d.right)
     assert d.phase == "escaping" and len(state.escape_times) == 2
 
 

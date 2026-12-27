@@ -29,7 +29,7 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 - No driving rule uses the new sensors. That waits for real numbers from the car.
 - Nothing here has run on the car. The escape lengths are guesses from the first roams, not measurements.
 - An escape drives backwards, and nothing on the car sees behind it. It lasts at most 1.8 s backwards, and at most three are tried in a minute.
-- A dark room still looks like a thing at the nose. The car makes one escape (1.7 s) in the dark, then holds, and the roam ends `camera_blind`.
+- A dark room still looks like a thing at the nose. The car makes one escape in the dark (1.7 s, up to 3.1 s when it escaped before in the same minute), then holds, and the roam ends `camera_blind`.
 - It does not turn the head. The distance is "ahead" only while the head points straight ahead by hand.
 - It does not prove STOP or the remote with the wheels turning. That is still owed.
 
@@ -44,7 +44,7 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 
 ## Outcome moved
 
-A roam no longer ends because the nose is against something, and each roam leaves sensor data to build the next driving rules on. Shown in tests with the real firmware core. UNVERIFIED on the car.
+When the nose is against something the car now tries to back out before the roam ends, and each roam leaves sensor data to build the next driving rules on. Shown in tests with the real firmware core. UNVERIFIED on the car.
 
 ## Current architecture
 
@@ -81,8 +81,8 @@ None.
 ## Tests run
 
 ```text
-services/orion-body-runtime (real firmware core in a simulator): 441 passed
-services/orion-body-roam: 63 passed, 2 skipped (need a Postgres)
+services/orion-body-runtime (real firmware core in a simulator): 442 passed
+services/orion-body-roam: 65 passed, 2 skipped (need a Postgres)
 orion/embodiment + tests/test_body_roam_contract.py + tests/test_agents_wiki.py: 371 passed
 sql-writer body roam tests on a throwaway Postgres 15: 36 passed
   before the fixture fix: 9 failed (column "sense_trace" does not exist), 27 passed
@@ -104,11 +104,11 @@ No image was built.
 ## Review findings fixed
 
 - Finding: with the light off, the car drove blind for 7.5 of 10.5 s, and the roam was stored as `stuck`.
-  - Fix: one escape from a view with no floor, then hold. A new one only after floor was seen again.
-  - Evidence: `test_a_light_that_goes_off_costs_one_escape_and_ends_camera_blind`
+  - Fix: one escape from a view with no floor, then hold. A new one only after a full second of floor, so a flicker in a dim room does not count. In the simulator the motors now run 1.75 s after the light goes off, not 7.5 s.
+  - Evidence: `test_a_light_that_goes_off_costs_one_escape_and_ends_camera_blind`, `test_a_flicker_of_floor_in_the_dark_does_not_buy_more_blind_escapes`
 - Finding: a choice made during the trouble was called stuck instead of the one that caused it.
-  - Fix: mark the choice in force when the trouble began.
-  - Evidence: `test_the_choice_that_led_into_the_trouble_is_marked_not_the_newest_one`
+  - Fix: mark the choice in force when the trouble began, also when the car first tried faster speeds for 5 s. A hold Kev asked for is not trouble. A second look at the fixes found the last two.
+  - Evidence: `test_the_choice_that_led_into_the_trouble_is_marked_not_the_newest_one`, `test_a_slow_stall_marks_the_choice_it_began_under`, `test_a_hold_kev_asked_for_is_not_trouble`
 - Finding: the new Pi runtime would lose every segment on an old sql-writer, even with old firmware.
   - Fix: the field is left out when it is empty.
   - Evidence: `test_a_car_without_the_sensor_firmware_stores_an_empty_sense_trace`

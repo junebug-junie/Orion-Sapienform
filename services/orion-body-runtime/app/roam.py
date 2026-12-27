@@ -94,6 +94,7 @@ ESCAPES_MAX = 3             # after this many escapes ...
 ESCAPE_WINDOW_S = 60.0      # ... inside this long, the next one is not tried: the roam ends "stuck"
 NOSE_AFTER_S = 0.5          # fresh frames that show no floor this long ...
 NOSE_DROVE_S = 3.0          # ... and the motors were on this recently: something is at the nose, so escape
+FLOOR_BACK_S = 1.0          # floor in every frame this long before another such escape may be tried: a flicker is not floor
 LEARN_AFTER_S = 1.0         # a speed that shows no shift this long is too slow to move the car
 LEARN_STEP = 15             # ... so its pace floor rises by this much, up to the window's ceiling
 LEARN_MAX_STEPS = 2         # inside one roam a floor rises at most this many steps above its stored value
@@ -199,7 +200,8 @@ class Reflex:
     last_freer: int = 1                    # the freer side in the last frame that showed floor
     drove_at: Optional[float] = None       # when the motors were last on
     nose_since: Optional[float] = None     # fresh frames with no floor in them since then
-    nose_tried: bool = False               # an escape was tried from a view with no floor, and no floor was seen since
+    nose_tried: bool = False               # an escape was tried from a view with no floor; see FLOOR_BACK_S
+    floor_since: Optional[float] = None    # every frame since then showed floor
 
 
 @dataclass(frozen=True)
@@ -276,7 +278,7 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
        Then, a fresh frame that shows no floor (a thing at the nose hides it, or a flat wall fills the
        view): hold. After 0.5 s of it, if the car was driving just before, escape. Once: when no floor
        came into view during that escape it may as well be a dark room, so hold, and the driver ends the
-       roam camera_blind.
+       roam camera_blind. Another one may be tried after 1 s of floor in every frame.
     4. Motors on and the camera view still: after 1 s on open floor (or while turning in place) the
        speed is too slow to move the car, so that pace's floor rises a step. After 1.5 s: escape.
     5. Free floor ahead below the stop line -> avoid: no forward motion, turn in place toward the
@@ -289,8 +291,12 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
     ev: list[tuple[str, Any]] = []
     if seen.last_left or seen.last_right:
         state = replace(state, drove_at=now)
-    if seen.free is not None:
-        state = replace(state, nose_tried=False)
+    if seen.free is None:
+        state = replace(state, floor_since=None)
+    else:
+        floor_since = now if state.floor_since is None else state.floor_since
+        state = replace(state, floor_since=floor_since,
+                        nose_tried=state.nose_tried and now - floor_since < FLOOR_BACK_S)
     if seen.free is None and not seen.floor_hidden:
         if not (state.phase == "holding" and state.hold_why == "blind"):
             ev.append(("blind", None))

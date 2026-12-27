@@ -411,6 +411,21 @@ def test_a_light_that_goes_off_costs_one_escape_and_ends_camera_blind(rig):
     assert 0 < len(driven) <= 8, "one escape is 1.7 s, about 7 samples of motors on with no floor in view"
 
 
+def test_a_flicker_of_floor_in_the_dark_does_not_buy_more_blind_escapes(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
+    for _ in range(6):
+        rig.run(2.4)
+        rig.fake.nav_floor_seen = True
+        rig.run(0.25)
+        rig.fake.nav_floor_seen = False
+    run = rig.rt.roam.run
+    words = [e[1] for e in run.seg.events] if run is not None else [
+        e[1] for seg in assert_ended(rig, "camera_blind") for e in seg["events"]]
+    assert words.count("escape") == 1
+
+
 def test_a_nose_that_clears_between_escapes_still_ends_stuck_after_three(rig):
     rig.start_roam()
     rig.run(1.0)

@@ -545,6 +545,18 @@ async def test_continuity_leaves_out_this_turns_own_row(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_deeper_reply_tried_again_does_not_read_its_own_message_as_an_earlier_one(monkeypatch):
+    """After a Hub restart the conversation is read from the database, where her message is on the first reply's row."""
+    import scripts.chat_history_rehydrate as rehydrate_mod
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(rehydrate_mod, "fetch_recent_rows", lambda _sid, **kwargs: seen.update(kwargs) or [])
+    ci = _make_curiosity(chat_durable_enabled=True)
+    await ci._build_chat_continuity_messages(session_id="sess-1", user_message="hi", correlation_id="deep-id", first_reply_id="first-id")
+    assert (seen["exclude_correlation_id"], seen["exclude_parent_id"]) == ("deep-id", "first-id")
+
+
+@pytest.mark.asyncio
 async def test_tts_idempotency_across_same_process_and_hub_restart():
     from scripts import websocket_handler as ws
 
@@ -934,7 +946,8 @@ async def test_live_chat_never_touches_the_claims(monkeypatch):
              if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "dispatch_tts_reply"]
     # Only a durable message claims its speech.
     given = [ast.unparse(k.value) for c in calls for k in c.keywords if k.arg == "bus"]
-    assert calls and sorted(given) == ["bus", "bus if durable_frames is not None else None"]    # "bus": a resumed durable message
+    assert calls and sorted(given) == [
+        "bus", "bus if durable else None", "bus if durable_frames is not None else None"]    # "bus": a resumed durable message; "durable": the deeper turn behind a short reply
 
 
 @pytest.mark.asyncio

@@ -92,6 +92,7 @@ def _structured_output_expected(verb_name: str | None) -> bool:
         "curiosity_compactor_digest_v1",
         "memory_graph_suggest",
         "stance_react",
+        "thin_reply",
         "harness_finalize_reflect",
         "substrate.inspect",
         "substrate.summarize",

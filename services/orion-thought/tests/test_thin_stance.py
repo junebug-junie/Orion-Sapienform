@@ -1,0 +1,36 @@
+"""The thin turn's stance (orion/hub/thin_turn.py): the same prompt as the unified turn's, on the fast route, without Mind."""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from app import intent_head_start as hs
+from app.bus_listener import build_stance_react_context, run_stance_react
+from test_intent_head_start import Turn
+from test_stance_context_llm_route import _request
+from test_stance_prompt_renders_coloring import _render
+
+
+@pytest.mark.parametrize("route,mind_runs", [("quick_turn", 0), (None, 1), ("agent", 1)])
+@pytest.mark.asyncio
+async def test_only_the_thin_stance_goes_without_mind(monkeypatch, route, mind_runs):
+    turn = _turn(monkeypatch)
+    request = SimpleNamespace(correlation_id="c", session_id="s", turn_workflow="chat", llm_route=route,
+                              stance_inputs={"user_message": "hi", "utterance_origin": "juniper"})
+    await run_stance_react(request, bus=SimpleNamespace(redis=object()), cortex_client=object())
+    await asyncio.gather(*hs._RECORD_TASKS)
+    assert turn.mind == mind_runs and len(turn.stance) == 1
+
+
+def _turn(monkeypatch):
+    return Turn(monkeypatch, on=False)
+
+
+def test_the_route_changes_the_lane_and_nothing_the_model_reads():
+    """Check 0c: Orion decides from the same words on both routes, so a no at the short door is the same no."""
+    unified, thin = build_stance_react_context(_request()), build_stance_react_context(_request(llm_route="quick_turn"))
+    assert {k: v for k, v in thin.items() if k not in unified or unified[k] != v} == {"llm_route": "quick_turn"}
+    drop = {"user_message", "stance_inputs", "association"}
+    assert _render(**{k: v for k, v in thin.items() if k in drop}) == _render(**{k: v for k, v in unified.items() if k in drop})

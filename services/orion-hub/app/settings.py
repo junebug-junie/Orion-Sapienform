@@ -1342,6 +1342,15 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_DURABLE_RUNS_URL: str = Field(
         default="http://127.0.0.1:8124", alias="HUB_CURIOSITY_DURABLE_RUNS_URL"
     )
+    # Read-only path to the structure-only carried body atlas cache written by durable-runs / reminiscence
+    # (PR #5952). Must not live under self/. Hub reads only this file and never rebuilds the atlas.
+    HUB_BODY_LENS_CACHE_PATH: str = Field(
+        default="/mnt/orion-fcc/body_lens/atlas_latest.json",
+        alias="HUB_BODY_LENS_CACHE_PATH",
+    )
+    # Kill switch for the Inner Sky Body tab routes (/api/inner-sky/body-voyage, /body-lens).
+    # Set false if Hub is ever exposed beyond LAN/tailnet.
+    HUB_BODY_TAB_ENABLED: bool = Field(default=True, alias="HUB_BODY_TAB_ENABLED")
     # Temporal Self rev 4 (#2369), "curiosity gets its day": the investigate kickoff gets one
     # fact line -- curiosity runs finished today, their minutes, and how many of the earlier
     # runs it lists were today, cited [arc:<id>] -- read from orion-durable-runs at
@@ -2215,6 +2224,14 @@ class Settings(BaseSettings):
     # Sensitive turns stay judge-first in the governor regardless.
     # False restores judge-before-display for every turn.
     HUB_UNIFIED_DRAFT_FIRST_ENABLED: bool = Field(default=True, alias="HUB_UNIFIED_DRAFT_FIRST_ENABLED")
+    # The thin turn: Orion answers in seconds first (docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md).
+    # Both are off because, on Orion's own labelled turns, the live stance caught 0 of 8 waits and 4 of 7 refusals. A
+    # switch goes on when that check and its own surface's attended check pass. Off: the turn runs as Orion mode.
+    HUB_THIN_TURN_CAR_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_CAR_ENABLED")
+    HUB_THIN_TURN_DESK_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_DESK_ENABLED")
+    # Where the short path thinks and writes. orion-thought and orion-cortex-exec leave out their slow context only on
+    # this very route, so another name here makes the path slower, not different.
+    HUB_THIN_STANCE_ROUTE: str = Field(default="quick_turn", alias="HUB_THIN_STANCE_ROUTE")
     ORION_HARNESS_GOVERNOR_ENABLED: bool = Field(default=True, alias="ORION_HARNESS_GOVERNOR_ENABLED")
     # 8300, raised from 2960 on 2026-09-19 alongside the motor's own
     # HARNESS_FCC_TIMEOUT_SEC 2400 -> 7200. Finalize is now substrate 5 +

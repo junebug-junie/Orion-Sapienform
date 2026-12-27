@@ -81,7 +81,10 @@ def memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None
         return "orion"
     if prompt:
         return "juniper"
-    if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
+    if isinstance(meta, dict) and meta.get("unsolicited") is True:
+        return "orion"
+    # Orion's deeper reply behind a short one: the short reply's row holds her message (orion/hub/turn_depth.py).
+    if isinstance(meta, dict) and meta.get("turn_depth") == "thin_then_deep" and meta.get("parent_correlation_id"):
         return "orion"
     return None
 
@@ -125,6 +128,7 @@ def turn_from_row(row: Any) -> tuple[MemoryTurnPersistedV1, dict[str, Any]] | No
         created_at=row["created_at"],
         source_platform=platform,
         initiated_by=initiated_by,
+        parent_correlation_id=(client_meta or {}).get("parent_correlation_id") if not prompt and isinstance(client_meta, dict) else None,
     )
     return turn, spark_meta
 

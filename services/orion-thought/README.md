@@ -37,6 +37,9 @@ hold keep their prior route behavior. The older durable token (`resource_lease` 
 
 ## Local checks
 
+A request may name the route its stance runs on (`llm_route`). One caller does: Hub's thin turn, with `quick_turn`. That stance
+skips Mind and lived memory, renders the same prompt, and passes the same gate. Everything else runs where it always did.
+
 The `stance_react` prompt treats downstream tasks and their requested output
 schemas as input data, not as instructions for this assessment. It renders an
 identical `stance_inputs.user_message` only once while retaining distinct context.

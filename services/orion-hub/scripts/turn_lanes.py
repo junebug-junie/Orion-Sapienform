@@ -27,6 +27,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 logger = logging.getLogger("hub.turn_lanes")
 
 CHAT_LANE = "chat"
+FLUID_MODE = "fluid"
 STILL_ANSWERING_KEY = "still_answering"
 _CLIENT_TURN_ID_MAX = 64
 
@@ -52,6 +53,8 @@ def lane_for_message(data: Dict[str, Any], *, unified_enabled: bool, parallel_en
     """The lane a message runs on. Only Orion and Agent turns can leave "chat"; everything else (quick,
     story, the car, a turn whose model has no lane of its own) keeps the order it always had."""
     mode = str(data.get("mode") or "").strip().lower()
+    if mode == FLUID_MODE:
+        mode = "orion"    # the same turn, answered shortly first (orion/hub/thin_turn.py)
     if not (parallel_enabled and unified_enabled and mode in ("orion", "agent")):
         return CHAT_LANE
     try:
@@ -60,6 +63,22 @@ def lane_for_message(data: Dict[str, Any], *, unified_enabled: bool, parallel_en
         # The turn itself reports this import failure to the page (websocket_handler, phase "import").
         return CHAT_LANE
     return lane_for_label(_resolve_fcc_model_label(data, mode), unified_enabled=True, parallel_enabled=True)
+
+
+@dataclass(eq=False)
+class DeepTurn:
+    """The deeper turn behind a short reply (orion/hub/thin_turn.py): the same message, answered again by the unified turn."""
+
+    correlation_id: str
+    session_id: Any
+    text: str
+    continuity: List[Dict[str, Any]]
+    data: Dict[str, Any]
+    client_meta: Dict[str, Any]
+    # When her message came off the socket. A later one means she has moved on: the deeper reply is then only shown.
+    sent_at: str
+    # Her line in the connection's history, which both replies answer.
+    her_item: Dict[str, Any]
 
 
 @dataclass(eq=False)
@@ -88,6 +107,8 @@ class LaneMessage:
     # Set only by Hub: a durable message given back to a page that connected (its ChatOrionTurnBriefV1). Its run exists
     # already, so the lane waits for its end and starts no turn.
     resume: Optional[Any] = None
+    # Set only by Hub: the deeper turn behind a short reply (websocket_handler.DeepTurn). It is not a new message of hers.
+    deep: Optional[Any] = None
 
 
 @dataclass(eq=False)
@@ -97,6 +118,8 @@ class Lane:
     current: Optional[LaneMessage] = None
     waiting: Deque[LaneMessage] = field(default_factory=deque)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    # Ends with its message. A deeper turn has a lane of its own, so it runs at once.
+    once: bool = False
     task: Optional[asyncio.Task] = None
 
 
@@ -128,6 +151,8 @@ class ConnectionLanes:
         self._on_idle = on_idle
         self._unfinished = 0
         self._closed = False
+        # When her newest message came off this socket ("": none yet).
+        self.last_heard_at = ""
         self.lanes: Dict[str, Lane] = {}
         self.any_turn = _AnyTurn(self)
 
@@ -144,14 +169,29 @@ class ConnectionLanes:
         lane = self.lanes.get(lane_name)
         if lane is None:
             lane = self.lanes[lane_name] = Lane(lane_name)
-        self._unfinished += 1
-        lane.waiting.append(LaneMessage(
+        message = LaneMessage(
             data=data, client_turn_id=client_turn_id_of(data), can_stop=can_stop, resume=resume,
             # A resumed message has its id already, so Stop finds it while it waits for its lane.
-            correlation_id=resume.chat_correlation_id if resume is not None else None))
+            correlation_id=resume.chat_correlation_id if resume is not None else None)
+        if resume is None:
+            self.last_heard_at = message.received_at
+        self._add(lane, message)
+
+    def _add(self, lane: Lane, message: LaneMessage) -> None:
+        self._unfinished += 1
+        lane.waiting.append(message)
         lane.wake.set()
         if lane.task is None:
-            lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane_name}")
+            lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane.name}")
+
+    def start_deep(self, deep: Any, *, correlation_id: str, data: Dict[str, Any]) -> bool:
+        """Run a deeper turn beside her other messages on this connection. False when the page is gone: it would never start.
+        The motor still takes chat turns without a GPU lease one at a time, so a full turn she sends next waits for it there."""
+        if self._closed:
+            return False
+        lane = self.lanes[f"deep:{correlation_id}"] = Lane(f"deep:{correlation_id}", once=True)
+        self._add(lane, LaneMessage(data=data, correlation_id=correlation_id, deep=deep))
+        return True
 
     async def messages(self, lane: Lane) -> AsyncIterator[LaneMessage]:
         """The lane's messages in order. Asking for the next one finishes the last one, so every way out
@@ -161,7 +201,7 @@ class ConnectionLanes:
                 message, lane.current = lane.current, None
                 await self._finish(lane, message)
             while not lane.waiting:
-                if self._closed:
+                if self._closed or lane.once:
                     return
                 lane.wake.clear()
                 await lane.wake.wait()
@@ -262,8 +302,8 @@ class ConnectionLanes:
         dropped = len(lane.waiting)
         self._unfinished -= dropped
         for message in lane.waiting:
-            if message.resume is not None:
-                continue    # its run goes on without this page
+            if message.resume is not None or message.deep is not None:
+                continue    # its run goes on without this page, or the short reply is already saved
             # A dropped message gets no chat row, so this line is the only trace of it.
             logger.warning(
                 "hub_lane_message_dropped lane=%s sid=%s client_turn_id=%s text_head=%r",
@@ -277,6 +317,8 @@ class ConnectionLanes:
         while True:
             try:
                 await self._run_lane(lane)
+                if lane.once:
+                    self.lanes.pop(lane.name, None)
                 return
             except Exception as exc:  # noqa: BLE001 -- one turn's failure must not take the other lanes
                 logger.error("hub_lane_turn_failed lane=%s err=%s", lane.name, exc, exc_info=True)

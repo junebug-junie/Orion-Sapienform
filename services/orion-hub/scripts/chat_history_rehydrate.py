@@ -184,6 +184,7 @@ def fetch_recent_rows(
     max_turns: int,
     max_age_hours: float,
     exclude_correlation_id: str = "",
+    exclude_parent_id: str = "",
 ) -> List[Dict[str, Any]]:
     """Recent persisted turns for ``session_id``, oldest first.
 
@@ -210,6 +211,7 @@ def fetch_recent_rows(
         "max_age_secs": float(max_age_hours) * 3600.0,
         "lim": row_limit,
         "exclude_corr": str(exclude_correlation_id or ""),
+        "exclude_parent": str(exclude_parent_id or ""),
     }
     # turn_origin lets a clock line's instruction stay out of the user half.
     # Before the migration the column is absent: retry without it, and every
@@ -221,6 +223,7 @@ def fetch_recent_rows(
                           AND coalesce(client_meta->>'unsolicited', '') <> 'true'
                           AND coalesce(client_meta->>'room_claude', '') = ''
                           AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr)
+                          AND (:exclude_parent = '' OR coalesce(correlation_id, '') <> :exclude_parent)
                         ORDER BY created_at DESC
                         LIMIT :lim
                         """
@@ -234,6 +237,7 @@ def fetch_recent_rows(
                           AND coalesce(client_meta->>'unsolicited', '') <> 'true'
                           AND coalesce(client_meta->>'room_claude', '') = ''
                           AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr)
+                          AND (:exclude_parent = '' OR coalesce(correlation_id, '') <> :exclude_parent)
                         ORDER BY created_at DESC
                         LIMIT :lim
                         """
@@ -700,12 +704,14 @@ async def rehydrate_history(
     side_exchange_max: int = 0,
     side_exchange_trim_chars: int = 300,
     exclude_correlation_id: str = "",
+    exclude_parent_id: str = "",
 ) -> int:
     """Fill an empty ``history`` in place from persisted turns.
 
     ``side_exchange_max`` > 0 also restores the newest side exchanges with
     Claude as one labelled system block (see SIDE_EXCHANGE_HEADER).
-    ``exclude_correlation_id`` leaves out that turn's own row (a durable chat turn re-run).
+    ``exclude_correlation_id`` leaves out that turn's own row (a durable chat turn re-run). ``exclude_parent_id``
+    leaves out the row a deeper reply goes on from: it holds the message being answered now.
 
     Returns the number of messages restored (0 when skipped or on any failure).
     Best-effort at every step: a rehydrate failure must never break a
@@ -731,6 +737,7 @@ async def rehydrate_history(
             max_turns=max_turns,
             max_age_hours=max_age_hours,
             **({"exclude_correlation_id": exclude_correlation_id} if exclude_correlation_id else {}),
+            **({"exclude_parent_id": exclude_parent_id} if exclude_parent_id else {}),
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("history_rehydrate_fetch_failed session=%s err=%s", session_id, exc)

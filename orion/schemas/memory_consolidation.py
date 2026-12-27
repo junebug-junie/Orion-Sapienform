@@ -34,6 +34,9 @@ class MemoryTurnPersistedV1(BaseModel):
     # (53/101 over 14 days). Same DEPLOY ORDER as source_platform: orion-memory-consolidation
     # BEFORE orion-sql-writer (extra="forbid").
     initiated_by: Literal["juniper", "orion"] = "juniper"
+    # On Orion's deeper reply to a message a short reply already answered (orion/hub/turn_depth.py): that first turn's id.
+    # ``prompt`` is empty, because the first turn holds her words. Sent only when set; same DEPLOY ORDER as above.
+    parent_correlation_id: Optional[str] = None
 
 
 class ChatHistorySparkMetaPatchV1(BaseModel):

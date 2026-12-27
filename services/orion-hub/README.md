@@ -702,6 +702,29 @@ message was stopped or declined: `manual_migration_chat_turn_path_v3.sql`. Apply
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
 
+### 4.0d The thin turn: Fluid and the car's clock lines (`HUB_THIN_TURN_DESK_ENABLED`, `HUB_THIN_TURN_CAR_ENABLED`)
+
+A short reply in seconds, from Orion, with a real stance and a working no. Both switches ship **false**: on the turns Orion
+labelled, the live stance caught 0 of 8 waits and 4 of 7 refusals.
+
+**The path** (`orion/hub/thin_turn.py`, one module for both doors). Stance on the `quick_turn` route, then one of three:
+
+| Path | When | What she gets |
+|---|---|---|
+| `thin_reply` | Orion proceeds and needs nothing more, or refuses | One or two sentences, shown and spoken |
+| `thin_then_deep` | Orion needs a tool or memory | The short reply now. The unified turn runs behind it, and its reply is a second bubble linked to the first |
+| `escalate` | A look, a move, an attachment, a sensitive turn, a deferred, failed or late stance, or any doubt | The unified turn alone, as in Orion mode |
+
+**Fluid** is in the Mode picker, and on the embodiment page as "Short answer first (Fluid)", only while the desk switch is on.
+With the switch off a turn sent as `fluid` runs as Orion mode. The deeper reply is spoken only if she has sent nothing newer
+and the speaker is free. If Orion's longer answer changes the first, the first bubble says "Orion revised this".
+
+**It can not move the car.** The path has no motor and is not in `live_turns`. The deep turn behind a reply is refused a move too.
+
+**Stored.** Her message is on the first row only. The deep row has an empty prompt and, in `client_meta`, `turn_depth`,
+`parent_correlation_id` and `revises_parent`. The path and its reason are in the cockpit stage `turn_depth`, with the time to
+the first sound. Log lines start with `thin_turn`. Design: `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md`.
+
 ### 4.1 Endogenous outreach — Orion speaks first
 
 `scripts/endogenous_outreach.py`. The only path by which Hub emits chat text
@@ -4115,6 +4138,12 @@ Any other verdict stays neutral; the eval lists it under `unsorted_verdicts` so 
 
 Live by default; **Replay 12 h** scrubs the window at 60/240/960×. Narrower than 1100 px (the drawer when open) the page is compact; the drawer's ▶ (or the sky's own Widen link) takes the whole row and hides chat until ◀.
 Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`).
+
+### The Body tab: interactive 3D/4D lens voyage (PR #5952)
+
+The same switch has **Body**. It draws the live carried body atlas in Three.js across eight storyboard frames (portrait placement, capacities VSM, holding part, organ membership, members, part flows, organs placement, and 4D time split) and lets you click any host, capacity, organ, or part to descend, climb back with **← Back**, switch rungs and projections via **Lens**, and bookmark the current view (`#body?rung=...&projection=...&focus=...&at=...`). Hosts are rooms and never sit inside organs. Labels are the live ids (`part:`, `organ:`, `cap:`, `host:`, `flow:`). Live parts draw brighter; dormant and declared-only draw dimmer. Any source the atlas could not read prints `UNREAD`.
+
+Hub reads **only** the structure-only cache file (`HUB_BODY_LENS_CACHE_PATH`, default `/mnt/orion-fcc/body_lens/atlas_latest.json`, outside `self/`) written on a schedule by `orion-durable-runs` (`BodyLensCacheTicker`) and daily reminiscence. Hub never calls `build_atlas`, never opens any self ledger, and never blocks a click on a live rebuild. `GET /api/inner-sky/body-voyage` returns the eight-frame tour; `GET /api/inner-sky/body-lens` returns any `BodyLensV1` query. A cache older than 36 hours still draws with an explicit not-current banner; so does the last good body after a failed refresh. Every frame prints how much of the body it draws (`6 of 88 members`, `60 of N days`) and how those were picked. The parsed file stays in memory until the writer replaces it. If the writer and Hub were built from different models, the tab says `version mismatch` and names both; rebuild the older one. The tab has no login of its own: like the rest of Hub it is open to the LAN and the tailnet; set `HUB_BODY_TAB_ENABLED=false` to turn both routes off (HTTP 404) if Hub is ever exposed past the tailnet. Open `/static/inner-sky.html#body`.
 
 ### The switch: Inner Sky | Mind (spec `docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md`)
 

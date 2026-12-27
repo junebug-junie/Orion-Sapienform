@@ -44,5 +44,5 @@ def test_ordinary_turns_are_unchanged():
     assert worker._memory_turn_initiator("hello", None) == "juniper"
     assert worker._memory_turn_initiator("", {"unsolicited": True}) == "orion"
     assert worker._memory_turn_initiator("", {}) is None
-    # A string client_meta never counted as unsolicited before; it still does not.
-    assert worker._memory_turn_initiator("", '{"unsolicited": true}') is None
+    # client_meta can come back from the row as text; it is the same fact (missed_turns.py reads it the same way).
+    assert worker._memory_turn_initiator("", '{"unsolicited": true}') == "orion"

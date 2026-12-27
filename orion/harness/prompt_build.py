@@ -34,6 +34,7 @@ def build_harness_prompt(
     reading_only: bool = False,
     working_notes_block: str | None = None,
     prime_block: str | None = None,
+    first_reply: str | None = None,
 ) -> str:
     prefix = compile_harness_prefix(
         thought,
@@ -49,6 +50,7 @@ def build_harness_prompt(
         reading_only=reading_only,
         working_notes_block=working_notes_block,
         prime_block=prime_block,
+        first_reply=first_reply,
     )
     instruction = harness_motor_instruction(
         thought=thought,

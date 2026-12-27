@@ -34,7 +34,7 @@ Today Hub splits soul and motor:
 
 **Flip:** Stance *reacts* after substrate association — not preach-then-act through `chat_general.j2`. That felt layer conditions harness work. fcc is the universal motor from t=0. Before Juniper sees text, Orion runs a three-beat finalize: **feel draft (graph)** → **integrate verdict (brain)** → **express (brain)**. Substrate closes the loop via outcome + grammar → prediction_error on the next turn.
 
-**Not on unified path:** `chat_general` speech executor, tool-count routers, Hub agent-claude bypass, quick lane for stance_react or voice finalize.
+**Not on unified path:** `chat_general` speech executor, tool-count routers, Hub agent-claude bypass, quick lane for stance_react or voice finalize. (The thin turn is a separate path, §4.1.)
 
 **Brain mode:** legacy `chat_general` shim until unified path passes mesh-honesty + repair/refusal eval suites (see §13).
 
@@ -48,7 +48,7 @@ Today Hub splits soul and motor:
 | Is `chat_general` the response shape? | **No.** Curated STYLE partials in `orion_voice_finalize.j2` only. Never `llm_chat_general` or `compile_speech_contract` on user-visible reply. |
 | Why three finalize beats (5a / 5b / 5c)? | **Different cognitive jobs:** interoception (graph) → integrative check ("does this vibe?") → expression (Orion's spin). Do not merge 5b+5c. |
 | Two appraisal phases? | **Distinct and non-substitutable.** **Ingress repair appraisal** — `TurnAppraisalBundleV1` from `pre_turn_appraisal` (repair pressure, turn window). **Draft finalize appraisal** — `SubstrateFinalizeAppraisalV1` from 5a (surprise, alignment hints). Never merge or substitute. |
-| Brain vs quick lane? | **Brain tier** for stance_react, 5b, 5c. **Quick lane allowed only** for deterministic gate after 5a when full allowlist passes (§6.3) — skip 5b LLM, emit deterministic `FinalizeReflectionV1`. Never quick-lane voice. |
+| Brain vs quick lane? | **Brain tier** for stance_react, 5b, 5c. **Quick lane allowed only** for deterministic gate after 5a when full allowlist passes (§6.3) — skip 5b LLM, emit deterministic `FinalizeReflectionV1`. Never quick-lane voice. **One exception for stance: the thin turn, §4.1.** |
 | Cortex ceremony per beat? | **Registered cortex steps** for stance_react, `harness_finalize_reflect`, `orion_voice_finalize` — prompts in `orion/cognition/`, trace + eval surface. Harness orchestrates; does not own Jinja. |
 | How many molecules? | **Explicit emits:** draft RPC (5a), verdict PUBLISH (5b), outcome PUBLISH (6b), post-turn closure (7), plus ingress observation + grammar per fcc step. LLM calls do **not** auto-emit molecules. |
 | Reducer timing for 5a? | Draft molecule carries **inline `grammar_receipts[]` + `coalition_snapshot`**. Appraisal reads payload — **never** waits on async reducer cursor. |
@@ -134,6 +134,22 @@ Hub builds `HubAssociationBundleV1` at step 2 via **existing SQL projection lane
 | **5c** | Expression | How you say it | Brain LLM — Orion voice |
 | **6b** | Commitment | Remember what you said | Outcome molecule |
 | **7** | Learning | Sleep on it | post-turn closure → prediction_error → next broadcast |
+
+---
+
+### 4.1 Amendment, 2026-12-27: `stance_react` on the quick lane, for one caller
+
+The quick-lane ban on `stance_react` holds everywhere except here.
+
+| | |
+|---|---|
+| **Caller** | The thin turn, `orion/hub/thin_turn.py`, and nothing else. Its doors are the car clock line and Hub's Fluid mode. |
+| **Route** | `llm_route=quick_turn` on the `StanceReactRequestV1`, from `HUB_THIN_STANCE_ROUTE`. The request carries no `gpu_lease`. |
+| **Gate** | The same `apply_stance_react_pipeline`, so the same quality check and the same disposition rules. |
+| **On doubt** | A failed, late, deferred or sensitive stance goes to the unified turn of this spec, on its own lanes. |
+
+A unified turn never sets that route. Voice finalize (5c) stays off the quick lane. The thin reply is spoken by its own verb, `thin_reply`, and only after its stance said proceed.
+Both switches ship off. Design: `2026-12-25-car-low-latency-chat-design.md`.
 
 ---
 
@@ -690,10 +706,11 @@ Eval-calibrated initial targets. Gate tests enforce ceilings; values tunable onl
 | `orion` | unified turn (this spec) | gated on `ORION_UNIFIED_TURN_ENABLED` |
 | `agent-claude` | fcc bypass via Hub | allowed until step 9; Orion mode uses harness governor instead |
 | `quick` | 8B fleet | never stance_react or voice finalize |
+| `fluid` | thin turn (§4.1), unified turn behind it or instead of it | off: `HUB_THIN_TURN_DESK_ENABLED=false` |
 
 ### 12.2 Pollution firewall
 
-**MUST NOT on unified path:** `chat_general` speech executor, `compile_speech_contract` on reply, mind_runtime merge, decision_router heuristics, context-exec mode inference, full `build_chat_request`, chat_attention_frame, quick LLM for stance_react or 5c voice, agent-claude Hub bypass when `ORION_UNIFIED_TURN_ENABLED=true`, buried harness prompts.
+**MUST NOT on unified path:** `chat_general` speech executor, `compile_speech_contract` on reply, mind_runtime merge, decision_router heuristics, context-exec mode inference, full `build_chat_request`, chat_attention_frame, quick LLM for stance_react (§4.1 is the one named exception) or 5c voice, agent-claude Hub bypass when `ORION_UNIFIED_TURN_ENABLED=true`, buried harness prompts.
 
 **MAY:** `build_chat_stance_inputs`, mind as stance_react input, `map_repair_pressure_contract`, cognition prompts via registered cortex steps, Brain legacy mode.
 

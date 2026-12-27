@@ -572,6 +572,7 @@ Available time is when the mirror row turned written (`updated_at`), because a r
 One main loop answers `/health`, bids and run control, so a job that computes on it, or that makes Python stop every
 thread, freezes all of them.
 
+- **Body lens cache** (`BodyLensCacheTicker` in `app/body_voyage.py`): refreshes `$BODY_LENS_CACHE_DIR/atlas_latest.json` (structure-only carried atlas + as-of snapshot ids, organ names stripped) on a schedule so Hub's Inner Sky Body tab reads only the cache file and never stalls on a live rebuild. A failed atlas writes an `unread` receipt that keeps the last good body, never an empty one, and is tried again after 30 minutes. Proof that it ran: the log line `body_lens_cache_tick status=... as_of=... history=...`, and one line per publish in `$BODY_LENS_CACHE_DIR/publishes.jsonl`.
 - **Body map** (`GET /body-map-preview/<pr>` and the review-brief writer): `orion/dig/body_map.py` rebuilds the live
   atlas in a spawned child process, about 75-120 s and up to 2 GB, then the child exits. One rebuild at a time; later
   callers wait for it and get the same answer, on threads of their own (`app/body_map_pool.py`: four for Hub, four for briefs), so a backlog of

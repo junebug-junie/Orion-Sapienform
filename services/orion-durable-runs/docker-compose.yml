@@ -22,6 +22,9 @@ services:
       # reads its ledger here too (app/reminiscence_ledger.py, read-only: ids, dates and booleans), and the day
       # dream reads the read receipt `dig dream-day` leaves in it (app/dream_day_graph.py, read-only).
       - ${PR_FIELD_NOTES_SELF_HOST:-/mnt/orion-fcc/self}:${PR_FIELD_NOTES_LEDGER_DIR:-/mnt/orion-fcc/self}
+      # Structure-only carried body atlas cache for Hub's Body visualizer (PR #5952).
+      # Lives outside self/ so Hub reads only atlas_latest.json and never touches self ledgers.
+      - ${BODY_LENS_CACHE_HOST:-/mnt/orion-fcc/body_lens}:${BODY_LENS_CACHE_DIR:-/mnt/orion-fcc/body_lens}
       # Deployed main, read-only, for the review-brief body map. Decision recorded 2026-12-06
       # on PR #4495: keep the whole checkout. The live atlas reads channels, config, and
       # service compose across this tree; the importer scan reads services/**/*.py. A narrower
@@ -243,6 +246,9 @@ services:
       - REMINISCENCE_HOUR_LOCAL=${REMINISCENCE_HOUR_LOCAL:-3}
       - REMINISCENCE_END_HOUR_LOCAL=${REMINISCENCE_END_HOUR_LOCAL:-9}
       - REMINISCENCE_LEDGER_DIR=${REMINISCENCE_LEDGER_DIR:-/mnt/orion-fcc/self}
+      - BODY_LENS_CACHE_ENABLED=${BODY_LENS_CACHE_ENABLED:-true}
+      - BODY_LENS_CACHE_DIR=${BODY_LENS_CACHE_DIR:-/mnt/orion-fcc/body_lens}
+      - BODY_LENS_CACHE_REFRESH_SEC=${BODY_LENS_CACHE_REFRESH_SEC:-21600}
       - REMINISCENCE_REPO_DIR=${REMINISCENCE_REPO_DIR:-/mnt/orion-fcc/repo}
       - REMINISCENCE_TURN_TIMEOUT_SEC=${REMINISCENCE_TURN_TIMEOUT_SEC:-900}
       - REMINISCENCE_NOW_ENABLED=${REMINISCENCE_NOW_ENABLED:-true}

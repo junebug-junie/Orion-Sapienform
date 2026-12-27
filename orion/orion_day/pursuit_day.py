@@ -56,9 +56,13 @@ _STOOD = {"opened": "under way", "picked_up": "under way", "finished": "finished
           "stopped": "stopped", "paused": "at rest, with no choice made", "starved": "starved: its turn never got a place to run"}
 
 
+def _plain(text: Any) -> str:
+    """One line, and a pasted [arc:...] becomes (arc:...): the letter was shown the words, not the record they name."""
+    return _ANY_REF.sub(r"(\1)", fold(text))
+
+
 def _quote(text: Any, limit: int | None = None) -> str:
-    """Quoted, and a pasted [arc:...] becomes (arc:...): the letter was shown the words, not the record they name."""
-    return quote(_ANY_REF.sub(r"(\1)", fold(text)), limit)
+    return quote(_plain(text), limit)
 
 
 def _choice(m: OrionPursuitMomentV1, tz: ZoneInfo) -> str:
@@ -67,7 +71,7 @@ def _choice(m: OrionPursuitMomentV1, tz: ZoneInfo) -> str:
     if m.next_kind == "at" and m.wake_at is not None:
         return f"come back to it at {m.wake_at.astimezone(tz):%Y-%m-%d %H:%M}"
     if m.next_kind == "wait":
-        return "wait for Juniper's next chat" if m.wait_ref == "juniper_chat" else f"wait for {fold(m.wait_ref)}"
+        return "wait for Juniper's next chat" if m.wait_ref == "juniper_chat" else f"wait for {_plain(m.wait_ref)}"
     return "go on"
 
 
@@ -88,7 +92,7 @@ def _moment_lines(m: OrionPursuitMomentV1, note: str, tz: ZoneInfo) -> list[str]
     if m.verdict == "waiting":
         return [f"{at} I chose to {_choice(m, tz)}{note}. Why:", *why]
     if m.verdict in ("finished", "let_go"):
-        return [f"{at} I {'finished it' if m.verdict == 'finished' else 'let it go'}{note}. Why:", *why, left_line(m.left_refs)]
+        return [f"{at} I {'finished it' if m.verdict == 'finished' else 'let it go'}{note}. Why:", *why, _plain(left_line(m.left_refs))]
     if m.verdict == "paused":
         return [f"{at} It came to rest: {fold(m.because) or 'no reason is on record'}. I did not choose that."]
     if m.verdict == "starved":
@@ -104,7 +108,7 @@ def _step_lines(s: OrionPursuitStepV1, note: str, tz: ZoneInfo) -> list[str]:
     closes = f", and an earlier step is {s.closed_as}" if s.closes_step_id else ""
     out = [f"{s.at.astimezone(tz):%H:%M} {_STEP[s.kind]}{closes}{note}:", _quote(s.words, STEP_WORDS_CHARS), "because", _quote(s.because, WHY_CHARS)]
     if s.kind == "try":
-        refs = [fold(r) for r in s.refs if not r.startswith(f"{PROMISE_KIND}:")] + ([f"act {s.act_id}"] if s.act_id else [])
+        refs = [_plain(r) for r in s.refs if not r.startswith(f"{PROMISE_KIND}:")] + ([f"act {s.act_id}"] if s.act_id else [])
         out += ["I expected", _quote(s.expected, WHY_CHARS), "What happened", _quote(s.result, WHY_CHARS),
                 f"(on record: {', '.join(refs)})" if refs else "(my own account: nothing on record backs it)"]
     return out
@@ -193,5 +197,12 @@ def pursuits_shown(material: OrionDayMaterialV1) -> bool:
     return material.pursuits is not None and bool(material.pursuits.items)
 
 
-__all__ = ["PURSUITS_HEADING", "PURSUITS_MAX_CHARS", "PURSUITS_SQL", "PURSUIT_MOMENTS_SQL", "PURSUIT_STEPS_SQL", "gather_pursuits", "pursuits_section",
+def letter_mark(material: OrionDayMaterialV1) -> str:
+    """The harness's mark for the words of a letter written from a marked pursuit, or "". The turn that wrote the letter was marked, so all of the
+    letter is, cited or not. One id is enough to mark a turn that reads it."""
+    marked = [i.pursuit_id for i in material.pursuits.items if i.marked] if material.pursuits else []
+    return MARKED_TRAIL.format(marked[0]) if marked else ""
+
+
+__all__ = ["letter_mark", "PURSUITS_HEADING", "PURSUITS_MAX_CHARS", "PURSUITS_SQL", "PURSUIT_MOMENTS_SQL", "PURSUIT_STEPS_SQL", "gather_pursuits", "pursuits_section",
            "pursuits_shown"]

@@ -18,6 +18,7 @@ from tests.test_blind_experiment_arms_sql import _exec, server  # noqa: E402,F40
 
 ROOT = Path(__file__).resolve().parents[1]
 OPEN = {"feeling_transitions": {"arm": "shown", "in_window": 2, "event_ids": ["e1"]}}
+BOTH = {"public.durable_resource_events.payload", "public.substrate_durable_run_state.detail"}
 NULL_CHARACTER = json.dumps(chr(0)).strip('"')  # as JSON writes it: json keeps it, jsonb refuses it
 
 
@@ -70,16 +71,24 @@ def test_the_open_arm_passes_and_plain_rows_are_still_read(sweep, full):
     {"feeling_transitions": {"arm": "shown", "curiosity_arm": "treated"}},           # beside the open one
     {"feeling_transitions": {"in_window": 1, "inner": {"arm": "treated"}}},          # below the open path's parent
     {"other": {"arm": "treated"}},                                                   # a row without the open path
+    {"feeling_transitions": {"arm": {"cooling_arm": "treated"}}},                    # more than a value at the open path
+    {"feeling_transitions": {"arm": [{"arm": "treated"}]}},
+    {"feeling_transitions": [{"arm": "treated"}]},                                   # no object where the parent should be
 ])
 def test_any_other_arm_in_the_same_column_still_fails(sweep, other):
     found, unswept = sweep(json.dumps(other))
-    assert len(found) == 2 and not unswept, found
+    assert {f.split(" key ")[0] for f in found} == BOTH and not unswept, found
 
 
 def test_a_row_the_path_cannot_be_taken_out_of_is_unswept_never_clean(sweep):
     odd = '{"feeling_transitions": {"arm": "shown"}, "x": "' + NULL_CHARACTER + '"}'
     assert sweep(odd)[1] == ["public.substrate_durable_run_state.detail"]
-    assert sweep('{"feeling_transitions": [{"arm": "treated"}]}')[1] != []
+
+
+def test_a_repeated_key_that_jsonb_would_drop_is_still_seen(sweep):
+    twice = '{"feeling_transitions": {"curiosity_arm": "treated"}, "feeling_transitions": {"arm": "shown"}}'
+    found, unswept = sweep(twice)
+    assert any("substrate_durable_run_state" in str(f) for f in found) and not unswept, found
 
 
 def test_a_blind_experiment_cannot_name_an_open_path():

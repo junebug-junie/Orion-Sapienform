@@ -452,3 +452,21 @@ def test_a_reread_correction_says_whether_juniper_agreed(marker, agreed):
     letter = letter.model_copy(update={"material": letter.material.model_copy(update={"corrections": [correction]})})
     [(ref, record)] = [r for r in section_records(letter.material, "conversations") if r[0].startswith("correction:")]
     assert section_item(letter, "conversations", ref, record, n_items=1).extra["agreed_with_juniper"] is agreed
+
+
+@pytest.mark.parametrize("marked", [True, False])
+@pytest.mark.parametrize("args", [{"part": "list"}, {"part": "note"}, {"part": "note", "index": 1}, {"part": "carry_forward"}])
+def test_every_part_of_a_letter_written_from_a_marked_pursuit_marks_the_turn_that_reads_it(args, marked):
+    """The letter retells the pursuit's words, so the mark goes with them, cited or not."""
+    from orion.harness.working_notes import _marked_words
+    from orion.schemas.orion_day import PursuitDayItemV1, PursuitDayV1
+
+    letter = fx.reread_letter()
+    pid = "pursuit_aaaaaaaaaaaa"
+    item = PursuitDayItemV1(pursuit_id=pid, occurred_at=letter.window_start, marked=marked, text="a pursuit")
+    letter = letter.model_copy(update={"material": letter.material.model_copy(update={"pursuits": PursuitDayV1(items=[item])})})
+    listener, _ = _listener(_Pool({letter.letter_date: letter}))
+    result = _ask(listener, {"letter_date": DAY, **args})
+    assert result.ok and result.items
+    texts = [i.text for i in result.items if i.kind == "orion_day_letter_part"]
+    assert texts and all(_marked_words(t[:60]) == ({f"trail:{pid}"} if marked else set()) for t in texts)

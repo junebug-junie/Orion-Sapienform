@@ -30,6 +30,7 @@ from orion.orion_day.letter_parts import (
     split_carry,
     split_note,
 )
+from orion.orion_day.pursuit_day import letter_mark
 from orion.schemas.introspect import IntrospectItemV1, clip_json_text
 from orion.schemas.orion_day import OrionDayCorrectionV1, OrionDayLetterV1
 from orion.temporal_self.citations import check_arc_citations
@@ -90,6 +91,13 @@ def _first_line(text: str, cap: int = OUTLINE_LINE_CHARS) -> str:
     return squashed if len(squashed) <= cap else squashed[: cap - 1].rstrip() + "…"
 
 
+def _with_mark(letter: OrionDayLetterV1, text: str) -> str:
+    """The letter's words, under the harness's outside-content mark when a marked pursuit was in what
+    it was written from. First, so a cut copy still carries it."""
+    mark = letter_mark(letter.material)
+    return f"({mark}: some words of this letter may follow outside content.)\n{text}" if mark else text
+
+
 def part_name(part: LetterPart) -> str:
     return "note" if part.kind == "paragraph" else "carry_forward"
 
@@ -147,7 +155,7 @@ def part_item(
     letter: OrionDayLetterV1, part: LetterPart, *, full: bool, n_items: int = 1,
     extra: Optional[dict[str, Any]] = None,
 ) -> IntrospectItemV1:
-    """One numbered note paragraph or carry item, its exact words first.
+    """One numbered note paragraph or carry item: its exact words, under the mark when the letter has one.
 
     ``full`` (one part by index) gets the large budget; otherwise ``n_items`` parts share
     the MANY_* budgets evenly.
@@ -156,7 +164,7 @@ def part_item(
     n = max(n_items, 1)
     text_budget = ONE_TEXT_JSON_BUDGET if full else MANY_TEXT_JSON_BUDGET // n
     extra_budget = ONE_EXTRA_JSON_BUDGET if full else MANY_EXTRA_JSON_BUDGET // n
-    text, truncated = clip_json_text(part.text, text_budget)
+    text, truncated = clip_json_text(_with_mark(letter, part.text), text_budget)
     fields: dict[str, Any] = {"letter_date": date, "part": part_name(part), "index": part.index}
     if part.kind == "paragraph":
         fields.update(claim_check_extra(part.text, letter, extra_budget))
@@ -186,10 +194,10 @@ def outline_items(
     paragraphs = [p for p in note if p.kind == "paragraph"]
     items_ = [p for p in carry if p.kind == "carry"]
     note_text, note_cut = clip_json_text(
-        "\n".join(f"¶{p.index} {_first_line(p.text)}" for p in paragraphs), OUTLINE_JSON_BUDGET,
+        _with_mark(letter, "\n".join(f"¶{p.index} {_first_line(p.text)}" for p in paragraphs)), OUTLINE_JSON_BUDGET,
     )
     carry_text, carry_cut = clip_json_text(
-        "\n".join(f"carry {p.index}: {_first_line(p.text.splitlines()[0] if p.text else '')}" for p in items_),
+        _with_mark(letter, "\n".join(f"carry {p.index}: {_first_line(p.text.splitlines()[0] if p.text else '')}" for p in items_)),
         OUTLINE_JSON_BUDGET,
     )
     cites = [c for p in items_ for c in resolve_citations(p.text, letter.material)]

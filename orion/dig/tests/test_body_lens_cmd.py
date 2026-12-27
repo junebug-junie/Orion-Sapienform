@@ -102,3 +102,37 @@ def test_dig_body_lens_checks_the_live_ids_against_the_ledger(monkeypatch, tmp_p
     assert "(id_space=member_hash" in dig.cmd_body_lens(["organs"], out)
     with pytest.raises(dig.DigError, match="mixed id_space.*carried.*member_hash"):
         dig.cmd_body_lens(["organs", "time"], out)
+
+
+def test_dig_body_lens_from_cache_reads_hub_file_without_live_rebuild(monkeypatch, tmp_path: Path):
+    """Orion PR #5991 review 2 Q5: --from-cache reads the exact cache Hub serves without calling _live_atlas()."""
+    from orion.body_atlas import cache
+    from orion.body_atlas.organ_ids import OrganIdV1
+    from orion.body_atlas.reminiscence import BodySnapshotV1, OrganSnapV1
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(dig, "_live_atlas", lambda: (_ for _ in ()).throw(AssertionError("must not rebuild live")))
+    out = dig.Out("2026-12-26")
+
+    with pytest.raises(dig.DigError, match="UNREAD.*missing"):
+        dig.cmd_body_lens(["organs", "--from-cache"], out)
+
+    snap = BodySnapshotV1(
+        episode="2026-12-25", taken_at="2026-12-25T12:00:00+00:00", atlas_as_of="2026-12-25T12:00:00+00:00",
+        parts={"part:orion-bus": "live"},
+        organs=[OrganSnapV1(organ_id="organ:1234567890", members=["part:orion-bus", "part:orion-hub"])],
+    )
+    oid = OrganIdV1(
+        organ_id="organ:1234567890", member_hash="organ:0000000000",
+        members=["part:orion-bus", "part:orion-hub"], as_of="2026-11-15T00:00:00+00:00",
+    )
+    cache.write_cache(_atlas(), cache.default_cache_path(tmp_path), snapshots=[snap], organ_id_records=[oid], writer="test")
+
+    text = dig.cmd_body_lens(["organs", "--from-cache"], out)
+    assert "source: cache" in text
+    assert "as_of=2026-12-26T07:00:00+00:00" in text
+    assert "organ:1234567890" in text
+
+    t_text = dig.cmd_body_lens(["organs", "time", "--from-cache"], out)
+    assert "source: cache" in t_text
+    assert "days: 1 of 1" in t_text

@@ -80,6 +80,7 @@ class BodyLensCacheV1(BaseModel):
     atlas: BodyAtlasV1 | None = None
     capacities: CachedCapacitiesV1 | None = None
     snapshots: list[CachedSnapshotV1] = Field(default_factory=list)
+    snapshots_total: int = 0  # total days in the ledger before SNAPSHOT_LIMIT capping
     # Apart from ``status``: the live body can be good while the ledgers behind the Time frame could not be read.
     history_status: Literal["read", "partial", "unread"] = "read"
     history_detail: str = ""

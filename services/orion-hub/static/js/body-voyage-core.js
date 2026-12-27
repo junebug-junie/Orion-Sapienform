@@ -38,7 +38,79 @@
     return { hub: hub, spokes: rest.slice(0, maxSpokes), pickedBy: first + (wanted ? why + ', then ' : '') + 'strongest first' };
   }
 
-  var api = { countLines: countLines, pickSpokes: pickSpokes };
+  // Which member boxes Frame 5 draws: seed from hub/holder (or highest-weight wired live node) and expand along
+  // strongest intra-organ flows so the schematic draws real internal wiring instead of disconnected boxes.
+  function pickMemberBoxes(nodes, edges, maxLive, maxDim) {
+    var all = nodes || [];
+    var live = all.filter(function (n) { return n.status === 'live'; });
+    var dim = all.filter(function (n) { return n.status !== 'live'; });
+    var dimLimit = Math.min(dim.length, maxDim == null ? 2 : maxDim);
+    var liveLimit = Math.min(live.length, dimLimit ? (maxLive == null ? 6 : maxLive) : (maxLive == null ? 6 : maxLive) + (maxDim == null ? 2 : maxDim));
+
+    var adj = new Map();
+    var totalW = new Map();
+    var addEdge = function (u, v, w) {
+      if (!adj.has(u)) adj.set(u, new Map());
+      adj.get(u).set(v, (adj.get(u).get(v) || 0) + w);
+      totalW.set(u, (totalW.get(u) || 0) + w);
+    };
+    (edges || []).forEach(function (e) {
+      if (!e || !e.source || !e.target || e.source === e.target) return;
+      var w = Number(e.weight || 1);
+      addEdge(e.source, e.target, w);
+      addEdge(e.target, e.source, w);
+    });
+    var weightTo = function (id, pickedSet) {
+      var m = adj.get(id);
+      if (!m) return 0;
+      var sum = 0;
+      pickedSet.forEach(function (pid) { sum += m.get(pid) || 0; });
+      return sum;
+    };
+
+    var pickedLive = [];
+    var pickedIds = new Set();
+    var seeds = [
+      live.find(function (n) { return n.facts && n.facts.is_hub; }),
+      live.find(function (n) { return n.facts && n.facts.is_holder; }),
+    ].filter(Boolean);
+    seeds.forEach(function (s) {
+      if (!pickedIds.has(s.id) && pickedLive.length < liveLimit) {
+        pickedLive.push(s);
+        pickedIds.add(s.id);
+      }
+    });
+    var remLive = live.filter(function (n) { return !pickedIds.has(n.id); });
+    while (pickedLive.length < liveLimit && remLive.length) {
+      remLive.sort(function (a, b) {
+        var wa = pickedIds.size ? weightTo(a.id, pickedIds) : 0;
+        var wb = pickedIds.size ? weightTo(b.id, pickedIds) : 0;
+        if (wb !== wa) return wb - wa;
+        var ta = totalW.get(a.id) || 0;
+        var tb = totalW.get(b.id) || 0;
+        if (tb !== ta) return tb - ta;
+        return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+      });
+      var next = remLive.shift();
+      pickedLive.push(next);
+      pickedIds.add(next.id);
+    }
+
+    var pickedDim = dim.slice().sort(function (a, b) {
+      var wa = weightTo(a.id, pickedIds);
+      var wb = weightTo(b.id, pickedIds);
+      if (wb !== wa) return wb - wa;
+      var ta = totalW.get(a.id) || 0;
+      var tb = totalW.get(b.id) || 0;
+      if (tb !== ta) return tb - ta;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    }).slice(0, dimLimit);
+
+    var pickedBy = 'hub + strongest internal flows' + (dimLimit ? ', plus up to ' + dimLimit + ' dim' : '');
+    return { shown: pickedLive.concat(pickedDim), pickedBy: pickedBy };
+  }
+
+  var api = { countLines: countLines, pickSpokes: pickSpokes, pickMemberBoxes: pickMemberBoxes };
   global.OrionBodyVoyageCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

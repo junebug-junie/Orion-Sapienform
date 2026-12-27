@@ -35,6 +35,7 @@ from orion.body_atlas.cache_read import (
     default_cache_path,
     models_stamp,
     read_cache,
+    read_cache_why,
 )
 from orion.body_atlas.capacities import CapacityReadingV1, read_capacities
 from orion.body_atlas.lenses import moment_id_space, strip_snapshot_names
@@ -67,7 +68,7 @@ def _cannot_open(path: Path) -> str:
         return f"{path.name} could not be opened ({type(exc).__name__})"
 
 
-def read_history(self_dir: Path | None) -> HistoryRead:
+def read_history(self_dir: Path | None, *, expect_organs: bool = False) -> HistoryRead:
     """The daily body snapshots and the organ-id ledger, or why the past cannot be read."""
     if self_dir is None:
         return HistoryRead([], [], "unread", "no ledger directory was given")
@@ -81,10 +82,14 @@ def read_history(self_dir: Path | None) -> HistoryRead:
         records, bad_ids = load_organ_ids(ids_path)
     except (OSError, UnicodeDecodeError) as exc:
         return HistoryRead([], [], "unread", f"a ledger read failed ({type(exc).__name__})")
-    if not records and (snaps or bad_ids):
-        return HistoryRead([], [], "unread", f"{ORGAN_IDS_FILE} has no readable line ({bad_ids} unreadable)")
+    if not records and (snaps or bad_ids or expect_organs):
+        msg = (f"{ORGAN_IDS_FILE} has no readable line ({bad_ids} unreadable)"
+               if bad_ids else f"{ORGAN_IDS_FILE} is empty (0 records)")
+        return HistoryRead([], [], "unread", msg)
     if bad_snaps and not snaps:
         return HistoryRead([], [], "unread", f"{REMINISCENCE_BODY_FILE} has no readable line ({bad_snaps} unreadable)")
+    if not snaps and expect_organs:
+        return HistoryRead([], records, "unread", f"{REMINISCENCE_BODY_FILE} is empty (0 snapshots)")
     if bad_snaps or bad_ids:
         return HistoryRead(snaps, records, "partial",
                            f"unreadable lines skipped: {bad_snaps} snapshot, {bad_ids} organ-id")
@@ -98,9 +103,17 @@ def live_id_space(atlas: BodyAtlasV1, records: list[OrganIdV1]) -> Literal["carr
     return "carried" if not multi or multi & {r.organ_id for r in records} else "member_hash"
 
 
+SOURCE_DETAIL_CAP = 160
+
+
 def _strip_atlas_names(atlas: BodyAtlasV1) -> BodyAtlasV1:
     organs = [o.model_copy(update={"name": None, "named_by": None}) for o in atlas.organs]
-    return atlas.model_copy(update={"organs": organs})
+    reads = [
+        r.model_copy(update={"detail": " ".join(r.detail.split())[:SOURCE_DETAIL_CAP]})
+        for r in atlas.sources.reads
+    ]
+    sources = atlas.sources.model_copy(update={"reads": reads})
+    return atlas.model_copy(update={"organs": organs, "sources": sources})
 
 
 def strip_capacities(reading: CapacityReadingV1) -> CachedCapacitiesV1:
@@ -157,10 +170,14 @@ def _atomic_write_json(path: Path, payload: str) -> None:
         raise
 
 
-def _publish(target: Path, cache: BodyLensCacheV1, writer: str) -> None:
-    """Swap the file in, then record it. Call with the lock held."""
-    payload = cache.model_dump_json()
-    _atomic_write_json(target, payload)
+def _append_publish_log(
+    target: Path,
+    cache: BodyLensCacheV1,
+    writer: str,
+    *,
+    byte_count: int,
+    kept_existing: bool = False,
+) -> None:
     line = {
         "written_at": cache.written_at,
         "writer": writer,
@@ -171,16 +188,26 @@ def _publish(target: Path, cache: BodyLensCacheV1, writer: str) -> None:
         "flows": len(cache.atlas.flows) if cache.atlas else 0,
         "organs": len(cache.atlas.organs) if cache.atlas else 0,
         "snapshots": len(cache.snapshots),
+        "snapshots_total": max(len(cache.snapshots), cache.snapshots_total),
         "history_status": cache.history_status,
         "history_detail": cache.history_detail,
-        "bytes": len(payload.encode("utf-8")),
+        "bytes": byte_count,
         "writer_models": cache.writer_models,
+        "kept_existing": kept_existing,
     }
     try:
+        target.parent.mkdir(parents=True, exist_ok=True)
         with (target.parent / PUBLISH_LOG_FILENAME).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")
     except OSError as exc:
         log.warning("body_lens_publish_not_logged status=%s err=%s", cache.status, exc)
+
+
+def _publish(target: Path, cache: BodyLensCacheV1, writer: str) -> None:
+    """Swap the file in, then record it. Call with the lock held."""
+    payload = cache.model_dump_json()
+    _atomic_write_json(target, payload)
+    _append_publish_log(target, cache, writer, byte_count=len(payload.encode("utf-8")), kept_existing=False)
 
 
 def last_publish(cache_dir: Path) -> dict | None:
@@ -216,10 +243,12 @@ def write_cache(
         if self_dir is None:
             env_self = os.environ.get("REMINISCENCE_LEDGER_DIR")
             self_dir = Path(env_self) if env_self else Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
-        history = read_history(self_dir)
+        has_multi_organs = any(len(o.members) > 1 for o in clean_atlas.organs)
+        history = read_history(self_dir, expect_organs=has_multi_organs)
     if history.status == "unread":
         log.warning("body_lens_history_unread detail=%s", history.detail)
 
+    clean_snaps = _clean_snapshots(history.snapshots, history.organ_ids)
     cache = BodyLensCacheV1(
         writer_models=models_stamp(),
         written_at=ts,
@@ -229,7 +258,8 @@ def write_cache(
         id_space=live_id_space(clean_atlas, history.organ_ids) if history.organ_ids else "carried",
         atlas=clean_atlas,
         capacities=strip_capacities(reading),
-        snapshots=_clean_snapshots(history.snapshots, history.organ_ids),
+        snapshots=clean_snaps,
+        snapshots_total=len(history.snapshots),
         history_status=history.status,
         history_detail=history.detail,
     )
@@ -245,15 +275,19 @@ def write_unread_receipt(
     now: datetime | None = None,
     writer: str = "unnamed",
 ) -> BodyLensCacheV1:
-    """Record a failed rebuild receipt without overwriting an older valid atlas if one exists.
+    """Record a failed rebuild receipt without blanking a prior body on disk.
 
-    If a previous valid cache exists, preserve its atlas/snapshots so the page can still show
-    it with an explicit stale/unread warning; if none exists, write an unread-only receipt.
+    - If a readable prior cache with an atlas exists, preserve its atlas/snapshots under ``status="unread"``.
+    - If a file already exists on disk but fails validation (for example, written by an older build with different
+      models), leave that file untouched so an older Hub can keep drawing it and a newer Hub keeps naming the
+      version mismatch instead of seeing an empty atlas. Still log the failed tick in ``publishes.jsonl``.
+    - If no prior file exists (or its atlas was already None), write an unread-only receipt.
     """
     target = path or default_cache_path()
     ts = (now or datetime.now(timezone.utc)).isoformat()
     with _cache_lock(target):
-        existing, _, _ = read_cache(target)
+        got = read_cache_why(target)
+        existing = got.cache
         if existing is not None and existing.atlas is not None:
             receipt = existing.model_copy(update={
                 "written_at": ts,
@@ -261,10 +295,27 @@ def write_unread_receipt(
                 "detail": detail[:300],
                 "writer_models": models_stamp(),  # this code is what writes the file now
             })
-        else:
+            _publish(target, receipt, writer)
+            return receipt
+        if existing is None and target.exists():
+            kept_detail = f"{detail[:200]} (existing file left untouched: {got.why[:120]})"[:300]
             receipt = BodyLensCacheV1(
-                writer_models=models_stamp(), written_at=ts, status="unread", detail=detail[:300],
-                history_status="unread", history_detail="no body was read",
+                writer_models=models_stamp(),
+                written_at=ts,
+                status="unread",
+                detail=kept_detail,
+                history_status="unread",
+                history_detail=got.why[:200],
             )
+            try:
+                byte_count = target.stat().st_size
+            except OSError:
+                byte_count = 0
+            _append_publish_log(target, receipt, writer, byte_count=byte_count, kept_existing=True)
+            return receipt
+        receipt = BodyLensCacheV1(
+            writer_models=models_stamp(), written_at=ts, status="unread", detail=detail[:300],
+            history_status="unread", history_detail="no body was read",
+        )
         _publish(target, receipt, writer)
     return receipt

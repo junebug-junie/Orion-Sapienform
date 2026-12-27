@@ -193,3 +193,51 @@ def test_frame5_carries_intra_organ_edges_and_frame8_carries_multi_day_timeline(
     assert [t["date"] for t in f8["timeline"]] == ["2026-12-24", "2026-12-25"]
     assert "part:orion-hub" in f8["timeline"][0]["born"]
     assert "part:orion-hub" not in f8["timeline"][1]["born"]
+
+
+def test_frame5_picks_connected_members_on_an_88_member_organ_and_frame8_reports_capped_days():
+    """Orion PR #5991 review 2 Q3 & Q4: an 88-member organ must draw connected wiring, and Time prints capped days."""
+    # 80 alphabetically early isolated parts + hub + 7 strongly wired late-alphabet parts.
+    parts = [_part("host:athena", "host", "live")]
+    members = []
+    for i in range(80):
+        name = f"a-leaf-{i:02d}"
+        parts.append(_part(name, "service", "live"))
+        members.append(f"part:{name}")
+    wired = ["z-hub", "z-w1", "z-w2", "z-w3", "z-w4", "z-w5", "z-w6", "z-dim-wired"]
+    for idx, name in enumerate(wired):
+        parts.append(_part(name, "service", "dormant" if idx == 7 else "live"))
+        members.append(f"part:{name}")
+    flows = [
+        FlowV1(source="part:z-hub", target="part:host:athena", weight=1.0,
+               evidence=["observed_placement"], relation="runs_on"),
+        FlowV1(source="part:z-hub", target="part:z-w1", weight=12.0, evidence=["observed_publish"], relation="signals"),
+        FlowV1(source="part:z-w1", target="part:z-w2", weight=10.0, evidence=["observed_publish"], relation="signals"),
+        FlowV1(source="part:z-w2", target="part:z-w3", weight=9.0, evidence=["observed_publish"], relation="signals"),
+        FlowV1(source="part:z-w3", target="part:z-w4", weight=8.0, evidence=["observed_publish"], relation="signals"),
+        FlowV1(source="part:z-hub", target="part:z-dim-wired", weight=7.0, evidence=["observed_publish"], relation="signals"),
+    ]
+    atlas = BodyAtlasV1(
+        as_of="2026-12-26T06:05:37+00:00",
+        sources=AtlasSourcesV1(catalog_path="x", catalog_channels=1, live=True),
+        parts=parts,
+        flows=flows,
+        organs=[OrganV1(organ_id="organ:8888888888", member_hash="organ:0000000000", members=members,
+                        hub="part:z-hub", internal_weight=46.0, external_weight=0.0)],
+        organ_flows=[],
+        stats=AtlasStatsV1(parts_total=len(parts), parts_in_organs=len(members), hosts=1,
+                           transient_parts=0, flows=len(flows), organs=1, singleton_organs=0,
+                           modularity=0.5, largest_organ_share=1.0),
+    )
+    snap = {
+        "taken_at": "2026-12-25T12:00:32Z",
+        "organs": [{"organ_id": "organ:8888888888", "members": members}],
+        "parts": {"part:z-hub": "live"},
+    }
+    voyage = build_voyage(atlas, snapshots=[snap], snapshots_total=72)
+    f5 = voyage["frames"][4]
+    f5_ids = {n["id"] for n in f5["nodes"]}
+    assert {"part:z-hub", "part:z-w1", "part:z-w2", "part:z-w3", "part:z-w4", "part:z-dim-wired"} <= f5_ids
+    assert len(f5["edges"]) >= 5
+    f8_counts = {c["what"]: c for c in voyage["frames"][7]["counts"]}
+    assert f8_counts["days"]["shown"] == 1 and f8_counts["days"]["total"] == 72

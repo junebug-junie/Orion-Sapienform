@@ -232,3 +232,32 @@ def test_every_frame_says_how_much_of_the_body_it_draws():
 def test_the_live_id_space_reaches_the_voyage(monkeypatch, tmp_path: Path):
     _put(monkeypatch, tmp_path, id_space="member_hash")
     assert _client().get("/api/inner-sky/body-voyage").json()["id_space"] == "member_hash"
+
+
+def test_time_frame_and_lens_report_capped_day_total(monkeypatch, tmp_path: Path):
+    """Orion PR #5991 review 2 Q3: Time frame and time lens print 'shown of total days' when snapshots were capped."""
+    snap = CachedSnapshotV1(
+        episode="2026-12-25", taken_at="2026-12-25T12:00:00+00:00", atlas_as_of="2026-12-25T12:00:00+00:00",
+        id_space="carried", parts={"part:live-pool": "live"},
+        organs=[{"organ_id": "organ:dddddddddd", "members": ["part:live-pool", "part:orion-bus"]}],
+    )
+    _put(monkeypatch, tmp_path, snapshots=[snap], snapshots_total=72)
+    client = _client()
+    voyage = client.get("/api/inner-sky/body-voyage").json()
+    time_counts = {c["what"]: c for c in voyage["frames"][7]["counts"]}
+    assert time_counts["days"]["shown"] == 1 and time_counts["days"]["total"] == 72
+
+    lens = client.get("/api/inner-sky/body-lens", params={"rung": "organs", "projection": "time"}).json()
+    lens_counts = {c["what"]: c for c in lens["counts"]}
+    assert lens_counts["days"]["shown"] == 1 and lens_counts["days"]["total"] == 72
+
+
+def test_body_tab_kill_switch_disables_both_routes(monkeypatch, tmp_path: Path):
+    """Orion PR #5991 review 2 Q6: HUB_BODY_TAB_ENABLED=false disables both routes with HTTP 404."""
+    _put(monkeypatch, tmp_path)
+    monkeypatch.setattr(bvr.settings, "HUB_BODY_TAB_ENABLED", False, raising=False)
+    client = _client()
+    r1 = client.get("/api/inner-sky/body-voyage")
+    assert r1.status_code == 404 and r1.json()["disabled"] is True
+    r2 = client.get("/api/inner-sky/body-lens", params={"rung": "organs"})
+    assert r2.status_code == 404 and r2.json()["disabled"] is True

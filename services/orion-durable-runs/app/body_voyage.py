@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from orion.body_atlas.cache import write_cache, write_unread_receipt
+from orion.body_atlas.cache import last_publish, write_cache, write_unread_receipt
 from orion.body_atlas.cache_read import CACHE_FILENAME, BodyLensCacheV1, read_cache
 from orion.body_atlas.model import BodyAtlasV1
 from orion.dig.body_map import _cached_live_atlas
@@ -62,21 +62,30 @@ class BodyLensCacheTicker:
     def _cache_path(self) -> Path:
         return Path(self._settings.body_lens_cache_dir) / CACHE_FILENAME
 
+    def _in_unread_backoff(self, written_at: str | None) -> bool:
+        if not written_at:
+            return False
+        retry_after_sec = min(float(self._settings.body_lens_cache_refresh_sec), 1800.0)
+        try:
+            written = datetime.fromisoformat(written_at.replace("Z", "+00:00"))
+            if written.tzinfo is None:
+                written = written.replace(tzinfo=timezone.utc)
+            return (datetime.now(timezone.utc) - written).total_seconds() < retry_after_sec
+        except ValueError:
+            return False
+
     def _needs_refresh(self) -> bool:
-        cache, age_h, _ = read_cache(self._cache_path())
+        cache_path = self._cache_path()
+        cache, age_h, _ = read_cache(cache_path)
         if cache is None:
+            # When an unreadable/skewed prior file was left untouched on disk, still honor unread backoff.
+            pub = last_publish(cache_path.parent)
+            if pub and pub.get("status") != "ok" and self._in_unread_backoff(pub.get("written_at")):
+                return False
             return True
         if cache.status != "ok":
             # Back off after a recent failed refresh instead of hammering 200 s rebuilds every poll.
-            retry_after_sec = min(float(self._settings.body_lens_cache_refresh_sec), 1800.0)
-            try:
-                written = datetime.fromisoformat(cache.written_at.replace("Z", "+00:00"))
-                if written.tzinfo is None:
-                    written = written.replace(tzinfo=timezone.utc)
-                elapsed = (datetime.now(timezone.utc) - written).total_seconds()
-                return elapsed >= retry_after_sec
-            except ValueError:
-                return True
+            return not self._in_unread_backoff(cache.written_at)
         if cache.atlas is None or age_h is None:
             return True
         return age_h * 3600.0 >= float(self._settings.body_lens_cache_refresh_sec)

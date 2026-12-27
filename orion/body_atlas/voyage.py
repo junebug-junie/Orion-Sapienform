@@ -20,6 +20,7 @@ from orion.body_atlas.lenses import (
     CountV1,
     flow_id,
     jaccard,
+    pick_connected_members,
 )
 from orion.body_atlas.model import BodyAtlasV1, OrganV1, PartV1
 from orion.body_atlas.names import CARRY_MIN_OVERLAP
@@ -195,6 +196,7 @@ def build_voyage(
     reading: CapacityReadingV1 | CachedCapacitiesV1 | None = None,
     snapshot: dict[str, Any] | None = None,
     snapshots: list[dict[str, Any]] | None = None,
+    snapshots_total: int | None = None,
     id_space: str = "carried",
 ) -> dict[str, Any]:
     """Project one live atlas into the eight voyage frames.
@@ -340,25 +342,26 @@ def build_voyage(
             visible.append(p)
         live_v = [p for p in visible if p.status == "live"]
         dim_v = [p for p in visible if p.status != "live"]
-        live_v.sort(key=lambda p: (
-            0 if p.part_id == organ.hub else (1 if p.part_id == holder else 2),
-            p.part_id,
-        ))
-        dim_v.sort(key=lambda p: p.part_id)
         dim_quota = min(len(dim_v), 6)
         live_quota = MEMBER_DRAW_CAP - dim_quota
-        drawn_parts = live_v[:live_quota] + dim_v[:dim_quota]
+        drawn_parts = pick_connected_members(
+            live_v, dim_v, atlas.flows,
+            seeds=(organ.hub, holder),
+            live_quota=live_quota,
+            dim_quota=dim_quota,
+        )
         drawn_ids = {p.part_id for p in drawn_parts}
         for p in drawn_parts:
             member_nodes.append(_node(p.part_id, kind=p.kind, status=p.status, rung="parts",
-                                      facts={"is_hub": p.part_id == organ.hub}))
+                                      facts={"is_hub": p.part_id == organ.hub,
+                                             "is_holder": p.part_id == holder}))
         intra = [f for f in atlas.flows if f.source in drawn_ids and f.target in drawn_ids and f.source != f.target]
         intra.sort(key=lambda f: (-f.weight, f.source, f.target, f.relation))
         for f in intra[:32]:
             member_edges.append(_edge(f.source, f.target, f.relation, f.weight))
         member_counts = [
             _count("members", len(member_nodes), len(organ.members),
-                   "hub and S2 holder, then live ones by id, plus a few dim ones; transient left out"),
+                   "hub and S2 holder, then strongest internal flows, plus up to 6 dim; transient left out"),
             _count("flows between them", len(member_edges), len(intra), "highest weight"),
         ]
     frames.append(_frame(
@@ -579,6 +582,9 @@ def build_voyage(
             "flows_history": False,
             "snapshot_unread": False,
         }
+    days_total = max(len(snap_list), snapshots_total or 0)
+    if days_total > 0:
+        time_extra["counts"] = [_count("days", len(snap_list), days_total, f"newest {len(snap_list)} days")]
     frames.append(_frame(
         8, "Time", "organs", "time", focus_id=organ.organ_id if organ else None,
         nodes=time_nodes, edges=[],

@@ -513,6 +513,65 @@ def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1])
     lens.note = "Organs are clusters. Hosts sit on a second layer and are not members."
 
 
+def pick_connected_members(
+    live_parts: list[PartV1],
+    dim_parts: list[PartV1],
+    flows: list[Any],
+    *,
+    seeds: tuple[str | None, ...] = (),
+    live_quota: int,
+    dim_quota: int,
+) -> list[PartV1]:
+    """Pick live + dim organ members by expanding along strongest intra-organ flows from ``seeds``.
+
+    Avoids drawing disconnected alphabetical slices of a large organ when real internal wiring exists.
+    """
+    visible_ids = {p.part_id for p in live_parts} | {p.part_id for p in dim_parts}
+    adj: dict[str, dict[str, float]] = {pid: {} for pid in visible_ids}
+    total_w: dict[str, float] = {pid: 0.0 for pid in visible_ids}
+    for f in flows:
+        if f.source in visible_ids and f.target in visible_ids and f.source != f.target:
+            w = float(getattr(f, "weight", 1.0) or 0.0)
+            adj[f.source][f.target] = adj[f.source].get(f.target, 0.0) + w
+            adj[f.target][f.source] = adj[f.target].get(f.source, 0.0) + w
+            total_w[f.source] += w
+            total_w[f.target] += w
+
+    live_by_id = {p.part_id: p for p in live_parts}
+    picked_live: list[PartV1] = []
+    picked_ids: set[str] = set()
+    for seed in seeds:
+        if seed and seed in live_by_id and seed not in picked_ids and len(picked_live) < live_quota:
+            picked_live.append(live_by_id[seed])
+            picked_ids.add(seed)
+    rem_live = [p for p in live_parts if p.part_id not in picked_ids]
+    while len(picked_live) < live_quota and rem_live:
+        if not picked_ids:
+            best = min(rem_live, key=lambda p: (-total_w[p.part_id], p.part_id))
+        else:
+            best = min(
+                rem_live,
+                key=lambda p: (
+                    -sum(adj[p.part_id].get(pid, 0.0) for pid in picked_ids),
+                    -total_w[p.part_id],
+                    p.part_id,
+                ),
+            )
+        picked_live.append(best)
+        picked_ids.add(best.part_id)
+        rem_live = [p for p in rem_live if p.part_id != best.part_id]
+
+    dim_ranked = sorted(
+        dim_parts,
+        key=lambda p: (
+            -sum(adj[p.part_id].get(pid, 0.0) for pid in picked_ids),
+            -total_w[p.part_id],
+            p.part_id,
+        ),
+    )
+    return picked_live + dim_ranked[:dim_quota]
+
+
 def _fill_parts(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> None:
     focus = lens.spec.focus_id
     chosen: list[PartV1]
@@ -523,13 +582,15 @@ def _fill_parts(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) 
         visible = [parts[i] for i in ids if i in parts and parts[i].kind != "host" and parts[i].status != "transient"]
         live_v = [p for p in visible if p.status == "live"]
         dim_v = [p for p in visible if p.status != "live"]
-        if organ:
-            live_v.sort(key=lambda p: (0 if p.part_id == organ.hub else 1, p.part_id))
-        dim_v.sort(key=lambda p: p.part_id)
         dim_quota = min(len(dim_v), 8)
         what, total = "members", len(ids)
-        picked_by = "live ones by id, plus a few dim ones; transient left out"
-        chosen = live_v[: MAX_MEMBER_NODES - dim_quota] + dim_v[:dim_quota]
+        picked_by = "hub + strongest internal flows, plus up to 8 dim; transient left out"
+        chosen = pick_connected_members(
+            live_v, dim_v, atlas.flows,
+            seeds=(organ.hub if organ else None,),
+            live_quota=MAX_MEMBER_NODES - dim_quota,
+            dim_quota=dim_quota,
+        )
     elif focus and focus.startswith("host:"):
         host_part_id = f"part:{focus}"
         placed_ids = sorted({f.source for f in atlas.flows if f.relation == "runs_on" and f.target == host_part_id})

@@ -1608,16 +1608,17 @@ if (pane) {
     }
     svg.append(mkTxt(48, H - 72, 'transient parts omitted', '#7e8696', 14));
 
-    // Cap visually shown schematic boxes cleanly (matching Frame 5 v2 clarity: up to 6 live + 2 dim)
+    // Cap visually shown schematic boxes cleanly (up to 6 live + 2 dim), expanding along strongest internal flows
+    // from hub/holder so large organs draw real wiring instead of disconnected boxes.
     const allNodes = item.nodes || [];
-    const liveNodes = allNodes.filter((n) => n.status === 'live');
-    const dimNodes = allNodes.filter((n) => n.status !== 'live');
-    const dimCount = Math.min(dimNodes.length, 2);
-    const liveCount = Math.min(liveNodes.length, dimCount ? 6 : 8);
-    const shown = [...liveNodes.slice(0, liveCount), ...dimNodes.slice(0, dimCount)];
+    const pickFn = window.OrionBodyVoyageCore && window.OrionBodyVoyageCore.pickMemberBoxes;
+    const picked = pickFn
+      ? pickFn(allNodes, item.edges || [], 6, 2)
+      : { shown: allNodes.slice(0, 8), pickedBy: 'live ones first, then up to 2 dim' };
+    const shown = picked.shown;
     const shownSet = new Set(shown.map((n) => n.id));
     const membersKey = ((item.counts || []).find((c) => !c.what.startsWith('flows')) || {}).what;
-    if (membersKey) noteDrawn(membersKey, shown.length, { picked_by: 'live ones first, then up to 2 dim' });
+    if (membersKey) noteDrawn(membersKey, shown.length, { picked_by: picked.pickedBy });
 
     // Staggered architectural schematic grid coordinates (exact Frame 5 v2 clean cascading flow)
     const liveSlots = [
@@ -2956,7 +2957,24 @@ if (pane) {
     loadPromise = (async () => {
       try {
         const res = await fetch('/api/inner-sky/body-voyage', { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const errBody = await res.json();
+            if (errBody && errBody.disabled) {
+              loaded = false;
+              data = null;
+              metaEl.textContent = errBody.detail || 'Body tab is disabled';
+              clearScene();
+              overlay.append(el('div', 'bav-warn-center', errBody.detail || 'Body tab is disabled'));
+              return;
+            }
+            if (errBody && errBody.detail) errMsg = String(errBody.detail);
+          } catch (_) {
+            if (res.status === 404) errMsg = 'HTTP 404 (Body tab route not loaded yet — Hub rebuild pending)';
+          }
+          throw new Error(errMsg);
+        }
         const payload = await res.json();
         updateStaleBanner(payload);
         if (payload.source === 'unread' || !(payload.frames && payload.frames.length)) {

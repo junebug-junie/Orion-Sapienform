@@ -588,13 +588,15 @@ DATE_LIKE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 def cmd_body_lens(args: list[str], out: Out) -> str:
     """One structure-only lens of the live carried body (PR #5952 Patch 1).
 
-    Usage: ``body lens <rung> [projection] [focus_id] [--join <date>]``
+    Usage: ``body lens <rung> [projection] [focus_id] [--join <date>] [--from-cache]``
     """
     from orion.body_atlas import cache as lens_cache
+    from orion.body_atlas import cache_read as lens_cache_read
     from orion.body_atlas import capacities as cap_mod
     from orion.body_atlas import lenses as lens_mod
 
     join_at: str | None = None
+    from_cache = False
     pos: list[str] = []
     i = 0
     while i < len(args):
@@ -603,15 +605,19 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
                 raise DigError("--join requires a date (YYYY-MM-DD)")
             join_at = args[i + 1]
             i += 2
+        elif args[i] == "--from-cache":
+            from_cache = True
+            i += 1
         else:
             pos.append(args[i])
             i += 1
     if not pos or pos[0] in ("-h", "--help", "help"):
         return (
-            "Usage: dig body lens <rung> [projection] [focus_id] [--join <YYYY-MM-DD>]\n"
+            "Usage: dig body lens <rung> [projection] [focus_id] [--join <YYYY-MM-DD>] [--from-cache]\n"
             f"  rungs: {', '.join(lens_mod.RUNGS)}\n"
             f"  projections: {', '.join(lens_mod.PROJECTIONS)}\n"
-            "  default projections: parts/flows/organs/portrait -> structure; capacities -> vsm"
+            "  default projections: parts/flows/organs/portrait -> structure; capacities -> vsm\n"
+            "  --from-cache: read the exact structure-only cache file Hub serves instead of rebuilding live"
         )
     rung = pos[0]
     if rung not in lens_mod.RUNGS:
@@ -634,35 +640,94 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
         projection = pos[1]
         focus_id = pos[2]
     elif len(pos) > 3:
-        raise DigError("usage: body lens <rung> [projection] [focus_id] [--join <YYYY-MM-DD>]")
+        raise DigError("usage: body lens <rung> [projection] [focus_id] [--join <YYYY-MM-DD>] [--from-cache]")
 
-    atlas = _live_atlas()
-    reading = cap_mod.read_capacities(atlas) if rung == "capacities" else None
     past_snap = None
+    past_space = None
     oid_records = None
-    history = lens_cache.read_history(home() / "self")
-    if projection == "time":
-        if history.status == "unread" and rung in ("parts", "organs"):
-            raise DigError(f"UNREAD: the earlier days could not be read ({history.detail}). This is not an empty history.")
-        snaps, oid_records = history.snapshots, history.organ_ids
-        if join_at:
-            past_snap = next(
-                (s for s in reversed(snaps) if s.episode == join_at or s.taken_at.startswith(join_at)),
-                None,
-            )
-        elif snaps:
-            past_snap = snaps[-1]
-            join_at = past_snap.taken_at
+    source_line: str | None = None
+    days_count: lens_mod.CountV1 | None = None
+
+    if from_cache:
+        cache_path = lens_cache_read.default_cache_path(home())
+        got = lens_cache_read.read_cache_why(cache_path)
+        if got.cache is None or got.cache.atlas is None:
+            why = got.why or (got.cache.detail if got.cache else "cache unavailable")
+            raise DigError(f"UNREAD: {why}")
+        cached = got.cache
+        atlas = cached.atlas
+        reading = cached.capacities if rung == "capacities" else None
+        live_space = cached.id_space
+        stale_tag = " stale" if got.is_stale else ""
+        age_str = f"{got.age_hours:.1f}h" if got.age_hours is not None else "unknown age"
+        source_line = f"source: cache (written_at={cached.written_at}, status={cached.status}, age={age_str}{stale_tag})"
+        if projection == "time":
+            if cached.history_status == "unread" and rung in ("parts", "organs"):
+                raise DigError(
+                    f"UNREAD: the earlier days could not be read ({cached.history_detail}). This is not an empty history."
+                )
+            snaps = cached.snapshots
+            days_total = max(len(snaps), cached.snapshots_total)
+            if days_total > 0 and rung in ("parts", "organs"):
+                days_count = lens_mod.CountV1(
+                    what="days", shown=len(snaps), total=days_total, picked_by=f"newest {len(snaps)} days",
+                )
+            matched = None
+            if join_at:
+                matched = next(
+                    (s for s in reversed(snaps)
+                     if s.episode == join_at or s.taken_at == join_at or s.taken_at.startswith(join_at)),
+                    None,
+                )
+            elif snaps:
+                carried = [s for s in snaps if s.id_space == "carried"]
+                matched = carried[-1] if carried else snaps[-1]
+                join_at = matched.taken_at
+            if matched is not None:
+                past_snap = {
+                    "episode": matched.episode,
+                    "taken_at": matched.taken_at,
+                    "atlas_as_of": matched.atlas_as_of,
+                    "parts": dict(matched.parts),
+                    "organs": [{"organ_id": o["organ_id"], "members": list(o.get("members") or [])}
+                               for o in matched.organs if o.get("organ_id")],
+                }
+                past_space = matched.id_space
+    else:
+        atlas = _live_atlas()
+        reading = cap_mod.read_capacities(atlas) if rung == "capacities" else None
+        has_multi_organs = any(len(o.members) > 1 for o in atlas.organs)
+        history = lens_cache.read_history(home() / "self", expect_organs=has_multi_organs)
+        live_space = lens_cache.live_id_space(atlas, history.organ_ids) if history.organ_ids else "carried"
+        if projection == "time":
+            if history.status == "unread" and rung in ("parts", "organs"):
+                raise DigError(
+                    f"UNREAD: the earlier days could not be read ({history.detail}). This is not an empty history."
+                )
+            snaps, oid_records = history.snapshots, history.organ_ids
+            if snaps and rung in ("parts", "organs"):
+                days_count = lens_mod.CountV1(what="days", shown=len(snaps), total=len(snaps))
+            if join_at:
+                past_snap = next(
+                    (s for s in reversed(snaps) if s.episode == join_at or s.taken_at.startswith(join_at)),
+                    None,
+                )
+            elif snaps:
+                past_snap = snaps[-1]
+                join_at = past_snap.taken_at
+
     try:
         spec = lens_mod.LensSpecV1(
             rung=rung, projection=projection, focus_id=focus_id, at="now", join_at=join_at,
         )
         lens = lens_mod.build_lens(
             atlas, spec, capacities=reading, past=past_snap,
-            # The cache's rule: with no ledger to check against, the live ids are taken as carried.
-            id_space=lens_cache.live_id_space(atlas, history.organ_ids) if history.organ_ids else "carried",
+            id_space=live_space,
+            past_id_space=past_space,
             organ_id_records=oid_records,
         )
+        if days_count is not None:
+            lens.counts.append(days_count)
     except (lens_mod.LensError, ValueError) as exc:
         raise DigError(str(exc)) from exc
 
@@ -675,6 +740,8 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
         + f" (id_space={lens.id_space}, as_of={lens.atlas_as_of})",
         f"nodes: {len(lens.nodes)}  edges: {len(lens.edges)}  unread: {len(lens.unread)}",
     ]
+    if source_line:
+        lines.append(source_line)
     for c in lens.counts:
         lines.append(f"{c.what}: {c.shown} of {c.total}" + (f" ({c.picked_by})" if c.shown < c.total else ""))
     pub = lens_cache.last_publish(lens_cache.default_cache_path(home()).parent)

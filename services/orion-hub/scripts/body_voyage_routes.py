@@ -117,6 +117,18 @@ def _snapshot_dicts_for_voyage(cache: BodyLensCacheV1) -> list[dict[str, Any]]:
     ]
 
 
+def _tab_enabled() -> bool:
+    return bool(getattr(settings, "HUB_BODY_TAB_ENABLED", True))
+
+
+def _disabled_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=404,
+        content={"detail": "Body tab is disabled (HUB_BODY_TAB_ENABLED=false)", "disabled": True},
+        headers=_NO_CACHE,
+    )
+
+
 def _load_valid_cache() -> tuple[BodyLensCacheV1 | None, float | None, bool, str]:
     cache, age_h, is_stale, why = read_cache_why(_cache_path(), reuse=True)
     if cache is None:
@@ -128,6 +140,8 @@ def _load_valid_cache() -> tuple[BodyLensCacheV1 | None, float | None, bool, str
 
 @router.get("/body-voyage")
 def body_voyage() -> JSONResponse:
+    if not _tab_enabled():
+        return _disabled_response()
     cache, age_h, is_stale, detail = _load_valid_cache()
     if cache is None or cache.atlas is None:
         return JSONResponse(
@@ -140,6 +154,7 @@ def body_voyage() -> JSONResponse:
         reading=cache.capacities,
         snapshot=snaps[-1] if snaps else None,
         snapshots=snaps,
+        snapshots_total=max(len(cache.snapshots), cache.snapshots_total),
         id_space=cache.id_space,
     )
     payload["source"] = "cache"
@@ -169,6 +184,8 @@ def body_lens(
     at: str = Query("now", description="'now' or a cached snapshot date/timestamp"),
     join_at: str | None = Query(None, description="Second moment for time projection"),
 ) -> JSONResponse:
+    if not _tab_enabled():
+        return _disabled_response()
     cache, age_h, is_stale, detail = _load_valid_cache()
     if cache is None or cache.atlas is None:
         return JSONResponse(
@@ -255,6 +272,15 @@ def body_lens(
     body["cutover_date"] = CARRIED_CUTOVER_DATE
     body["available_moments"] = _moments_summary(cache)
     body["unread"] = list(body.get("unread") or []) + _extra_unread(cache, detail)
-    if eff_projection == "time" and cache.history_status == "unread" and rung in ("parts", "organs"):
-        body["note"] = f"UNREAD: the earlier days could not be read ({cache.history_detail})."
+    if eff_projection == "time" and rung in ("parts", "organs"):
+        days_total = max(len(cache.snapshots), cache.snapshots_total)
+        if days_total > 0:
+            body["counts"] = list(body.get("counts") or []) + [{
+                "what": "days",
+                "shown": len(cache.snapshots),
+                "total": days_total,
+                "picked_by": f"newest {len(cache.snapshots)} days",
+            }]
+        if cache.history_status == "unread":
+            body["note"] = f"UNREAD: the earlier days could not be read ({cache.history_detail})."
     return JSONResponse(content=body, headers=_NO_CACHE)

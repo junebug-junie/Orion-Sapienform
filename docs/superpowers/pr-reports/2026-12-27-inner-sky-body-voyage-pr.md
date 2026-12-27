@@ -164,6 +164,16 @@ Live Docker rebuild / deployment: UNVERIFIED (not deployed).
   - Fix: all 9, each with a test.
   - Evidence: same files, plus `body-voyage-core.test.js` and `test_body_lens_cmd.py`.
 
+- Finding: Orion's review 2/3 (6 questions), answered in session thread `eeef646d0ca3`:
+  - Fix:
+    1. `write_unread_receipt` now leaves an existing unreadable/version-skewed cache file untouched on disk (`kept_existing=True` in `publishes.jsonl`), and `BodyLensCacheTicker._needs_refresh` honors unread backoff via `publishes.jsonl`.
+    2. `read_history(..., expect_organs=...)` marks zero-line `organ_ids.jsonl` or `reminiscence_body.jsonl` as `UNREAD` when the live atlas has multi-member organs, rather than "no history".
+    3. `BodyLensCacheV1` and `publishes.jsonl` record `snapshots_total`; Frame 8 and `projection=time` lenses print `shown of total days` when `SNAPSHOT_LIMIT = 60` caps the ledger.
+    4. Frame 5 (`voyage.py`, `lenses.py`, `body-voyage-core.js`) now selects members by expanding from hub/holder along the strongest intra-organ flows (`pick_connected_members` / `pickMemberBoxes`), drawing real internal wiring (17 edges across 8 boxes on the 69-member frozen organ) instead of disconnected alphabetical slices.
+    5. `dig body lens --from-cache` reads the exact structure-only cache file Hub serves without running a live rebuild.
+    6. `cache.py` caps `sources.reads[].detail` to 160 single-line chars, and `HUB_BODY_TAB_ENABLED=false` disables both Body routes (HTTP 404) if Hub is ever exposed beyond LAN/tailnet.
+  - Evidence: `test_cache.py`, `test_voyage.py`, `test_body_voyage.py`, `test_body_voyage_routes.py`, `test_body_lens_cmd.py`, `body-voyage-core.test.js`, `run_lens_eval.py`, and Headless Chromium E2E (`ERRORS: NONE`).
+
 ## Restart required
 
 ```bash
@@ -174,11 +184,11 @@ scripts/rebuild_services_from_git_diff.sh --services orion-durable-runs orion-ha
 
 ## Risks / concerns
 
-- Severity: low. The page files go live on the pull, before Hub is rebuilt. Until then the Body tab says `UNREAD live voyage: HTTP 404`. Mitigation: rebuild Hub in the same deploy.
+- Severity: low. The page files go live on the pull, before Hub is rebuilt. Until then the Body tab says `UNREAD live voyage: HTTP 404 (Body tab route not loaded yet — Hub rebuild pending)`. Mitigation: rebuild Hub in the same deploy.
 - Severity: low. After the first deploy the tab says "no publish has landed yet" until the ticker's first run ends, which takes a few minutes. Mitigation: none needed; it clears itself.
 - Severity: low. Hub's container mounts all of `/mnt/orion-fcc`, so "Hub does not read the ledgers" is held by tests, not by the mount.
-- Severity: low. The tab has no login beyond the LAN and tailnet. Whether the home router forwards a port to Hub is issue #5987, which waits on Juniper.
-- Severity: low. The Members frame draws 8 boxes. For Orion's largest organ none of its 192 flows joins two of those 8, so it says `0 of 192 flows between them`. True, but not useful.
+- Severity: low. Explicit sixth exception in `tests/test_organ_names_partition.py`: `services/orion-durable-runs/app/body_voyage.py` reads `reminiscence_body.jsonl` and `organ_ids.jsonl` on a schedule so Hub never touches them. Orion explicitly approved this in review 2/3.
+- Severity: low. The tab has no login beyond the LAN and tailnet (`HUB_BODY_TAB_ENABLED=false` turns both routes off if exposure changes). Whether the home router forwards a port to Hub is issue #5987, which waits on Juniper.
 - Live behaviour is `UNVERIFIED` until the first deploy. Proof to look for: `body_lens_cache_tick status=ok` in the durable-runs log and a line in `/mnt/orion-fcc/body_lens/publishes.jsonl`.
 
 ## PR link

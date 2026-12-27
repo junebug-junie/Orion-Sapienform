@@ -1348,6 +1348,9 @@ class Settings(BaseSettings):
         default="/mnt/orion-fcc/body_lens/atlas_latest.json",
         alias="HUB_BODY_LENS_CACHE_PATH",
     )
+    # Kill switch for the Inner Sky Body tab routes (/api/inner-sky/body-voyage, /body-lens).
+    # Set false if Hub is ever exposed beyond LAN/tailnet.
+    HUB_BODY_TAB_ENABLED: bool = Field(default=True, alias="HUB_BODY_TAB_ENABLED")
     # Temporal Self rev 4 (#2369), "curiosity gets its day": the investigate kickoff gets one
     # fact line -- curiosity runs finished today, their minutes, and how many of the earlier
     # runs it lists were today, cited [arc:<id>] -- read from orion-durable-runs at

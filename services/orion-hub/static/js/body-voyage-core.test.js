@@ -54,3 +54,27 @@ test('a hub that is the focus is not drawn twice, and no hub is not called one',
   assert.equal(core.pickSpokes(['a', 'b'].map(node), { cites: ['b', 'a'] }, null, 5).pickedBy, 'strongest first');
   assert.deepEqual(core.pickSpokes([], { cites: [] }, null, 5), { hub: null, spokes: [], pickedBy: 'strongest first' });
 });
+
+test('Frame 5 picks wired members from hub/holder instead of disconnected alphabetical nodes', () => {
+  const nodes = [
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `part:a-${String(i).padStart(2, '0')}`, status: 'live', facts: {} })),
+    { id: 'part:z-hub', status: 'live', facts: { is_hub: true } },
+    { id: 'part:z-wire-1', status: 'live', facts: {} },
+    { id: 'part:z-wire-2', status: 'live', facts: {} },
+    { id: 'part:z-dim-wired', status: 'dormant', facts: {} },
+    { id: 'part:a-dim-isolated', status: 'dormant', facts: {} },
+  ];
+  const edges = [
+    { source: 'part:z-hub', target: 'part:z-wire-1', weight: 10 },
+    { source: 'part:z-wire-1', target: 'part:z-wire-2', weight: 8 },
+    { source: 'part:z-hub', target: 'part:z-dim-wired', weight: 5 },
+  ];
+  const picked = core.pickMemberBoxes(nodes, edges, 6, 1);
+  const pickedIds = ids(picked.shown);
+  assert.ok(pickedIds.includes('part:z-hub'));
+  assert.ok(pickedIds.includes('part:z-wire-1'));
+  assert.ok(pickedIds.includes('part:z-wire-2'));
+  assert.ok(pickedIds.includes('part:z-dim-wired'));
+  assert.ok(!pickedIds.includes('part:a-dim-isolated'));
+  assert.match(picked.pickedBy, /strongest internal flows/);
+});

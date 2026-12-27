@@ -274,3 +274,82 @@ def test_the_stamp_skips_a_generic_that_looks_like_a_class(monkeypatch):
     real = isinstance
     monkeypatch.setattr(CR, "isinstance", lambda t, k: True if k is type and "[" in repr(t) else real(t, k), raising=False)
     assert CR.models_stamp()
+
+
+def test_unread_receipt_leaves_unreadable_skewed_cache_untouched(tmp_path: Path):
+    """Orion PR #5991 review 2 Q1: a failed refresh must not blank a prior skewed cache file on disk."""
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, snapshots=[])
+    raw = json.loads(target.read_text())
+    raw["atlas"]["field_from_another_build"] = 1
+    raw["writer_models"] = "olderbuild00/v1"
+    skewed_bytes = json.dumps(raw)
+    target.write_text(skewed_bytes, encoding="utf-8")
+
+    receipt = C.write_unread_receipt("live atlas unavailable", target, writer="a test")
+    assert receipt.status == "unread"
+    assert target.read_text(encoding="utf-8") == skewed_bytes  # prior file preserved byte-for-byte
+    got = CR.read_cache_why(target)
+    assert got.cache is None and "version mismatch" in got.why and "olderbuild00/v1" in got.why
+    pub = C.last_publish(target.parent)
+    assert pub is not None and pub["status"] == "unread" and pub["kept_existing"] is True
+
+
+def test_zero_line_ledgers_are_unread_when_atlas_has_multi_member_organs(tmp_path: Path):
+    """Orion PR #5991 review 2 Q2: zero-byte ledgers must read as UNREAD, never as 'no history'."""
+    self_dir = tmp_path / "self"
+    self_dir.mkdir()
+    (self_dir / "reminiscence_body.jsonl").write_text("", encoding="utf-8")
+    (self_dir / "organ_ids.jsonl").write_text("", encoding="utf-8")
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    got = C.write_cache(_atlas(), target, self_dir=self_dir)
+    assert got.status == "ok" and got.atlas is not None
+    assert got.history_status == "unread"
+    assert "empty" in got.history_detail
+
+    # Non-empty organ_ids + zero-line reminiscence_body is also unread when multi-part organs exist.
+    (self_dir / "organ_ids.jsonl").write_text(json.dumps(ID_LINE) + "\n", encoding="utf-8")
+    got2 = C.write_cache(_atlas(), target, self_dir=self_dir)
+    assert got2.history_status == "unread"
+    assert "reminiscence_body.jsonl is empty" in got2.history_detail
+
+
+def test_snapshot_limit_records_total_days_in_cache_and_publish_log(tmp_path: Path):
+    """Orion PR #5991 review 2 Q3: SNAPSHOT_LIMIT capping must record the ledger's day total."""
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    base = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
+    snaps = [
+        BodySnapshotV1(
+            episode=(base + timedelta(days=i)).strftime("%Y-%m-%d"),
+            taken_at=(base + timedelta(days=i)).isoformat(),
+            atlas_as_of=(base + timedelta(days=i)).isoformat(),
+            parts={"part:svc-a": "live"},
+            organs=[OrganSnapV1(organ_id="organ:1111111111", members=["part:svc-a", "part:svc-b"])],
+        )
+        for i in range(65)
+    ]
+    records = [OrganIdV1(**ID_LINE)]
+    written = C.write_cache(_atlas(), target, snapshots=snaps, organ_id_records=records, writer="a test")
+    assert len(written.snapshots) == C.SNAPSHOT_LIMIT == 60
+    assert written.snapshots_total == 65
+    loaded, _, _ = C.read_cache(target)
+    assert loaded is not None and loaded.snapshots_total == 65
+    pub = C.last_publish(target.parent)
+    assert pub is not None and pub["snapshots"] == 60 and pub["snapshots_total"] == 65
+
+
+def test_source_read_detail_is_single_line_and_capped(tmp_path: Path):
+    """Orion PR #5991 review 2 Q6: verbose multiline source failure text is trimmed in the cache copy."""
+    from orion.body_atlas.model import SourceReadV1
+
+    atlas = _atlas()
+    atlas = atlas.model_copy(update={
+        "sources": atlas.sources.model_copy(update={
+            "reads": [SourceReadV1(name="live:pg", origin="live", status="unread", detail="line1\nline2 " + "x" * 300)],
+        }),
+    })
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    written = C.write_cache(atlas, target, snapshots=[])
+    assert written.atlas is not None
+    detail = written.atlas.sources.reads[0].detail
+    assert "\n" not in detail and len(detail) <= C.SOURCE_DETAIL_CAP

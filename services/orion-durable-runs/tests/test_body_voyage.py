@@ -132,3 +132,21 @@ def test_the_loop_ticks_when_needed_survives_an_error_and_stops(world, tmp_path,
     asyncio.run(go())
     assert len(waits) == 2 and waits[0] == 600.0
     assert world["reads"] == 1 and ticker.last_status == "ok"
+
+
+def test_killed_atlas_over_skewed_cache_leaves_file_untouched_and_backs_off(world, tmp_path):
+    """Orion PR #5991 review 2 Q1: skew + killed atlas must not blank the file on disk and must still back off."""
+    ticker = _ticker(tmp_path)
+    asyncio.run(ticker.tick_once())
+    path = tmp_path / "body_lens" / "atlas_latest.json"
+    raw = json.loads(path.read_text())
+    raw["atlas"]["field_from_another_build"] = 1
+    raw["writer_models"] = "olderbuild00/v1"
+    skewed = json.dumps(raw)
+    path.write_text(skewed)
+
+    world["atlas"] = None
+    bad = asyncio.run(ticker.tick_once())
+    assert bad.status == "unread"
+    assert path.read_text() == skewed  # prior file stays intact on disk
+    assert ticker._needs_refresh() is False  # honors unread backoff via publishes.jsonl

@@ -323,6 +323,29 @@ def test_a_retired_actor_is_quiet_until_it_files_again():
     assert again.red_keys() == ["organ_acts:retired_seen:vision.old"]
 
 
+def test_expired_chronology_deferred_arc_and_planned_promotions_raise_warning():
+    organs = copy.deepcopy(_ORGANS)
+    organs["chronology"] = {
+        "experience_only": {
+            "body_change_review": {"category": "deferred_arc", "since": date(2026, 12, 27), "until": date(2027, 1, 15), "why": "PR 2"},
+        },
+        "planned_promotions": {
+            "embodied_roam": {"target_arc": "roam", "since": date(2026, 12, 27), "until": date(2027, 1, 15), "why": "PR 2"},
+        },
+    }
+    ok = ll.evaluate_organ_acts(_LIVE, organs, date(2027, 1, 15))
+    assert not ok.red
+    assert "chronology deferred:" in ok.summary()
+    assert "body_change_review (since 2026-12-27, until 2027-01-15, 19d)" in ok.summary()
+    assert "embodied_roam (since 2026-12-27, until 2027-01-15, 19d)" in ok.summary()
+    expired = ll.evaluate_organ_acts(_LIVE, organs, date(2027, 1, 16))
+    assert expired.red_keys() == [
+        "organ_acts:chronology_expired:body_change_review",
+        "organ_acts:chronology_expired:embodied_roam",
+    ]
+    assert all("2026-12-27" in p.text and "2027-01-15" in p.text for p in expired.problems)
+
+
 def test_notify_forgets_an_organ_act_card_once_its_actor_is_off_the_list(tmp_path):
     cli = _load_cli()
     state = tmp_path / "s.json"

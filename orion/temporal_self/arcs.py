@@ -87,6 +87,34 @@ CONTEXT_KINDS = {"metacog_observation", "memory_episode", "vision_percept", "att
 CONSTRAINT_KINDS = {"visual_deferral", "gpu_wait"}
 SELF_CHANGE_KINDS = {"action_outcome", "expectation_verdict"}
 
+# Authoritative active-kind dispatch maps matching ``_fold_event`` below (excluding retired reverie_chain /
+# expectation_verdict). Cross-checked against ``config/integration/organs.yaml`` ``chronology:`` by Rule 10
+# of ``scripts/check_integration_seam.py`` so the registry and reducer cannot drift apart.
+ARC_SOURCE_KINDS: dict[str, str] = {
+    "arousal_transition": "strain",
+    "attention_loop_raised": "concern",
+    "attention_loop_verdict": "concern",
+    "body_binding": "binding",
+    "chat_turn": "conversation",
+    "curiosity_run": "curiosity",
+    "dream_cycle": "sleep",
+    "faculty_status_changed": "faculty",
+    "field_dominance_run": "interoception",
+    "office_session": "company",
+    "presence_transition": "company",
+    "retro_look": "play",
+    "retro_play": "play",
+    "street_event": "street",
+    "visual_run": "imagery",
+}
+FOLDED_SOURCE_KINDS: dict[str, str] = {
+    **{k: "context" for k in CONTEXT_KINDS},
+    "consolidation_window_close": "context",
+    **{k: "constraint" for k in CONSTRAINT_KINDS},
+    "action_outcome": "expectation",
+    "dream_hypothesis": "expectation",
+}
+
 
 @dataclass(frozen=True)
 class ReducerConfig:

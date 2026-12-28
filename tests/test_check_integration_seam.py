@@ -33,7 +33,8 @@ def planted(real, **changes):
     # mind=None and Rules 9-11 inputs=None: these tests plant organs/kinds to isolate Rules 1-7.
     # Rules 8-11 have their own dedicated tests below and in tests/test_mind_map.py.
     inp = replace(real, registry=copy.deepcopy(real.registry), notes=[], mind=None,
-                  organ_colors=None, arc_kinds=None, experience_only_kinds=None, body_atlas_declared=None)
+                  organ_colors=None, arc_kinds=None, arc_source_kinds=None, folded_source_kinds=None,
+                  experience_only_kinds=None, body_atlas_declared=None)
     for k, v in changes.items():
         setattr(inp, k, v)
     if "repo_root" in changes:
@@ -399,20 +400,28 @@ def test_the_registry_parses_for_the_now(real):
 def test_rule9_every_organ_has_a_valid_color_in_inner_sky_core(real):
     assert real.organ_colors is not None
     assert seam.check(planted(real, organ_colors=dict(real.organ_colors))) == []
+    # Comments containing braces must not truncate parsing
+    parsed = seam.parse_organ_colors("/* { not this } */\nvar ORGAN_COLORS = { // }\n  camera: '#3fa9ff', /* } */ body: '#ff8a5c' };")
+    assert parsed == {"camera": "#3fa9ff", "body": "#ff8a5c"}
     # Missing color fails
     missing = {k: v for k, v in real.organ_colors.items() if k != "feeling"}
     errs = seam.check(planted(real, organ_colors=missing))
     assert len(errs) == 1 and "'feeling'" in errs[0] and "no color" in errs[0]
-    # Invalid hex and stale organ both fail
-    bad = {**real.organ_colors, "feeling": "coral", "ghost_organ": "#123456"}
+    # Invalid hex, stale organ, duplicate hex, and fallback grey all fail
+    bad = {**real.organ_colors, "feeling": "coral", "ghost_organ": "#123456",
+           "chores": real.organ_colors["camera"].upper(), "wants": "#9aa3c7"}
     errs = seam.check(planted(real, organ_colors=bad))
-    assert len(errs) == 2
+    assert len(errs) == 4
     assert any("'feeling'" in e and "invalid color" in e for e in errs)
     assert any("unknown organ 'ghost_organ'" in e for e in errs)
+    assert any("'chores'" in e and "reuses color" in e for e in errs)
+    assert any("'wants'" in e and "fallback grey" in e for e in errs)
 
 
 def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(real):
-    inp = planted(real, arc_kinds=list(real.arc_kinds), experience_only_kinds=list(real.experience_only_kinds),
+    inp = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
+                  folded_source_kinds=dict(real.folded_source_kinds),
+                  experience_only_kinds=list(real.experience_only_kinds),
                   retired_kinds=list(real.retired_kinds))
     assert seam.check(inp) == []
     # Missing kind fails
@@ -420,17 +429,25 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
     errs = seam.check(inp)
     assert any("'reading_turn' has no chronology disposition" in e for e in errs)
     assert any("'reading_turn'" in e and "EXPERIENCE_ONLY_KINDS" in e for e in errs)
-    # Invalid category and empty why fail; bad ArcKind fails; double-bucket fails
-    inp2 = planted(real, arc_kinds=list(real.arc_kinds), experience_only_kinds=list(real.experience_only_kinds),
+    # Invalid category, empty why, bad ArcKind, double-bucket, and arcs.py mismatch all fail
+    inp2 = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
+                   folded_source_kinds=dict(real.folded_source_kinds),
+                   experience_only_kinds=list(real.experience_only_kinds),
                    retired_kinds=list(real.retired_kinds))
     inp2.registry["chronology"]["experience_only"]["reading_turn"] = {"category": "bogus", "why": "  "}
-    inp2.registry["chronology"]["arcs"]["curiosity_run"] = "not_an_arc_kind"
+    inp2.registry["chronology"]["arcs"]["curiosity_run"] = "sleep"  # valid ArcKind, wrong vs arcs.py
+    inp2.registry["chronology"]["folded"]["gpu_wait"] = "context"  # valid role, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["curiosity_run"] = "context"
     errs2 = seam.check(inp2)
     assert any("has category 'bogus'" in e for e in errs2)
     assert any("has no why" in e for e in errs2)
-    assert any("unknown ArcKind 'not_an_arc_kind'" in e for e in errs2)
+    assert any("chronology.arcs.curiosity_run" in e and "ARC_SOURCE_KINDS" in e for e in errs2)
+    assert any("chronology.folded.gpu_wait" in e and "FOLDED_SOURCE_KINDS" in e for e in errs2)
     assert any("'curiosity_run' appears in multiple chronology buckets" in e for e in errs2)
+    # Malformed experience_only list must not crash new_exemptions()
+    bad_exp = planted(real, base_registry=copy.deepcopy(real.registry))
+    bad_exp.registry["chronology"]["experience_only"] = ["not-a-map"]
+    assert isinstance(seam.new_exemptions(bad_exp), list)
     # New/changed experience_only entry surfaces in new_exemptions
     base = copy.deepcopy(real.registry)
     del base["chronology"]["experience_only"]["reading_turn"]
@@ -438,9 +455,16 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
     assert any(line.startswith("chronology.experience_only.reading_turn: [high_frequency]") for line in fresh)
 
 
-def test_rule11_body_atlas_declared_services_exist_as_folders_or_compose_services(real):
+def test_rule11_body_atlas_declared_services_exist_as_folders_or_compose_services(real, tmp_path):
     assert real.body_atlas_declared is not None
     assert seam.check(planted(real, body_atlas_declared=real.body_atlas_declared)) == []
+    # Docker Compose !override tags must not cause a compose file to be skipped
+    svc_dir = tmp_path / "services" / "orion-sample"
+    svc_dir.mkdir(parents=True)
+    (svc_dir / "docker-compose.yml").write_text(
+        "services:\n  orion-override-svc:\n    command: !override ['echo', 'hi']\n", encoding="utf-8"
+    )
+    assert seam._compose_services(tmp_path) == ["orion-override-svc"]
     # Compose-only service (like orion-closet-env) passes in host_services
     ok_declared = {
         "compose_services": ["orion-closet-env"],

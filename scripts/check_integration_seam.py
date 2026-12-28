@@ -95,8 +95,16 @@ USE_ROUTE = "/temporal-self/now/use"
 ACT_KEYS = ("acts", "exempt_acts", "owed_acts")
 FOLDED_ROLES = frozenset({"context", "constraint", "expectation"})
 EXPERIENCE_ONLY_CATEGORIES = frozenset({"standing_state", "point_receipt", "high_frequency", "telemetry", "deferred_arc"})
+FALLBACK_GREY_COLORS = frozenset({"#888888", "#9aa3c7"})
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 FIX = f"Fix: register it under an organ in {REGISTRY}, or add an exemption with a reason there."
+
+
+class _ComposeYamlLoader(yaml.SafeLoader):
+    """SafeLoader that accepts Docker Compose tags like ``!override`` and ``!reset``."""
+
+
+_ComposeYamlLoader.add_multi_constructor("!", lambda _loader, _suffix, _node: None)
 
 
 @dataclass
@@ -123,6 +131,8 @@ class Inputs:
     # Optional pre-gathered inputs for Rules 9-11 (None skips each rule, mirroring mind=None in planted unit tests).
     organ_colors: Optional[Mapping[str, str]] = None
     arc_kinds: Optional[list[str]] = None
+    arc_source_kinds: Optional[Mapping[str, str]] = None
+    folded_source_kinds: Optional[Mapping[str, str]] = None
     experience_only_kinds: Optional[list[str]] = None
     retired_kinds: Optional[list[str]] = None
     body_atlas_declared: Optional[Mapping[str, Any]] = None
@@ -155,12 +165,13 @@ def _producers(doc: Any) -> dict[str, list[str]]:
 
 def parse_organ_colors(text: str) -> dict[str, str]:
     """Parse ``var ORGAN_COLORS = { ... }`` from ``services/orion-hub/static/js/inner-sky-core.js``."""
-    m = re.search(r"var\s+ORGAN_COLORS\s*=\s*\{([^}]*)\}", text, flags=re.S)
+    stripped = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    stripped = re.sub(r"//[^\n]*", "", stripped)
+    m = re.search(r"var\s+ORGAN_COLORS\s*=\s*\{([^}]*)\}", stripped, flags=re.S)
     if not m:
         return {}
-    body = re.sub(r"//[^\n]*", "", m.group(1))
     out: dict[str, str] = {}
-    for qkey, bkey, val in re.findall(r"""(?:['"]([a-zA-Z0-9_-]+)['"]|([a-zA-Z_][a-zA-Z0-9_-]*))\s*:\s*['"]([^'"]*)['"]""", body):
+    for qkey, bkey, val in re.findall(r"""(?:['"]([a-zA-Z0-9_-]+)['"]|([a-zA-Z_][a-zA-Z0-9_-]*))\s*:\s*['"]([^'"]*)['"]""", m.group(1)):
         out[qkey or bkey] = val
     return out
 
@@ -169,7 +180,7 @@ def _compose_services(root: Path) -> list[str]:
     found: set[str] = set()
     for path in sorted((root / "services").glob("*/docker-compose*.yml")):
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeYamlLoader) or {}
         except (OSError, yaml.YAMLError):
             continue
         if isinstance(doc, Mapping) and isinstance(doc.get("services"), Mapping):
@@ -195,8 +206,7 @@ def _body_atlas_declared(root: Path, writers: Mapping[str, Any]) -> dict[str, An
     writer_services: list[tuple[str, str]] = []
     for svc, spec in (writers.get("services") or {}).items():
         spec = spec or {}
-        if spec.get("tables") or spec.get("reads"):
-            writer_services.append((f"{mind_map.WRITERS}:services.{svc}", str(svc)))
+        writer_services.append((f"{mind_map.WRITERS}:services.{svc}", str(svc)))
         for entry in spec.get("tables") or []:
             if not isinstance(entry, Mapping):
                 continue
@@ -215,6 +225,7 @@ def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
 
     from orion.schemas.durable_run import DurableWorkflowV1
     from orion.schemas.temporal_self import ArcKind, TemporalSourceKind
+    from orion.temporal_self.arcs import ARC_SOURCE_KINDS, FOLDED_SOURCE_KINDS
     from orion.temporal_self.sources import EXPERIENCE_ONLY_KINDS
 
     registry = yaml.safe_load((root / REGISTRY).read_text(encoding="utf-8")) or {}
@@ -248,6 +259,8 @@ def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
                   services=sorted(p.name for p in (root / "services").iterdir() if p.is_dir()),
                   organ_colors=organ_colors,
                   arc_kinds=sorted(get_args(ArcKind)),
+                  arc_source_kinds=dict(ARC_SOURCE_KINDS),
+                  folded_source_kinds=dict(FOLDED_SOURCE_KINDS),
                   experience_only_kinds=sorted(EXPERIENCE_ONLY_KINDS),
                   retired_kinds=sorted((mind_doc.get("retired_kinds") or {}).keys()),
                   body_atlas_declared=_body_atlas_declared(root, writers_doc))
@@ -387,16 +400,25 @@ def _check_acts(inp: Inputs, organs: Mapping[str, Any]) -> list[str]:
 
 
 def _check_organ_colors(organs: Mapping[str, Any], colors: Mapping[str, str]) -> list[str]:
-    """Rule 9: every registered organ has a distinct #rrggbb color in ORGAN_COLORS (Inner Sky + Mind view)."""
+    """Rule 9: every registered organ has a distinct non-grey #rrggbb color in ORGAN_COLORS (Inner Sky + Mind view)."""
     errs: list[str] = []
     if not colors:
         return [f"ORGAN_COLORS in {INNER_SKY_CORE} could not be parsed or is empty."]
+    seen_hex: dict[str, str] = {}
     for organ in sorted(organs):
         val = colors.get(organ)
         if not val:
             errs.append(f"organ {organ!r} has no color in ORGAN_COLORS ({INNER_SKY_CORE}) and would draw grey in Inner Sky and Mind. Fix: add a distinct #rrggbb color.")
         elif not _HEX_COLOR_RE.match(str(val)):
             errs.append(f"organ {organ!r} in ORGAN_COLORS ({INNER_SKY_CORE}) has invalid color {val!r}; expected #rrggbb.")
+        else:
+            norm = str(val).lower()
+            if norm in FALLBACK_GREY_COLORS:
+                errs.append(f"organ {organ!r} in ORGAN_COLORS ({INNER_SKY_CORE}) uses fallback grey {val!r}; pick a distinct non-grey color.")
+            elif norm in seen_hex:
+                errs.append(f"organ {organ!r} in ORGAN_COLORS ({INNER_SKY_CORE}) reuses color {val!r} already assigned to {seen_hex[norm]!r}; pick a distinct color.")
+            else:
+                seen_hex[norm] = organ
     stale = sorted(set(colors) - set(organs) - {"unregistered"})
     for s in stale:
         errs.append(f"ORGAN_COLORS ({INNER_SKY_CORE}) names unknown organ {s!r}; remove it.")
@@ -444,6 +466,18 @@ def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
             errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has category {cat!r}; expected one of {', '.join(sorted(EXPERIENCE_ONLY_CATEGORIES))}.")
         if not _reason(entry.get("why")):
             errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has no why; say why it stays experience-only.")
+    if inp.arc_source_kinds is not None:
+        reg_arcs = {str(k): str(v) for k, v in arcs_map.items()}
+        for kind in sorted(set(inp.arc_source_kinds) | set(reg_arcs)):
+            want, got = inp.arc_source_kinds.get(kind), reg_arcs.get(kind)
+            if want != got:
+                errs.append(f"chronology.arcs.{kind} in {REGISTRY} ({got!r}) disagrees with orion.temporal_self.arcs.ARC_SOURCE_KINDS ({want!r}); keep them in lockstep.")
+    if inp.folded_source_kinds is not None:
+        reg_folded = {str(k): str(v) for k, v in folded_map.items()}
+        for kind in sorted(set(inp.folded_source_kinds) | set(reg_folded)):
+            want, got = inp.folded_source_kinds.get(kind), reg_folded.get(kind)
+            if want != got:
+                errs.append(f"chronology.folded.{kind} in {REGISTRY} ({got!r}) disagrees with orion.temporal_self.arcs.FOLDED_SOURCE_KINDS ({want!r}); keep them in lockstep.")
     if inp.experience_only_kinds is not None:
         code_exp = set(inp.experience_only_kinds)
         reg_exp = set(exp_map)
@@ -569,11 +603,13 @@ def new_exemptions(inp: Inputs) -> list[str]:
             out[f"unproven_acts.{actor}"] = f"until {entry['until']}: {entry['why']}" if isinstance(entry, Mapping) and {"until", "why"} <= set(entry) else str(entry)
         chron = (reg or {}).get("chronology")
         if isinstance(chron, Mapping):
-            for kind, entry in (chron.get("experience_only") or {}).items():
-                if isinstance(entry, Mapping) and {"category", "why"} <= set(entry):
-                    out[f"chronology.experience_only.{kind}"] = f"[{entry['category']}] {entry['why']}"
-                else:
-                    out[f"chronology.experience_only.{kind}"] = str(entry)
+            exp = chron.get("experience_only")
+            if isinstance(exp, Mapping):
+                for kind, entry in exp.items():
+                    if isinstance(entry, Mapping) and {"category", "why"} <= set(entry):
+                        out[f"chronology.experience_only.{kind}"] = f"[{entry['category']}] {entry['why']}"
+                    else:
+                        out[f"chronology.experience_only.{kind}"] = str(entry)
         return out
 
     if inp.base_registry is None:

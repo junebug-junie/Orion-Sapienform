@@ -595,5 +595,5 @@ chronology:
     reverie_question: {category: point_receipt, why: "single reverie question (multi-step reverie chains retired 2026-11-24); investigated questions make curiosity arcs"}
     rhythm_measure: {category: point_receipt, why: "daily clock-rate census receipt"}
     room_arrival: {category: point_receipt, why: "debounced arrival point event; the room stay itself already makes a company arc"}
-    understanding_version: {category: standing_state, why: "standing picture revision in Understanding (Rule 10: no second list in Temporal Self)"}
+    understanding_version: {category: standing_state, why: "standing picture revision in Understanding (Mind design Rule 10: no second list in Temporal Self)"}
     wonder_sitting: {category: deferred_arc, why: "promoted to wonder arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}

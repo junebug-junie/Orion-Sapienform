@@ -216,6 +216,7 @@ test('every ORGAN_COLORS entry is a distinct #rrggbb hex colour and non-grey for
     seen.add(key);
     if (organ !== 'unregistered') {
       assert.notEqual(key, '#888888', organ);
+      assert.notEqual(key, '#9aa3c7', organ);
     }
   }
 });

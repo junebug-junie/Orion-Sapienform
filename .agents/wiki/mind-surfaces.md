@@ -20,7 +20,7 @@ Derived from the Mind Unification designs (`docs/superpowers/specs/2026-12-16-mi
 - **`arcs` (becomes a `temporal_self_arc`):** only when the kind is (a) a bounded lived work or activity episode with a start, effort, and end (`conversation`, `curiosity`, `imagery`, `sleep`, `play`, `street`, and planned `review`, `roam`, `carry`, `wonder`), or (b) a lasting inner or outer state spell with open, refresh, and close semantics (`attention`, `interoception`, `concern`, `company`, `strain`, `binding`, `faculty`, and planned `pursuit`, later `feeling`).
 - **`folded` (non-arc reducer input):** `context` (bound to open arcs by time/ref), `constraint` (`gpu_wait`, `visual_deferral`), or `expectation` (`dream_hypothesis`, `action_outcome`, and planned `expectation_result`).
 - **`experience_only` (Inner Sky and Orion's now only, never an arc):** must name one category and a plain `why`:
-  - `standing_state`: standing or distilled Mind-box state (`Understanding`, `Self`, `Other people`, `Habits`, passive held `Wants` — Rule 10 "no second list").
+  - `standing_state`: standing or distilled Mind-box state (`Understanding`, `Self`, `Other people`, `Habits`, passive held `Wants` — Mind design Rule 10 "no second list").
   - `point_receipt`: a single decision pulse, lookup, receipt, or bet (`prime_thought`, `replica_thought`, `exploration_finding`, `reverie_question`, `goal_episode`, `finding_bet`, `camera_switch`, `camera_answer`, `name_told`, `name_correction`, `room_arrival`, `rest_transition`, `day_letter`, `dream_day`, `rhythm_measure`, `integration_measure`, `experiment_result`).
   - `high_frequency`: background grazing too frequent to form individual arcs (`reading_turn`, `hub_browse`).
   - `telemetry`: high-volume sensor or surprise streams (`prediction_surprise`).
@@ -32,7 +32,7 @@ Derived from the Mind Unification designs (`docs/superpowers/specs/2026-12-16-mi
 
 - Register the organ and its `TemporalSourceKind` in `config/integration/organs.yaml` (plus `salience_magnitude`, `reads_now`/`exempt_read`, `acts`/`exempt_acts`, `stance_workflows`).
 - Add the source reader in `services/orion-durable-runs/app/temporal_self_sources.py`, adapter in `orion/temporal_self/sources.py`, label template in `orion/temporal_self/now.py`, catch-up bucket in `orion/temporal_self/catchup.py`, and sky-trail hop in `orion/sky_trail/hops.py`.
-- Give every new organ a distinct `#rrggbb` color in `ORGAN_COLORS` in `services/orion-hub/static/js/inner-sky-core.js` (used by both Inner Sky and Mind view). Colors must keep CIE Lab ΔE > 40 from `pursuit: '#e63bff'` (`services/orion-hub/static/js/inner-sky-core.test.js`). Rule 9 fails CI if an organ has no color.
+- Give every new organ a distinct non-grey `#rrggbb` color in `ORGAN_COLORS` in `services/orion-hub/static/js/inner-sky-core.js` (used by both Inner Sky and Mind view), and bump the `?v=` cache-buster query string in `services/orion-hub/static/inner-sky.html`, `services/orion-hub/static/mind.html`, `services/orion-hub/static/js/inner-sky.js` (`MIND_SRC`), and `services/orion-hub/tests/test_inner_sky_page.py`. Colors must keep CIE Lab ΔE > 40 from `pursuit: '#e63bff'` (`services/orion-hub/static/js/inner-sky-core.test.js`). Rule 9 fails CI if an organ has no color, reuses a color, or uses fallback grey (`#888888` / `#9aa3c7`).
 
 ### 2. Chronology (when adding or promoting an arc kind)
 

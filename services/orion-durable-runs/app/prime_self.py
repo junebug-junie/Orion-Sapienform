@@ -54,8 +54,8 @@ LIMIT 1
 # service: a second answer would tell which group the thought was in. Prime asks once per id, and every try of a
 # thought has a new id.
 DRAW_SQL = """
-INSERT INTO prime_self_arm (thought_id, drawn_at, entry_id, showing_entry_id, arm, self_age_days)
-VALUES (%(thought_id)s, %(at)s, %(entry_id)s, %(showing_entry_id)s, %(arm)s, %(age_days)s)
+INSERT INTO prime_self_arm (thought_id, drawn_at, entry_id, showing_entry_id, arm, self_age_days, showing_age_days)
+VALUES (%(thought_id)s, %(at)s, %(entry_id)s, %(showing_entry_id)s, %(arm)s, %(age_days)s, %(showing_age_days)s)
 ON CONFLICT (thought_id) DO NOTHING RETURNING arm
 """
 
@@ -84,38 +84,38 @@ class PrimeSelfDesk:
         self.picture_on = bool(getattr(settings, "understanding_reaches_prime_enabled", False))
         self.holdback = float(getattr(settings, "prime_self_holdback_fraction", 0.3))
 
-    async def _read(self) -> tuple[Optional[str], Optional[str], Optional[str], Optional[float], Optional[PrimeSelfAbsent]]:
-        """(formatted_text, entry_id, showing_entry_id, age_days, absent_reason)."""
+    async def _read(self) -> tuple[Optional[str], Optional[str], Optional[str], Optional[float], Optional[float], Optional[PrimeSelfAbsent]]:
+        """(formatted_text, entry_id, showing_entry_id, age_days, showing_age_days, absent_reason)."""
         if self.test_open():
-            return None, None, None, None, "attention_test_open"
+            return None, None, None, None, None, "attention_test_open"
         now = self.now()
         try:
             async with self.pool.connection() as conn:
                 defs = await _all(conn, SELF_DEFINITION_SQL)
                 if not defs:
-                    return None, None, None, None, "no_definition"
+                    return None, None, None, None, None, "no_definition"
                 definition: Mapping[str, Any] = defs[0]
                 entry_id = str(definition.get("entry_id") or "").strip()
                 if not entry_id or not await _all(conn, STORY_SQL, {"entry_id": entry_id}):
-                    return None, None, None, None, "not_a_story"
+                    return None, None, None, None, None, "not_a_story"
                 showings = await _all(conn, PRIME_SHOWING_SQL)
                 showing = showings[0] if showings else None
         except Exception as exc:  # noqa: BLE001 -- the thought goes on without it
             logger.warning("prime_self_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
-            return None, None, None, None, "read_failed"
-        text, age_days = format_prime_self_text(definition, showing, now=now)
+            return None, None, None, None, None, "read_failed"
+        text, age_days, showing_age_days = format_prime_self_text(definition, showing, now=now)
         if not text:
-            return None, None, None, None, "no_definition"
+            return None, None, None, None, None, "no_definition"
         showing_used = showing if showing and str(showing.get("content") or "").strip() else None
         showing_entry_id = str(showing_used.get("entry_id") or "").strip() or None if showing_used else None
-        return text, entry_id, showing_entry_id, age_days, None
+        return text, entry_id, showing_entry_id, age_days, showing_age_days, None
 
     async def for_prime(self, thought_id: str) -> PrimeSelfReadV1:
         if not self.to_prime:
             return PrimeSelfReadV1(offered=False, reason="switch_off")
         if self.picture_on:
             return PrimeSelfReadV1(offered=False, reason="picture_trial_active")
-        text, entry_id, showing_entry_id, age_days, absent = await self._read()
+        text, entry_id, showing_entry_id, age_days, showing_age_days, absent = await self._read()
         if absent is not None or not text or not entry_id:
             return PrimeSelfReadV1(offered=False, reason=absent or "no_definition")
         try:
@@ -127,6 +127,7 @@ class PrimeSelfDesk:
                     "showing_entry_id": showing_entry_id,
                     "arm": "held_back" if self.draw() < self.holdback else "shown",
                     "age_days": age_days,
+                    "showing_age_days": showing_age_days,
                 })
         except Exception as exc:  # noqa: BLE001 -- the error's type only: its text can hold the row, and so the arm
             logger.warning("prime_self_not_offered err=%s: is %s applied, and its rights", type(exc).__name__, MIGRATION)

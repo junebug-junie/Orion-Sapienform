@@ -38,13 +38,14 @@ def test_format_prime_self_text_never_cuts_and_marks_old():
         "evidence_refs": [],
         "created_at": now - timedelta(days=1),
     }
-    text, age_days = format_prime_self_text(definition, showing, now=now)
+    text, age_days, showing_age_days = format_prime_self_text(definition, showing, now=now)
     assert text is not None
     assert long_text.strip() in text
     assert "old" in text
     assert "How I show up in Prime" in text
     assert "In Prime I pause before acting." in text
     assert age_days == pytest.approx(45.0, abs=0.2)
+    assert showing_age_days == pytest.approx(1.0, abs=0.2)
 
 
 def test_progress_sql_never_touches_blind_table():

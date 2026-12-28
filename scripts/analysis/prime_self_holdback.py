@@ -14,10 +14,11 @@ Primary pre-registered test over the fixed-horizon window (all rows of both arms
 holdback):
 - Decline rate (``declined_all`` among thoughts with a choice): two-sided Fisher's exact test at full ``ALPHA = 0.05``
   plus Newcombe-Wilson 95% CI against ``SMALL_GAP = 0.15``.
-- At default ``--per-group 150`` (~350 shown / 150 held_back, ~22 days at 23 choices/day) and the live 44% decline rate,
-  identical arms fire ``NO_EFFECT_REMOVE`` ~76% of the time under the null.
-- ``INCONCLUSIVE`` ends this fixed-horizon trial (never peek-and-extend on the same data): Juniper decides whether to
-  turn the switch off or start a fresh pre-committed window with ``--since``.
+- At default ``--per-group 150`` (~350 shown / 150 held_back, ~22 days at 23 choices/day) and the live 44.5% decline
+  rate, pre-committed operating characteristics are: under null (0 gap) 0.77 ``NO_EFFECT_REMOVE`` / 0.19 ``INCONCLUSIVE``;
+  at real gap 0.10, 0.50 ``DIFFERENCE_FOUND`` / 0.19 false-remove; at 0.15, 0.86 ``DIFFERENCE_FOUND``; at 0.20, 0.99.
+- Both ``--per-group`` and ``SMALL_GAP = 0.15`` are fixed before the window opens: changing either afterwards requires
+  a fresh ``--since`` window (never peek-and-extend on the same data). ``INCONCLUSIVE`` closes that window.
 
 Diagnostic context (descriptive, not hypothesis-tested for the verdict):
 - ``no_choice`` / ``no_choice_p``: how many offered thoughts per arm wrote no ``personality_choice`` row (Fisher's exact
@@ -83,7 +84,7 @@ STALL_HOURS = 24.0
 Z_95 = 1.959964
 
 SQL = """
-SELECT a.thought_id, a.drawn_at, a.arm, a.entry_id, a.self_age_days,
+SELECT a.thought_id, a.drawn_at, a.arm, a.entry_id, a.self_age_days, a.showing_age_days,
        c.declined_all, c.chosen->>'key' AS picked
 FROM prime_self_arm a
 JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
@@ -174,6 +175,7 @@ def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) 
         declined = sum(1 for r in choice_rows if bool(r.get("declined_all")))
         acted = n - declined
         ages = [float(r["self_age_days"]) for r in total_rows if r.get("self_age_days") is not None]
+        showing_ages = [float(r["showing_age_days"]) for r in total_rows if r.get("showing_age_days") is not None]
         families: dict[str, int] = {}
         for r in choice_rows:
             if not r.get("declined_all"):
@@ -189,6 +191,7 @@ def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) 
             "decline_rate": declined / n if n else 0.0,
             "acted_of_all_thoughts": round(acted / total, 4) if total else 0.0,
             "median_self_age_days": round(median(ages), 2) if ages else None,
+            "median_showing_age_days": round(median(showing_ages), 2) if showing_ages else None,
             "chosen_families": families,
         }
 

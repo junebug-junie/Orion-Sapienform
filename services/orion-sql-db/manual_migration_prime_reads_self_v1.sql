@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS prime_self_arm (
     entry_id text NOT NULL,
     showing_entry_id text,
     arm text NOT NULL CHECK (arm IN ('shown', 'held_back')),
-    self_age_days double precision
+    self_age_days double precision,
+    showing_age_days double precision
 );
 COMMIT;

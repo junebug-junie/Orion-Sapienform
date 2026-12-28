@@ -129,7 +129,8 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {"prime_self_arm": ("arm",)},
         {},
         "Whether Prime started this thought from Orion's own words (Join 5, step 9d, built off). Orion's login has no right to the "
-        "table at all. A hint is left: shown words make the prompt longer, and llm_call_usage and bus_tract show sizes.",
+        "table at all. A hint is left: shown words add ~360 tokens against mind_prime prompt SD 2,268 (AUC ~0.55 per thought, "
+        "near a coin flip); padding held_back frames was rejected because filler tokens are themselves a treatment confound.",
     ),
     Experiment(
         "now_shuffle",

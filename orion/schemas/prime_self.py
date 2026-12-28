@@ -68,10 +68,11 @@ def format_prime_self_text(
     *,
     now: datetime,
     stale_after_days: float = DEFAULT_STALE_AFTER_DAYS,
-) -> tuple[Optional[str], Optional[float]]:
+) -> tuple[Optional[str], Optional[float], Optional[float]]:
     """Format ``self:definition`` (and optional ``self:showing:prime``) for Prime's frame.
 
-    Returns ``(text, age_days)``. Never cuts Orion's words; old text is stated as old via the shared formatters.
+    Returns ``(text, def_age_days, showing_age_days)``. Never cuts Orion's words; old text is stated as old via the
+    shared formatters.
     """
     def_rec = _record_from_row(
         SELF_DEFINITION_CONCEPT_ID,
@@ -81,8 +82,9 @@ def format_prime_self_text(
     )
     def_line = format_definition_line(def_rec)
     if not def_line:
-        return None, def_rec.age_days
+        return None, def_rec.age_days, None
     lines = [def_line]
+    showing_age_days: Optional[float] = None
     if showing is not None:
         show_rec = _record_from_row(
             f"{SELF_SHOWING_CONCEPT_PREFIX}prime",
@@ -90,8 +92,11 @@ def format_prime_self_text(
             now=now,
             stale_after_days=stale_after_days,
         )
-        lines.extend(format_showing_lines(show_rec))
-    return "\n".join(lines), def_rec.age_days
+        show_lines = format_showing_lines(show_rec)
+        if show_lines:
+            lines.extend(show_lines)
+            showing_age_days = show_rec.age_days
+    return "\n".join(lines), def_rec.age_days, showing_age_days
 
 
 __all__ = [

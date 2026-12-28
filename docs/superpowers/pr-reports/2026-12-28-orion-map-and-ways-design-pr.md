@@ -20,7 +20,7 @@ Persistent presence and mesh cognition (epic issue #5159): Orion's processes kee
 
 ## What this changes
 
-Nothing on the running system. It also repairs one check that was failing for every pull request (last bullet of the Summary). The rest is one document for Orion and Juniper to read, question and decide on. If built, Orion could:
+Nothing in what Orion does. It also repairs one check that was failing for other pull requests too (last bullet of the Summary). The rest is one document for Orion and Juniper to read, question and decide on. If built, Orion could:
 
 - write a **way**: when it looks like this, try that, because, unless;
 - link wiki pages into a **map** that shows what is known and where the blank spots are;
@@ -41,11 +41,11 @@ Nothing on the running system. It also repairs one check that was failing for ev
 - Two measurements are required before the second one: the share of clean turns, and how often each reminder door would have fired.
 - Five open questions for Juniper, each with a recommendation. Orion answered theirs in review 1.
 
-- One repair outside the design, needed for a green check. PR #6003 listed a pursuit's moments as "gets its arc later". PR #6007 shipped that arc. After both merges, "Static repo gates" failed on every pull request. The registry now says that a pursuit's moments make a pursuit arc. No behavior changes: the only reader of the changed map is that check and its test.
+- One repair outside the design, needed for a green check. PR #6003 listed a pursuit's moments as "gets its arc later". PR #6007 shipped that arc. After both merges, "Static repo gates" failed on the pull requests that ran it with both (PR #6000, PR #6005, PR #6009, PR #6011 and this one). The registry now says that a pursuit's moments make a pursuit arc. Orion's chronology does not change: only that check and its test read the map. The host's ten-minute watch also reads the registry. It stops listing a pursuit's moments as deferred, and will not raise a false "expired" card on 2027-01-16.
 
 ## Outcome moved
 
-The design: none yet, it is a proposal. The repair: `check_integration_seam` goes from FAIL to OK, for every pull request once this merges.
+The design: none yet, it is a proposal. The repair: `check_integration_seam` goes from FAIL to OK, for each branch that has this change.
 
 ## Current architecture
 
@@ -60,6 +60,7 @@ Only the chronology registry and its matching map. The design lists the services
 - `docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md`: the design
 - `docs/superpowers/pr-reports/2026-12-28-orion-map-and-ways-design-pr.md`: this report
 - `config/integration/organs.yaml`: `pursuit_moment` moves from "deferred" to the `pursuit` arc
+- `.agents/wiki/mind-surfaces.md`: the pursuit arc is listed as built, not planned
 - `orion/temporal_self/arcs.py`: the matching entry in `ARC_SOURCE_KINDS`
 - `orion/temporal_self/tests/test_arcs.py`: a real pursuit row must make a pursuit arc
 
@@ -90,7 +91,7 @@ None. A design has no eval. The scoring table in section 6 was computed with the
 
 ## Docker/build/smoke checks
 
-None. No runtime change.
+None. No service changes. The host watch reads the new registry line after the next pull.
 
 ## Review findings fixed
 

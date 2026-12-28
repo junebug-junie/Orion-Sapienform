@@ -46,7 +46,7 @@ This belongs to the Mind Unification design family anchored by `docs/superpowers
 - Active `TemporalSourceKind`s with an explicit, CI-checked chronology disposition in `config/integration/organs.yaml`: **0 / 60 -> 60 / 60** (15 `arcs`, 12 `folded`, 33 `experience_only`, verified in lockstep against `orion/temporal_self/arcs.py` and exercised end-to-end through `fold()` in `orion/temporal_self/tests/test_arcs.py`, with CI-checked `until: YYYY-MM-DD` expiry dates on every `deferred_arc` and `planned_promotions`).
 - Body Atlas declared-config service references checked in CI (`include_services_*.txt`, `node_catalog.yaml`, `postgres_table_writers.yaml`): **ungated -> gated by Rule 11**.
 
-Orion's review 1/3 judgment: approved the census, the grey fix, and the gate pending answers to questions 1–3 on behavioral enforcement, live arc watching, and `deferred_arc` expiry (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8134502304). All nine questions were answered and addressed on this branch.
+Orion's review 1/3 judgment: approved the census, the grey fix, and the gate pending answers to questions 1–3 on behavioral enforcement, live arc watching, and `deferred_arc` expiry (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8134502304). Orion's review 2/3 judgment: **"Yes, for this PR"** after verifying the 60/60 census, the behavioral reducer test, the `until:` expiry gate, and the Lab ΔE palette (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8135976082). All Round 1/3 and Round 2/3 questions were answered and addressed on this branch.
 
 ## Current architecture
 
@@ -192,6 +192,10 @@ No container was built or restarted (live services untouched; static JS/HTML cha
   - Fix: Labeled `Outcome moved` as diff-time and added a post-deploy served-file `curl` check under `Restart required`; corrected the `why` strings in `config/integration/organs.yaml` to match current live behavior; updated Rule 10 to cross-check `mind_map.yaml` `retired_kinds` against `orion.temporal_self.sources.RETIRED_KINDS` and reject any retired kind with an active `SourceQuery` in `services/orion-durable-runs/app/temporal_self_sources.py`.
   - Evidence: `tests/test_check_integration_seam.py` and `scripts/check_integration_seam.py --require-base` pass.
 
+- Finding (Orion Review 2/3 Q1, Q2, Q4): `until:` expiry ran only in CI on PRs/pushes rather than host cron; nothing tracked cumulative deferral age across renewals; `why:` strings quoting counts lacked `as_of:`.
+  - Fix: Wired expired `chronology.experience_only` (`deferred_arc`) and `chronology.planned_promotions` `until:` dates into `orion/substrate_ladder_liveness.py` (`evaluate_organ_acts`, run every ~10 min by host cron `scripts/check_substrate_ladder_liveness.py`); required immutable `since: YYYY-MM-DD` dates with a 90-day cap unless linked to a tracked `issue: <N>` in Rule 10; required `as_of: YYYY-MM-DD` whenever an `experience_only` `why` quotes a count or rate; added unit tests in `tests/scripts/test_substrate_ladder_liveness.py` and `tests/test_check_integration_seam.py`.
+  - Evidence: `tests/scripts/test_substrate_ladder_liveness.py`, `tests/scripts/test_ladder_watch_record.py`, `tests/test_check_integration_seam.py`, and `scripts/check_integration_seam.py --require-base` pass.
+
 ## Restart required
 
 After Juniper merges this pull request and explicitly approves deploying `orion-hub` so browsers receive the updated `inner-sky-core.js?v=7` organ colors:
@@ -200,8 +204,9 @@ After Juniper merges this pull request and explicitly approves deploying `orion-
 ORION_DEPLOY_ASK="Rebuild and restart orion-hub (~15s UI downtime) to serve updated Inner Sky and Mind view organ colors" \
   scripts/rebuild_services_from_git_diff.sh --services orion-hub
 
-# Verify the running container serves the updated asset and cache-buster:
+# Verify the running container serves the updated asset and cache-buster on standalone pages and cockpit:
 curl -sf http://localhost:8080/static/inner-sky.html | grep -q "inner-sky-core.js?v=7" \
+  && curl -sf http://localhost:8080/static/mind.html | grep -q "inner-sky-core.js?v=7" \
   && curl -sf http://localhost:8080/static/js/inner-sky-core.js | grep -q "feeling: '#a05864'"
 ```
 

@@ -100,8 +100,10 @@ EXPERIENCE_ONLY_CATEGORIES = frozenset({"standing_state", "point_receipt", "high
 FALLBACK_GREY_COLORS = frozenset({"#888888", "#9aa3c7"})
 MIN_PAIRWISE_DELTA_E = 16.0  # baseline floor across existing registered organs (painting <-> personality = 16.1)
 MIN_PURSUIT_DELTA_E = 40.0   # pursuit must stand clearly apart from every other organ (inner-sky-core.test.js)
+MAX_DEFERRED_DAYS_WITHOUT_ISSUE = 90  # total age (until - since) before a tracked GitHub issue: N is mandatory
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _SOURCE_QUERY_RE = re.compile(r"""SourceQuery\(\s*['"]([a-zA-Z0-9_]+)['"]""")
+_QUOTED_COUNT_RE = re.compile(r"(?:~\s*\d|\b\d+\s*(?:rows?|/day|per\s+day)\b)", re.I)
 FIX = f"Fix: register it under an organ in {REGISTRY}, or add an exemption with a reason there."
 
 
@@ -507,14 +509,27 @@ def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
         cat = str(entry.get("category") or "")
         if cat not in EXPERIENCE_ONLY_CATEGORIES:
             errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has category {cat!r}; expected one of {', '.join(sorted(EXPERIENCE_ONLY_CATEGORIES))}.")
-        if not _reason(entry.get("why")):
+        why_text = str(entry.get("why") or "")
+        if not _reason(why_text):
             errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has no why; say why it stays experience-only.")
+        if "as_of" in entry and type(entry.get("as_of")) is not date:
+            errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has invalid as_of; expected unquoted YYYY-MM-DD.")
+        elif _QUOTED_COUNT_RE.search(why_text) and type(entry.get("as_of")) is not date:
+            errs.append(f"chronology.experience_only.{kind} in {REGISTRY} quotes a live count/rate in why and needs as_of: YYYY-MM-DD (unquoted).")
         if cat == "deferred_arc":
+            since = entry.get("since")
             until = entry.get("until")
+            if type(since) is not date:
+                errs.append(f"chronology.experience_only.{kind} in {REGISTRY} is deferred_arc and needs since: YYYY-MM-DD (unquoted, first deferral date).")
             if type(until) is not date:
                 errs.append(f"chronology.experience_only.{kind} in {REGISTRY} is deferred_arc and needs until: YYYY-MM-DD (unquoted).")
             elif until < inp.today:
                 errs.append(f"chronology.experience_only.{kind} in {REGISTRY} deferred_arc expired on {until.isoformat()}; promote it, reclassify it, or review and renew until.")
+            if type(since) is date and type(until) is date:
+                if since > until:
+                    errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has since ({since.isoformat()}) after until ({until.isoformat()}).")
+                elif (until - since).days > MAX_DEFERRED_DAYS_WITHOUT_ISSUE and not (isinstance(entry.get("issue"), int) and not isinstance(entry.get("issue"), bool) and entry["issue"] > 0):
+                    errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has been deferred {(until - since).days}d since {since.isoformat()} (> {MAX_DEFERRED_DAYS_WITHOUT_ISSUE}d); link a tracked GitHub issue: <number>.")
     planned = chron.get("planned_promotions")
     if planned is not None:
         if not isinstance(planned, Mapping):
@@ -528,11 +543,19 @@ def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
                     errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} needs a target_arc name.")
                 if not _reason(entry.get("why")):
                     errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} needs a why.")
+                since = entry.get("since")
                 until = entry.get("until")
+                if type(since) is not date:
+                    errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} needs since: YYYY-MM-DD (unquoted, first planned date).")
                 if type(until) is not date:
                     errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} needs until: YYYY-MM-DD (unquoted).")
                 elif until < inp.today:
                     errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} expired on {until.isoformat()}; promote it, remove it, or renew until.")
+                if type(since) is date and type(until) is date:
+                    if since > until:
+                        errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} has since ({since.isoformat()}) after until ({until.isoformat()}).")
+                    elif (until - since).days > MAX_DEFERRED_DAYS_WITHOUT_ISSUE and not (isinstance(entry.get("issue"), int) and not isinstance(entry.get("issue"), bool) and entry["issue"] > 0):
+                        errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} has waited {(until - since).days}d since {since.isoformat()} (> {MAX_DEFERRED_DAYS_WITHOUT_ISSUE}d); link a tracked GitHub issue: <number>.")
     if inp.code_retired_kinds is not None:
         code_ret = set(inp.code_retired_kinds)
         for kind in sorted(retired - code_ret):
@@ -683,15 +706,24 @@ def new_exemptions(inp: Inputs) -> list[str]:
             if isinstance(exp, Mapping):
                 for kind, entry in exp.items():
                     if isinstance(entry, Mapping) and {"category", "why"} <= set(entry):
-                        until_s = f" until {entry['until']}" if "until" in entry else ""
-                        out[f"chronology.experience_only.{kind}"] = f"[{entry['category']}{until_s}] {entry['why']}"
+                        meta = str(entry["category"])
+                        if isinstance(entry.get("since"), date) and isinstance(entry.get("until"), date):
+                            meta += f" since {entry['since']} -> until {entry['until']} ({(entry['until'] - entry['since']).days}d)"
+                        elif "until" in entry:
+                            meta += f" until {entry['until']}"
+                        if "as_of" in entry:
+                            meta += f" as_of {entry['as_of']}"
+                        out[f"chronology.experience_only.{kind}"] = f"[{meta}] {entry['why']}"
                     else:
                         out[f"chronology.experience_only.{kind}"] = str(entry)
             planned = chron.get("planned_promotions")
             if isinstance(planned, Mapping):
                 for kind, entry in planned.items():
                     if isinstance(entry, Mapping) and {"target_arc", "until", "why"} <= set(entry):
-                        out[f"chronology.planned_promotions.{kind}"] = f"[-> {entry['target_arc']} until {entry['until']}] {entry['why']}"
+                        span = (f" since {entry['since']} -> until {entry['until']} ({(entry['until'] - entry['since']).days}d)"
+                                if isinstance(entry.get("since"), date) and isinstance(entry.get("until"), date)
+                                else f" until {entry['until']}")
+                        out[f"chronology.planned_promotions.{kind}"] = f"[-> {entry['target_arc']}{span}] {entry['why']}"
                     else:
                         out[f"chronology.planned_promotions.{kind}"] = str(entry)
         return out

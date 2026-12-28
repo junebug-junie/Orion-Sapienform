@@ -463,6 +463,32 @@ def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date
             continue
         late = f", and its date to be seen by, {until.isoformat()}, has passed. Listed reason: {entry.get('why')}" if until else ""
         problems.append(OrganActProblem("never_seen", actor, f"{actor}: organ {organ} claims it and it has never filed an act{late}"))
+    chron = registry.get("chronology")
+    if isinstance(chron, Mapping):
+        exp = chron.get("experience_only")
+        if isinstance(exp, Mapping):
+            for kind, entry in sorted(exp.items()):
+                if isinstance(entry, Mapping) and str(entry.get("category") or "") == "deferred_arc":
+                    until = _day(entry, "until")
+                    if until is not None and today > until:
+                        since = _day(entry, "since")
+                        span = f" (deferred since {since.isoformat()})" if since else ""
+                        problems.append(OrganActProblem(
+                            "chronology_expired", str(kind),
+                            f"{kind}: chronology deferred_arc date {until.isoformat()} has passed{span}. Listed reason: {entry.get('why')}",
+                        ))
+        planned = chron.get("planned_promotions")
+        if isinstance(planned, Mapping):
+            for kind, entry in sorted(planned.items()):
+                if isinstance(entry, Mapping):
+                    until = _day(entry, "until")
+                    if until is not None and today > until:
+                        since = _day(entry, "since")
+                        span = f" (planned since {since.isoformat()})" if since else ""
+                        problems.append(OrganActProblem(
+                            "chronology_expired", str(kind),
+                            f"{kind}: chronology planned_promotions date {until.isoformat()} has passed{span}. Listed reason: {entry.get('why')}",
+                        ))
     return OrganActsResult(problems=tuple(problems), live=len(live), waiting=tuple(waiting),
                            arrived=tuple(sorted(a for a in map(str, unproven) if a in live)),
                            owing=tuple(sorted(str(o) for o, s in organs.items() if (s or {}).get("owed_acts"))))

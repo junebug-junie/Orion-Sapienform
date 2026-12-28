@@ -444,16 +444,21 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
                    code_retired_kinds=["reverie_chain"],  # drift from mind_map retired_kinds
                    source_query_kinds=list(real.source_query_kinds) + ["reverie_chain"],  # active producer on retired kind
                    today=date(2027, 1, 20))  # past 2027-01-15 deadlines
-    inp2.registry["chronology"]["experience_only"]["reading_turn"] = {"category": "bogus", "why": "  "}
-    inp2.registry["chronology"]["experience_only"]["feeling_transition"] = {"category": "deferred_arc", "why": "missing date"}
+    inp2.registry["chronology"]["experience_only"]["reading_turn"] = {"category": "bogus", "why": "~60/day without as_of"}
+    inp2.registry["chronology"]["experience_only"]["feeling_transition"] = {"category": "deferred_arc", "why": "missing dates"}
+    inp2.registry["chronology"]["experience_only"]["chore"] = {
+        "category": "deferred_arc", "since": date(2026, 12, 27), "until": date(2027, 6, 1), "why": ">90d without issue",
+    }
     inp2.registry["chronology"]["arcs"]["curiosity_run"] = "sleep"  # valid ArcKind, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["gpu_wait"] = "context"  # valid role, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["curiosity_run"] = "context"
-    inp2.registry["chronology"]["planned_promotions"]["not_folded"] = {"target_arc": "", "why": "", "until": "2027-01-15"}
+    inp2.registry["chronology"]["planned_promotions"]["not_folded"] = {"target_arc": "", "why": "", "since": "bad", "until": "2027-01-15"}
     errs2 = seam.check(inp2)
     assert any("has category 'bogus'" in e for e in errs2)
-    assert any("has no why" in e for e in errs2)
+    assert any("reading_turn" in e and "as_of: YYYY-MM-DD" in e for e in errs2)
+    assert any("feeling_transition" in e and "needs since: YYYY-MM-DD" in e for e in errs2)
     assert any("feeling_transition" in e and "needs until: YYYY-MM-DD" in e for e in errs2)
+    assert any("chore" in e and "link a tracked GitHub issue" in e for e in errs2)
     assert any("body_change_review" in e and "expired on 2027-01-15" in e for e in errs2)
     assert any("planned_promotions.embodied_roam" in e and "expired on 2027-01-15" in e for e in errs2)
     assert any("planned_promotions.not_folded" in e and "currently in chronology.folded" in e for e in errs2)
@@ -471,8 +476,8 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
     del base["chronology"]["experience_only"]["reading_turn"]
     del base["chronology"]["planned_promotions"]["embodied_roam"]
     fresh = seam.new_exemptions(planted(real, base_registry=base))
-    assert any(line.startswith("chronology.experience_only.reading_turn: [high_frequency]") for line in fresh)
-    assert any(line.startswith("chronology.planned_promotions.embodied_roam: [-> roam until 2027-01-15]") for line in fresh)
+    assert any(line.startswith("chronology.experience_only.reading_turn: [high_frequency as_of 2026-12-26]") for line in fresh)
+    assert any(line.startswith("chronology.planned_promotions.embodied_roam: [-> roam since 2026-12-27 -> until 2027-01-15 (19d)]") for line in fresh)
 
 
 def test_rule11_body_atlas_declared_services_exist_as_folders_or_compose_services(real, tmp_path):

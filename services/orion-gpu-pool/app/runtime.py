@@ -755,7 +755,27 @@ class PoolRuntime:
             if row is None:
                 return GpuLeaseReplyV1(status="unknown_lease", lease_id=lease_id)
             if row["status"] in ("granted", "recalling"):
-                row = await self._resume(lease_id, {"type": "heartbeat"}) or row
+                # Heartbeats only extend expires_at and mark the seat active; routing them through
+                # LangGraph checkpoints bloated gpu_pool.checkpoint_* to 7+ GB and held the runtime
+                # lock for 0.3-2.0 s per beat under Postgres I/O (live 2026-12-28).
+                now = self.now()
+                ttl = self.cfg.defaults.hold_lease_ttl_sec if row.get("kind") == "hold" \
+                    else self.cfg.defaults.request_lease_ttl_sec
+                expiry = None if row.get("operator") else now + timedelta(seconds=ttl)
+                t = time.monotonic()
+                touched = await self.store.touch_lease(lease_id, expires_at=expiry, updated_at=now)
+                self._phase("touch_lease", t)
+                if touched is None:
+                    logger.warning("gpu_pool_heartbeat_touch_missed lease=%s prior_status=%s",
+                                   lease_id, row.get("status"))
+                    current = await self.store.lease(lease_id)
+                    if current is None:
+                        return GpuLeaseReplyV1(status="unknown_lease", lease_id=lease_id)
+                    return await self._reply_for(current)
+                row = touched
+                seat = row.get("role")
+                if seat in self.cfg.roles:
+                    self._mark_active(seat, now)
             return await self._reply_for(row)
 
     async def release(self, lease_id: str, outcome: str = "ok", detail: str | None = None) -> GpuLeaseReplyV1:
@@ -2125,6 +2145,7 @@ class PoolRuntime:
             raise
         prior = await self.store.lease(lease_id)
         row = self._row(values, values["request"], (prior or {}).get("parent_lease_id"))
+        self._keep_heartbeat_expiry(row, prior)
         await self.store.upsert_lease(row)
         # A lease granted on, or leaving, a swap seat is activity there: the idle-unload clock must
         # see a lease that came and went between two ticks, not only what a tick happened to catch.
@@ -2171,8 +2192,10 @@ class PoolRuntime:
         return row
 
     async def _sync_row(self, lease_id: str) -> dict | None:
-        """The checkpoint is the truth; rewrite the projection row from it if they disagree
-        (e.g. a crash between the graph commit and the row upsert)."""
+        """The checkpoint is the truth for status/role/attempt; rewrite the projection row from it
+        if they disagree (e.g. a crash between the graph commit and the row upsert). Exception:
+        heartbeat-extended ``expires_at`` lives only on ``gpu_pool_leases`` and is preserved while
+        the lease remains ``granted`` or ``recalling``."""
         snap = await self.graph.aget_state(self._thread(lease_id))
         values = snap.values or {}
         if not values:
@@ -2181,10 +2204,28 @@ class PoolRuntime:
         if prior is not None and prior["status"] == values["status"] and prior.get("role") == values.get("role"):
             return prior
         row = self._row(values, values["request"], (prior or {}).get("parent_lease_id"))
+        self._keep_heartbeat_expiry(row, prior)
         await self.store.upsert_lease(row)
         logger.warning("gpu_pool_projection_healed lease=%s %s->%s", lease_id,
                        (prior or {}).get("status"), row["status"])
         return row
+
+    @staticmethod
+    def _keep_heartbeat_expiry(row: dict[str, Any], prior: dict[str, Any] | None) -> None:
+        """Heartbeats advance expires_at on gpu_pool_leases without checkpointing LangGraph.
+        A later transition that stays granted/recalling (recall, extend_deadline, or boot sync)
+        must not overwrite that newer expiry with the stale grant-time expiry from the checkpoint."""
+        if (row.get("status") in ("granted", "recalling") and not row.get("operator")
+                and prior and prior.get("status") in ("granted", "recalling")
+                and prior.get("expires_at") is not None):
+            prior_exp = prior["expires_at"]
+            row_exp = row.get("expires_at")
+            if prior_exp.tzinfo is None:
+                prior_exp = prior_exp.replace(tzinfo=timezone.utc)
+            if row_exp is not None and row_exp.tzinfo is None:
+                row_exp = row_exp.replace(tzinfo=timezone.utc)
+            if row_exp is None or prior_exp > row_exp:
+                row["expires_at"] = prior_exp
 
     def _row(self, values: dict, request: dict, parent_lease_id: str | None) -> dict[str, Any]:
         return {

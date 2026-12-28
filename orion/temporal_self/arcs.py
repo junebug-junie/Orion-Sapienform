@@ -103,6 +103,7 @@ ARC_SOURCE_KINDS: dict[str, str] = {
     "field_dominance_run": "interoception",
     "office_session": "company",
     "presence_transition": "company",
+    "pursuit_moment": "pursuit",
     "retro_look": "play",
     "retro_play": "play",
     "street_event": "street",

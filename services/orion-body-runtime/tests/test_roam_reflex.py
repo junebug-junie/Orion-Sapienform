@@ -24,12 +24,14 @@ def cruising(left=150, right=150):
 
 
 def test_pace_table_and_ceiling():
-    assert (P.speed("slow"), P.speed("cruise"), P.speed("fast")) == (110, 150, 200)
+    # Fitted numbers (orion/embodiment/roam/pace_policy.py): fast came down to 160 because no stored
+    # segment has ever recorded a speed above 160, so 200 had no receipt for it.
+    assert (P.speed("slow"), P.speed("cruise"), P.speed("fast")) == (110, 150, 160)
     low = paces_from({}, 120)
     assert (low.speed("slow"), low.speed("cruise"), low.speed("fast")) == (110, 120, 120), "never above the ceiling"
     # A learned floor lifts that pace, and a pace is never slower than the one before it.
     up = paces_from({"slow": 170}, 200)
-    assert (up.speed("slow"), up.speed("cruise"), up.speed("fast")) == (170, 170, 200)
+    assert (up.speed("slow"), up.speed("cruise"), up.speed("fast")) == (170, 170, 170)
 
 
 def test_open_floor_drives_straight_at_the_cruise_speed():
@@ -39,7 +41,7 @@ def test_open_floor_drives_straight_at_the_cruise_speed():
 
 
 def test_the_pace_word_sets_the_speed_and_no_number_is_taken_from_the_steer():
-    for pace, want in (("slow", 110), ("cruise", 150), ("fast", 200)):
+    for pace, want in (("slow", 110), ("cruise", 150), ("fast", 160)):
         _, d = step(Reflex(), now=0.0, pace=pace)
         assert (d.left, d.right) == (want, want), pace
 
@@ -111,6 +113,29 @@ def test_pace_hold_stops_the_car():
     state, kw = cruising()
     state, d = step(state, now=1.0, pace="hold", **kw)
     assert (d.left, d.right, d.phase) == (0, 0, "holding") and d.events == (("hold", "pace"),)
+
+
+def test_the_stall_threshold_is_the_fitted_one_and_clears_the_camera_noise():
+    """What the motion fit said about this number, and what changes on the car.
+
+    The old 0.5 px/tick sat AT the camera's own shift with the motors off: the fit's stopped bin
+    measures 1.99 px/s = 0.50 px per 0.25 s tick over 163 samples. A stopped car's jitter roughly
+    half the time looked like motion and reset the stuck clock. The fitted 1.42 px/tick is 2.8x
+    that noise floor and 2.8x under the slowest speed the fit says moves (5.01 px/tick), so a shift
+    of 1.2 px now counts as still and 4.0 px still counts as moving."""
+    from orion.embodiment.roam import pace_policy
+
+    assert roam.STALL_SHIFT_PX == pace_policy.STALL_SHIFT_PX == 1.42
+
+    state, kw = cruising()
+    for i in range(1, 5):   # over the old 0.5, under the fitted 1.42: this is a stopped car's noise
+        state, d = step(state, now=0.25 * i, shift_px=1.2, **kw)
+        assert d.learned is None and state.still_since == 0.25, i
+    state, d = step(state, now=1.25, shift_px=1.2, **kw)
+    assert d.learned == ("cruise", 165), "the clock survived the noise and fired"
+
+    moved, dm = step(Reflex(phase="cruising", hold_why=None), now=1.25, shift_px=4.0, **kw)
+    assert moved.still_since is None and dm.events == () and dm.learned is None, "4 px/tick is motion"
 
 
 def test_a_speed_that_shows_no_shift_on_open_floor_raises_its_pace_floor():
@@ -267,8 +292,8 @@ def test_inside_one_roam_a_floor_rises_at_most_two_steps_then_stillness_is_stuck
     above the stored value, then the stuck rule runs."""
     from app.roam import learn_limits
 
-    assert learn_limits({}) == {"slow": 140, "cruise": 180, "fast": 230}
-    assert learn_limits({"cruise": 180}) == {"slow": 140, "cruise": 210, "fast": 230}
+    assert learn_limits({}) == {"slow": 140, "cruise": 180, "fast": 190}
+    assert learn_limits({"cruise": 180}) == {"slow": 140, "cruise": 210, "fast": 190}
     open_floor = (1.0,) * 9
     two_up = paces_from({"slow": 140, "cruise": 180}, 255, stored={})     # this roam already tried two steps
     assert two_up.learn_limit("cruise") == 180 and two_up.speed("cruise") == 180

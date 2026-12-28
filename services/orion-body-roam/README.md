@@ -52,8 +52,14 @@ The Pi's own reflex keeps driving in every one of these. A steer that is not ren
 ## What it keeps
 
 - `body_place`: one row per place (mean embedding, visits, first and last seen, one caption, one sample frame).
-- `body_roam_motion_model`: after each roam's last segment, a table per speed bin: camera shift per second and the
-  share of samples followed by a stuck event within 2 s. It is a report. Nothing reads it to drive yet.
+- `body_roam_motion_model`: after each roam's last segment, a table per speed bin: camera shift per second (mean,
+  p50, p95) and the share of samples followed by a stuck event within 2 s. It drives nothing at run time — the Pi
+  has no database, and the spec says no model supplies a speed. What it does now is say what the body's numbers
+  should be: `orion/embodiment/roam/policy.py` reads a fit and derives the pace table and the stall threshold, and
+  `orion/embodiment/roam/pace_policy.py` holds that answer checked in, with the fit id and sample counts behind it.
+  `scripts/check_body_roam_pace_policy.py` re-derives it from the newest row and exits 1 when the checked-in numbers
+  no longer match, which is a PR to review, not a hot push. `learn` prints the same implication after every roam
+  (`roam_learned`), so a fit that stops supporting the numbers shows up in the service log.
   By hand: `python -m orion.embodiment.roam.learn --dsn <url>` (`--no-store` only prints).
 
 It logs in as its own role `orion_body_roam` (`BODY_ROAM_PG_DSN`). With no database it still steers, and `/health`

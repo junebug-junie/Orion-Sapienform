@@ -34,12 +34,13 @@ def test_opening_one_is_an_event_in_orions_words_joined_to_its_pursuit_turn_want
 
 
 @pytest.mark.parametrize("mark, label", [
-    ("marked", "I took something up: pursuit_aaaaaaaaaaaa, whose words may come from outside content"),
-    (None, "I took something up (words not checked yet): why does the pond freeze"),
-    ("a new word", "I took something up (words not checked yet): why does the pond freeze")])
-def test_words_that_followed_outside_content_are_not_copied_and_unjudged_ones_say_so(mark, label):
-    e = S.pursuit_moment(_row(words_mark=mark))
-    assert e.label == label and ("pond" in e.model_dump_json()) == (mark != "marked")
+    ("marked", "I took something up (words may follow outside content): why does the pond freeze"),
+    ("unseen", "I took something up (nobody saw all that was read before these words): why does the pond freeze"),
+    ("clean", "I took something up: why does the pond freeze"),
+    (None, "I took something up (words not checked when this was stored): why does the pond freeze"),
+    ("a new word", "I took something up (words not checked when this was stored): why does the pond freeze")])
+def test_orions_words_are_always_there_with_what_is_known_about_them(mark, label):
+    assert S.pursuit_moment(_row(words_mark=mark)).label == label
 
 
 def test_every_verdict_the_store_can_write_has_words_and_a_new_one_fails_here():
@@ -89,7 +90,8 @@ def test_the_line_in_the_now_is_whole_and_long_words_are_cut_at_a_word():
 def test_where_the_kind_stands():
     organs = load_organs()
     assert organs.organ_of["pursuit_moment"] == "pursuit" and "pursuit_moment" not in organs.magnitude_rule
-    assert "pursuit_moment" in S.EXPERIENCE_ONLY_KINDS and "orion_pursuit_moment" in S.EXPERIENCE_ONLY_TABLES
+    # An arc folds it, so its rows are arc evidence (orion-sql-writer ARC_SOURCE_TABLES).
+    assert "pursuit_moment" not in S.EXPERIENCE_ONLY_KINDS and "orion_pursuit_moment" not in S.EXPERIENCE_ONLY_TABLES
     assert "pursuit_moment" in EPISODE_KINDS and "pursuit_moment" in HELD_FROM_READERS["curiosity"]
     assert "pursuit_moment" not in OUTSIDE_KINDS        # a pursuit's own step can not make its want look touched from outside
     e = S.pursuit_moment(_row())

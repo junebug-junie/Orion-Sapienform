@@ -135,6 +135,8 @@ The first successful backup is proved by the night's `orion-files` status: `wiki
 
 #### Commands
 
+Skill pages (`wiki skill|worked|find|help`) came on 2026-12-27, from `2026-12-25-orion-pursuit-design.md`, "Skills".
+
 All of these are `python -P -m orion.dig wiki ...`. Print caps stay 40 lines and 4,000 characters. The last line is the path of the full result.
 
 | Command | Does | Counts as |

@@ -159,6 +159,23 @@ def test_row_written_after_the_lag_is_counted_once_and_never_folded():
     assert any("not folded" in x for x in frame["warnings"])
 
 
+def test_a_pursuits_ending_that_lands_hours_late_closes_its_arc():
+    def moment(i, verdict, minute):
+        return {"moment_id": f"pmoment_{i}", "pursuit_id": "pursuit_aaaaaaaaaaaa", "verdict": verdict, "said_by": "orion", "turn_no": 1,
+                "at": T0 + timedelta(minutes=minute), "words": "why does the pond freeze", "words_mark": "marked"}
+
+    w, store = World(T0), FakeStore()
+    w.add("pursuit_moment", moment(1, "opened", 1))
+    w.add("pursuit_moment", moment(2, "finished", 9), delay=timedelta(hours=3))
+    ch = chronicler(w, store)
+    run(ch, w, T0 + timedelta(hours=2))
+    (arc,) = [json.loads(v) for v in store.arcs.values()]
+    assert arc["status"] == "open" and arc["subject_label"].startswith("why does the pond freeze (")
+    run(ch, w, T0 + timedelta(hours=4))
+    (arc,) = [json.loads(v) for v in store.arcs.values()]
+    assert arc["status"] == "closed" and event_ids(store, late=True) == {"pursuit_moment:pmoment_2"}
+
+
 def test_late_probe_never_reaches_before_where_reading_began():
     w, store = World(T0), FakeStore()
     # A row from before the origin (06:00Z, local midnight) that only becomes visible now.

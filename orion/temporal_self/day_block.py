@@ -42,7 +42,7 @@ PLAY_LINE_ITEMS = 2
 IMMUNE_KIND_WORDS = {"constant": "constant", "floor_locked": "floor-locked", "replayed": "replayed",
                      "decayed_to_zero": "decayed to zero"}
 KIND_ORDER = ("attention", "conversation", "curiosity", "sleep", "imagery", "concern", "reverie", "interoception",
-              "company", "strain", "play", "street", "binding", "faculty")
+              "company", "strain", "play", "street", "binding", "faculty", "pursuit")
 
 
 def _clock(at: datetime | None, day_id: str, tz: ZoneInfo) -> str:

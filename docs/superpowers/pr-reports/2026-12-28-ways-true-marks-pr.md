@@ -73,10 +73,10 @@ Implements Patch 1 ("Marks that are true") of `docs/superpowers/specs/2026-12-28
   - Fix: updated all four and covered with unit tests.
   - Evidence: 249 unit tests passing.
 
-## Deploy order (do not deploy without Juniper's yes)
+## Deploy order (after merge to `main`; do not deploy without Juniper's yes)
 
 1. `orion-durable-runs` (named-column reads + `second_hand` runtime column detection).
 2. Apply `services/orion-sql-db/manual_migration_orion_pursuit_second_hand_v1.sql`.
-3. Apply Orion's read grant (`python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-26_grant_orion_readonly_orion_pursuit.sql`) and run `make check-grants-live`.
+3. Apply Orion's read grant (`python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-26_grant_orion_readonly_orion_pursuit.sql`, which checks against `origin/main`) and run `make check-grants-live`.
 4. `orion-hub` (`LiveTurn` + `PursuitTurnEndV1` `second_hand`).
-5. `orion-harness-governor` and Orion's sandbox together (governor before or with sandbox so an older governor never reads an `sh:` line).
+5. `orion-harness-governor` and Orion's sandbox together (both come from the same repo pull; if an older governor ever read a new `sh:` shown-marks line, its `fullmatch` would fail and stamp `dig_marks_unread` as a first-hand reason rather than dropping the batch).

@@ -685,3 +685,36 @@ def test_repo_agents_wiki_docs_are_not_scratch_wiki_and_ctx_reads_are_checked(tm
     oc2 = wn.OutsideContent(turn_id="t2")
     oc2.observe_carry(carry)
     assert oc2.second_hand() == []
+
+
+def test_local_bash_task_started_does_not_create_fake_agent_helper() -> None:
+    """Long-running Bash calls emit task_started(task_type='local_bash') + task_notification; never mark as Agent."""
+    steps = [
+        {"raw": {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "call_b1", "name": "Bash", "input": {"command": "echo ok"}}]}}},
+        {"raw": {"type": "system", "subtype": "task_started", "task_type": "local_bash", "tool_use_id": "call_b1"}},
+        {"raw": {"type": "system", "subtype": "task_notification", "status": "completed", "tool_use_id": "call_b1"}},
+        {"raw": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "call_b1", "content": "ok"}]}}},
+    ]
+    assert wn.outside_content_reasons(steps) == []
+
+
+def test_wiki_shell_glob_and_cd_fail_closed_to_second_hand_while_folder_slug_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    seen: list[str] = []
+
+    def lookup(p: str, _tid: str | None) -> tuple[str, str]:
+        seen.append(p)
+        return ("second_hand", "page:notes/my-page@1") if p.endswith("notes/my-page.md") else ("clean", "")
+
+    oc_glob = wn.OutsideContent(turn_id="t1", wiki_lookup=lookup)
+    oc_glob.observe(_tool_step("Bash", command=f"cat {tmp_path}/wiki/*.md"))
+    assert oc_glob.reasons() == [] and oc_glob.second_hand() == ["unchecked_page:wiki_dir@0"]
+
+    oc_cd = wn.OutsideContent(turn_id="t1", wiki_lookup=lookup)
+    oc_cd.observe(_tool_step("Bash", command="cd /mnt/orion-fcc/wiki && cat weight-space-paper.md"))
+    assert oc_cd.reasons() == [] and oc_cd.second_hand() == ["unchecked_page:wiki_dir@0"]
+
+    oc_nested = wn.OutsideContent(turn_id="t1", wiki_lookup=lookup)
+    oc_nested.observe(_tool_step("Bash", command=f"cat {tmp_path}/wiki/notes/my-page.md"))
+    assert oc_nested.reasons() == [] and oc_nested.second_hand() == ["page:notes/my-page@1"]
+

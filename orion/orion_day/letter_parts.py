@@ -254,6 +254,7 @@ SECTION_PREFIXES: dict[str, tuple[str, ...]] = {
     "dreams": ("dream:", "dream_offered:"),
     "code_changes": ("github_compactor:", "pr:"),
     "my_thoughts": ("act:",),  # what I thought and did between conversations
+    "pursuits": ("pursuit:",),  # what I went after on purpose
     "looking_back": ("rm:", "self_definition:"),
     "conversations": ("chat_compactor:", "correction:"),
     # The walkway day rollup is the world outside the house: it sits with the world news.

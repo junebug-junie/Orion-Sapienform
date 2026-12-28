@@ -2872,7 +2872,7 @@ def cmd_day_letter(day: date, part: str, runner=None) -> str:
     if not rows:
         raise DigError(f"day-letter: no letter was written for {day}")
     try:
-        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part))
+        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part), day_letter.mark_of_row(rows[0]))
     except ValueError as exc:
         raise DigError(f"day-letter: {exc}") from exc
 

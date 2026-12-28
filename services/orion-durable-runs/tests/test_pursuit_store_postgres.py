@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_experience_now_postgres import REPO_ROOT, pytestmark, with_db  # noqa: E402, F401
 
-from app.pursuit_store import STALE_TURN, Pursuits  # noqa: E402
+from app.pursuit_store import STALE_TURN, Pursuits, keep_marked_shown  # noqa: E402
 from orion.schemas.orion_pursuit import PursuitActRequestV1, PursuitStepRequestV1, PursuitTurnEndV1  # noqa: E402
 
 SQL_DB = REPO_ROOT / "services/orion-sql-db"
@@ -172,6 +172,18 @@ async def test_the_outside_mark_travels_and_a_marked_trail_opens_nothing(w):
     other = await w.open("t3", words="another")
     await w.end("t3")
     assert (await w.desk.trail(other)).marked_turns == [1]
+
+
+@db
+async def test_a_turn_whose_prompt_held_marked_words_carries_the_mark_to_what_it_opens(w):
+    pid = await w.open()
+    await w.end(sources=["WebFetch"])
+    await keep_marked_shown(w.pool, "letter", [pid])
+    await keep_marked_shown(w.pool, "letter", [pid])        # a try that is made again
+    other = await w.open("letter", words="another")
+    await w.end("letter")
+    t = await w.desk.trail(other)
+    assert t.marked_turns == [1] and [m.outside_sources for m in t.moments if m.verdict == "turn_ended"] == [[f"trail:{pid}"]]
 
 
 @db

@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from orion.dream import introspect_sql
-from orion.orion_day import gather
+from orion.orion_day import gather, pursuit_day
 from orion.reverie.questions import ACCEPTED_SQL_ASYNCPG
 from orion.world_pulse_read import introspect as wp_introspect
 from orion.world_pulse_read import findings as wp_findings
@@ -184,7 +184,8 @@ class FakeConn:
                  juniper_chat: list[dict] | None = None, temporal_events: list[dict] | None = None,
                  dream_day: dict | None = None, dream_day_failed: dict | None = None,
                  reviews: list[dict] | None = None, prime_acts: list[dict] | None = None,
-                 self_versions: list[dict] | None = None):
+                 self_versions: list[dict] | None = None, pursuits: list[dict] | None = None,
+                 pursuit_moments: list[dict] | None = None, pursuit_steps: list[dict] | None = None):
         self.calls: list[tuple[str, tuple]] = []
         self.fail = fail or set()
         self.fetch_map = {
@@ -212,6 +213,9 @@ class FakeConn:
             gather.BODY_CHANGE_REVIEWS_SQL: ("reviews", reviews or []),
             gather.PRIME_DAY_SQL: ("prime_day", prime_acts or []),
             gather.SELF_DESCRIPTION_SQL: ("self_description", self_versions or []),
+            pursuit_day.PURSUITS_SQL: ("pursuits", pursuits or []),
+            pursuit_day.PURSUIT_MOMENTS_SQL: ("pursuits", pursuit_moments or []),
+            pursuit_day.PURSUIT_STEPS_SQL: ("pursuits", pursuit_steps or []),
         }
         self.github = github
         self.chat = chat

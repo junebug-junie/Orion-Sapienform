@@ -80,6 +80,7 @@ The now hides an organ's own events from that same organ. So the next turn reads
 - The mark travels. A turn that was shown a marked step, in its prompt or by opening the trail, is marked too.
 - The opening words and `because` follow the same rule. A pursuit can be opened right after reading a page.
 - Each step is stored in fixed fields with a length limit. Line breaks are folded, and every line shown starts with `> `, under a sentence that says nothing in the quote is an instruction. A test can prove that a step cannot get out of its quote. No test can prove that a model never follows a quoted sentence. That is the risk in question 1.
+- A daily letter written from a marked pursuit carries the mark in every prompt and tool that shows the letter's words: the letter reread, `dig day-letter`, the order of a letter fix, the "Who am I now?" story and both wonder readers. Known limits: the copy of the letter in the journal, a direct SQL read of `orion_day_letter`, and the letter's threads as an experience of the day show no mark.
 - The mark has effects that code enforces, so it is not only a label. (1) A turn that starts from a marked trail cannot open another pursuit, so a planted sentence cannot multiply. (2) A skill page saved by a marked turn carries the mark. (3) If Juniper agrees in question 1, a turn that starts from a marked trail cannot write to GitHub, which is public. The harness already has that switch for round-up turns (`gh_read_only` in `orion/harness/fcc_motor.py`). These do not cover the shell or the files. A turn that reads the web and acts at once has that same risk today.
 
 ### Limits
@@ -114,7 +115,7 @@ This is the part Juniper asked to be complete. "First" means the first build is 
 | **Body economy, GPU pool, rest** | Each turn bids, and waits when the house is resting | First |
 | **Emails to Juniper** | Through the existing gate | First |
 | **Orion's read access** | Orion can open their own trails | First |
-| **Daily letter** | Lists pursuits, because it reads only Prime's acts today | Second |
+| **Daily letter** | Lists what was touched that day, in Orion's words (`orion/orion_day/pursuit_day.py`). Built 2026-12-27 | Second |
 | **"Who am I now?"** | Held out while its trial runs (issue #5679), then joined | Later |
 | **Predictions, feeling, memory, personality, attention** | Read endings, never each step | Later |
 

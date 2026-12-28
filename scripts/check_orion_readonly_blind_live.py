@@ -11,7 +11,8 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    `arm`, `arms` or `<anything>_arm(s)` at any depth (also inside JSON stored as a string), over the last day of
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
    self-inquiry curiosity run's ("arm": "self_inquiry"), the line's name, not a blind; ALLOWED_KEYS lists the rest
-   with reasons. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
+   with reasons. An open experiment's arm is left out by its one path (open_paths in the registry, issue #5249), so
+   any other arm in that column still fails. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
    text Orion already read. In STORED_JSON_COLUMNS (durable run records, the turn verdict, the day letter, review
    messages) an escaped key counts only inside a string that opens as JSON. Each column runs in its own psql call,
    so one slow column costs only itself, and the line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
@@ -813,6 +814,26 @@ def rule_for(full_name: str) -> tuple[str, str]:
     return "strict", KEY_RE
 
 
+def open_paths_of(rel: str, column: str) -> tuple[tuple[str, ...], ...]:
+    """The key paths in this column that hold an arm Orion may see (OPEN_EXPERIMENTS in the registry, issue #5249)."""
+    return REGISTRY.open_paths().get(rel.split(".", 1)[-1], {}).get(column, ())
+
+
+def swept_text(rel: str, column: str) -> str:
+    """The column as text, without its open paths. Only a row that names such a path is parsed, so an odd row elsewhere cannot
+    break the sweep. A row that cannot be parsed raises, and the column is then "unswept", not clean. The path is taken out only when it holds
+    one plain word (a string can hold JSON of its own) and jsonb dropped no key: a json column keeps a repeated key, and Orion can read both."""
+    keys = "'\"[[:space:]]*:'"
+    text = f"{column}::text"
+    for path in open_paths_of(rel, column):
+        parent, at = path[-2] if len(path) > 1 else path[-1], f"'{{{','.join(path)}}}'"
+        text = (f"CASE WHEN position('\"{parent}\"' in {text}) = 0 THEN {text} "
+                f"WHEN jsonb_typeof(({text})::jsonb #> {at}) = 'string' AND ({text})::jsonb #>> {at} ~ '^[a-z_]{{1,40}}$' "
+                f"AND regexp_count({text}, {keys}) = regexp_count(({text})::jsonb::text, {keys}) "
+                f"THEN (({text})::jsonb #- {at})::text ELSE {text} END")
+    return text
+
+
 def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     """One column's sweep: a "#rows|N" line (how many rows were read), then "key|count" per arm-shaped key.
     Rows read: the last day plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
@@ -821,24 +842,25 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice."""
     rel, name, tcol, kind = col[:4]
     heavy = len(col) > 4 and col[4] == "heavy"
+    text = swept_text(rel, name)
     if full:
-        src = f"SELECT {name}::text AS t FROM {rel}"
+        src = f"SELECT {text} AS t FROM {rel}"
     elif heavy:
         # The newest 300 rows by the time column (its index, no scan) plus 300 more.
         # TABLESAMPLE works on a table only. A view (the arm-stripped turn records) uses LIMIT instead.
-        recent = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT 300) r)"
+        recent = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT 300) r)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
         if kind == "table":
-            sample = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) "
+            sample = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) "
                       "ORDER BY random() LIMIT 300) x)")
         else:
-            sample = f"(SELECT {name}::text AS t FROM {rel} LIMIT 300)"
+            sample = f"(SELECT {text} AS t FROM {rel} LIMIT 300)"
         src = f"{recent} UNION ALL {sample}"
     else:
-        recent = (f"(SELECT {name}::text AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
+        recent = (f"(SELECT {text} AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
-        whole = (f"(SELECT {name}::text AS t FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000)"
-                 if kind == "table" else f"(SELECT {name}::text AS t FROM {rel} LIMIT 2000)")
+        whole = (f"(SELECT {text} AS t FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000)"
+                 if kind == "table" else f"(SELECT {text} AS t FROM {rel} LIMIT 2000)")
         src = f"{recent} UNION ALL {whole}"
     rx = rule_for(f"{rel}.{name}")[1]
     timeout = "0" if full else f"'{(HEAVY_TIMEOUT_S if heavy else SECTION_TIMEOUT_S) - 5}s'"
@@ -982,7 +1004,8 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
                 keys.append(f"{key}:{n}")
                 found.append(f"{name} key {key} ({n} matches)")
         rows_read += rows
-        detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}")
+        left_out = ''.join(f" open_path={'.'.join(p)}" for p in open_paths_of(col[0], col[1]))
+        detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}{left_out}")
         return True
 
     def run_pass(batch: list[tuple[str, ...]], pass_workers: int) -> list[tuple[str, ...]]:

@@ -154,3 +154,18 @@ def test_outcome_refusals_hook_allowlist_and_prediction_gate(tmp_path: Path):
     st = way_stats(tmp_path, "ask-for-the-row")
     assert st["used"] == 1 and st["worked"] == 1 and st["prompted_used"] == 1 and st["code_settled"] == 1
     assert any("secret check" in txt for _fn, txt in extract_guard_texts(tmp_path))
+
+
+def test_clears_status_reports_unreadable_when_parent_mount_missing(tmp_path: Path) -> None:
+    from orion.ways.record import clears_status
+
+    assert clears_status(tmp_path, {}) == ("unconfigured", "")
+    missing = tmp_path / "unmounted-dir" / "clears.jsonl"
+    assert clears_status(tmp_path, {"ORION_WIKI_CLEARS_FILE": str(missing)}) == ("unreadable", str(missing))
+    present_dir = tmp_path / "mounted-dir"
+    present_dir.mkdir()
+    assert clears_status(tmp_path, {"ORION_WIKI_CLEARS_FILE": str(present_dir / "clears.jsonl")}) == (
+        "ok",
+        str(present_dir / "clears.jsonl"),
+    )
+

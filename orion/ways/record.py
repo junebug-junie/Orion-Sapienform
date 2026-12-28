@@ -129,6 +129,27 @@ def clears_path(root: Path, environ: dict | None = None) -> Path | None:
     return Path(override) if override else None
 
 
+def clears_status(root: Path, environ: dict | None = None) -> tuple[str, str]:
+    """('ok' | 'unconfigured' | 'unreadable', path_str) for Juniper's clears registry.
+
+    Reports 'unreadable' when ORION_WIKI_CLEARS_FILE is configured but its parent directory is
+    not mounted or the file cannot be read, so `wiki map` says so out loud instead of looking
+    like zero clears.
+    """
+    path = clears_path(root, environ)
+    if path is None:
+        return ("unconfigured", "")
+    if path.is_file():
+        try:
+            path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ("unreadable", str(path))
+        return ("ok", str(path))
+    if path.parent.is_dir():
+        return ("ok", str(path))
+    return ("unreadable", str(path))
+
+
 def cleared_versions(root: Path, environ: dict | None = None) -> set[tuple[str, int]]:
     path = clears_path(root, environ)
     if path is None:

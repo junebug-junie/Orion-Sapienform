@@ -1268,10 +1268,11 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
             f"skipped={st['skipped']} unanswered={st['unanswered']} "
             f"worked={st['worked']} did-not={st['did_not']} cannot-tell={st['cannot_tell']} expired={st['expired']}"
         )
-        lines.append(
-            f"settled-by: code={st['code_settled']} orion={st['orion_settled']} "
-            f"from-marked-turns={st['from_marked_turns']}"
-        )
+        settled_parts = ([f"code={st['code_settled']}"] if st["code_settled"] else []) + [
+            f"orion={st['orion_settled']}",
+            f"from-marked-turns={st['from_marked_turns']}",
+        ]
+        lines.append("settled-by: " + " ".join(settled_parts))
         if st["after_skip_worked"] or st["after_skip_did_not"]:
             lines.append(
                 f"with-it vs without-it (counts only, no verdict): "
@@ -2143,7 +2144,7 @@ def _run_about(args: list[str], environ: dict | None = None) -> tuple[str, list[
 
 
 def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks] = None) -> tuple[str, list[str], dict]:
-    from orion.ways.record import active_about_ties, is_map_quiet, set_map_quiet
+    from orion.ways.record import active_about_ties, clears_status, is_map_quiet, set_map_quiet
 
     tid = _require_ready(environ)
     root = wiki_root(environ)
@@ -2188,11 +2189,14 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
     ranked = sorted(pages, key=lambda s: (-(len(pages[s]["links"]) + in_deg[s]), s))
     hubs = [s for s in ranked if len(pages[s]["links"]) + in_deg[s] > 0][:10]
     loose = [s for s in sorted(pages) if len(pages[s]["links"]) == 0 and in_deg[s] == 0]
+    c_status, c_path = clears_status(root, environ)
     lines = [f"Orion's map ({len(pages)} pages, reminders {'quiet' if is_map_quiet(root) else 'on'}):"]
+    if c_status == "unreadable":
+        lines.append(f"  clears: not readable ({c_path} not mounted or unreadable)")
     lines.append("  most linked: " + (", ".join(f"[[{s}]] ({len(pages[s]['links']) + in_deg[s]})" for s in hubs) or "none"))
     lines.append("  loose ends: " + (", ".join(f"[[{s}]]" for s in loose) or "none"))
     lines.append("  blank spots: " + (", ".join(f"[[{b}]]" for b in sorted(blank_spots)) or "none"))
-    return "wiki-map", lines, {"hubs": hubs, "loose_ends": loose, "blank_spots": sorted(blank_spots)}
+    return "wiki-map", lines, {"hubs": hubs, "loose_ends": loose, "blank_spots": sorted(blank_spots), "clears_status": c_status}
 
 
 def _run_wrong(args: list[str], environ: dict | None = None) -> tuple[str, list[str], dict]:

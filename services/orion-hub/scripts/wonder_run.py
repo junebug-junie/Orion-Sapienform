@@ -21,6 +21,7 @@ from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
 from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings
+from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.llm.routes import WONDER_ROUTE, WONDER_ROUTE_FCC_MODEL_LABEL
 from orion.reverie.seed_selection import LivedDoc, REHEARSE_LAST_TURN_SQL
 from orion.schemas.cognition.answer_contract import AnswerContract
@@ -374,14 +375,16 @@ def _tfidf_vectors(docs: Sequence[LivedDoc]) -> dict[str, list[float]]:
 async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Optional[dict[str, str]]:
     """Gather candidate old letters, dreams, and memories for Turn 2 surprise (centered cosine ranks 5..25)."""
     docs: list[LivedDoc] = []
+    marks: dict[str, str] = {}
     try:
         rows = await pool.fetch(
-            "SELECT 'day_letter:' || letter_date::text AS doc_id, note_md AS text, created_at "
+            f"SELECT 'day_letter:' || letter_date::text AS doc_id, note_md AS text, created_at, {MARKED_SQL} "
             "FROM orion_day_letter WHERE note_md IS NOT NULL AND note_md <> '' "
             "ORDER BY letter_date ASC LIMIT 20"
         )
         for r in rows:
             docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["created_at"], r["created_at"]))
+            marks[str(r["doc_id"])] = mark_of_row(r)
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -406,7 +409,9 @@ async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Opt
     except Exception:  # noqa: BLE001
         pass
     vectors = _tfidf_vectors(docs)
-    return wt.select_surprise(docs, vectors=vectors, recent_surprise_refs=recent_refs)
+    picked = wt.select_surprise(docs, vectors=vectors, recent_surprise_refs=recent_refs)
+    # Marked after the pick, so the mark never changes which item is picked.
+    return picked and {**picked, "words": under_mark(picked["words"], marks.get(picked["ref"], ""))}
 
 
 async def execute_wonder_sitting_run(

@@ -94,6 +94,8 @@ def step_lines(step: OrionPursuitStepV1, mark: bool) -> list[str]:
     lines = [head + (", written after outside content" if mark else "") + ":", quote(step.words), f"  because {quote(step.because)}"]
     if step.kind == "try":
         lines += [f"  expected {quote(step.expected)}", f"  what happened {quote(step.result)}", f"  ({backing(step)})"]
+    elif step.kind == "skill" and not any(r.startswith("page:") for r in step.refs):
+        lines.append("  (no skill page is named)" + (f" ({backing(step)})" if step.refs or step.act_id else ""))
     elif step.refs or step.act_id:
         lines.append(f"  ({backing(step)})")
     return lines

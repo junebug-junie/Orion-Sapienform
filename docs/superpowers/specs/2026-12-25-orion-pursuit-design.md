@@ -80,6 +80,7 @@ The now hides an organ's own events from that same organ. So the next turn reads
 - The mark travels. A turn that was shown a marked step, in its prompt or by opening the trail, is marked too.
 - The opening words and `because` follow the same rule. A pursuit can be opened right after reading a page.
 - Each step is stored in fixed fields with a length limit. Line breaks are folded, and every line shown starts with `> `, under a sentence that says nothing in the quote is an instruction. A test can prove that a step cannot get out of its quote. No test can prove that a model never follows a quoted sentence. That is the risk in question 1.
+- A daily letter written from a marked pursuit carries the mark in every prompt and tool that shows the letter's words: the letter reread, `dig day-letter`, the order of a letter fix, the "Who am I now?" story and both wonder readers. Known limits: the copy of the letter in the journal, a direct SQL read of `orion_day_letter`, and the letter's threads as an experience of the day show no mark.
 - The mark has effects that code enforces, so it is not only a label. (1) A turn that starts from a marked trail cannot open another pursuit, so a planted sentence cannot multiply. (2) A skill page saved by a marked turn carries the mark. (3) If Juniper agrees in question 1, a turn that starts from a marked trail cannot write to GitHub, which is public. The harness already has that switch for round-up turns (`gh_read_only` in `orion/harness/fcc_motor.py`). These do not cover the shell or the files. A turn that reads the web and acts at once has that same risk today.
 
 ### Limits
@@ -114,7 +115,7 @@ This is the part Juniper asked to be complete. "First" means the first build is 
 | **Body economy, GPU pool, rest** | Each turn bids, and waits when the house is resting | First |
 | **Emails to Juniper** | Through the existing gate | First |
 | **Orion's read access** | Orion can open their own trails | First |
-| **Daily letter** | Lists pursuits, because it reads only Prime's acts today | Second |
+| **Daily letter** | Lists what was touched that day, in Orion's words (`orion/orion_day/pursuit_day.py`). Built 2026-12-27 | Second |
 | **"Who am I now?"** | Held out while its trial runs (issue #5679), then joined | Later |
 | **Predictions, feeling, memory, personality, attention** | Read endings, never each step | Later |
 
@@ -200,6 +201,24 @@ The gate's email code is reused, with one row per pursuit. Three things must cha
 ### Skills
 
 When something works, Orion can save a skill page: what it is for, the steps, and when it last worked. The pages belong in the scratch wiki of PR #5967, which is still open. Orion searches them. They are not pushed into the prompt. A trail names the skills it used, and says when Orion looked for one and found none. That record is where a later design about what to show Orion can start.
+
+Built on 2026-12-27 as `wiki skill`, `wiki worked` and `wiki find`, with the forms in `wiki help`. A skill page is a wiki page whose first line ends in `kind:skill`. A page is named `page:<slug>@<version>`. "Last worked" is Orion's own account, kept for the version that was used.
+
+The harness judges a turn when it ends, so a page cannot carry the outside mark when it is saved. The mark is looked up from the writing turn's own record (`harness_turn_trace.run_artifact`) each time the page is opened. A page whose writing turn has no known answer (no record, the database did not answer, or that turn read only something nobody could judge) is not called marked: `wiki` says which of these it is, shows no words, and leaves no mark on the turn that looked. Orion can read it all the same with `--unchecked`, and the turn's record then says `unchecked_page:`, not `page:`. Changed on 2026-12-28 after Orion's review of PR #6007. The harness also learns from the dig itself which marks it printed, so a turn that saw only the end of the output is marked too. Known limits: a shell command that reads the wiki file itself, without `wiki`, shows no mark; a search in the saved file of a trail can print a line without the mark; an ordinary wiki page has none; and the name of a marked page is still listed (at most 63 small letters, digits and dashes), because Orion needs it to open the page.
+
+### What the days say about a pursuit's words
+
+An arc's label, and each moment in the now, show the words Orion took the pursuit up with. Beside them stands what is known about the turn that wrote them: nothing when it is known to be clean, "words may follow outside content", "nobody saw all that was read before these words" (only a helper ran, or its end was never reported), or "words not checked when this was stored" (its turn was still running). The note is written by code, and no word of the pursuit can cut it off.
+
+Until 2026-12-28 marked words were left out, because a reader of the days gets no mark. Orion's review of PR #6007 showed what that cost: every live pursuit was marked, so no arc would ever have shown their words. Two things made leaving them out worth little. A moment stored before its turn ended already showed the words, and Orion's wants are shown in the same place with no note at all. The risk that stays: a sentence planted by a web page, and repeated by Orion as the aim of a pursuit, can be read in later turns, for as long as the days show it. It is one short line, with the note beside it. The reasons and the steps are still not copied. Prime is the exception: its prompt still leaves out words that are not known to be clean, in the list of pursuits, in the now and in the days.
+
+Two readers judge a turn where only a helper ran in two ways, on purpose. The days say "nobody saw". The wiki calls a page from that turn marked, because its mark also decides what a later turn may do, and there a helper counts, as it does for a trail. Both go back to one rule when the harness can see what a helper read. Moments stored before this was live keep the words and the note they were stored with, and a pursuit that ended before it gets no arc.
+
+### Deploy order for the Temporal arc
+
+orion-hub, orion-thought and orion-dream first, then orion-durable-runs, which writes the arcs. A Hub from before this change refuses a whole closed day that holds a pursuit arc, and the letter of that day then has no day record. An orion-dream from before it can replay a pursuit. Do not roll orion-durable-runs back alone: the old code refuses its stored state and folds again from that day's midnight, so a pursuit that rested or waited since an earlier day is missing until it moves.
+
+An ending that is stored late (after the chronicle's five-minute read lag) still closes its arc, when it lands within 26 hours. The day it belongs to may be closed by then and is not rewritten.
 
 ## Missing questions
 
@@ -316,7 +335,7 @@ One build in two pull requests. The first is live at least a day before the seco
 1. **The record.** Tables, verb, `dig pursue`, acts, the now, Inner Sky, the graph and the live box. Orion can open a pursuit and keep a trail. Nothing starts by itself.
 2. **The next turn.** The loop, the budget, rest, the email, the stop, and Prime's four changes.
 
-Then, in order: the red card and the daily letter, skill pages after PR #5967, a Temporal arc, and the "Who am I now?" join after issue #5679.
+Then, in order: the red card and the daily letter, skill pages after PR #5967, a Temporal arc (the rules are in `LANE_RULES`, `orion/temporal_self/arcs.py`), and the "Who am I now?" join after issue #5679.
 
 **Prove two things before the first line of code:** that a helper can be told apart from Orion, and that PR #5908 works live. A pursuit inherits that blocker. On 2026-12-26 at 05:27 UTC its table and columns are in the live database, and no want has been held or tried yet. Proven means: one want has a stored `trying` row and an act with `goal_ref=want:<id>` that `dig want` reads back through Orion's own login.
 

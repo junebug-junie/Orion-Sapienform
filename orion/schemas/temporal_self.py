@@ -302,6 +302,9 @@ ArcKind = Literal[
     "street",
     "binding",
     "faculty",
+    # Something Orion took up on purpose (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md). ADDITIVE on the frame and the arc
+    # (forbid): deploy the frame's readers before orion-durable-runs folds the first one.
+    "pursuit",
 ]
 
 ArcStatus = Literal["open", "suspended", "closed"]

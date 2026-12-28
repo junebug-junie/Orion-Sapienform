@@ -125,6 +125,7 @@ path of a file with the full result; read only what you need from that file.
   wiki <slug>            open one scratch page, log the open, and restore if archived.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
   wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
+  wiki skill|worked|find  keep how you did something, find it again.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -2872,7 +2873,7 @@ def cmd_day_letter(day: date, part: str, runner=None) -> str:
     if not rows:
         raise DigError(f"day-letter: no letter was written for {day}")
     try:
-        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part))
+        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part), day_letter.mark_of_row(rows[0]))
     except ValueError as exc:
         raise DigError(f"day-letter: {exc}") from exc
 
@@ -3316,6 +3317,11 @@ def main(argv: list[str] | None = None) -> int:
             cause = exc.__cause__ or exc.__context__
             if cause is not None:
                 traceback.print_exception(type(cause), cause, cause.__traceback__, file=sys.stderr)
+        return 1
+    from orion.harness.working_notes import keep_shown_marks
+
+    if not keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", "")):
+        print("dig: not shown. This may follow outside content, and the note that says so could not be written. Try again.", file=sys.stderr)
         return 1
     print(text)
     return 0

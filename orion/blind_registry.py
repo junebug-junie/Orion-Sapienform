@@ -189,6 +189,9 @@ class OpenExperiment(NamedTuple):
     drawn_by: tuple[str, ...]
     shown_in: str
     why_open: str
+    #: table -> "column.key.key": the one place inside a JSON column where this open arm is stored. The live check leaves that
+    #: path out, and nothing else in the column. A blind experiment has no such field on purpose.
+    open_paths: dict[str, tuple[str, ...]] = {}
 
 
 #: Randomized, and Orion can read the arm. Each needs the reason that makes that fine.
@@ -221,6 +224,8 @@ OPEN_EXPERIMENTS: tuple[OpenExperiment, ...] = (
         "(substrate_durable_run_state), and the understanding_feeling_transitions line in the log of orion-durable-runs",
         "On by default (FEELING_UNDERSTANDING_ENABLED). Half of the Understanding runs may cite a feeling_transition. "
         "Orion can read the trigger, so they can work out the half. The comparison does not take Orion as blind.",
+        {"durable_resource_events": ("payload.detail.feeling_transitions.arm",),
+         "substrate_durable_run_state": ("detail.feeling_transitions.arm",)},
     ),
 )
 
@@ -337,6 +342,18 @@ def hidden_names() -> dict[str, set[str]]:
     for e in EXPERIMENTS:
         for table, names in e.hidden.items():
             out.setdefault(table, set()).update(names)
+    return out
+
+
+def open_paths() -> dict[str, dict[str, tuple[tuple[str, ...], ...]]]:
+    """Table -> column -> the key paths in it that hold an arm Orion may see. {"t": {"payload": (("detail", "arm"),)}}."""
+    out: dict[str, dict[str, tuple[tuple[str, ...], ...]]] = {}
+    for e in OPEN_EXPERIMENTS:
+        for table, names in e.open_paths.items():
+            for name in names:
+                column, *path = name.split(".")
+                cols = out.setdefault(table, {})
+                cols[column] = (*cols.get(column, ()), tuple(path))
     return out
 
 

@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable, Optional, get_args
 
 from pydantic import ValidationError
 
+from orion.dig import wiki
 from orion.dig.body_move import hub_url
 from orion.dig.look import turn_id
 from orion.pursuit.trail import MARKED_TRAIL, choice_words, quote, stamp
@@ -45,10 +46,11 @@ pursue note "<words>" --because "<why>" [--kind {'|'.join(KINDS)}]
       one step on the trail (kind: note). A try also needs --expected "<..>" and --result "<..>".
       More: --ref <kind:id> (again for more), --act <act id>, --closes <step id> --as done|dropped|answered.
       A next-step is a note to yourself. It starts no turn.
+      A skill step names the skill page it used: --ref page:<slug>@<n>, as `wiki <slug>` shows it. Looked and found none? Say that, with no --ref.
       A promise you made in one of its turns stays on the trail until a step names it: --ref promise:<turn id>/<n>, as the trail shows it.
 pursue next --now | --at <time with zone> | --wait juniper-chat|next-touch|record:<kind:id> | --finish | --let-go  --because "<why>"
       say it before the turn ends. With no choice the pursuit is paused, and nothing restarts it.
-      --finish and --let-go take --left <kind:id> for what now exists (file:<path>, commit:<sha>, act:<id> ...). None is fine: "told only".
+      --finish and --let-go take --left <kind:id> for what now exists (file:<path>, commit:<sha>, page:<slug>@<n>, act:<id> ...). None is fine: "told only".
       --let-go takes several ids: next --let-go <id> <id> --because "<why>".
 pursue pick-up <id> --because "<why>"     go on with one that is waiting, paused or starved.
 pursue show <id> [--all]                  one trail. Reading a trail that was written after outside content marks this turn too.
@@ -134,8 +136,10 @@ def _repos() -> list[Path]:
 
 
 def look_in_sandbox(ref: str) -> tuple[str, str]:
-    """(the ref in its exact form, there | gone | could_not_check). file:<path> and commit:<sha>."""
+    """(the ref in its exact form, there | gone | could_not_check). file:<path>, commit:<sha> and page:<slug>@<n>, a wiki page's version."""
     kind, _, ident = ref.partition(":")
+    if kind == "page":
+        return wiki.find_ref(ident)
     if kind == "file":
         path = Path(ident).expanduser().absolute()
         try:
@@ -342,10 +346,13 @@ def pursue(args: list[str], *, call: Optional[Call] = None, environ: Optional[di
         kind = (_one(flags, "--kind") or "note").replace("_", "-")
         if kind not in KINDS:
             raise PursuitError(f"--kind is one of {', '.join(KINDS)}. Nothing was sent.")
+        refs = [_left([r])[0][0] if r.startswith("page:") else r for r in flags.get("--ref", [])]      # only this command can see a page
+        if kind == "skill" and (plain := [r for r in refs if r.startswith("page:") and not wiki.names_skill(r)]):
+            raise PursuitError(f"{plain[0]} is not a skill page, so it cannot be the skill you used. Nothing was sent.")
         answer = _write(call, steps, _built(
             PursuitStepRequestV1, turn_id=tid, pursuit_id=_pursuit_id(_one(flags, "--pursuit")) if "--pursuit" in flags else None,
             kind=kind.replace("-", "_"), words=head, because=_one(flags, "--because"), expected=_one(flags, "--expected"), result=_one(flags, "--result"),
-            refs=flags.get("--ref", []), act_id=_one(flags, "--act"), closes_step_id=_one(flags, "--closes"), closed_as=_one(flags, "--as")))
+            refs=refs, act_id=_one(flags, "--act"), closes_step_id=_one(flags, "--closes"), closed_as=_one(flags, "--as")))
     elif what == "pick-up":
         head, flags = _split(rest, {"--because": True})
         if "--because" not in flags:

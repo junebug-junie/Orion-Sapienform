@@ -31,6 +31,7 @@ from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.embodiment.roam.experience import roam_label, roam_summary
+from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.introspect import PICTURE_ORIGINS
@@ -2826,24 +2827,22 @@ def _pursuit_next(row: Row) -> str:
 
 def pursuit_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One moment of a pursuit (orion_pursuit_moment, with its pursuit's words). Time: ``at``. Verdict: the moment's own. Label: a
-    code-written lead, then the pursuit in Orion's words. The reason and the trail are not copied: a step written after outside
-    content is marked in the pursuit's own tables, and a copy here would lose that mark. The end of a turn is an experience of its own only when that turn started by itself: any other
+    code-written lead, what is known about the words (PURSUIT_WORDS_NOTES), then the pursuit in Orion's words. The reason and the trail are not
+    copied: a step written after outside content is marked in the pursuit's own tables, and a copy here would lose that mark. The end of a turn is an experience of its own only when that turn started by itself: any other
     turn is in the diary already. No magnitude: salience NULL. No surprise either, so it can never make Prime hungry."""
     verdict, pursuit_id = str(row.get("verdict") or ""), str(row.get("pursuit_id") or "").strip()
     words = " ".join(str(row.get("words") or "").split())
     if verdict not in PURSUIT_VERDICT_WORDS or not pursuit_id or not words or (verdict == "turn_ended" and not row.get("self_started")):
         return None
-    # Whether the opening words followed outside content is known when the first turn has ended. A row in the now leaves no mark on its reader,
-    # so marked words are not copied, and words nobody has judged yet say so.
-    mark = row.get("words_mark") if row.get("words_mark") in ("clean", "marked") else "unchecked"
-    if mark == "marked":
-        words = f"{pursuit_id}, whose words may come from outside content"
+    # Known when the first turn has ended.
+    mark = row.get("words_mark") if row.get("words_mark") in PURSUIT_WORDS_NOTES else "unchecked"
     lead = PURSUIT_VERDICT_WORDS[verdict]
     if verdict == "waiting":
         lead += _pursuit_next(row)
     elif verdict == "stopped":
         lead += f" by {str(row.get('said_by') or 'someone').capitalize()}"
-    prefix = f"{lead}{' (words not checked yet)' if mark == 'unchecked' else ''}: "
+    note = PURSUIT_WORDS_NOTES[mark]
+    prefix = f"{lead}{f' ({note})' if note else ''}: "
     shown = clip_at_word_end(words, max(40, NOW_LABEL_MAX - len("pursuit moment: ") - len(prefix) - len(f" [{verdict}]")))
     turn = str(row.get("turn_id") or "").strip()
     refs = [f"pursuit:{pursuit_id}"] + ([f"correlation:{turn}"] if turn else [])
@@ -2852,7 +2851,7 @@ def pursuit_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     return _event(
         kind="pursuit_moment", table="orion_pursuit_moment", ref=row.get("moment_id"), at=row.get("at"), tz_name=tz_name,
         subject_ref=None, correlation_id=turn or None, related_refs=refs, label=prefix + shown, verdict=verdict,
-        payload={"pursuit_id": pursuit_id, "verdict": verdict, "words": None if mark == "marked" else shown, "words_mark": mark, "turn_no": row.get("turn_no"), "said_by": row.get("said_by"),
+        payload={"pursuit_id": pursuit_id, "verdict": verdict, "words": clip(words), "words_mark": mark, "turn_no": row.get("turn_no"), "said_by": row.get("said_by"),
                  "self_started": bool(row.get("self_started")), "turn_id": turn or None, "run_id": row.get("run_id"),
                  "want_id": row.get("want_id"), "act_id": row.get("act_id"), "next_kind": row.get("next_kind"),
                  "wake_at": wake_at.isoformat() if wake_at else None, "wait_ref": row.get("wait_ref"),
@@ -2941,7 +2940,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
                                    "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
                                    "name_told", "name_correction",
-                                   "camera_answer", "understanding_version", "pursuit_moment", "wonder_sitting"})
+                                   "camera_answer", "understanding_version", "wonder_sitting"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
@@ -2949,7 +2948,7 @@ EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "pr
                                     "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice", "mind_expectation_result",
                                     "cockpit_turn_sighting", "vision_name_correction",
-                                    "prime_look", "understanding_version", "orion_pursuit_moment", "wonder_sitting"})
+                                    "prime_look", "understanding_version", "wonder_sitting"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

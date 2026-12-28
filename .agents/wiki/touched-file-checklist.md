@@ -30,7 +30,13 @@ services/<service_name>/Dockerfile
 orion/bus/channels.yaml
 orion/schemas/registry.py
 orion/schemas/
+config/integration/organs.yaml
+config/mind_view/mind_map.yaml
+config/integration/postgres_table_writers.yaml
+services/orion-hub/static/js/inner-sky-core.js
 ```
+
+For organs, event kinds, chronology arcs, Mind view, and Body Atlas, follow [mind-surfaces.md](mind-surfaces.md).
 
 ### Runtime and docs
 

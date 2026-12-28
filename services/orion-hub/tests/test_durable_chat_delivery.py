@@ -463,6 +463,7 @@ def test_a_message_that_waits_for_a_gpu_holds_the_next_one_until_stop(durable):
         await world.attempt(1, {"type": "turn_error", "error": "503 GPU pool could not place route 'chat': pool_unreachable"})
         await _until(lambda: _typed(page, "turn_retry"))
         assert _typed(page, "turn_retry")[0]["waits_for_gpu"] is True
+        assert _typed(page, "turn_retry")[0]["pool_unreachable"] is True
         page.send(_hers("and the porch?"))
         await _quiet()
         assert [brief.chat_correlation_id for brief in world.briefs] == [chat_id]

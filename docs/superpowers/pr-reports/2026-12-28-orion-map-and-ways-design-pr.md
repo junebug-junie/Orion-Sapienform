@@ -20,7 +20,7 @@ Persistent presence and mesh cognition (epic issue #5159): Orion's processes kee
 
 ## What this changes
 
-Nothing on the running system. It is one document for Orion and Juniper to read, question and decide on. If built, Orion could:
+Nothing on the running system. It also repairs one check that was failing for every pull request (last bullet of the Summary). The rest is one document for Orion and Juniper to read, question and decide on. If built, Orion could:
 
 - write a **way**: when it looks like this, try that, because, unless;
 - link wiki pages into a **map** that shows what is known and where the blank spots are;
@@ -36,14 +36,16 @@ Nothing on the running system. It is one document for Orion and Juniper to read,
 
 ## Summary
 
-- One new design document. No code, schema, config or data changes.
+- One new design document. Nothing in it is built.
 - Three pull requests are proposed, after PR #6009: true outside-content marks first, then the map and the ways as one usable whole, then the letter, dreams, Prime and the rest.
 - Two measurements are required before the second one: the share of clean turns, and how often each reminder door would have fired.
 - Five open questions for Juniper, each with a recommendation. Orion answered theirs in review 1.
 
+- One repair outside the design, needed for a green check. PR #6003 listed a pursuit's moments as "gets its arc later". PR #6007 shipped that arc. After both merges, "Static repo gates" failed on every pull request. The registry now says that a pursuit's moments make a pursuit arc. No behavior changes: the only reader of the changed map is that check and its test.
+
 ## Outcome moved
 
-None yet. It is a proposal.
+The design: none yet, it is a proposal. The repair: `check_integration_seam` goes from FAIL to OK, for every pull request once this merges.
 
 ## Current architecture
 
@@ -51,12 +53,15 @@ The wiki has four pages, no links between them and three opens in total. Skill p
 
 ## Architecture touched
 
-None. The design lists the services and contracts a build would touch.
+Only the chronology registry and its matching map. The design lists the services and contracts a build would touch.
 
 ## Files changed
 
 - `docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md`: the design
 - `docs/superpowers/pr-reports/2026-12-28-orion-map-and-ways-design-pr.md`: this report
+- `config/integration/organs.yaml`: `pursuit_moment` moves from "deferred" to the `pursuit` arc
+- `orion/temporal_self/arcs.py`: the matching entry in `ARC_SOURCE_KINDS`
+- `orion/temporal_self/tests/test_arcs.py`: a real pursuit row must make a pursuit arc
 
 ## Schema / bus / API changes
 
@@ -71,6 +76,12 @@ None.
 ```text
 .venv/bin/python -m pytest -q tests/test_agents_wiki.py tests/test_no_personal_terms.py
 21 passed in 31.50s
+
+.venv/bin/python scripts/check_integration_seam.py --require-base
+check_integration_seam: OK
+
+.venv/bin/python -m pytest -q orion/temporal_self/tests tests/test_check_integration_seam.py tests/test_report_integration_coverage.py tests/test_mind_map.py tests/scripts/test_substrate_ladder_liveness.py
+819 passed in 89.88s
 ```
 
 ## Evals run

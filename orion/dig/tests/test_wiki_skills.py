@@ -97,7 +97,7 @@ def no_database(_turns):
 
 @pytest.mark.parametrize("answer,why", [
     (lambda _turns: {}, "no record says"), (no_database, "could not be read just now"),
-    (lambda turns: {t: None for t in turns}, "read a page that nobody could judge")])
+    (lambda turns: {t: None for t in turns}, "read something that nobody could judge")])
 def test_not_known_is_never_a_mark_and_the_turn_that_goes_looking_is_not_marked(world, capsys, monkeypatch, answer, why):
     """Orion's review of PR #6007: "nobody knows" and "was contaminated" were one line, and the turn that looked paid for it."""
     from orion.harness.working_notes import OutsideContent, take_shown_marks
@@ -162,7 +162,7 @@ def test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids(monkeypatc
 
     monkeypatch.setattr("orion.evals.model_replay.sandbox.ReadOnlyPsql", Psql)
     assert wiki.turn_marks({"a1", "b2", "c3", "x'; DROP"}) == {"a1": True, "b2": False, "c3": None}
-    assert "DROP" not in asked[0]
+    assert "DROP" not in asked[0] and "r = 'dig_marks_unread'" in asked[0]     # marks that could not be read: nobody knows, so not a mark
     assert wiki.turn_marks({"x'; DROP"}) == {} and len(asked) == 1
     for answer in (("", "timed out", 3), ("a1,2\n", "", 0), ("a1|2|1\n", "", 0)):       # an empty answer would read as "no record"
         monkeypatch.setattr(Psql, "run_csv", lambda *_a, answer=answer: answer)

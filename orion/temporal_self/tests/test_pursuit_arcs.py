@@ -1,5 +1,5 @@
 """The pursuit arc: from taking something up until it is finished, let go or stopped. It rests while paused, spans days, and carries Orion's
-words only when they are known to be free of outside content. Rows go through the real adapter (sources.pursuit_moment)."""
+words with what is known about them. Rows go through the real adapter (sources.pursuit_moment)."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 
 from orion.temporal_self import sources as S
-from orion.temporal_self.arcs import (LANE_RULES, PURSUIT_ENDS, PURSUIT_GOES_ON, PURSUIT_RESTS, PURSUIT_WORDS_MARKED, PURSUIT_WORDS_UNCHECKED,
+from orion.temporal_self.arcs import (LANE_RULES, PURSUIT_ENDS, PURSUIT_GOES_ON, PURSUIT_NO_WORDS, PURSUIT_RESTS,
                                       _covers, ReducerConfig, advance_clock, drain_closed_days, fold, initial_state)
 from orion.temporal_self.body import NO_BODY_KINDS
 from orion.temporal_self.day_block import render_closed_day_block
@@ -55,12 +55,43 @@ def test_an_end_or_a_rest_with_no_known_beginning_opens_nothing_and_a_pick_up_do
     assert pursuits(folded((0, "picked_up", {})))[0].status == "open"
 
 
-def test_the_label_holds_orions_words_only_when_they_are_known_to_be_clean():
-    unchecked, clean, marked = {"words_mark": None}, {"words_mark": "clean"}, {"words_mark": "marked"}
-    assert pursuits(folded((0, "opened", unchecked)))[0].subject_label == PURSUIT_WORDS_UNCHECKED
-    assert pursuits(folded((0, "opened", unchecked), (9, "picked_up", clean)))[0].subject_label == POND
-    s = folded((0, "opened", unchecked), (9, "picked_up", marked))
-    assert pursuits(s)[0].subject_label == PURSUIT_WORDS_MARKED and "pond" not in s.model_dump_json()
+@pytest.mark.parametrize("mark", list(S.PURSUIT_WORDS_NOTES))
+def test_the_label_is_orions_words_and_then_what_is_known_about_them(mark):
+    note = S.PURSUIT_WORDS_NOTES[mark]
+    s = folded((0, "opened", {"words_mark": None}), (9, "waiting", {"words_mark": mark}))
+    assert pursuits(s)[0].subject_label == POND + (f" ({note})" if note else "")
+    assert len(set(S.PURSUIT_WORDS_NOTES.values())) == 4, "nobody saw, nobody checked and it was outside are three answers"
+    (day,) = drain_closed_days(advance_clock(s, at(DAY)))[1]
+    assert POND in build_frame(s, at(10)).arcs_today[0].subject_label and [a.subject_label for a in day.arcs] == [pursuits(s)[0].subject_label]
+
+
+def test_long_words_never_cut_the_note_off_and_a_stored_moment_with_no_words_still_makes_a_label():
+    s = folded((0, "opened", {"words": "freezing " * 90, "words_mark": "marked"}))
+    assert pursuits(s)[0].subject_label.endswith("(words may follow outside content)")
+    (old,) = evs((0, "opened", {"words_mark": "marked"}))
+    s = fold(initial_state(), events=[old.model_copy(update={"payload": {**old.payload, "words": None}})])
+    assert pursuits(s)[0].subject_label == f"{PURSUIT_NO_WORDS} (words may follow outside content)"
+
+
+@pytest.mark.parametrize("ending", ["finished", "let_go", "stopped"])
+def test_an_ending_that_lands_late_closes_the_arc_that_waits_also_on_a_later_day(ending):
+    s, _ = drain_closed_days(advance_clock(folded((0, "opened", {}), (5, "waiting", {})), at(DAY)))
+    late = S.adapt("pursuit_moment", [_row(moment_id="pmoment_9", verdict=ending, at=at(6), words=POND)])
+    other = S.adapt("pursuit_moment", [_row(moment_id="pmoment_8", pursuit_id="pursuit_bbbbbbbbbbbb", verdict=ending, at=at(6))])
+    assert [a.status for a in pursuits(fold(s, events=other)) if a.day_id == s.day_id] == ["open"]
+    s = fold(s, events=late)
+    (arc,) = [a for a in pursuits(s) if a.day_id == s.day_id]
+    assert (arc.status, arc.closed_reason) == ("closed", "process_ended") and arc.ended_at >= arc.began_at
+    assert "orion_pursuit_moment:pmoment_9" in arc.evidence_refs
+    again = fold(s, events=late)
+    assert again.arcs == s.arcs, "a re-read does nothing"
+    s, _ = drain_closed_days(advance_clock(s, at(3 * DAY)))
+    assert not [a for a in pursuits(s) if a.status != "closed"], "it does not come back the next day"
+
+
+def test_no_other_late_moment_is_folded():
+    s = advance_clock(folded((0, "opened", {})), at(30))
+    assert fold(s, events=S.adapt("pursuit_moment", [_row(moment_id="pmoment_9", verdict="paused", at=at(6), words=POND)])).arcs == s.arcs
 
 
 def test_it_spans_days_and_keeps_resting_and_a_wait_never_goes_stale():

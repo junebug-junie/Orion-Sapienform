@@ -54,14 +54,15 @@ async def test_a_chat_that_opens_one_and_chooses_makes_two_moments_and_a_self_st
 
 
 @db
-async def test_the_now_copies_no_words_that_followed_outside_content(w):
-    web, unknown, clean, running = [await w.open(f"m{n}", words=f"thing {n}") for n in range(4)]
-    await w.end("m0", ["WebFetch"])
-    await w.end("m1", None)
-    await w.end("m2")
+async def test_the_now_says_what_is_known_about_the_words_a_pursuit_began_with(w):
+    seen = (["WebFetch"], ["Agent", "WebFetch"], ["Agent"], None, [])
+    pids = [await w.open(f"m{n}", words=f"thing {n}") for n in range(len(seen) + 1)]
+    for n, sources in enumerate(seen):
+        await w.end(f"m{n}", sources)
+    mark = {e.payload["pursuit_id"]: e.payload["words_mark"] for e in await moments(w) if e.verdict == "opened"}
+    assert [mark[p] for p in pids] == ["marked", "marked", "unseen", "unseen", "clean", "unchecked"]
     label = {e.payload["pursuit_id"]: e.label for e in await moments(w) if e.verdict == "opened"}
-    assert all("may come from outside content" in label[p] and not re.search(r"thing \d", label[p]) for p in (web, unknown))
-    assert label[clean].endswith("took something up: thing 2") and "(words not checked yet): thing 3" in label[running]
+    assert all(label[p].endswith(f": thing {n}") for n, p in enumerate(pids))
 
 
 @db

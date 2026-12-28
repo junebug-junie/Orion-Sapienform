@@ -47,14 +47,14 @@ NOT_JUDGED_YET = "not_judged_yet"
 UNCHECKED_WHY = {
     NO_RECORD: "no record says what the turn that wrote it took in. That turn may still be running, or its record was lost",
     NOT_READ: "the turn records could not be read just now, so this says nothing about the page. Try again in a minute",
-    ONLY_UNCHECKED: "the turn that wrote it read a page that nobody could judge, and its record names nothing else from outside",
+    ONLY_UNCHECKED: "the turn that wrote it read something that nobody could judge, and its record names nothing else from outside",
 }
 WORDS_WITHHELD = "(its words may come from outside content. Open it to read them)"
 TITLE_NOT_SHOWN = {
     MARKED: WORDS_WITHHELD,
     NO_RECORD: "(title not shown: no record says what the turn that wrote it took in)",
     NOT_READ: "(title not shown: the turn records could not be read just now. Try again)",
-    ONLY_UNCHECKED: "(title not shown: the turn that wrote it read a page that nobody could judge)",
+    ONLY_UNCHECKED: "(title not shown: the turn that wrote it read something that nobody could judge)",
 }
 TITLE_NOT_KEPT = "(title not kept in this file: the turn that wrote it was not judged yet)"
 Marks = Callable[[set[str]], "dict[str, Optional[bool]]"]
@@ -306,7 +306,7 @@ def names_skill(ref: str, environ: dict | None = None) -> bool:
 
 
 def turn_marks(turns: set[str]) -> dict[str, Optional[bool]]:
-    """turn id -> True when that turn took in outside content, None when all its record names is pages nobody could judge. A turn that is not in the answer is one nobody knows about.
+    """turn id -> True when that turn took in outside content, None when all its record names is something nobody could judge (a page, or marks that could not be read). A turn that is not in the answer is one nobody knows about.
 
     A page cannot carry this from the moment it is written: the harness judges a turn when it ends (harness_turn_trace.run_artifact)."""
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
@@ -317,7 +317,7 @@ def turn_marks(turns: set[str]) -> dict[str, Optional[bool]]:
     named = ", ".join(f"'{t}'" for t in ids)
     out, err, code = ReadOnlyPsql(timeout_sec=15.0).run_csv(
         "SELECT correlation_id, jsonb_array_length(run_artifact->'outside_content'), (SELECT count(*) FROM "
-        "jsonb_array_elements_text(run_artifact->'outside_content') r WHERE NOT starts_with(r, 'unchecked_page:')) FROM harness_turn_trace "
+        "jsonb_array_elements_text(run_artifact->'outside_content') r WHERE NOT (starts_with(r, 'unchecked_page:') OR r = 'dig_marks_unread')) FROM harness_turn_trace "
         f"WHERE correlation_id IN ({named}) AND jsonb_typeof(run_artifact->'outside_content') = 'array'", ["-At", "--csv"])
     if code != 0:
         raise MarksUnread(f"rc={code}")

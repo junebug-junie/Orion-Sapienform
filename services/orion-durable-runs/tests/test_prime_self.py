@@ -51,10 +51,10 @@ class FakePool:
                 return _Res([])
             self.arms[tid] = dict(params)
             return _Res([{"arm": params["arm"]}])
-        if "from self_now_sitting" in low:
-            return _Res([{"yes": 1}] if self.is_story else [])
         if "self:showing:prime" in low:
             return _Res([self.showing] if self.showing else [])
+        if "from self_now_sitting" in low:
+            return _Res([{"yes": 1}] if self.is_story else [])
         if "self:definition" in low:
             return _Res([self.definition] if self.definition else [])
         raise AssertionError(f"unexpected SQL: {sql}")
@@ -96,6 +96,7 @@ def test_it_ships_off_and_only_writes_prime_self_arm():
     assert Settings.model_fields["prime_self_holdback_fraction"].default == 0.3
     src = (ROOT / "services/orion-durable-runs/app/prime_self.py").read_text()
     assert set(re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)", src)) == {"prime_self_arm"}
+    assert "min(started_at)" in mod.PRIME_SHOWING_SQL and "story_refs" in mod.PRIME_SHOWING_SQL
 
 
 def test_migration_is_auto_applicable_and_required_by_durable_runs():

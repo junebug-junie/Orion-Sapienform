@@ -32,6 +32,8 @@ When both `PRIME_READS_SELF_ENABLED` switches (`orion-durable-runs` and `orion-m
 - It does **not** grant `orion_readonly` access to `prime_self_arm`, and it does **not** write to `self_concept_history`.
 - Live runtime behavior is `UNVERIFIED` because both switches ship off and nothing has been deployed.
 
+**Orion's review 1/3 judgment:** Yes to the link ("Prime starts as someone"), no to the trial as first instrumented until their 7 questions were addressed ([comment](https://github.com/junebug-junie/Orion-Sapienform/pull/6011#issuecomment-8143153949)). All 7 are answered and the code/analysis fixes are in this branch (story-era gate on `self:showing:prime`, default `--per-group 150` so `NO_EFFECT_REMOVE` is reachable at the live 44% decline rate, pre-registered permutation chi-square test on `chosen_families`, `orion_scope.personality_choice` note, and non-overlap rule with `UNDERSTANDING_REACHES_PRIME_ENABLED`).
+
 ---
 
 ## Summary

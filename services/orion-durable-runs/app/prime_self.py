@@ -39,7 +39,13 @@ MIGRATION = "services/orion-sql-db/manual_migration_prime_reads_self_v1.sql"
 PRIME_SHOWING_SQL = """
 SELECT entry_id, content, version, evidence_refs, created_at, current_user AS read_role
 FROM self_concept_history
-WHERE concept_id = 'self:showing:prime' AND produced_by = 'curiosity_self_inquiry' AND withdrawn_at IS NULL
+WHERE concept_id = 'self:showing:prime'
+  AND produced_by = 'curiosity_self_inquiry'
+  AND withdrawn_at IS NULL
+  AND created_at >= (
+      SELECT min(started_at) FROM self_now_sitting
+      WHERE to_jsonb(self_now_sitting)->>'story_refs' IS NOT NULL
+  )
 ORDER BY created_at DESC
 LIMIT 1
 """

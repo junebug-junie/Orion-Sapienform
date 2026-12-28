@@ -1,35 +1,44 @@
 #!/usr/bin/env python3
 """Do Orion's own words change what Prime chooses? (Join 5, step 9d.) Read-only.
 
-    python3 scripts/analysis/prime_self_holdback.py --dsn "$POSTGRES_URI" [--per-group 100]
+    python3 scripts/analysis/prime_self_holdback.py --dsn "$POSTGRES_URI" [--per-group 150]
     python3 scripts/analysis/prime_self_holdback.py --progress      # for anyone, Orion too: how far it is, both groups together
     python3 scripts/analysis/prime_self_holdback.py --check-login   # receipt from Orion's own turn before the switch goes on
 
-Orion's own words (self:definition story + self:showing:prime) are held back from a random share of Prime's thoughts
-(``prime_self_arm``). A thought counts when Prime made a choice (a ``personality_choice`` row of lane ``prime``) and its
-stored ``prime_reads`` includes ``WHO YOU ARE NOW`` (recorded for both groups alike, never when the read failed or was
-not offered).
+Orion's own words (self:definition story + story-era self:showing:prime) are held back from a random share of Prime's
+thoughts (``prime_self_arm``). A thought counts when Prime made a choice (a ``personality_choice`` row of lane ``prime``)
+and its stored ``prime_reads`` includes ``WHO YOU ARE NOW`` (recorded for both groups alike, never when the read failed
+or was not offered).
 
-Two things reported from the fixed-horizon window (all rows of both arms up to the thought where both arms reach
-``--per-group``, so both arms span the exact same calendar window under 30% holdback):
-1. Primary test: decline rate (``declined_all``) in ``shown`` vs ``held_back``, two-sided Fisher's exact test with a
-   Newcombe-Wilson 95% confidence interval.
-2. Context: median ``self_age_days`` and chosen concern-family counts (split on ``::``) per group.
+Two pre-registered tests over the fixed-horizon window (all rows of both arms up to the thought where both arms reach
+``--per-group``, so both arms span the exact same calendar window under 30% holdback), with Bonferroni-adjusted
+``ALPHA_ADJ = 0.025``:
+1. Decline rate (``declined_all``) in ``shown`` vs ``held_back``: two-sided Fisher's exact test + Newcombe-Wilson 95% CI.
+2. Chosen-family mix (``chosen->>'key'`` split on ``::``, among non-declined thoughts when >= 2 families appear):
+   deterministic permutation chi-square test (5,000 shuffles) + max family-share gap.
+
+Default ``--per-group 150`` (~500 combined choices under 30% holdback, ~23 days at 22 choices/day): at the live 44%
+decline rate, identical arms yield a Newcombe-Wilson 95% CI of +/-0.094 <= ``SMALL_GAP`` (0.10), so ``NO_EFFECT_REMOVE``
+is reachable. ``INCONCLUSIVE`` does not leave the block on indefinitely: Juniper decides whether to pre-commit a larger
+``--per-group`` before continuing or turn the switch off.
 
 It says no result before BOTH groups have ``--per-group`` thoughts, and reads no thought after that stopping row. So
 asking again gives the same answer.
 
 BLIND. Orion must not see which thought was in which group, and ``orion_readonly`` cannot read ``prime_self_arm``. Run
 the full report with ``orion-durable-runs``' login, and do not hand its output to a turn before the comparison closes.
-``--progress`` reads only ``prime_thought_attention`` and ``personality_choice`` (never ``prime_self_arm``) and prints
-no per-group count.
+``--progress`` runs through ``check_self_now_gate._read`` (``orion_readonly``, ``search_path = orion_scope, public``), so
+unqualified ``personality_choice`` resolves to ``orion_scope.personality_choice``; it never reads ``prime_self_arm`` and
+prints no per-group count.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
+import random
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,10 +76,12 @@ if __name__ == "__main__" and sys.argv[1:] == ["--check-login"]:
 from orion.prime.evals.run_prime_report import ALPHA, fisher_exact_two_sided  # noqa: E402
 from orion.schemas.prime_self import SELF_HEADER  # noqa: E402
 
-PER_GROUP = 100
+PER_GROUP = 150
 DEFAULT_HOLDBACK = 0.3
 GROUPS = ("shown", "held_back")
 SMALL_GAP = 0.10
+ALPHA_ADJ = ALPHA / 2.0  # Bonferroni across 2 pre-registered endpoints (decline rate + chosen-family mix)
+PERM_DRAWS = 5000
 Z_95 = 1.959964
 
 SQL = """
@@ -120,6 +131,54 @@ def _choice_family(key: Any) -> str:
     return s.split("::", 1)[0] if "::" in s else "bare"
 
 
+def _chi2_stat(c1: Sequence[int], c2: Sequence[int]) -> float:
+    n1, n2 = sum(c1), sum(c2)
+    n = n1 + n2
+    if n1 == 0 or n2 == 0:
+        return 0.0
+    stat = 0.0
+    for a, b in zip(c1, c2):
+        col = a + b
+        if col == 0:
+            continue
+        e1 = n1 * col / n
+        e2 = n2 * col / n
+        stat += (a - e1) ** 2 / e1 + (b - e2) ** 2 / e2
+    return stat
+
+
+def _family_mix_test(shown_fams: Mapping[str, int], held_fams: Mapping[str, int]) -> tuple[float | None, float | None]:
+    """Deterministic permutation chi-square p-value and max absolute share gap across chosen families."""
+    keys = sorted(set(shown_fams) | set(held_fams))
+    if len(keys) < 2:
+        return None, None
+    c1 = [shown_fams.get(k, 0) for k in keys]
+    c2 = [held_fams.get(k, 0) for k in keys]
+    n1, n2 = sum(c1), sum(c2)
+    if n1 == 0 or n2 == 0:
+        return None, None
+    obs = _chi2_stat(c1, c2)
+    max_gap = max(abs(a / n1 - b / n2) for a, b in zip(c1, c2))
+    labels: list[int] = []
+    for idx, (a, b) in enumerate(zip(c1, c2)):
+        labels.extend([idx] * (a + b))
+    seed_bytes = hashlib.sha256(json.dumps([keys, c1, c2]).encode()).digest()
+    rng = random.Random(int.from_bytes(seed_bytes[:8], "big"))
+    k = len(keys)
+    ge = 0
+    for _ in range(PERM_DRAWS):
+        rng.shuffle(labels)
+        p1 = [0] * k
+        p2 = [0] * k
+        for x in labels[:n1]:
+            p1[x] += 1
+        for x in labels[n1:]:
+            p2[x] += 1
+        if _chi2_stat(p1, p2) >= obs - 1e-12:
+            ge += 1
+    return (ge + 1) / (PERM_DRAWS + 1), max_gap
+
+
 def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) -> dict[str, Any]:
     """Fixed-horizon comparison of shown vs held_back thoughts over one shared calendar window."""
     by_group: dict[str, list[Mapping[str, Any]]] = {g: [] for g in GROUPS}
@@ -164,10 +223,16 @@ def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) 
     p_decline = fisher_exact_two_sided(shown["declined"], shown["acted"], held["declined"], held["acted"])
     lo, hi = _wilson_diff_ci(shown["declined"], shown["n"], held["declined"], held["n"])
     gap = shown["decline_rate"] - held["decline_rate"]
+    family_p, family_max_gap = _family_mix_test(shown["chosen_families"], held["chosen_families"])
 
-    if p_decline < ALPHA:
+    diff_decline = p_decline < ALPHA_ADJ
+    diff_family = family_p is not None and family_p < ALPHA_ADJ
+    small_decline = max(abs(lo), abs(hi)) <= SMALL_GAP
+    small_family = family_max_gap is None or family_max_gap <= SMALL_GAP
+
+    if diff_decline or diff_family:
         verdict = "DIFFERENCE_FOUND"
-    elif max(abs(lo), abs(hi)) <= SMALL_GAP:
+    elif small_decline and small_family:
         verdict = "NO_EFFECT_REMOVE"
     else:
         verdict = "INCONCLUSIVE"
@@ -175,12 +240,15 @@ def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) 
     return {
         "status": "READY",
         "per_group": per_group,
+        "alpha_adj": ALPHA_ADJ,
         "counts": counts,
         "shown": shown,
         "held_back": held,
         "decline_gap": round(gap, 4),
         "decline_ci_95": [round(lo, 4), round(hi, 4)],
         "decline_p": round(p_decline, 6),
+        "family_mix_p": round(family_p, 6) if family_p is not None else None,
+        "family_max_gap": round(family_max_gap, 4) if family_max_gap is not None else None,
         "verdict": verdict,
     }
 

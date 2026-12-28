@@ -42,19 +42,22 @@ MARKED_PAGE = "MARKED PAGE {}"
 # Such a page is shown only when Orion asks for it with this flag, so a turn that only goes looking is never marked by it.
 UNCHECKED_PAGE = "UNCHECKED PAGE {}"
 UNCHECKED_FLAG = "--unchecked"
-CLEAN, MARKED, NO_RECORD, NOT_READ = "clean", "marked", "no_record", "not_read"
+CLEAN, MARKED, NO_RECORD, NOT_READ, ONLY_UNCHECKED = "clean", "marked", "no_record", "not_read", "only_unchecked"
+NOT_JUDGED_YET = "not_judged_yet"
 UNCHECKED_WHY = {
     NO_RECORD: "no record says what the turn that wrote it took in. That turn may still be running, or its record was lost",
     NOT_READ: "the turn records could not be read just now, so this says nothing about the page. Try again in a minute",
+    ONLY_UNCHECKED: "the turn that wrote it read a page that nobody could judge, and its record names nothing else from outside",
 }
 WORDS_WITHHELD = "(its words may come from outside content. Open it to read them)"
 TITLE_NOT_SHOWN = {
     MARKED: WORDS_WITHHELD,
     NO_RECORD: "(title not shown: no record says what the turn that wrote it took in)",
     NOT_READ: "(title not shown: the turn records could not be read just now. Try again)",
+    ONLY_UNCHECKED: "(title not shown: the turn that wrote it read a page that nobody could judge)",
 }
 TITLE_NOT_KEPT = "(title not kept in this file: the turn that wrote it was not judged yet)"
-Marks = Callable[[set[str]], "dict[str, bool]"]
+Marks = Callable[[set[str]], "dict[str, Optional[bool]]"]
 TITLE_WITHHELD = "(title withheld: it now has a private word; write this page again with a new title)"
 VERSION_NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})\.v(\d+)\.md$")
 CURRENT_NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})\.md$")
@@ -302,8 +305,8 @@ def names_skill(ref: str, environ: dict | None = None) -> bool:
 # --- skill pages (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, "Skills") -----------------------------------------
 
 
-def turn_marks(turns: set[str]) -> dict[str, bool]:
-    """turn id -> True when that turn took in outside content. A turn that is not in the answer is one nobody knows about.
+def turn_marks(turns: set[str]) -> dict[str, Optional[bool]]:
+    """turn id -> True when that turn took in outside content, None when all its record names is pages nobody could judge. A turn that is not in the answer is one nobody knows about.
 
     A page cannot carry this from the moment it is written: the harness judges a turn when it ends (harness_turn_trace.run_artifact)."""
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
@@ -313,23 +316,27 @@ def turn_marks(turns: set[str]) -> dict[str, bool]:
         return {}
     named = ", ".join(f"'{t}'" for t in ids)
     out, err, code = ReadOnlyPsql(timeout_sec=15.0).run_csv(
-        "SELECT correlation_id, jsonb_array_length(run_artifact->'outside_content') FROM harness_turn_trace "
+        "SELECT correlation_id, jsonb_array_length(run_artifact->'outside_content'), (SELECT count(*) FROM "
+        "jsonb_array_elements_text(run_artifact->'outside_content') r WHERE NOT starts_with(r, 'unchecked_page:')) FROM harness_turn_trace "
         f"WHERE correlation_id IN ({named}) AND jsonb_typeof(run_artifact->'outside_content') = 'array'", ["-At", "--csv"])
     if code != 0:
         raise MarksUnread(f"rc={code}")
-    rows = [line.rsplit(",", 1) for line in out.splitlines() if "," in line]
-    return {t: n != "0" for t, n in rows}
+    rows = [line.rsplit(",", 2) for line in out.splitlines() if line.strip()]
+    if any(len(row) != 3 or not (row[1].isdigit() and row[2].isdigit()) for row in rows):
+        raise MarksUnread("the answer has another shape")
+    return {t: False if n == "0" else True if known != "0" else None for t, n, known in rows}
 
 
 def _verdicts(turns: set[str], me: str, marks: Marks) -> dict[str, str]:
-    """turn id -> CLEAN, MARKED, NO_RECORD or NOT_READ. This turn's own words need no mark: its record gets one at its end."""
+    """turn id -> CLEAN, MARKED, NO_RECORD, NOT_READ or ONLY_UNCHECKED. This turn's own words need no mark: its record gets one at its end."""
     others = turns - {me}
     try:
         known = marks(others) if others else {}
     except Exception as exc:  # noqa: BLE001 -- said as "could not be read", never as a mark
         logger.warning("wiki_turn_marks_unread err=%s: %s", type(exc).__name__, exc)
         return {t: CLEAN if t == me else NOT_READ for t in turns}
-    return {t: CLEAN if t == me else NO_RECORD if t not in known else MARKED if known[t] else CLEAN for t in turns}
+    said = {True: MARKED, False: CLEAN, None: ONLY_UNCHECKED}
+    return {t: CLEAN if t == me else said[known[t]] if t in known else NO_RECORD for t in turns}
 
 
 def _mark_lines(slug: str, version: int, verdict: str, *, unchecked: bool, command: str) -> list[str]:
@@ -356,7 +363,7 @@ def _file_mark(slug: str, version: int, printed: list[str], own: bool) -> str:
 
 def _for_file(rows: list[dict], me: str) -> list[dict]:
     """Rows as the saved file keeps them: the words of this turn's own skill pages are left out, because a later turn may read the file."""
-    return [{**row, "title": TITLE_NOT_KEPT} if row["kind"] == "skill" and row["turn_id"] == me else row for row in rows]
+    return [{**row, "title": TITLE_NOT_KEPT, "verdict": NOT_JUDGED_YET} if row["kind"] == "skill" and row["turn_id"] == me else row for row in rows]
 
 
 def _not_read_line(rows: list[dict]) -> list[str]:

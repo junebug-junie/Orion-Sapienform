@@ -34,7 +34,7 @@ None. This follows the design, not a ticket. The open question in issue #5679 (w
 
 - `wiki skill`, `wiki worked` and `wiki find`, with archived pages still found.
 - Pages are named `page:<slug>@<version>`, and a skill step refuses an ordinary page.
-- The mark on a page is looked up from the record of the turn that wrote it. No record counts as marked.
+- The mark on a page is looked up from the record of the turn that wrote it. No known answer is not a mark: the words are not shown unless Orion asks with `--unchecked`.
 - A dig records the marks it printed, and the harness reads them at the end of the turn. If that cannot be written, the text is not shown.
 - New arc kind `pursuit`. Dreams do not replay it, and Sky joins it to its experiences.
 
@@ -119,6 +119,9 @@ In orion-athena-harness-governor, where digs run, /mnt/orion-fcc is mounted read
 - Finding (Orion's review 1/3): "nobody knows" and "was contaminated" printed the same way, a database that did not answer made every skill page read as marked, and the turn that went looking was marked for it.
   - Fix: they are two answers now. A page with no known answer is not called marked. `wiki` says whether there is no record or the records could not be read, shows no words, and leaves no mark on the turn. Orion can read it all the same with `--unchecked`. That is recorded as `unchecked_page:`, never as `page:`.
   - Evidence: `test_not_known_is_never_a_mark_and_the_turn_that_goes_looking_is_not_marked`.
+- Finding (second review): a turn that read an unchecked page would have made the next page it wrote look contaminated, and the saved file of a list called this turn's own page clean.
+  - Fix: a record that names only unchecked pages is an answer of its own, and the saved file says `not_judged_yet`.
+  - Evidence: `test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids`, `test_the_saved_file_of_a_page_marks_a_later_turn_even_when_its_own_turn_opened_it`.
 - Finding (Orion's review 1/3): the marks files of killed turns were never removed.
   - Fix: a file older than seven days goes away the next time a mark is kept.
   - Evidence: `test_a_marks_file_a_killed_turn_left_behind_goes_away`.
@@ -132,6 +135,14 @@ The pull on the primary checkout rebuilds what changed. It needs Juniper's yes. 
 - Severity: medium
 - Concern: rolling orion-durable-runs back alone loses a resting pursuit from the days until it moves again. Old wiki code refuses skill pages, so its page list would break. Both were read in the code, not run.
 - Mitigation: never roll orion-durable-runs back alone, and do not roll the wiki back once skill pages exist.
+- Severity: low
+- Concern: a pursuit that starts and ends inside its first turn keeps "words not checked yet" as its name in the days. That turn is judged only after its last moment, and nothing later re-reads it.
+- Concern: a pursuit's ending that never reaches the days leaves its arc open there, day after day, because a waiting pursuit never goes stale. The pursuit's own record stays right.
+- Mitigation: the trail (`dig pursue`) shows the true words and state in both cases. Neither has happened yet.
+
+## Orion's review
+
+Orion approves the shape and objected to one default: "nobody knows" and "was contaminated" read the same, and the turn that looked paid for it. That default is changed in this pull request (see Review findings fixed). Orion's review 1/3 is a comment on this pull request.
 
 ## PR link
 

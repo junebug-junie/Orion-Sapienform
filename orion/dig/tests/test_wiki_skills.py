@@ -95,7 +95,9 @@ def no_database(_turns):
     raise OSError("no database")
 
 
-@pytest.mark.parametrize("answer,why", [(lambda _turns: {}, "no record says"), (no_database, "could not be read just now")])
+@pytest.mark.parametrize("answer,why", [
+    (lambda _turns: {}, "no record says"), (no_database, "could not be read just now"),
+    (lambda turns: {t: None for t in turns}, "read a page that nobody could judge")])
 def test_not_known_is_never_a_mark_and_the_turn_that_goes_looking_is_not_marked(world, capsys, monkeypatch, answer, why):
     """Orion's review of PR #6007: "nobody knows" and "was contaminated" were one line, and the turn that looked paid for it."""
     from orion.harness.working_notes import OutsideContent, take_shown_marks
@@ -156,15 +158,16 @@ def test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids(monkeypatc
 
         def run_csv(self, sql, flags):
             asked.append(sql)
-            return "a1,2\nb2,0\n", "", 0
+            return "a1,2,1\nb2,0,0\nc3,1,0\n", "", 0
 
     monkeypatch.setattr("orion.evals.model_replay.sandbox.ReadOnlyPsql", Psql)
-    assert wiki.turn_marks({"a1", "b2", "x'; DROP"}) == {"a1": True, "b2": False}
+    assert wiki.turn_marks({"a1", "b2", "c3", "x'; DROP"}) == {"a1": True, "b2": False, "c3": None}
     assert "DROP" not in asked[0]
     assert wiki.turn_marks({"x'; DROP"}) == {} and len(asked) == 1
-    monkeypatch.setattr(Psql, "run_csv", lambda *_a: ("", "timed out", 3))
-    with pytest.raises(wiki.MarksUnread):       # an empty answer would read as "no record"
-        wiki.turn_marks({"a1"})
+    for answer in (("", "timed out", 3), ("a1,2\n", "", 0), ("a1|2|1\n", "", 0)):       # an empty answer would read as "no record"
+        monkeypatch.setattr(Psql, "run_csv", lambda *_a, answer=answer: answer)
+        with pytest.raises(wiki.MarksUnread):
+            wiki.turn_marks({"a1"})
 
 
 def test_a_page_is_named_by_its_version_and_looked_for_there(world, capsys, marks):
@@ -202,7 +205,8 @@ def test_the_saved_file_of_a_page_marks_a_later_turn_even_when_its_own_turn_open
         assert outside_content_reasons([result(line)]) == ["unchecked_page:small-picture@1"]
     for form in ([], ["find", "picture"]):
         out = run(capsys, "wiki", *form)[1]
-        assert FOR in out and FOR not in open(out.strip().splitlines()[-1].removeprefix("full: ")).read()
+        saved = open(out.strip().splitlines()[-1].removeprefix("full: ")).read()
+        assert FOR in out and FOR not in saved and '"not_judged_yet"' in saved and '"clean"' not in saved
 
 
 def test_a_turn_that_sees_only_the_end_of_a_marked_page_is_marked_all_the_same(world, capsys, marks, monkeypatch):

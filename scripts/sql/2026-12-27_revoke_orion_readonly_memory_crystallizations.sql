@@ -28,8 +28,9 @@
 -- Not a migration: GRANT / REVOKE are not on the post-pull auto-apply allowlist.
 -- Idempotent; safe to re-run.
 --
--- Apply (from the host, through the door that receipts it):
---   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-27_revoke_orion_readonly_memory_crystallizations.sql
+-- Apply (from the host, ONLY with Juniper's explicit yes -- scripts/apply_orion_readonly_grant.py
+-- refuses files that take a read away or contain no GRANT to orion_readonly):
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-27_revoke_orion_readonly_memory_crystallizations.sql
 
 BEGIN;
 

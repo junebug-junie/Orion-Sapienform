@@ -137,10 +137,10 @@ KNOWN_CLOSED: dict[str, str] = {}
 # '<insufficient privilege>' and queryid is NULL for this role (PR #4838 round 3), so it
 # leaks no statement text; it was granted by hand, long ago. Juniper to confirm or revoke.
 UNFILED_OK: dict[str, str] = {
-    "public.pg_stat_statements": "hand-granted; other roles' statements render "
-                                 "'<insufficient privilege>' for this role (PR #4838); "
-                                 "Juniper to confirm or revoke (issue #4040)",
-    "public.pg_stat_statements_info": "same hand-grant as pg_stat_statements; no statement text",
+    "public.pg_stat_statements": "granted to PUBLIC by the pg_stat_statements Postgres extension "
+                                 "(same as PUBLIC_BY_EXTENSION in check_orion_readonly_blind_live.py); "
+                                 "other roles' statements render '<insufficient privilege>' (PR #4838)",
+    "public.pg_stat_statements_info": "granted to PUBLIC by the pg_stat_statements extension; no statement text",
 }
 
 # Relations the ticket's own history says are refused in public and read through
@@ -175,12 +175,17 @@ _DEFAULT_REVOKE_RE = re.compile(
     re.I)
 
 
+def _strip_dollar_bodies(text: str) -> str:
+    """Cut dollar-quoted bodies ($$ ... $$, $fn$ ... $fn$) after comments/strings so neither
+    readonly_expected() nor revoked_pairs() nor parse_files() splits on semicolons inside a DO block."""
+    return _DOLLAR_BODY.sub(" ", _sql_body(text))
+
+
 def _statements(text: str) -> list[str]:
     """Statements from the file body, with comments and quoted text removed by the same
     _sql_body the apply script uses, and DO-block bodies cut before splitting so a
     semicolon inside $$ ... $$ invents no fragments (PR #6000 review, blind-arm 4)."""
-    no_dollar = _DOLLAR_BODY.sub(" ", _sql_body(text))
-    return [s.strip() for s in no_dollar.split(";") if s.strip()]
+    return [s.strip() for s in _strip_dollar_bodies(text).split(";") if s.strip()]
 
 
 def _qualify(name: str) -> str:
@@ -253,7 +258,7 @@ def revoked_pairs(files: list[tuple[str, str]]) -> dict[str, dict]:
     per-column revokes, ALL TABLES IN SCHEMA."""
     out: dict[str, dict] = {}
     for rel_name, text in files:
-        for part in _sql_body(text).split(";"):
+        for part in _strip_dollar_bodies(text).split(";"):
             st = " ".join(part.split())
             r = _REVOKE_READONLY.match(st)
             if not r or not _mentions_read(r["who"]):
@@ -426,11 +431,14 @@ def live_state(conn, role: str = READ_ROLE) -> dict:
         cur.execute("select current_user, current_database()")
         who, db = cur.fetchone()
         # unnest, not setconfig::text: the array cast glues items together with commas,
-        # and `search_path=orion_scope, public` already contains one.
+        # and `search_path=orion_scope, public` already contains one. Filter to cluster-wide
+        # (setdatabase = 0) and the current database so settings from other databases on
+        # a shared server cannot leak into this census.
         cur.execute(
             """
             select r.rolname, unnest(coalesce(s.setconfig, '{}'))
               from pg_db_role_setting s join pg_roles r on r.oid = s.setrole
+             where s.setdatabase in (0, (select oid from pg_database where datname = current_database()))
             """
         )
         settings = [{"role": r[0], "item": r[1]} for r in cur.fetchall()]
@@ -678,7 +686,7 @@ def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, di
         # sorts after the undated scope file and wins -- filename order, Juniper's Q6.)
         if cols is None and rel in want_whole:
             continue
-        if cols is not None and all((rel, c) in want_pairs for c in cols):
+        if cols is not None and (rel in want_whole or all((rel, c) in want_pairs for c in cols)):
             continue
         if rel not in rels:
             continue  # nothing to hold; a missing relation is the forward lane's view lane's job
@@ -700,17 +708,15 @@ def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, di
                              f"still readable: {','.join(leaked[:8])})")
 
     # ---- reverse-2: a privilege live with no file behind it --------------------
+    # Do NOT treat an orion_scope.<t> view grant as authorizing raw public.<t>: in the
+    # forward lane the scrubbed view covers bare reads, but in the reverse lane an open
+    # raw base table under a filtered view is the exact leak shape to catch (PR #6000
+    # round-2 review finding 1 and Orion's review 2/3 Q7).
     def filed_whole(rel: str) -> bool:
-        if rel in want_whole:
-            return True
-        return rel.startswith("public.") and view_of(rel) in want_whole
+        return rel in want_whole
 
     def filed_col(rel: str, col: str) -> bool:
-        if (rel, col) in want_pairs or rel in want_whole:
-            return True
-        if not rel.startswith("public."):
-            return False
-        return (view_of(rel), col) in want_pairs or view_of(rel) in want_whole
+        return (rel, col) in want_pairs or rel in want_whole
 
     # Enumerated from the effective sets, not only from aclexplode rows: a privilege that
     # reaches the role through a role membership is just as unfiled as one granted to it
@@ -731,11 +737,14 @@ def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, di
             notes.append(f"UNFILED_OK {rel} ({UNFILED_OK[rel]})")
             continue
         unfiled.append(rel)
+    revoked_reported = {f.split(" ", 2)[1] for f in fails if f.startswith("revoke_not_live ")}
     unfiled_cols: dict[str, list[str]] = {}
     for (rel, col), privs in sorted(live["col_eff"].items()):
-        # a whole relation exempted in UNFILED_OK covers its columns too (one finding per
-        # relation, and the exemption was written about the relation as a whole)
-        if ("SELECT" not in privs or rel in unfiled or rel in UNFILED_OK or filed_col(rel, col)):
+        # a whole relation exempted in UNFILED_OK, already in unfiled, or already reported as
+        # revoke_not_live covers its columns too (one finding per relation)
+        if ("SELECT" not in privs or rel in unfiled or rel in UNFILED_OK
+                or (rel in revoked_reported and eff.get(rel, (False, False))[0])
+                or filed_col(rel, col)):
             continue
         unfiled_cols.setdefault(rel, []).append(col)
 
@@ -1066,19 +1075,29 @@ def main(argv: Optional[list[str]] = None) -> int:
         return could_not_run("dsn_unusable", " | ".join(tried[-3:]))
     who = who_am_i(conn)
     files = grant_files(sql_dir)
-    if not args.no_migrations and sql_dir == SQL_DIR:
-        files = files + migration_files()
-    want = readonly_expected(files)
+    # Strip dollar-quoted bodies before readonly_expected() so a multi-statement DO block
+    # cannot leak a GRANT into the expectation (PR #6000 round-2 review finding 3).
+    cleaned_files = [(name, _strip_dollar_bodies(text)) for name, text in files]
+    want = readonly_expected(cleaned_files)
     parsed = parse_files(files)
     revokes = revoked_pairs(files)
+    # Migration files are scanned ONLY for filed_anywhere() (reverse-2 exemption), never
+    # appended to readonly_expected()/revoked_pairs() after scripts/sql (which would let an
+    # older migration override a dated REVOKE). Resolve paths so `--sql-dir scripts/sql`
+    # matches the default SQL_DIR (Orion's review 2/3 Q3).
+    is_default_sql_dir = sql_dir.resolve() == SQL_DIR.resolve()
+    mig_files = migration_files() if (not args.no_migrations and is_default_sql_dir) else []
     blind = blind_tables()
     try:
         with conn.cursor() as cur:
             receipts = apply_receipts(cur)
         live = live_state(conn, args.role)
-        anywhere = filed_anywhere(files)
+        anywhere = filed_anywhere(files + mig_files)
         fails, notes, unver = census(want, parsed, revokes, live, conn, args.role, receipts, blind,
                                      anywhere)
+        if not args.no_migrations and not is_default_sql_dir:
+            notes.append(f"migrations_not_scanned custom --sql-dir={sql_dir} "
+                         "(manual_migration_*.sql reverse-2 exemption is off for non-default --sql-dir)")
         named = named_entries(Path(args.writers))
         if not Path(args.writers).is_file():
             notes.append(f"writers_registry_missing {args.writers} (the named lane checked nothing)")

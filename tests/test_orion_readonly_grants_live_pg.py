@@ -52,6 +52,7 @@ def _dsn(c: dict) -> str:
 GRANTS = """\
 -- test grant file for issue #4040
 CREATE TABLE public.roam_decision (id text, why text, decided_at timestamptz);
+CREATE TABLE public.roam_ledger (id text, note text);
 CREATE TABLE public.roam_signal (id text, body text);
 CREATE TABLE public.memory_crystallizations (id text, note text);
 -- named like real entries in orion/blind_registry.py: the blind lane must see these by name
@@ -59,6 +60,7 @@ CREATE TABLE public.dream_hypothesis (id text, arm text);
 CREATE TABLE public.curiosity_offer_decisions (id text, arm text);
 
 GRANT SELECT ON public.roam_decision TO orion_readonly;
+GRANT SELECT ON public.roam_ledger TO orion_readonly;
 GRANT SELECT (id) ON public.roam_signal TO orion_readonly;
 REVOKE SELECT ON public.memory_crystallizations FROM orion_readonly;
 REVOKE ALL ON public.dream_hypothesis FROM orion_readonly;
@@ -128,18 +130,19 @@ def test_applied_grants_pass(db, capsys):
     rc = _run(adm, sql_dir, writers)
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert "GRANT_CHECK ok tables=3 views=2 named=2" in out, out
+    assert "GRANT_CHECK ok tables=4 views=2 named=2" in out, out
 
 
 def test_dropping_one_grant_makes_the_check_fail(db, capsys):
-    """The ticket's Done-when, literally: revoke one grant and the census names that relation."""
+    """The ticket's Done-when, literally: revoke one grant (with no covering orion_scope view)
+    and the census names that relation."""
     adm, sql_dir, writers = db
     capsys.readouterr()
-    _exec(adm, "REVOKE SELECT ON public.roam_decision FROM orion_readonly")
+    _exec(adm, "REVOKE SELECT ON public.roam_ledger FROM orion_readonly")
     rc = _run(adm, sql_dir, writers)
     out = capsys.readouterr().out
     assert rc == 1, out
-    assert "grant_missing public.roam_decision" in out, out
+    assert "grant_missing public.roam_ledger" in out, out
     assert "no apply receipt" in out, out  # the receipt lane says nobody applied the file
     assert "public.roam_signal" not in out, out  # and says nothing about the rest
 
@@ -197,11 +200,12 @@ def test_a_missing_view_is_reported(db, capsys):
 
 
 def test_a_view_whose_columns_no_longer_match_is_reported(db, capsys):
-    """The file declares (id, why). A later CREATE OR REPLACE that drops a column is silent to every
+    """The file declares (id, why). A later recreate that drops a column is silent to every
     other check here, and silently breaks the service that selects it by name."""
     adm, sql_dir, writers = db
     capsys.readouterr()
-    _exec(adm, "CREATE OR REPLACE VIEW orion_scope.roam_decision AS SELECT id FROM public.roam_decision")
+    _exec(adm, "DROP VIEW orion_scope.roam_decision; "
+               "CREATE VIEW orion_scope.roam_decision AS SELECT id FROM public.roam_decision")
     _exec(adm, "GRANT SELECT ON orion_scope.roam_decision TO orion_readonly")
     rc = _run(adm, sql_dir, writers)
     out = capsys.readouterr().out
@@ -245,21 +249,21 @@ def test_an_exemption_without_a_reason_does_not_exempt(db, capsys):
     KNOWN_CLOSED with an empty reason is itself a finding."""
     adm, sql_dir, writers = db
     capsys.readouterr()
-    _exec(adm, "REVOKE SELECT ON public.roam_decision FROM orion_readonly")
+    _exec(adm, "REVOKE SELECT ON public.roam_ledger FROM orion_readonly")
     mod = _mod()
-    mod.KNOWN_CLOSED["public.roam_decision"] = ""
+    mod.KNOWN_CLOSED["public.roam_ledger"] = ""
     try:
         rc = mod.main(["--dsn", _dsn(adm), "--sql-dir", str(sql_dir), "--writers", str(writers)])
         out = capsys.readouterr().out
         assert rc == 1, out
-        assert "exemption_unexplained public.roam_decision" in out, out
-        mod.KNOWN_CLOSED["public.roam_decision"] = "closed by issue #9999 (named in the ticket)"
+        assert "exemption_unexplained public.roam_ledger" in out, out
+        mod.KNOWN_CLOSED["public.roam_ledger"] = "closed by issue #9999 (named in the ticket)"
         rc = mod.main(["--dsn", _dsn(adm), "--sql-dir", str(sql_dir), "--writers", str(writers)])
         out = capsys.readouterr().out
         assert rc == 0, out
-        assert "note  KNOWN_CLOSED public.roam_decision" in out, out
+        assert "note  KNOWN_CLOSED public.roam_ledger" in out, out
     finally:
-        mod.KNOWN_CLOSED.pop("public.roam_decision", None)
+        mod.KNOWN_CLOSED.pop("public.roam_ledger", None)
 
 
 def test_a_hand_run_grant_no_file_touches_is_a_finding(db, capsys):
@@ -313,39 +317,70 @@ def test_a_write_privilege_fails_the_census(db, capsys):
     assert "write_privilege public.roam_signal" in out, out
 
 
-def test_a_security_barrier_view_is_parsed_and_its_grant_graded(db, capsys):
+def test_a_security_barrier_view_is_parsed_and_its_absence_fails(db, capsys):
     """The first version's _VIEW_RE demanded AS right after the name and missed all seven
-    live WITH (security_barrier = true) views (review, blind-arm 1). The fixture has one;
-    dropping its grant must be a finding, which proves it was parsed."""
+    live WITH (security_barrier = true) views (review, blind-arm 1). Dropping the fixture's
+    barrier view must report view_missing -- proving _VIEW_RE parsed it."""
     adm, sql_dir, writers = db
     capsys.readouterr()
-    _exec(adm, "GRANT SELECT ON public.attention_win_offered TO orion_readonly")
-    _exec(adm, "REVOKE SELECT ON public.attention_win_offered FROM orion_readonly")
-    # the view exists and is readable-by-file only if parsed; make it promised, then break it
-    (sql_dir / "2026-12-27_grant_test_lane.sql").write_text(
-        (sql_dir / "2026-12-27_grant_test_lane.sql").read_text()
-        + "\nGRANT SELECT ON public.attention_win_offered TO orion_readonly;\n")
+    _exec(adm, "DROP VIEW public.attention_win_offered")
     rc = _run(adm, sql_dir, writers)
     out = capsys.readouterr().out
     assert rc == 1, out
-    assert "grant_missing public.attention_win_offered" in out, out
+    assert "view_missing public.attention_win_offered" in out, out
 
 
 def test_a_dollar_block_semicolon_invents_no_statement(db, capsys):
-    """_statements() must not split inside DO $$ ... $$ (review, blind-arm 4). A DO block
-    that mentions the role is reported as unparsed; its inner semicolons create no bogus
-    findings."""
+    """Neither _statements() nor readonly_expected() nor revoked_pairs() may split inside
+    DO $$ ... $$ (review, blind-arm 4 / round-2 finding 3). A multi-statement DO block that
+    mentions the role is reported as unparsed; bare GRANT/REVOKE statements after a semicolon
+    inside it must invent no bogus findings."""
     adm, sql_dir, writers = db
     capsys.readouterr()
     (sql_dir / "2026-12-27_dollar_lane.sql").write_text("""\
 DO $$ BEGIN
-  EXECUTE 'GRANT SELECT ON public.roam_decision TO orion_readonly;';
+  PERFORM 1;
+  GRANT SELECT ON public.roam_never_created TO orion_readonly;
+  REVOKE SELECT ON public.roam_ledger FROM orion_readonly;
 END $$;
 """)
     rc = _run(adm, sql_dir, writers)
     out = capsys.readouterr().out
     assert rc == 0, out  # the DO block is named as not replayed, and nothing inside it is graded
     assert "dollar_block_not_replayed" in out, out
+
+
+def test_an_open_base_table_under_an_orion_scope_view_is_caught(db, capsys):
+    """Granting orion_scope.dream_day must NEVER excuse an open raw public.dream_day base
+    table in reverse-2 (PR #6000 round-2 finding 1 and Orion's review 2/3 Q7)."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    sql = """\
+CREATE TABLE public.dream_day (day date, material text);
+CREATE OR REPLACE VIEW orion_scope.dream_day AS SELECT day FROM public.dream_day;
+GRANT SELECT ON orion_scope.dream_day TO orion_readonly;
+"""
+    (sql_dir / "2026-12-27_dream_day_view.sql").write_text(sql)
+    _exec(adm, sql)
+    assert _run(adm, sql_dir, writers) == 0
+    capsys.readouterr()
+    _exec(adm, "GRANT SELECT ON public.dream_day TO orion_readonly")
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "blind_grant_unfiled public.dream_day" in out, out
+
+
+def test_column_revoke_undone_by_later_whole_table_grant_passes(db, capsys):
+    """A column REVOKE followed in replay order by a whole-table GRANT stays open and must
+    not falsely report revoke_columns_not_live."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    (sql_dir / "2026-12-26_earlier_col_revoke.sql").write_text(
+        "REVOKE SELECT (note) ON public.roam_ledger FROM orion_readonly;\n")
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 0, out
 
 
 def test_the_post_pull_line_is_one_of_the_three_words(db, capsys):
@@ -357,8 +392,8 @@ def test_the_post_pull_line_is_one_of_the_three_words(db, capsys):
     rc = _run(adm, sql_dir, writers, "--line")
     out = capsys.readouterr().out.strip()
     assert rc == 0 and out.startswith("ok "), out
-    _exec(adm, "REVOKE SELECT ON public.roam_decision FROM orion_readonly")
+    _exec(adm, "REVOKE SELECT ON public.roam_ledger FROM orion_readonly")
     rc = _run(adm, sql_dir, writers, "--line")
     line = capsys.readouterr().out.strip()
     assert rc == 1 and line.startswith("failed kinds=grant_missing "), line
-    assert " findings=" in line and " tables=3 " in line, line
+    assert " findings=" in line and " tables=4 " in line, line

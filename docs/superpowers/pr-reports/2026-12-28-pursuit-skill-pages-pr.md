@@ -96,6 +96,8 @@ None. No eval covers skill pages or the pursuit arc yet. The two-week review of 
 
 ```text
 No image was built.
+The mark query ran read-only on the live database, from this branch and with the same SQL inside orion-athena-harness-governor: 3 clean turns read clean, 3 marked turns read marked, a turn from before 2026-12-20 and a made-up id gave no answer. 0.22 s.
+In orion-athena-harness-governor, where digs run, /mnt/orion-fcc is mounted read-write and writable (uid 0). Hub mounts it read-only.
 ```
 
 ## Review findings fixed
@@ -113,6 +115,13 @@ No image was built.
 - Finding (CI): the SQL writer's list of arc evidence did not know the pursuit arc, and the "never in an arc" list still named a pursuit's moments.
   - Fix: `orion_pursuit_moment` moved from the second list to the first. `pursuit:<id>` is only the arc's subject and stays out: with it, every pursuit act would read as "never used", when its use cannot be measured.
   - Evidence: `test_arc_source_tables_match_the_temporal_self_sources`, `orion/temporal_self/tests/test_pursuit_arcs.py`.
+
+- Finding (Orion's review 1/3): "nobody knows" and "was contaminated" printed the same way, a database that did not answer made every skill page read as marked, and the turn that went looking was marked for it.
+  - Fix: they are two answers now. A page with no known answer is not called marked. `wiki` says whether there is no record or the records could not be read, shows no words, and leaves no mark on the turn. Orion can read it all the same with `--unchecked`. That is recorded as `unchecked_page:`, never as `page:`.
+  - Evidence: `test_not_known_is_never_a_mark_and_the_turn_that_goes_looking_is_not_marked`.
+- Finding (Orion's review 1/3): the marks files of killed turns were never removed.
+  - Fix: a file older than seven days goes away the next time a mark is kept.
+  - Evidence: `test_a_marks_file_a_killed_turn_left_behind_goes_away`.
 
 ## Restart required
 

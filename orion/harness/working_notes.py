@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -112,14 +113,32 @@ _BASH_FETCH = re.compile(
 _MARKED_TRAIL = re.compile(r"MARKED TRAIL (pursuit_[0-9a-f]{12})")
 # The same for a skill page (orion/dig/wiki.py MARKED_PAGE).
 _MARKED_PAGE = re.compile(r"MARKED PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
+# A page nobody could judge, which Orion asked to read all the same (UNCHECKED_PAGE there). It counts too, under a name of its own: a reader of
+# the turn's record can tell "nobody knew" from "it was outside content".
+_UNCHECKED_PAGE = re.compile(r"UNCHECKED PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
 
 
 def _marked_words(text: str) -> set[str]:
-    return {f"trail:{x}" for x in _MARKED_TRAIL.findall(text)} | {f"page:{x}" for x in _MARKED_PAGE.findall(text)}
+    return {f"trail:{x}" for x in _MARKED_TRAIL.findall(text)} | {f"page:{x}" for x in _MARKED_PAGE.findall(text)} | {
+        f"unchecked_page:{x}" for x in _UNCHECKED_PAGE.findall(text)}
 
 
 # A dig says here that it printed a mark. The result a turn sees can be cut (`dig ... | tail`), and then the mark in it is gone.
-_SHOWN_MARK = re.compile(r"trail:pursuit_[0-9a-f]{12}|page:[a-z0-9][a-z0-9-]{0,62}@\d+")
+_SHOWN_MARK = re.compile(r"trail:pursuit_[0-9a-f]{12}|(?:unchecked_)?page:[a-z0-9][a-z0-9-]{0,62}@\d+")
+
+
+SHOWN_MARKS_KEEP_SEC = 7 * 86400.0
+
+
+def _drop_old_marks(folder: Path) -> None:
+    """A turn takes its own file at its end. One that was killed leaves it, so what is older than any turn goes."""
+    before = time.time() - SHOWN_MARKS_KEEP_SEC
+    try:
+        for path in list(folder.iterdir()):
+            if path.is_file() and path.stat().st_mtime < before:
+                path.unlink(missing_ok=True)
+    except OSError:     # tidying up never decides whether a page is shown
+        logger.warning("dig_old_marks_not_removed", exc_info=True)
 
 
 def _shown_path(correlation_id: str) -> Path | None:
@@ -137,6 +156,7 @@ def keep_shown_marks(text: str, correlation_id: str) -> bool:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
             fh.write("".join(f"{w}\n" for w in sorted(words)))
+        _drop_old_marks(path.parent)
     except OSError:
         logger.warning("dig_shown_mark_not_kept corr=%s", correlation_id, exc_info=True)
         return False

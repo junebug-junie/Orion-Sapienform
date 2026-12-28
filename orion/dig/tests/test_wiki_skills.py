@@ -67,16 +67,15 @@ def test_an_ordinary_write_never_turns_a_skill_page_into_a_page_with_no_mark(wor
     assert run(capsys, "wiki", "worked", "cats")[0] != 0
 
 
-@pytest.mark.parametrize("known,why", [({"writer": True}, "took in outside content"), ({}, "nobody knows")])
-def test_a_page_from_a_marked_turn_marks_whoever_opens_it_and_its_words_are_not_listed(world, capsys, marks, monkeypatch, known, why):
+def test_a_page_from_a_marked_turn_marks_whoever_opens_it_and_its_words_are_not_listed(world, capsys, marks, monkeypatch):
     as_turn(monkeypatch, "writer")
     run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
     assert "MARKED" not in run(capsys, "wiki", "small-picture")[1], "the turn that wrote it is judged by its own record"
     as_turn(monkeypatch, "reader")
-    marks.update(known)
+    marks["writer"] = True
     for form in (["small-picture"], ["history", "small-picture", "1"]):
         out = run(capsys, "wiki", *form)[1]
-        assert why in out and outside_content_reasons([result(out)]) == ["page:small-picture@1"]
+        assert "took in outside content" in out and outside_content_reasons([result(out)]) == ["page:small-picture@1"]
         saved = open(out.strip().splitlines()[-1].removeprefix("full: ")).read()
         assert outside_content_reasons([result(saved)]) == ["page:small-picture@1"], "the saved file marks a turn too"
     for form in ([], ["find", "picture"]):
@@ -92,14 +91,60 @@ def test_a_page_from_a_clean_turn_carries_no_mark(world, capsys, marks, monkeypa
     assert "MARKED" not in run(capsys, "wiki", "small-picture")[1] and FOR in run(capsys, "wiki")[1]
 
 
-def test_a_mark_that_cannot_be_read_counts_as_marked(world, capsys, monkeypatch):
-    def broken(_turns):
-        raise OSError("no database")
+def no_database(_turns):
+    raise OSError("no database")
+
+
+@pytest.mark.parametrize("answer,why", [(lambda _turns: {}, "no record says"), (no_database, "could not be read just now")])
+def test_not_known_is_never_a_mark_and_the_turn_that_goes_looking_is_not_marked(world, capsys, monkeypatch, answer, why):
+    """Orion's review of PR #6007: "nobody knows" and "was contaminated" were one line, and the turn that looked paid for it."""
+    from orion.harness.working_notes import OutsideContent, take_shown_marks
+
     as_turn(monkeypatch, "writer")
     run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
     as_turn(monkeypatch, "reader")
-    monkeypatch.setattr(wiki, "turn_marks", broken)
-    assert "nobody knows" in run(capsys, "wiki", "small-picture")[1]
+    monkeypatch.setattr(wiki, "turn_marks", answer)
+    for form in (["small-picture"], ["history", "small-picture", "1"]):
+        code, out, err = run(capsys, "wiki", *form)
+        said = out + err
+        assert code == 1 and why in said and "This is not a mark" in said and STEPS not in said and FOR not in said
+        assert "wiki " + " ".join(form) + " --unchecked" in said
+        assert outside_content_reasons([result(said)]) == []
+    for form in ([], ["find", "picture"]):
+        out = run(capsys, "wiki", *form)[1]
+        assert "small-picture" in out and FOR not in out and why in out and "outside content" not in out
+        assert ("That is not a mark" in out) == (answer is no_database)
+    assert not (wiki_dir(world) / ".opens.jsonl").exists() and take_shown_marks("reader") == set()
+
+    for form in (["small-picture"], ["history", "small-picture", "1"]):        # Orion's own choice, and it is recorded as what it is
+        out = run(capsys, "wiki", *form, "--unchecked")[1]
+        assert STEPS in out and why in out and "MARKED PAGE" not in out
+        assert outside_content_reasons([result(out)]) == ["unchecked_page:small-picture@1"]
+    seen = OutsideContent()
+    seen.observe_digs("reader")
+    assert seen.reasons() == ["unchecked_page:small-picture@1"]
+
+
+def test_the_flag_changes_nothing_on_a_page_whose_answer_is_known(world, capsys, marks, monkeypatch):
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    as_turn(monkeypatch, "reader")
+    for known, reasons in ((True, ["page:small-picture@1"]), (False, [])):
+        marks["writer"] = known
+        assert outside_content_reasons([result(run(capsys, "wiki", "small-picture", "--unchecked")[1])]) == reasons
+
+
+def test_a_marks_file_a_killed_turn_left_behind_goes_away(world):
+    import os
+    import time
+
+    from orion.harness import working_notes as wn
+
+    assert wn.keep_shown_marks("MARKED PAGE small-picture@1", "killed") and wn.keep_shown_marks("MARKED PAGE small-picture@1", "running")
+    old = time.time() - wn.SHOWN_MARKS_KEEP_SEC - 60
+    os.utime(wn._shown_path("killed"), (old, old))
+    assert wn.keep_shown_marks("MARKED PAGE small-picture@1", "reader")
+    assert not wn._shown_path("killed").exists() and wn._shown_path("running").exists()
 
 
 def test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids(monkeypatch):
@@ -117,6 +162,9 @@ def test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids(monkeypatc
     assert wiki.turn_marks({"a1", "b2", "x'; DROP"}) == {"a1": True, "b2": False}
     assert "DROP" not in asked[0]
     assert wiki.turn_marks({"x'; DROP"}) == {} and len(asked) == 1
+    monkeypatch.setattr(Psql, "run_csv", lambda *_a: ("", "timed out", 3))
+    with pytest.raises(wiki.MarksUnread):       # an empty answer would read as "no record"
+        wiki.turn_marks({"a1"})
 
 
 def test_a_page_is_named_by_its_version_and_looked_for_there(world, capsys, marks):
@@ -151,7 +199,7 @@ def test_the_saved_file_of_a_page_marks_a_later_turn_even_when_its_own_turn_open
         out = run(capsys, "wiki", *form)[1]
         assert STEPS in out and "MARKED" not in out
         (line,) = [ln for ln in open(out.strip().splitlines()[-1].removeprefix("full: ")) if STEPS in ln]
-        assert outside_content_reasons([result(line)]) == ["page:small-picture@1"]
+        assert outside_content_reasons([result(line)]) == ["unchecked_page:small-picture@1"]
     for form in ([], ["find", "picture"]):
         out = run(capsys, "wiki", *form)[1]
         assert FOR in out and FOR not in open(out.strip().splitlines()[-1].removeprefix("full: ")).read()
@@ -163,6 +211,7 @@ def test_a_turn_that_sees_only_the_end_of_a_marked_page_is_marked_all_the_same(w
     as_turn(monkeypatch, "writer")
     run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
     as_turn(monkeypatch, "reader")
+    marks["writer"] = True
     out = run(capsys, "wiki", "small-picture")[1]
     seen = OutsideContent()
     seen.observe(result(out.splitlines()[-1]))
@@ -189,6 +238,7 @@ def test_marked_words_are_not_shown_when_the_mark_cannot_be_kept(world, capsys, 
     as_turn(monkeypatch, "writer")
     run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
     as_turn(monkeypatch, "reader")
+    marks["writer"] = True
     wn._shown_path("reader").mkdir(parents=True)
     code, out, err = run(capsys, "wiki", "small-picture")
     assert code == 1 and STEPS not in out + err and "could not be written" in err

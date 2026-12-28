@@ -458,7 +458,7 @@ def test_a_reread_correction_says_whether_juniper_agreed(marker, agreed):
 @pytest.mark.parametrize("args", [{"part": "list"}, {"part": "note"}, {"part": "note", "index": 1}, {"part": "carry_forward"}])
 def test_every_part_of_a_letter_written_from_a_marked_pursuit_marks_the_turn_that_reads_it(args, marked):
     """The letter retells the pursuit's words, so the mark goes with them, cited or not."""
-    from orion.harness.working_notes import _marked_words
+    from orion.harness.working_notes import _MARKED_TRAIL
     from orion.schemas.orion_day import PursuitDayItemV1, PursuitDayV1
 
     letter = fx.reread_letter()
@@ -469,4 +469,4 @@ def test_every_part_of_a_letter_written_from_a_marked_pursuit_marks_the_turn_tha
     result = _ask(listener, {"letter_date": DAY, **args})
     assert result.ok and result.items
     texts = [i.text for i in result.items if i.kind == "orion_day_letter_part"]
-    assert texts and all(_marked_words(t[:60]) == ({f"trail:{pid}"} if marked else set()) for t in texts)
+    assert texts and all(_MARKED_TRAIL.findall(t[:60]) == ([pid] if marked else []) for t in texts)

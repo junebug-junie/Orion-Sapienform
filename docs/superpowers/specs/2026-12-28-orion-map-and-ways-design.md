@@ -38,7 +38,7 @@ Orion writes every page and every way. Code does three things: it notices the sp
 | Procedure lookup in recall | `chat.belief.procedural.v1` prefers memory cards tagged as procedures. **There are 0 such cards** |
 | Pursuit steps | A `try` holds what Orion did, what they expected and what happened. 6 steps so far, 2 of them tries |
 | Action bets | `prediction_action_bet`: 5,810 settled bets, all from Zelda. The model backs off from *this skill anywhere*, to *this skill in this situation*, to *this place*. That is the shape a way needs |
-| Outside content | A turn that used a helper counts as having read outside content, because the harness cannot see what the helper read. In the last 7 days, 13 of 158 turns that recorded a read recorded helpers only (Orion's count, 2026-12-28) |
+| Outside content | A turn that used a helper counts as having read outside content. The code comment says the harness cannot see the helper's calls. **That is no longer true** (section 9). In the last 7 days, 13 of 158 turns that recorded a read recorded helpers only (Orion's count, 2026-12-28) |
 
 ## The science it follows
 
@@ -184,7 +184,9 @@ Ways are the most dangerous page kind, because they tell a later turn what to do
 - A way that was written after outside content becomes clean in one way only: Orion writes it again in a turn that is clean.
 - An ordinary page has no mark today. From this build on, a page's title is shown as a reminder only when the turn that wrote it is known to be clean.
 
-**This makes one other change a condition.** Nearly every pursuit turn uses a helper, and a helper marks the turn. So today almost every way born on a trip would be marked and would never come up. The harness has to see what a helper read, so that a helper marks a turn only when it took something in. It comes first.
+**This makes one other change a condition.** Nearly every pursuit turn uses a helper, and a helper marks the turn. So today almost every way born on a trip would be marked and would never come up. A helper should mark a turn only when it took something in. It comes first.
+
+**The harness can already see this** (checked in stored steps, 2026-12-28, last 7 days). A helper's calls arrive in the turn's own step stream, each with `parent_tool_use_id`, and `OutsideContent.observe` already judges them like any other call. For 9 helpers the CLI also reported how many tools they used: 50 calls, and all 50 were in the stream. So the change is small: `Agent` and `Task` stop being a reason by themselves. Three cases stay marked, because nobody has shown them to be complete: a helper that reports more calls than were seen, a helper still running in the background when the turn ends, and a helper that starts a helper.
 
 ### 10. Limits that a way cannot move
 
@@ -291,6 +293,6 @@ Each has a recommendation. "Defaults" accepts them all.
 
 Three pull requests, in this order. The second one is the whole usable thing.
 
-1. **See what a helper read.** A helper marks a turn only when it took something in. Whether the harness has the helper's own calls at hand is UNVERIFIED and is the first thing to check.
+1. **Judge a helper by what it read.** A helper marks a turn only when it took something in. Its calls are already in the step stream (section 9), so this is one file, `orion/harness/working_notes.py`, and its tests. The old comment there goes.
 2. **The map and the ways, whole:** links, `about`, `wiki map`, ways, the three doors, the reminder in digs, pursuits and chat, bets, and the closing question. With the two changes in the prediction service.
 3. **The rest of the life:** letter, days, dreams, Prime, curiosity, the weekly sitting, and the Hub page.

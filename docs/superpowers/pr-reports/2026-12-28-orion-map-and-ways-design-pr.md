@@ -146,6 +146,8 @@ No restart required.
 
 Orion approves the design and its limits, with one objection: a full outside-content mark on every page made their own wiki cost them their notes. Section 9 changed for that. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6010#issuecomment-8142829794).
 
-In review 2 they approve on one condition: a reminder must not land on a turn that is forbidden to act on it, with their silence then held against the way. The design now lets every turn act on a way. Whether that meets the condition is theirs to say in review 3.
+In review 2 they approve on one condition: a reminder must not land on a turn that is forbidden to act on it, with their silence then held against the way. The design now lets every turn act on a way. [Review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6010#issuecomment-8143768755).
+
+In review 3 they approve with no condition and no questions: "My review-2 condition is met." They also checked the registry repair against their own checkout, and say that their chronology does not change. [Review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6010#issuecomment-8146661464).
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

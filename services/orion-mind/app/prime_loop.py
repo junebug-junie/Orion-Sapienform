@@ -299,6 +299,7 @@ from orion.schemas.grammar import ActV1
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.physiology_want import FundedEventWantsV1
 from orion.schemas.prime_gate import PrimeGateWordsV1
+from orion.schemas.prime_self import PRIME_SELF_PATH, PrimeSelfReadV1, SELF_HEADER
 from orion.schemas.temporal_self import TemporalCatchupV1, TemporalHungerInputsV1
 from orion.schemas.understanding import PrimePictureReadV1
 from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
@@ -378,6 +379,7 @@ THOUGHT_ATTENTION_PATH = "/prime/thought-attention"  # what woke the thought and
 THOUGHT_ATTENTION_TIMEOUT_SEC = 3.0
 PICTURE_PATH = "/understanding/prime-read"  # the standing picture for one thought (Step 1b)
 PICTURE_TIMEOUT_SEC = 5.0  # its own: a thought that hears nothing in time is lost to the comparison, and the read is several queries
+SELF_TIMEOUT_SEC = 5.0  # Orion's own words for one thought (Join 5, step 9d)
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
@@ -628,6 +630,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
         # A camera's answer (app/prime_look_side.py): short, because it runs inside the tick. One not stored is offered again.
         self._post_look = functools.partial(_post_json, timeout=LOOK_STORE_TIMEOUT_SEC) if post_json is _post_json else post_json
         self._ask_picture = functools.partial(_post_json, timeout=PICTURE_TIMEOUT_SEC) if post_json is _post_json else post_json
+        self._ask_self = functools.partial(_post_json, timeout=SELF_TIMEOUT_SEC) if post_json is _post_json else post_json
         # The day letter (Part 3): its own record, saved under dl.DAY_LETTER_KEY.
         self.day_letter = dl.PrimeDayLetterStateV1()
         self._day_letter_checked_at: Optional[datetime] = None
@@ -2667,6 +2670,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
         inputs.looked = self._look_lines(inputs)
         if self._picture_on():
             inputs.picture_offered, inputs.picture = await self._read_picture()
+        if self._self_on():
+            inputs.self_offered, inputs.self_words = await self._read_self()
         frame = build_frame(self.state, inputs)
         # The choice point's options: the concerns this frame shows, captured now (the answer may add or drop).
         shown = shown_concerns(self.state.concerns)
@@ -2709,6 +2714,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
             got = prime_reads(self.s, self.state, frame_sections(self.state, inputs))
             if inputs.picture_offered:  # both sections, always: which one it was shown is blind (table prime_picture_arm)
                 got = sorted({*got, PICTURE_HEADER, LAST_READING_HEADER})
+            if inputs.self_offered:  # both groups alike: which one it was shown is blind (table prime_self_arm)
+                got = sorted({*got, SELF_HEADER})
             if len(got) > READS_CAP:  # too long would be refused with the whole record, and with it what woke this thought
                 logger.warning("prime_reads_too_many n=%d cap=%d", len(got), READS_CAP)
                 return None
@@ -2736,6 +2743,27 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
             except Exception as exc:  # noqa: BLE001 -- the thought goes on with its last reading
                 why = f"unread ({type(exc).__name__})"  # the type only: the text of a refused answer holds the answer
         logger.info("prime_picture_not_offered thought=%s reason=%s", self._thought_id, why)
+        return False, None
+
+    # --- Orion's own words (Join 5, step 9d) -----------------------------------------------------
+    def _self_on(self) -> bool:
+        return bool(getattr(self.s, "PRIME_READS_SELF_ENABLED", False))
+
+    async def _read_self(self) -> tuple[bool, Optional[str]]:
+        """(is this thought in the comparison, Orion's own words or None). orion-durable-runs draws which thoughts they are
+        held back from. That is blind, so it is not logged here either: only words not offered are logged, with the reason."""
+        why = "no thought id"
+        if self._thought_id:
+            url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{PRIME_SELF_PATH}"
+            try:
+                got = PrimeSelfReadV1.model_validate(
+                    await asyncio.to_thread(self._ask_self, url, {"thought_id": self._thought_id}))
+                if got.offered:
+                    return True, got.text
+                why = got.reason
+            except Exception as exc:  # noqa: BLE001 -- the thought goes on without them
+                why = f"unread ({type(exc).__name__})"  # the type only: the text of a refused answer holds the answer
+        logger.info("prime_self_not_offered thought=%s reason=%s", self._thought_id, why)
         return False, None
 
     # --- the attention schema (choice-as-EFE Step 2a; orion/prime/attention_line.py) -----------

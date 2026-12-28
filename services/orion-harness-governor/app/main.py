@@ -149,6 +149,12 @@ async def lifespan(app: FastAPI):
     app.state.sandbox_sync_stop_event = asyncio.Event()
     app.state.sandbox_sync_task = asyncio.create_task(run_sandbox_sync_loop(app.state.sandbox_sync_stop_event))
     # Scratch wiki archive pass (Swing 3): deterministic, no LLM, ships off until Swing 1 has opens.
+    try:
+        from orion.memory.mesh_edge import wiki_read_probe
+
+        logger.info("%s", wiki_read_probe())
+    except Exception as exc:  # noqa: BLE001 -- startup probe must never block governor boot
+        logger.warning("mesh_edge_wiki_probe readable=0 err=%s", type(exc).__name__)
     app.state.wiki_archive_stop_event = asyncio.Event()
     app.state.wiki_archive_task = asyncio.create_task(
         run_wiki_archive_loop(

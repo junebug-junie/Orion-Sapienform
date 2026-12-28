@@ -125,7 +125,7 @@ path of a file with the full result; read only what you need from that file.
   wiki <slug>            open one scratch page, log the open, and restore if archived.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
   wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
-  wiki skill|worked|find  keep how you did something, find it again.
+  wiki skill|worked|find|move  skills, search, or move a page.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:

@@ -578,41 +578,65 @@ def test_wiki_move_and_hand_move_preserve_opens_status_and_archive_survival(worl
     from datetime import datetime, timedelta, timezone
     from orion.dig import wiki as wiki_mod
 
-    # Create a flat page with v1+v2 and log 2 opens.
-    assert run(capsys, "wiki", "write", "flat-thing", "Flat v1", "First draft.")[0] == 0
-    assert run(capsys, "wiki", "write", "flat-thing", "Flat v2", "Second draft.")[0] == 0
-    assert run(capsys, "wiki", "flat-thing")[0] == 0
-    assert run(capsys, "wiki", "flat-thing")[0] == 0
-    v1_bytes = (wiki_dir(world) / "flat-thing.v1.md").read_bytes()
+    now = datetime.now(timezone.utc)
+    old_written = (now - timedelta(days=50)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent_open = (now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    wdir = wiki_dir(world)
+    wdir.mkdir(parents=True)
 
-    # Move it into a folder via `wiki move`; versions stay byte-identical and opens stay at 2.
+    # Seed aged pages (written 50d ago so written_at alone WOULD archive them!) plus a no-open control page.
+    def seed_aged(slug: str, body: str, *, opens: int = 0):
+        stored = f"wiki:{slug} v1 turn:{TURN} written:{old_written}\nTitle {slug}\n{body}\n"
+        (wdir / f"{slug}.md").write_text(stored, encoding="utf-8")
+        (wdir / f"{slug}.v1.md").write_text(stored, encoding="utf-8")
+        if opens:
+            with (wdir / ".opens.jsonl").open("a", encoding="utf-8") as fh:
+                for _ in range(opens):
+                    fh.write(json.dumps({"slug": slug, "version": 1, "turn_id": TURN, "opened_at": recent_open}) + "\n")
+
+    seed_aged("flat-thing", "First draft.", opens=2)
+    seed_aged("linker", "Points at [[flat-thing]].", opens=2)
+    seed_aged("hand-flat", "Hand moved body.", opens=2)
+    seed_aged("vacated-src", "Vacated before reuse.", opens=5)
+    seed_aged("control-unused", "No opens, written 50d ago.", opens=0)
+    v1_bytes = (wdir / "flat-thing.v1.md").read_bytes()
+
+    # 1. `wiki move` keeps version bytes, warns about inbound [[flat-thing]] links, and open_page shows moved link hint.
     moved = "emergence-case-studies/flat-thing"
     code, out, err = run(capsys, "wiki", "move", "flat-thing", moved)
     assert code == 0, err
     assert "moved wiki:flat-thing -> wiki:emergence-case-studies/flat-thing" in out
-    assert not (wiki_dir(world) / "flat-thing.md").exists()
-    assert (wiki_dir(world) / "emergence-case-studies" / "flat-thing.v1.md").read_bytes() == v1_bytes
+    assert "inbound [[flat-thing]] links still in 1 page(s): linker" in out
+    assert not (wdir / "flat-thing.md").exists()
+    assert (wdir / "emergence-case-studies" / "flat-thing.v1.md").read_bytes() == v1_bytes
     assert wiki_mod.shelf_page(moved)["opens"] == 2
+    code, open_out, err = run(capsys, "wiki", "linker")
+    assert code == 0 and f"moved links: flat-thing -> {moved}" in open_out
 
-    # Archive check 10 days after open must NOT archive the moved page (survival preserved!).
-    recent_now = datetime.now(timezone.utc) + timedelta(days=10)
-    res = wiki_mod.archive_unused(now=recent_now, days=30)
-    assert moved not in res["archived_slugs"]
-
-    # Hand-moving a different page without `wiki move` preserves opens AND survives a subsequent `wiki write`!
-    assert run(capsys, "wiki", "write", "hand-flat", "Hand Flat", "Body.")[0] == 0
-    assert run(capsys, "wiki", "hand-flat")[0] == 0
-    assert run(capsys, "wiki", "hand-flat")[0] == 0
-    dest = wiki_dir(world) / "hand-moved"
+    # 2. Hand-move -> `wiki write` stamps durable inferred move and preserves opens.
+    dest = wdir / "hand-moved"
     dest.mkdir()
-    (wiki_dir(world) / "hand-flat.md").rename(dest / "hand-flat.md")
-    (wiki_dir(world) / "hand-flat.v1.md").rename(dest / "hand-flat.v1.md")
+    (wdir / "hand-flat.md").rename(dest / "hand-flat.md")
+    (wdir / "hand-flat.v1.md").rename(dest / "hand-flat.v1.md")
     assert wiki_mod.shelf_page("hand-moved/hand-flat")["opens"] == 2
     assert run(capsys, "wiki", "write", "hand-moved/hand-flat", "Hand Flat v2", "Rewritten after hand move.")[0] == 0
     assert wiki_mod.shelf_page("hand-moved/hand-flat")["opens"] == 2
-    assert "hand-moved/hand-flat" not in wiki_mod.archive_unused(now=recent_now, days=30)["archived_slugs"]
-    moves_rows = [json.loads(line) for line in (wiki_dir(world) / ".moves.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert any(r.get("from") == "hand-flat" and r.get("to") == "hand-moved/hand-flat" and r.get("inferred") is True for r in moves_rows)
+
+    # 3. Hand-move -> writing a BRAND-NEW page at the vacated slug does NOT steal the moved page's opens!
+    hm_dir = wdir / "hm"
+    hm_dir.mkdir()
+    (wdir / "vacated-src.md").rename(hm_dir / "vacated-src.md")
+    (wdir / "vacated-src.v1.md").rename(hm_dir / "vacated-src.v1.md")
+    assert run(capsys, "wiki", "write", "vacated-src", "Brand New", "Stranger page at vacated slug.")[0] == 0
+    assert wiki_mod.shelf_page("hm/vacated-src")["opens"] == 5
+    assert wiki_mod.shelf_page("vacated-src")["opens"] == 0
+
+    # 4. Discriminating survival check: written 50d ago, opened 10d ago -> ONLY open alias saves moved pages;
+    #    control-unused (also 50d ago, 0 opens) IS archived in the exact same pass!
+    res = wiki_mod.archive_unused(now=now, days=30)
+    assert "control-unused" in res["archived_slugs"]
+    assert moved not in res["archived_slugs"]
+    assert "hm/vacated-src" not in res["archived_slugs"]
 
 
 def test_header_collision_corrupt_moves_dot_dir_and_depth_refusal_are_reported_honestly(world, capsys):
@@ -633,15 +657,21 @@ def test_header_collision_corrupt_moves_dot_dir_and_depth_refusal_are_reported_h
     listing = wiki_mod.shelf_list()
     assert listing["alias_collisions"] == {"orig": ["a/one", "b/two"]}
 
-    # 2. Corrupt .moves.jsonl lines and unparseable moved_at are counted, warned, and never applied blindly.
-    (wiki_dir(world) / ".moves.jsonl").write_text(
-        '{"from":"orig","to":"a/one","moved_at":"not-a-date"}\n{truncated\n',
-        encoding="utf-8",
-    )
+    # 2. Good row beside corrupt .moves.jsonl lines: good row still resolves opens, corrupt lines counted & warned.
+    assert run(capsys, "wiki", "write", "good-src", "Good", "Body.")[0] == 0
+    assert run(capsys, "wiki", "good-src")[0] == 0
+    assert run(capsys, "wiki", "move", "good-src", "notes/good-dst")[0] == 0
+    with (wiki_dir(world) / ".moves.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write('{"from":"orig","to":"a/one","moved_at":"not-a-date"}\n{truncated\n')
+    assert wiki_mod.shelf_page("notes/good-dst")["opens"] == 1
     assert wiki_mod.shelf_page("a/one")["opens"] == 0
     assert wiki_mod.shelf_list()["moves_corrupt_lines"] == 2
 
-    # 3. Dot-directory and >GUARD_MAX_DEPTH directory are counted as guard_skipped, NOT falsely claimed guarded.
+    # 3. Dot-named markdown (.priv.md) and crashed atomic temp (.ctl.md.tmp.9999) are guarded AND reported unlisted.
+    (wiki_dir(world) / ".priv.md").write_text("wiki:p v1 turn:t written:2026-12-28T01:00:00Z\nP\nDot md.\n", encoding="utf-8")
+    (wiki_dir(world) / ".ctl.md.tmp.9999").write_text("wiki:c v1 turn:t written:2026-12-28T01:00:00Z\nC\nCrashed tmp.\n", encoding="utf-8")
+
+    # 4. Dot-directory and >GUARD_MAX_DEPTH directory are counted as guard_skipped, NOT falsely claimed guarded.
     dot_dir = wiki_dir(world) / ".side"
     dot_dir.mkdir()
     (dot_dir / "quiet.md").write_text("wiki:q v1 turn:t written:2026-12-28T01:00:00Z\nQ\nQuiet.\n", encoding="utf-8")
@@ -653,10 +683,10 @@ def test_header_collision_corrupt_moves_dot_dir_and_depth_refusal_are_reported_h
     assert code == 0, err
     assert "header-slug collision" in out
     assert "2 malformed line(s) in .moves.jsonl" in out
+    assert "2 file(s) under wiki/ skipped from listing" in out
     assert "guard_skipped=2" in out
-    assert "skipped from listing" not in out  # neither .side nor depth-17 was falsely claimed "in mesh-edge guard"
     shelf = wiki_mod.shelf_list()
-    assert shelf["unlisted_count"] == 0 and shelf["guard_skipped_count"] == 2
+    assert shelf["unlisted_count"] == 2 and shelf["guard_skipped_count"] == 2
 
 
 def test_unlisted_off_grammar_files_are_reported_and_unreadable_folder_reports_read_error(world, capsys):

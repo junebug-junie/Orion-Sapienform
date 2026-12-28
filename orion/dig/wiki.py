@@ -45,6 +45,10 @@ RESERVED_SLUGS = frozenset({"write", "history", "skill", "worked", "find", "move
 # 'versions' is reserved in any segment so /api/wiki/<slug>/versions/<n> is never ambiguous.
 RESERVED_TOP_NAMES = frozenset({"pending"})
 RESERVED_SEGMENTS = frozenset({"versions"})
+# Exact dot-files owned by the wiki store itself. Any other dot-file holding markdown or a crashed
+# atomic write (.slug.md.tmp.<pid>) stays inside guard_files() and _guard_audit() so private text never vanishes.
+KNOWN_LEDGER_FILES = frozenset({".lock", ".opens.jsonl", ".status.jsonl", ".worked.jsonl", ".moves.jsonl"})
+_ATOMIC_TMP_RE = re.compile(r"^\..+\.tmp\.\d+$")
 # First in what an opened skill page prints when the turn that wrote it took in outside content. The harness looks for it
 # in every tool result (orion/harness/working_notes.py), so a turn that reads the page is marked too.
 MARKED_PAGE = "MARKED PAGE {}"
@@ -386,12 +390,18 @@ def _current_pages(root: Path) -> list[Path]:
     return out
 
 
+def _is_guarded_filename(name: str) -> bool:
+    """True for any markdown file or crashed atomic-write temp file that can hold page text."""
+    return name.endswith(".md") or bool(_ATOMIC_TMP_RE.fullmatch(name))
+
+
 def _guard_audit(root: Path) -> tuple[list[str], int]:
     """Audit ``wiki/`` with the exact same depth and dot-directory bounds as ``guard_files()``.
 
     Returns ``(unlisted_guarded, guard_skipped)``:
-    - ``unlisted_guarded``: regular non-dot ``.md`` files (excluding ``pending/`` staging and valid
-      ``.vN.md`` versions) that ``_current_pages()`` skips AND that ``guard_files()`` actually guards.
+    - ``unlisted_guarded``: regular ``.md`` or crashed ``.tmp.<pid>`` files (excluding ``pending/``
+      staging, valid ``.vN.md`` versions, and ``KNOWN_LEDGER_FILES``) that ``_current_pages()``
+      skips AND that ``guard_files()`` actually guards.
     - ``guard_skipped``: entries refused by ``guard_files()`` (dot-directories, symlinks, unreadable
       dirs, or directories deeper than ``GUARD_MAX_DEPTH``).
     """
@@ -409,8 +419,8 @@ def _guard_audit(root: Path) -> tuple[list[str], int]:
             continue
         for path in entries:
             is_link = path.is_symlink()
-            if not is_link and not path.is_dir() and path.name.startswith("."):
-                continue  # dot-files (.lock, .opens.jsonl, .status.jsonl, .worked.jsonl, .moves.jsonl, .tmp.*)
+            if not is_link and not path.is_dir() and not prefix and path.name in KNOWN_LEDGER_FILES:
+                continue
             if is_link:
                 guard_skipped += 1
                 continue
@@ -426,7 +436,7 @@ def _guard_audit(root: Path) -> tuple[list[str], int]:
                     continue
                 stack.append(((*prefix, path.name), path))
                 continue
-            if not (path.is_file() and path.name.endswith(".md")):
+            if not (path.is_file() and _is_guarded_filename(path.name)):
                 continue
             if prefix and prefix[0] in RESERVED_TOP_NAMES:
                 continue  # Swing 6 pending/ staging: guarded by guard_files(), intentionally excluded from unlisted count
@@ -513,8 +523,20 @@ def page_ref(slug: str, version: int) -> str:
     return f"page:{slug}@{version}"
 
 
+def _follow_moved_slug(root: Path, slug: str) -> str:
+    """Follow recorded `.moves.jsonl` chains forward from ``slug`` to its newest recorded destination."""
+    cur = slug
+    for src, dst, _moved_at in _moves(root):
+        if cur == src:
+            cur = dst
+    return cur
+
+
 def find_ref(ident: str, environ: dict | None = None) -> tuple[str, str]:
-    """(page:<slug>@<n>, there | gone | could_not_check) for ``<slug>@<n>``, or for ``<slug>``: its newest version."""
+    """(page:<slug>@<n>, there | gone | could_not_check) for ``<slug>@<n>``, or for ``<slug>``: its newest version.
+
+    Follows recorded `.moves.jsonl` renames when the original slug is no longer present.
+    """
     slug, at, n = ident.partition("@")
     try:
         _check_slug(slug)
@@ -522,13 +544,19 @@ def find_ref(ident: str, environ: dict | None = None) -> tuple[str, str]:
         return f"page:{ident}", "gone"
     if at and not re.fullmatch(r"[0-9]{1,9}", n):
         return f"page:{ident}", "gone"
+    root = wiki_root(environ)
     try:
-        found = [v for v, _path in _versions(wiki_root(environ), slug, raise_oserror=True)]
+        found = [v for v, _path in _versions(root, slug, raise_oserror=True)]
+        target_slug = slug
+        if (not found or (at and int(n) not in found)) and (moved := _follow_moved_slug(root, slug)) != slug:
+            moved_found = [v for v, _path in _versions(root, moved, raise_oserror=True)]
+            if moved_found and (not at or int(n) in moved_found):
+                found, target_slug = moved_found, moved
     except OSError:
         return f"page:{ident}", "could_not_check"
     if not at and found:
-        return page_ref(slug, found[-1]), "there"
-    return (page_ref(slug, int(n)), "there") if at and int(n) in found else (f"page:{ident}", "gone")
+        return page_ref(target_slug, found[-1]), "there"
+    return (page_ref(target_slug, int(n)), "there") if at and int(n) in found else (f"page:{ident}", "gone")
 
 
 def names_skill(ref: str, environ: dict | None = None) -> bool:
@@ -536,7 +564,12 @@ def names_skill(ref: str, environ: dict | None = None) -> bool:
     slug, _, n = ref.removeprefix("page:").partition("@")
     try:
         _check_slug(slug)
-        return _kind(dict(_versions(wiki_root(environ), slug))[int(n)].read_text(encoding="utf-8")) == "skill"
+        ver = int(n)
+        root = wiki_root(environ)
+        by_ver = dict(_versions(root, slug))
+        if ver not in by_ver and (moved := _follow_moved_slug(root, slug)) != slug:
+            by_ver = dict(_versions(root, moved))
+        return _kind(by_ver[ver].read_text(encoding="utf-8")) == "skill"
     except (WikiError, OSError, ValueError, KeyError):
         return False
 
@@ -1077,6 +1110,11 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
     mark = _mark_lines(slug, version, _verdicts({wrote}, tid, marks or turn_marks)[wrote], unchecked=unchecked, command=f"wiki {slug}") if skill else []
     links = LINK_RE.findall(body)
     missing = [name for name in links if (lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None]
+    moved_links: dict[str, str] = {}
+    for name in missing:
+        dest = _follow_moved_slug(root, name)
+        if dest != name and (dp := _safe_page_path(root, dest)) is not None and dp.is_file():
+            moved_links[name] = dest
     line = {
         "slug": slug,
         "version": version,
@@ -1101,11 +1139,14 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
         lines.append("links: " + ", ".join(links))
     if missing:
         lines.append("missing: " + ", ".join(missing))
+    if moved_links:
+        lines.append("moved links: " + ", ".join(f"{src} -> {dst}" for src, dst in moved_links.items()))
     # In the body itself too: a search of the saved file for one of the page's words prints the whole line, and so the mark.
     kept = _file_mark(slug, version, mark, skill and wrote == tid)
     if kept:
         title, body = WORDS_WITHHELD, f"{kept}\n{body}"
-    return lines, {**({"mark": kept} if kept else {}), "slug": slug, "version": version, "title": title, "body": body,
+    return lines, {**({"mark": kept} if kept else {}), **({"moved_links": moved_links} if moved_links else {}),
+                   "slug": slug, "version": version, "title": title, "body": body,
                    "links": links, "missing": missing, "open": line, "restored": restored}
 
 
@@ -1156,7 +1197,7 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
         prev_text = target_path.read_text(encoding="utf-8", errors="replace") if exists else None
         if exists and kind == "page" and _kind(prev_text or "") == "skill":
             raise WikiError(f"{slug} is a skill page: keep a new version with `wiki skill`, or use another slug")
-        inferred_from: str | None = None
+        inferred_moves: list[tuple[str, str]] = []
         if prev_text is not None:
             try:
                 prev_hdr_slug = _parse_page_full(prev_text)[0]
@@ -1165,7 +1206,13 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
             if prev_hdr_slug != slug:
                 hand_aliases, _collisions = _hand_move_aliases_with_collisions(root, pages)
                 if hand_aliases.get(prev_hdr_slug) == slug:
-                    inferred_from = prev_hdr_slug
+                    inferred_moves.append((prev_hdr_slug, slug))
+        else:
+            # Creating a brand-new page at a slug vacated by an unambiguous hand-move: record the
+            # hand-move durably BEFORE writing here so the new page never inherits the moved page's opens.
+            hand_aliases, _collisions = _hand_move_aliases_with_collisions(root, pages)
+            if slug in hand_aliases:
+                inferred_moves.append((slug, hand_aliases[slug]))
         try:
             versions = _versions(root, slug, raise_oserror=True)
         except OSError as exc:
@@ -1184,11 +1231,11 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
         if size > MAX_BYTES:
             raise WikiError(f"stored page would be {size} bytes; the cap is {MAX_BYTES}")
         _ensure_parent_folders(root, slug)
-        if inferred_from is not None:
-            # Make an unambiguous hand-move durable before overwriting the header with the new slug.
-            move_row = {"from": inferred_from, "to": slug, "turn_id": tid, "moved_at": now_str, "inferred": True}
+        if inferred_moves:
             with (root / ".moves.jsonl").open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(move_row) + "\n")
+                for src_slug, dst_slug in inferred_moves:
+                    move_row = {"from": src_slug, "to": dst_slug, "turn_id": tid, "moved_at": now_str, "inferred": True}
+                    fh.write(json.dumps(move_row) + "\n")
         _write_atomic(version_path, stored)
         _write_atomic(target_path, stored)
         if (_statuses(root).get(slug) or {}).get("status") == "archived":
@@ -1259,10 +1306,25 @@ def move_page(old_slug: str, new_slug: str, environ: dict | None = None) -> tupl
             except OSError:
                 break
             cur = cur.parent
+        inbound_links: list[str] = []
+        for other in sorted(_current_pages(root)):
+            other_slug = _slug_from_path(root, other)
+            if not other_slug or other_slug == new_slug:
+                continue
+            try:
+                other_body = _parse_page_full(other.read_text(encoding="utf-8", errors="replace"))[5]
+            except (OSError, WikiError):
+                continue
+            if old_slug in LINK_RE.findall(other_body):
+                inbound_links.append(other_slug)
+    lines = [f"moved wiki:{old_slug} -> wiki:{new_slug} ({moved_versions} version(s) kept)"]
+    if inbound_links:
+        lines.append(f"inbound [[{old_slug}]] links still in {len(inbound_links)} page(s): {', '.join(inbound_links)}")
+    lines.append(f"full: {dst_path}")
     return (
-        [f"moved wiki:{old_slug} -> wiki:{new_slug} ({moved_versions} version(s) kept)", f"full: {dst_path}"],
+        lines,
         {"from": old_slug, "to": new_slug, "folder": _folder_of(new_slug), "versions_moved": moved_versions,
-         "path": str(dst_path), "move": move_row},
+         "inbound_links": inbound_links, "path": str(dst_path), "move": move_row},
     )
 
 
@@ -1442,6 +1504,11 @@ def shelf_page(slug: str, environ: dict | None = None) -> dict:
     written_dt = _parse_utc(written) or datetime.fromtimestamp(st.st_mtime, timezone.utc)
     links = LINK_RE.findall(body)
     missing = [name for name in links if (lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None]
+    moved_links: dict[str, str] = {}
+    for name in missing:
+        dest = _follow_moved_slug(root, name)
+        if dest != name and (dp := _safe_page_path(root, dest)) is not None and dp.is_file():
+            moved_links[name] = dest
     counts = _open_counts(root)
     statuses = _statuses(root)
     hashes = _denylist(environ)
@@ -1499,6 +1566,11 @@ def shelf_version(slug: str, version: int, environ: dict | None = None) -> dict:
     written_dt = _parse_utc(written) or datetime.fromtimestamp(st.st_mtime, timezone.utc)
     links = LINK_RE.findall(body)
     missing = [name for name in links if (lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None]
+    moved_links: dict[str, str] = {}
+    for name in missing:
+        dest = _follow_moved_slug(root, name)
+        if dest != name and (dp := _safe_page_path(root, dest)) is not None and dp.is_file():
+            moved_links[name] = dest
     hashes = _denylist(environ)
     return {
         "slug": slug,
@@ -1619,10 +1691,10 @@ def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> l
         prefix, entries = stack.pop()
         for path in entries:
             is_link = path.is_symlink()
-            if not is_link and not path.is_dir() and path.name.startswith("."):
-                continue  # dot-files (.lock, .opens.jsonl, .status.jsonl, .worked.jsonl, .moves.jsonl, .tmp.*)
+            if not is_link and not path.is_dir() and not prefix and path.name in KNOWN_LEDGER_FILES:
+                continue
             if is_link:
-                if path.name.endswith(".md"):
+                if _is_guarded_filename(path.name):
                     if hold_unreadable:
                         raise WikiError("wiki folder unreadable")
                     logger.warning("wiki_guard_file_skipped err=Symlink")
@@ -1653,13 +1725,15 @@ def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> l
                     continue
                 stack.append(((*prefix, path.name), sub_entries))
                 continue
-            if not path.name.endswith(".md"):
+            if not _is_guarded_filename(path.name):
                 continue
             try:
                 st = path.stat()
                 if not stat.S_ISREG(st.st_mode):
                     raise OSError("not a regular file")
             except OSError as exc:   # one bad file never drops the others
+                if isinstance(exc, FileNotFoundError) and _ATOMIC_TMP_RE.fullmatch(path.name):
+                    continue  # atomic write completed between iterdir() and stat()
                 if hold_unreadable:
                     raise WikiError("wiki folder unreadable") from exc
                 logger.warning("wiki_guard_file_skipped err=%s", type(exc).__name__)
@@ -1673,7 +1747,8 @@ def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> l
                 rel_slug = "/".join((*prefix, version.group(1)))
                 source = f"wiki:{rel_slug}:v{version.group(2)}"
             else:
-                rel_slug = "/".join((*prefix, path.name[:-3]))
+                stem = path.name[:-3] if path.name.endswith(".md") else path.name
+                rel_slug = "/".join((*prefix, stem))
                 source = f"wiki:{rel_slug}"
             found.append((source, path, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)))
     found.sort(key=lambda item: item[0])
@@ -1686,6 +1761,12 @@ def read_guard_files(files: list[tuple[str, Path, tuple]], *, hold_unreadable: b
     for source, path, _signature in files:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            if _ATOMIC_TMP_RE.fullmatch(path.name):
+                continue  # in-flight atomic temp renamed into its target .md before read
+            if hold_unreadable:
+                raise WikiError("wiki folder unreadable")
+            continue
         except OSError as exc:
             if hold_unreadable:
                 raise WikiError("wiki folder unreadable") from exc

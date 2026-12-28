@@ -321,7 +321,9 @@ def test_nested_skill_page_works_with_refs_worked_and_outside_content_marks(worl
     code, out, err = run(capsys, "wiki", "worked", nested)
     assert code == 0 and f"page:{nested}@1 worked" in out
 
-    # Moving a skill page preserves its worked verdict.
+    # Moving a skill page preserves its worked verdict AND old pursuit refs still resolve through .moves.jsonl!
     moved = "art/how-to-paint"
     assert run(capsys, "wiki", "move", nested, moved)[0] == 0
     assert "last worked" in run(capsys, "wiki", moved)[1]
+    assert pursuit.look_in_sandbox(f"page:{nested}@1") == (f"page:{moved}@1", "there")
+    assert wiki.names_skill(f"page:{nested}@1")

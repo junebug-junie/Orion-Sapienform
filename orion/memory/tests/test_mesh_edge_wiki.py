@@ -505,6 +505,16 @@ def test_off_grammar_deep_and_pending_folders_stay_inside_mesh_edge_guard_and_pr
     (home / "wiki" / ".moves.jsonl").write_text("{corrupt\n", encoding="utf-8")
     assert "moves_corrupt=1" in mesh_edge.wiki_read_probe()
 
+    # Dot-named markdown (.priv.md) and crashed atomic temp (.ctl.md.tmp.9999) stay inside the guard!
+    dot_body = "The hidden dot markdown sentence about pine needles stays private."
+    tmp_body = "The crashed atomic temp sentence about brass lantern glass stays private."
+    (home / "wiki" / ".priv.md").write_text(f"wiki:p v1 turn:t written:2026-12-28T01:00:00Z\nP\n{dot_body}\n", encoding="utf-8")
+    (home / "wiki" / ".ctl.md.tmp.9999").write_text(f"wiki:c v1 turn:t written:2026-12-28T01:00:00Z\nC\n{tmp_body}\n", encoding="utf-8")
+    guard2 = _guard_with_wiki(monkeypatch, home)
+    for secret in (dot_body, tmp_body):
+        with pytest.raises(MeshEdgeLeak):
+            guard2.check(f"Quote: {secret}", surface="github")
+
 
 @pytest.mark.parametrize("kind", ["dotdir", "maxdepth"])
 @pytest.mark.parametrize("service", ["hub", "host-session"])

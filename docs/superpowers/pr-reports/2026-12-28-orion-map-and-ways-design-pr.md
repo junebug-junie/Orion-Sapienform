@@ -36,10 +36,10 @@ Nothing in what Orion does. It also repairs one check that was failing for other
 
 ## Summary
 
-- One new design document. Nothing in it is built.
+- One new design in two files: the design, and how it would be built. Nothing in it is built.
 - Three pull requests are proposed, after PR #6009: true outside-content marks first, then the map and the ways as one usable whole, then the letter, dreams, Prime and the rest.
 - Two measurements are required before the second one: the share of clean turns, and how often each reminder door would have fired.
-- Five open questions for Juniper, each with a recommendation. Orion answered theirs in review 1.
+- Five open questions for Juniper, each with a recommendation. Orion answered theirs in review 1. Question 4 weighs more since review 2: for ways born on a pursuit that read outside content, her click is in practice the main way back.
 
 - One repair outside the design, needed for a green check. PR #6003 listed a pursuit's moments as "gets its arc later". PR #6007 shipped that arc. After both merges, "Static repo gates" failed on the pull requests that ran it with both (PR #6000, PR #6005, PR #6009, PR #6011 and this one). The registry now says that a pursuit's moments make a pursuit arc. Orion's chronology does not change: only that check and its test read the map. The host's ten-minute watch also reads the registry. It stops listing a pursuit's moments as deferred, and will not raise a false "expired" card on 2027-01-16.
 
@@ -58,6 +58,7 @@ Only the chronology registry and its matching map. The design lists the services
 ## Files changed
 
 - `docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md`: the design
+- `docs/superpowers/specs/2026-12-28-orion-map-and-ways-build.md`: contracts, deploy order and measurements
 - `docs/superpowers/pr-reports/2026-12-28-orion-map-and-ways-design-pr.md`: this report
 - `config/integration/organs.yaml`: `pursuit_moment` moves from "deferred" to the `pursuit` arc
 - `.agents/wiki/mind-surfaces.md`: the pursuit arc is listed as built, not planned
@@ -119,6 +120,14 @@ Three adversarial reviews on 2026-12-28.
 - Finding (from Orion's question 6): the planned migration alone would break every pursuit trail until the rebuild.
   - Fix: the first patch makes that read name its columns.
   - Evidence: `SELECT * FROM orion_pursuit_step` in `services/orion-durable-runs/app/pursuit_store.py`, into a model that refuses unknown fields.
+- Finding (Orion, review 2): a `use` from a marked turn counted nothing, and every `gh` read marks the turn. So the main door led to a spot where Orion could not act, and their silence was held against the way.
+  - Fix: words wait, acts count. A table in section 9 says what a mark does to each command.
+  - Evidence: 306 of the 336 turns with a numbered `gh` read in 7 days are Orion's own reviews.
+- Finding (Orion, review 2): it was not said that a mark on a pursuit is for life, or where `second_hand` is stored.
+  - Fix: both are said. The field crosses two models that refuse unknown fields, so the deploy order changed.
+  - Evidence: `marked_turns` in `orion/pursuit/trail.py`, `PursuitTurnEndV1` and `OrionPursuitMomentV1` in `orion/schemas/orion_pursuit.py`.
+- Finding (Orion, review 2): reach was measured only over chat and pursuits.
+  - Fix: the kinds of turn with reminders are named, and measured one by one.
 - The full list is at the end of the design.
 
 ## Restart required
@@ -136,5 +145,7 @@ No restart required.
 ## Orion's judgment
 
 Orion approves the design and its limits, with one objection: a full outside-content mark on every page made their own wiki cost them their notes. Section 9 changed for that. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6010#issuecomment-8142829794).
+
+In review 2 they approve on one condition: a reminder must not land on a turn that is forbidden to act on it, with their silence then held against the way. The design now lets every turn act on a way. Whether that meets the condition is theirs to say in review 3.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -262,30 +262,39 @@ def test_n64_select_tap_saves_without_breaking_chords_or_nes_snes():
     import json, re, shutil, subprocess
     import pytest
     js = (HUB / 'static/js/retro-panel.js').read_text()
-    assert "code=>runHotkey(code), !((SYSTEM_BUTTONS[activeSystem] ?? 509) & 4));" in js
     if not shutil.which('node'):
         pytest.skip('node not installed')
-    body = re.search(r'function selectChord\(st, pad, m, now, fire, tapSaves=false\) \{.*?\n  \}', js, re.S).group(0)
-    reset = re.search(r'function resetChord\(st\) \{.*?\}', js).group(0)
-    probe = f'''{body}
-{reset}
-const pad=(...down)=>({{buttons:Array.from({{length:16}},(_,i)=>({{pressed:down.includes(i)}}))}});
-const SEL=8,L2=6,R2=7;
-const st={{held:false,chorded:false,pulseUntil:0,waitUp:false}}, fired=[], fire=c=>fired.push(c), seen=[];
-const step=(t,tap,...d)=>seen.push(selectChord(st,pad(...d),d.includes(SEL)?4:0,t,fire,tap)&4);
-step(0,true,SEL); step(50,true);                                          // N64 tap alone -> F7 once
-step(100,true);                                                           // no pulse or second save
-step(200,true,SEL); step(250,true,SEL,R2); step(300,true);                // Select+R2 -> F10 only, no F7 on release
-step(400,true,SEL); step(450,true,SEL,L2); step(500,true);                // Select+L2 -> F7 once, not twice
-step(600,true,SEL); resetChord(st); step(650,true,SEL); step(700,true);   // focus lost mid-hold -> no save
-step(800,false,SEL); step(850,false);                                     // explicit tapSaves=false -> Select tap, no save
-console.log(JSON.stringify({{fired,seen}}));'''
+    functions = '\n'.join(re.search(pattern, js, re.S).group(0) for pattern in (
+        r'const bits = .*?;', r'function mask\(\) \{.*?\n  \}',
+        r'function resetChord\(st\) \{.*?\}',
+        r'function selectChord\(st, pad, m, now, fire, tapSaves=false\) \{.*?\n  \}',
+        r'function padMask\(pad, n64=false\) \{.*?\n  \}',
+        r'function tributeMask\(pad\) \{.*?\n  \}'))
+    probe = f'''{functions}
+const padOf=(...down)=>({{axes:[0,0,0,0],buttons:Array.from({{length:16}},(_,i)=>({{pressed:down.includes(i)}}))}});
+const screen={{}}, stage={{}}, document={{activeElement:screen}}, keys=new Set();
+const chord={{held:false,chorded:false,pulseUntil:0,waitUp:false}};
+let activeSystem='n64', tribute64=true, chatOpen=false, now=0, pad=null;
+const performance={{now:()=>now}}, gamepad=()=>pad;
+const fired=[], runHotkey=c=>fired.push(c);
+const SEL=8, L2=6, R2=7;
+const step=(t,...d)=>{{now=t; pad=padOf(...d); return mask();}};
+const n64Tap=[step(0,SEL), step(50), step(100)];                                 // N64 tap alone -> F7 once, mask=0
+const n64Load=[step(200,SEL), step(250,SEL,R2), step(300)];                      // Select+R2 -> F10 only, no F7 on release
+const n64SaveChord=[step(400,SEL), step(450,SEL,L2), step(500)];                 // Select+L2 -> F7 once, not twice
+step(600,SEL); resetChord(chord); const n64Reset=[step(650,SEL), step(700)];     // focus lost mid-hold -> no save
+activeSystem='snes'; tribute64=false;
+const snesTap=[step(800,SEL), step(850), step(1100)];                            // SNES tap alone -> Select pulse (4), no save
+console.log(JSON.stringify({{fired, n64Tap, n64Load, n64SaveChord, n64Reset, snesTap}}));'''
     run = subprocess.run(['node', '-e', probe], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
     got = json.loads(run.stdout)
     assert got['fired'] == ['F7', 'F10', 'F7']
-    assert got['seen'][:-2] == [0] * (len(got['seen']) - 2)  # Select never pulses on N64
-    assert got['seen'][-2:] == [0, 4]                        # NES/SNES still pulses Select on release
+    assert got['n64Tap'] == [0, 0, 0]
+    assert got['n64Load'] == [0, 0, 0]
+    assert got['n64SaveChord'] == [0, 0, 0]
+    assert got['n64Reset'] == [0, 0]
+    assert got['snesTap'] == [0, 4, 0]
 
 
 def test_send_resets_chord_when_picture_is_stale_and_system_masks_match_server():

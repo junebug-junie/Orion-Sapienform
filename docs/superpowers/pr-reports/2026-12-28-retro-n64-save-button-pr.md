@@ -87,11 +87,12 @@ CI runs services/orion-hub/evals/retro_play_panel.py in .github/workflows/retro-
 ```text
 Not run locally (no live deploy before merge). Static file and template change served by orion-hub after merge and post-pull rebuild.
 Post-deploy acceptance check on carbon-x1 (UNVERIFIED until deployed):
-1. Open an N64 game on /retro (v=23) and record GET /api/retro/games/<game_id>/saves count.
-2. Tap the Tribute64 left grey button above Start once.
-3. Confirm the toast shows "Saved · played … · frame N", GET /api/retro/games/<game_id>/saves count increases by 1 (up to the 20-save cap), and the newest save's frame matches N.
-4. Confirm Select + right trigger loads the newest save without triggering a save on release.
-Rollback if needed: git revert of this PR restores v=22 across the template, eval, and tests.
+1. Open an N64 game on /retro (v=23); in browser DevTools verify the left and right grey buttons report standard indices 8 and 16 via `navigator.getGamepads()[0].buttons.map((b,i)=>b.pressed?i:null).filter(x=>x!==null)`.
+2. Record `GET /api/retro/games/<game_id>/saves` count (or `#saves` dropdown count).
+3. Tap the Tribute64 left grey button above Start once.
+4. Confirm the toast shows "Saved · played … · frame N", `GET /api/retro/games/<game_id>/saves` count increases by 1 (up to the 20-save cap; `majoras-mask` and `goldeneye-007` are currently at 20/20), and the newest save's `frame` matches `N`.
+5. Confirm `Select + right trigger` loads the newest save without triggering a save on release.
+Rollback if needed: `git revert` of this PR restores v=22 across the template, eval, and tests.
 ```
 
 ## Review findings fixed
@@ -104,6 +105,9 @@ Rollback if needed: git revert of this PR restores v=22 across the template, eva
   - Evidence: `test_send_resets_chord_when_picture_is_stale_and_system_masks_match_server` verifies `resetChord` is called on `!pictureReady` and >1 s stale picture.
 - Finding (Orion review 1/3): `tapSaves` keyed off `activeSystem==='n64'` instead of bit 4, and `SYSTEM_BUTTONS` had no parity check against `control.py`; `send()` had no call-site test for `resetChord`; report overstated "non-destructive" saving and omitted the post-deploy acceptance check and CI eval.
   - Fix: derived `tapSaves` from `!((SYSTEM_BUTTONS[activeSystem] ?? 509) & 4)`, added `test_send_resets_chord_when_picture_is_stale_and_system_masks_match_server`, updated runbook for `chatOpen`, and corrected the PR report.
+  - Evidence: `pytest services/orion-hub/tests/retro -q` -> 281 passed.
+- Finding (Orion review 2/3): `mask()` -> `selectChord()` wiring was checked by a substring assert rather than calling `mask()` end-to-end; browser-level gamepad indices (8 and 16) were not in the post-deploy check.
+  - Fix: replaced the substring assert with an end-to-end Node run of `mask()` -> `selectChord()` -> `runHotkey()` for both `n64` and `snes`, and added the browser `navigator.getGamepads()` index check to the post-deploy acceptance list. (Follow-up outside this frontend-only PR: tagging save source and logging evicted `save_id`s in `services/orion-retro/app/saves.py`.)
   - Evidence: `pytest services/orion-hub/tests/retro -q` -> 281 passed.
 
 ## Restart required

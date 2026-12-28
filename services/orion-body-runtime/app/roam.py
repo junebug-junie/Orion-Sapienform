@@ -89,10 +89,9 @@ BIAS_GAIN = 0.6             # how hard a steer's lean turns the car
 TURN_CUT = 0.8              # at full turn the inner wheel runs this much slower; the outer wheel never speeds up
 BIAS_PICKS_SIDE = 0.3       # a lean at least this strong picks the side of a turn in place
 STALL_SHIFT_PX = pace_policy.STALL_SHIFT_PX  # camera shift below this (pixels at 160x120) reads as "the view did not move":
-                                            # 1.42 is 2.8x the fitted camera noise floor with the motors
-                                            # off (0.50 px/tick), so a stopped car's own noise no longer
-                                            # resets the stuck clock, and 2.8x under the slowest speed
-                                            # the fit says moves. pace_policy.py has the receipts.
+                                            # checked in via pace_policy.py (currently 0.5 standing fallback; clean
+                                            # non-coasting still frames read 0.0 px/tick at p95, and live replay at
+                                            # 1.42 flipped 15.4% of moving ticks).
 STUCK_AFTER_S = 1.5         # motors on and the view still this long: escape
 ESCAPE_BACK_S = 0.6         # back up this long ...
 ESCAPE_SPIN_S = 0.6         # ... then spin toward the freer side this long

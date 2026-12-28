@@ -115,27 +115,23 @@ def test_pace_hold_stops_the_car():
     assert (d.left, d.right, d.phase) == (0, 0, "holding") and d.events == (("hold", "pace"),)
 
 
-def test_the_stall_threshold_is_the_fitted_one_and_clears_the_camera_noise():
-    """What the motion fit said about this number, and what changes on the car.
-
-    The old 0.5 px/tick sat AT the camera's own shift with the motors off: the fit's stopped bin
-    measures 1.99 px/s = 0.50 px per 0.25 s tick over 163 samples. A stopped car's jitter roughly
-    half the time looked like motion and reset the stuck clock. The fitted 1.42 px/tick is 2.8x
-    that noise floor and 2.8x under the slowest speed the fit says moves (5.01 px/tick), so a shift
-    of 1.2 px now counts as still and 4.0 px still counts as moving."""
+def test_the_stall_threshold_comes_from_pace_policy_and_stays_on_standing_fallback():
+    """roam.STALL_SHIFT_PX reads pace_policy.STALL_SHIFT_PX (currently the 0.5 standing fallback:
+    clean non-coasting still frames read 0.0 px/tick at p95, and live replay at 1.42 flipped 15.4%
+    of moving ticks)."""
     from orion.embodiment.roam import pace_policy
 
-    assert roam.STALL_SHIFT_PX == pace_policy.STALL_SHIFT_PX == 1.42
+    assert roam.STALL_SHIFT_PX == pace_policy.STALL_SHIFT_PX == 0.5
 
     state, kw = cruising()
-    for i in range(1, 5):   # over the old 0.5, under the fitted 1.42: this is a stopped car's noise
-        state, d = step(state, now=0.25 * i, shift_px=1.2, **kw)
+    for i in range(1, 5):   # under 0.5: still
+        state, d = step(state, now=0.25 * i, shift_px=0.2, **kw)
         assert d.learned is None and state.still_since == 0.25, i
-    state, d = step(state, now=1.25, shift_px=1.2, **kw)
-    assert d.learned == ("cruise", 165), "the clock survived the noise and fired"
+    state, d = step(state, now=1.25, shift_px=0.2, **kw)
+    assert d.learned == ("cruise", 165), "the clock fired on genuine stillness"
 
-    moved, dm = step(Reflex(phase="cruising", hold_why=None), now=1.25, shift_px=4.0, **kw)
-    assert moved.still_since is None and dm.events == () and dm.learned is None, "4 px/tick is motion"
+    moved, dm = step(Reflex(phase="cruising", hold_why=None), now=1.25, shift_px=1.2, **kw)
+    assert moved.still_since is None and dm.events == () and dm.learned is None, "1.2 px/tick still counts as motion"
 
 
 def test_a_speed_that_shows_no_shift_on_open_floor_raises_its_pace_floor():

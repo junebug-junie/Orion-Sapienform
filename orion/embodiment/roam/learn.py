@@ -68,14 +68,24 @@ def speed_bin(speed: float) -> tuple[int, int]:
     return (lo, min(lo + SPEED_BIN_WIDTH - 1, SPEED_MAX))
 
 
-def fit_samples(samples: Iterable[TraceSample]) -> list[dict[str, Any]]:
+def fit_samples(samples: Iterable[TraceSample], *, exclude_coasting: bool = True) -> list[dict[str, Any]]:
     """One dict per speed bin that has data, slowest first. samples counts every sample. seconds counts only
     the ones whose camera shift was measured: it is what shift_per_s is divided by. shift_p50_per_s and
-    shift_p95_per_s rank the same measured samples by their own rate, so the spread survives the average."""
+    shift_p95_per_s rank the same measured samples by their own rate, so the spread survives the average.
+
+    When `exclude_coasting=True`, a stopped sample immediately following a non-zero motor command is
+    excluded from the stopped bin because it measures deceleration/coasting rather than camera stillness.
+    """
     acc: dict[tuple[int, int], dict[str, Any]] = {}
+    prev_speed = 0.0
     for s in samples:
-        b = acc.setdefault(speed_bin(s.speed), {"samples": 0, "seconds": 0.0, "shift": 0.0, "stuck": 0,
-                                                "rates": []})
+        sb = speed_bin(s.speed)
+        is_coasting = exclude_coasting and (sb == (0, 0) and prev_speed > 0)
+        prev_speed = s.speed
+        if is_coasting:
+            continue
+        b = acc.setdefault(sb, {"samples": 0, "seconds": 0.0, "shift": 0.0, "stuck": 0,
+                                "rates": []})
         b["samples"] += 1
         if s.shift_px is not None:
             b["seconds"] += s.dt_s
@@ -96,16 +106,23 @@ def fit_samples(samples: Iterable[TraceSample]) -> list[dict[str, Any]]:
 
 def fit(segments: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
     """The motion model of these segments, or None when they hold no sample."""
-    samples: list[TraceSample] = []
+    acc_samples: list[TraceSample] = []
     used = 0
     for seg in segments:
         got = segment_samples(seg)
         if got:
             used += 1
-            samples.extend(got)
-    if not samples:
+            # Track coasting strictly within each segment so segment boundaries never bleed.
+            prev_speed = 0.0
+            for s in got:
+                if speed_bin(s.speed) == (0, 0) and prev_speed > 0:
+                    prev_speed = s.speed
+                    continue
+                prev_speed = s.speed
+                acc_samples.append(s)
+    if not acc_samples:
         return None
-    return {"segments": used, "samples": len(samples), "bins": fit_samples(samples)}
+    return {"segments": used, "samples": len(acc_samples), "bins": fit_samples(acc_samples, exclude_coasting=False)}
 
 
 def format_table(model: Mapping[str, Any]) -> str:
@@ -141,6 +158,16 @@ def implied_text(model: Mapping[str, Any]) -> str:
     if diff:
         lines.append(f"  drift from pace_policy.py ({pace_policy.FIT_ID}):")
         lines.extend(f"    {d}" for d in diff)
+    elif not pol.endorsed:
+        lines.append(
+            f"  NOT KNOWN: this fit endorses no bins; pace_policy.py ({pace_policy.FIT_ID}) "
+            "stands on the checked-in values, not on this fit"
+        )
+    elif pol.fallback:
+        lines.append(
+            f"  pace matches pace_policy.py ({pace_policy.FIT_ID}); "
+            "stall_shift_px stands on fallback (fit sets no threshold)"
+        )
     else:
         lines.append(f"  matches pace_policy.py ({pace_policy.FIT_ID})")
     for name in pol.refused:

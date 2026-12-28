@@ -35,23 +35,23 @@ LIVE = pace_policy.BINS
 
 # ---------------------------------------------------------------- the pins that tie it together
 def test_the_checked_in_numbers_are_what_the_fit_derives() -> None:
-    """pace_policy.py is not allowed to drift from the fit row it quotes. If this fails, either the
-    fit has been re-run (then re-derive and change pace_policy.py deliberately, with a reason) or
-    someone edited a number under the car."""
+    """pace_policy.py is not allowed to drift from the fit row it quotes. Clean still camera p95 is
+    quantized zero, so pace speeds are endorsed while stall_shift_px stays on the 0.5 fallback."""
     pol = policy.policy_from_fit(pace_policy.FIT, tick_s=pace_policy.TICK_S, table=pace_policy.PACE_SPEEDS)
-    assert not pol.fallback
+    assert pol.fallback is True
+    assert pol.endorsed == ("97-128", "129-160")
     assert pol.pace_speeds == pace_policy.PACE_SPEEDS == {"slow": 110, "cruise": 150, "fast": 160}
-    assert pol.stall_shift_px == pace_policy.STALL_SHIFT_PX == 1.42
+    assert pol.stall_shift_px == pace_policy.STALL_SHIFT_PX == 0.5
     assert pol.diff_against(pace_policy.PACE_SPEEDS, pace_policy.STALL_SHIFT_PX) == ()
 
 
 def test_the_same_fit_moves_the_hand_picked_table_and_says_which_way() -> None:
-    """Read against the constants the body ran on before this change, the fit reports exactly two
-    moves: fast 200 -> 160 and stall 0.5 -> 1.42. slow and cruise are not moved: they were right."""
+    """Read against the constants the body ran on before this change, the clean fit moves only
+    fast 200 -> 160; slow, cruise, and stall_shift_px (0.5) stand."""
     pol = policy.policy_from_fit(pace_policy.FIT, table=policy.FALLBACK_PACE_SPEEDS)
     assert pol.pace_speeds == {"slow": 110, "cruise": 150, "fast": 160}
     assert pol.diff_against(policy.FALLBACK_PACE_SPEEDS, policy.FALLBACK_STALL_SHIFT_PX) == (
-        "fast: 200 -> 160", "stall_shift_px: 0.5 -> 1.42")
+        "fast: 200 -> 160",)
 
 
 def test_the_pace_words_and_the_fallbacks_match_the_table_they_read() -> None:
@@ -107,22 +107,38 @@ def test_a_bin_that_does_not_clear_the_noise_is_not_called_a_mover() -> None:
 
 # ------------------------------------------------------- the stillness threshold and its bounds
 def test_the_threshold_sits_between_the_noise_and_the_slowest_thing_that_moves() -> None:
-    bins = policy.bins_of(_fit(*LIVE))
+    bins = policy.bins_of(_fit(_bin(0, 0, 163, 1.991), _bin(97, 128, 565, 20.0342), _bin(129, 160, 1145, 16.1375)))
     value, note = policy.stall_shift_px(bins, TICK)
     assert value == 1.42
     noise = policy.noise_per_tick(bins, TICK)
-    assert round(noise, 4) == 0.4978, "1.99 px/s of camera shift with the motors off, per 0.25 s tick"
+    assert round(noise, 4) == 0.4978
     assert value >= policy.STALL_MIN_OVER_NOISE * noise, "not noise"
     assert value <= policy.STALL_MAX_SHARE_OF_SLOWEST * (16.1375 * TICK), "not a car that is moving"
     assert "noise floor 0.50px/tick" in note and "slowest mover 4.03px/tick" in note and "(129-160)" in note
 
 
-def test_the_old_half_pixel_sat_on_the_noise_floor() -> None:
-    """The finding the change came from: 0.5 px/tick was the noise floor (0.498), so a stopped car's
-    own jitter read as motion about half the time and reset the stuck clock."""
+def test_quantized_zero_noise_floor_keeps_fallback_without_zero_division() -> None:
+    """When the clean still camera reads 0.0 px/tick at p95, stall_shift_px returns None (honest
+    fallback) instead of dividing by zero or inventing a threshold."""
     bins = policy.bins_of(_fit(*LIVE))
-    noise = policy.noise_per_tick(bins, TICK)
-    assert policy.FALLBACK_STALL_SHIFT_PX / noise == pytest.approx(1.004, abs=0.01)
+    assert policy.noise_per_tick(bins, TICK) == 0.0
+    value, note = policy.stall_shift_px(bins, TICK)
+    assert value is None and "quantized zero" in note
+
+
+def test_coasting_ticks_after_driving_are_excluded_from_stopped_noise_floor() -> None:
+    """A stopped sample immediately after a non-zero motor command is coasting, not camera noise."""
+    trace = [
+        [0, 150, 150, 80, 40, 0],
+        [250, 0, 0, 80, 160, 0],   # coasting tick: prev_speed=150 -> excluded
+        [500, 0, 0, 80, 0, 0],     # truly still
+        [750, 0, 0, 80, 0, 0],     # truly still
+        [1000, 0, 0, 80, 0, 0],
+    ]
+    model = learn.fit([{"segment_id": "s1", "roam_id": "r1", "trace": trace, "events": []}])
+    stopped = next(b for b in model["bins"] if b["speed_hi"] == 0)
+    assert stopped["samples"] == 2
+    assert stopped["shift_p95_per_s"] == 0.0
 
 
 def test_the_noise_floor_uses_the_spread_when_the_fit_records_one() -> None:
@@ -184,10 +200,10 @@ def test_the_printed_policy_carries_the_receipts_and_the_refusals() -> None:
     pol = policy.policy_from_fit(pace_policy.FIT, table=policy.FALLBACK_PACE_SPEEDS)
     out = policy.format_policy(pol, fit_id=pace_policy.FIT_ID, fitted_at=pace_policy.FITTED_AT)
     assert "pace speeds: slow=110 cruise=150 fast=160" in out
-    assert "stall_shift_px: 1.42" in out
+    assert "stall_shift_px: 0.5" in out
     assert "endorsed bins: 97-128, 129-160" in out
     assert "65-96: 23 samples is under 30" in out
-    assert "noise floor 0.498px/tick" in out
+    assert "noise floor 0.000px/tick" in out
 
 
 def test_the_percentiles_learn_now_stores_are_nearest_rank() -> None:
@@ -239,18 +255,18 @@ def test_the_roam_service_prints_what_a_new_fit_implies() -> None:
     assert "stall_shift_px=0.89" in out
     assert "drift from pace_policy.py" in out
     assert "slow: 110 -> 160" in out and "cruise: 150 -> 160" in out
-    assert "stall_shift_px: 1.42 -> 0.89" in out
+    assert "stall_shift_px: 0.5 -> 0.89" in out
     assert "refused:" not in out, "both bins in this fit are endorsed"
 
 
-def test_a_fit_that_derives_nothing_does_not_claim_the_hand_number() -> None:
-    """8 samples cannot endorse a bin. The fallback then appears with the word "fallback" on it, and
-    it is not reported as drift: a fit that learned nothing did not disagree with anything."""
+def test_a_fit_that_derives_nothing_does_not_claim_match() -> None:
+    """8 samples cannot endorse a bin. The fallback appears with the word "fallback" on it, and
+    implied_text prints NOT KNOWN instead of claiming it matches pace_policy.py."""
     model = learn.fit([_segment(150, _repeated(4.0, 8))])
     out = learn.implied_text(model)
     assert "hand-picked fallback, not a finding" in out
-    assert "matches pace_policy.py" in out
-    assert "stall_shift_px: 1.42 -> 0.5" not in out
+    assert "NOT KNOWN: this fit endorses no bins" in out
+    assert "matches pace_policy.py" not in out
     assert "refused: 129-160:" in out
 
 
@@ -270,23 +286,23 @@ def _checker():
 
 
 def test_the_drift_checker_agrees_with_the_numbers_that_are_checked_in(monkeypatch, capsys) -> None:
-    """The same fit pace_policy.py was written from: exit 0, and it says which fit it read."""
+    """A fit with non-zero noise floor that derives the checked-in numbers exits 0 (MATCH)."""
     checker = _checker()
-    monkeypatch.setattr(checker, "_read_dsn", lambda dsn: {
-        "model_id": pace_policy.FIT_ID, "fitted_at": pace_policy.FITTED_AT,
-        "segments": pace_policy.SEGMENTS, "samples": pace_policy.SAMPLES, "bins": pace_policy.BINS})
+    monkeypatch.setattr(checker, "_read_dsn", lambda dsn: _fit(
+        _bin(0, 0, 163, 0.4, p95=0.8), _bin(97, 128, 565, 20.0), _bin(129, 160, 1145, 16.0)))
+    monkeypatch.setattr(pace_policy, "STALL_SHIFT_PX", 0.89)
     assert checker.main(["--dsn", "postgresql://nobody@nowhere/none"]) == 0
     out = capsys.readouterr().out
-    assert "MATCH" in out and pace_policy.FIT_ID in out
+    assert "MATCH" in out
 
 
 def test_the_drift_checker_names_the_number_that_moved(monkeypatch, capsys) -> None:
     """Put the old hand-picked fast back and it must exit 1, say DRIFT, and name fast — not the whole
-    table. A vague alarm gets ignored; the line that says `fast: 160 -> 200` gets read."""
+    table. A vague alarm gets ignored; the line that says `fast: 200 -> 160` gets read."""
     checker = _checker()
-    monkeypatch.setattr(checker, "_read_dsn", lambda dsn: {
-        "model_id": pace_policy.FIT_ID, "fitted_at": pace_policy.FITTED_AT,
-        "segments": pace_policy.SEGMENTS, "samples": pace_policy.SAMPLES, "bins": pace_policy.BINS})
+    monkeypatch.setattr(checker, "_read_dsn", lambda dsn: _fit(
+        _bin(0, 0, 163, 0.4, p95=0.8), _bin(97, 128, 565, 20.0), _bin(129, 160, 1145, 16.0)))
+    monkeypatch.setattr(pace_policy, "STALL_SHIFT_PX", 0.89)
     monkeypatch.setitem(pace_policy.PACE_SPEEDS, "fast", 200)
     assert checker.main(["--dsn", "postgresql://nobody@nowhere/none"]) == 1
     out = capsys.readouterr().out

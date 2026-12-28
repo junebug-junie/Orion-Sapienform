@@ -167,6 +167,9 @@ def stall_shift_px(bins: Sequence[Bin], tick_s: float) -> tuple[Optional[float],
     movers = [m for m in movers if m is not None]
     if noise is None or not movers:
         return None, "no stopped bin or no endorsed mover: the fit sets no stillness threshold"
+    if noise <= 0:
+        return None, ("noise floor is 0.00px/tick (quantized zero): the fit sets no new stillness "
+                      "threshold, so the standing fallback stands")
     slowest = min(movers)
     lo, hi = STALL_MIN_OVER_NOISE * noise, STALL_MAX_SHARE_OF_SLOWEST * slowest
     if lo > hi:

@@ -37,6 +37,7 @@ LIVE = pace_policy.BINS
 def test_the_checked_in_numbers_are_what_the_fit_derives() -> None:
     """pace_policy.py is not allowed to drift from the fit row it quotes. Clean still camera p95 is
     quantized zero, so pace speeds are endorsed while stall_shift_px stays on the 0.5 fallback."""
+    assert sum(b["samples"] for b in pace_policy.BINS) == pace_policy.SAMPLES
     pol = policy.policy_from_fit(pace_policy.FIT, tick_s=pace_policy.TICK_S, table=pace_policy.PACE_SPEEDS)
     assert pol.fallback is True
     assert pol.endorsed == ("97-128", "129-160")
@@ -98,16 +99,18 @@ def test_a_pace_is_never_slower_than_the_one_before_it() -> None:
 
 
 def test_a_bin_that_does_not_clear_the_noise_is_not_called_a_mover() -> None:
-    """Motors-off jitter of 2.5 px/tick and a "driving" bin at 3.0 px/tick: that is not a speed, it
+    """Motors-off p95 jitter of 2.5 px/tick and a "driving" bin at 3.0 px/tick: that is not a speed, it
     is the camera moving on its own. Refusing it is what keeps the stuck clock from being reset."""
-    keep, notes = policy.endorsed_bins(policy.bins_of(_fit(_bin(0, 0, 100, 10.0), _bin(129, 160, 200, 12.0))), TICK)
+    keep, notes = policy.endorsed_bins(
+        policy.bins_of(_fit(_bin(0, 0, 100, 2.0, p95=10.0), _bin(129, 160, 200, 12.0))), TICK)
     assert keep == []
     assert notes == ["129-160: 3.00px/tick is not 2.0x the noise floor 2.50px, sets nothing"]
 
 
 # ------------------------------------------------------- the stillness threshold and its bounds
 def test_the_threshold_sits_between_the_noise_and_the_slowest_thing_that_moves() -> None:
-    bins = policy.bins_of(_fit(_bin(0, 0, 163, 1.991), _bin(97, 128, 565, 20.0342), _bin(129, 160, 1145, 16.1375)))
+    bins = policy.bins_of(_fit(
+        _bin(0, 0, 163, 1.0, p95=1.991), _bin(97, 128, 565, 20.0342), _bin(129, 160, 1145, 16.1375)))
     value, note = policy.stall_shift_px(bins, TICK)
     assert value == 1.42
     noise = policy.noise_per_tick(bins, TICK)
@@ -141,24 +144,22 @@ def test_coasting_ticks_after_driving_are_excluded_from_stopped_noise_floor() ->
     assert stopped["shift_p95_per_s"] == 0.0
 
 
-def test_the_noise_floor_uses_the_spread_when_the_fit_records_one() -> None:
-    """A mean of 1 px/s with a p95 of 3 px/s means a stopped car sometimes reads 0.75 px/tick. The
-    threshold has to clear the spread, not the average. Rows fitted before 2026-12-28 store no p95
-    and fall back to the mean, which is why both paths are pinned: the same mover gives 1.12 px/tick
-    to the mean and 1.94 to the spread."""
+def test_the_noise_floor_requires_p95_and_refuses_mean_only_rows() -> None:
+    """A pre-percentile row without shift_p95_per_s cannot set a stillness threshold (never falls
+    back to the mean)."""
     with_spread = policy.bins_of(_fit(_bin(0, 0, 163, 1.0, p95=3.0), _bin(129, 160, 200, 20.0)))
     without = policy.bins_of(_fit(_bin(0, 0, 163, 1.0), _bin(129, 160, 200, 20.0)))
     assert policy.noise_per_tick(with_spread, TICK) == 0.75
-    assert policy.noise_per_tick(without, TICK) == 0.25
+    assert policy.noise_per_tick(without, TICK) is None
     assert policy.stall_shift_px(with_spread, TICK)[0] == 1.94
-    assert policy.stall_shift_px(without, TICK)[0] == 1.12
+    assert policy.stall_shift_px(without, TICK)[0] is None
 
 
 def test_a_fit_with_no_room_between_the_two_refuses_the_number() -> None:
-    """Noise 1.0 px/tick, slowest mover 2.5: any threshold would sit on one of them. The honest
+    """Noise p95 1.0 px/tick, slowest mover 2.5: any threshold would sit on one of them. The honest
     answer is that this fit cannot set the threshold, not a number that happens to be between."""
     value, note = policy.stall_shift_px(
-        policy.bins_of(_fit(_bin(0, 0, 100, 4.0), _bin(97, 128, 100, 10.0))), TICK)
+        policy.bins_of(_fit(_bin(0, 0, 100, 1.0, p95=4.0), _bin(97, 128, 100, 10.0))), TICK)
     assert value is None
     assert "leave no room" in note
 
@@ -283,6 +284,32 @@ def _checker():
     if str(root / "scripts") not in sys.path:
         sys.path.insert(0, str(root / "scripts"))
     return importlib.import_module("check_body_roam_pace_policy")
+
+
+def test_the_drift_checker_agrees_with_quiet_camera_and_pre_percentile_rows(monkeypatch, capsys) -> None:
+    """Quiet camera (p95=0.0) or pre-percentile row with endorsed pace speeds matching pace_policy.py
+    exits 0 (MATCH) instead of falsely reporting DRIFT -> 1.42 or NOT KNOWN."""
+    checker = _checker()
+    monkeypatch.setattr(checker, "_read_dsn", lambda dsn: pace_policy.FIT)
+    assert checker.main(["--dsn", "postgresql://nobody@nowhere/none"]) == 0
+    assert "MATCH: pace speeds match" in capsys.readouterr().out
+
+    pre_pct = _fit(_bin(0, 0, 163, 1.991), _bin(97, 128, 565, 20.0342), _bin(129, 160, 1145, 16.1375))
+    monkeypatch.setattr(checker, "_read_dsn", lambda dsn: pre_pct)
+    assert checker.main(["--dsn", "postgresql://nobody@nowhere/none"]) == 0
+    out = capsys.readouterr().out
+    assert "MATCH: pace speeds match" in out and "1.42" not in out
+
+
+def test_the_drift_checker_falls_back_to_read_door_when_tcp_read_fails(monkeypatch, capsys) -> None:
+    """When an env DSN fails (e.g. sqlalchemy missing), fall back to _read_door instead of exiting 1."""
+    checker = _checker()
+    monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://nobody@nowhere/none")
+    monkeypatch.setattr(checker, "_read_dsn", lambda dsn: None)
+    monkeypatch.setattr(checker, "_read_door", lambda: pace_policy.FIT)
+    assert checker.main([]) == 0
+    out = capsys.readouterr().out
+    assert "falling back to scripts/orion_sql_read.py" in out and "MATCH" in out
 
 
 def test_the_drift_checker_agrees_with_the_numbers_that_are_checked_in(monkeypatch, capsys) -> None:

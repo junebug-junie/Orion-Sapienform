@@ -74,7 +74,11 @@ def _read_door() -> Optional[dict[str, Any]]:
 
 
 def _read_dsn(dsn: str) -> Optional[dict[str, Any]]:
-    from sqlalchemy import create_engine, text
+    try:
+        from sqlalchemy import create_engine, text
+    except ImportError as exc:
+        print(f"cannot read over TCP: {exc}", file=sys.stderr)
+        return None
 
     engine = create_engine(dsn)
     try:
@@ -100,9 +104,13 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     env_key = next((k for k in DSN_ENVS if os.environ.get(k)), None)
     dsn = args.dsn or (os.environ.get(env_key) if env_key else None)
+    row: Optional[dict[str, Any]] = None
     if dsn:
         print(f"reading over TCP ({'--dsn' if args.dsn else f'${env_key}'})")
         row = _read_dsn(dsn)
+        if row is None and not args.dsn:
+            print("falling back to scripts/orion_sql_read.py (docker exec, role orion_readonly)")
+            row = _read_door()
     else:
         print("reading through scripts/orion_sql_read.py (docker exec, role orion_readonly)")
         row = _read_door()
@@ -120,13 +128,20 @@ def main(argv: Optional[list[str]] = None) -> int:
           + " ".join(f"{w}={pace_policy.PACE_SPEEDS[w]}" for w in policy.PACE_ORDER)
           + f" stall_shift_px={pace_policy.STALL_SHIFT_PX}")
 
-    if pol.fallback:
-        print("NOT KNOWN: this fit supports no stillness threshold (see the refused lines above). "
-              "The checked-in number stands on the older fit, not on this one.")
+    if not pol.endorsed:
+        print("NOT KNOWN: this fit endorses no speed bins (see the refused lines above). "
+              "The checked-in numbers stand on the older fit, not on this one.")
         return 2
     diff = pol.diff_against(pace_policy.PACE_SPEEDS, pace_policy.STALL_SHIFT_PX)
+    if pol.fallback:
+        # When the fit sets no stillness threshold (quiet camera p95=0.0 or pre-percentile row),
+        # only compare the endorsed pace speeds; stall_shift_px stands on the checked-in fallback.
+        diff = tuple(d for d in diff if not d.startswith("stall_shift_px"))
     if not diff:
-        print("MATCH: the body runs what this fit derives.")
+        if pol.fallback:
+            print("MATCH: pace speeds match this fit; stall_shift_px stands on fallback (fit sets no threshold).")
+        else:
+            print("MATCH: the body runs what this fit derives.")
         return 0
     print("DRIFT — what this fit says the body should run on instead:")
     for d in diff:

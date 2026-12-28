@@ -92,11 +92,11 @@ class Bin:
         return self.samples >= MIN_BIN_SAMPLES
 
     def per_tick(self, tick_s: float, *, noisy: bool = False) -> Optional[float]:
-        """This bin's camera shift in one tick. `noisy=True` asks for the spread rather than the mean:
-        the p95 of the per-sample shift when the fit stores one (rows fitted before this change do
-        not), else the mean. Noise is what has to be cleared, so its spread is the honest bound."""
-        if noisy and self.shift_p95_per_s is not None:
-            return self.shift_p95_per_s * tick_s
+        """This bin's camera shift in one tick. `noisy=True` requires the p95 spread (`shift_p95_per_s`):
+        a stillness threshold has to clear the spread, not the average, so pre-percentile rows without
+        `shift_p95_per_s` return None rather than falling back to the mean."""
+        if noisy:
+            return None if self.shift_p95_per_s is None else self.shift_p95_per_s * tick_s
         return None if self.shift_per_s is None else self.shift_per_s * tick_s
 
 
@@ -139,7 +139,7 @@ def endorsed_bins(bins: Sequence[Bin], tick_s: float) -> tuple[list[Bin], list[s
         if b.stopped:
             continue
         per_tick = b.per_tick(tick_s)
-        if per_tick is None:
+        if per_tick is None or per_tick <= 0:
             notes.append(f"{b.name}: no camera shift measured, sets nothing")
             continue
         if not b.enough:
@@ -166,7 +166,7 @@ def stall_shift_px(bins: Sequence[Bin], tick_s: float) -> tuple[Optional[float],
     movers = [b.per_tick(tick_s) for b in keep]
     movers = [m for m in movers if m is not None]
     if noise is None or not movers:
-        return None, "no stopped bin or no endorsed mover: the fit sets no stillness threshold"
+        return None, "no stopped bin with shift_p95_per_s or no endorsed mover: the fit sets no stillness threshold"
     if noise <= 0:
         return None, ("noise floor is 0.00px/tick (quantized zero): the fit sets no new stillness "
                       "threshold, so the standing fallback stands")

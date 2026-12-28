@@ -41,7 +41,7 @@ Implements Patch 1 ("Marks that are true") of `docs/superpowers/specs/2026-12-28
    - Every wiki page kind carries a mark (`orion/dig/wiki.py`). Skill/way pages emit first-hand `MARKED PAGE` / `UNCHECKED PAGE`; ordinary pages emit `SECOND-HAND PAGE` / `UNCHECKED ORDINARY PAGE` without refusing to open or holding working notes back.
    - Direct file reads of scratch wiki pages via `Read`, `Bash`, or context-mode shell tools are checked via `check_wiki_file_mark` (excluding `.agents/wiki/` repo docs). Hand-written files with no matching `.v<n>.md` version file are never judged clean.
    - `second_hand` propagates through `HarnessRunV1`, `LiveTurn`, `PursuitTurnEndV1` (omitted on the wire when empty), `OrionPursuitMomentV1`, `PursuitTrailV1`, `trail.py` (`SECOND-HAND TRAIL`, distinct from `MARKED TRAIL`), and live working-notes carry batches (never from `held_back` batches).
-   - `wiki.turn_marks` checks both `outside_content` and `second_hand` (including `unchecked_page:` filtering and treating absent `second_hand` from older governors as unjudged).
+   - `wiki.turn_marks` checks both `outside_content` and `second_hand` (including `unchecked_page:` filtering and treating absent `second_hand` from older governors as empty so past clean turns are not retroactively un-judged).
 
 3. **Named columns and additive migration (`services/orion-durable-runs/app/pursuit_store.py`, `services/orion-sql-db/manual_migration_orion_pursuit_second_hand_v1.sql`):**
    - Replaced `SELECT *` on `orion_pursuit_moment` and `orion_pursuit_step` with explicit named column lists so future additive migrations never break running services.

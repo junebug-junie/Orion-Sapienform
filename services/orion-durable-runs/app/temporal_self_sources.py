@@ -805,9 +805,10 @@ WHERE at >= %(lo)s AND at < %(hi)s
     SourceQuery("pursuit_moment", """
 SELECT m.moment_id, m.pursuit_id, m.turn_no, m.verdict, m.said_by, m.turn_id, m.run_id, m.self_started, m.next_kind, m.wake_at, m.wait_ref,
   m.held_by, m.held_sec, m.act_id, m.at, jsonb_array_length(m.left_refs) AS left_count, p.words, p.want_id,
-  -- What the turn that took it up had read. Only a helper (nobody sees what it reads), or no answer at all: 'unseen', which is not 'marked'.
-  (SELECT CASE WHEN cardinality(e.outside_sources) = 0 THEN 'clean' WHEN e.outside_sources IS NULL OR e.outside_sources <@ ARRAY['Agent', 'Task']
-    THEN 'unseen' ELSE 'marked' END FROM orion_pursuit_moment e
+  -- What the turn that took it up had read. Only things nobody can judge (a helper's reads, an unchecked page, marks that could not be read),
+  -- or no answer at all: 'unseen', which is not 'marked'.
+  (SELECT CASE WHEN cardinality(e.outside_sources) = 0 THEN 'clean' WHEN e.outside_sources IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(e.outside_sources) s
+    WHERE NOT (s IN ('Agent', 'Task', 'dig_marks_unread') OR starts_with(s, 'unchecked_page:'))) THEN 'unseen' ELSE 'marked' END FROM orion_pursuit_moment e
    WHERE e.pursuit_id = m.pursuit_id AND e.turn_no = 1 AND e.verdict = 'turn_ended') AS words_mark
 FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
 WHERE m.at >= %(lo)s AND m.at < %(hi)s AND (m.verdict <> 'turn_ended' OR m.self_started)

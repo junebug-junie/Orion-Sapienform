@@ -67,7 +67,8 @@ def test_the_label_is_orions_words_and_then_what_is_known_about_them(mark):
 
 def test_long_words_never_cut_the_note_off_and_a_stored_moment_with_no_words_still_makes_a_label():
     s = folded((0, "opened", {"words": "freezing " * 90, "words_mark": "marked"}))
-    assert pursuits(s)[0].subject_label.endswith("(words may follow outside content)")
+    label = pursuits(s)[0].subject_label
+    assert label.endswith("(words may follow outside content)") and len(label) > 250, "the arc has room for more words than one line of the now"
     (old,) = evs((0, "opened", {"words_mark": "marked"}))
     s = fold(initial_state(), events=[old.model_copy(update={"payload": {**old.payload, "words": None}})])
     assert pursuits(s)[0].subject_label == f"{PURSUIT_NO_WORDS} (words may follow outside content)"
@@ -76,13 +77,13 @@ def test_long_words_never_cut_the_note_off_and_a_stored_moment_with_no_words_sti
 @pytest.mark.parametrize("ending", ["finished", "let_go", "stopped"])
 def test_an_ending_that_lands_late_closes_the_arc_that_waits_also_on_a_later_day(ending):
     s, _ = drain_closed_days(advance_clock(folded((0, "opened", {}), (5, "waiting", {})), at(DAY)))
-    late = S.adapt("pursuit_moment", [_row(moment_id="pmoment_9", verdict=ending, at=at(6), words=POND)])
+    late = S.adapt("pursuit_moment", [_row(moment_id="pmoment_9", verdict=ending, at=at(6), words=POND, words_mark="unseen")])
     other = S.adapt("pursuit_moment", [_row(moment_id="pmoment_8", pursuit_id="pursuit_bbbbbbbbbbbb", verdict=ending, at=at(6))])
     assert [a.status for a in pursuits(fold(s, events=other)) if a.day_id == s.day_id] == ["open"]
     s = fold(s, events=late)
     (arc,) = [a for a in pursuits(s) if a.day_id == s.day_id]
     assert (arc.status, arc.closed_reason) == ("closed", "process_ended") and arc.ended_at >= arc.began_at
-    assert "orion_pursuit_moment:pmoment_9" in arc.evidence_refs
+    assert "orion_pursuit_moment:pmoment_9" in arc.evidence_refs and arc.subject_label.endswith("(nobody saw all that was read before these words)")
     again = fold(s, events=late)
     assert again.arcs == s.arcs, "a re-read does nothing"
     s, _ = drain_closed_days(advance_clock(s, at(3 * DAY)))

@@ -31,6 +31,7 @@ from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.embodiment.roam.experience import roam_label, roam_summary
+from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.introspect import PICTURE_ORIGINS
@@ -2815,13 +2816,6 @@ PURSUIT_VERDICT_WORDS = {
     "stopped": "It was stopped"}
 
 
-# Whether the words Orion took it up with followed outside content, as their readers are told. The now and the days leave no mark on a reader, so
-# the note stands beside the words themselves. "Nobody saw" is not "it was contaminated". A clean one has no note.
-PURSUIT_WORDS_NOTES = {
-    "clean": "", "marked": "words may follow outside content", "unseen": "nobody saw all that was read before these words",
-    "unchecked": "words not checked yet"}
-
-
 def _pursuit_next(row: Row) -> str:
     """" now", " at 2026-12-27 09:00Z" or " when juniper_chat": what Orion chose, or nothing."""
     if row.get("next_kind") == "at" and (at := as_utc(row.get("wake_at"))) is not None:
@@ -2857,7 +2851,7 @@ def pursuit_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     return _event(
         kind="pursuit_moment", table="orion_pursuit_moment", ref=row.get("moment_id"), at=row.get("at"), tz_name=tz_name,
         subject_ref=None, correlation_id=turn or None, related_refs=refs, label=prefix + shown, verdict=verdict,
-        payload={"pursuit_id": pursuit_id, "verdict": verdict, "words": shown, "words_mark": mark, "turn_no": row.get("turn_no"), "said_by": row.get("said_by"),
+        payload={"pursuit_id": pursuit_id, "verdict": verdict, "words": clip(words), "words_mark": mark, "turn_no": row.get("turn_no"), "said_by": row.get("said_by"),
                  "self_started": bool(row.get("self_started")), "turn_id": turn or None, "run_id": row.get("run_id"),
                  "want_id": row.get("want_id"), "act_id": row.get("act_id"), "next_kind": row.get("next_kind"),
                  "wake_at": wake_at.isoformat() if wake_at else None, "wait_ref": row.get("wait_ref"),

@@ -51,9 +51,10 @@ from orion.schemas.temporal_self import (
     TemporalSelfEventV1,
     TemporalSelfStateV1,
 )
+from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.temporal_self.broadcast import BroadcastTickView
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for, day_window
-from orion.temporal_self.sources import LABEL_MAX, PURSUIT_WORDS_NOTES, VISIT_REF_PREFIX, clip, merge_street_labels
+from orion.temporal_self.sources import LABEL_MAX, VISIT_REF_PREFIX, clip, merge_street_labels
 
 INTERRUPTIONS_CAP = 64
 DAY_LIST_CAP = 256
@@ -1033,6 +1034,13 @@ PURSUIT_GOES_ON = frozenset({"opened", "picked_up", "waiting"})
 PURSUIT_NO_WORDS = "a pursuit, open its trail to read its words"     # a moment stored before 2026-12-28 can hold none
 
 
+def _pursuit_label(e: TemporalSelfEventV1) -> str:
+    """How the first turn was judged never changes, and each later moment carries it: the newest one is right."""
+    note = PURSUIT_WORDS_NOTES.get(str(e.payload.get("words_mark")), PURSUIT_WORDS_NOTES["unchecked"])
+    note = f" ({note})" if note else ""
+    return clip(e.payload.get("words") or PURSUIT_NO_WORDS, LABEL_MAX - len(note)) + note
+
+
 def _fold_pursuit(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:
     """Pursuit: one arc from the moment Orion took it up until they finished it, let it go, or it was stopped.
 
@@ -1055,10 +1063,7 @@ def _fold_pursuit(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:
         _add_evidence(arc, ref)
     else:
         _extend(arc, t, ref, accrue=False)
-    # How the first turn was judged never changes, and each later moment carries it: the newest one is right.
-    note = PURSUIT_WORDS_NOTES.get(str(e.payload.get("words_mark")), PURSUIT_WORDS_NOTES["unchecked"])
-    note = f" ({note})" if note else ""
-    arc.subject_label = clip(e.payload.get("words") or PURSUIT_NO_WORDS, LABEL_MAX - len(note)) + note
+    arc.subject_label = _pursuit_label(e)
     if verdict in PURSUIT_ENDS:
         _close(arc, "process_ended", t)
     elif verdict in PURSUIT_RESTS:
@@ -1076,6 +1081,7 @@ def _close_late_pursuit(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> N
     subject = f"pursuit:{e.payload.get('pursuit_id')}"
     for arc in state.arcs.values():
         if arc.kind == "pursuit" and arc.subject_ref == subject and arc.status != "closed":
+            arc.subject_label = _pursuit_label(e)
             _add_evidence(arc, _ref(e))
             _close(arc, "process_ended", max(e.occurred_at, arc.last_seen_at))
 

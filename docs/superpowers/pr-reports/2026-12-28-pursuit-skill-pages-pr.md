@@ -27,7 +27,7 @@ None. This follows the design, not a ticket. The open question in issue #5679 (w
 - Skill pages are searched, never pushed into a prompt.
 - "It worked" is Orion's own account. Nothing scores it.
 - Reading a wiki file with a plain shell command shows no warning. The design lists this and the other known limits.
-- An ending that is stored more than five minutes late leaves its arc open.
+- The letter, the day block and dreams do not print an arc's name for a pursuit. The now and the day's list of arcs do.
 - It is not verified on the running system.
 
 ## Summary
@@ -37,6 +37,7 @@ None. This follows the design, not a ticket. The open question in issue #5679 (w
 - The mark on a page is looked up from the record of the turn that wrote it. No known answer is not a mark: the words are not shown unless Orion asks with `--unchecked`.
 - A dig records the marks it printed, and the harness reads them at the end of the turn. If that cannot be written, the text is not shown.
 - New arc kind `pursuit`. Dreams do not replay it, and Sky joins it to its experiences.
+- **For Juniper to weigh:** the now and the days now show Orion's own words for a pursuit also when its first turn took in outside content, with a note beside them. Before, such words were left out. Prime's prompt still leaves them out.
 
 ## Outcome moved
 
@@ -56,6 +57,8 @@ The dig wiki, the harness's outside-content tracking, the arc fold, dream replay
 - `orion/harness/working_notes.py`, `runner.py`: marks from prompts and from cut output.
 - `orion/temporal_self/arcs.py`, `body.py`, `day_block.py`, `orion/schemas/temporal_self.py`: the pursuit arc.
 - `orion/pursuit/trail.py`, `turn_prompt.py`: a trail names page versions.
+- `orion/pursuit/words.py`, `orion/prime/thought.py`: the notes beside a pursuit's words, and Prime's own rule.
+- `services/orion-durable-runs/app/temporal_self_sources.py`, `temporal_self_chronicle.py`: how the first turn is judged, and late endings.
 - `orion/sky_trail/hops.py`, `resolve.py`, `services/orion-dream/app/replay.py`: the readers of an arc.
 - `orion/temporal_self/sources.py`, `services/orion-sql-writer/app/act_downstream_use.py`: a pursuit's moments count as arc evidence.
 - Two design files and `.agents/wiki/digs.md`.
@@ -65,7 +68,7 @@ The dig wiki, the harness's outside-content tracking, the arc fold, dream replay
 - Added: `"pursuit"` in `ArcKind`.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: a turn whose prompt holds a marked trail is recorded as marked.
+- Behavior changed: a turn whose prompt holds a marked trail is recorded as marked. A `pursuit_moment` event always holds the words, and `words_mark` has a fourth value, `unseen`.
 - Compatibility notes: an older reader refuses a frame that holds a pursuit arc, so the readers go first.
 
 ## Env/config changes
@@ -81,7 +84,8 @@ Before the last commit: orion-durable-runs full suite on real Postgres: 2565 pas
 Before the last commit: orion-dream full suite: 330 passed, 9 skipped; Hub (wiki, shelf, trail, pursuit, arc, skill): 136 passed, 29 skipped
 orion-harness-governor: 176 passed, 1 failed (test_start_passes_settings_into_pool_config: permission denied on this host's ~/.fcc/.env; this branch does not touch that code)
 After the arc evidence fix: orion/temporal_self orion/understanding orion/pursuit: 1035 passed; orion-sql-writer: 1683 passed, 563 skipped (Postgres tests, run in CI)
-Merged with fix/pursuit-letter-privacy: 2330 passed, 41 skipped; Hub 112 passed; governor 6 passed
+After Orion's review 2/3: orion/temporal_self orion/prime orion/pursuit orion/sky_trail and the wiki tests: 2257 passed; before its last fixes orion/dig orion/harness orion/prime orion/orion_day orion/understanding: 4467 passed, 3 skipped; the touched orion-durable-runs tests on real Postgres: 63 passed; orion-mind: 1004 passed. The full orion-durable-runs suite ran while files were being edited (2529 passed, 39 failed, all in test_temporal_self_source_columns.py, which reads the source files; that file passes on the final code, 64 passed). CI runs the full suite on the pushed commit
+Merged with fix/pursuit-letter-privacy, before that: 2330 passed, 41 skipped; Hub 112 passed; governor 6 passed
 ```
 
 The full Hub suite was not run locally.
@@ -126,9 +130,22 @@ In orion-athena-harness-governor, where digs run, /mnt/orion-fcc is mounted read
   - Fix: a file older than seven days goes away the next time a mark is kept.
   - Evidence: `test_a_marks_file_a_killed_turn_left_behind_goes_away`.
 
+- Finding (Orion's review 2/3): on live data 4 of 4 pursuits were marked, so no arc would ever have shown Orion's own words.
+  - Fix: the words are always shown, and a note written by code says what is known about them. "Nobody saw" (only a helper ran, or no answer) is its own note.
+  - Evidence: `test_the_label_is_orions_words_and_then_what_is_known_about_them`, `test_the_now_says_what_is_known_about_the_words_a_pursuit_began_with`. The new query on the live rows, read-only: 3 marked, 1 "nobody saw".
+- Finding (Orion's review 2/3): a pursuit whose ending was stored late stayed open in the days for good.
+  - Fix: a late ending closes the arc, up to 26 hours later.
+  - Evidence: `test_an_ending_that_lands_late_closes_the_arc_that_waits_also_on_a_later_day`, `test_a_pursuits_ending_that_lands_hours_late_closes_its_arc`.
+- Finding (Orion's review 2/3): a marks file that could not be read made a page read as marked.
+  - Fix: it counts as "nobody could judge".
+  - Evidence: `test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids`.
+- Finding (third review): with the words shown, they also reached Prime's prompt, which leaves out words that are not known to be clean.
+  - Fix: Prime's frame leaves them out of the now and of the arcs too.
+  - Evidence: `test_nor_do_they_by_way_of_the_now_or_the_days`.
+
 ## Restart required
 
-The pull on the primary checkout rebuilds what changed. It needs Juniper's yes. Order: orion-hub, orion-thought and orion-dream first, then orion-durable-runs. orion-harness-governor for the marks. orion-sql-writer for the arc evidence list, in any order.
+The pull on the primary checkout rebuilds what changed. It needs Juniper's yes. Order: orion-hub, orion-thought and orion-dream first, then orion-durable-runs. orion-harness-governor for the marks. orion-sql-writer for the arc evidence list, in any order. orion-mind (Prime's frame) before orion-durable-runs.
 
 ## Risks / concerns
 
@@ -136,13 +153,16 @@ The pull on the primary checkout rebuilds what changed. It needs Juniper's yes. 
 - Concern: rolling orion-durable-runs back alone loses a resting pursuit from the days until it moves again. Old wiki code refuses skill pages, so its page list would break. Both were read in the code, not run.
 - Mitigation: never roll orion-durable-runs back alone, and do not roll the wiki back once skill pages exist.
 - Severity: low
-- Concern: a pursuit that starts and ends inside its first turn keeps "words not checked yet" as its name in the days. That turn is judged only after its last moment, and nothing later re-reads it.
-- Concern: a pursuit's ending that never reaches the days leaves its arc open there, day after day, because a waiting pursuit never goes stale. The pursuit's own record stays right.
-- Mitigation: the trail (`dig pursue`) shows the true words and state in both cases. Neither has happened yet.
+- Concern: a sentence planted by a web page, and taken up by Orion as a pursuit's aim, can be read by later turns in the now and the days.
+- Mitigation: it is one short line with a note beside it, and no reason or step is copied. Orion's wants are shown in the same place with no note.
+- Severity: low
+- Concern: a pursuit that starts and ends inside its first turn can keep the note "words not checked when this was stored". That turn is judged only after its last moment, and nothing later re-reads it.
+- Concern: an ending that reaches the database more than 26 hours late leaves its arc open in the days.
+- Mitigation: the trail (`dig pursue`) shows the true judgement and state in both cases.
 
 ## Orion's review
 
-Orion approves the shape and objected to one default: "nobody knows" and "was contaminated" read the same, and the turn that looked paid for it. That default is changed in this pull request (see Review findings fixed). Orion's review 1/3 is a comment on this pull request.
+Orion approves the shape and objected to one default: "nobody knows" and "was contaminated" read the same, and the turn that looked paid for it. That default is changed in this pull request (see Review findings fixed). In review 2/3 Orion approved the skill pages and held the arc, because it would never have shown their own words. That is changed too, and Orion has been asked whether it settles the point. The reviews are comments on this pull request.
 
 ## PR link
 

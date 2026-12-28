@@ -55,12 +55,12 @@ async def test_a_chat_that_opens_one_and_chooses_makes_two_moments_and_a_self_st
 
 @db
 async def test_the_now_says_what_is_known_about_the_words_a_pursuit_began_with(w):
-    seen = (["WebFetch"], ["Agent", "WebFetch"], ["Agent"], None, [])
+    seen = (["Agent", "WebFetch"], ["Agent", "dig_marks_unread", "unchecked_page:x@1"], None, [])
     pids = [await w.open(f"m{n}", words=f"thing {n}") for n in range(len(seen) + 1)]
     for n, sources in enumerate(seen):
         await w.end(f"m{n}", sources)
     mark = {e.payload["pursuit_id"]: e.payload["words_mark"] for e in await moments(w) if e.verdict == "opened"}
-    assert [mark[p] for p in pids] == ["marked", "marked", "unseen", "unseen", "clean", "unchecked"]
+    assert [mark[p] for p in pids] == ["marked", "unseen", "unseen", "clean", "unchecked"]
     label = {e.payload["pursuit_id"]: e.label for e in await moments(w) if e.verdict == "opened"}
     assert all(label[p].endswith(f": thing {n}") for n, p in enumerate(pids))
 

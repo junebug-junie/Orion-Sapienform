@@ -37,8 +37,8 @@ def test_opening_one_is_an_event_in_orions_words_joined_to_its_pursuit_turn_want
     ("marked", "I took something up (words may follow outside content): why does the pond freeze"),
     ("unseen", "I took something up (nobody saw all that was read before these words): why does the pond freeze"),
     ("clean", "I took something up: why does the pond freeze"),
-    (None, "I took something up (words not checked yet): why does the pond freeze"),
-    ("a new word", "I took something up (words not checked yet): why does the pond freeze")])
+    (None, "I took something up (words not checked when this was stored): why does the pond freeze"),
+    ("a new word", "I took something up (words not checked when this was stored): why does the pond freeze")])
 def test_orions_words_are_always_there_with_what_is_known_about_them(mark, label):
     assert S.pursuit_moment(_row(words_mark=mark)).label == label
 

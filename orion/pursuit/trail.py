@@ -110,7 +110,13 @@ def step_lines(step: OrionPursuitStepV1, mark: bool) -> list[str]:
     head = f"[{step.step_id}] turn {step.turn_no}, {step.kind}" + (f", {step.closed_as}: {step.closes_step_id}" if step.closes_step_id else "")
     lines = [head + (", written after outside content" if mark else "") + ":", quote(step.words), f"  because {quote(step.because)}"]
     if step.kind == "try":
-        lines += [f"  expected {quote(step.expected)}", f"  what happened {quote(step.result)}", f"  ({backing(step)})"]
+        extra = [f"  expected {quote(step.expected)}", f"  what happened {quote(step.result)}"]
+        if step.outcome:
+            extra.append(f"  outcome: {step.outcome}")
+        if step.way_ref:
+            extra.append(f"  way: {fold(step.way_ref)}")
+        extra.append(f"  ({backing(step)})")
+        lines += extra
     elif step.kind == "skill" and not any(r.startswith("page:") for r in step.refs):
         lines.append("  (no skill page is named)" + (f" ({backing(step)})" if step.refs or step.act_id else ""))
     elif step.refs or step.act_id:

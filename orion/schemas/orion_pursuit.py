@@ -177,6 +177,8 @@ class PursuitStepRequestV1(_Strict):
     because: str = Field(min_length=1, max_length=BECAUSE_CHARS)
     expected: Optional[str] = Field(default=None, max_length=STEP_CHARS)
     result: Optional[str] = Field(default=None, max_length=STEP_CHARS)
+    way_ref: Optional[str] = Field(default=None, max_length=128)
+    outcome: Optional[Literal["worked", "did_not", "cannot_tell"]] = None
     refs: list[str] = Field(default_factory=list, max_length=MAX_REFS)
     act_id: Optional[str] = Field(default=None, pattern=r"^act_[0-9a-f]{8,64}$")
     closes_step_id: Optional[str] = Field(default=None, pattern=STEP_ID_RE.pattern + "$")
@@ -196,8 +198,8 @@ class PursuitStepRequestV1(_Strict):
     def _whole(self) -> "PursuitStepRequestV1":
         if self.kind == "try" and not (self.expected and self.result):
             raise ValueError("a try says what you expected and what happened")
-        if self.kind != "try" and (self.expected or self.result):
-            raise ValueError("expected and result belong to a try")
+        if self.kind != "try" and (self.expected or self.result or self.way_ref or self.outcome):
+            raise ValueError("expected, result, way_ref and outcome belong to a try")
         if (self.closes_step_id is None) != (self.closed_as is None):
             raise ValueError("closes_step_id and closed_as go together")
         return self
@@ -289,6 +291,7 @@ class PursuitAnswerV1(_Strict):
     moment_id: Optional[str] = None
     step_id: Optional[str] = None
     act_id: Optional[str] = None
+    way_ref: Optional[str] = None
     summary: str
     trail: Optional[str] = None         # on pick_up: the trail, quoted
 
@@ -364,6 +367,8 @@ class OrionPursuitStepV1(_Strict):
     because: str
     expected: Optional[str] = None
     result: Optional[str] = None
+    way_ref: Optional[str] = None
+    outcome: Optional[Literal["worked", "did_not", "cannot_tell"]] = None
     refs: list[str] = Field(default_factory=list)
     act_id: Optional[str] = None
     closes_step_id: Optional[str] = None

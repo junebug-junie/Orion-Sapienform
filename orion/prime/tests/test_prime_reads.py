@@ -33,10 +33,10 @@ INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_fo
           "woke_thread", "run_now", "decide", "act_track_ids"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
                    "needs", "sitting_line", "attention_schema", "act_track_record", "processes", "told_juniper", "looked", "pursuits"}
-# The standing picture is not a line of possible_inputs: its switch alone shows nothing while the attention test is open, and which
-# thought it was held back from is blind. orion-mind lists both of its headers for every thought it was offered to
-# (services/orion-mind/tests/test_prime_picture.py).
-LISTED_BY_THE_RUNTIME = {"picture", "picture_offered"}
+# The standing picture and Orion's own words are not lines of possible_inputs: their switches alone show nothing while an
+# attention test is open, and which thought each was held back from is blind. orion-mind lists their headers for every thought
+# they were offered to (services/orion-mind/tests/test_prime_picture.py, test_prime_self.py).
+LISTED_BY_THE_RUNTIME = {"picture", "picture_offered", "self_words", "self_offered"}
 
 
 def test_a_new_frame_input_must_be_placed():

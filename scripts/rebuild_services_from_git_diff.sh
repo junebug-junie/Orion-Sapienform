@@ -768,6 +768,35 @@ check_blind_gate() {
     rebuild_log "BLIND_GATE $line"
 }
 
+# Every GRANT/REVOKE to orion_readonly and every orion_scope view that scripts/sql/*.sql promises,
+# compared with the live database (#4040). The grant files are NOT on the post-pull auto-apply
+# allowlist, so each one is applied by hand; a merged file nobody applied, or an applied grant a
+# later drop-and-recreate lost, is silent. Nine PR reviews landed on that gap (#4036, #4228, #4316,
+# #4753, #4784, #4838, #5257, #5291, #5778, #5977). scripts/check_orion_readonly_grants_live.py
+# --line prints one ok|failed|skipped payload, run with $CHECK_PY (the venv python; athena's bare
+# python3 has no psycopg2), which goes to the run log as GRANT_CHECK, where
+# scripts/check_rebuild_log.py reports the same failure on two consecutive runs at session start
+# (#4303's rule). It sits after apply_deferred_migrations so a table created by a migration deferred
+# to this run is not read as a missing relation. Read-only, and it never fails the run: a lost read
+# grant degrades Orion's digs, it breaks no service. Kill switch: ORION_POST_PULL_GRANT_CHECK=0.
+check_grant_live() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line helper="$REPO_ROOT/scripts/check_orion_readonly_grants_live.py"
+    if [ "${ORION_POST_PULL_GRANT_CHECK:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_GRANT_CHECK=0)"
+    elif [ ! -f "$helper" ]; then
+        line="failed reason=helper_missing"
+    else
+        # 300, not 1500: this census is four round trips and the parse of 189 files, about 12 s live.
+        line=$(cd "$REPO_ROOT" && timeout 300 "$CHECK_PY" "$helper" --line </dev/null 2>&1 \
+               | awk 'NF' | grep -E '^(ok|failed|skipped) ' | tail -n 1) || true
+        [ -n "$line" ] || line="failed reason=helper_printed_nothing"
+    fi
+    echo "rebuild_services_from_git_diff.sh: GRANT_CHECK $line"
+    rebuild_log "GRANT_CHECK $line"
+}
+
 # The gh shim (Orion's review of PR #4366, round 2, Q4). Hub and harness-governor run the host's
 # ~/.local/bin/gh through a read-only single-file bind mount. Before this step, a merge that changed
 # scripts/gh_shim.sh or scripts/github_app_bot.py waited for a person to run scripts/install_gh_shim.sh; the
@@ -908,6 +937,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     sync_readonly_view
     sync_census_view
     check_blind_gate
+    check_grant_live
     sync_gh_shim
     sync_permission_hook
     record_deploy_state
@@ -1429,6 +1459,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     sync_readonly_view
     sync_census_view
     check_blind_gate
+    check_grant_live
     sync_gh_shim
     sync_permission_hook
     record_deploy_state
@@ -1444,6 +1475,7 @@ fi
 sync_readonly_view
 sync_census_view
 check_blind_gate
+check_grant_live
 sync_gh_shim
 sync_permission_hook
 record_deploy_state

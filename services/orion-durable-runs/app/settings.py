@@ -479,6 +479,12 @@ class Settings(BaseSettings):
     # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it
     # from the shadow's own figures (GET /understanding/health, refused_without_carried_by_reason) before the switch goes on.
     understanding_refused_share_max: float = Field(0.5, ge=0.0, le=1.0, alias="UNDERSTANDING_REFUSED_SHARE_MAX")
+    # Join 5, step 9d (app/prime_self.py). On: Prime may start each thought from Orion's own words (self:definition story +
+    # self:showing:prime), held back from a random share so Prime's choices can be compared. orion-mind has the same switch:
+    # both must be on. Wait for the step 9c rerun and Juniper's yes before turning on. Does nothing while an attention test is open.
+    prime_reads_self_enabled: bool = Field(False, alias="PRIME_READS_SELF_ENABLED")
+    # The share of Prime's thoughts Orion's own words are held back from (blind table prime_self_arm).
+    prime_self_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="PRIME_SELF_HOLDBACK_FRACTION")
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")

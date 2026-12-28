@@ -394,3 +394,147 @@ def test_one_bad_file_holds_or_is_skipped_alone(tmp_path, monkeypatch, caplog, s
     else:
         assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
         assert any("wiki_guard_file_skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_nested_wiki_folder_pages_and_versions_block_in_mesh_edge(tmp_path, monkeypatch):
+    home = tmp_path / "fcc"
+    nested_dir = home / "wiki" / "emergence-case-studies"
+    nested_dir.mkdir(parents=True)
+    nested_old = "The earlier nested draft sentence about cedar floorboards stays private."
+    nested_cur = "The current nested draft sentence about copper kettle steam stays private."
+    (nested_dir / "grader-runs.v1.md").write_text(
+        f"wiki:emergence-case-studies/grader-runs v1 turn:t written:2026-12-28T01:00:00Z\nOld\n{nested_old}\n",
+        encoding="utf-8",
+    )
+    (nested_dir / "grader-runs.md").write_text(
+        f"wiki:emergence-case-studies/grader-runs v2 turn:t written:2026-12-28T02:00:00Z\nCur\n{nested_cur}\n",
+        encoding="utf-8",
+    )
+    guard = _guard_with_wiki(monkeypatch, home)
+    with pytest.raises(MeshEdgeLeak) as exc_cur:
+        guard.check(f"Quote: {nested_cur}", surface="github")
+    assert any(h.source == "wiki:emergence-case-studies/grader-runs" for h in exc_cur.value.hits)
+    with pytest.raises(MeshEdgeLeak) as exc_old:
+        guard.check(f"Quote: {nested_old}", surface="github")
+    assert any(h.source == "wiki:emergence-case-studies/grader-runs:v1" for h in exc_old.value.hits)
+
+
+@pytest.mark.parametrize("service", ["hub", "host-session"])
+def test_unreadable_or_symlinked_nested_folder_holds_or_skips_in_mesh_edge(tmp_path, monkeypatch, caplog, service):
+    home = _wiki(tmp_path)
+    nested = home / "wiki" / "locked-notes"
+    nested.mkdir()
+    (nested / "a.md").write_text("wiki:locked-notes/a v1 turn:t written:2026-12-28T01:00:00Z\nA\nPrivate nested text.\n", encoding="utf-8")
+    monkeypatch.setenv("SERVICE_NAME", service)
+    nested.chmod(0o000)
+    try:
+        with caplog.at_level(logging.WARNING, logger="orion.dig.wiki"):
+            if service == "hub":
+                with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+                    _guard_with_wiki(monkeypatch, home)
+            else:
+                assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
+                assert any("wiki_guard_dir_skipped" in r.getMessage() for r in caplog.records)
+    finally:
+        nested.chmod(0o755)
+
+    # Symlinked nested folder holds on hub and logs wiki_guard_dir_skipped on host-session.
+    caplog.clear()
+    outside = tmp_path / "outside-dir"
+    outside.mkdir()
+    (home / "wiki" / "sym-notes").symlink_to(outside)
+    with caplog.at_level(logging.WARNING, logger="orion.dig.wiki"):
+        if service == "hub":
+            with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+                _guard_with_wiki(monkeypatch, home)
+        else:
+            assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
+            assert any("wiki_guard_dir_skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_broken_symlink_at_wiki_root_holds_on_hub(tmp_path, monkeypatch):
+    home = tmp_path / "fcc"
+    home.mkdir()
+    (home / "wiki").symlink_to(tmp_path / "does-not-exist")
+    monkeypatch.setenv("SERVICE_NAME", "hub")
+    with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+        _guard_with_wiki(monkeypatch, home)
+
+
+def test_off_grammar_deep_and_pending_folders_stay_inside_mesh_edge_guard_and_probe_logs_nested(tmp_path, monkeypatch, caplog):
+    home = tmp_path / "fcc"
+    repo = tmp_path / "repo"
+    deny = repo / "config" / "privacy" / "personal_terms.sha256"
+    deny.parent.mkdir(parents=True)
+    deny.write_text("0" * 64 + "\n", encoding="utf-8")
+    monkeypatch.setenv("ORION_DIG_NOW_ROOT", str(repo))
+
+    cases = [
+        ("UpperFolder/Draft_One.md", "The uppercase hand placed sentence stays inside the mesh edge guard."),
+        ("under_score/notes.md", "The underscore folder sentence stays inside the mesh edge guard."),
+        ("a/b/c/d/five-deep.md", "The five level deep draft sentence stays inside the mesh edge guard."),
+        ("pending/candidate.md", "The pending graduation staging sentence stays inside the mesh edge guard."),
+    ]
+    for rel, body in cases:
+        p = home / "wiki" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"wiki:x v1 turn:t written:2026-12-28T01:00:00Z\nT\n{body}\n", encoding="utf-8")
+
+    # Every hand-placed off-grammar, deep, and pending .md file is guarded and counted.
+    files = wiki_mod.guard_files(home, hold_unreadable=True)
+    assert len(files) == len(cases)
+    monkeypatch.setenv("ORION_DIG_HOME", str(home))
+    probe = mesh_edge.wiki_read_probe()
+    assert "readable=1" in probe and "files=4" in probe and "nested=4" in probe and "scan_ms=" in probe
+    assert "sample_nested=wiki:" in probe
+
+    old_t = time.time() - 10
+    for p in (home / "wiki").rglob("*.md"):
+        os.utime(p, (old_t, old_t))
+    with caplog.at_level(logging.INFO, logger="orion.memory.mesh_edge"):
+        guard = _guard_with_wiki(monkeypatch, home)
+        # Second call hits cached index and logs mesh_edge_wiki_scan with file count and scan_ms.
+        mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60)
+    for _rel, body in cases:
+        with pytest.raises(MeshEdgeLeak):
+            guard.check(f"Quote: {body}", surface="github")
+    assert any("mesh_edge_wiki_loaded" in r.getMessage() and "nested=4" in r.getMessage() and "scan_ms=" in r.getMessage() for r in caplog.records)
+    assert any("mesh_edge_wiki_scan" in r.getMessage() and "files=4" in r.getMessage() and "scan_ms=" in r.getMessage() for r in caplog.records)
+
+    # Corrupt .moves.jsonl line surfaces in wiki_read_probe().
+    (home / "wiki" / ".moves.jsonl").write_text("{corrupt\n", encoding="utf-8")
+    assert "moves_corrupt=1" in mesh_edge.wiki_read_probe()
+
+    # Dot-named markdown (.priv.md) and crashed atomic temp (.ctl.md.tmp.9999) stay inside the guard!
+    dot_body = "The hidden dot markdown sentence about pine needles stays private."
+    tmp_body = "The crashed atomic temp sentence about brass lantern glass stays private."
+    (home / "wiki" / ".priv.md").write_text(f"wiki:p v1 turn:t written:2026-12-28T01:00:00Z\nP\n{dot_body}\n", encoding="utf-8")
+    (home / "wiki" / ".ctl.md.tmp.9999").write_text(f"wiki:c v1 turn:t written:2026-12-28T01:00:00Z\nC\n{tmp_body}\n", encoding="utf-8")
+    guard2 = _guard_with_wiki(monkeypatch, home)
+    for secret in (dot_body, tmp_body):
+        with pytest.raises(MeshEdgeLeak):
+            guard2.check(f"Quote: {secret}", surface="github")
+
+
+@pytest.mark.parametrize("kind", ["dotdir", "maxdepth"])
+@pytest.mark.parametrize("service", ["hub", "host-session"])
+def test_dot_directory_and_excess_depth_hold_on_hub_and_log_on_host_session(tmp_path, monkeypatch, caplog, kind, service):
+    home = _wiki(tmp_path)
+    if kind == "dotdir":
+        bad = home / "wiki" / ".side"
+        bad.mkdir()
+        (bad / "quiet.md").write_text("wiki:q v1 turn:t written:2026-12-28T01:00:00Z\nQ\nQuiet.\n", encoding="utf-8")
+        expect_err = "err=DotDir"
+    else:
+        bad = home / "wiki" / Path(*[f"d{i}" for i in range(wiki_mod.GUARD_MAX_DEPTH + 1)])
+        bad.mkdir(parents=True)
+        (bad / "deep.md").write_text("wiki:d v1 turn:t written:2026-12-28T01:00:00Z\nD\nDeep.\n", encoding="utf-8")
+        expect_err = "err=MaxDepth"
+    monkeypatch.setenv("SERVICE_NAME", service)
+    with caplog.at_level(logging.WARNING, logger="orion.dig.wiki"):
+        if service == "hub":
+            with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+                _guard_with_wiki(monkeypatch, home)
+        else:
+            assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
+            assert any("wiki_guard_dir_skipped" in r.getMessage() and expect_err in r.getMessage() for r in caplog.records)

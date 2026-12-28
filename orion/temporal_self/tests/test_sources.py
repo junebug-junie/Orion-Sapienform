@@ -311,7 +311,7 @@ def test_project_step_is_produced_or_not_from_the_step_row():
            "produced": 1, "artifact": "bbb222ccc333", "note": None, "closed_at": T}
     e = S.project_step(row)
     assert e.source_kind == "project_step" and e.event_id == "project_step:step_abc"
-    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref == "project_step:step_abc"
+    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref == "project:proj_aaaaaaaaaaaa"
     assert e.occurred_at == T and e.label == "commit bbb222ccc333"
     assert e.related_refs == ["project:proj_aaaaaaaaaaaa", "correlation:corr-1", "commit:bbb222ccc333"]
     assert e.payload["produced"] == 1 and e.payload["artifact"] == "bbb222ccc333"

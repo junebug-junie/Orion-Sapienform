@@ -45,7 +45,7 @@ KIND_ORDER = ("attention", "conversation", "curiosity", "sleep", "imagery", "con
               "company", "strain", "play", "street", "binding", "faculty", "pursuit", "review", "carry", "roam")
 MAX_SUMMARY_CITES = 3
 WORK_LINE_ITEMS = 2
-WORK_LABEL_MAX = 72
+WORK_LABEL_MAX = 56
 
 
 def _clock(at: datetime | None, day_id: str, tz: ZoneInfo) -> str:

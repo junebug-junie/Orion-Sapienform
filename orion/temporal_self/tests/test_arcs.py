@@ -575,11 +575,15 @@ def test_carry_uses_verdict_allowlist_canonicalizes_legacy_subjects_and_avoids_s
            label="ended unclear", table="hub", payload={"day": "2026-10-09", "verdict": "unclear"}),
         ev("letter_chore", "2026-10-09:still_broken", at(5), subject="orion:letter_chore", verdict="still_broken",
            label="did not fix it", table="hub", payload={"day": "2026-10-09", "verdict": "still_broken"}),
+        ev("intention_close", "ic_fail", at(6), ended=at(7), subject=None, verdict="not_produced",
+           label="not carried: failed run", table="grammar_acts", payload={"concern_id": "c_fail"}),
+        ev("project_step", "ps_fail", at(7), subject=None, verdict="not_produced",
+           label="no lasting trace", table="orion_project_step", payload={"project_id": "p1", "produced": 0}),
     ]
     assert arcs_of(fold(initial_state(), events=skipped, cfg=CFG), "carry") == []
 
     # Legacy subject_ref='orion:chores' / 'orion:letter_chore' / NULL canonicalize to per-issue / per-day / per-intention
-    # subjects so historical rows never collapse into one carry arc.
+    # / per-project subjects so historical rows never collapse wrongly, and same-day steps of one project merge.
     taken_99 = ev("chore", "2026-10-09:99:taken", at(5), subject="orion:chores", verdict="taken",
                   label="took issue #99", table="hub", payload={"issue": 99, "verdict": "taken"})
     done_99 = ev("chore", "2026-10-09:99:done", at(20), subject="chore:99", verdict="done",
@@ -589,11 +593,17 @@ def test_carry_uses_verdict_allowlist_canonicalizes_legacy_subjects_and_avoids_s
     long_intent = ev("intention_close", "ic72", at(-72 * 60), ended=at(10), subject=None,
                      verdict="produced", label="carried intention", table="grammar_acts",
                      payload={"concern_id": "c72"})
-    s = fold(initial_state(), events=skipped + [taken_99, done_99, taken_100, long_intent], cfg=CFG)
+    ps1 = ev("project_step", "ps1", at(8), subject=None, verdict="produced",
+             label="My Town: step 1", table="orion_project_step", payload={"project_id": "proj_town", "produced": 1})
+    ps2 = ev("project_step", "ps2", at(15), subject=None, verdict="produced",
+             label="My Town: step 2", table="orion_project_step", payload={"project_id": "proj_town", "produced": 1})
+    s = fold(initial_state(), events=skipped + [taken_99, done_99, taken_100, long_intent, ps1, ps2], cfg=CFG)
     carries = arcs_of(s, "carry")
-    assert sorted(a.subject_ref for a in carries) == ["chore:100", "chore:99", "intention:c72"]
+    assert sorted(a.subject_ref for a in carries) == ["chore:100", "chore:99", "intention:c72", "project:proj_town"]
     chore_arc = next(a for a in carries if a.subject_ref == "chore:99")
     assert chore_arc.attention_returns == 1 and chore_arc.subject_label == "finished issue #99"
+    proj_arc = next(a for a in carries if a.subject_ref == "project:proj_town")
+    assert proj_arc.attention_returns == 1 and proj_arc.subject_label == "My Town: step 2"
     intent_arc = next(a for a in carries if a.subject_ref == "intention:c72")
     assert intent_arc.warnings == []  # 72 h take-act horizon must not trigger 4 h stuck-segment warning
 

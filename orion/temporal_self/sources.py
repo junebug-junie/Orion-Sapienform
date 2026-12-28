@@ -1987,7 +1987,8 @@ def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         payload["workdir"] = workdir
     return _event(
         kind="project_step", table="orion_project_step", ref=row.get("step_id"),
-        at=row.get("closed_at"), tz_name=tz_name, subject_ref=f"project_step:{row.get('step_id')}",
+        at=row.get("closed_at"), tz_name=tz_name,
+        subject_ref=f"project:{project_id}" if project_id else f"project_step:{row.get('step_id')}",
         correlation_id=correlation_id or None, related_refs=refs[:8],
         label=label, verdict="produced" if produced else "not_produced",
         payload=payload,

@@ -123,6 +123,10 @@ ARC_SOURCE_KINDS: dict[str, str] = {
 # still_broken, blocked, and never_ran stay out of "Carried work" (Orion PR #6015 review, round 1).
 CARRY_CHORE_VERDICTS = frozenset({"taken", "review", "done"})
 CARRY_LETTER_CHORE_VERDICTS = frozenset({"taken", "review", "done", "verify_taken", "verified_fixed"})
+# Dedicated merge gap for consecutive admitted Orion car-drive commands (decoupled from
+# ReducerConfig.return_window_sec / TEMPORAL_SELF_RETURN_WINDOW_MIN so attention tuning never
+# silently shifts Orion's car outing count; Orion PR #6015 review, round 3).
+ROAM_DRIVE_MERGE_GAP_SEC = 1800.0
 FOLDED_SOURCE_KINDS: dict[str, str] = {
     **{k: "context" for k in CONTEXT_KINDS},
     "consolidation_window_close": "context",
@@ -250,12 +254,12 @@ LANE_RULES = {
     "review": ("body_change_review (written PR review briefs); one closed arc per pr:<n> per day, merging same-day rounds "
                "safely even when available_at arrives out of order; nothing binds to it by time"),
     "roam": ("embodied_roam (one outing per lease_id per day, merging same-lease restarts into segments[]) and admitted Orion "
-             "embodied_action drives (source=orion, status!=rejected, merging same-body commands within return_window_sec into "
-             "one outing); born closed (process_ended); human/rejected drives stay buffered as context"),
-    "carry": ("intention_close, project_step, and carried chore / letter_chore verdicts (allowlist: taken/review/done, "
-              "plus verify_taken/verified_fixed for letter_chore; refusals, offers, nothing_to_fix, unclear, and still_broken "
-              "are skipped); intention_close and project_step are born closed with no 4 h stuck-segment warning; chore and "
-              "letter_chore merge per item within the day; nothing binds to it by time"),
+             "embodied_action drives (source=orion, status!=rejected, merging same-body commands within ROAM_DRIVE_MERGE_GAP_SEC "
+             "into one outing); born closed (process_ended); human/rejected drives stay buffered as context"),
+    "carry": ("produced intention_close, produced project_step (merged per project:<project_id> within the day), and carried "
+              "chore / letter_chore verdicts (allowlist: taken/review/done, plus verify_taken/verified_fixed for letter_chore; "
+              "refusals, offers, not_produced, nothing_to_fix, unclear, and still_broken are skipped); intention_close is born "
+              "closed with no 4 h stuck-segment warning; nothing binds to it by time"),
 }
 
 
@@ -1472,10 +1476,10 @@ def _fold_roam(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerC
         arc = _merge_day_closed_arc(state, e, kind="roam", subject=subject)
         _retro_bind(state, arc, start, end + timedelta(microseconds=1))
         return
-    # Admitted Orion embodied_action commands: merge same-body commands within return_window_sec
-    # (30 min) into one car-drive outing instead of one arc per motor command.
+    # Admitted Orion embodied_action commands: merge same-body commands within ROAM_DRIVE_MERGE_GAP_SEC
+    # (30 min, decoupled from attention return_window_sec) into one car-drive outing.
     body_ref = "body:" + str(e.payload.get("body_id") or "orion-body")
-    window = timedelta(seconds=cfg.return_window_sec)
+    window = timedelta(seconds=ROAM_DRIVE_MERGE_GAP_SEC)
     existing = max(
         (
             a for a in state.arcs.values()
@@ -1540,21 +1544,29 @@ def _fold_carry(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: Reducer
         )
         _merge_day_closed_arc(state, e, kind="carry", subject=subject)
         return
+    if e.verdict != "produced":
+        return  # failed / not_produced intention or project steps stay out of "Carried work"
+    if e.source_kind == "project_step":
+        proj = str(e.payload.get("project_id") or "").strip()
+        subject = (
+            "project:" + proj
+            if proj
+            else (
+                e.subject_ref
+                if e.subject_ref and e.subject_ref.startswith(("project:", "project_step:"))
+                else ("project_step:" + str(e.source_ref))
+            )
+        )
+        _merge_day_closed_arc(state, e, kind="carry", subject=subject)
+        return
     start, end = e.occurred_at, e.ended_at or e.occurred_at
     ref = _ref(e)
-    if e.source_kind == "intention_close":
-        concern = e.payload.get("concern_id")
-        subject = (
-            e.subject_ref
-            if e.subject_ref and e.subject_ref.startswith("intention:")
-            else ("intention:" + str(concern) if concern else e.event_id)
-        )
-    else:
-        subject = (
-            e.subject_ref
-            if e.subject_ref and e.subject_ref.startswith("project_step:")
-            else ("project_step:" + str(e.source_ref))
-        )
+    concern = e.payload.get("concern_id")
+    subject = (
+        e.subject_ref
+        if e.subject_ref and e.subject_ref.startswith("intention:")
+        else ("intention:" + str(concern) if concern else e.event_id)
+    )
     arc_id = arc_id_for(state.day_id, "carry", subject, ref)
     if arc_id in state.arcs:
         return

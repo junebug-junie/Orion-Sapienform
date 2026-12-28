@@ -97,7 +97,7 @@ def test_shape_rejects(line: str) -> None:
     (_tool_step("WebSearch", query="q"), "WebSearch"),
     (_tool_step("mcp__firecrawl__firecrawl_scrape", url="https://x"), "mcp__firecrawl__firecrawl_scrape"),
     (_tool_step("mcp__github__pull_request_read", pullNumber=1), "mcp__github__pull_request_read"),
-    (_tool_step("Task", prompt="go look"), "Task"),
+    (_tool_step("Task", prompt="go look", run_in_background=True), "Task"),
     (_tool_step("Bash", command="curl -s https://x | head"), "Bash:curl"),
     (_tool_step("Bash", command="cd repo && gh pr view 3139 --comments"), "Bash:gh pr view"),
     (_tool_step("Bash", command="gh api repos/a/b/pulls/1"), "Bash:gh api"),
@@ -505,3 +505,183 @@ async def test_motor_exception_still_harvests_notes(bus: Any, tmp_path: Path) ->
     assert not list(tmp_path.rglob("*.md"))
     await _run(bus, "c2", _motor(prompts, write=None, steps=[]), published)
     assert "> " + GOOD in prompts[1]
+
+
+# --- Patch 1: true helper marks, context-mode shell tools, and two-strength marks -----------
+
+
+def _raw_step(msg_type: str, blocks: list[dict[str, Any]], *, parent: str | None = None,
+              tool_use_result: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw: dict[str, Any] = {"type": msg_type, "message": {"content": blocks}}
+    if parent is not None:
+        raw["parent_tool_use_id"] = parent
+    if tool_use_result is not None:
+        raw["tool_use_result"] = tool_use_result
+    return {"type": msg_type, "raw": raw}
+
+
+def test_helper_table_every_row() -> None:
+    # Row 1a: finished, count matches, all calls clean -> clean.
+    clean_steps = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h1", "name": "Agent", "input": {"prompt": "check"}}]),
+        _raw_step("assistant", [{"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "docker ps"}}], parent="h1"),
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "c1", "content": "ok"}], parent="h1"),
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "h1", "content": "done"}],
+                  tool_use_result={"totalToolUseCount": 1}),
+    ]
+    assert wn.outside_content_reasons(clean_steps) == []
+
+    # Row 1b: finished, count matches, one child call was WebFetch -> marked by WebFetch.
+    dirty_child = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h2", "name": "Agent", "input": {"prompt": "check"}}]),
+        _raw_step("assistant", [{"type": "tool_use", "id": "c2", "name": "WebFetch", "input": {"url": "https://x"}}], parent="h2"),
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "h2", "content": "done"}],
+                  tool_use_result={"totalToolUseCount": 1}),
+    ]
+    assert wn.outside_content_reasons(dirty_child) == ["WebFetch"]
+
+    # Row 2: foreground helper cut off with the turn -> judged by calls seen up to the cut.
+    cutoff_clean = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h3", "name": "Agent", "input": {"prompt": "review"}}]),
+        _raw_step("assistant", [{"type": "tool_use", "id": "c3", "name": "Read", "input": {"file_path": "/repo/a.py"}}], parent="h3"),
+    ]
+    assert wn.outside_content_reasons(cutoff_clean) == []
+    cutoff_dirty = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h3b", "name": "Agent", "input": {"prompt": "review"}}]),
+        _raw_step("assistant", [{"type": "tool_use", "id": "c3b", "name": "WebSearch", "input": {"query": "q"}}], parent="h3b"),
+    ]
+    assert wn.outside_content_reasons(cutoff_dirty) == ["WebSearch"]
+
+    # Row 3a: failed helper -> marked.
+    failed = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h4", "name": "Agent", "input": {"prompt": "x"}}]),
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "h4", "is_error": True, "content": "boom"}],
+                  tool_use_result={"totalToolUseCount": 0}),
+    ]
+    assert wn.outside_content_reasons(failed) == ["Agent"]
+
+    # Row 3b: finished with no count -> marked.
+    no_count = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h5", "name": "Task", "input": {"prompt": "x"}}]),
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "h5", "content": "done"}]),
+    ]
+    assert wn.outside_content_reasons(no_count) == ["Task"]
+
+    # Row 3c: finished with higher count than seen -> marked.
+    higher_count = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h6", "name": "Agent", "input": {"prompt": "x"}}]),
+        _raw_step("assistant", [{"type": "tool_use", "id": "c6", "name": "Bash", "input": {"command": "ls"}}], parent="h6"),
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "h6", "content": "done"}],
+                  tool_use_result={"totalToolUseCount": 3}),
+    ]
+    assert wn.outside_content_reasons(higher_count) == ["Agent"]
+
+    # Row 4a: background helper (run_in_background or unseen task_started) -> marked.
+    bg = [_raw_step("assistant", [{"type": "tool_use", "id": "h7", "name": "Agent",
+                                   "input": {"prompt": "x", "run_in_background": True}}])]
+    assert wn.outside_content_reasons(bg) == ["Agent"]
+    bg_sys = [
+        {"type": "system", "raw": {"type": "system", "subtype": "task_started", "tool_use_id": "h8-unseen"}},
+    ]
+    assert wn.outside_content_reasons(bg_sys) == ["Agent"]
+
+    # Foreground helper emitting task_started + task_notification with matching count stays clean.
+    fg_sys = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h8fg", "name": "Agent", "input": {"prompt": "check"}}]),
+        {"type": "system", "raw": {"type": "system", "subtype": "task_started", "tool_use_id": "h8fg"}},
+        _raw_step("assistant", [{"type": "tool_use", "id": "c8fg", "name": "Bash", "input": {"command": "ls"}}], parent="h8fg"),
+        {"type": "system", "raw": {"type": "system", "subtype": "task_notification", "tool_use_id": "h8fg",
+                                   "status": "completed", "usage": {"tool_uses": 1}}},
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "h8fg", "content": "done"}],
+                  tool_use_result={"totalToolUseCount": 1}),
+    ]
+    assert wn.outside_content_reasons(fg_sys) == []
+
+    # Row 4b: helper started by another helper -> marked.
+    nested = [
+        _raw_step("assistant", [{"type": "tool_use", "id": "h9", "name": "Agent", "input": {"prompt": "outer"}}]),
+        _raw_step("assistant", [{"type": "tool_use", "id": "h10", "name": "Agent", "input": {"prompt": "inner"}}], parent="h9"),
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "h10", "content": "ok"}],
+                  parent="h9", tool_use_result={"totalToolUseCount": 0}),
+        _raw_step("user", [{"type": "tool_result", "tool_use_id": "h9", "content": "ok"}],
+                  tool_use_result={"totalToolUseCount": 1}),
+    ]
+    assert wn.outside_content_reasons(nested) == ["Agent"]
+
+
+def test_context_mode_shell_tools_judged_by_command() -> None:
+    exe = wn._CTX_EXECUTE_TOOL
+    batch = wn._CTX_BATCH_EXECUTE_TOOL
+    assert wn.outside_content_reasons([_tool_step(exe, language="bash", code="docker ps && ls")]) == []
+    assert wn.outside_content_reasons([_tool_step(exe, language="shell", code="curl -s https://x")]) == [f"{exe}:curl"]
+    assert wn.outside_content_reasons([_tool_step(exe, language="python", code="print(1)")]) == [exe]
+    assert wn.outside_content_reasons([_tool_step(batch, commands=[{"command": "ls"}, {"command": "git status"}])]) == []
+    assert wn.outside_content_reasons([_tool_step(batch, commands=[{"command": "ls"}, {"command": "gh pr view 42"}])]) == [f"{batch}:gh pr view"]
+    assert wn.outside_content_reasons([_tool_step(batch, commands=[])]) == [batch]
+
+
+def test_second_hand_marks_do_not_hold_notes_back_and_travel_with_carry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    # Opening a marked ordinary page via Read, Bash cat, or dig produces a second-hand mark, not first-hand.
+    oc = wn.OutsideContent(
+        turn_id="turn-2",
+        wiki_lookup=lambda p, _tid: ("second_hand", "page:notes@1") if "notes.md" in p else ("clean", ""),
+    )
+    oc.observe(_tool_step("Read", file_path=str(tmp_path / "wiki" / "notes.md")))
+    assert oc.reasons() == []
+    assert oc.second_hand() == ["page:notes@1"]
+
+    oc_cat = wn.OutsideContent(
+        turn_id="turn-2",
+        wiki_lookup=lambda p, _tid: ("second_hand", "page:notes@1") if "notes.md" in p else ("clean", ""),
+    )
+    oc_cat.observe(_tool_step("Bash", command=f"cat {tmp_path}/wiki/notes.md"))
+    assert oc_cat.reasons() == []
+    assert oc_cat.second_hand() == ["page:notes@1"]
+
+    # Dig shown marks preserve first-hand and second-hand apart.
+    assert wn.keep_shown_marks("SECOND-HAND PAGE notes@1\nSECOND-HAND TRAIL pursuit_0123456789ab", "corr-sh")
+    oc_dig = wn.OutsideContent(turn_id="corr-sh")
+    oc_dig.observe_digs("corr-sh")
+    assert oc_dig.reasons() == []
+    assert oc_dig.second_hand() == ["page:notes@1", "trail:pursuit_0123456789ab"]
+
+    # Second-hand mark does not hold notes back, and travels in carry to the next turn.
+    notes_file = tmp_path / "n.md"
+    notes_file.write_text("- fcc | ls | ok: listed\n", encoding="utf-8")
+    finished = wn.finish_turn(notes_file, tainted_by=oc.reasons())
+    assert finished.carried is True
+    carry = wn.fold_batch(None, finished, correlation_id="turn-2", second_hand=oc.second_hand())
+    assert carry is not None and carry["batches"][0]["second_hand"] == ["page:notes@1"]
+
+    oc_next = wn.OutsideContent(turn_id="turn-3")
+    oc_next.observe_carry(carry)
+    assert oc_next.reasons() == []
+    assert oc_next.second_hand() == ["page:notes@1"]
+
+
+def test_repo_agents_wiki_docs_are_not_scratch_wiki_and_ctx_reads_are_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    called: list[str] = []
+
+    def lookup(p: str, _tid: str | None) -> tuple[str, str]:
+        called.append(p)
+        return ("second_hand", "page:notes@1") if "notes.md" in p else ("clean", "")
+
+    oc = wn.OutsideContent(turn_id="turn-1", wiki_lookup=lookup)
+    oc.observe(_tool_step("Read", file_path="/mnt/scripts/Orion-Sapienform/.agents/wiki/digs.md"))
+    oc.observe(_tool_step("Bash", command="cat .agents/wiki/digs.md"))
+    assert called == []
+    assert oc.reasons() == [] and oc.second_hand() == []
+
+    # ctx_execute reading a marked scratch wiki page triggers second_hand; background=True fails closed.
+    oc.observe(_tool_step(wn._CTX_EXECUTE_TOOL, language="bash", code=f"cat {tmp_path}/wiki/notes.md"))
+    assert oc.reasons() == [] and oc.second_hand() == ["page:notes@1"]
+    assert wn.outside_content_reasons([_tool_step(wn._CTX_EXECUTE_TOOL, language="bash", code="ls", background=True)]) == [wn._CTX_EXECUTE_TOOL]
+
+    # held_back batch does not propagate second_hand into next turn.
+    held = wn.TurnNotes(raw_text="- fcc | ls | ok\n", kept=["- fcc | ls | ok"], tainted_by=["WebFetch"])
+    carry = wn.fold_batch(None, held, correlation_id="t1", second_hand=["page:notes@1"])
+    oc2 = wn.OutsideContent(turn_id="t2")
+    oc2.observe_carry(carry)
+    assert oc2.second_hand() == []

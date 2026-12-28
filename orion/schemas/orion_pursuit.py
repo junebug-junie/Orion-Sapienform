@@ -205,10 +205,12 @@ class PursuitStepRequestV1(_Strict):
 
 class PursuitTurnEndV1(_Strict):
     """What code saw when a turn ended (POST /pursuits/turns/ended). ``outside_sources``: [] is "none"; None is "nobody knows",
-    and that counts as marked. ``ran`` False: the turn never got its seat."""
+    and that counts as marked. ``second_hand``: ordinary pages or trails carrying a second-hand mark (omitted when empty).
+    ``ran`` False: the turn never got its seat."""
 
     turn_id: str = Field(min_length=1, max_length=300)
     outside_sources: Optional[list[str]] = None
+    second_hand: Optional[list[str]] = None
     ran: Optional[bool] = None
     note: Optional[str] = Field(default=None, max_length=600)
 
@@ -346,6 +348,7 @@ class OrionPursuitMomentV1(_Strict):
     held_sec: Optional[float] = None
     ran: Optional[bool] = None
     outside_sources: Optional[list[str]] = None
+    second_hand: Optional[list[str]] = None
     left_refs: list[PursuitLeftRefV1] = Field(default_factory=list)
     act_id: Optional[str] = None
     at: datetime
@@ -391,6 +394,7 @@ class PursuitTrailV1(_Strict):
     moments: list[OrionPursuitMomentV1]
     steps: list[OrionPursuitStepV1]
     marked_turns: list[int]
+    second_hand_turns: list[int] = Field(default_factory=list)
     left_now: list[PursuitLeftRefV1] = Field(default_factory=list)
     promises: Optional[PursuitPromisesV1] = None    # the same as the text says. None: an orion-durable-runs that does not send them yet
     text: str

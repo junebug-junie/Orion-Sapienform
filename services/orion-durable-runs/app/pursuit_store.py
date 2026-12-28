@@ -34,7 +34,7 @@ from orion.experience_graph.refs import kind_spec, parse_ref
 from orion.grammar.publish import GRAMMAR_EVENT_CHANNEL
 from orion.pursuit.acts import act_events, act_id_for, files_an_act
 from orion.pursuit.promises import PROMISE_KIND, TurnPromises, act_ids, ended_turns, firm, parse_step_ref, turn_promises
-from orion.pursuit.trail import marked_turns, open_question, trail_text
+from orion.pursuit.trail import marked_turns, open_question, second_hand_turns, trail_text
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
 from orion.schemas.orion_pursuit import (
     ENDED_STATES, LIVE_STATES, MAX_OPEN, RESTING_STATES, WAIT_RECORD_PREFIX, OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1,
@@ -81,14 +81,37 @@ PROMISES_SQL = """
 SELECT correlation_id AS turn_id, run_artifact->'reflection'->'promises_made' AS made FROM harness_turn_trace WHERE correlation_id = ANY(%(turns)s::text[])
 """
 PROMISE_ACTS_SQL = "SELECT act_id, outcome_value, closed_at FROM grammar_acts WHERE act_id = ANY(%(ids)s::text[])"
-MISSING_ACTS_SQL = """
-SELECT m.*, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
+MOMENT_COLS_BASE = ("moment_id, pursuit_id, turn_no, verdict, said_by, because, turn_id, run_id, self_started, "
+                    "next_kind, wake_at, wait_ref, held_by, held_sec, ran, outside_sources, left_refs, act_id, at")
+MOMENT_COLS = ("moment_id, pursuit_id, turn_no, verdict, said_by, because, turn_id, run_id, self_started, "
+               "next_kind, wake_at, wait_ref, held_by, held_sec, ran, outside_sources, second_hand, left_refs, act_id, at")
+MOMENT_COLS_BASE_M = ", ".join(f"m.{c.strip()}" for c in MOMENT_COLS_BASE.split(","))
+MOMENT_COLS_M = ", ".join(f"m.{c.strip()}" for c in MOMENT_COLS.split(","))
+STEP_COLS = ("step_id, pursuit_id, turn_no, turn_id, kind, words, because, expected, result, refs, "
+             "act_id, closes_step_id, closed_as, at")
+MISSING_ACTS_SQL_BASE = f"""
+SELECT {MOMENT_COLS_BASE_M}, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
 WHERE m.act_id IS NOT NULL AND m.at < %(before)s AND m.at > %(after)s
   AND NOT EXISTS (SELECT 1 FROM grammar_acts a WHERE a.act_id = m.act_id AND a.closed_at IS NOT NULL) ORDER BY m.at LIMIT 20
 """
-TRAIL_READ_SQL = """
+MISSING_ACTS_SQL = f"""
+SELECT {MOMENT_COLS_M}, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
+WHERE m.act_id IS NOT NULL AND m.at < %(before)s AND m.at > %(after)s
+  AND NOT EXISTS (SELECT 1 FROM grammar_acts a WHERE a.act_id = m.act_id AND a.closed_at IS NOT NULL) ORDER BY m.at LIMIT 20
+"""
+TRAIL_READ_SQL_BASE = """
 INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, at) VALUES (%s, %s, %s, %s)
 ON CONFLICT (turn_id, pursuit_id) DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked
+"""
+TRAIL_READ_SQL = """
+INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, second_hand, at) VALUES (%s, %s, %s, %s, %s)
+ON CONFLICT (turn_id, pursuit_id) DO UPDATE SET
+    marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked,
+    second_hand = orion_pursuit_trail_read.second_hand OR EXCLUDED.second_hand
+"""
+SECOND_HAND_COLS_SQL = """
+SELECT count(*) AS n FROM information_schema.columns
+WHERE table_name IN ('orion_pursuit_moment', 'orion_pursuit_trail_read') AND column_name = 'second_hand'
 """
 STALE_SQL = """
 SELECT p.active_turn_id FROM orion_pursuit p WHERE p.active_turn_id IS NOT NULL AND p.active_since < %(before)s
@@ -123,7 +146,7 @@ async def keep_marked_shown(pool: Any, turn_id: str, pursuit_ids: Sequence[str])
     """This turn's prompt held marked words of these pursuits, so the outside mark travels to what it opens or writes."""
     async with pool.connection() as conn:
         for pursuit_id in pursuit_ids:
-            await conn.execute(TRAIL_READ_SQL, (turn_id, pursuit_id, True, datetime.now(timezone.utc)))
+            await conn.execute(TRAIL_READ_SQL_BASE, (turn_id, pursuit_id, True, datetime.now(timezone.utc)))
 
 
 class Pursuits:
@@ -134,6 +157,16 @@ class Pursuits:
         self.on_stopped: Callable[[str], None] = lambda pursuit_id: None     # app/pursuit_turns.py ends the turn that is running
         self.last_error: Optional[str] = None
         self.last_sweep_at: Optional[datetime] = None
+        self._has_second_hand: bool = False
+
+    async def _supports_second_hand(self, conn: Any) -> bool:
+        """True once manual_migration_orion_pursuit_second_hand_v1 has added both columns (cached once True)."""
+        if self._has_second_hand:
+            return True
+        rows = await _rows(conn, SECOND_HAND_COLS_SQL)
+        if rows and int(rows[0].get("n") or 0) >= 2:
+            self._has_second_hand = True
+        return self._has_second_hand
 
     # --- choices -----------------------------------------------------------------------------------------------------
 
@@ -204,7 +237,8 @@ class Pursuits:
         p = await self._get(conn, req.pursuit_id) if req.pursuit_id else await self._held_by(conn, turn)
         ending = {"finish": "finished", "let_go": "let_go"}.get(str(req.next))
         verdict = ending or "waiting"
-        again = await _rows(conn, "SELECT * FROM orion_pursuit_moment WHERE pursuit_id = %(p)s AND turn_id = %(t)s ORDER BY at DESC, moment_id DESC LIMIT 1",
+        cols = MOMENT_COLS if await self._supports_second_hand(conn) else MOMENT_COLS_BASE
+        again = await _rows(conn, f"SELECT {cols} FROM orion_pursuit_moment WHERE pursuit_id = %(p)s AND turn_id = %(t)s ORDER BY at DESC, moment_id DESC LIMIT 1",
                             p=p.pursuit_id, t=turn)
         if again and (m := OrionPursuitMomentV1.model_validate(again[0])).verdict == verdict and m.because == req.because and (
                 ending or (m.next_kind, None if req.next == "now" else m.wake_at, m.wait_ref) == (req.next, req.at, req.wait_ref)):
@@ -324,15 +358,19 @@ class Pursuits:
         """``took_in``: this turn was given more than the trail, and that may hold outside content."""
         moments, steps = await self._moments(conn, p.pursuit_id), await self._steps(conn, p.pursuit_id)
         marked = marked_turns(p, moments, steps)
+        sh_turns = second_hand_turns(p, moments, steps)
         left_now = []
         for x in p.left_refs:
             status, _ = ("could_not_check", None) if x.ref.split(":", 1)[0] in SANDBOX_KINDS else await self._look(conn, x.ref)
             left_now.append(PursuitLeftRefV1(ref=x.ref, status=status, checked_by="orion-durable-runs"))
         if turn_id:
-            await conn.execute(TRAIL_READ_SQL, (turn_id, p.pursuit_id, took_in or bool(marked), self.now()))
+            if await self._supports_second_hand(conn):
+                await conn.execute(TRAIL_READ_SQL, (turn_id, p.pursuit_id, took_in or bool(marked), bool(sh_turns), self.now()))
+            else:
+                await conn.execute(TRAIL_READ_SQL_BASE, (turn_id, p.pursuit_id, took_in or bool(marked), self.now()))
         owed = await self._promises(conn, moments, steps)
         text = trail_text(p, moments, steps, left_now=left_now, promises=owed, **({"limit": 10**9} if whole else {}))
-        return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text,
+        return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, second_hand_turns=sh_turns, left_now=left_now, text=text,
                               promises=PursuitPromisesV1(owed=[PursuitOwedPromiseV1(**asdict(x)) for x in owed.owed], unlisted=list(owed.unlisted), read=owed.read))
 
     async def _promises(self, conn: Any, moments: Sequence[OrionPursuitMomentV1], steps: Sequence[OrionPursuitStepV1]) -> TurnPromises:
@@ -372,14 +410,23 @@ class Pursuits:
         held = [OrionPursuitV1.model_validate(r) for r in await _rows(conn, "SELECT * FROM orion_pursuit WHERE active_turn_id = %(t)s", t=end.turn_id)]
         if not held:
             return []
-        shown = await _rows(conn, "SELECT pursuit_id FROM orion_pursuit_trail_read WHERE turn_id = %(t)s AND marked ORDER BY pursuit_id", t=end.turn_id)
-        sources = None if end.outside_sources is None else sorted({*end.outside_sources, *(f"trail:{r['pursuit_id']}" for r in shown)})
+        has_sh = await self._supports_second_hand(conn)
+        if has_sh:
+            shown = await _rows(conn, "SELECT pursuit_id, marked, second_hand FROM orion_pursuit_trail_read WHERE turn_id = %(t)s AND (marked OR second_hand) ORDER BY pursuit_id", t=end.turn_id)
+        else:
+            shown = await _rows(conn, "SELECT pursuit_id, marked, false AS second_hand FROM orion_pursuit_trail_read WHERE turn_id = %(t)s AND marked ORDER BY pursuit_id", t=end.turn_id)
+        sources = None if end.outside_sources is None else sorted({*end.outside_sources, *(f"trail:{r['pursuit_id']}" for r in shown if r["marked"])})
+        sh_trails = [f"trail:{r['pursuit_id']}" for r in shown if r["second_hand"]]
+        second_hand = (sorted({*(end.second_hand or ()), *sh_trails})
+                       if (end.second_hand is not None or sh_trails)
+                       else ([] if end.outside_sources is not None else None))
         # A turn that started by itself can be tried again by its run. So this pursuit stays open, and app/pursuit_turns.py pauses it when the run is over.
         runs = {r["pursuit_id"]: r for r in await _rows(
             conn, "SELECT pursuit_id, run_id, ended_at FROM orion_pursuit_turn WHERE %(t)s = ANY(turn_ids)", t=end.turn_id)}
         for p in held:
             run = runs.get(p.pursuit_id)
-            await self._moment(conn, p, "turn_ended", "code", [], because=end.note, turn_id=end.turn_id, at=now, ran=end.ran, outside_sources=sources,
+            await self._moment(conn, p, "turn_ended", "code", [], because=end.note, turn_id=end.turn_id, at=now, ran=end.ran,
+                               outside_sources=sources, second_hand=second_hand,
                                run_id=run["run_id"] if run else None, self_started=run is not None)
             unsaid = p.state == "open" and (run is None or run["ended_at"] is not None)
             p = await self._set(conn, p, active_turn_id=None, active_since=None, **({"state": "paused", "state_at": now} if unsaid else {}))
@@ -397,7 +444,8 @@ class Pursuits:
         for turn in sorted(stale):
             out["stale_turns"] += len(await self.turn_ended(PursuitTurnEndV1(turn_id=turn, note="nobody reported how this turn ended")))
         async with self.pool.connection() as conn:
-            missing = await _rows(conn, MISSING_ACTS_SQL, before=now - ACT_REPAIR_AFTER, after=now - ACT_REPAIR_UNTIL)
+            sql = MISSING_ACTS_SQL if await self._supports_second_hand(conn) else MISSING_ACTS_SQL_BASE
+            missing = await _rows(conn, sql, before=now - ACT_REPAIR_AFTER, after=now - ACT_REPAIR_UNTIL)
         for r in missing:
             want_id, parent = r.pop("p_want_id"), r.pop("p_parent_act_id")
             out["acts_filed_again"] += await self._file(OrionPursuitMomentV1.model_validate(r), want_id, parent)
@@ -457,6 +505,8 @@ class Pursuits:
         m = OrionPursuitMomentV1(moment_id=mid, pursuit_id=p.pursuit_id, turn_no=p.turn_no, verdict=verdict, said_by=said_by,
                                  act_id=act_id_for(mid) if act else None, left_refs=list(left_refs), **got)
         row = m.model_dump(mode="python")
+        if not await self._supports_second_hand(conn):
+            row.pop("second_hand", None)
         await conn.execute(_insert("orion_pursuit_moment", row), _params(row))
         if act:
             filed.append((m, p))
@@ -486,12 +536,13 @@ class Pursuits:
         return OrionPursuitV1.model_validate(rows[0])
 
     async def _moments(self, conn: Any, pursuit_id: str) -> list[OrionPursuitMomentV1]:
+        cols = MOMENT_COLS if await self._supports_second_hand(conn) else MOMENT_COLS_BASE
         return [OrionPursuitMomentV1.model_validate(r) for r in await _rows(
-            conn, "SELECT * FROM orion_pursuit_moment WHERE pursuit_id = %(p)s ORDER BY at, moment_id", p=pursuit_id)]
+            conn, f"SELECT {cols} FROM orion_pursuit_moment WHERE pursuit_id = %(p)s ORDER BY at, moment_id", p=pursuit_id)]
 
     async def _steps(self, conn: Any, pursuit_id: str) -> list[OrionPursuitStepV1]:
         return [OrionPursuitStepV1.model_validate(r) for r in await _rows(
-            conn, "SELECT * FROM orion_pursuit_step WHERE pursuit_id = %(p)s ORDER BY at, step_id", p=pursuit_id)]
+            conn, f"SELECT {STEP_COLS} FROM orion_pursuit_step WHERE pursuit_id = %(p)s ORDER BY at, step_id", p=pursuit_id)]
 
     @staticmethod
     def _refuse_ended(p: OrionPursuitV1) -> None:

@@ -249,8 +249,9 @@ LANE_RULES = {
                 "to it by time; spans days"),
     "review": ("body_change_review (written PR review briefs); one closed arc per pr:<n> per day, merging same-day rounds "
                "safely even when available_at arrives out of order; nothing binds to it by time"),
-    "roam": ("embodied_roam (one ended car free roam) and admitted Orion embodied_action drives (source=orion, status!=rejected); "
-             "born closed (process_ended); human/rejected drives stay buffered as context"),
+    "roam": ("embodied_roam (one outing per lease_id per day, merging same-lease restarts into segments[]) and admitted Orion "
+             "embodied_action drives (source=orion, status!=rejected, merging same-body commands within return_window_sec into "
+             "one outing); born closed (process_ended); human/rejected drives stay buffered as context"),
     "carry": ("intention_close, project_step, and carried chore / letter_chore verdicts (allowlist: taken/review/done, "
               "plus verify_taken/verified_fixed for letter_chore; refusals, offers, nothing_to_fix, unclear, and still_broken "
               "are skipped); intention_close and project_step are born closed with no 4 h stuck-segment warning; chore and "
@@ -1364,42 +1365,10 @@ def _attach_by_ref(state: TemporalSelfStateV1, kind: str, e: TemporalSelfEventV1
             _add_capped(state.awaiting_arc.setdefault(f"{kind}|{ref}", []), e.event_id, CONTEXT_CAP)
 
 
-def _merge_day_closed_arc(
-    state: TemporalSelfStateV1,
-    e: TemporalSelfEventV1,
-    *,
-    kind: str,
-    subject: str,
-) -> TemporalSelfArcV1:
-    """Create or merge into one closed per-subject arc for the current local day (used by ``review`` and
-    acted-on ``chore`` / ``letter_chore`` under ``carry``). Safe under out-of-order ``available_at`` arrivals."""
-    assert state.day_id is not None
+def _merge_event_into_arc(arc: TemporalSelfArcV1, e: TemporalSelfEventV1) -> TemporalSelfArcV1:
+    """Merge one event's span, evidence, label, and related_refs into an existing closed same-day arc."""
     start, end = e.occurred_at, e.ended_at or e.occurred_at
     ref = _ref(e)
-    arc = next(
-        (a for a in state.arcs.values() if a.day_id == state.day_id and a.kind == kind and a.subject_ref == subject),
-        None,
-    )
-    if arc is None:
-        arc = TemporalSelfArcV1(
-            arc_id=arc_id_for(state.day_id, kind, subject, ref),
-            day_id=state.day_id,
-            kind=kind,  # type: ignore[arg-type]
-            subject_ref=subject,
-            subject_label=e.label,
-            began_at=start,
-            ended_at=end,
-            last_seen_at=end,
-            status="closed",
-            closed_reason="process_ended",
-            segments=[ArcSegmentV1(began_at=start, ended_at=end)],
-            cumulative_dwell_sec=max(0.0, _secs(start, end)),
-            related_refs=list(e.related_refs)[:CORRELATION_CAP],
-            privacy_class=e.privacy_class,
-        )
-        _add_evidence(arc, ref)
-        state.arcs[arc.arc_id] = arc
-        return arc
     if ref in arc.evidence_refs:
         return arc
     prev_end = arc.ended_at or arc.last_seen_at
@@ -1429,6 +1398,45 @@ def _merge_day_closed_arc(
     return arc
 
 
+def _merge_day_closed_arc(
+    state: TemporalSelfStateV1,
+    e: TemporalSelfEventV1,
+    *,
+    kind: str,
+    subject: str,
+) -> TemporalSelfArcV1:
+    """Create or merge into one closed per-subject arc for the current local day (used by ``review``,
+    per-lease ``roam``, and carried ``chore`` / ``letter_chore`` under ``carry``). Safe under out-of-order ``available_at`` arrivals."""
+    assert state.day_id is not None
+    start, end = e.occurred_at, e.ended_at or e.occurred_at
+    ref = _ref(e)
+    arc = next(
+        (a for a in state.arcs.values() if a.day_id == state.day_id and a.kind == kind and a.subject_ref == subject),
+        None,
+    )
+    if arc is None:
+        arc = TemporalSelfArcV1(
+            arc_id=arc_id_for(state.day_id, kind, subject, ref),
+            day_id=state.day_id,
+            kind=kind,  # type: ignore[arg-type]
+            subject_ref=subject,
+            subject_label=e.label,
+            began_at=start,
+            ended_at=end,
+            last_seen_at=end,
+            status="closed",
+            closed_reason="process_ended",
+            segments=[ArcSegmentV1(began_at=start, ended_at=end)],
+            cumulative_dwell_sec=max(0.0, _secs(start, end)),
+            related_refs=list(e.related_refs)[:CORRELATION_CAP],
+            privacy_class=e.privacy_class,
+        )
+        _add_evidence(arc, ref)
+        state.arcs[arc.arc_id] = arc
+        return arc
+    return _merge_event_into_arc(arc, e)
+
+
 def _fold_review(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
     if not cfg.expanded_arcs_enabled:
         return
@@ -1451,19 +1459,46 @@ def _fold_roam(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerC
             return
     assert state.day_id is not None
     start, end = e.occurred_at, e.ended_at or e.occurred_at
-    ref = _ref(e)
     if e.source_kind == "embodied_roam":
-        subject = (
-            e.subject_ref
-            if e.subject_ref and e.subject_ref.startswith("roam:")
-            else ("roam:" + str(e.payload.get("roam_id") or e.source_ref))
-        )
-    else:
-        subject = (
-            e.subject_ref
-            if e.subject_ref and e.subject_ref.startswith("body_drive:")
-            else ("body_drive:" + str(e.source_ref))
-        )
+        # One outing per lease_id per day: multiple stuck/RC-takeover restarts under one lease
+        # fold into one roam arc's segments[] instead of inflating the outing count.
+        lease_id = str(e.payload.get("lease_id") or "").strip()
+        if lease_id:
+            subject = "roam:" + lease_id
+        elif e.subject_ref and e.subject_ref.startswith("roam:"):
+            subject = e.subject_ref
+        else:
+            subject = "roam:" + str(e.payload.get("roam_id") or e.source_ref)
+        arc = _merge_day_closed_arc(state, e, kind="roam", subject=subject)
+        _retro_bind(state, arc, start, end + timedelta(microseconds=1))
+        return
+    # Admitted Orion embodied_action commands: merge same-body commands within return_window_sec
+    # (30 min) into one car-drive outing instead of one arc per motor command.
+    body_ref = "body:" + str(e.payload.get("body_id") or "orion-body")
+    window = timedelta(seconds=cfg.return_window_sec)
+    existing = max(
+        (
+            a for a in state.arcs.values()
+            if a.day_id == state.day_id
+            and a.kind == "roam"
+            and a.subject_ref.startswith("body_drive:")
+            and (body_ref in a.related_refs or not any(r.startswith("body:") for r in a.related_refs))
+            and a.began_at - window <= end
+            and start <= (a.ended_at or a.last_seen_at) + window
+        ),
+        key=lambda a: (a.ended_at or a.last_seen_at, a.arc_id),
+        default=None,
+    )
+    if existing is not None:
+        _merge_event_into_arc(existing, e)
+        _retro_bind(state, existing, start, end + timedelta(microseconds=1))
+        return
+    ref = _ref(e)
+    subject = (
+        e.subject_ref
+        if e.subject_ref and e.subject_ref.startswith("body_drive:")
+        else ("body_drive:" + str(e.source_ref))
+    )
     arc_id = arc_id_for(state.day_id, "roam", subject, ref)
     if arc_id in state.arcs:
         return

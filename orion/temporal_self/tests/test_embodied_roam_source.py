@@ -97,7 +97,7 @@ def test_kind_is_registered_where_a_context_kind_must_be():
     assert "embodied_roam" in EPISODE_KINDS and "embodied_roam" in S.ADAPTERS
     assert "embodied_roam" not in S.EXPERIENCE_ONLY_KINDS
     ev = S.embodied_roam(_row([_seg(0, last="time_up")], [], stored=T + timedelta(hours=2)))
-    assert ev.subject_ref == "roam:roam-1"
+    assert ev.subject_ref == "roam:window:juniper:1"
     assert event_available_at(ev) == T + timedelta(hours=2)  # read in the window it was stored in
 
 

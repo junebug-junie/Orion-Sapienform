@@ -2684,11 +2684,12 @@ def embodied_roam(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     if summary is None or not summary.get("roam_id"):
         return None
     body = "orion-body"  # the one car; embodied_roam_segment has no body column
+    lease_id = str(summary.get("lease_id") or "").strip()
     return _event(
         kind="embodied_roam", table="embodied_roam_segment", ref=summary["roam_id"],
         at=_not_after_stored(summary.get("started_at") or summary.get("ended_at"), row.get("stored_at")),
         ended=_not_after_stored(summary.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
-        subject_ref=f"roam:{summary['roam_id']}",
+        subject_ref=f"roam:{lease_id}" if lease_id else f"roam:{summary['roam_id']}",
         related_refs=[f"body:{body}"], correlation_id=summary.get("correlation_id") or None,
         label=clip(roam_label(summary)), verdict=str(summary.get("ended_reason") or "no_end_recorded"),
         payload={**summary, "body_id": body, **_available_payload(row.get("stored_at"))},

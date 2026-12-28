@@ -524,23 +524,38 @@ def test_review_arcs_merge_same_day_rounds_and_handle_out_of_order_available_at(
     assert arc.subject_label.endswith("round 2 verdict")  # earlier out-of-order round never overwrites newer label
 
 
-def test_roam_filters_human_or_rejected_drives_and_falls_back_when_toggle_off():
-    orion_drive = ev("embodied_action", "a1", at(0), ended=at(1), subject="body_drive:a1", verdict="completed",
-                     label="drove forward", table="embodied_action", payload={"source": "orion", "status": "completed"})
+def test_roam_filters_human_or_rejected_drives_merges_same_outing_and_falls_back_when_toggle_off():
+    # Two Orion drive commands 2 min apart merge into one body_drive outing; a later command >30 min away opens a second.
+    orion_drive_1 = ev("embodied_action", "a1", at(0), ended=at(1), subject="body_drive:a1", verdict="completed",
+                       label="drove forward", table="embodied_action",
+                       payload={"source": "orion", "status": "completed", "body_id": "orion-body"})
+    orion_drive_2 = ev("embodied_action", "a1b", at(2), ended=at(3), subject=None, verdict="completed",
+                       label="spun left", table="embodied_action",
+                       payload={"source": "orion", "status": "completed", "body_id": "orion-body"})
     human_drive = ev("embodied_action", "a2", at(2), ended=at(3), subject=None, verdict="completed",
                      label="human drove", table="embodied_action", payload={"source": "human", "status": "completed"})
     rejected = ev("embodied_action", "a3", at(4), ended=at(5), subject=None, verdict="rejected",
                   label="gate refused", table="embodied_action", payload={"source": "orion", "status": "rejected"})
-    roam = ev("embodied_roam", "rm1", at(6), ended=at(8), subject="roam:rm1", verdict="time_up",
-              label="roamed room", table="embodied_roam_segment", payload={"roam_id": "rm1"})
-    s = fold(initial_state(), events=[orion_drive, human_drive, rejected, roam], cfg=CFG)
-    assert len(arcs_of(s, "roam")) == 2
+    # Two embodied_roam restarts sharing one lease_id merge into a single roam outing arc.
+    roam_a = ev("embodied_roam", "rm1", at(6), ended=at(8), subject=None, verdict="stuck",
+                label="roamed room part 1", table="embodied_roam_segment",
+                payload={"roam_id": "rm1", "lease_id": "window:juniper:L1"})
+    roam_b = ev("embodied_roam", "rm2", at(9), ended=at(11), subject=None, verdict="time_up",
+                label="roamed room part 2", table="embodied_roam_segment",
+                payload={"roam_id": "rm2", "lease_id": "window:juniper:L1"})
+    s = fold(initial_state(), events=[orion_drive_1, orion_drive_2, human_drive, rejected, roam_a, roam_b], cfg=CFG)
+    roams = arcs_of(s, "roam")
+    assert len(roams) == 2  # 1 merged body_drive outing + 1 merged lease_id roam outing
+    lease_arc = next(a for a in roams if a.subject_ref == "roam:window:juniper:L1")
+    drive_arc = next(a for a in roams if a.subject_ref == "body_drive:a1")
+    assert lease_arc.attention_returns == 1 and len(lease_arc.evidence_refs) == 2 and lease_arc.subject_label == "roamed room part 2"
+    assert drive_arc.attention_returns == 1 and len(drive_arc.evidence_refs) == 2 and drive_arc.subject_label == "spun left"
     buffered_ids = {i.event_id for i in s.context_buffer}
     assert buffered_ids == {"embodied_action:a2", "embodied_action:a3"}
 
     # Toggle off: embodied_roam and Orion embodied_action fall back to _buffer(), producing zero roam arcs.
     off_cfg = ReducerConfig(expanded_arcs_enabled=False)
-    s_off = fold(initial_state(), events=[orion_drive, roam], cfg=off_cfg)
+    s_off = fold(initial_state(), events=[orion_drive_1, roam_a], cfg=off_cfg)
     assert arcs_of(s_off, "roam") == []
     assert {i.event_id for i in s_off.context_buffer} == {"embodied_action:a1", "embodied_roam:rm1"}
 

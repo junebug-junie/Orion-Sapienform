@@ -111,7 +111,7 @@ _BASH_FETCH = re.compile(
 # What `dig pursue` prints on a pursuit's trail with words that followed outside content, and writes first in its saved file
 # (orion/pursuit/trail.py MARKED_TRAIL). Any tool can bring it in: the command, Read, cat.
 _MARKED_TRAIL = re.compile(r"MARKED TRAIL (pursuit_[0-9a-f]{12})")
-_WIKI_SLUG = r"[a-z0-9][a-z0-9-]{0,62}(?:/[a-z0-9][a-z0-9-]{0,62}){0,3}"
+from orion.dig.wiki import SLUG_PATTERN as _WIKI_SLUG
 # The same for a skill page (orion/dig/wiki.py MARKED_PAGE).
 _MARKED_PAGE = re.compile(rf"MARKED PAGE ({_WIKI_SLUG}@\d+)")
 # A page nobody could judge, which Orion asked to read all the same (UNCHECKED_PAGE there). It counts too, under a name of its own: a reader of

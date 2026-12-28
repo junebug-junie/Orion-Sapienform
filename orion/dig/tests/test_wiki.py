@@ -531,8 +531,8 @@ def test_nested_folders_write_list_open_history_links_find_archive_and_guards(wo
     code, out, err = run(capsys, "wiki", "write", f"{SECRET}-folder/page", "T", "Body.")
     assert code != 0 and "personal-terms hit in slug" in (out + err)
 
-    # Reserved folders, bad segments, traversal, and depth > 4 are refused.
-    for bad in ("pending/x", "a/versions/x", "write/x", "a/b/c/d/e", "/a/b", "a/b/", "a//b", "a/../b", "a/Bad"):
+    # Reserved folders/names, bad segments, traversal, and depth > 4 are refused.
+    for bad in ("pending", "pending/x", "versions", "notes/versions", "a/versions/x", "write/x", "move/x", "a/b/c/d/e", "/a/b", "a/b/", "a//b", "a/../b", "a/Bad"):
         code, _, _ = run(capsys, "wiki", "write", bad, "T", "Body.")
         assert code != 0, bad
 
@@ -572,3 +572,70 @@ def test_nested_folders_write_list_open_history_links_find_archive_and_guards(wo
         for argv in (["wiki", "emergence-case-studies/"], ["wiki", "emergence-case-studies"], ["wiki", "--include-archived", "emergence-case-studies/"]):
             code, _, err = run(capsys, *argv)
             assert code != 0 and "ORION_DIG_WIKI_ENABLED" in err, argv
+
+
+def test_wiki_move_and_hand_move_preserve_opens_status_and_archive_survival(world, capsys):
+    from datetime import datetime, timedelta, timezone
+    from orion.dig import wiki as wiki_mod
+
+    # Create a flat page with v1+v2 and log 2 opens.
+    assert run(capsys, "wiki", "write", "flat-thing", "Flat v1", "First draft.")[0] == 0
+    assert run(capsys, "wiki", "write", "flat-thing", "Flat v2", "Second draft.")[0] == 0
+    assert run(capsys, "wiki", "flat-thing")[0] == 0
+    assert run(capsys, "wiki", "flat-thing")[0] == 0
+    v1_bytes = (wiki_dir(world) / "flat-thing.v1.md").read_bytes()
+
+    # Move it into a folder via `wiki move`; versions stay byte-identical and opens stay at 2.
+    moved = "emergence-case-studies/flat-thing"
+    code, out, err = run(capsys, "wiki", "move", "flat-thing", moved)
+    assert code == 0, err
+    assert "moved wiki:flat-thing -> wiki:emergence-case-studies/flat-thing" in out
+    assert not (wiki_dir(world) / "flat-thing.md").exists()
+    assert (wiki_dir(world) / "emergence-case-studies" / "flat-thing.v1.md").read_bytes() == v1_bytes
+    assert wiki_mod.shelf_page(moved)["opens"] == 2
+
+    # Archive check 10 days after open must NOT archive the moved page (survival preserved!).
+    recent_now = datetime.now(timezone.utc) + timedelta(days=10)
+    res = wiki_mod.archive_unused(now=recent_now, days=30)
+    assert moved not in res["archived_slugs"]
+
+    # Hand-moving a different page without `wiki move` also preserves opens and archive survival via header alias.
+    assert run(capsys, "wiki", "write", "hand-flat", "Hand Flat", "Body.")[0] == 0
+    assert run(capsys, "wiki", "hand-flat")[0] == 0
+    assert run(capsys, "wiki", "hand-flat")[0] == 0
+    dest = wiki_dir(world) / "hand-moved"
+    dest.mkdir()
+    (wiki_dir(world) / "hand-flat.md").rename(dest / "hand-flat.md")
+    (wiki_dir(world) / "hand-flat.v1.md").rename(dest / "hand-flat.v1.md")
+    assert wiki_mod.shelf_page("hand-moved/hand-flat")["opens"] == 2
+    assert "hand-moved/hand-flat" not in wiki_mod.archive_unused(now=recent_now, days=30)["archived_slugs"]
+
+
+def test_unlisted_off_grammar_files_are_reported_and_unreadable_folder_reports_read_error(world, capsys):
+    from orion.dig import wiki as wiki_mod
+
+    assert run(capsys, "wiki", "write", "legal/page", "Legal", "Ok.")[0] == 0
+    (wiki_dir(world) / "UpperFolder").mkdir()
+    (wiki_dir(world) / "UpperFolder" / "a.md").write_text("wiki:a v1 turn:t written:2026-12-28T01:00:00Z\nA\nBody.\n", encoding="utf-8")
+    (wiki_dir(world) / "under_score").mkdir()
+    (wiki_dir(world) / "under_score" / "b.md").write_text("wiki:b v1 turn:t written:2026-12-28T01:00:00Z\nB\nBody.\n", encoding="utf-8")
+    deep5 = wiki_dir(world) / "a" / "b" / "c" / "d"
+    deep5.mkdir(parents=True)
+    (deep5 / "e.md").write_text("wiki:e v1 turn:t written:2026-12-28T01:00:00Z\nE\nBody.\n", encoding="utf-8")
+
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert "3 file(s) under wiki/ skipped from listing" in out
+    assert wiki_mod.shelf_list()["unlisted_count"] == 3
+
+    # Unreadable nested folder reports unreadable, NOT "no wiki page".
+    locked = wiki_dir(world) / "legal"
+    locked.chmod(0o000)
+    try:
+        code, _, err = run(capsys, "wiki", "history", "legal/page")
+        assert code != 0 and "unreadable" in err and "no wiki page" not in err
+        code, _, err = run(capsys, "wiki", "legal/page")
+        assert code != 0 and "unreadable" in err and "no wiki page" not in err
+        assert wiki_mod.find_ref("legal/page@1") == ("page:legal/page@1", "could_not_check")
+    finally:
+        locked.chmod(0o755)

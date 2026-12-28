@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 SEG_PATTERN = r"[a-z0-9][a-z0-9-]{0,62}"
 MAX_DEPTH = 4
+GUARD_MAX_DEPTH = 16
 MAX_SLUG_LEN = 180
 SEG_RE = re.compile(SEG_PATTERN)
 SLUG_PATTERN = rf"{SEG_PATTERN}(?:/{SEG_PATTERN}){{0,{MAX_DEPTH - 1}}}"
@@ -39,10 +40,11 @@ FLAG_ENV = "ORION_DIG_WIKI_ENABLED"
 ARCHIVE_FLAG_ENV = "ORION_WIKI_ARCHIVE_ENABLED"
 ARCHIVE_DAYS_ENV = "ORION_WIKI_ARCHIVE_DAYS"
 # These are commands, so a page with one of these names (or under one as a top-level folder) could never be opened cleanly.
-RESERVED_SLUGS = frozenset({"write", "history", "skill", "worked", "find", "help"})
-# 'pending' is reserved for Swing 6 graduation reviews; 'versions' would collide with /api/wiki/<slug>/versions/<n>.
-RESERVED_TOP_FOLDERS = frozenset({"pending"})
-RESERVED_FOLDER_SEGMENTS = frozenset({"versions"})
+RESERVED_SLUGS = frozenset({"write", "history", "skill", "worked", "find", "move", "help"})
+# 'pending' is reserved at top level (both page and folder) for Swing 6 graduation reviews.
+# 'versions' is reserved in any segment so /api/wiki/<slug>/versions/<n> is never ambiguous.
+RESERVED_TOP_NAMES = frozenset({"pending"})
+RESERVED_SEGMENTS = frozenset({"versions"})
 # First in what an opened skill page prints when the turn that wrote it took in outside content. The harness looks for it
 # in every tool result (orion/harness/working_notes.py), so a turn that reads the page is marked too.
 MARKED_PAGE = "MARKED PAGE {}"
@@ -76,6 +78,8 @@ USAGE = (
     "            <slug> may include folders (up to 4 segments, e.g. notes/my-page)\n"
     "            --unchecked: show a skill page that has no known answer on outside content. It counts as outside content for this turn\n"
     '       wiki write <slug> "<title>" "<body>"\n'
+    "       wiki move <old-slug> <new-slug>\n"
+    "            move or rename a page and all its versions while keeping open, archive, and worked history\n"
     "       wiki history <slug> [<n>] [--unchecked]\n"
     '       wiki skill <slug> "<what it is for>" "<the steps>" [--worked]\n'
     "            keep a way of doing something. --worked: you did it this way in this turn and it worked\n"
@@ -180,11 +184,11 @@ def _check_slug(slug: str) -> str:
             f"slug must match [a-z0-9][a-z0-9-]{{0,62}} (optionally separated by /, up to {MAX_DEPTH} segments, max {MAX_SLUG_LEN} chars), got {slug!r}"
         )
     parts = slug.split("/")
-    if len(parts) > 1 and parts[0] in RESERVED_TOP_FOLDERS:
-        raise WikiError(f"{parts[0]!r} is a reserved wiki folder; use another folder")
-    for seg in parts[:-1]:
-        if seg in RESERVED_FOLDER_SEGMENTS:
-            raise WikiError(f"{seg!r} is a reserved wiki folder name; use another folder")
+    if parts[0] in RESERVED_TOP_NAMES:
+        raise WikiError(f"{parts[0]!r} is a reserved wiki name; use another name")
+    for seg in parts:
+        if seg in RESERVED_SEGMENTS:
+            raise WikiError(f"{seg!r} is a reserved wiki segment; use another name")
     return slug
 
 
@@ -197,10 +201,10 @@ def _check_folder(folder: str) -> str:
     parts = cleaned.split("/")
     if len(parts) >= MAX_DEPTH:
         raise WikiError(f"folder depth cannot exceed {MAX_DEPTH - 1} levels, got {folder!r}")
-    if parts[0] in RESERVED_TOP_FOLDERS:
+    if parts[0] in RESERVED_TOP_NAMES:
         raise WikiError(f"{parts[0]!r} is a reserved wiki folder; use another folder")
     for seg in parts:
-        if seg in RESERVED_FOLDER_SEGMENTS:
+        if seg in RESERVED_SEGMENTS:
             raise WikiError(f"{seg!r} is a reserved wiki folder name; use another folder")
     return cleaned
 
@@ -315,6 +319,21 @@ def _safe_folder_path(root: Path, folder: str) -> Path | None:
     return cur if cur.is_dir() else None
 
 
+def _check_ancestors_readable(root: Path, slug: str) -> None:
+    """Raise WikiError('wiki folder unreadable') if an existing ancestor folder along ``slug`` cannot be read/entered."""
+    if root.is_symlink():
+        raise WikiError("wiki folder unreadable")
+    if root.exists() and (not root.is_dir() or not os.access(root, os.R_OK | os.X_OK)):
+        raise WikiError("wiki folder unreadable")
+    cur = root
+    for seg in slug.split("/")[:-1]:
+        cur = cur / seg
+        if cur.is_symlink():
+            return
+        if cur.exists() and (not cur.is_dir() or not os.access(cur, os.R_OK | os.X_OK)):
+            raise WikiError("wiki folder unreadable")
+
+
 def _slug_from_path(root: Path, path: Path) -> str | None:
     try:
         rel = path.relative_to(root)
@@ -326,14 +345,15 @@ def _slug_from_path(root: Path, path: Path) -> str | None:
     leaf = CURRENT_NAME.fullmatch(parts[-1])
     if not leaf:
         return None
+    leaf_name = leaf.group(1)
     folder_parts = parts[:-1]
-    if folder_parts:
-        if folder_parts[0] in RESERVED_TOP_FOLDERS:
+    all_parts = (*folder_parts, leaf_name)
+    if all_parts[0] in RESERVED_TOP_NAMES:
+        return None
+    for seg in all_parts:
+        if seg in RESERVED_SEGMENTS or not SEG_RE.fullmatch(seg):
             return None
-        for seg in folder_parts:
-            if seg in RESERVED_FOLDER_SEGMENTS or not SEG_RE.fullmatch(seg):
-                return None
-    slug = "/".join((*folder_parts, leaf.group(1)))
+    slug = "/".join(all_parts)
     if len(slug) > MAX_SLUG_LEN or not SLUG_RE.fullmatch(slug):
         return None
     return slug
@@ -356,14 +376,56 @@ def _current_pages(root: Path) -> list[Path]:
             if path.is_dir():
                 if depth + 1 >= MAX_DEPTH:
                     continue
-                if depth == 0 and path.name in RESERVED_TOP_FOLDERS:
+                if depth == 0 and path.name in RESERVED_TOP_NAMES:
                     continue
-                if path.name in RESERVED_FOLDER_SEGMENTS or not SEG_RE.fullmatch(path.name):
+                if path.name in RESERVED_SEGMENTS or not SEG_RE.fullmatch(path.name):
                     continue
                 stack.append((path, depth + 1))
             elif path.is_file() and _slug_from_path(root, path) is not None:
                 out.append(path)
     return out
+
+
+def _unlisted_files(root: Path) -> list[str]:
+    """Regular non-dot .md files under ``wiki/`` (excluding ``pending/`` staging and valid .vN.md versions)
+    that cannot be listed because of off-grammar names, reserved segments, or depth > MAX_DEPTH.
+    They still stay inside ``guard_files()``; naming them here keeps listings honest."""
+    if not root.is_dir() or root.is_symlink():
+        return []
+    out: list[str] = []
+    stack: list[tuple[tuple[str, ...], Path]] = [((), root)]
+    while stack:
+        prefix, folder = stack.pop()
+        if len(prefix) > GUARD_MAX_DEPTH:
+            continue
+        try:
+            entries = sorted(folder.iterdir())
+        except OSError:
+            continue
+        for path in entries:
+            if path.name.startswith(".") or path.is_symlink():
+                continue
+            if path.is_dir():
+                if not prefix and path.name in RESERVED_TOP_NAMES:
+                    continue
+                stack.append(((*prefix, path.name), path))
+                continue
+            if not (path.is_file() and path.name.endswith(".md")):
+                continue
+            if _slug_from_path(root, path) is not None:
+                continue
+            # Valid .vN.md version files inside a valid folder belong to a listed page.
+            vm = VERSION_NAME.fullmatch(path.name)
+            if vm and len(prefix) < MAX_DEPTH:
+                cand_parts = (*prefix, vm.group(1))
+                if (
+                    cand_parts[0] not in RESERVED_TOP_NAMES
+                    and all(seg not in RESERVED_SEGMENTS and SEG_RE.fullmatch(seg) for seg in cand_parts)
+                    and len("/".join(cand_parts)) <= MAX_SLUG_LEN
+                ):
+                    continue
+            out.append("/".join((*prefix, path.name)))
+    return sorted(out)
 
 
 def _versions(root: Path, slug: str, *, raise_oserror: bool = False) -> list[tuple[int, Path]]:
@@ -372,13 +434,23 @@ def _versions(root: Path, slug: str, *, raise_oserror: bool = False) -> list[tup
         _check_slug(slug)
     except WikiError:
         return found
-    if not root.is_dir() or root.is_symlink():
+    if root.is_symlink():
+        if raise_oserror:
+            raise PermissionError(str(root))
+        return found
+    if not root.is_dir():
         return found
     parts = slug.split("/")
     folder = root
     for seg in parts[:-1]:
         folder = folder / seg
-        if folder.is_symlink() or not folder.is_dir():
+        if folder.is_symlink():
+            if raise_oserror:
+                raise PermissionError(str(folder))
+            return found
+        if not folder.exists():
+            return found
+        if not folder.is_dir():
             return found
     leaf = parts[-1]
     try:
@@ -517,16 +589,80 @@ def _not_read_line(rows: list[dict]) -> list[str]:
     return [f"The turn records could not be read just now, so {n} skill page{' has' if n == 1 else 's have'} no title here. That is not a mark."] if n else []
 
 
-def _worked(root: Path) -> dict[str, dict]:
-    """slug -> the newest line that says it worked."""
-    path = root / ".worked.jsonl"
-    last: dict[str, dict] = {}
-    if not path.is_file():
-        return last
-    for line in path.read_text(encoding="utf-8").splitlines():
+def _moves(root: Path) -> list[tuple[str, str, datetime | None]]:
+    """Ordered (from_slug, to_slug, moved_at) entries from wiki/.moves.jsonl."""
+    path = root / ".moves.jsonl"
+    out: list[tuple[str, str, datetime | None]] = []
+    if not path.is_file() or path.is_symlink():
+        return out
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
         try:
             row = json.loads(line)
-            last[str(row["slug"])] = {"version": int(row["version"]), "at": str(row["at"]), "turn_id": str(row["turn_id"])}
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        src = str(row.get("from") or "").strip()
+        dst = str(row.get("to") or "").strip()
+        if src and dst and src != dst:
+            out.append((src, dst, _parse_utc(row.get("moved_at"))))
+    return out
+
+
+def _hand_move_aliases(root: Path, pages: list[Path] | None = None) -> dict[str, str]:
+    """Infer ``hdr_slug -> disk_slug`` when a page was moved by hand and its old slug is no longer on disk."""
+    found = _current_pages(root) if pages is None else pages
+    disk_slugs = {s for p in found if (s := _slug_from_path(root, p))}
+    aliases: dict[str, str] = {}
+    for p in found:
+        disk_slug = _slug_from_path(root, p)
+        if not disk_slug:
+            continue
+        try:
+            hdr_slug = _parse_page_full(p.read_text(encoding="utf-8", errors="replace"))[0]
+        except (OSError, WikiError):
+            continue
+        if hdr_slug != disk_slug and hdr_slug not in disk_slugs and hdr_slug not in aliases:
+            aliases[hdr_slug] = disk_slug
+    return aliases
+
+
+def _resolve_slug_alias(
+    slug: str,
+    event_dt: datetime | None,
+    moves: list[tuple[str, str, datetime | None]],
+    hand_aliases: dict[str, str],
+) -> str:
+    """Follow recorded moves (for events at or before each move) and hand-move header aliases."""
+    cur = slug
+    for src, dst, moved_at in moves:
+        if cur == src and (event_dt is None or moved_at is None or event_dt <= moved_at):
+            cur = dst
+    seen = {cur}
+    while cur in hand_aliases and hand_aliases[cur] not in seen:
+        cur = hand_aliases[cur]
+        seen.add(cur)
+    return cur
+
+
+def _worked(root: Path, pages: list[Path] | None = None) -> dict[str, dict]:
+    """slug -> the newest line that says it worked (follows moves and hand-moves)."""
+    path = root / ".worked.jsonl"
+    last: dict[str, dict] = {}
+    if not path.is_file() or path.is_symlink():
+        return last
+    moves, hand = _moves(root), _hand_move_aliases(root, pages)
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                continue
+            raw_slug = str(row["slug"])
+            at = str(row["at"])
+            slug = _resolve_slug_alias(raw_slug, _parse_utc(at), moves, hand)
+            last[slug] = {"version": int(row["version"]), "at": at, "turn_id": str(row["turn_id"])}
         except (ValueError, KeyError, TypeError):
             continue
     return last
@@ -546,13 +682,19 @@ def _say_worked(root: Path, slug: str, version: int, tid: str) -> dict:
 
 
 def _opened_by(root: Path, slug: str, tid: str) -> list[int]:
-    """The versions this turn opened, oldest open first."""
+    """The versions this turn opened, oldest open first (follows moves)."""
     path = root / ".opens.jsonl"
     out = []
-    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+    if not path.is_file() or path.is_symlink():
+        return out
+    moves, hand = _moves(root), _hand_move_aliases(root)
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             row = json.loads(line)
-            if row["slug"] == slug and row["turn_id"] == tid:
+            if not isinstance(row, dict):
+                continue
+            resolved = _resolve_slug_alias(str(row["slug"]), _parse_utc(row.get("opened_at")), moves, hand)
+            if resolved == slug and row["turn_id"] == tid:
                 out.append(int(row["version"]))
         except (ValueError, KeyError, TypeError):
             continue
@@ -566,6 +708,7 @@ def worked(name: str, environ: dict | None = None) -> tuple[list[str], dict]:
     slug, at, n = name.partition("@")
     slug = _check_slug(slug)
     root = wiki_root(environ)
+    _check_ancestors_readable(root, slug)
     path = _safe_page_path(root, slug)
     if path is None or not path.is_file():
         raise WikiError(f"no wiki page {slug}")
@@ -637,11 +780,12 @@ def _row_line(row: dict) -> str:
     return f"{row['slug']}  {row['title']}  opens:{row['opens']}{skill}{' ARCHIVED' if row['archived'] else ''}{' STALE' if row['stale'] else ''}"
 
 
-def _open_counts(root: Path) -> dict[str, int]:
+def _open_counts(root: Path, pages: list[Path] | None = None) -> dict[str, int]:
     path = root / ".opens.jsonl"
     counts: dict[str, int] = {}
     if not path.is_file() or path.is_symlink():
         return counts
+    moves, hand = _moves(root), _hand_move_aliases(root, pages)
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
@@ -651,18 +795,20 @@ def _open_counts(root: Path) -> dict[str, int]:
             continue
         if not isinstance(row, dict):
             continue
-        slug = str(row.get("slug") or "")
-        if slug:
+        raw_slug = str(row.get("slug") or "")
+        if raw_slug:
+            slug = _resolve_slug_alias(raw_slug, _parse_utc(row.get("opened_at")), moves, hand)
             counts[slug] = counts.get(slug, 0) + 1
     return counts
 
 
-def _latest_turn_opens(root: Path) -> dict[str, datetime]:
-    """Latest Orion-turn open per slug (non-null, non-empty turn_id only). Drives Swing 3 archive survival."""
+def _latest_turn_opens(root: Path, pages: list[Path] | None = None) -> dict[str, datetime]:
+    """Latest Orion-turn open per slug (non-null, non-empty turn_id only; follows moves). Drives Swing 3 archive survival."""
     path = root / ".opens.jsonl"
     latest: dict[str, datetime] = {}
     if not path.is_file() or path.is_symlink():
         return latest
+    moves, hand = _moves(root), _hand_move_aliases(root, pages)
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
@@ -672,25 +818,27 @@ def _latest_turn_opens(root: Path) -> dict[str, datetime]:
             continue
         if not isinstance(row, dict):
             continue
-        slug = str(row.get("slug") or "").strip()
+        raw_slug = str(row.get("slug") or "").strip()
         tid = row.get("turn_id")
-        if not slug or not isinstance(tid, str) or not tid.strip():
+        if not raw_slug or not isinstance(tid, str) or not tid.strip():
             continue
         dt = _parse_utc(row.get("opened_at"))
         if dt is None:
             continue
+        slug = _resolve_slug_alias(raw_slug, dt, moves, hand)
         prev = latest.get(slug)
         if prev is None or dt > prev:
             latest[slug] = dt
     return latest
 
 
-def _statuses(root: Path) -> dict[str, dict]:
-    """Last status line per slug from wiki/.status.jsonl. Missing slugs default to draft."""
+def _statuses(root: Path, pages: list[Path] | None = None) -> dict[str, dict]:
+    """Last status line per slug from wiki/.status.jsonl (follows moves). Missing slugs default to draft."""
     path = root / ".status.jsonl"
     out: dict[str, dict] = {}
     if not path.is_file() or path.is_symlink():
         return out
+    moves, hand = _moves(root), _hand_move_aliases(root, pages)
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
@@ -700,9 +848,10 @@ def _statuses(root: Path) -> dict[str, dict]:
             continue
         if not isinstance(row, dict):
             continue
-        slug = str(row.get("slug") or "").strip()
+        raw_slug = str(row.get("slug") or "").strip()
         status = str(row.get("status") or "").strip()
-        if slug and status:
+        if raw_slug and status:
+            slug = _resolve_slug_alias(raw_slug, _parse_utc(row.get("at")), moves, hand)
             out[slug] = row
     return out
 
@@ -774,13 +923,14 @@ def _rows(environ: dict | None = None, marks: Optional[Marks] = None) -> list[di
     hashes = _denylist(environ)
     if hashes is None and root.is_dir() and _current_pages(root):
         raise WikiError("the personal-terms list could not be read, so wiki slugs cannot be checked")
-    counts = _open_counts(root)
+    cur_pages = _current_pages(root)
+    counts = _open_counts(root, cur_pages)
     stale = _stale_slugs(root, hashes)
-    statuses = _statuses(root)
-    pages = [_page_record(path, counts, stale, hashes, statuses, root=root) for path in _current_pages(root)]
+    statuses = _statuses(root, cur_pages)
+    pages = [_page_record(path, counts, stale, hashes, statuses, root=root) for path in cur_pages]
     pages.sort(key=lambda row: row["written_at"], reverse=True)
     skills = [row for row in pages if row["kind"] == "skill"]
-    said, verdicts = _worked(root), _verdicts({row["turn_id"] for row in skills}, tid, marks or turn_marks)
+    said, verdicts = _worked(root, cur_pages), _verdicts({row["turn_id"] for row in skills}, tid, marks or turn_marks)
     for row in skills:
         row["worked"] = _worked_words(said.get(row["slug"]), row["version"])
         row["verdict"] = verdicts[row["turn_id"]]
@@ -796,13 +946,18 @@ def list_pages(
     folder: str | None = None,
 ) -> tuple[list[str], dict]:
     all_pages = _rows(environ, marks)
+    root = wiki_root(environ)
     if folder is not None:
         folder = _check_folder(folder)
-        root = wiki_root(environ)
+        _check_ancestors_readable(root, f"{folder}/x")
         if _safe_folder_path(root, folder) is None:
             raise WikiError(f"no wiki folder {folder}")
         prefix = f"{folder}/"
         all_pages = [row for row in all_pages if row["slug"].startswith(prefix)]
+    unlisted = _unlisted_files(root)
+    if folder is not None:
+        prefix = f"{folder}/"
+        unlisted = [u for u in unlisted if u.startswith(prefix)]
     hidden_archived = sum(1 for row in all_pages if row["archived"]) if not include_archived else 0
     pages = all_pages if include_archived else [row for row in all_pages if not row["archived"]]
     scope = f" in {folder}/" if folder else ""
@@ -814,7 +969,12 @@ def list_pages(
     lines += _not_read_line(pages)
     if hidden_archived:
         lines.append(f"({hidden_archived} archived; pass --include-archived to show)")
-    payload: dict = {"pages": _for_file(pages, turn_id(environ)), "hidden_archived": hidden_archived}
+    if unlisted:
+        lines.append(
+            f"({len(unlisted)} file(s) under wiki/{f'{folder}/' if folder else ''} skipped from listing: "
+            f"off-grammar name or depth > {MAX_DEPTH}; still in mesh-edge guard)"
+        )
+    payload: dict = {"pages": _for_file(pages, turn_id(environ)), "hidden_archived": hidden_archived, "unlisted": unlisted}
     if folder is not None:
         payload["folder"] = folder
     return lines, payload
@@ -824,6 +984,7 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
     tid = _require_ready(environ)
     slug = _check_slug(slug)
     root = wiki_root(environ)
+    _check_ancestors_readable(root, slug)
     path = _safe_page_path(root, slug)
     if path is None or not path.is_file():
         raise WikiError(f"no wiki page {slug}")
@@ -899,6 +1060,7 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
         raise WikiError("personal-terms hit in a [[slug]] target (line link); rewrite without the private word. "
                         "The denylist is hashes, so the term itself is not named")
     root = wiki_root(environ)
+    _check_ancestors_readable(root, slug)
     with _lock(root):
         stale = _stale_slugs(root, hashes)
         if slug in stale:
@@ -915,7 +1077,10 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
             raise WikiError(f"wiki already holds {MAX_PAGES} pages; page {MAX_PAGES + 1} is refused")
         if exists and kind == "page" and _kind(target_path.read_text(encoding="utf-8")) == "skill":
             raise WikiError(f"{slug} is a skill page: keep a new version with `wiki skill`, or use another slug")
-        versions = _versions(root, slug)
+        try:
+            versions = _versions(root, slug, raise_oserror=True)
+        except OSError as exc:
+            raise WikiError("wiki folder unreadable") from exc
         next_n = (versions[-1][0] if versions else 0) + 1
         if next_n > MAX_VERSIONS:
             raise WikiError(f"wiki page {slug} already holds {MAX_VERSIONS} versions; version {MAX_VERSIONS + 1} is refused")
@@ -940,12 +1105,82 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
     )
 
 
+def move_page(old_slug: str, new_slug: str, environ: dict | None = None) -> tuple[list[str], dict]:
+    """Move or rename a scratch page and all its saved versions, recording ``.moves.jsonl`` so
+    open counts, archive survival, status, and worked verdicts stay attached to the moved page."""
+    tid = _require_ready(environ)
+    old_slug = _check_slug(old_slug)
+    new_slug = _check_slug(new_slug)
+    if old_slug == new_slug:
+        raise WikiError("old and new slugs are the same")
+    first_seg = new_slug.split("/", 1)[0]
+    if first_seg in RESERVED_SLUGS:
+        raise WikiError(f"{first_seg!r} is a wiki command, so a page under that name could never be opened; use another slug")
+    hashes = _denylist(environ)
+    if hashes is None:
+        raise WikiError("the personal-terms list could not be read, so the move is refused")
+    if _slug_hits(new_slug, hashes):
+        raise WikiError("personal-terms hit in slug (line slug); choose a slug without the private word. "
+                        "The denylist is hashes, so the term itself is not named")
+    root = wiki_root(environ)
+    _check_ancestors_readable(root, old_slug)
+    _check_ancestors_readable(root, new_slug)
+    with _lock(root):
+        stale = _stale_slugs(root, hashes)
+        if old_slug in stale:
+            raise WikiError(f"{old_slug} is STALE: write a fresh page under a new slug instead")
+        src_path = _safe_page_path(root, old_slug)
+        if src_path is None or not src_path.is_file():
+            raise WikiError(f"no wiki page {old_slug}")
+        dst_path = _safe_page_path(root, new_slug)
+        if dst_path is None:
+            raise WikiError(f"refusing symlinked path for {new_slug!r}")
+        if dst_path.exists():
+            raise WikiError(f"wiki page {new_slug} already exists; move never overwrites a page")
+        try:
+            src_versions = _versions(root, old_slug, raise_oserror=True)
+            dst_versions = _versions(root, new_slug, raise_oserror=True)
+        except OSError as exc:
+            raise WikiError("wiki folder unreadable") from exc
+        if dst_versions:
+            raise WikiError(f"wiki versions already exist at {new_slug}; move never overwrites versions")
+        _ensure_parent_folders(root, new_slug)
+        moved_versions = 0
+        for n, vsrc in src_versions:
+            vdst = _safe_page_path(root, new_slug, suffix=f".v{n}.md")
+            if vdst is None:
+                raise WikiError(f"refusing symlinked version path for {new_slug!r}")
+            os.replace(vsrc, vdst)
+            moved_versions += 1
+        os.replace(src_path, dst_path)
+        move_row = {"from": old_slug, "to": new_slug, "turn_id": tid, "moved_at": _utc_now()}
+        with (root / ".moves.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(move_row) + "\n")
+        # Clean up any now-empty folder(s) left behind inside wiki/ (never root itself).
+        cur = src_path.parent
+        while cur != root and cur.is_dir():
+            try:
+                cur.rmdir()
+            except OSError:
+                break
+            cur = cur.parent
+    return (
+        [f"moved wiki:{old_slug} -> wiki:{new_slug} ({moved_versions} version(s) kept)", f"full: {dst_path}"],
+        {"from": old_slug, "to": new_slug, "folder": _folder_of(new_slug), "versions_moved": moved_versions,
+         "path": str(dst_path), "move": move_row},
+    )
+
+
 def history(slug: str, version: int | None = None, environ: dict | None = None, marks: Optional[Marks] = None, *,
             unchecked: bool = False) -> tuple[list[str], dict]:
     tid = _require_ready(environ)
     slug = _check_slug(slug)
     root = wiki_root(environ)
-    versions = _versions(root, slug)
+    _check_ancestors_readable(root, slug)
+    try:
+        versions = _versions(root, slug, raise_oserror=True)
+    except OSError as exc:
+        raise WikiError("wiki folder unreadable") from exc
     if not versions:
         raise WikiError(f"no wiki page {slug}")
     hashes = _denylist(environ)
@@ -998,9 +1233,10 @@ def archive_unused(
     skipped_archived = 0
     archived_slugs: list[str] = []
     with _lock(root):
-        statuses = _statuses(root)
-        turn_opens = _latest_turn_opens(root)
-        for path in sorted(_current_pages(root)):
+        cur_pages = sorted(_current_pages(root))
+        statuses = _statuses(root, cur_pages)
+        turn_opens = _latest_turn_opens(root, cur_pages)
+        for path in cur_pages:
             slug = _slug_from_path(root, path)
             if not slug or slug.startswith("page:") or ":" in slug:
                 continue
@@ -1047,13 +1283,15 @@ def shelf_list(environ: dict | None = None) -> dict:
     """Swing 2 read-only Hub listing: metadata only, no bodies, never writes .opens.jsonl or .status.jsonl."""
     root = wiki_root(environ)
     if not _require_readable_shelf(root):
-        return {"pages": [], "folders": [], "wiki_dir_present": False}
+        return {"pages": [], "folders": [], "unlisted_count": 0, "wiki_dir_present": False}
     hashes = _denylist(environ)
-    counts = _open_counts(root)
+    cur_pages = _current_pages(root)
+    counts = _open_counts(root, cur_pages)
     stale = _stale_slugs(root, hashes)
-    statuses = _statuses(root)
+    statuses = _statuses(root, cur_pages)
+    unlisted = _unlisted_files(root)
     pages = []
-    for path in _current_pages(root):
+    for path in cur_pages:
         try:
             rec = _page_record(path, counts, stale, hashes, statuses, withhold_title=False, root=root)
         except (OSError, WikiError):
@@ -1072,7 +1310,7 @@ def shelf_list(environ: dict | None = None) -> dict:
         })
     pages.sort(key=lambda row: (row["updated_at"], row["slug"]), reverse=True)
     folders = sorted({row["folder"] for row in pages if row["folder"]})
-    return {"pages": pages, "folders": folders, "wiki_dir_present": True}
+    return {"pages": pages, "folders": folders, "unlisted_count": len(unlisted), "wiki_dir_present": True}
 
 
 def shelf_page(slug: str, environ: dict | None = None) -> dict:
@@ -1081,6 +1319,7 @@ def shelf_page(slug: str, environ: dict | None = None) -> dict:
     root = wiki_root(environ)
     if not _require_readable_shelf(root):
         raise FileNotFoundError(slug)
+    _check_ancestors_readable(root, slug)
     path = _safe_page_path(root, slug)
     if path is None or not path.is_file():
         raise FileNotFoundError(slug)
@@ -1095,7 +1334,11 @@ def shelf_page(slug: str, environ: dict | None = None) -> dict:
     hashes = _denylist(environ)
     status = str((statuses.get(slug) or {}).get("status") or "draft")
     versions = []
-    for n, vpath in _versions(root, slug):
+    try:
+        raw_versions = _versions(root, slug, raise_oserror=True)
+    except OSError as exc:
+        raise WikiError("wiki folder unreadable") from exc
+    for n, vpath in raw_versions:
         try:
             vst = vpath.stat()
             vtext = vpath.read_text(encoding="utf-8", errors="replace")
@@ -1133,6 +1376,7 @@ def shelf_version(slug: str, version: int, environ: dict | None = None) -> dict:
     root = wiki_root(environ)
     if not _require_readable_shelf(root):
         raise FileNotFoundError(f"{slug}.v{version}")
+    _check_ancestors_readable(root, slug)
     vpath = _safe_page_path(root, slug, suffix=f".v{version}.md")
     if vpath is None or not vpath.is_file():
         raise FileNotFoundError(f"{slug}.v{version}")
@@ -1178,6 +1422,11 @@ def run(args: list[str], environ: dict | None = None) -> tuple[str, list[str], d
             raise WikiError(USAGE)
         lines, payload = write_page(args[1], args[2], " ".join(args[3:]), environ)
         return _dig_stem("wiki", args[1]), lines, payload
+    if args[0] == "move":
+        if len(args) != 3:
+            raise WikiError(USAGE)
+        lines, payload = move_page(args[1], args[2], environ)
+        return _dig_stem("wiki-move", args[2]), lines, payload
     if args[0] == "skill":
         did_work = args[-1] == "--worked"
         words = args[1:-1] if did_work else args[1:]
@@ -1214,6 +1463,7 @@ def run(args: list[str], environ: dict | None = None) -> tuple[str, list[str], d
         if not unchecked and SLUG_RE.fullmatch(target):
             _require_ready(environ)
             root = wiki_root(environ)
+            _check_ancestors_readable(root, target)
             page_path = _safe_page_path(root, target)
             if (page_path is None or not page_path.is_file()) and _safe_folder_path(root, target) is not None:
                 lines, payload = list_pages(environ, folder=target)
@@ -1229,13 +1479,13 @@ def strip_metadata(text: str) -> str:
 
 
 def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> list[tuple[str, Path, tuple]]:
-    """(source id, path, stat signature) of every page and version the mesh-edge guard reads.
+    """(source id, path, stat signature) of every markdown page and version the mesh-edge guard reads.
 
-    Walks ``wiki/`` recursively (up to MAX_DEPTH) while skipping dot-entries and symlinks so
-    nested scratch pages and all their versions stay inside the private mesh-edge guard.
-    The signature changes on any write, chmod or replace, so a caller can tell that nothing moved
-    without reading a file. ``hold_unreadable`` is for Hub, the governor, and notify: an unreadable
-    folder raises WikiError('wiki folder unreadable'). Other writers skip and the caller logs.
+    Privacy wall: walks every non-dot, non-symlink subdirectory under ``wiki/`` (up to
+    ``GUARD_MAX_DEPTH``), including reserved staging dirs like ``pending/`` and any hand-placed
+    off-grammar folder or file names, so private markdown text under ``wiki/`` never silently
+    leaves the guard or escapes the file/byte cap. Symlinks and unreadable dirs raise
+    ``WikiError('wiki folder unreadable')`` when ``hold_unreadable=True``; other writers skip and log.
     """
     root = (home or dig_home()) / "wiki"
     found: list[tuple[str, Path, tuple]] = []
@@ -1258,17 +1508,20 @@ def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> l
             if path.name.startswith("."):
                 continue
             if path.is_symlink():
-                if CURRENT_NAME.fullmatch(path.name) or VERSION_NAME.fullmatch(path.name):
+                if path.name.endswith(".md"):
                     if hold_unreadable:
                         raise WikiError("wiki folder unreadable")
                     logger.warning("wiki_guard_file_skipped err=Symlink")
-                elif len(prefix) + 1 < MAX_DEPTH and SEG_RE.fullmatch(path.name):
+                else:
                     if hold_unreadable:
                         raise WikiError("wiki folder unreadable")
                     logger.warning("wiki_guard_dir_skipped err=Symlink")
                 continue
             if path.is_dir():
-                if len(prefix) + 1 >= MAX_DEPTH or not SEG_RE.fullmatch(path.name):
+                if len(prefix) + 1 >= GUARD_MAX_DEPTH:
+                    if hold_unreadable:
+                        raise WikiError("wiki folder unreadable")
+                    logger.warning("wiki_guard_dir_skipped err=MaxDepth")
                     continue
                 try:
                     if not os.access(path, os.R_OK | os.X_OK):
@@ -1281,9 +1534,7 @@ def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> l
                     continue
                 stack.append(((*prefix, path.name), sub_entries))
                 continue
-            current = CURRENT_NAME.fullmatch(path.name)
-            version = VERSION_NAME.fullmatch(path.name)
-            if not (current or version):
+            if not path.name.endswith(".md"):
                 continue
             try:
                 st = path.stat()
@@ -1294,9 +1545,17 @@ def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> l
                     raise WikiError("wiki folder unreadable") from exc
                 logger.warning("wiki_guard_file_skipped err=%s", type(exc).__name__)
                 continue
-            leaf = current.group(1) if current else version.group(1)
-            rel_slug = "/".join((*prefix, leaf))
-            source = f"wiki:{rel_slug}" if current else f"wiki:{rel_slug}:v{version.group(2)}"
+            current = CURRENT_NAME.fullmatch(path.name)
+            version = VERSION_NAME.fullmatch(path.name)
+            if current:
+                rel_slug = "/".join((*prefix, current.group(1)))
+                source = f"wiki:{rel_slug}"
+            elif version:
+                rel_slug = "/".join((*prefix, version.group(1)))
+                source = f"wiki:{rel_slug}:v{version.group(2)}"
+            else:
+                rel_slug = "/".join((*prefix, path.name[:-3]))
+                source = f"wiki:{rel_slug}"
             found.append((source, path, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)))
     found.sort(key=lambda item: item[0])
     return found

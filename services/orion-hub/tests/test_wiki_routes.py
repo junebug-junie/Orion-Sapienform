@@ -48,7 +48,7 @@ def test_empty_shelf_when_wiki_dir_absent_returns_empty_list(shelf):
     res = client.get("/api/wiki")
     assert res.status_code == 200
     body = res.json()
-    assert body == {"ok": True, "pages": [], "folders": [], "wiki_dir_present": False}
+    assert body == {"ok": True, "pages": [], "folders": [], "unlisted_count": 0, "wiki_dir_present": False}
     assert not (home / "wiki").exists()
 
 
@@ -157,7 +157,10 @@ def test_nested_folder_routes_list_page_versions_and_reject_reserved_or_symlinks
     res = client.get("/api/wiki/a/b/c/leaf/versions/1")
     assert res.status_code == 200 and res.json()["body"] == "Four segments deep."
 
+    assert client.get("/api/wiki/pending").status_code == 400
     assert client.get("/api/wiki/pending/secret").status_code == 400
+    assert client.get("/api/wiki/versions").status_code == 400
+    assert client.get("/api/wiki/notes/versions").status_code == 400
     assert client.get("/api/wiki/versions/secret").status_code == 400
     assert client.get("/api/wiki/a/versions/x").status_code == 422
     assert client.get("/api/wiki/a/b/c/d/too-deep").status_code == 400

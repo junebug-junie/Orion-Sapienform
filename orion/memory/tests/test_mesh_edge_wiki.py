@@ -459,3 +459,44 @@ def test_broken_symlink_at_wiki_root_holds_on_hub(tmp_path, monkeypatch):
     monkeypatch.setenv("SERVICE_NAME", "hub")
     with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
         _guard_with_wiki(monkeypatch, home)
+
+
+def test_off_grammar_deep_and_pending_folders_stay_inside_mesh_edge_guard_and_probe_logs_nested(tmp_path, monkeypatch, caplog):
+    home = tmp_path / "fcc"
+    repo = tmp_path / "repo"
+    deny = repo / "config" / "privacy" / "personal_terms.sha256"
+    deny.parent.mkdir(parents=True)
+    deny.write_text("0" * 64 + "\n", encoding="utf-8")
+    monkeypatch.setenv("ORION_DIG_NOW_ROOT", str(repo))
+
+    cases = [
+        ("UpperFolder/Draft_One.md", "The uppercase hand placed sentence stays inside the mesh edge guard."),
+        ("under_score/notes.md", "The underscore folder sentence stays inside the mesh edge guard."),
+        ("a/b/c/d/five-deep.md", "The five level deep draft sentence stays inside the mesh edge guard."),
+        ("pending/candidate.md", "The pending graduation staging sentence stays inside the mesh edge guard."),
+    ]
+    for rel, body in cases:
+        p = home / "wiki" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"wiki:x v1 turn:t written:2026-12-28T01:00:00Z\nT\n{body}\n", encoding="utf-8")
+
+    # Every hand-placed off-grammar, deep, and pending .md file is guarded and counted.
+    files = wiki_mod.guard_files(home, hold_unreadable=True)
+    assert len(files) == len(cases)
+    monkeypatch.setenv("ORION_DIG_HOME", str(home))
+    probe = mesh_edge.wiki_read_probe()
+    assert "readable=1" in probe and "files=4" in probe and "nested=4" in probe and "scan_ms=" in probe
+    assert "sample_nested=wiki:" in probe
+
+    old_t = time.time() - 10
+    for p in (home / "wiki").rglob("*.md"):
+        os.utime(p, (old_t, old_t))
+    with caplog.at_level(logging.INFO, logger="orion.memory.mesh_edge"):
+        guard = _guard_with_wiki(monkeypatch, home)
+        # Second call hits cached index and logs mesh_edge_wiki_scan with file count and scan_ms.
+        mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60)
+    for _rel, body in cases:
+        with pytest.raises(MeshEdgeLeak):
+            guard.check(f"Quote: {body}", surface="github")
+    assert any("mesh_edge_wiki_loaded" in r.getMessage() and "nested=4" in r.getMessage() and "scan_ms=" in r.getMessage() for r in caplog.records)
+    assert any("mesh_edge_wiki_scan" in r.getMessage() and "files=4" in r.getMessage() and "scan_ms=" in r.getMessage() for r in caplog.records)

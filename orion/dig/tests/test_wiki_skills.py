@@ -309,6 +309,9 @@ def test_nested_skill_page_works_with_refs_worked_and_outside_content_marks(worl
     assert f"unchecked_page:{nested}@2" in working_notes._marked_words(unchecked_line)
     assert working_notes._SHOWN_MARK.fullmatch(f"unchecked_page:{nested}@2")
 
+    # Drift guard: working_notes imports SLUG_PATTERN directly from orion.dig.wiki.
+    assert working_notes._WIKI_SLUG == wiki.SLUG_PATTERN
+
     # Traversal and reserved folders are rejected by names_skill and _versions.
     assert not wiki.names_skill("page:../skills/how-to-paint@1")
     assert not wiki.names_skill("page:pending/how-to-paint@1")
@@ -317,3 +320,8 @@ def test_nested_skill_page_works_with_refs_worked_and_outside_content_marks(worl
 
     code, out, err = run(capsys, "wiki", "worked", nested)
     assert code == 0 and f"page:{nested}@1 worked" in out
+
+    # Moving a skill page preserves its worked verdict.
+    moved = "art/how-to-paint"
+    assert run(capsys, "wiki", "move", nested, moved)[0] == 0
+    assert "last worked" in run(capsys, "wiki", moved)[1]

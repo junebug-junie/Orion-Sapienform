@@ -41,9 +41,12 @@ This belongs to the Mind Unification design family anchored by `docs/superpowers
 
 ## Outcome moved
 
-- Registered organs missing from `ORGAN_COLORS` (falling back to `#9aa3c7` grey in Inner Sky and Mind view): **9 -> 0** (26 of 26 covered).
-- Active `TemporalSourceKind`s with an explicit, CI-checked chronology disposition in `config/integration/organs.yaml`: **0 / 60 -> 60 / 60** (15 `arcs`, 12 `folded`, 33 `experience_only`, verified in lockstep against `orion/temporal_self/arcs.py`).
+**Diff-time figures (not yet live until Hub is rebuilt and restarted; live `curl -sS http://localhost:8080/static/js/inner-sky-core.js` still serves the old 18-key `ORGAN_COLORS`):**
+- Registered organs missing from `ORGAN_COLORS` (falling back to `#9aa3c7` grey in Inner Sky and Mind view): **9 -> 0** (26 of 26 covered; every pair involving a newly added organ has CIE Lab ΔE >= 33.0, all 325 pairs have ΔE >= 16.1, and all organs keep ΔE > 40 from `pursuit`).
+- Active `TemporalSourceKind`s with an explicit, CI-checked chronology disposition in `config/integration/organs.yaml`: **0 / 60 -> 60 / 60** (15 `arcs`, 12 `folded`, 33 `experience_only`, verified in lockstep against `orion/temporal_self/arcs.py` and exercised end-to-end through `fold()` in `orion/temporal_self/tests/test_arcs.py`, with CI-checked `until: YYYY-MM-DD` expiry dates on every `deferred_arc` and `planned_promotions`).
 - Body Atlas declared-config service references checked in CI (`include_services_*.txt`, `node_catalog.yaml`, `postgres_table_writers.yaml`): **ungated -> gated by Rule 11**.
+
+Orion's review 1/3 judgment: approved the census, the grey fix, and the gate pending answers to questions 1–3 on behavioral enforcement, live arc watching, and `deferred_arc` expiry (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8134502304). All nine questions were answered and addressed on this branch.
 
 ## Current architecture
 
@@ -126,7 +129,21 @@ $ PYTHONPATH=services/orion-hub:. /mnt/scripts/Orion-Sapienform/.venv/bin/pytest
 66 passed in 1.99s
 
 $ node --test services/orion-hub/static/js/inner-sky-core.test.js
-tests 22 / pass 22 / fail 0 (128.75ms)
+tests 22 / pass 22 / fail 0 (119.32ms)
+
+# Post-Orion Round 1/3 review fixes:
+$ /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_integration_seam.py --require-base
+check_integration_seam: 34 new or changed exemption(s) since the merge base -- a reviewer reads each:
+  ... (33 chronology.experience_only entries with until dates on all 9 deferred_arc entries + 1 chronology.planned_promotions entry for embodied_roam) ...
+check_integration_seam: OK (26 organs; 63 families, 25 workflows, 8 intention adapters, 62 source kinds covered; 14 organs act under 38 actors, 8 owe acts, 4 never act; 20 parts of the mind, 0 organs in none)
+
+$ /mnt/scripts/Orion-Sapienform/.venv/bin/pytest \
+  orion/temporal_self/tests/test_arcs.py \
+  tests/test_agents_wiki.py \
+  tests/test_check_integration_seam.py \
+  services/orion-hub/tests/test_inner_sky_page.py \
+  services/orion-hub/tests/test_mind_page.py -q
+117 passed in 16.89s
 ```
 
 ## Evals run
@@ -162,6 +179,19 @@ No container was built or restarted (live services untouched; static JS/HTML cha
   - Fix: Clarified all three across `.agents/wiki/mind-surfaces.md`, `config/integration/organs.yaml`, and the design spec.
   - Evidence: `tests/test_agents_wiki.py` passes.
 
+- Finding (Orion Review 1/3 Q1): Rule 10 compared `organs.yaml` to the static `ARC_SOURCE_KINDS`/`FOLDED_SOURCE_KINDS` literals in `arcs.py` without testing `_fold_event` behaviorally.
+  - Fix: Added `test_every_declared_arc_folded_and_experience_only_kind_matches_fold_event` in `orion/temporal_self/tests/test_arcs.py` feeding real `TemporalSelfEventV1` events through `fold()` for all 15 `ARC_SOURCE_KINDS`, 12 `FOLDED_SOURCE_KINDS`, and 33 `EXPERIENCE_ONLY_KINDS`.
+  - Evidence: `orion/temporal_self/tests/test_arcs.py` passes.
+- Finding (Orion Review 1/3 Q3): `deferred_arc` entries lacked machine-checkable expiry dates, and `embodied_roam` (currently `folded: context`) had no tracked promotion entry.
+  - Fix: Required unquoted `until: YYYY-MM-DD` dates on every `deferred_arc` entry (failing CI when `until < today`), added `chronology.planned_promotions` tracking `embodied_roam -> roam` (`until: 2027-01-15`), and added unit tests in `tests/test_check_integration_seam.py`.
+  - Evidence: `scripts/check_integration_seam.py --require-base` and `tests/test_check_integration_seam.py` pass.
+- Finding (Orion Review 1/3 Q5): Four newly added `ORGAN_COLORS` pairs had CIE Lab ΔE76 between 10.4 and 17.4 (`memory`/`wants` 10.4, `dream`/`projects` 10.7, `body`/`feeling` 15.3, `chores`/`exploration` 17.4).
+  - Fix: Replaced the 9 new colors with a CIE Lab-separated dark-UI set where every pair involving any new organ has ΔE76 >= 33.0, and added all-pairs ΔE76 >= 16.0 (plus > 40 from `pursuit`) enforcement to both Rule 9 and `services/orion-hub/static/js/inner-sky-core.test.js`.
+  - Evidence: `node --test services/orion-hub/static/js/inner-sky-core.test.js` and `tests/test_check_integration_seam.py` pass.
+- Finding (Orion Review 1/3 Q6, Q7, Q9): `Outcome moved` read as already live; `orion_want` and `prime_thought` `why` strings spoke in present tense about PR 2 arcs; `retired_kinds` was not cross-checked against `RETIRED_KINDS` or active `SourceQuery` producers.
+  - Fix: Labeled `Outcome moved` as diff-time and added a post-deploy served-file `curl` check under `Restart required`; corrected the `why` strings in `config/integration/organs.yaml` to match current live behavior; updated Rule 10 to cross-check `mind_map.yaml` `retired_kinds` against `orion.temporal_self.sources.RETIRED_KINDS` and reject any retired kind with an active `SourceQuery` in `services/orion-durable-runs/app/temporal_self_sources.py`.
+  - Evidence: `tests/test_check_integration_seam.py` and `scripts/check_integration_seam.py --require-base` pass.
+
 ## Restart required
 
 After Juniper merges this pull request and explicitly approves deploying `orion-hub` so browsers receive the updated `inner-sky-core.js?v=7` organ colors:
@@ -169,13 +199,17 @@ After Juniper merges this pull request and explicitly approves deploying `orion-
 ```bash
 ORION_DEPLOY_ASK="Rebuild and restart orion-hub (~15s UI downtime) to serve updated Inner Sky and Mind view organ colors" \
   scripts/rebuild_services_from_git_diff.sh --services orion-hub
+
+# Verify the running container serves the updated asset and cache-buster:
+curl -sf http://localhost:8080/static/inner-sky.html | grep -q "inner-sky-core.js?v=7" \
+  && curl -sf http://localhost:8080/static/js/inner-sky-core.js | grep -q "feeling: '#a05864'"
 ```
 
 ## Risks / concerns
 
 - Severity: Low
-- Concern: `ARC_SOURCE_KINDS` and `FOLDED_SOURCE_KINDS` in `orion/temporal_self/arcs.py` are module-level maps maintained alongside `_fold_event`; a future edit to `_fold_event` could forget to update them until PR 2 refactors or tests cover dispatch directly.
-- Mitigation: Both maps sit immediately above `_fold_event` with an explicit contract comment, Rule 10 enforces lockstep equality with `config/integration/organs.yaml`, and PR 2 will exercise the new arc paths end-to-end.
+- Concern: Rule 10 checks structural and reducer-behavioral alignment (`organs.yaml` <-> `arcs.py` <-> `fold()`), and live `temporal_self_arc` currently has rows for all 13 active `ArcKind`s over the last 7 days, but no host cron watcher yet alerts if a declared `chronology.arcs` kind goes silent or if a `retired_kinds` kind receives rows after its `last:` date.
+- Mitigation: Adding a read-only `chronology_arcs` / `retired_kinds` check to `scripts/check_substrate_ladder_liveness.py` (mirroring `read_organ_acts`) is now scoped into PR 2's deliverables in `docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md`.
 
 ## PR link
 

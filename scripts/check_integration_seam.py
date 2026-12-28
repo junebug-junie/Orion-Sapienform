@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import math
 import re
 import subprocess
 import sys
@@ -87,6 +88,7 @@ FAMILIES = "config/physiology/families.yaml"
 CHANNELS = "orion/bus/channels.yaml"
 INTENTION_SOURCES = "orion/prime/intention_sources"
 INNER_SKY_CORE = "services/orion-hub/static/js/inner-sky-core.js"
+TEMPORAL_SELF_SOURCES = "services/orion-durable-runs/app/temporal_self_sources.py"
 NODE_CATALOG = "config/biometrics/node_catalog.yaml"
 INCLUDE_SERVICES_GLOB = "mesh-utilities/common/include_services_*.txt"
 NOW_MODULE = "orion.temporal_self.now"
@@ -96,7 +98,10 @@ ACT_KEYS = ("acts", "exempt_acts", "owed_acts")
 FOLDED_ROLES = frozenset({"context", "constraint", "expectation"})
 EXPERIENCE_ONLY_CATEGORIES = frozenset({"standing_state", "point_receipt", "high_frequency", "telemetry", "deferred_arc"})
 FALLBACK_GREY_COLORS = frozenset({"#888888", "#9aa3c7"})
+MIN_PAIRWISE_DELTA_E = 16.0  # baseline floor across existing registered organs (painting <-> personality = 16.1)
+MIN_PURSUIT_DELTA_E = 40.0   # pursuit must stand clearly apart from every other organ (inner-sky-core.test.js)
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_SOURCE_QUERY_RE = re.compile(r"""SourceQuery\(\s*['"]([a-zA-Z0-9_]+)['"]""")
 FIX = f"Fix: register it under an organ in {REGISTRY}, or add an exemption with a reason there."
 
 
@@ -135,7 +140,10 @@ class Inputs:
     folded_source_kinds: Optional[Mapping[str, str]] = None
     experience_only_kinds: Optional[list[str]] = None
     retired_kinds: Optional[list[str]] = None
+    code_retired_kinds: Optional[list[str]] = None
+    source_query_kinds: Optional[list[str]] = None
     body_atlas_declared: Optional[Mapping[str, Any]] = None
+    today: date = field(default_factory=date.today)
 
 
 # --------------------------------------------------------------------------- gather (I/O)
@@ -174,6 +182,29 @@ def parse_organ_colors(text: str) -> dict[str, str]:
     for qkey, bkey, val in re.findall(r"""(?:['"]([a-zA-Z0-9_-]+)['"]|([a-zA-Z_][a-zA-Z0-9_-]*))\s*:\s*['"]([^'"]*)['"]""", m.group(1)):
         out[qkey or bkey] = val
     return out
+
+
+def _hex_to_lab(hex_color: str) -> tuple[float, float, float]:
+    """CIE Lab (D65) matching the perceptual distance test in inner-sky-core.test.js."""
+    rgb = [int(hex_color[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb)
+    x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089
+    fx, fy, fz = (t ** (1.0 / 3.0) if t > 0.008856 else 7.787 * t + 16.0 / 116.0 for t in (x, y, z))
+    return (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+
+
+def _delta_e(c1: str, c2: str) -> float:
+    a, b = _hex_to_lab(c1), _hex_to_lab(c2)
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def _source_query_kinds(root: Path) -> list[str]:
+    path = root / TEMPORAL_SELF_SOURCES
+    if not path.is_file():
+        return []
+    return sorted(set(_SOURCE_QUERY_RE.findall(path.read_text(encoding="utf-8"))))
 
 
 def _compose_services(root: Path) -> list[str]:
@@ -226,7 +257,7 @@ def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
     from orion.schemas.durable_run import DurableWorkflowV1
     from orion.schemas.temporal_self import ArcKind, TemporalSourceKind
     from orion.temporal_self.arcs import ARC_SOURCE_KINDS, FOLDED_SOURCE_KINDS
-    from orion.temporal_self.sources import EXPERIENCE_ONLY_KINDS
+    from orion.temporal_self.sources import EXPERIENCE_ONLY_KINDS, RETIRED_KINDS
 
     registry = yaml.safe_load((root / REGISTRY).read_text(encoding="utf-8")) or {}
     families = sorted(((yaml.safe_load((root / FAMILIES).read_text(encoding="utf-8")) or {}).get("families") or {}))
@@ -263,6 +294,8 @@ def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
                   folded_source_kinds=dict(FOLDED_SOURCE_KINDS),
                   experience_only_kinds=sorted(EXPERIENCE_ONLY_KINDS),
                   retired_kinds=sorted((mind_doc.get("retired_kinds") or {}).keys()),
+                  code_retired_kinds=sorted(RETIRED_KINDS),
+                  source_query_kinds=_source_query_kinds(root),
                   body_atlas_declared=_body_atlas_declared(root, writers_doc))
 
 
@@ -400,11 +433,13 @@ def _check_acts(inp: Inputs, organs: Mapping[str, Any]) -> list[str]:
 
 
 def _check_organ_colors(organs: Mapping[str, Any], colors: Mapping[str, str]) -> list[str]:
-    """Rule 9: every registered organ has a distinct non-grey #rrggbb color in ORGAN_COLORS (Inner Sky + Mind view)."""
+    """Rule 9: every registered organ has a distinct non-grey #rrggbb color in ORGAN_COLORS (Inner Sky + Mind view),
+    separated by at least MIN_PAIRWISE_DELTA_E in CIE Lab (and > MIN_PURSUIT_DELTA_E from pursuit)."""
     errs: list[str] = []
     if not colors:
         return [f"ORGAN_COLORS in {INNER_SKY_CORE} could not be parsed or is empty."]
     seen_hex: dict[str, str] = {}
+    valid_registered: list[tuple[str, str]] = []
     for organ in sorted(organs):
         val = colors.get(organ)
         if not val:
@@ -419,6 +454,14 @@ def _check_organ_colors(organs: Mapping[str, Any], colors: Mapping[str, str]) ->
                 errs.append(f"organ {organ!r} in ORGAN_COLORS ({INNER_SKY_CORE}) reuses color {val!r} already assigned to {seen_hex[norm]!r}; pick a distinct color.")
             else:
                 seen_hex[norm] = organ
+                valid_registered.append((organ, norm))
+    for i, (o1, c1) in enumerate(valid_registered):
+        for o2, c2 in valid_registered[i + 1:]:
+            de = _delta_e(c1, c2)
+            if "pursuit" in (o1, o2) and de <= MIN_PURSUIT_DELTA_E:
+                errs.append(f"ORGAN_COLORS ({INNER_SKY_CORE}): {o1!r} ({c1}) and {o2!r} ({c2}) are too close to pursuit (CIE Lab ΔE={de:.1f} <= {MIN_PURSUIT_DELTA_E:.0f}).")
+            elif de < MIN_PAIRWISE_DELTA_E:
+                errs.append(f"ORGAN_COLORS ({INNER_SKY_CORE}): {o1!r} ({c1}) and {o2!r} ({c2}) are too close (CIE Lab ΔE={de:.1f} < {MIN_PAIRWISE_DELTA_E:.1f}).")
     stale = sorted(set(colors) - set(organs) - {"unregistered"})
     for s in stale:
         errs.append(f"ORGAN_COLORS ({INNER_SKY_CORE}) names unknown organ {s!r}; remove it.")
@@ -466,6 +509,39 @@ def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
             errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has category {cat!r}; expected one of {', '.join(sorted(EXPERIENCE_ONLY_CATEGORIES))}.")
         if not _reason(entry.get("why")):
             errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has no why; say why it stays experience-only.")
+        if cat == "deferred_arc":
+            until = entry.get("until")
+            if type(until) is not date:
+                errs.append(f"chronology.experience_only.{kind} in {REGISTRY} is deferred_arc and needs until: YYYY-MM-DD (unquoted).")
+            elif until < inp.today:
+                errs.append(f"chronology.experience_only.{kind} in {REGISTRY} deferred_arc expired on {until.isoformat()}; promote it, reclassify it, or review and renew until.")
+    planned = chron.get("planned_promotions")
+    if planned is not None:
+        if not isinstance(planned, Mapping):
+            errs.append(f"{REGISTRY}: chronology.planned_promotions must be a map.")
+        else:
+            for kind, entry in sorted(planned.items()):
+                entry = entry if isinstance(entry, Mapping) else {}
+                if kind not in folded_map:
+                    errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} must name a kind currently in chronology.folded.")
+                if not _reason(entry.get("target_arc")):
+                    errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} needs a target_arc name.")
+                if not _reason(entry.get("why")):
+                    errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} needs a why.")
+                until = entry.get("until")
+                if type(until) is not date:
+                    errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} needs until: YYYY-MM-DD (unquoted).")
+                elif until < inp.today:
+                    errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} expired on {until.isoformat()}; promote it, remove it, or renew until.")
+    if inp.code_retired_kinds is not None:
+        code_ret = set(inp.code_retired_kinds)
+        for kind in sorted(retired - code_ret):
+            errs.append(f"retired kind {kind!r} in {mind_map.MAP} is not in orion.temporal_self.sources.RETIRED_KINDS; keep retired kinds in lockstep.")
+        for kind in sorted(code_ret - retired):
+            errs.append(f"retired kind {kind!r} in orion.temporal_self.sources.RETIRED_KINDS is not in {mind_map.MAP} retired_kinds.")
+    if inp.source_query_kinds is not None:
+        for kind in sorted(retired & set(inp.source_query_kinds)):
+            errs.append(f"retired kind {kind!r} still has an active SourceQuery in {TEMPORAL_SELF_SOURCES}; remove the producer before retiring it.")
     if inp.arc_source_kinds is not None:
         reg_arcs = {str(k): str(v) for k, v in arcs_map.items()}
         for kind in sorted(set(inp.arc_source_kinds) | set(reg_arcs)):
@@ -607,9 +683,17 @@ def new_exemptions(inp: Inputs) -> list[str]:
             if isinstance(exp, Mapping):
                 for kind, entry in exp.items():
                     if isinstance(entry, Mapping) and {"category", "why"} <= set(entry):
-                        out[f"chronology.experience_only.{kind}"] = f"[{entry['category']}] {entry['why']}"
+                        until_s = f" until {entry['until']}" if "until" in entry else ""
+                        out[f"chronology.experience_only.{kind}"] = f"[{entry['category']}{until_s}] {entry['why']}"
                     else:
                         out[f"chronology.experience_only.{kind}"] = str(entry)
+            planned = chron.get("planned_promotions")
+            if isinstance(planned, Mapping):
+                for kind, entry in planned.items():
+                    if isinstance(entry, Mapping) and {"target_arc", "until", "why"} <= set(entry):
+                        out[f"chronology.planned_promotions.{kind}"] = f"[-> {entry['target_arc']} until {entry['until']}] {entry['why']}"
+                    else:
+                        out[f"chronology.planned_promotions.{kind}"] = str(entry)
         return out
 
     if inp.base_registry is None:

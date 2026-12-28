@@ -34,7 +34,8 @@ def planted(real, **changes):
     # Rules 8-11 have their own dedicated tests below and in tests/test_mind_map.py.
     inp = replace(real, registry=copy.deepcopy(real.registry), notes=[], mind=None,
                   organ_colors=None, arc_kinds=None, arc_source_kinds=None, folded_source_kinds=None,
-                  experience_only_kinds=None, body_atlas_declared=None)
+                  experience_only_kinds=None, code_retired_kinds=None, source_query_kinds=None,
+                  body_atlas_declared=None)
     for k, v in changes.items():
         setattr(inp, k, v)
     if "repo_root" in changes:
@@ -407,52 +408,71 @@ def test_rule9_every_organ_has_a_valid_color_in_inner_sky_core(real):
     missing = {k: v for k, v in real.organ_colors.items() if k != "feeling"}
     errs = seam.check(planted(real, organ_colors=missing))
     assert len(errs) == 1 and "'feeling'" in errs[0] and "no color" in errs[0]
-    # Invalid hex, stale organ, duplicate hex, and fallback grey all fail
+    # Invalid hex, stale organ, duplicate hex, fallback grey, too-close pair, and too-close to pursuit all fail
     bad = {**real.organ_colors, "feeling": "coral", "ghost_organ": "#123456",
-           "chores": real.organ_colors["camera"].upper(), "wants": "#9aa3c7"}
+           "chores": real.organ_colors["camera"].upper(), "wants": "#9aa3c7",
+           "projects": "#3fa9fe", "rhythm": "#e63bfe"}
     errs = seam.check(planted(real, organ_colors=bad))
-    assert len(errs) == 4
     assert any("'feeling'" in e and "invalid color" in e for e in errs)
     assert any("unknown organ 'ghost_organ'" in e for e in errs)
     assert any("'chores'" in e and "reuses color" in e for e in errs)
     assert any("'wants'" in e and "fallback grey" in e for e in errs)
+    assert any("'projects'" in e and "too close (CIE Lab" in e for e in errs)
+    assert any("'rhythm'" in e and "too close to pursuit" in e for e in errs)
 
 
 def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(real):
     inp = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
                   folded_source_kinds=dict(real.folded_source_kinds),
                   experience_only_kinds=list(real.experience_only_kinds),
-                  retired_kinds=list(real.retired_kinds))
+                  retired_kinds=list(real.retired_kinds),
+                  code_retired_kinds=list(real.code_retired_kinds),
+                  source_query_kinds=list(real.source_query_kinds),
+                  today=date(2026, 12, 28))
     assert seam.check(inp) == []
     # Missing kind fails
     del inp.registry["chronology"]["experience_only"]["reading_turn"]
     errs = seam.check(inp)
     assert any("'reading_turn' has no chronology disposition" in e for e in errs)
     assert any("'reading_turn'" in e and "EXPERIENCE_ONLY_KINDS" in e for e in errs)
-    # Invalid category, empty why, bad ArcKind, double-bucket, and arcs.py mismatch all fail
+    # Invalid category, empty why, bad ArcKind, double-bucket, arcs.py mismatch, deferred expiry,
+    # planned_promotions validation, and retired_kinds escape hatch all fail
     inp2 = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
                    folded_source_kinds=dict(real.folded_source_kinds),
                    experience_only_kinds=list(real.experience_only_kinds),
-                   retired_kinds=list(real.retired_kinds))
+                   retired_kinds=list(real.retired_kinds),
+                   code_retired_kinds=["reverie_chain"],  # drift from mind_map retired_kinds
+                   source_query_kinds=list(real.source_query_kinds) + ["reverie_chain"],  # active producer on retired kind
+                   today=date(2027, 1, 20))  # past 2027-01-15 deadlines
     inp2.registry["chronology"]["experience_only"]["reading_turn"] = {"category": "bogus", "why": "  "}
+    inp2.registry["chronology"]["experience_only"]["feeling_transition"] = {"category": "deferred_arc", "why": "missing date"}
     inp2.registry["chronology"]["arcs"]["curiosity_run"] = "sleep"  # valid ArcKind, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["gpu_wait"] = "context"  # valid role, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["curiosity_run"] = "context"
+    inp2.registry["chronology"]["planned_promotions"]["not_folded"] = {"target_arc": "", "why": "", "until": "2027-01-15"}
     errs2 = seam.check(inp2)
     assert any("has category 'bogus'" in e for e in errs2)
     assert any("has no why" in e for e in errs2)
+    assert any("feeling_transition" in e and "needs until: YYYY-MM-DD" in e for e in errs2)
+    assert any("body_change_review" in e and "expired on 2027-01-15" in e for e in errs2)
+    assert any("planned_promotions.embodied_roam" in e and "expired on 2027-01-15" in e for e in errs2)
+    assert any("planned_promotions.not_folded" in e and "currently in chronology.folded" in e for e in errs2)
     assert any("chronology.arcs.curiosity_run" in e and "ARC_SOURCE_KINDS" in e for e in errs2)
     assert any("chronology.folded.gpu_wait" in e and "FOLDED_SOURCE_KINDS" in e for e in errs2)
     assert any("'curiosity_run' appears in multiple chronology buckets" in e for e in errs2)
+    assert any("expectation_verdict" in e and "RETIRED_KINDS" in e for e in errs2)
+    assert any("reverie_chain" in e and "active SourceQuery" in e for e in errs2)
     # Malformed experience_only list must not crash new_exemptions()
     bad_exp = planted(real, base_registry=copy.deepcopy(real.registry))
     bad_exp.registry["chronology"]["experience_only"] = ["not-a-map"]
     assert isinstance(seam.new_exemptions(bad_exp), list)
-    # New/changed experience_only entry surfaces in new_exemptions
+    # New/changed experience_only and planned_promotions entries surface in new_exemptions
     base = copy.deepcopy(real.registry)
     del base["chronology"]["experience_only"]["reading_turn"]
+    del base["chronology"]["planned_promotions"]["embodied_roam"]
     fresh = seam.new_exemptions(planted(real, base_registry=base))
     assert any(line.startswith("chronology.experience_only.reading_turn: [high_frequency]") for line in fresh)
+    assert any(line.startswith("chronology.planned_promotions.embodied_roam: [-> roam until 2027-01-15]") for line in fresh)
 
 
 def test_rule11_body_atlas_declared_services_exist_as_folders_or_compose_services(real, tmp_path):

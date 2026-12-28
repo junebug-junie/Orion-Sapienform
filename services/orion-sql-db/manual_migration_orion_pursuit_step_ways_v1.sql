@@ -8,5 +8,4 @@ ALTER TABLE orion_pursuit_step
     ADD COLUMN IF NOT EXISTS way_ref text;
 
 ALTER TABLE orion_pursuit_step
-    ADD COLUMN IF NOT EXISTS outcome text
-    CHECK (outcome IS NULL OR outcome IN ('worked', 'did_not', 'cannot_tell'));
+    ADD COLUMN IF NOT EXISTS outcome text;

@@ -262,7 +262,7 @@ def test_n64_select_tap_saves_without_breaking_chords_or_nes_snes():
     import json, re, shutil, subprocess
     import pytest
     js = (HUB / 'static/js/retro-panel.js').read_text()
-    assert "code=>runHotkey(code), activeSystem==='n64');" in js
+    assert "code=>runHotkey(code), !((SYSTEM_BUTTONS[activeSystem] ?? 509) & 4));" in js
     if not shutil.which('node'):
         pytest.skip('node not installed')
     body = re.search(r'function selectChord\(st, pad, m, now, fire, tapSaves=false\) \{.*?\n  \}', js, re.S).group(0)
@@ -286,3 +286,34 @@ console.log(JSON.stringify({{fired,seen}}));'''
     assert got['fired'] == ['F7', 'F10', 'F7']
     assert got['seen'][:-2] == [0] * (len(got['seen']) - 2)  # Select never pulses on N64
     assert got['seen'][-2:] == [0, 4]                        # NES/SNES still pulses Select on release
+
+
+def test_send_resets_chord_when_picture_is_stale_and_system_masks_match_server():
+    # Orion review 1/3 on PR #6005: verify send() actually calls resetChord(chord) when !live,
+    # and keep JS SYSTEM_BUTTONS tied to services/orion-retro/app/control.py.
+    import importlib.util, json, re, shutil, subprocess
+    import pytest
+    js = (HUB / 'static/js/retro-panel.js').read_text()
+    spec = importlib.util.spec_from_file_location('retro_control', HUB.parent / 'orion-retro/app/control.py')
+    control = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(control)
+    m = re.search(r'SYSTEM_BUTTONS = \{nes:(\d+), snes:(\d+), n64:(\d+)\}', js)
+    assert m, 'SYSTEM_BUTTONS literal not found'
+    assert tuple(int(g) for g in m.groups()) == (control.NES_MASK, control.SNES_MASK, control.N64_MASK)
+    if not shutil.which('node'):
+        pytest.skip('node not installed')
+    send_fn = re.search(r'function send\(\) \{.*?\n  \}', js, re.S).group(0)
+    probe = f'''{send_fn}
+const WebSocket={{OPEN:1}}, outstanding=new Map(), chord={{tag:'c'}};
+let lease={{port:0,lease:'t',epoch:1}}, sid='s1', generation='g1', seq=0, activeSystem='n64';
+let pictureReady=true, lastPictureAt=1000, now=1200, resets=0, sent=[];
+const performance={{now:()=>now}};
+const input={{readyState:1, bufferedAmount:0, send:s=>sent.push(JSON.parse(s))}};
+const resetChord=c=>{{if(c===chord)resets++;}}, mask=()=>1, sticks=()=>[0,0,0,0], transportLost=()=>{{}};
+send();                                                       // live: no reset, mask=1
+outstanding.clear(); pictureReady=false; send();              // no picture yet: resets chord, mask=0
+outstanding.clear(); pictureReady=true; now=2500; send();     // picture >1 s stale: resets chord, mask=0
+console.log(JSON.stringify({{resets, masks:sent.map(x=>x.mask)}}));'''
+    run = subprocess.run(['node', '-e', probe], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {'resets': 2, 'masks': [1, 0, 0]}

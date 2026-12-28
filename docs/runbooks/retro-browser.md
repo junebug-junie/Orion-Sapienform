@@ -90,7 +90,8 @@ Pad save and load: hold Select and press L2 to save (like F7), or R2 to load the
 Start), tapping Select alone saves on release, while Select + R2 still loads without saving. On
 NES and SNES, the pad's Select is held back until it is released, so a chord never pauses Zelda;
 Select pressed and released alone reaches the game as a 150 ms tap. The chords work only while
-the game is connected and has focus (or is fullscreen); one chord per Select hold.
+the game is connected and has focus, is fullscreen, or has the chat panel open; one chord per
+Select hold.
 Press any controller button once after connecting it: browsers only list a pad after input.
 Fullscreen play takes pad input without clicking the game first. A competing controller is refused until explicit
 Take this controller; the previous lease then becomes invalid. Focus loss, hidden

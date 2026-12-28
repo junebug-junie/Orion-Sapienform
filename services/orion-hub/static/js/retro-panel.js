@@ -124,7 +124,7 @@
     const pad = gamepad();
     if (pad && (document.activeElement===screen || document.fullscreenElement===stage || chatOpen))
       m |= selectChord(chord, pad, activeSystem==='n64'&&tribute64?tributeMask(pad):padMask(pad, activeSystem==='n64'),
-        performance.now(), code=>runHotkey(code), activeSystem==='n64');
+        performance.now(), code=>runHotkey(code), !((SYSTEM_BUTTONS[activeSystem] ?? 509) & 4));
     else resetChord(chord);
     m&=SYSTEM_BUTTONS[activeSystem] ?? 509; // each authority refuses buttons its console lacks
     if((m&48)===48)m&=~48;if((m&192)===192)m&=~192;return m;

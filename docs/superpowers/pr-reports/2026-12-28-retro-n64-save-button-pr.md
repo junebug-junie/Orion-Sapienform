@@ -25,14 +25,14 @@ This does not change NES or SNES games, does not bind the right grey button (`BT
 
 ## Summary
 
-- `selectChord` in `services/orion-hub/static/js/retro-panel.js` now accepts `tapSaves=false` (passed as `activeSystem==='n64'` from `mask()`). On N64, releasing Select without a chord fires `F7` (save) instead of pulsing libretro Select.
+- `selectChord` in `services/orion-hub/static/js/retro-panel.js` now accepts `tapSaves=false`, derived in `mask()` from `!((SYSTEM_BUTTONS[activeSystem] ?? 509) & 4)` (true whenever the running console has no Select bit, i.e. N64). On N64, releasing Select without a chord fires `F7` (save) instead of pulsing libretro Select.
 - `send()` now resets chord state when the picture is stale (`!live`), so a held Select across a picture stall cannot fire a stray save or tap on recovery.
 - Updated controller help text in `services/orion-hub/templates/retro.html`, runbook docs in `docs/runbooks/retro-browser.md`, and bumped the static asset cache-buster to `retro-panel.js?v=23` across the template, eval, and tests.
-- Added a Node-backed unit test covering N64 tap-to-save, `Select + R2` load without save, `Select + L2` single save, focus-loss reset, and explicit `tapSaves=false` NES/SNES pulse.
+- Added Node-backed unit tests covering N64 tap-to-save, `Select + R2` load without save, `Select + L2` single save, focus-loss reset, explicit `tapSaves=false` NES/SNES pulse, `send()` resetting the chord when `!live`, and a parity check tying `SYSTEM_BUTTONS` in `retro-panel.js` to `services/orion-retro/app/control.py`.
 
 ## Outcome moved
 
-One-button saving on N64 from the Tribute64's unused left grey button above Start (and from Select on any standard pad), verified against 17 GoldenEye and Majora's Mask evidence logs showing zero Select presses ever reached those games.
+One-button saving on N64 from the Tribute64's unused left grey button above Start (and from Select on any standard pad). Operator-local evidence logs (`~/.local/share/orion/retro/service/evidence/*.jsonl`, 17 GoldenEye and Majora's Mask sessions from 2026-11-17 to 2026-12-28) confirm no Select bit ever reached those games (which `SYSTEM_BUTTONS.n64` and `N64_MASK` already exclude).
 
 ## Current architecture
 
@@ -72,31 +72,39 @@ Hub Retro frontend static JS, template, runbook, eval asset check, and static te
 
 ```text
 node --check services/orion-hub/static/js/retro-panel.js -> ok
-/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest services/orion-hub/tests/retro -q -> 280 passed in 7.54s
+/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest services/orion-hub/tests/retro -q -> 281 passed
 git diff --check -> ok
 ```
 
 ## Evals run
 
 ```text
-None. This is a static frontend gamepad mapping change; the new Node-backed test runs the shipped selectChord and resetChord functions directly.
+CI runs services/orion-hub/evals/retro_play_panel.py in .github/workflows/retro-preflight.yml (service-container job), which verifies retro-panel.js?v=23 loads cleanly (passed). No automated eval drives the physical browser Gamepad API; the Node-backed tests exercise the shipped selectChord, resetChord, and send functions directly.
 ```
 
 ## Docker/build/smoke checks
 
 ```text
-Not run. Static file and template change served by orion-hub after merge and rebuild.
-Live check after deploy: open an N64 game on /retro (v=23), tap the Tribute64 left grey button above Start, confirm a save state is created and Select+R2 still loads without saving. UNVERIFIED until deployed and played.
+Not run locally (no live deploy before merge). Static file and template change served by orion-hub after merge and post-pull rebuild.
+Post-deploy acceptance check on carbon-x1 (UNVERIFIED until deployed):
+1. Open an N64 game on /retro (v=23) and record GET /api/retro/games/<game_id>/saves count.
+2. Tap the Tribute64 left grey button above Start once.
+3. Confirm the toast shows "Saved · played … · frame N", GET /api/retro/games/<game_id>/saves count increases by 1 (up to the 20-save cap), and the newest save's frame matches N.
+4. Confirm Select + right trigger loads the newest save without triggering a save on release.
+Rollback if needed: git revert of this PR restores v=22 across the template, eval, and tests.
 ```
 
 ## Review findings fixed
 
-- Finding (minor): `test_n64_select_tap_saves_without_breaking_chords_or_nes_snes` only called `selectChord` with `tapSaves=true`, leaving explicit `tapSaves=false` untested there.
+- Finding (minor, subagent review): `test_n64_select_tap_saves_without_breaking_chords_or_nes_snes` only called `selectChord` with `tapSaves=true`, leaving explicit `tapSaves=false` untested there.
   - Fix: added an explicit `tapSaves=false` Select tap step asserting bit 4 pulses and no save fires.
-  - Evidence: `pytest services/orion-hub/tests/retro -q` -> 280 passed.
-- Finding (minor, pre-existing): `send()` skipped `mask()` when `!live` without calling `resetChord(chord)`, so a Select held into a >1 s picture stall could fire on recovery.
+  - Evidence: `pytest services/orion-hub/tests/retro -q` -> 281 passed.
+- Finding (minor, subagent review): `send()` skipped `mask()` when `!live` without calling `resetChord(chord)`, so a Select held into a >1 s picture stall could fire on recovery.
   - Fix: added `if(!live)resetChord(chord);` in `send()`.
-  - Evidence: `node --check` and `pytest services/orion-hub/tests/retro -q` -> 280 passed.
+  - Evidence: `test_send_resets_chord_when_picture_is_stale_and_system_masks_match_server` verifies `resetChord` is called on `!pictureReady` and >1 s stale picture.
+- Finding (Orion review 1/3): `tapSaves` keyed off `activeSystem==='n64'` instead of bit 4, and `SYSTEM_BUTTONS` had no parity check against `control.py`; `send()` had no call-site test for `resetChord`; report overstated "non-destructive" saving and omitted the post-deploy acceptance check and CI eval.
+  - Fix: derived `tapSaves` from `!((SYSTEM_BUTTONS[activeSystem] ?? 509) & 4)`, added `test_send_resets_chord_when_picture_is_stale_and_system_masks_match_server`, updated runbook for `chatOpen`, and corrected the PR report.
+  - Evidence: `pytest services/orion-hub/tests/retro -q` -> 281 passed.
 
 ## Restart required
 
@@ -107,11 +115,11 @@ git pull   # after merge, from clean primary main (post-pull rebuilds orion-hub)
 ## Risks / concerns
 
 - Severity: low
-- Concern: any standard pad on N64 (not just Tribute64) will now save when Select is tapped alone.
-- Mitigation: N64 has no Select button, so no game uses it; saving is non-destructive (keeps up to 20 saves per game), and load stays behind the `Select + R2` chord.
+- Concern: an accidental tap of Select on N64 (on a Tribute64, the unlabelled left grey button above Start) creates a new save state, moving the "newest" pointer that `F10` / `Select + R2` restores and evicting the oldest save once a game reaches `save_max_per_game` (default 20, no pinning).
+- Mitigation: earlier saves remain selectable in the `#saves` dropdown (up to 20 per game), and load stays behind the two-button `Select + R2` chord. A quick tap (measured 80–130 ms on `carbon-x1`) is intentionally immediate rather than gated on a hold.
 - Concern: live physical-pad verification on `carbon-x1` in the browser is UNVERIFIED until deploy.
-- Mitigation: `BTN_SELECT` (code 314) was measured live on `carbon-x1` `/dev/input/event15`; Juniper can verify one tap on `/retro` after merge.
+- Mitigation: `BTN_SELECT` (code 314) and `BTN_MODE` (code 316) were measured live on `carbon-x1` `/dev/input/event15`; acceptance check above verifies one tap on `/retro` after merge.
 
 ## PR link
 
-Pending creation.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6005

@@ -124,7 +124,7 @@
     const pad = gamepad();
     if (pad && (document.activeElement===screen || document.fullscreenElement===stage || chatOpen))
       m |= selectChord(chord, pad, activeSystem==='n64'&&tribute64?tributeMask(pad):padMask(pad, activeSystem==='n64'),
-        performance.now(), code=>runHotkey(code));
+        performance.now(), code=>runHotkey(code), activeSystem==='n64');
     else resetChord(chord);
     m&=SYSTEM_BUTTONS[activeSystem] ?? 509; // each authority refuses buttons its console lacks
     if((m&48)===48)m&=~48;if((m&192)===192)m&=~192;return m;
@@ -142,13 +142,16 @@
     return v.map(x=>Math.round(Math.max(-1,Math.min(1,x))*32767));
   }
   // Pad Select + L2 saves, Select + R2 loads the newest save (the F7 / F10 hotkeys). Select is a
-  // game button (Zelda: pause and map), so the pad's Select is held back until it is released:
-  // used in a chord, the game never sees it; released alone, the game gets a 150 ms tap.
+  // game button on NES/SNES (Zelda: pause and map), so the pad's Select is held back until it is
+  // released: used in a chord, the game never sees it; released alone, NES/SNES gets a 150 ms tap.
+  // N64 has no Select button (on a Tribute64 this is the left grey button above Start, measured
+  // BTN_SELECT / code 314 on carbon-x1, 2026-12-28), so with tapSaves=true releasing Select alone
+  // saves (F7), while Select + R2 still loads without saving on release.
   const chord={held:false, chorded:false, pulseUntil:0, waitUp:false};
   // Focus or connection lost: forget the hold, and ignore a Select still down until it is
   // released, so coming back never taps a Select nobody pressed (review 2026-10-27).
   function resetChord(st) { st.waitUp=st.waitUp || st.held; st.held=false; st.chorded=false; st.pulseUntil=0; }
-  function selectChord(st, pad, m, now, fire) {
+  function selectChord(st, pad, m, now, fire, tapSaves=false) {
     const b=pad.buttons, sel=!!b[8]?.pressed;
     const l2=!!(b[6]?.pressed || b[6]?.value>.5), r2=!!(b[7]?.pressed || b[7]?.value>.5);
     m&=~4;
@@ -156,7 +159,7 @@
     if(sel){
       if(!st.held){st.held=true;st.chorded=false;}
       if((l2||r2) && !st.chorded){st.chorded=true;fire(l2?'F7':'F10');}
-    } else if(st.held){st.held=false;if(!st.chorded)st.pulseUntil=now+150;}
+    } else if(st.held){st.held=false;if(!st.chorded){if(tapSaves)fire('F7');else st.pulseUntil=now+150;}}
     if(now<st.pulseUntil)m|=4;
     return m;
   }
@@ -202,6 +205,7 @@
       transportLost('stall');return;
     }
     const live=pictureReady && performance.now()-lastPictureAt<=1000;
+    if(!live)resetChord(chord);
     const currentMask=live?mask():0, axes=activeSystem==='n64'?{axes:live?sticks():[0,0,0,0]}:{};
     outstanding.set(seq+1,performance.now());input.send(JSON.stringify({version:1,session_id:sid,generation,...lease,seq:++seq,mask:currentMask,...axes}));
   }

@@ -8,7 +8,7 @@ HUB = Path(__file__).resolve().parents[2]
 def test_template_has_play_panel_and_current_asset():
     html = (HUB / 'templates/retro.html').read_text()
     for marker in ('id="play"', 'id="atlas"', 'id="leisure"', 'id="zgoal"', 'id="zprediction"',
-                   'id="verdicts"', 'id="takeover"', '/static/js/retro-panel.js?v=22'):
+                   'id="verdicts"', 'id="takeover"', '/static/js/retro-panel.js?v=23'):
         assert marker in html, marker
 
 
@@ -113,7 +113,7 @@ def test_select_chords_save_and_load_and_never_leak_select_into_the_game():
     assert "fire(l2?'F7':'F10')" in js and 'function runHotkey(code)' in js
     if not shutil.which('node'):
         pytest.skip('node not installed')
-    body = re.search(r'function selectChord\(st, pad, m, now, fire\) \{.*?\n  \}', js, re.S).group(0)
+    body = re.search(r'function selectChord\(st, pad, m, now, fire, tapSaves=false\) \{.*?\n  \}', js, re.S).group(0)
     reset = re.search(r'function resetChord\(st\) \{.*?\}', js).group(0)
     probe = f'''{body}
 {reset}
@@ -253,3 +253,36 @@ console.log(JSON.stringify({on, off, snesX}));'''
     assert got['off'] == {'cDown': {'mask': 2, 'sticks': still}, 'b': {'mask': 256, 'sticks': still}}
     # The layout is N64 only: on SNES the Y button stays SNES X.
     assert got['snesX']['mask'] == 512
+
+
+def test_n64_select_tap_saves_without_breaking_chords_or_nes_snes():
+    # Juniper 2026-12-28: N64 has no Select button (on a Tribute64 it is the left grey button
+    # above Start, BTN_SELECT / code 314). A plain tap saves on N64; Select + R2 still loads
+    # without firing a save on release; Select + L2 saves once; focus loss mid-hold never saves.
+    import json, re, shutil, subprocess
+    import pytest
+    js = (HUB / 'static/js/retro-panel.js').read_text()
+    assert "code=>runHotkey(code), activeSystem==='n64');" in js
+    if not shutil.which('node'):
+        pytest.skip('node not installed')
+    body = re.search(r'function selectChord\(st, pad, m, now, fire, tapSaves=false\) \{.*?\n  \}', js, re.S).group(0)
+    reset = re.search(r'function resetChord\(st\) \{.*?\}', js).group(0)
+    probe = f'''{body}
+{reset}
+const pad=(...down)=>({{buttons:Array.from({{length:16}},(_,i)=>({{pressed:down.includes(i)}}))}});
+const SEL=8,L2=6,R2=7;
+const st={{held:false,chorded:false,pulseUntil:0,waitUp:false}}, fired=[], fire=c=>fired.push(c), seen=[];
+const step=(t,tap,...d)=>seen.push(selectChord(st,pad(...d),d.includes(SEL)?4:0,t,fire,tap)&4);
+step(0,true,SEL); step(50,true);                                          // N64 tap alone -> F7 once
+step(100,true);                                                           // no pulse or second save
+step(200,true,SEL); step(250,true,SEL,R2); step(300,true);                // Select+R2 -> F10 only, no F7 on release
+step(400,true,SEL); step(450,true,SEL,L2); step(500,true);                // Select+L2 -> F7 once, not twice
+step(600,true,SEL); resetChord(st); step(650,true,SEL); step(700,true);   // focus lost mid-hold -> no save
+step(800,false,SEL); step(850,false);                                     // explicit tapSaves=false -> Select tap, no save
+console.log(JSON.stringify({{fired,seen}}));'''
+    run = subprocess.run(['node', '-e', probe], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    got = json.loads(run.stdout)
+    assert got['fired'] == ['F7', 'F10', 'F7']
+    assert got['seen'][:-2] == [0] * (len(got['seen']) - 2)  # Select never pulses on N64
+    assert got['seen'][-2:] == [0, 4]                        # NES/SNES still pulses Select on release

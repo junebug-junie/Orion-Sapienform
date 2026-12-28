@@ -517,7 +517,9 @@ CHRONOLOGY_LIVENESS_KEY = "chronology_liveness"
 CHRONOLOGY_WINDOW_DAYS = 14
 # Arc kinds that only happen on faults, optional play/roam, or sporadic episodes: quiet 14d spells are
 # healthy unless their source events WERE written in temporal_self_event while temporal_self_arc got 0 rows.
-SPARSE_ARC_KINDS = frozenset({"faculty", "strain", "binding", "play", "street", "roam", "pursuit", "wonder"})
+SPARSE_ARC_KINDS = frozenset({"faculty", "strain", "binding", "play", "street", "roam", "pursuit"})
+# Arc kinds built from non-event streams (attention broadcast ticks), not a TemporalSourceKind in chronology.arcs.
+BUILTIN_ARC_KINDS = frozenset({"attention"})
 # Folded kinds that only happen on faults/deferrals/rare dream hypotheses: quiet 14d spells are healthy.
 SPARSE_FOLDED_KINDS = frozenset({"visual_deferral", "embodied_body_event", "dream_hypothesis"})
 CHRONOLOGY_ARCS_SQL = (
@@ -585,7 +587,6 @@ def evaluate_chronology_liveness(
     arcs_map = chron.get("arcs") if isinstance(chron.get("arcs"), Mapping) else {}
     folded_map = chron.get("folded") if isinstance(chron.get("folded"), Mapping) else {}
     unproven_arcs = chron.get("unproven_arcs") if isinstance(chron.get("unproven_arcs"), Mapping) else {}
-    unproven_folded = chron.get("unproven_folded") if isinstance(chron.get("unproven_folded"), Mapping) else {}
     exp_map = chron.get("experience_only") if isinstance(chron.get("experience_only"), Mapping) else {}
     planned = chron.get("planned_promotions") if isinstance(chron.get("planned_promotions"), Mapping) else {}
     retired = (mind_map.get("retired_kinds") if isinstance(mind_map, Mapping) else None) or {}
@@ -595,7 +596,7 @@ def evaluate_chronology_liveness(
     for skind, akind in arcs_map.items():
         sources_by_arc.setdefault(str(akind), []).append(str(skind))
 
-    expected_arcs = sorted({str(v) for v in arcs_map.values()} | ({"attention"} if arcs_map else set()))
+    expected_arcs = sorted({str(v) for v in arcs_map.values()} | (set(BUILTIN_ARC_KINDS) if arcs_map else set()))
     problems: list[ChronologyLivenessProblem] = []
     waiting_arcs: list[tuple[str, str]] = []
 
@@ -627,16 +628,11 @@ def evaluate_chronology_liveness(
     for fkind in sorted(str(k) for k in folded_map):
         if fkind in live_events:
             continue
-        entry = unproven_folded.get(fkind)
-        until = _day(entry, "until")
-        if until is not None and today <= until:
+        if fkind in SPARSE_FOLDED_KINDS:
             continue
-        if fkind in SPARSE_FOLDED_KINDS and until is None:
-            continue
-        late = f", and its unproven_folded date {until.isoformat()} has passed" if until else ""
         problems.append(ChronologyLivenessProblem(
             "folded_silent", fkind,
-            f"folded kind {fkind}: declared in chronology.folded but produced 0 temporal_self_event rows in {window_days}d{late}.",
+            f"folded kind {fkind}: declared in chronology.folded but produced 0 temporal_self_event rows in {window_days}d.",
         ))
 
     for rkind, entry in sorted(retired.items()):

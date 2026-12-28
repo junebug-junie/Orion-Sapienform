@@ -31,8 +31,8 @@ Row = Mapping[str, Any]
 # Street arcs are about the outside world (a passer-by, a ring): not a stretch of Orion's work either.
 # Faculty arcs (self-monitor patch 2) are days-long stretches of a track record, not a stretch of work.
 # Pursuit arcs are threads that span days: the turns inside them have arcs of their own.
-# Review, carry, roam, and wonder arcs are multi-round, long-horizon, or non-Athena stretches: no Athena body read.
-NO_BODY_KINDS = frozenset({"reverie", "company", "street", "faculty", "pursuit", "review", "carry", "roam", "wonder"})
+# Review, carry, and roam arcs are multi-round, long-horizon, or non-Athena stretches: no Athena body read.
+NO_BODY_KINDS = frozenset({"reverie", "company", "street", "faculty", "pursuit", "review", "carry", "roam"})
 POINT_ARC_PAD = timedelta(seconds=30)
 
 

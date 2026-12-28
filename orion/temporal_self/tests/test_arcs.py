@@ -469,11 +469,6 @@ def test_every_declared_arc_folded_and_experience_only_kind_matches_fold_event()
         "visual_run": [
             ev("visual_run", "vr1", at(0), ended=at(1), subject="vis:1", label="sketch", table="reverie_visual_attempt"),
         ],
-        "wonder_sitting": [
-            ev("wonder_sitting", "ws1", at(0), ended=at(3), subject="wonder_sitting:ws1",
-               label="a wonder sitting ended as stood", table="wonder_sitting",
-               payload={"outcome": "stood", "started": True}),
-        ],
     }
     assert set(arc_samples) == set(ARC_SOURCE_KINDS)
     for kind, expected_arc_kind in ARC_SOURCE_KINDS.items():
@@ -550,42 +545,56 @@ def test_roam_filters_human_or_rejected_drives_and_falls_back_when_toggle_off():
     assert {i.event_id for i in s_off.context_buffer} == {"embodied_action:a1", "embodied_roam:rm1"}
 
 
-def test_carry_skips_bare_offered_chores_and_never_emits_stuck_warning_on_72h_intention():
-    offered = ev("chore", "2026-10-09:99:offered", at(0), subject="chore:99", verdict="offered",
-                 label="offered issue #99", table="hub", payload={"issue": 99, "verdict": "offered"})
-    taken = ev("chore", "2026-10-09:99:taken", at(5), subject="chore:99", verdict="taken",
-               label="took issue #99", table="hub", payload={"issue": 99, "verdict": "taken"})
-    done = ev("chore", "2026-10-09:99:done", at(20), subject="chore:99", verdict="done",
-              label="finished issue #99", table="hub", payload={"issue": 99, "verdict": "done"})
-    long_intent = ev("intention_close", "ic72", at(-72 * 60), ended=at(10), subject="intention:c72",
-                     verdict="not_produced", label="intention expired", table="grammar_acts",
+def test_carry_uses_verdict_allowlist_canonicalizes_legacy_subjects_and_avoids_stuck_warning():
+    # Allowlist: offered, refused, verify_offered, verify_refused, nothing_to_fix, unclear, still_broken, blocked are skipped.
+    skipped = [
+        ev("chore", "2026-10-09:99:offered", at(0), subject="orion:chores", verdict="offered",
+           label="offered issue #99", table="hub", payload={"issue": 99, "verdict": "offered"}),
+        ev("chore", "2026-10-09:98:refused", at(1), subject="orion:chores", verdict="refused",
+           label="refused issue #98", table="hub", payload={"issue": 98, "verdict": "refused"}),
+        ev("letter_chore", "2026-10-09:refused", at(2), subject="orion:letter_chore", verdict="refused",
+           label="said no to 2026-10-09", table="hub", payload={"day": "2026-10-09", "verdict": "refused"}),
+        ev("letter_chore", "2026-10-09:nothing_to_fix", at(3), subject="orion:letter_chore", verdict="nothing_to_fix",
+           label="found nothing to fix", table="hub", payload={"day": "2026-10-09", "verdict": "nothing_to_fix"}),
+        ev("letter_chore", "2026-10-09:unclear", at(4), subject="orion:letter_chore", verdict="unclear",
+           label="ended unclear", table="hub", payload={"day": "2026-10-09", "verdict": "unclear"}),
+        ev("letter_chore", "2026-10-09:still_broken", at(5), subject="orion:letter_chore", verdict="still_broken",
+           label="did not fix it", table="hub", payload={"day": "2026-10-09", "verdict": "still_broken"}),
+    ]
+    assert arcs_of(fold(initial_state(), events=skipped, cfg=CFG), "carry") == []
+
+    # Legacy subject_ref='orion:chores' / 'orion:letter_chore' / NULL canonicalize to per-issue / per-day / per-intention
+    # subjects so historical rows never collapse into one carry arc.
+    taken_99 = ev("chore", "2026-10-09:99:taken", at(5), subject="orion:chores", verdict="taken",
+                  label="took issue #99", table="hub", payload={"issue": 99, "verdict": "taken"})
+    done_99 = ev("chore", "2026-10-09:99:done", at(20), subject="chore:99", verdict="done",
+                 label="finished issue #99", table="hub", payload={"issue": 99, "verdict": "done"})
+    taken_100 = ev("chore", "2026-10-09:100:taken", at(6), subject="orion:chores", verdict="taken",
+                   label="took issue #100", table="hub", payload={"issue": 100, "verdict": "taken"})
+    long_intent = ev("intention_close", "ic72", at(-72 * 60), ended=at(10), subject=None,
+                     verdict="produced", label="carried intention", table="grammar_acts",
                      payload={"concern_id": "c72"})
-    s = fold(initial_state(), events=[offered, taken, done, long_intent], cfg=CFG)
+    s = fold(initial_state(), events=skipped + [taken_99, done_99, taken_100, long_intent], cfg=CFG)
     carries = arcs_of(s, "carry")
-    assert len(carries) == 2
+    assert sorted(a.subject_ref for a in carries) == ["chore:100", "chore:99", "intention:c72"]
     chore_arc = next(a for a in carries if a.subject_ref == "chore:99")
     assert chore_arc.attention_returns == 1 and chore_arc.subject_label == "finished issue #99"
     intent_arc = next(a for a in carries if a.subject_ref == "intention:c72")
     assert intent_arc.warnings == []  # 72 h take-act horizon must not trigger 4 h stuck-segment warning
 
 
-def test_wonder_skips_unstarted_sittings_and_expectation_result_skips_act_linked():
-    unstarted = ev("wonder_sitting", "ws_skip", at(0), ended=at(1), subject="wonder_sitting:ws_skip",
-                   label="gave up waiting", table="wonder_sitting", payload={"outcome": "gave_up_waiting", "started": False})
-    started = ev("wonder_sitting", "ws_ok", at(2), ended=at(5), subject="wonder_sitting:ws_ok",
-                 label="wonder sitting stood", table="wonder_sitting", payload={"outcome": "stood", "started": True})
+def test_expectation_result_skips_act_linked_and_toggle_off_stops_folding():
     act_exp = ev("expectation_result", "er_act", at(3), verdict="happened", table="mind_expectation_result",
                  payload={"act_id": "act-123"})
     standalone_exp = ev("expectation_result", "er_ok", at(4), verdict="did_not_happen", table="mind_expectation_result",
                         payload={"act_id": None, "opened_at": at(0).isoformat()})
-    s = fold(initial_state(), events=[unstarted, started, act_exp, standalone_exp], cfg=CFG)
-    assert [a.subject_ref for a in arcs_of(s, "wonder")] == ["wonder_sitting:ws_ok"]
+    s = fold(initial_state(), events=[act_exp, standalone_exp], cfg=CFG)
     assert list(s.expectations.keys()) == ["expectation_result:er_ok"]
     assert s.self_change_event_ids == []  # never graded by _upheld() in temporal_core.py
 
-    # Toggle off stops wonder and expectation_result folding cleanly.
-    s_off = fold(initial_state(), events=[started, standalone_exp], cfg=ReducerConfig(expanded_arcs_enabled=False))
-    assert arcs_of(s_off, "wonder") == [] and s_off.expectations == {}
+    # Toggle off stops expectation_result folding cleanly.
+    s_off = fold(initial_state(), events=[standalone_exp], cfg=ReducerConfig(expanded_arcs_enabled=False))
+    assert s_off.expectations == {}
 
 
 def test_frame_previous_kinds_and_recent_arcs_review_carry_caps():
@@ -595,7 +604,7 @@ def test_frame_previous_kinds_and_recent_arcs_review_carry_caps():
     from orion.temporal_self.recent_arcs import project_recent_arcs
 
     assert "roam" in PREVIOUS_KINDS
-    for excluded in ("review", "pursuit", "carry", "wonder"):
+    for excluded in ("review", "pursuit", "carry"):
         assert excluded not in PREVIOUS_KINDS
 
     reviews = [
@@ -615,7 +624,7 @@ def test_frame_previous_kinds_and_recent_arcs_review_carry_caps():
 
     s = advance_clock(s, at(24 * 60), CFG)
     blk = render_closed_day_block(s.pending_closed_days[0])
-    assert "PR reviews (6 today, latest 3):" in blk.text and "Car roams (1):" in blk.text
+    assert "PR reviews (6 today, latest 2):" in blk.text and "Car roams (1):" in blk.text
     # Citation truth recognizes the new renderer templates
     from orion.temporal_self.citation_truth import ArcFacts
 
@@ -693,18 +702,7 @@ def test_review_fixes_verify_offered_overlap_dwell_citation_truth_day_block_and_
     tight_blk = render_closed_day_block(s_blk.pending_closed_days[0], max_chars=380)
     assert "Track record:" in tight_blk.text and "PR reviews" not in tight_blk.text
 
-    # Finding #11: direct adapter coverage for wonder_sitting, chore, and letter_chore subject_ref + started flag.
-    ws_unstarted = sources.wonder_sitting({
-        "sitting_id": "ws1", "outcome": "gave_up_waiting", "queued_at": at(0), "started_at": None, "finished_at": at(1),
-    })
-    assert ws_unstarted is not None and ws_unstarted.subject_ref == "wonder_sitting:ws1"
-    assert ws_unstarted.payload["started"] is False and ws_unstarted.occurred_at == at(1)
-    ws_started = sources.wonder_sitting({
-        "sitting_id": "ws2", "outcome": "stood", "queued_at": at(0), "started_at": at(2), "finished_at": at(5),
-    })
-    assert ws_started is not None and ws_started.payload["started"] is True
-    assert ws_started.occurred_at == at(2) and ws_started.ended_at == at(5)
-
+    # Finding #11: direct adapter coverage for chore and letter_chore canonical subject_ref.
     ch_ev = sources.chore({
         "event_id": "chore:2026-10-09:42:taken", "occurred_at": at(1), "label": "took issue #42",
         "payload_json": {"issue": 42, "verdict": "taken", "day": "2026-10-09"},

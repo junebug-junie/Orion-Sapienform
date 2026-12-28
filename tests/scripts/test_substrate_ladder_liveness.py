@@ -353,7 +353,7 @@ def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issu
                 "curiosity_run": "curiosity",
                 "faculty_status_changed": "faculty",
                 "street_event": "street",
-                "wonder_sitting": "wonder",
+                "embodied_roam": "roam",
             },
             "folded": {
                 "gpu_wait": "constraint",
@@ -361,7 +361,7 @@ def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issu
                 "visual_deferral": "constraint",
             },
             "unproven_arcs": {
-                "wonder": {"since": date(2026, 12, 28), "until": date(2027, 2, 28), "why": "0 rows so far"},
+                "roam": {"since": date(2026, 12, 28), "until": date(2027, 1, 31), "why": "0 rows so far"},
             },
             "experience_only": {
                 "feeling_transition": {
@@ -376,7 +376,7 @@ def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issu
     arcs = [("attention", 10, _SEEN), ("curiosity", 5, _SEEN), ("street", 1, _SEEN)]
     evs = [("gpu_wait", 50, _SEEN), ("expectation_result", 3, _SEEN)]
     ok = ll.evaluate_chronology_liveness(arcs, evs, reg, mm, date(2026, 12, 28), open_issues={5625: True})
-    assert not ok.red and ok.waiting_arcs == (("wonder", "2027-02-28"),) and ok.live_arcs == 3 and ok.live_folded == 2
+    assert not ok.red and ok.waiting_arcs == (("roam", "2027-01-31"),) and ok.live_arcs == 3 and ok.live_folded == 2
     # Continuous kind silent (curiosity), sparse kind whose source event landed with 0 arcs (street),
     # non-sparse folded kind silent (expectation_result), retired kind resurfacing, expired unproven arc,
     # and closed issue all alert — while quiet sparse faculty + visual_deferral still do NOT false-alert.
@@ -387,8 +387,8 @@ def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issu
     )
     assert sorted(bad.red_keys()) == [
         "chronology_liveness:arc_silent:curiosity",
+        "chronology_liveness:arc_silent:roam",
         "chronology_liveness:arc_silent:street",
-        "chronology_liveness:arc_silent:wonder",
         "chronology_liveness:folded_silent:expectation_result",
         "chronology_liveness:issue_closed:feeling_transition",
         "chronology_liveness:retired_seen:reverie_chain",
@@ -480,6 +480,50 @@ def test_the_report_runs_the_organ_acts_read(monkeypatch, fail):
         assert report.organ_acts is None and any(c.startswith("organ_acts:") for c in report.cannot_check)
     else:
         assert "organ_acts:unowned:mystery" in report.red_keys() and report.cannot_check == []
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_the_report_runs_the_chronology_liveness_read(monkeypatch, fail):
+    """End-to-end build_report -> read_chronology_liveness: runs real SQL strings through the cursor
+    (stubbing only gh network calls) and confirms a DB failure lands in cannot_check, never silent green."""
+    cli = _load_cli()
+
+    class _ChronCursor(_AbsenceCursor):
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            if self.fail and "temporal_self_arc" in sql:
+                raise RuntimeError("permission denied for table temporal_self_arc")
+
+        def fetchall(self):
+            last_sql = self.executed[-1][0] if self.executed else ""
+            if "temporal_self_arc" in last_sql:
+                return [("attention", 10, _SEEN)]
+            if "temporal_self_event" in last_sql:
+                return [("gpu_wait", 10, _SEEN)]
+            return []
+
+        def fetchone(self):
+            return (0, 0, None)
+
+    cur = _ChronCursor(fail=fail)
+    conn = SimpleNamespace(cursor=lambda: cur, set_session=lambda **kw: None, close=lambda: None)
+    monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
+    monkeypatch.setattr(cli, "read_freshness", lambda *a: ({}, []))
+    monkeypatch.setattr(cli, "read_alarm_pe_absence", lambda *a: (None, []))
+    monkeypatch.setattr(cli, "read_organ_acts", lambda *a: (None, []))
+    monkeypatch.setattr(cli, "read_detection_rates", lambda *a: ([], []))
+    monkeypatch.setattr(cli, "_check_github_issues_open", lambda nums, repo: ({n: True for n in nums}, []))
+    report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
+    sqls = [s for s, _ in cur.executed]
+    assert ll.CHRONOLOGY_ARCS_SQL in sqls
+    if fail:
+        assert report.chronology_liveness is None
+        assert any(c.startswith("chronology_liveness: RuntimeError:") for c in report.cannot_check)
+    else:
+        assert ll.CHRONOLOGY_EVENTS_SQL in sqls
+        assert report.chronology_liveness is not None
+        assert "chronology_liveness:arc_silent:curiosity" in report.red_keys()
+        assert report.cannot_check == []
 
 
 # ----------------------------------------------------------------- freshness

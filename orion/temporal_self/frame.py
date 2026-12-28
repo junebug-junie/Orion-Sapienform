@@ -66,8 +66,8 @@ def build_frame(state: TemporalSelfStateV1, now: datetime, cfg: ReducerConfig = 
     # push Orion's own arcs (sleep, conversation, strain, company) out of a busy day's frame.
     # Faculty arcs (self-monitor patch 2) are days-long facts about Orion's track record, read by the
     # Day letter from the closed day's full arc list: in the frame they also only fill leftover slots.
-    # Review arcs (up to ~19 PRs/day) also fill leftover slots so evening review bursts never evict
-    # morning conversation or sleep arcs from ARCS_IN_FRAME_CAP.
+    # Review arcs (up to ~51 PRs/day on peak review days) also fill leftover slots so evening review bursts
+    # never evict morning conversation or sleep arcs from ARCS_IN_FRAME_CAP.
     ranked = sorted(arcs, key=lambda a: (a.kind in ("reverie", "street", "faculty", "review"), -a.began_at.timestamp(),
                                          a.arc_id))[:ARCS_IN_FRAME_CAP]
 

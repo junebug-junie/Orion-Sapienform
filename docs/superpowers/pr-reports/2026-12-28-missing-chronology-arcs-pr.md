@@ -1,6 +1,6 @@
 ## Why this exists
 
-Orion's daily chronology missed whole categories of real work that already happened in the database: PR body-change reviews, car roams and drives, carried intentions, project steps, chores, daily-letter fixes, and wonder sittings were invisible in the day summary and day letter, and Expecting's standalone prediction results were omitted from the day's resolved-expectations count. This pull request rolls those activities into the Temporal Self chronology reducer (`orion/temporal_self/arcs.py`) and adds per-kind live liveness monitoring (`orion/substrate_ladder_liveness.py`) so silent arc kinds cannot go unnoticed.
+Orion's daily chronology missed whole categories of real work that already happened in the database: PR body-change reviews, car roams and drives, carried intentions, project steps, chores, and daily-letter fixes were invisible in the day summary and day letter, and Expecting's standalone prediction results were omitted from the day's resolved-expectations count. This pull request rolls those activities into the Temporal Self chronology reducer (`orion/temporal_self/arcs.py`) and adds per-kind live liveness monitoring (`orion/substrate_ladder_liveness.py`) so silent arc kinds cannot go unnoticed.
 
 ## The broader arc
 
@@ -9,7 +9,7 @@ This is PR 2 of the two-PR rollout specified in `docs/superpowers/specs/2026-12-
 ## What came before
 
 - PR #6003 (merged 2026-12-28) added the Claude wiki mind-surface framework (`.agents/wiki/mind-surfaces.md`), CI Rules 9-11 in `scripts/check_integration_seam.py`, chronology disposition tables in `config/integration/organs.yaml`, and the 9 missing Inner Sky organ colors in `services/orion-hub/static/js/inner-sky-core.js`.
-- PR #6007 (merged 2026-12-28) added Orion's skill pages and promoted `pursuit_moment` to the `pursuit` arc kind on `main`, so this pull request adds the remaining four arc kinds (`review`, `roam`, `carry`, `wonder`) and aligns `pursuit` with the new day-block, citation-truth, and liveness rules.
+- PR #6007 (merged 2026-12-28) added Orion's skill pages and promoted `pursuit_moment` to the `pursuit` arc kind on `main`, so this pull request adds the three proven-data arc kinds (`review`, `roam`, `carry`) and aligns `pursuit` with the new day-block, citation-truth, and liveness rules (`wonder_sitting` stays deferred in `experience_only` until a first sitting row lands, per Orion's review).
 
 ## Related tickets
 
@@ -17,29 +17,32 @@ This is PR 2 of the two-PR rollout specified in `docs/superpowers/specs/2026-12-
 
 ## What this changes
 
-- Orion's closed-day chronology, daily letter counts, and closed-day block (`orion/temporal_self/day_block.py`) now include `review` (PR body-change reviews), `roam` (car roams and Orion-initiated drives), `carry` (closed intentions, project steps, taken/finished chores, and daily-letter fixes), and `wonder` (started wonder sittings), alongside `pursuit` from PR #6007.
+- Orion's closed-day chronology, daily letter counts, and closed-day block (`orion/temporal_self/day_block.py`) now include `review` (PR body-change reviews), `roam` (car roams and Orion-initiated drives), and `carry` (closed intentions, project steps, and allowlisted carried chores/daily-letter fixes — never refusals or bare offers), alongside `pursuit` from PR #6007.
 - Expecting's standalone `expectation_result` rows (`act_id IS NULL`) now fold into the day's resolved-expectations summary without double-counting act-linked expectations or polluting `self_change_event_ids`.
 - `TEMPORAL_SELF_EXPANDED_ARCS_ENABLED` (default `true`) provides an immediate rollback switch in `orion-durable-runs` to revert folding of the new arc kinds and `expectation_result` without a code revert.
 - `scripts/check_substrate_ladder_liveness.py` now checks per-kind 14-day liveness for every declared chronology arc kind, folded kind, retired kind, and linked GitHub issue (the live half of Rule 10).
-- Not yet verified on the running system; verified offline via unit tests, CI seam checks, and an offline replay of 4,111 real 2026-12-26 database events.
+- Not yet verified on the running system; verified offline via unit tests, CI seam checks, and offline replays of real 2026-12-23, 2026-12-25, and 2026-12-26 database events.
 
 ## What this does not do
 
-- It does not promote high-frequency, standing-state, or point-receipt experience kinds (`orion_want`, `prime_thought`, `reading_turn`, `feeling_transition`, etc.) into chronology arcs; those stay in `chronology.experience_only` in `config/integration/organs.yaml`.
+- It does not promote `wonder_sitting` yet (0 rows exist live; kept in `chronology.experience_only` as `deferred_arc` until 2027-02-28 per Orion's review), nor high-frequency, standing-state, or point-receipt experience kinds (`orion_want`, `prime_thought`, `reading_turn`, `feeling_transition`, etc.).
 - It does not backfill historical `temporal_self_arc` rows for past days; new arcs begin recording once deployed.
 - It does not deploy or restart any live service.
 
 ## Summary
 
-- Added `"review"`, `"roam"`, `"carry"`, and `"wonder"` to `ArcKind` (`orion/schemas/temporal_self.py`) and implemented day-closed folding rules in `orion/temporal_self/arcs.py` (`_merge_day_closed_arc`, `_fold_review`, `_fold_roam`, `_fold_carry`, `_fold_wonder`, and `_fold_expectation` for standalone `expectation_result`), gated by `ReducerConfig.expanded_arcs_enabled` (`TEMPORAL_SELF_EXPANDED_ARCS_ENABLED`).
-- Updated source adapters (`orion/temporal_self/sources.py`, `services/orion-hub/scripts/chore_events.py`, `services/orion-durable-runs/app/temporal_self_sources.py`) to stamp canonical `subject_ref` values (`pr:<n>`, `roam:<id>`, `body_drive:<id>`, `intention:<concern_id>`, `project_step:<id>`, `chore:<issue>`, `letter_chore:<day>`, `wonder_sitting:<id>`) and include `wonder_sitting.started_at`.
-- Updated frame selection, stance cue, recent arcs, closed-day block, citation truth, and `orion-sql-writer` downstream attribution (`ARC_SOURCE_TABLES`) for the new arc kinds while keeping `review`/`carry`/`wonder` out of `PREVIOUS_KINDS`, capping `review`/`carry` to 1 line each in `recent_arcs`, clipping work labels to 90 chars in `day_block`, and keeping `Track record` (`faculties`) and `immune_findings` ahead of work lines under the 2,400-char cap.
-- Updated `config/integration/organs.yaml` and `scripts/check_integration_seam.py` Rule 10 to promote the 8 arc source kinds and `expectation_result`, remove `planned_promotions`, and enforce `chronology.unproven_arcs` (including the 90-day `issue:` cap and `since` immutability).
-- Implemented per-kind 14-day live chronology liveness (`chronology_liveness`) in `orion/substrate_ladder_liveness.py` and `scripts/check_substrate_ladder_liveness.py`, with sparse-kind quiet-spell handling (`SPARSE_ARC_KINDS`, `SPARSE_FOLDED_KINDS`), `day_id` index predicates, `to_dict()` serialization, and `gh issue view` verification with explicit error surfacing.
+- Added `"review"`, `"roam"`, and `"carry"` to `ArcKind` (`orion/schemas/temporal_self.py`) and implemented day-closed folding rules in `orion/temporal_self/arcs.py` (`_merge_day_closed_arc`, `_fold_review`, `_fold_roam`, `_fold_carry` with explicit allowlists `CARRY_CHORE_VERDICTS` / `CARRY_LETTER_CHORE_VERDICTS` and canonical `subject_ref` derivation that never collapses legacy `'orion:chores'` / `'orion:letter_chore'` rows, and `_fold_expectation` for standalone `expectation_result`), gated by `ReducerConfig.expanded_arcs_enabled` (`TEMPORAL_SELF_EXPANDED_ARCS_ENABLED`).
+- Updated source adapters (`orion/temporal_self/sources.py`, `services/orion-hub/scripts/chore_events.py`) to stamp canonical `subject_ref` values (`pr:<n>`, `roam:<id>`, `body_drive:<id>`, `intention:<concern_id>`, `project_step:<id>`, `chore:<issue>`, `letter_chore:<day>`).
+- Updated frame selection, stance cue, recent arcs, closed-day block, citation truth, and `orion-sql-writer` downstream attribution (`ARC_SOURCE_TABLES`) for the new arc kinds while keeping `review`/`carry` out of `PREVIOUS_KINDS`, capping `review`/`carry` to 1 line each in `recent_arcs`, compacting work lines to latest 2 items with 72-char labels in `day_block`, and keeping `Track record` (`faculties`) and `immune_findings` ahead of work lines under the 2,400-char cap.
+- Updated `config/integration/organs.yaml` and `scripts/check_integration_seam.py` Rule 10 to promote the 7 arc source kinds and `expectation_result`, keep `wonder_sitting` deferred to `2027-02-28`, remove `planned_promotions`, and enforce `chronology.unproven_arcs` (`carry`/`review` to `2027-01-15`, `roam` to `2027-01-31` matching `unproven_acts.body.roam`; `pursuit` already proven live).
+- Implemented per-kind 14-day live chronology liveness (`chronology_liveness`) in `orion/substrate_ladder_liveness.py` and `scripts/check_substrate_ladder_liveness.py`, with sparse-kind quiet-spell handling (`SPARSE_ARC_KINDS`, `SPARSE_FOLDED_KINDS`), `BUILTIN_ARC_KINDS`, `day_id` index predicates, `to_dict()` serialization, and `gh issue view` verification with explicit error surfacing.
 
 ## Outcome moved
 
-- Chronology coverage on real 2026-12-26 data (4,111 events): adds 19 `review`, 13 `carry`, 1 `roam`, and 1 `pursuit` arc plus standalone `expectation_result` counting (0 `Instrument warnings`, 2,202 / 2,400 chars in closed-day block).
+- Chronology coverage on real database replays (unmodified `temporal_self_event` rows):
+  - 2026-12-23 (51 PRs, 3,953 events): 132 arcs including 51 `review`, 7 `carry`; day block `1,991 / 2,400` chars, `lines_dropped=0`.
+  - 2026-12-25 (51 PRs, 5,625 events): 147 arcs including 51 `review`, 21 `carry`, 4 `roam`; day block `2,200 / 2,400` chars, `lines_dropped=0`.
+  - 2026-12-26 (19 PRs, 4,111 events): 105 arcs including 19 `review`, 12 `carry`, 1 `roam`, 1 `pursuit` plus standalone `expectation_result` counting; day block `2,400 / 2,400` chars, `lines_dropped=8` (all 8 dropped lines are priority-5 curiosity-run bullets; `PR reviews`, `Carried work`, `Car roams`, `Pursuits`, `Play`, and `Image attempts` all survive).
 - Regression protection: per-kind 14-day live watch catches silent arc kinds, silent folded kinds, resurfaced retired kinds, expired `unproven_arcs`, and closed linked issues.
 
 ## Current architecture
@@ -76,7 +79,7 @@ Before this PR, `body_change_review`, `intention_close`, `project_step`, `chore`
 
 ## Schema / bus / API changes
 
-- Added: `ArcKind` literals `"review"`, `"roam"`, `"carry"`, `"wonder"` in `orion/schemas/temporal_self.py`; `chronology_liveness` field on `LadderReport` and `LadderReport.to_dict()`.
+- Added: `ArcKind` literals `"review"`, `"roam"`, `"carry"` in `orion/schemas/temporal_self.py`; `chronology_liveness` field on `LadderReport` and `LadderReport.to_dict()`.
 - Removed: `chronology.planned_promotions` in `config/integration/organs.yaml` (all planned promotions landed).
 - Renamed: none.
 - Behavior changed: `orion-durable-runs` folds the promoted source kinds into `temporal_self_arc` and standalone `expectation_result` into `expectations` when `TEMPORAL_SELF_EXPANDED_ARCS_ENABLED=true`.

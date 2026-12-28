@@ -91,8 +91,6 @@ def _what(arc: ArcSummaryV1) -> str:
         return f"car roam: {label}"
     if arc.kind == "carry":
         return f"carried work: {label}"
-    if arc.kind == "wonder":
-        return f"wonder sitting: {label}"
     return f"{arc.kind}: {label}"
 
 

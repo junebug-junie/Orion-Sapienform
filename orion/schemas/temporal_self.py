@@ -310,7 +310,6 @@ ArcKind = Literal[
     "review",
     "roam",
     "carry",
-    "wonder",
 ]
 
 ArcStatus = Literal["open", "suspended", "closed"]

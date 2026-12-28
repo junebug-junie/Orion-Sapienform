@@ -116,8 +116,13 @@ ARC_SOURCE_KINDS: dict[str, str] = {
     "retro_play": "play",
     "street_event": "street",
     "visual_run": "imagery",
-    "wonder_sitting": "wonder",
 }
+
+# Explicit allowlists for chore / letter_chore verdicts that represent work Orion actually carried.
+# Refusals (refused, verify_refused), bare offers (offered, verify_offered), nothing_to_fix, unclear,
+# still_broken, blocked, and never_ran stay out of "Carried work" (Orion PR #6015 review, round 1).
+CARRY_CHORE_VERDICTS = frozenset({"taken", "review", "done"})
+CARRY_LETTER_CHORE_VERDICTS = frozenset({"taken", "review", "done", "verify_taken", "verified_fixed"})
 FOLDED_SOURCE_KINDS: dict[str, str] = {
     **{k: "context" for k in CONTEXT_KINDS},
     "consolidation_window_close": "context",
@@ -194,7 +199,7 @@ class ReducerConfig:
     # the pursuit design's own review time. One that waits never goes stale: the wait is Orion's stored choice, however far off, and
     # the store is insert-only in this same database, so there is no producer whose silence could mean anything.
     pursuit_rest_sec: float = 14 * 86400.0
-    # Rollback switch (TEMPORAL_SELF_EXPANDED_ARCS_ENABLED): when False, review/roam/carry/wonder arcs and
+    # Rollback switch (TEMPORAL_SELF_EXPANDED_ARCS_ENABLED): when False, review/roam/carry arcs and
     # expectation_result folding stop immediately and embodied_roam/embodied_action fall back to _buffer().
     expanded_arcs_enabled: bool = True
 
@@ -246,11 +251,10 @@ LANE_RULES = {
                "safely even when available_at arrives out of order; nothing binds to it by time"),
     "roam": ("embodied_roam (one ended car free roam) and admitted Orion embodied_action drives (source=orion, status!=rejected); "
              "born closed (process_ended); human/rejected drives stay buffered as context"),
-    "carry": ("intention_close, project_step, and acted-on chore / letter_chore (skipping bare offered); intention_close and "
-              "project_step are born closed with no 4 h stuck-segment warning; chore and letter_chore merge per item within the day; "
-              "nothing binds to it by time"),
-    "wonder": ("wonder_sitting (started finished sittings only, skipping unstarted gave_up_waiting/failed rows); "
-               "born closed (process_ended)"),
+    "carry": ("intention_close, project_step, and carried chore / letter_chore verdicts (allowlist: taken/review/done, "
+              "plus verify_taken/verified_fixed for letter_chore; refusals, offers, nothing_to_fix, unclear, and still_broken "
+              "are skipped); intention_close and project_step are born closed with no 4 h stuck-segment warning; chore and "
+              "letter_chore merge per item within the day; nothing binds to it by time"),
 }
 
 
@@ -1428,7 +1432,12 @@ def _merge_day_closed_arc(
 def _fold_review(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
     if not cfg.expanded_arcs_enabled:
         return
-    subject = e.subject_ref or ("pr:" + str(e.payload.get("pr_number") or e.source_ref))
+    pr_num = e.payload.get("pr_number")
+    subject = (
+        e.subject_ref
+        if e.subject_ref and e.subject_ref.startswith("pr:")
+        else ("pr:" + str(pr_num) if pr_num is not None else e.event_id)
+    )
     _merge_day_closed_arc(state, e, kind="review", subject=subject)
 
 
@@ -1443,7 +1452,18 @@ def _fold_roam(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerC
     assert state.day_id is not None
     start, end = e.occurred_at, e.ended_at or e.occurred_at
     ref = _ref(e)
-    subject = e.subject_ref or (e.source_kind + ":" + str(e.source_ref))
+    if e.source_kind == "embodied_roam":
+        subject = (
+            e.subject_ref
+            if e.subject_ref and e.subject_ref.startswith("roam:")
+            else ("roam:" + str(e.payload.get("roam_id") or e.source_ref))
+        )
+    else:
+        subject = (
+            e.subject_ref
+            if e.subject_ref and e.subject_ref.startswith("body_drive:")
+            else ("body_drive:" + str(e.source_ref))
+        )
     arc_id = arc_id_for(state.day_id, "roam", subject, ref)
     if arc_id in state.arcs:
         return
@@ -1463,15 +1483,43 @@ def _fold_carry(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: Reducer
     if not cfg.expanded_arcs_enabled:
         return
     assert state.day_id is not None
-    if e.source_kind in ("chore", "letter_chore"):
-        if e.verdict in ("offered", "verify_offered"):
-            return  # unchosen offers (and unchosen live-check offers) do not count as work carried
-        subject = e.subject_ref or (e.source_kind + ":" + str(e.source_ref))
+    if e.source_kind == "chore":
+        if e.verdict not in CARRY_CHORE_VERDICTS:
+            return
+        issue = e.payload.get("issue")
+        subject = (
+            e.subject_ref
+            if e.subject_ref and e.subject_ref.startswith("chore:")
+            else ("chore:" + str(int(issue)) if issue is not None else e.event_id)
+        )
+        _merge_day_closed_arc(state, e, kind="carry", subject=subject)
+        return
+    if e.source_kind == "letter_chore":
+        if e.verdict not in CARRY_LETTER_CHORE_VERDICTS:
+            return
+        day = e.payload.get("day")
+        subject = (
+            e.subject_ref
+            if e.subject_ref and e.subject_ref.startswith("letter_chore:")
+            else ("letter_chore:" + str(day) if day else e.event_id)
+        )
         _merge_day_closed_arc(state, e, kind="carry", subject=subject)
         return
     start, end = e.occurred_at, e.ended_at or e.occurred_at
     ref = _ref(e)
-    subject = e.subject_ref or (e.source_kind + ":" + str(e.source_ref))
+    if e.source_kind == "intention_close":
+        concern = e.payload.get("concern_id")
+        subject = (
+            e.subject_ref
+            if e.subject_ref and e.subject_ref.startswith("intention:")
+            else ("intention:" + str(concern) if concern else e.event_id)
+        )
+    else:
+        subject = (
+            e.subject_ref
+            if e.subject_ref and e.subject_ref.startswith("project_step:")
+            else ("project_step:" + str(e.source_ref))
+        )
     arc_id = arc_id_for(state.day_id, "carry", subject, ref)
     if arc_id in state.arcs:
         return
@@ -1486,28 +1534,6 @@ def _fold_carry(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: Reducer
     )
     _add_evidence(arc, ref)
     state.arcs[arc_id] = arc
-
-
-def _fold_wonder(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
-    if not cfg.expanded_arcs_enabled or not e.payload.get("started"):
-        return
-    assert state.day_id is not None
-    start, end = e.occurred_at, e.ended_at or e.occurred_at
-    ref = _ref(e)
-    subject = e.subject_ref or ("wonder_sitting:" + str(e.source_ref))
-    arc_id = arc_id_for(state.day_id, "wonder", subject, ref)
-    if arc_id in state.arcs:
-        return
-    arc = TemporalSelfArcV1(
-        arc_id=arc_id, day_id=state.day_id, kind="wonder", subject_ref=subject,
-        subject_label=e.label, began_at=start, last_seen_at=end, status="open",
-        segments=[ArcSegmentV1(began_at=start, ended_at=end)],
-        cumulative_dwell_sec=max(0.0, _secs(start, end)), related_refs=list(e.related_refs)[:CORRELATION_CAP],
-    )
-    _add_evidence(arc, ref)
-    state.arcs[arc_id] = arc
-    _retro_bind(state, arc, start, end + timedelta(microseconds=1))
-    _close(arc, "process_ended", end)
 
 
 def _fold_expectation(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
@@ -1610,8 +1636,6 @@ def _fold_event(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: Reducer
         _fold_roam(state, e, cfg)
     elif k in ("intention_close", "project_step", "chore", "letter_chore"):
         _fold_carry(state, e, cfg)
-    elif k == "wonder_sitting":
-        _fold_wonder(state, e, cfg)
     elif k == "office_session":
         _fold_office_session(state, e)
     elif k in ("dream_hypothesis", "expectation_verdict", "action_outcome", "expectation_result"):

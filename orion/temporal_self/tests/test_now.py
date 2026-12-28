@@ -71,7 +71,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "exploration_finding", "feeling_transition",
                                        "camera_switch", "integration_measure", "choice_sitting",
                                        "name_told", "name_correction",
-                                       "camera_answer", "understanding_version"}
+                                       "camera_answer", "understanding_version", "wonder_sitting"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 

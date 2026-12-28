@@ -42,10 +42,10 @@ PLAY_LINE_ITEMS = 2
 IMMUNE_KIND_WORDS = {"constant": "constant", "floor_locked": "floor-locked", "replayed": "replayed",
                      "decayed_to_zero": "decayed to zero"}
 KIND_ORDER = ("attention", "conversation", "curiosity", "sleep", "imagery", "concern", "reverie", "interoception",
-              "company", "strain", "play", "street", "binding", "faculty", "pursuit", "review", "carry", "roam",
-              "wonder")
+              "company", "strain", "play", "street", "binding", "faculty", "pursuit", "review", "carry", "roam")
 MAX_SUMMARY_CITES = 3
-WORK_LABEL_MAX = 90
+WORK_LINE_ITEMS = 2
+WORK_LABEL_MAX = 72
 
 
 def _clock(at: datetime | None, day_id: str, tz: ZoneInfo) -> str:
@@ -309,7 +309,7 @@ def render_closed_day_block(
         items = [a for a in arcs if a.kind == kind_name]
         if not items:
             return
-        newest = sorted(items, key=lambda a: (a.ended_at or a.last_seen_at, a.arc_id), reverse=True)[:MAX_SUMMARY_CITES]
+        newest = sorted(items, key=lambda a: (a.ended_at or a.last_seen_at, a.arc_id), reverse=True)[:WORK_LINE_ITEMS]
         shown = sorted(newest, key=lambda a: (a.began_at, a.arc_id))
         parts = []
         for a in shown:
@@ -321,9 +321,8 @@ def render_closed_day_block(
 
     _compact_work_line("pursuit", "Pursuits", 3)
     _compact_work_line("roam", "Car roams", 3)
-    _compact_work_line("wonder", "Wonder sittings", 3)
-    _compact_work_line("review", "PR reviews", 4)
-    _compact_work_line("carry", "Carried work", 4)
+    _compact_work_line("review", "PR reviews", 3)
+    _compact_work_line("carry", "Carried work", 3)
 
     kept = list(lines)
     dropped = 0

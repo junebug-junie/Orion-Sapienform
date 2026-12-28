@@ -65,7 +65,6 @@ KIND_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bpursuits?\s*(?:\(\d+|[:])", re.I), "pursuit"),
     (re.compile(r"\b(?:a )?car roams?\b", re.I), "roam"),
     (re.compile(r"\bcarried work\b", re.I), "carry"),
-    (re.compile(r"\bwonder sittings?\b", re.I), "wonder"),
 )
 _SPAN = r"(?:(?P<h>\d+)\s*h(?:ours?|rs?)?\.?)?\s*(?:(?P<m>\d+)\s*min(?:utes?|s)?\.?)?"
 AGO_RE = re.compile(rf"(?<![\w:])(?:(?P<under>under a minute)|{_SPAN})\s+ago\b", re.I)

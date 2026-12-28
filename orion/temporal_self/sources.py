@@ -2387,16 +2387,13 @@ def wonder_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     suffix_bits = [b for b, flag in (("asked Juniper", asked), ("made a want", wanted), ("handed a concern", concerned)) if flag]
     on_thread = f" on {thread_id}" if thread_id else ""
     extra = f" ({', '.join(suffix_bits)})" if suffix_bits else ""
-    started_at = row.get("started_at")
-    finished_at = row.get("finished_at")
     return _event(
         kind="wonder_sitting",
         table="wonder_sitting",
         ref=sitting_id,
-        at=started_at or finished_at or row.get("queued_at"),
-        ended=finished_at,
+        at=row.get("finished_at") or row.get("queued_at"),
         tz_name=tz_name,
-        subject_ref=f"wonder_sitting:{sitting_id}",
+        subject_ref=None,
         label=f"a wonder sitting{on_thread} ended as {outcome}{extra}",
         payload={
             "outcome": outcome,
@@ -2405,7 +2402,6 @@ def wonder_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
             "asked_juniper": asked,
             "made_want": wanted,
             "made_concern": concerned,
-            "started": started_at is not None,
         },
     )
 
@@ -2948,7 +2944,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "exploration_finding", "feeling_transition",
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction",
-                                   "camera_answer", "understanding_version"})
+                                   "camera_answer", "understanding_version", "wonder_sitting"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",
@@ -2956,7 +2952,7 @@ EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_
                                     "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice",
                                     "cockpit_turn_sighting", "vision_name_correction",
-                                    "prime_look", "understanding_version"})
+                                    "prime_look", "understanding_version", "wonder_sitting"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

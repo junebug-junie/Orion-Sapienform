@@ -11,6 +11,7 @@ on:
       - "config/autonomy/**"
       - "orion/spark/concept_induction/bus_worker.py"
       - "orion/spark/concept_induction/tests/test_metabolism_hook.py"
+      - "orion/spark/concept_induction/tests/test_concept_induction.py"
       - ".github/workflows/orion-world-pulse-tests.yml"
   push:
     branches: [main]
@@ -47,3 +48,4 @@ jobs:
         run: |
           python -m pip install spacy==3.7.5 numpy==1.26.4
           python -m pytest -q orion/spark/concept_induction/tests/test_metabolism_hook.py
+          python -m pytest -q orion/spark/concept_induction/tests/test_concept_induction.py

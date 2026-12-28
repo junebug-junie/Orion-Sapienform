@@ -615,7 +615,9 @@ async def handle_harness_run_request(
     name_aliases, name_status = await load_turn_aliases()
     request, digest_name_hits = rewrite_request(request, name_aliases)
     # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
-    await _write_turn_end_record(request)
+    # Skipped for wonder sittings (section 9: no prompt or reply words leave wonder_turn).
+    if getattr(request, "wonder_binding", None) is None:
+        await _write_turn_end_record(request)
     logger.info(
         "harness_motor_span corr=%s otel_trace_id=%s otel_span_id=%s",
         corr,
@@ -703,6 +705,28 @@ async def handle_harness_run_request(
                                   workflow=request.workflow, request=request)
         return run
 
+    # Wonder sitting (design sections 7 & 9): finish-time judge is off (it may use chat's card and
+    # is an evidence check); pass motor.draft_text straight back on reply_to while publishing a
+    # pointer-only artifact to harness_turn_trace.
+    if getattr(request, "wonder_binding", None) is not None:
+        run = HarnessRunV1(
+            correlation_id=corr,
+            final_text=motor.draft_text,
+            draft_text=motor.draft_text,
+            finalize_ran=False,
+            step_count=motor.step_count,
+            exit_code=motor.exit_code,
+            stop_reason=getattr(motor, "stop_reason", None),
+            compliance_verdict=motor.compliance_verdict,
+            grounding_status=motor.grounding_status,
+            grammar_event_ids=_grammar_event_ids(motor.grammar_receipts),
+            fcc_served_model=motor.fcc_served_model,
+            fcc_elapsed_sec=motor.fcc_elapsed_sec,
+        )
+        await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
+                                  workflow=request.workflow, request=request)
+        return run
+
     preview_text, preview_held = await _maybe_publish_draft_preview(
         bus,
         request,
@@ -732,6 +756,7 @@ async def handle_harness_run_request(
             situation_notes=_finalize_notes(request),
             # Intention ledger D1: Hub's view of open promises / pending offers, for the judge only.
             pending_offers=list(getattr(request, "pending_offers", None) or []),
+            first_reply=getattr(request, "first_reply", None),
             open_promises=list(getattr(request, "open_promises", None) or []),
             cut_short=bool(getattr(motor, "cut_short_reason", None)),
             # The perception re-check (finalize._recheck_unsupported_claim_repair)
@@ -1057,6 +1082,16 @@ async def _collect_turn_end_review(run: HarnessRunV1, *, key: str) -> None:
         )
 
 
+from orion.schemas.wonder import redact_wonder_run_artifact  # noqa: E402
+
+
+def _wonder_trace_pointer(request: Any) -> str | None:
+    wb = getattr(request, "wonder_binding", None)
+    if not isinstance(wb, dict):
+        return None
+    return f"wonder_turn:{wb.get('sitting_id') or ''}:{wb.get('turn_n') or 1}"
+
+
 async def _reply_and_artifact(
     bus: OrionBusAsync,
     run: HarnessRunV1,
@@ -1107,13 +1142,24 @@ async def _reply_and_artifact(
         causality_chain=causality,
         payload=payload,
     )
+    wonder_ptr = _wonder_trace_pointer(request)
+    if wonder_ptr:
+        artifact_envelope = BaseEnvelope(
+            kind="harness.run.v1",
+            source=_source(),
+            correlation_id=_envelope_correlation_id(corr),
+            causality_chain=causality,
+            payload=redact_wonder_run_artifact(run, wonder_ptr).model_dump(mode="json"),
+        )
+    else:
+        artifact_envelope = envelope
     # Marked before the publish: a restart's cancel can land on that await after the reply went
     # out, and a second, failed reply for the same turn must not follow it.
     task = asyncio.current_task()
     if task is not None:
         _replied_tasks.add(task)
     await bus.publish(reply_to, envelope)
-    await bus.publish(settings.channel_harness_run_artifact, envelope)
+    await bus.publish(settings.channel_harness_run_artifact, artifact_envelope)
     logger.info(
         "harness run complete corr=%s reply=%s artifact=%s finalize_ran=%s",
         corr,

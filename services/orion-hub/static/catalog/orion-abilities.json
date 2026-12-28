@@ -869,6 +869,16 @@
           "hint": "(Orion reads `self_concept_history` and `self_sense_eval_log` read-only with psql)",
           "keywords": ["self-concept", "identity", "self model"],
           "source": "orion/harness/operator_brief.py:_SELF_MODEL_MENTION_TABLES,self_concept_history,self_sense_eval_log"
+        },
+        {
+          "id": "wonder",
+          "title": "Read your wonder pages",
+          "description": "Orion reads their wonder pages and the wonder line's state, and can take back a page or close a thread. Positions, meetings, and turn words stay closed to Orion until test 2 is read.",
+          "message": "What have you been wondering about lately? Please check your wonder pages and line state.",
+          "hint": "(dig: `python -P -m orion.dig wonder`)",
+          "keywords": ["wonder", "wondering", "pages", "threads", "withdraw", "close"],
+          "covers": {"dig": ["wonder"]},
+          "source": "orion/dig/wonder.py; orion/dig/__main__.py:cmd_wonder"
         }
       ]
     },

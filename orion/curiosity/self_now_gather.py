@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
+from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.orion_day.budget import _water_fill_cap
 from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
 from orion.prime.found import NO_LINE, split_found
@@ -90,8 +91,8 @@ ORDER BY letter_date LIMIT 1
 # A letter is written the night after its day. Before noon a missing one is most likely still to come.
 LETTER_EXISTS_SQL = "SELECT EXISTS (SELECT 1 FROM orion_day_letter WHERE letter_date = $1)"
 LETTER_LATE_HOUR = 12
-LETTERS_SQL = """
-SELECT letter_date, created_at, note_md FROM orion_day_letter
+LETTERS_SQL = f"""
+SELECT letter_date, created_at, note_md, {MARKED_SQL} FROM orion_day_letter
 WHERE letter_date >= $1 AND letter_date <= $2 ORDER BY letter_date
 """
 NEWEST_PAGE_SQL = """
@@ -461,7 +462,7 @@ def _letters(rows: Sequence[Mapping[str, Any]], first: date, today: date) -> tup
         elif not clean(row["note_md"]):
             holes[day] = "empty_letter"
         else:
-            told[day] = clean(row["note_md"])
+            told[day] = under_mark(clean(row["note_md"]), mark_of_row(row))
         day += timedelta(days=1)
     return told, holes
 

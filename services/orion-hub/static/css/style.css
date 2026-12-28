@@ -601,6 +601,8 @@ input[type=range]::-moz-range-thumb {
   color: rgb(156 163 175);
 }
 .om-turn-clock.is-running { color: rgb(252 211 77); }
+/* Her words arrived (continuer.js). Quiet on purpose: it is not an answer. */
+.om-turn-heard { font-size: 10px; font-weight: 600; color: rgb(134 239 172); }
 
 /* GPU leases modal (gpu_pool_leases.js): the lend switch. The knob slides and the track turns
    green on aria-checked, so the flip is visible before and after the pool answers. */

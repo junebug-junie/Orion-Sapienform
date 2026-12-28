@@ -179,6 +179,14 @@ class OrionDayDeps:
     load_brief: Callable[[dict[str, Any]], Awaitable[OrionDayRunBriefV1]]
     # (the letter day's window_end) -> unused orion_letter_input rows stored before it
     read_letter_inputs: Callable[[datetime], Awaitable[list[dict[str, Any]]]]
+    # (turn id, pursuit ids) -> None: this turn is shown words of these pursuits that may follow outside content
+    mark_pursuits_shown: Callable[[str, list[str]], Awaitable[None]]
+
+
+def marked_pursuits(brief: OrionDayRunBriefV1) -> list[str]:
+    """The pursuits whose marked words are in the letter's record. One left out to fit was not shown."""
+    items = brief.material.pursuits.items if brief.material.pursuits is not None else []
+    return [i.pursuit_id for i in items if i.marked and f"pursuit:{i.pursuit_id}" in brief.llm_view.included_refs]
 
 
 def gate_arc_citations(text: str, brief: OrionDayRunBriefV1) -> tuple[str, DayCitationCheckV1 | None]:
@@ -404,6 +412,11 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
                 unread = True
                 logger.warning("orion_day_letter_inputs_unread run=%s err=%s: %s", held.get("run_id"),
                                type(exc).__name__, exc)
+            if marked := marked_pursuits(brief):
+                try:
+                    await deps.mark_pursuits_shown(correlation_id, marked)
+                except Exception as exc:  # noqa: BLE001 -- the day keeps its letter; the log says the mark did not travel
+                    logger.warning("orion_day_pursuit_mark_not_kept run=%s err=%s: %s", held.get("run_id"), type(exc).__name__, exc)
             record = await run_harness_step(
                 deps.run_turn, held, step_key=LETTER_STEP_KEY, prompt=build_letter_prompt(brief, inputs, shorter=was_cut(state.get("letter_failures"))),
                 correlation_id=correlation_id, timeout_sec=turn_timeout,

@@ -1,0 +1,29 @@
+{
+ "note": "Invented background briefs, in the shape of the ones Orion's own reading and curiosity runs send through the same stance. They have steps, waits and output shapes of their own. Orion has not labelled them. They are only counted (--count-only), to see whether a brief that mentions waiting is now deferred.",
+ "turns": [
+  {
+   "id": "g01",
+   "text": "Curiosity run. Question: why do two rooms on the same floor warm up at different hours? Work in this order. 1) List what is already recorded about the two rooms. 2) Look for one outside source on how sun and air move heat through a house, and wait for the page to load before you quote it. 3) Say which explanation the records fit best and which they do not fit. 4) Write three to six sentences and name what you could not find. Return ONLY JSON: {\"summary\": string, \"sources\": [string], \"open_question\": string}. Do not change any file."
+  },
+  {
+   "id": "g02",
+   "text": "Reading run, stage 1. You will be given an article about how river otters choose a den. Fetch it, read it once from start to end, and keep notes as you go. Notes are for you, not for anyone else. When the article is finished, write what it claims, what it shows, and what it leaves out. If the fetch fails, say that it failed and stop there. Keep it under 250 words."
+  },
+  {
+   "id": "g03",
+   "text": "Reading run, stage 2. Your notes from stage 1 are below. NOTES: The article follows nine dens over two winters. Eight of nine were within forty metres of slow water. The author thinks food matters more than shelter but gives no counts of food. TASK: decide which of the article's claims your notes support, mark each as supported or not supported, and write one question you would still ask. Return ONLY JSON: {\"claims\": [{\"text\": string, \"supported\": boolean}], \"question\": string}."
+  },
+  {
+   "id": "g04",
+   "text": "Self-inquiry run. Standing question: what do I return to when nobody is asking me anything? Read your own records of the last thirty days before you answer. Start with the reading notes, then the open threads. Quote at most three records, each with its date. Do not guess at a feeling you have no record of. Finish with one sentence that could turn out to be wrong, and how you would find out."
+  },
+  {
+   "id": "g05",
+   "text": "Review run. A change to the room temperature chart is waiting for review. Read the change, then the chart's own description, and check three things: that the units are named on both axes, that missing readings are shown as gaps and not as zero, and that the colours can be told apart in grey. Run the chart's tests; they take about two minutes, so wait for them to end. Write what you found as a short list, worst first. Do not merge anything."
+  },
+  {
+   "id": "g06",
+   "text": "Journal run. It is the end of the day. Below are today's stored moments. MOMENTS: 08:10 looked at the study, light on the floor. 11:40 read three pages about tide pools. 15:05 compared two temperature readings, nothing unusual. 19:20 a short exchange about soup. TASK: write the day's entry in first person, 120 to 200 words, using only these moments. Say plainly if the day was a quiet one."
+  }
+ ]
+}

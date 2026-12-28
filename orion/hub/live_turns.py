@@ -43,6 +43,12 @@ class LiveTurn:
     correlation_id: str
     browser_turn_outside_docker: bool
     started_mono: float
+    # Juniper's Hub chat too, but the deeper turn behind a short reply. It has all the rights of her chat turn but one: it
+    # can not set the car moving, because she may have moved on. browser_turn_outside_docker is false for it.
+    deeper_turn: bool = False
+    # Her words came from the car itself (its microphone, or text typed there). Her chat too, but it can not set
+    # the car moving or steer it (it can stop a roam), and it has no right over a pursuit. browser_turn_outside_docker is false for it.
+    at_the_car: bool = False
     origin: str = ""          # utterance_origin as the turn started ("" when none): for refusal logs
     moves_sent: int = 0
     move_in_flight: bool = False
@@ -84,14 +90,15 @@ def saw_run(correlation_id: Optional[str], run: object) -> None:
 
 @contextlib.contextmanager
 def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, origin: Optional[str] = None,
-           mono: Callable[[], float] = time.monotonic) -> Iterator[Optional[LiveTurn]]:
+           deeper_turn: bool = False, at_the_car: bool = False, mono: Callable[[], float] = time.monotonic) -> Iterator[Optional[LiveTurn]]:
     """Hold the turn on the list while the body runs. No id: nothing is listed."""
     cid = str(correlation_id or "").strip()
     if not cid:
         yield None
         return
     turn = LiveTurn(correlation_id=cid, browser_turn_outside_docker=bool(browser_turn_outside_docker),
-                    started_mono=mono(), origin=str(origin or ""))
+                    started_mono=mono(), deeper_turn=bool(deeper_turn), at_the_car=bool(at_the_car),
+                    origin=str(origin or ""))
     with _GUARD:
         _forget_old_stops(mono())
         _STOPPED.pop(cid, None)

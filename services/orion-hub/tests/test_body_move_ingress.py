@@ -88,7 +88,7 @@ def test_websocket_ingress_passes_the_caller_check():
 
     src = (Path(__file__).resolve().parents[1] / "scripts/websocket_handler.py").read_text(encoding="utf-8")
     assert 'outside_docker = not is_docker_network_caller(getattr(websocket.client, "host", None))' in src
-    live = src[src.index("run_unified_turn(\n"):]
+    live = src[src.index("run_unified_turn(\n", src.index("async def _run_lane(")):]
     assert "caller_outside_docker=outside_docker," in live[: live.index("utterance_origin=") + 600]
-    durable = src[src.index("durable_chat_delivery.brief_for("):]
+    durable = src[src.index("durable_chat_delivery.brief_for(", src.index("async def _run_lane(")):]
     assert "outside_docker=outside_docker," in durable[:500]

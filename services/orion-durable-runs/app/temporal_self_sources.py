@@ -175,7 +175,10 @@ SELECT id, correlation_id, session_id, source, created_at,
   btrim(coalesce(prompt, '')) <> '' AS has_prompt,
   coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
   client_meta->'attach' AS attach,
-  client_meta->'attachments' AS attachments
+  client_meta->'attachments' AS attachments,
+  client_meta->>'turn_depth' AS turn_depth,
+  client_meta->>'parent_correlation_id' AS parent_correlation_id,
+  client_meta->>'revises_parent' AS revises_parent
 FROM chat_history_log
 WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
 """),
@@ -802,7 +805,10 @@ WHERE at >= %(lo)s AND at < %(hi)s
     SourceQuery("pursuit_moment", """
 SELECT m.moment_id, m.pursuit_id, m.turn_no, m.verdict, m.said_by, m.turn_id, m.run_id, m.self_started, m.next_kind, m.wake_at, m.wait_ref,
   m.held_by, m.held_sec, m.act_id, m.at, jsonb_array_length(m.left_refs) AS left_count, p.words, p.want_id,
-  (SELECT CASE WHEN cardinality(e.outside_sources) = 0 THEN 'clean' ELSE 'marked' END FROM orion_pursuit_moment e
+  -- What the turn that took it up had read. Only things nobody can judge (a helper's reads, an unchecked page, marks that could not be read),
+  -- or no answer at all: 'unseen', which is not 'marked'.
+  (SELECT CASE WHEN cardinality(e.outside_sources) = 0 THEN 'clean' WHEN e.outside_sources IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(e.outside_sources) s
+    WHERE NOT (s IN ('Agent', 'Task', 'dig_marks_unread') OR starts_with(s, 'unchecked_page:'))) THEN 'unseen' ELSE 'marked' END FROM orion_pursuit_moment e
    WHERE e.pursuit_id = m.pursuit_id AND e.turn_no = 1 AND e.verdict = 'turn_ended') AS words_mark
 FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
 WHERE m.at >= %(lo)s AND m.at < %(hi)s AND (m.verdict <> 'turn_ended' OR m.self_started)
@@ -886,6 +892,17 @@ SELECT v.version_id, v.parent_version_id, v.created_at, v.stored_at AS available
 FROM understanding_version v WHERE v.stored_at >= %(lo)s AND v.stored_at < %(hi)s
 """, optional_table="understanding_version", also_requires=("understanding_claim",),
                 optional_columns=(("understanding_version", "stored_at"),)),
+    # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md, sections 9 & 10):
+    # only metadata (when, which thread, how it ended, whether asked/wanted/concerned) — NEVER words from the sitting.
+    SourceQuery("wonder_sitting", """
+SELECT s.sitting_id, s.kind, s.thread_id, s.queued_at, s.finished_at, s.outcome,
+  (s.asked_id IS NOT NULL) AS asked_juniper,
+  (s.made_want_id IS NOT NULL) AS made_want,
+  (s.made_concern_id IS NOT NULL) AS made_concern
+FROM wonder_sitting s
+WHERE s.finished_at IS NOT NULL AND s.outcome IS NOT NULL
+  AND s.finished_at >= %(lo)s AND s.finished_at < %(hi)s
+""", optional_table="wonder_sitting"),
 )
 
 # Names that were in a brief and never got their proof (name_told, above). Without this, "no camera named anybody" and "the proof never came"

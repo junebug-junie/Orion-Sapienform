@@ -60,6 +60,7 @@ from orion.prime.gate import FRAME_HEADER as TOLD_JUNIPER_HEADER
 from orion.prime.intention import can_take_on
 from orion.prime.pursuits import (HEADER as PURSUITS_HEADER, MOVE_KIND as STOP_PURSUIT, STOP_PROMPT, StopPursuitMoveV1,
                                   summary as stop_summary)
+from orion.pursuit.words import without_unclean_pursuit_words
 from orion.prime.look import HEADER as LOOKED_HEADER, LookMoveV1, summary as look_summary
 from orion.prime.processes import HEADER as PROCESSES_HEADER
 from orion.prime.run_now import NORMAL_WAY, PROMPT as RUN_NOW_PROMPT, RunNowView, frame_lines as run_now_lines
@@ -799,6 +800,8 @@ def _attention_lines(inputs: FrameInputs) -> list[str]:
         )
     for arc in (t.get("arcs_today") or [])[:8]:
         label = arc.get("subject_label") or arc.get("subject_ref") or "?"
+        if arc.get("kind") == "pursuit":
+            label = without_unclean_pursuit_words(label)
         lines.append(f"- arc_id {arc.get('arc_id')}: {arc.get('kind')} {label!r}, {arc.get('status')}, "
                      f"returned {arc.get('attention_returns', 0)}x, last seen {_age(inputs.now, arc.get('last_seen_at'))}")
     return lines
@@ -930,6 +933,8 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
         if nats is not None:
             scores.append(f"surprise {nats:.2f} nats")
         label = " ".join(str(item.get("label") or "").split()) or f"({item.get('source_kind') or 'no label'})"
+        if item.get("source_kind") == "pursuit_moment":
+            label = without_unclean_pursuit_words(label)
         refs = [str(r) for r in (item.get("related_refs") or []) if r][:NOW_LINE_REFS]
         about = _held_concern_ids(item, state)
         lines.append(f"- [experience:{str(item['event_id']).strip()}] {item.get('organ') or '?'} "

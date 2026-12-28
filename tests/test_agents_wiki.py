@@ -14,7 +14,7 @@ MAX_RULES_BYTES = 7000
 # Pages that hold a rule an agent must not miss. rules.md is the only way it learns they exist.
 MUST_POINT_AT = {
     "access.md", "backfills.md", "completion-status.md", "config.md", "confusion-protocol.md", "contracts.md",
-    "debugging.md", "pull-request-brief.md",
+    "debugging.md", "mind-surfaces.md", "pull-request-brief.md",
     "deployments.md", "design-mode.md", "digs.md", "git.md", "graphify.md", "juniper.md", "metrics.md",
     "orion.md", "pull-requests.md", "standards.md", "subagent-preamble.md", "testing.md", "tickets.md",
     "workflow.md",
@@ -24,7 +24,7 @@ MUST_POINT_AT = {
 # someone decides which it is. The sets live here because an edit to orion/dig/__main__.py restarts two services.
 DIG_WRITES = {
     "body", "capacity", "claude-grants", "dream-day", "field-note", "look", "name", "notes", "portrait",
-    "paint", "project", "pursue", "reminisce", "want", "watch", "wiki",
+    "paint", "project", "pursue", "reminisce", "want", "watch", "wiki", "wonder",
 }
 DIG_READS = {
     "act", "arc", "arcs", "attention", "body-economy", "capacities", "close", "compare", "consult", "day-letter", "days", "digs",

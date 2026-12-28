@@ -2851,7 +2851,8 @@ def _chat_source_platform(client_meta: Any) -> str | None:
 def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None = None) -> str | None:
     """Who opened a turn, or None when the turn is not memory: "juniper" when she wrote a
     prompt; "orion" for a car clock line (turn_origin car_clock) and for Orion's own
-    outreach (client_meta.unsolicited). Other prompt-less rows -- e.g. Claude speaking
+    outreach (client_meta.unsolicited), and for a deeper reply linked to its first one
+    (client_meta.turn_depth + parent_correlation_id). Other prompt-less rows -- e.g. Claude speaking
     in the room (client_meta.room_claude, 18 live rows) -- stay out of memory, as before
     2026-10-09. A clock line is checked before the prompt, so its instruction is never
     counted as something Juniper wrote.
@@ -2871,9 +2872,26 @@ def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | Non
         return "orion"
     if prompt:
         return "juniper"
+    # The raw value, not the parsed one: a JSON-string client_meta is never outreach.
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
         return "orion"
+    # Orion's deeper reply behind a short one: the short reply's row holds her message (orion/hub/turn_depth.py).
+    if isinstance(meta, dict) and meta.get("turn_depth") == "thin_then_deep" and meta.get("parent_correlation_id"):
+        return "orion"
     return None
+
+
+def _memory_turn_parent(client_meta: Any) -> str | None:
+    """The first reply's id, for the row ``_memory_turn_initiator`` takes as a deeper reply."""
+    meta = client_meta
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except Exception:  # noqa: BLE001
+            return None
+    if not isinstance(meta, dict) or meta.get("turn_depth") != "thin_then_deep":
+        return None
+    return str(meta.get("parent_correlation_id") or "") or None
 
 
 def _fetch_chat_turn_for_memory_emit(corr_id: str) -> dict | None:
@@ -2927,6 +2945,7 @@ def _fetch_chat_turn_for_memory_emit(corr_id: str) -> dict | None:
             "session_id": getattr(row, "session_id", None),
             "source_platform": _chat_source_platform(getattr(row, "client_meta", None)),
             "initiated_by": initiated_by,
+            "parent_correlation_id": _memory_turn_parent(getattr(row, "client_meta", None)),
         }
     finally:
         sess.close()
@@ -2960,7 +2979,12 @@ async def _emit_memory_turn_persisted(
         session_id=turn.get("session_id"),
         source_platform=turn.get("source_platform"),
         initiated_by=turn.get("initiated_by") or "juniper",
+        parent_correlation_id=turn.get("parent_correlation_id"),
     )
+    payload = persisted.model_dump(mode="json")
+    if persisted.parent_correlation_id is None:
+        # orion-memory-consolidation refuses a key it does not know (extra="forbid"), so an ordinary turn keeps its shape.
+        payload.pop("parent_correlation_id")
     out_env = parent_env.derive_child(
         kind=MEMORY_TURN_PERSISTED_KIND,
         source=ServiceRef(
@@ -2968,7 +2992,7 @@ async def _emit_memory_turn_persisted(
             version=settings.service_version,
             node=settings.node_name,
         ),
-        payload=persisted.model_dump(mode="json"),
+        payload=payload,
         reply_to=None,
     )
     if str(out_env.correlation_id) != corr or str(out_env.payload.get("correlation_id")) != corr:
@@ -3804,6 +3828,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                                 "prompt": prompt,
                                 "response": response,
                                 "initiated_by": initiated_by,
+                                "parent_correlation_id": _memory_turn_parent(payload.get("client_meta")),
                                 "spark_meta": data_to_process.get("spark_meta")
                                 if isinstance(data_to_process.get("spark_meta"), dict)
                                 else {},

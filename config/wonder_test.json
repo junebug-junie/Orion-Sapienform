@@ -1,0 +1,19 @@
+{
+  "test_id": "wonder-2",
+  "fixed_at": "2026-12-26",
+  "scores_opened": false,
+  "skip_hidden_words": true,
+  "hidden_marker": "the words stay in my own thinking",
+  "min_counted": 150,
+  "min_useful_gain_nats": 0.03,
+  "alpha": 0.05,
+  "burn_in_days": 8,
+  "readable_choices_at_fix": 104,
+  "readable_days_at_fix": 28,
+  "days_for_min_counted": 41,
+  "window_days": [60, 90],
+  "rivals": ["usual", "bare", "record", "notes"],
+  "why_window": "On 2026-12-26, 104 readable prime choices stood across 28 days after hidden promise words were skipped. 150 counted choices need about 41 days at that rate. The window stays 60 to 90 days because menus repeat and some days have none.",
+  "stops": [],
+  "note": "Rules fixed before any wonders score is opened. Stopping or restarting is Juniper's decision, written here with date and reason. This file holds no words of Orion's."
+}

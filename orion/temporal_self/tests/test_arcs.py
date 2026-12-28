@@ -369,3 +369,106 @@ def test_hypothesis_written_before_its_cycle_row_completes_still_attaches():
     (arc,) = arcs_of(s, "sleep")
     assert arc.expectation_event_ids == ["dream_hypothesis:h1"]
     assert s.awaiting_arc == {}
+
+
+def test_every_declared_arc_folded_and_experience_only_kind_matches_fold_event():
+    """Behavioral contract closing Rule 10: every kind declared in ARC_SOURCE_KINDS,
+    FOLDED_SOURCE_KINDS, and EXPERIENCE_ONLY_KINDS must actually behave that way when fed
+    through ``fold()`` (preventing ``ARC_SOURCE_KINDS``/``FOLDED_SOURCE_KINDS`` from drifting
+    away from ``_fold_event``)."""
+    from orion.temporal_self.arcs import ARC_SOURCE_KINDS, FOLDED_SOURCE_KINDS
+    from orion.temporal_self.sources import EXPERIENCE_ONLY_KINDS
+
+    # 1. Every ARC_SOURCE_KINDS entry must produce or mutate an arc of its declared ArcKind.
+    arc_samples = {
+        "arousal_transition": [
+            ev("arousal_transition", "st1", at(0), subject="orion:arousal", table="arousal_transitions",
+               payload={"to": "strained", "causes": ["gpu_hot"], "since": at(0).isoformat()}),
+        ],
+        "attention_loop_raised": [
+            ev("attention_loop_raised", "lp1", at(0), subject="loop:1", label="open question", table="attention_loops"),
+        ],
+        "attention_loop_verdict": [
+            ev("attention_loop_raised", "lp2", at(0), subject="loop:2", label="open question", table="attention_loops"),
+            ev("attention_loop_verdict", "lpv2", at(1), subject="loop:2", label="closed", table="attention_loop_outcome"),
+        ],
+        "body_binding": [
+            ev("body_binding", "bd1", at(0), subject="orion:body:vram", label="vram", table="body_binding",
+               payload={"row": "onset", "constraint": "vram", "bind_state": "binding", "began_at": at(0).isoformat()}),
+        ],
+        "chat_turn": [
+            ev("chat_turn", "ch1", at(0), subject="session:1", table="chat_history_log"),
+        ],
+        "curiosity_run": [
+            ev("curiosity_run", "cr1", at(0), ended=at(2), subject="cur:1", label="investigated x", table="curiosity_runs"),
+        ],
+        "dream_cycle": [
+            ev("dream_cycle", "dr1", at(0), ended=at(5), subject="cy:1", label="sleep", table="dream_cycle"),
+        ],
+        "faculty_status_changed": [
+            ev("faculty_status_changed", "fc1", at(0), subject="faculty:recall", label="recall", table="faculty_status",
+               payload={"faculty": "recall", "to": "unreliable", "since": at(0).isoformat()}),
+        ],
+        "field_dominance_run": [
+            ev("field_dominance_run", "fd1", at(0), ended=at(2), subject="field:calm", label="calm", table="field_runs",
+               payload={"tick_count": 5, "min_streak_at_run": 3}),
+        ],
+        "office_session": [
+            ev("presence_transition", "pr_os1", at(0), subject="cam:office", table="vision_presence_transition",
+               payload={"to_state": "present", "from_state": "absent"}),
+            ev("presence_transition", "pr_os2", at(4.5), subject="cam:office", table="vision_presence_transition",
+               payload={"to_state": "absent", "from_state": "present"}),
+            ev("office_session", "os1", at(0), ended=at(5), subject="cam:office", label="Juniper in the office: coding",
+               table="vision_office_session", payload={"place": "the office", "activities": "coding"}),
+        ],
+        "presence_transition": [
+            ev("presence_transition", "pr1", at(0), subject="cam:office", table="vision_presence_transition",
+               payload={"to_state": "present", "from_state": "absent"}),
+        ],
+        "retro_look": [
+            ev("retro_look", "rl1", at(0), subject="sit:1", label="Saw on the game screen: Link", table="retro_watch_look"),
+        ],
+        "retro_play": [
+            ev("retro_play", "rp1", at(0), ended=at(5), subject="game:zelda", label="Zelda", table="retro_play_sessions"),
+        ],
+        "street_event": [
+            ev("street_event", "se1", at(0), ended=at(1), subject="cam:street:1", label="Outside (street): walker",
+               table="vision_handoff"),
+        ],
+        "visual_run": [
+            ev("visual_run", "vr1", at(0), ended=at(1), subject="vis:1", label="sketch", table="reverie_visual_attempt"),
+        ],
+    }
+    assert set(arc_samples) == set(ARC_SOURCE_KINDS)
+    for kind, expected_arc_kind in ARC_SOURCE_KINDS.items():
+        s = fold(initial_state(), events=arc_samples[kind], cfg=CFG)
+        produced = arcs_of(s, expected_arc_kind)
+        assert produced, f"{kind} did not produce an arc of kind {expected_arc_kind!r}"
+        if kind == "attention_loop_verdict":
+            assert produced[0].status == "closed" and produced[0].closed_reason == "verdict"
+        elif kind == "office_session":
+            assert any(r.startswith("vision_office_session:") for r in produced[0].related_refs)
+
+    # 2. Every FOLDED_SOURCE_KINDS entry must actually mutate context, constraints, or expectations (no arc).
+    for kind, role in FOLDED_SOURCE_KINDS.items():
+        sample = ev(kind, f"f_{kind}", at(1), table=f"tbl_{kind}", verdict="held" if role == "expectation" else None)
+        s = fold(initial_state(), events=[sample], cfg=CFG)
+        assert s.arcs == {}, f"folded kind {kind} unexpectedly created an arc"
+        if role == "context":
+            if kind == "consolidation_window_close":
+                assert f"{kind}:f_{kind}" in s.day_context_event_ids
+            else:
+                assert any(i.event_id == f"{kind}:f_{kind}" for i in s.context_buffer), f"{kind} was not buffered"
+        elif role == "constraint":
+            assert f"{kind}:f_{kind}" in s.constraint_event_ids
+            assert any(i.event_id == f"{kind}:f_{kind}" for i in s.context_buffer)
+        elif role == "expectation":
+            assert f"{kind}:f_{kind}" in s.expectations
+
+    # 3. Every EXPERIENCE_ONLY_KINDS entry must leave arcs, context, constraints, and expectations untouched.
+    for kind in sorted(EXPERIENCE_ONLY_KINDS):
+        sample = ev(kind, f"e_{kind}", at(1), subject=f"subj:{kind}", label=f"label {kind}", table=f"tbl_{kind}")
+        s = fold(initial_state(), events=[sample], cfg=CFG)
+        assert s.arcs == {}, f"experience_only kind {kind} unexpectedly created an arc"
+        assert s.context_buffer == [] and s.day_context_event_ids == []
+        assert s.constraint_event_ids == [] and s.expectations == {}

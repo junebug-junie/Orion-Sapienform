@@ -1432,6 +1432,21 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
     )
+    # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
+    # Off parks the line. The tick still waits until one want has gone the whole way.
+    HUB_CURIOSITY_WONDER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_WONDER_ENABLED"
+    )
+    HUB_CURIOSITY_WONDER_DAILY_CAP: int = Field(
+        default=3, alias="HUB_CURIOSITY_WONDER_DAILY_CAP"
+    )
+    HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC: float = Field(
+        default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
+    )
+    HARNESS_GOVERNOR_HEALTH_URL: str = Field(
+        default="http://orion-athena-harness-governor:7156",
+        alias="HARNESS_GOVERNOR_HEALTH_URL",
+    )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
     # enables showing.chat and showing.prime sittings, writing self:showing:chat and
     # self:showing:prime (held to 500 chars on write). Off parks both questions.
@@ -1952,6 +1967,15 @@ class Settings(BaseSettings):
     )
 
 
+    # The continuer (scripts/continuer.py): a short soft chime on the surface where she spoke, within about 2 s of
+    # the end of her speech. Never speech. Not a reply, not saved as chat. Off: no sound and no mark until the reply.
+    # The chime goes back off (this switch, for every surface at once) when report_time_to_first_sound.py says over 14 days
+    # that a surface is over its ceiling of no_report: 10% of at least 50 chimes on a page, 25% of at least 40 at the car.
+    # Then nobody knows whether it helps her. People do it; nothing switches by itself.
+    HUB_CONTINUER_ENABLED: bool = Field(default=True, alias="HUB_CONTINUER_ENABLED")
+    # A continuer that could not start within this time of its arrival is dropped. A late one would sound like an answer.
+    HUB_CONTINUER_PLAY_WITHIN_SEC: float = Field(default=3.0, gt=0.0, alias="HUB_CONTINUER_PLAY_WITHIN_SEC")
+
     # --- Hub Prompt Context (UI-side rolling history) ---
     # Number of *turns* (user+assistant pairs) to include as inline context
     HUB_CONTEXT_TURNS: int = Field(default=12, alias="HUB_CONTEXT_TURNS")
@@ -2012,6 +2036,11 @@ class Settings(BaseSettings):
     # Production sets this to the Hermes Pi's address.
     HUB_EXPLORE_TALK_CAR_IPS: str = Field(
         default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
+    )
+    # How long the clock waits for the car to say that it played a part of a reply. When nothing comes, the line is
+    # closed as unresolved and the quiet starts, so a car that never reports does not end the clock.
+    HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC: float = Field(
+        default=300.0, gt=0.0, alias="HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC"
     )
     # Embodiment panel: where the car's own camera answers (the Pi's Tailscale
     # address, orion-body-retina). Hub proxies /frame.jpg and /nav from here
@@ -2224,6 +2253,11 @@ class Settings(BaseSettings):
     # Sensitive turns stay judge-first in the governor regardless.
     # False restores judge-before-display for every turn.
     HUB_UNIFIED_DRAFT_FIRST_ENABLED: bool = Field(default=True, alias="HUB_UNIFIED_DRAFT_FIRST_ENABLED")
+    # The thin turn: Orion answers in seconds first (docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md).
+    # Both are off because, on Orion's own labelled turns, the live stance caught 0 of 8 waits and 4 of 7 refusals. A
+    # switch goes on when that check and its own surface's attended check pass. Off: the turn runs as Orion mode.
+    HUB_THIN_TURN_CAR_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_CAR_ENABLED")
+    HUB_THIN_TURN_DESK_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_DESK_ENABLED")
     ORION_HARNESS_GOVERNOR_ENABLED: bool = Field(default=True, alias="ORION_HARNESS_GOVERNOR_ENABLED")
     # 8300, raised from 2960 on 2026-09-19 alongside the motor's own
     # HARNESS_FCC_TIMEOUT_SEC 2400 -> 7200. Finalize is now substrate 5 +

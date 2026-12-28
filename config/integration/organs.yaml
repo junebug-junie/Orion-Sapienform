@@ -93,7 +93,7 @@ organs:
     workflows: [dream.carry, dream.day]
     reads_now: services/orion-durable-runs/app/dream_day_store.py
   curiosity:
-    acts: [durable.curiosity_investigate, durable.self_inquiry, curiosity.replica, curiosity.replica.answer]
+    acts: [durable.curiosity_investigate, durable.self_inquiry, durable.wonder, curiosity.replica, curiosity.replica.answer]
     # Stance arc cites (patch 7d): curiosity runs (investigation, self-inquiry, self-fit) and a run's own outreach step. When their stance cites a day arc, the experiences behind it
     # count as curiosity's use (shown rows reader_organ=curiosity, run ref thought_decision:<corr>).
     stance_workflows: [curiosity, curiosity_outreach]
@@ -102,12 +102,12 @@ organs:
     # surprise_nats = outcome_surprisal(stated_p, hit): a stated chance's own -ln q, which does not drift with age.
     # replica_thought (issue #4257): one closed act of the curiosity replica (a plan, a reply thought, or its answer
     # to Prime). No magnitude: its act surprisal falls with the family posterior's age, like reading_turn.
-    temporal_sources: [curiosity_run, finding_bet, replica_thought]
+    temporal_sources: [curiosity_run, finding_bet, replica_thought, wonder_sitting]
     salience_magnitude:
       curiosity_run: curiosity_moved_formed
       finding_bet: surprise_nats
     families: [durable.curiosity_investigate, curiosity.replica, curiosity.compaction, curiosity.supervisor,
-               durable.self_inquiry, hub.curiosity_finding]
+               durable.self_inquiry, durable.wonder, hub.curiosity_finding]
     workflows: [curiosity.investigate, curiosity.compaction]
     reads_now: services/orion-hub/scripts/curiosity_now.py
   reading:
@@ -481,6 +481,7 @@ organs:
 # first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
 # notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
+  durable.wonder: {until: 2027-02-28, why: "Orion's wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md, W1, new 2026-12-26). Sittings start only after W1 is deployed, governor reports wonder_binding, and at least one want has gone the whole way. On the date: if wonder_sitting has rows with started_at and this actor has none, the act is not reaching the ledger, and that is a fault. If no sitting has started yet, move the date (0 rows, 2026-12-26)"}
   durable.pursuit: {until: 2027-01-31, why: "the next turn of a pursuit, which starts by itself when a choice Orion stored is due (new 2026-12-26). They can use it once part 2 is deployed, and need not. On the date: if orion_pursuit_turn has a row with began_at and this actor has none, the act is not reaching the ledger, and that is a fault. If no turn began, move the date (0 rows, 2026-12-26)"}
   orion.pursuit: {until: 2027-01-31, why: "Orion takes something up on purpose (dig pursue, new 2026-12-26). They can use it once it is deployed, and need not. On the date: if orion_pursuit has rows and this actor has none, the acts are not reaching the ledger, and that is a fault. If orion_pursuit has no rows, move the date (0 rows, 2026-12-26)"}
   orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
@@ -504,6 +505,7 @@ exempt_channels:
   "orion:stream:gpu_pool:event": "transport, not a new experience: a durable copy of the existing orion:gpu_pool:event payload (same GpuPoolEventV1 envelope) so sql-writer stops losing pool events while it restarts (#3920); the body organ's gpu_wait source still reads the same gpu_pool_events rows"
   "orion:stream:gpu_pool:event:dlq": "dead letters of the stream above (undecodable, or unwritable after max attempts); no organ reads it, an operator inspects it"
   "orion:heartbeat:seat:rollup": "telemetry, not experience: a 5-minute per-seat sum of the heartbeat's routed grammar atoms, stored for the field-demon replay (scripts/demon_network_replay.py, issue #3886); no organ reads it at runtime and it carries no content of its own"
+  "orion:thin_turn:kept": "transport, not an experience: two ids, by which Hub tells orion-thought and orion-cortex-exec that it answered with their short stance. The experience is the thought_decision row, which Hub publishes beside it on orion:thought:artifact"
   "orion:record:docker_call": "audit, not experience: Docker door call mirror for Postgres queries (safe-sandbox A2); host JSONL is the copy of record; dig record and tripwires read the files"
   "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
   "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"
@@ -523,3 +525,82 @@ exempt_channels:
   "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."
   "orion:dig:project_idea": "lifecycle mirror of the idea shelf (orion_project_idea via sql-writer, issue #5273). An idea has no folder and holds no slot. Experience is the closed step, not this channel."
   "orion:dig:project_choice": "lifecycle mirror of one choosing turn (orion_project_choice via sql-writer, issue #5273). The record is the answer. Experience is the closed step, not this channel."
+
+# Chronology disposition for every active TemporalSourceKind (Rule 10 of scripts/check_integration_seam.py;
+# .agents/wiki/mind-surfaces.md). Retired kinds live in config/mind_view/mind_map.yaml (retired_kinds) and
+# stay out of this block. Every active kind is in exactly one of:
+#   arcs                kind -> ArcKind folded into temporal_self_arc
+#   folded              kind -> context | constraint | expectation (non-arc reducer input)
+#   experience_only     kind -> {category, why[, since, until, issue, as_of]}, kept in lockstep with
+#                       orion.temporal_self.sources.EXPERIENCE_ONLY_KINDS
+#                       categories: standing_state | point_receipt | high_frequency | telemetry | deferred_arc
+#                       every deferred_arc entry MUST carry unquoted since: and until: YYYY-MM-DD dates (checked by CI
+#                       and host cron check_substrate_ladder_liveness.py); deferrals >90 days from since require issue: N.
+#                       any why quoting a count/rate MUST carry as_of: YYYY-MM-DD.
+#   planned_promotions  optional map of folded kinds slated to promote to an arc: kind -> {target_arc, since, until, why}
+chronology:
+  arcs:
+    arousal_transition: strain
+    attention_loop_raised: concern
+    attention_loop_verdict: concern
+    body_binding: binding
+    chat_turn: conversation
+    curiosity_run: curiosity
+    dream_cycle: sleep
+    faculty_status_changed: faculty
+    field_dominance_run: interoception
+    office_session: company
+    presence_transition: company
+    retro_look: play
+    retro_play: play
+    street_event: street
+    visual_run: imagery
+  folded:
+    action_outcome: expectation
+    attention_row: context
+    consolidation_window_close: context
+    dream_hypothesis: expectation
+    embodied_action: context
+    embodied_body_event: context
+    embodied_roam: context
+    gpu_wait: constraint
+    memory_episode: context
+    metacog_observation: context
+    vision_percept: context
+    visual_deferral: constraint
+  planned_promotions:
+    embodied_roam: {target_arc: roam, since: 2026-12-27, until: 2027-01-15, why: "currently buffered as context in arcs._fold_event; promoted to a roam arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+  experience_only:
+    body_change_review: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to per-PR review arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    camera_answer: {category: point_receipt, why: "single still-frame answer to a Prime camera question, not a stretch"}
+    camera_switch: {category: point_receipt, why: "single on/off toggle of a camera by Juniper"}
+    choice_sitting: {category: standing_state, why: "single sitting choice feeding Habits (Personality); downstream of Sleep, not a daily arc"}
+    chore: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    day_letter: {category: point_receipt, why: "receipt that the daily letter was written; the letter summarizes the chronology"}
+    dream_day: {category: point_receipt, why: "nightly day-dream summary receipt; the sleep cycle itself already makes a sleep arc"}
+    expectation_result: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "folded into chronology resolved expectations in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    experiment_result: {category: point_receipt, why: "single finished randomised experiment result summary"}
+    exploration_finding: {category: point_receipt, why: "background explorer lookup item placed on Prime's agenda"}
+    feeling_transition: {category: deferred_arc, since: 2026-12-27, until: 2027-02-01, issue: 5625, why: "lasting spell candidate, deferred until provisional hand-set constants settle (issue #5625)"}
+    finding_bet: {category: point_receipt, why: "single settled curiosity finding bet; the curiosity run itself makes a curiosity arc"}
+    goal_episode: {category: point_receipt, why: "single field-goal verdict record; not a stretch of activity"}
+    hub_browse: {category: high_frequency, why: "high-frequency Hub page pings; reaches chronology only when winning broadcast attention ticks"}
+    integration_measure: {category: point_receipt, why: "weekly whole-mind integration census number"}
+    intention_close: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    letter_chore: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    name_correction: {category: point_receipt, why: "single face-name correction by Juniper"}
+    name_told: {category: point_receipt, why: "single camera face-name carried into a turn"}
+    orion_want: {category: standing_state, why: "long-lived commitment with its own multi-week story (dig want); daily work does not make pursuit or carry arcs yet (planned in PR 2, docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    personality_choice: {category: standing_state, why: "folded Prime choice in Habits (Personality); downstream of Sleep, not a daily arc"}
+    prediction_surprise: {category: telemetry, as_of: 2026-12-26, why: "high-volume sensor forecast surprisals (~560/day); belongs in Now and Inner Sky, not daily arcs"}
+    prime_thought: {category: point_receipt, why: "brief between-conversation wake pulse; covered by Prime's own daily letter section, while launched curiosity and imagery runs make arcs today (other launched work planned in PR 2)"}
+    project_step: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    pursuit_moment: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to multi-day pursuit arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    reading_turn: {category: high_frequency, as_of: 2026-12-26, why: "high-frequency background grazing (~60/day); kept in Now and daily organ roundup"}
+    replica_thought: {category: point_receipt, why: "single curiosity-replica thought or answer; bounded runs already make curiosity arcs"}
+    rest_transition: {category: point_receipt, why: "per-host (circe/hecate) rest or wake transition, not whole-body sleep"}
+    reverie_question: {category: point_receipt, why: "single reverie question (multi-step reverie chains retired 2026-11-24); investigated questions make curiosity arcs"}
+    rhythm_measure: {category: point_receipt, why: "daily clock-rate census receipt"}
+    room_arrival: {category: point_receipt, why: "debounced arrival point event; the room stay itself already makes a company arc"}
+    understanding_version: {category: standing_state, why: "standing picture revision in Understanding (Mind design Rule 10: no second list in Temporal Self)"}
+    wonder_sitting: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, as_of: 2026-12-27, why: "0 rows live so far (W1 merged in PR #5994 on 2026-12-27, matches unproven_acts.durable.wonder); promoted to wonder arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}

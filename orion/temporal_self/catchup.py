@@ -62,6 +62,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "pursuit_moment",
     # Feeling Patch 2: one budgeted feeling transition is a beat Prime can be shown.
     "feeling_transition",
+    # A finished wonder sitting. Rare, and something Orion lived.
+    "wonder_sitting",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

@@ -17,9 +17,9 @@ def test_drawer_embeds_the_inner_sky_not_the_retired_spark_page():
 
 
 def test_core_and_module_tags_move_together_past_citetext():
-    """#4090: inner-sky.js calls core.citeText (v=3) and core.ORGAN_COLORS (v=5, the colour of pursuit since v=6); inner-sky.js v=8 opens the Body tab and #body? bookmarked lenses; a cached older core would lack them."""
+    """#4090: inner-sky.js calls core.citeText (v=3) and core.ORGAN_COLORS (v=5, pursuit v=6, all 26 organs v=7); inner-sky.js v=9 bumps embedded mind.html?v=3 for the v=7 palette; a cached older core would lack them."""
     tags = re.findall(r'src="/static/js/(inner-sky(?:-core)?\.js)\?v=(\d+)"', PAGE)
-    assert dict(tags) == {"inner-sky-core.js": "6", "inner-sky.js": "8"}
+    assert dict(tags) == {"inner-sky-core.js": "7", "inner-sky.js": "9"}
 
 
 def test_page_links_assets_that_exist_and_the_core_before_the_module():

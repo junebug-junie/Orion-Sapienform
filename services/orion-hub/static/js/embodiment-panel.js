@@ -26,6 +26,10 @@
   const STALL_SPEEDS = [60, 90, 120, 150, 180, 210];
   const STALL_MS = 700;
   const TALK_SECONDS = 5;
+  // How a message from this panel is marked, so a turn says where she was (SurfaceContextV1.surface).
+  const SURFACE = 'hub_embodiment';
+  const HEARD_EVENT = 'orion-hub-heard';
+  const HEARD_NOTE_MS = 8000;
 
   const LEAVES = [
     ['pi', 'Pi (the car computer)'], ['uno', 'Uno (the motor board)'], ['serial', 'Link from Pi to Uno'],
@@ -651,14 +655,16 @@
     // ---- talk
     const chatBox = h('div', {class: 'emb-chat', data: {emb: 'chat'}});
     const chatInput = h('textarea', {class: 'emb-in', rows: '2', style: 'flex:1 1 10em', placeholder: 'Say something to Orion', 'aria-label': 'Message to Orion', data: {emb: 'chat-input'}});
-    const chatNote = h('div', {class: 'emb-muted', data: {emb: 'chat-note'}});
+    const chatNote = h('div', {class: 'emb-muted', role: 'status', data: {emb: 'chat-note'}});
     const micButton = h('button', {type: 'button', class: 'emb-btn', text: 'Hold to talk', title: 'Hold, speak, let go. Uses this device\'s mic.', data: {emb: 'mic'}});
     const speakBox = h('input', {type: 'checkbox', data: {emb: 'speak'}});
+    const fluidBox = h('input', {type: 'checkbox', data: {emb: 'fluid'}});
+    const fluidLabel = h('label', {class: 'emb-row', title: 'Orion answers shortly first and may send a deeper reply after. The same setting as Mode Fluid on the Hub.', style: 'display:none'}, [fluidBox, h('span', {text: 'Short answer first (Fluid)'})]);
     const carMicNote = h('div', {class: 'emb-muted', text: 'The car records for ' + TALK_SECONDS + ' s and sends what it heard as your chat message. Orion\'s answer shows here and in the Hub chat. Whether it also plays on the car speaker is the car\'s call: its answer says what it did.'});
     const talkCard = card('Talk', 'talk', [
       chatBox,
       h('div', {class: 'emb-row'}, [chatInput, button('Send', () => sendChat(), 'go', 'send')]),
-      h('div', {class: 'emb-row'}, [micButton, h('label', {class: 'emb-row'}, [speakBox, h('span', {text: 'Speak replies aloud'})])]),
+      h('div', {class: 'emb-row'}, [micButton, h('label', {class: 'emb-row'}, [speakBox, h('span', {text: 'Speak replies aloud'})]), fluidLabel]),
       h('div', {class: 'emb-row'}, [button('Talk through the car mic (' + TALK_SECONDS + ' s)', () => operator({op: 'talk', talk_seconds: TALK_SECONDS}, 'Car mic'), '', 'car-mic')]),
       carMicNote, chatNote,
     ]);
@@ -1056,6 +1062,7 @@
       drawMoves(now);
       drawMind(now);
       syncSpeak();
+      syncFluid();
     }
 
     // ---- reading
@@ -1223,7 +1230,7 @@
       chatInput.value = '';
       chatNote.textContent = '';
       try {
-        await chat.say(text);
+        await chat.say(text, undefined, undefined, SURFACE);
       } catch (err) {
         chatInput.value = text;
         chatNote.textContent = 'Not sent (' + err.message + ').';
@@ -1237,7 +1244,7 @@
       if (!chat || typeof chat.startTalking !== 'function') { chatNote.textContent = 'This page is older than the Hub. Reload it to use the mic from here.'; return; }
       micButton.classList.add('on');
       micButton.textContent = 'Listening. Let go to send.';
-      chat.startTalking();
+      chat.startTalking(SURFACE);
     }
     function micUp() {
       if (!micButton.classList.contains('on')) return;
@@ -1264,6 +1271,17 @@
       if (!main) return;
       main.checked = speakBox.checked;
       main.dispatchEvent(new root.Event('change', {bubbles: true}));
+    });
+
+    function syncFluid() {
+      const chat = root.OrionHubChat;
+      const on = chat && typeof chat.fluid === 'function' ? chat.fluid() : null;
+      fluidLabel.style.display = on === null ? 'none' : '';
+      fluidBox.checked = on === true;
+    }
+    fluidBox.addEventListener('change', () => {
+      root.OrionHubChat.setFluid(fluidBox.checked);
+      syncFluid();
     });
 
     function toggleListen() {
@@ -1303,6 +1321,7 @@
       drawPlan();
       syncChat();
       syncSpeak();
+      syncFluid();
       stripScroll.scrollLeft = stripScroll.scrollWidth;
       cameraTick();
       return Promise.all([refresh(), loadHistory()]);
@@ -1326,6 +1345,12 @@
       if (event.key === 'Escape' && state.open) close();
     });
     doc.addEventListener(CHAT_EVENT, () => { if (state.open) syncChat(); });
+    // Hub has her words. The answer can take minutes, so say that they arrived.
+    doc.addEventListener(HEARD_EVENT, (event) => {
+      const words = event.detail && event.detail.surface === 'car' ? 'Hub got your words from the car.' : 'Hub got your words.';
+      chatNote.textContent = words;
+      root.setTimeout(() => { if (chatNote.textContent === words) chatNote.textContent = ''; }, HEARD_NOTE_MS);
+    });
     doc.addEventListener('visibilitychange', () => { if (!doc.hidden) { refresh(); if (state.open) cameraTick(); } });
     // The pill on the button keeps up while the panel is closed.
     root.setInterval(() => { if (!state.open) poll(); }, PILL_MS);

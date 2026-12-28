@@ -131,6 +131,14 @@ def test_a_marked_pursuit_trail_taints_whatever_tool_showed_it() -> None:
     assert wn.outside_content_reasons([_tool_step("Read", file_path="orion/pursuit/trail.py"), _result_step('MARKED_TRAIL = "MARKED TRAIL {}"')]) == []
 
 
+def test_a_prompt_that_holds_marked_words_taints_the_turn_that_starts_from_it() -> None:
+    seen = wn.OutsideContent()
+    seen.observe_prompt("PURSUIT pursuit_0123456789ab: open, turn 2")
+    assert seen.reasons() == []
+    seen.observe_prompt("MARKED TRAIL pursuit_0123456789ab: turn 1 followed outside content\nMARKED PAGE small-picture@2: why")
+    assert seen.reasons() == ["page:small-picture@2", "trail:pursuit_0123456789ab"]
+
+
 READ = "mcp__orion-reading__recommend_reading"
 
 

@@ -386,35 +386,52 @@ def _current_pages(root: Path) -> list[Path]:
     return out
 
 
-def _unlisted_files(root: Path) -> list[str]:
-    """Regular non-dot .md files under ``wiki/`` (excluding ``pending/`` staging and valid .vN.md versions)
-    that cannot be listed because of off-grammar names, reserved segments, or depth > MAX_DEPTH.
-    They still stay inside ``guard_files()``; naming them here keeps listings honest."""
+def _guard_audit(root: Path) -> tuple[list[str], int]:
+    """Audit ``wiki/`` with the exact same depth and dot-directory bounds as ``guard_files()``.
+
+    Returns ``(unlisted_guarded, guard_skipped)``:
+    - ``unlisted_guarded``: regular non-dot ``.md`` files (excluding ``pending/`` staging and valid
+      ``.vN.md`` versions) that ``_current_pages()`` skips AND that ``guard_files()`` actually guards.
+    - ``guard_skipped``: entries refused by ``guard_files()`` (dot-directories, symlinks, unreadable
+      dirs, or directories deeper than ``GUARD_MAX_DEPTH``).
+    """
     if not root.is_dir() or root.is_symlink():
-        return []
-    out: list[str] = []
+        return [], 0
+    unlisted_guarded: list[str] = []
+    guard_skipped = 0
     stack: list[tuple[tuple[str, ...], Path]] = [((), root)]
     while stack:
         prefix, folder = stack.pop()
-        if len(prefix) > GUARD_MAX_DEPTH:
-            continue
         try:
             entries = sorted(folder.iterdir())
         except OSError:
+            guard_skipped += 1
             continue
         for path in entries:
-            if path.name.startswith(".") or path.is_symlink():
+            is_link = path.is_symlink()
+            if not is_link and not path.is_dir() and path.name.startswith("."):
+                continue  # dot-files (.lock, .opens.jsonl, .status.jsonl, .worked.jsonl, .moves.jsonl, .tmp.*)
+            if is_link:
+                guard_skipped += 1
                 continue
             if path.is_dir():
-                if not prefix and path.name in RESERVED_TOP_NAMES:
+                if path.name.startswith("."):
+                    guard_skipped += 1
+                    continue
+                if len(prefix) >= GUARD_MAX_DEPTH:
+                    guard_skipped += 1
+                    continue
+                if not os.access(path, os.R_OK | os.X_OK):
+                    guard_skipped += 1
                     continue
                 stack.append(((*prefix, path.name), path))
                 continue
             if not (path.is_file() and path.name.endswith(".md")):
                 continue
+            if prefix and prefix[0] in RESERVED_TOP_NAMES:
+                continue  # Swing 6 pending/ staging: guarded by guard_files(), intentionally excluded from unlisted count
             if _slug_from_path(root, path) is not None:
                 continue
-            # Valid .vN.md version files inside a valid folder belong to a listed page.
             vm = VERSION_NAME.fullmatch(path.name)
             if vm and len(prefix) < MAX_DEPTH:
                 cand_parts = (*prefix, vm.group(1))
@@ -424,8 +441,12 @@ def _unlisted_files(root: Path) -> list[str]:
                     and len("/".join(cand_parts)) <= MAX_SLUG_LEN
                 ):
                     continue
-            out.append("/".join((*prefix, path.name)))
-    return sorted(out)
+            unlisted_guarded.append("/".join((*prefix, path.name)))
+    return sorted(unlisted_guarded), guard_skipped
+
+
+def _unlisted_files(root: Path) -> list[str]:
+    return _guard_audit(root)[0]
 
 
 def _versions(root: Path, slug: str, *, raise_oserror: bool = False) -> list[tuple[int, Path]]:
@@ -589,33 +610,56 @@ def _not_read_line(rows: list[dict]) -> list[str]:
     return [f"The turn records could not be read just now, so {n} skill page{' has' if n == 1 else 's have'} no title here. That is not a mark."] if n else []
 
 
-def _moves(root: Path) -> list[tuple[str, str, datetime | None]]:
-    """Ordered (from_slug, to_slug, moved_at) entries from wiki/.moves.jsonl."""
+def _moves_with_errors(root: Path) -> tuple[list[tuple[str, str, datetime]], int]:
+    """Ordered (from_slug, to_slug, moved_at) entries from wiki/.moves.jsonl plus malformed line count.
+
+    A line with invalid JSON, missing/equal slugs, or an unparseable ``moved_at`` is counted as
+    malformed and never applied blindly (so an old slug reused later cannot steal history).
+    """
     path = root / ".moves.jsonl"
-    out: list[tuple[str, str, datetime | None]] = []
+    out: list[tuple[str, str, datetime]] = []
+    bad = 0
     if not path.is_file() or path.is_symlink():
-        return out
+        return out, bad
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
+            bad += 1
             continue
         if not isinstance(row, dict):
+            bad += 1
             continue
         src = str(row.get("from") or "").strip()
         dst = str(row.get("to") or "").strip()
-        if src and dst and src != dst:
-            out.append((src, dst, _parse_utc(row.get("moved_at"))))
-    return out
+        moved_at = _parse_utc(row.get("moved_at"))
+        if not src or not dst or src == dst or moved_at is None:
+            bad += 1
+            continue
+        out.append((src, dst, moved_at))
+    if bad:
+        logger.warning("wiki_moves_malformed count=%d", bad)
+    return out, bad
 
 
-def _hand_move_aliases(root: Path, pages: list[Path] | None = None) -> dict[str, str]:
-    """Infer ``hdr_slug -> disk_slug`` when a page was moved by hand and its old slug is no longer on disk."""
-    found = _current_pages(root) if pages is None else pages
+def _moves(root: Path) -> list[tuple[str, str, datetime]]:
+    return _moves_with_errors(root)[0]
+
+
+def _hand_move_aliases_with_collisions(
+    root: Path,
+    pages: list[Path] | None = None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Infer unambiguous ``hdr_slug -> disk_slug`` for hand-moved pages whose old slug is absent.
+
+    Walks deterministically (sorted paths). If two or more pages claim the same missing header slug
+    (for example a hand-copy), neither inherits history and the collision is reported instead.
+    """
+    found = sorted(_current_pages(root) if pages is None else pages)
     disk_slugs = {s for p in found if (s := _slug_from_path(root, p))}
-    aliases: dict[str, str] = {}
+    grouped: dict[str, list[str]] = {}
     for p in found:
         disk_slug = _slug_from_path(root, p)
         if not disk_slug:
@@ -624,22 +668,35 @@ def _hand_move_aliases(root: Path, pages: list[Path] | None = None) -> dict[str,
             hdr_slug = _parse_page_full(p.read_text(encoding="utf-8", errors="replace"))[0]
         except (OSError, WikiError):
             continue
-        if hdr_slug != disk_slug and hdr_slug not in disk_slugs and hdr_slug not in aliases:
-            aliases[hdr_slug] = disk_slug
-    return aliases
+        if hdr_slug != disk_slug and hdr_slug not in disk_slugs:
+            grouped.setdefault(hdr_slug, []).append(disk_slug)
+    aliases: dict[str, str] = {}
+    collisions: dict[str, list[str]] = {}
+    for hdr_slug, targets in sorted(grouped.items()):
+        uniq = sorted(set(targets))
+        if len(uniq) == 1:
+            aliases[hdr_slug] = uniq[0]
+        else:
+            collisions[hdr_slug] = uniq
+    return aliases, collisions
+
+
+def _hand_move_aliases(root: Path, pages: list[Path] | None = None) -> dict[str, str]:
+    return _hand_move_aliases_with_collisions(root, pages)[0]
 
 
 def _resolve_slug_alias(
     slug: str,
     event_dt: datetime | None,
-    moves: list[tuple[str, str, datetime | None]],
+    moves: list[tuple[str, str, datetime]],
     hand_aliases: dict[str, str],
 ) -> str:
-    """Follow recorded moves (for events at or before each move) and hand-move header aliases."""
+    """Follow recorded moves (strictly when ``event_dt <= moved_at``) and unambiguous hand-move aliases."""
     cur = slug
-    for src, dst, moved_at in moves:
-        if cur == src and (event_dt is None or moved_at is None or event_dt <= moved_at):
-            cur = dst
+    if event_dt is not None:
+        for src, dst, moved_at in moves:
+            if cur == src and event_dt <= moved_at:
+                cur = dst
     seen = {cur}
     while cur in hand_aliases and hand_aliases[cur] not in seen:
         cur = hand_aliases[cur]
@@ -954,10 +1011,12 @@ def list_pages(
             raise WikiError(f"no wiki folder {folder}")
         prefix = f"{folder}/"
         all_pages = [row for row in all_pages if row["slug"].startswith(prefix)]
-    unlisted = _unlisted_files(root)
+    unlisted, guard_skipped = _guard_audit(root)
     if folder is not None:
         prefix = f"{folder}/"
         unlisted = [u for u in unlisted if u.startswith(prefix)]
+    _moves_list, moves_corrupt = _moves_with_errors(root)
+    _hand, alias_collisions = _hand_move_aliases_with_collisions(root)
     hidden_archived = sum(1 for row in all_pages if row["archived"]) if not include_archived else 0
     pages = all_pages if include_archived else [row for row in all_pages if not row["archived"]]
     scope = f" in {folder}/" if folder else ""
@@ -972,9 +1031,28 @@ def list_pages(
     if unlisted:
         lines.append(
             f"({len(unlisted)} file(s) under wiki/{f'{folder}/' if folder else ''} skipped from listing: "
-            f"off-grammar name or depth > {MAX_DEPTH}; still in mesh-edge guard)"
+            f"off-grammar name or depth > {MAX_DEPTH}; in mesh-edge guard)"
         )
-    payload: dict = {"pages": _for_file(pages, turn_id(environ)), "hidden_archived": hidden_archived, "unlisted": unlisted}
+    if guard_skipped:
+        lines.append(
+            f"(WARNING: {guard_skipped} entry/entries under wiki/ refused by mesh-edge guard "
+            f"— guard_skipped={guard_skipped}: dot-dir, symlink, unreadable, or depth > {GUARD_MAX_DEPTH})"
+        )
+    if moves_corrupt:
+        lines.append(
+            f"(WARNING: {moves_corrupt} malformed line(s) in .moves.jsonl skipped; move history may be incomplete)"
+        )
+    if alias_collisions:
+        named = "; ".join(f"{src} -> {', '.join(dsts)}" for src, dsts in alias_collisions.items())
+        lines.append(f"(WARNING: {len(alias_collisions)} header-slug collision(s) ({named}); history not reassigned)")
+    payload: dict = {
+        "pages": _for_file(pages, turn_id(environ)),
+        "hidden_archived": hidden_archived,
+        "unlisted": unlisted,
+        "guard_skipped": guard_skipped,
+        "moves_corrupt_lines": moves_corrupt,
+        "alias_collisions": alias_collisions,
+    }
     if folder is not None:
         payload["folder"] = folder
     return lines, payload
@@ -1075,8 +1153,19 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
         live = [path for path in pages if (_slug_from_path(root, path) or path.stem) not in stale]
         if not exists and len(live) >= MAX_PAGES:
             raise WikiError(f"wiki already holds {MAX_PAGES} pages; page {MAX_PAGES + 1} is refused")
-        if exists and kind == "page" and _kind(target_path.read_text(encoding="utf-8")) == "skill":
+        prev_text = target_path.read_text(encoding="utf-8", errors="replace") if exists else None
+        if exists and kind == "page" and _kind(prev_text or "") == "skill":
             raise WikiError(f"{slug} is a skill page: keep a new version with `wiki skill`, or use another slug")
+        inferred_from: str | None = None
+        if prev_text is not None:
+            try:
+                prev_hdr_slug = _parse_page_full(prev_text)[0]
+            except WikiError:
+                prev_hdr_slug = slug
+            if prev_hdr_slug != slug:
+                hand_aliases, _collisions = _hand_move_aliases_with_collisions(root, pages)
+                if hand_aliases.get(prev_hdr_slug) == slug:
+                    inferred_from = prev_hdr_slug
         try:
             versions = _versions(root, slug, raise_oserror=True)
         except OSError as exc:
@@ -1089,11 +1178,17 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
             raise WikiError(f"refusing symlinked version path for {slug!r}")
         if version_path.exists():
             raise WikiError(f"{version_path.name} already exists; a write never overwrites a version")
-        stored = f"wiki:{slug} v{next_n} turn:{tid} written:{_utc_now()}{' kind:skill' if kind == 'skill' else ''}\n{title}\n{body}\n"
+        now_str = _utc_now()
+        stored = f"wiki:{slug} v{next_n} turn:{tid} written:{now_str}{' kind:skill' if kind == 'skill' else ''}\n{title}\n{body}\n"
         size = len(stored.encode("utf-8"))
         if size > MAX_BYTES:
             raise WikiError(f"stored page would be {size} bytes; the cap is {MAX_BYTES}")
         _ensure_parent_folders(root, slug)
+        if inferred_from is not None:
+            # Make an unambiguous hand-move durable before overwriting the header with the new slug.
+            move_row = {"from": inferred_from, "to": slug, "turn_id": tid, "moved_at": now_str, "inferred": True}
+            with (root / ".moves.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(move_row) + "\n")
         _write_atomic(version_path, stored)
         _write_atomic(target_path, stored)
         if (_statuses(root).get(slug) or {}).get("status") == "archived":
@@ -1283,13 +1378,23 @@ def shelf_list(environ: dict | None = None) -> dict:
     """Swing 2 read-only Hub listing: metadata only, no bodies, never writes .opens.jsonl or .status.jsonl."""
     root = wiki_root(environ)
     if not _require_readable_shelf(root):
-        return {"pages": [], "folders": [], "unlisted_count": 0, "wiki_dir_present": False}
+        return {
+            "pages": [],
+            "folders": [],
+            "unlisted_count": 0,
+            "guard_skipped_count": 0,
+            "moves_corrupt_lines": 0,
+            "alias_collisions": {},
+            "wiki_dir_present": False,
+        }
     hashes = _denylist(environ)
     cur_pages = _current_pages(root)
     counts = _open_counts(root, cur_pages)
     stale = _stale_slugs(root, hashes)
     statuses = _statuses(root, cur_pages)
-    unlisted = _unlisted_files(root)
+    unlisted, guard_skipped = _guard_audit(root)
+    _moves_list, moves_corrupt = _moves_with_errors(root)
+    _hand, alias_collisions = _hand_move_aliases_with_collisions(root, cur_pages)
     pages = []
     for path in cur_pages:
         try:
@@ -1310,7 +1415,15 @@ def shelf_list(environ: dict | None = None) -> dict:
         })
     pages.sort(key=lambda row: (row["updated_at"], row["slug"]), reverse=True)
     folders = sorted({row["folder"] for row in pages if row["folder"]})
-    return {"pages": pages, "folders": folders, "unlisted_count": len(unlisted), "wiki_dir_present": True}
+    return {
+        "pages": pages,
+        "folders": folders,
+        "unlisted_count": len(unlisted),
+        "guard_skipped_count": guard_skipped,
+        "moves_corrupt_lines": moves_corrupt,
+        "alias_collisions": alias_collisions,
+        "wiki_dir_present": True,
+    }
 
 
 def shelf_page(slug: str, environ: dict | None = None) -> dict:
@@ -1505,9 +1618,10 @@ def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> l
     while stack:
         prefix, entries = stack.pop()
         for path in entries:
-            if path.name.startswith("."):
-                continue
-            if path.is_symlink():
+            is_link = path.is_symlink()
+            if not is_link and not path.is_dir() and path.name.startswith("."):
+                continue  # dot-files (.lock, .opens.jsonl, .status.jsonl, .worked.jsonl, .moves.jsonl, .tmp.*)
+            if is_link:
                 if path.name.endswith(".md"):
                     if hold_unreadable:
                         raise WikiError("wiki folder unreadable")
@@ -1518,7 +1632,12 @@ def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> l
                     logger.warning("wiki_guard_dir_skipped err=Symlink")
                 continue
             if path.is_dir():
-                if len(prefix) + 1 >= GUARD_MAX_DEPTH:
+                if path.name.startswith("."):
+                    if hold_unreadable:
+                        raise WikiError("wiki folder unreadable")
+                    logger.warning("wiki_guard_dir_skipped err=DotDir")
+                    continue
+                if len(prefix) >= GUARD_MAX_DEPTH:
                     if hold_unreadable:
                         raise WikiError("wiki folder unreadable")
                     logger.warning("wiki_guard_dir_skipped err=MaxDepth")

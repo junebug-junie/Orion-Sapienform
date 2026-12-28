@@ -599,7 +599,7 @@ def test_wiki_move_and_hand_move_preserve_opens_status_and_archive_survival(worl
     res = wiki_mod.archive_unused(now=recent_now, days=30)
     assert moved not in res["archived_slugs"]
 
-    # Hand-moving a different page without `wiki move` also preserves opens and archive survival via header alias.
+    # Hand-moving a different page without `wiki move` preserves opens AND survives a subsequent `wiki write`!
     assert run(capsys, "wiki", "write", "hand-flat", "Hand Flat", "Body.")[0] == 0
     assert run(capsys, "wiki", "hand-flat")[0] == 0
     assert run(capsys, "wiki", "hand-flat")[0] == 0
@@ -608,7 +608,55 @@ def test_wiki_move_and_hand_move_preserve_opens_status_and_archive_survival(worl
     (wiki_dir(world) / "hand-flat.md").rename(dest / "hand-flat.md")
     (wiki_dir(world) / "hand-flat.v1.md").rename(dest / "hand-flat.v1.md")
     assert wiki_mod.shelf_page("hand-moved/hand-flat")["opens"] == 2
+    assert run(capsys, "wiki", "write", "hand-moved/hand-flat", "Hand Flat v2", "Rewritten after hand move.")[0] == 0
+    assert wiki_mod.shelf_page("hand-moved/hand-flat")["opens"] == 2
     assert "hand-moved/hand-flat" not in wiki_mod.archive_unused(now=recent_now, days=30)["archived_slugs"]
+    moves_rows = [json.loads(line) for line in (wiki_dir(world) / ".moves.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(r.get("from") == "hand-flat" and r.get("to") == "hand-moved/hand-flat" and r.get("inferred") is True for r in moves_rows)
+
+
+def test_header_collision_corrupt_moves_dot_dir_and_depth_refusal_are_reported_honestly(world, capsys):
+    from orion.dig import wiki as wiki_mod
+
+    # 1. Header-slug collision (hand-copy): neither copy inherits history, and collision is reported.
+    assert run(capsys, "wiki", "write", "orig", "Orig", "Original body.")[0] == 0
+    assert run(capsys, "wiki", "orig")[0] == 0
+    orig_text = (wiki_dir(world) / "orig.md").read_text(encoding="utf-8")
+    (wiki_dir(world) / "orig.md").unlink()
+    (wiki_dir(world) / "orig.v1.md").unlink()
+    for rel in ("a/one.md", "b/two.md"):
+        p = wiki_dir(world) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(orig_text, encoding="utf-8")
+    assert wiki_mod.shelf_page("a/one")["opens"] == 0
+    assert wiki_mod.shelf_page("b/two")["opens"] == 0
+    listing = wiki_mod.shelf_list()
+    assert listing["alias_collisions"] == {"orig": ["a/one", "b/two"]}
+
+    # 2. Corrupt .moves.jsonl lines and unparseable moved_at are counted, warned, and never applied blindly.
+    (wiki_dir(world) / ".moves.jsonl").write_text(
+        '{"from":"orig","to":"a/one","moved_at":"not-a-date"}\n{truncated\n',
+        encoding="utf-8",
+    )
+    assert wiki_mod.shelf_page("a/one")["opens"] == 0
+    assert wiki_mod.shelf_list()["moves_corrupt_lines"] == 2
+
+    # 3. Dot-directory and >GUARD_MAX_DEPTH directory are counted as guard_skipped, NOT falsely claimed guarded.
+    dot_dir = wiki_dir(world) / ".side"
+    dot_dir.mkdir()
+    (dot_dir / "quiet.md").write_text("wiki:q v1 turn:t written:2026-12-28T01:00:00Z\nQ\nQuiet.\n", encoding="utf-8")
+    too_deep = wiki_dir(world).joinpath(*[f"d{i}" for i in range(wiki_mod.GUARD_MAX_DEPTH + 1)])
+    too_deep.mkdir(parents=True)
+    (too_deep / "deep.md").write_text("wiki:deep v1 turn:t written:2026-12-28T01:00:00Z\nD\nDeep.\n", encoding="utf-8")
+
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert "header-slug collision" in out
+    assert "2 malformed line(s) in .moves.jsonl" in out
+    assert "guard_skipped=2" in out
+    assert "skipped from listing" not in out  # neither .side nor depth-17 was falsely claimed "in mesh-edge guard"
+    shelf = wiki_mod.shelf_list()
+    assert shelf["unlisted_count"] == 0 and shelf["guard_skipped_count"] == 2
 
 
 def test_unlisted_off_grammar_files_are_reported_and_unreadable_folder_reports_read_error(world, capsys):

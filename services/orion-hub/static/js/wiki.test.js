@@ -204,3 +204,51 @@ test("nested folders group in the list and keep slashes unescaped in API URLs", 
   assert.ok(urls.includes("/api/wiki/emergence-case-studies/grader-runs/versions/1"));
   assert.match(detail.textContent, /Nested v1 body\./);
 });
+
+test("shelf renders unlisted, guard-skipped, corrupt-moves, and collision warnings visibly", async () => {
+  const status = el("span"), list = el("div"), detail = el("div"), toggle = el("button");
+  const doc = {
+    hidden: false,
+    createElement: el,
+    getElementById: function (id) {
+      return { wikiStatus: status, wikiList: list, wikiDetail: detail, wikiShowArchived: toggle }[id] || null;
+    },
+  };
+  const fetcher = async function (url) {
+    if (url === "/api/wiki") {
+      return {
+        ok: true, status: 200,
+        json: async function () {
+          return {
+            ok: true,
+            folders: [],
+            unlisted_count: 2,
+            guard_skipped_count: 1,
+            moves_corrupt_lines: 3,
+            alias_collisions: { orig: ["a/one", "b/two"] },
+            pages: [
+              { slug: "cats", folder: "", title: "Cats", version: 1, updated_at: "2026-12-27T01:00:00Z", archived: false, stale: false, opens: 1 },
+            ],
+          };
+        },
+      };
+    }
+    return {
+      ok: true, status: 200,
+      json: async function () {
+        return { ok: true, slug: "cats", folder: "", title: "Cats", version: 1, body: "Hi", links: [], missing: [], versions: [] };
+      },
+    };
+  };
+
+  wiki.mount(doc, fetcher, function () { return 0; });
+  await tick();
+
+  assert.equal(status.textContent, "1 scratch page (2 unlisted, 1 guard-skipped).");
+  const banner = find(list, "data-wiki-warnings", "4");
+  assert.ok(banner);
+  assert.match(banner.textContent, /2 file\(s\) under wiki\/ skipped from listing/);
+  assert.match(banner.textContent, /1 entry\/entries under wiki\/ refused by mesh-edge guard/);
+  assert.match(banner.textContent, /3 malformed line\(s\) in \.moves\.jsonl/);
+  assert.match(banner.textContent, /1 header-slug collision\(s\)/);
+});

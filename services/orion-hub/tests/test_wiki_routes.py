@@ -48,7 +48,16 @@ def test_empty_shelf_when_wiki_dir_absent_returns_empty_list(shelf):
     res = client.get("/api/wiki")
     assert res.status_code == 200
     body = res.json()
-    assert body == {"ok": True, "pages": [], "folders": [], "unlisted_count": 0, "wiki_dir_present": False}
+    assert body == {
+        "ok": True,
+        "pages": [],
+        "folders": [],
+        "unlisted_count": 0,
+        "guard_skipped_count": 0,
+        "moves_corrupt_lines": 0,
+        "alias_collisions": {},
+        "wiki_dir_present": False,
+    }
     assert not (home / "wiki").exists()
 
 

@@ -491,9 +491,9 @@ MAX_WIKI_GUARD_BYTES = 100_000_000
 
 
 def wiki_read_probe() -> str:
-    """Counts and scan timing. Hub logs this at start, so a deploy can prove the mount and nested walk work without a send."""
+    """Counts and scan timing. Hub and governor log this at start to prove mount and nested walk without a send."""
     try:
-        from orion.dig.wiki import WikiError, _denylist, _slug_hits, dig_home, guard_files
+        from orion.dig.wiki import WikiError, _denylist, _moves_with_errors, _slug_hits, dig_home, guard_files
     except ImportError as exc:
         return f"mesh_edge_wiki_probe readable=0 wiki_dir=unknown files=0 err={type(exc).__name__}"
     home = dig_home()
@@ -522,6 +522,9 @@ def wiki_read_probe() -> str:
         slug_part = first.removeprefix("wiki:").split(":v", 1)[0]
         if hashes is not None and not _slug_hits(slug_part, hashes):
             extra += f" sample_nested={first}"
+    _moves_list, bad_moves = _moves_with_errors(wiki)
+    if bad_moves:
+        extra += f" moves_corrupt={bad_moves}"
     return f"mesh_edge_wiki_probe readable=1 wiki_dir={state} files={len(files)}{extra}"
 
 

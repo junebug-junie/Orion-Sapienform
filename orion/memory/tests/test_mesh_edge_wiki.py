@@ -500,3 +500,31 @@ def test_off_grammar_deep_and_pending_folders_stay_inside_mesh_edge_guard_and_pr
             guard.check(f"Quote: {body}", surface="github")
     assert any("mesh_edge_wiki_loaded" in r.getMessage() and "nested=4" in r.getMessage() and "scan_ms=" in r.getMessage() for r in caplog.records)
     assert any("mesh_edge_wiki_scan" in r.getMessage() and "files=4" in r.getMessage() and "scan_ms=" in r.getMessage() for r in caplog.records)
+
+    # Corrupt .moves.jsonl line surfaces in wiki_read_probe().
+    (home / "wiki" / ".moves.jsonl").write_text("{corrupt\n", encoding="utf-8")
+    assert "moves_corrupt=1" in mesh_edge.wiki_read_probe()
+
+
+@pytest.mark.parametrize("kind", ["dotdir", "maxdepth"])
+@pytest.mark.parametrize("service", ["hub", "host-session"])
+def test_dot_directory_and_excess_depth_hold_on_hub_and_log_on_host_session(tmp_path, monkeypatch, caplog, kind, service):
+    home = _wiki(tmp_path)
+    if kind == "dotdir":
+        bad = home / "wiki" / ".side"
+        bad.mkdir()
+        (bad / "quiet.md").write_text("wiki:q v1 turn:t written:2026-12-28T01:00:00Z\nQ\nQuiet.\n", encoding="utf-8")
+        expect_err = "err=DotDir"
+    else:
+        bad = home / "wiki" / Path(*[f"d{i}" for i in range(wiki_mod.GUARD_MAX_DEPTH + 1)])
+        bad.mkdir(parents=True)
+        (bad / "deep.md").write_text("wiki:d v1 turn:t written:2026-12-28T01:00:00Z\nD\nDeep.\n", encoding="utf-8")
+        expect_err = "err=MaxDepth"
+    monkeypatch.setenv("SERVICE_NAME", service)
+    with caplog.at_level(logging.WARNING, logger="orion.dig.wiki"):
+        if service == "hub":
+            with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+                _guard_with_wiki(monkeypatch, home)
+        else:
+            assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
+            assert any("wiki_guard_dir_skipped" in r.getMessage() and expect_err in r.getMessage() for r in caplog.records)

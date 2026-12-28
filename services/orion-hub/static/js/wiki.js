@@ -46,9 +46,31 @@
     const pages = data.pages;
     const archived = pages.filter(function (p) { return !!p.archived; }).length;
     const active = pages.length - archived;
-    if (!pages.length) return "0 scratch pages yet.";
+    const unlisted = Number(data.unlisted_count) || 0;
+    const guardSkipped = Number(data.guard_skipped_count) || 0;
+    const extras = [];
+    if (archived) extras.push(archived + " archived");
+    if (unlisted) extras.push(unlisted + " unlisted");
+    if (guardSkipped) extras.push(guardSkipped + " guard-skipped");
+    if (!pages.length && !extras.length) return "0 scratch pages yet.";
     const noun = active === 1 ? "scratch page" : "scratch pages";
-    return active + " " + noun + (archived ? " (" + archived + " archived)" : "") + ".";
+    return active + " " + noun + (extras.length ? " (" + extras.join(", ") + ")" : "") + ".";
+  }
+
+  function shelfWarnings(data) {
+    if (!data) return [];
+    const out = [];
+    const unlisted = Number(data.unlisted_count) || 0;
+    const guardSkipped = Number(data.guard_skipped_count) || 0;
+    const corrupt = Number(data.moves_corrupt_lines) || 0;
+    const collisions = data.alias_collisions && typeof data.alias_collisions === "object"
+      ? Object.keys(data.alias_collisions).length
+      : 0;
+    if (unlisted) out.push(unlisted + " file(s) under wiki/ skipped from listing (off-grammar name or depth > 4; in mesh-edge guard).");
+    if (guardSkipped) out.push("Warning: " + guardSkipped + " entry/entries under wiki/ refused by mesh-edge guard (dot-dir, symlink, unreadable, or too deep).");
+    if (corrupt) out.push("Warning: " + corrupt + " malformed line(s) in .moves.jsonl skipped.");
+    if (collisions) out.push("Warning: " + collisions + " header-slug collision(s); history was not reassigned.");
+    return out;
   }
 
   function badge(doc, text, cls) {
@@ -95,6 +117,15 @@
   function renderList(doc, listEl, pages, opts) {
     const prevScroll = listEl.scrollTop || 0;
     clear(listEl);
+    const warnings = (opts && Array.isArray(opts.warnings)) ? opts.warnings : [];
+    if (warnings.length) {
+      const box = el(doc, "div", "mb-2 p-2 rounded-lg border border-rose-500/40 bg-rose-950/30 text-[11px] text-rose-200 space-y-1");
+      box.setAttribute("data-wiki-warnings", String(warnings.length));
+      warnings.forEach(function (msg) {
+        box.appendChild(el(doc, "div", "", msg));
+      });
+      listEl.appendChild(box);
+    }
     const showArchived = !!(opts && opts.showArchived);
     const selected = (opts && opts.selectedSlug) || null;
     const onSelect = opts && opts.onSelect;
@@ -235,6 +266,7 @@
     const fetcher = fetchFn || global.fetch.bind(global);
     const interval = setIntervalFn || global.setInterval.bind(global);
     let pages = [];
+    let listWarnings = [];
     let lastListSig = null;
     let selectedSlug = null;
     let selectedMetaSig = null;
@@ -259,6 +291,7 @@
         showArchived: showArchived,
         selectedSlug: selectedSlug,
         onSelect: selectPage,
+        warnings: listWarnings,
       });
     }
 
@@ -333,8 +366,10 @@
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         const nextPages = Array.isArray(data.pages) ? data.pages : [];
-        const nextListSig = nextPages.map(metaSig).join("\n");
+        const nextWarnings = shelfWarnings(data);
+        const nextListSig = nextPages.map(metaSig).join("\n") + "\nW:" + nextWarnings.join("|");
         pages = nextPages;
+        listWarnings = nextWarnings;
         statusEl.textContent = statusLine(data);
         const visible = showArchived ? pages : pages.filter(function (p) { return !p.archived; });
         if (!selectedSlug && visible.length) {

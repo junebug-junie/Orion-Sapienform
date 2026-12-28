@@ -32,7 +32,7 @@ None of these new behaviors is verified on the running system until merge, deplo
 
 ## Orion's review
 
-Orion approved the capability in review 1/3 ([PR #6009 review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6009#issuecomment-8141790803)) and held approval on seven concrete findings (off-grammar/deep folders leaving the guard silently, uncounted guard files, moves resetting open/survival/worked ledgers, unreadable folders reading as "no wiki page", duplicated `_WIKI_SLUG` grammar in `working_notes.py`, `notes/versions` and `pending` reservation mismatches, and deploy order + live scan receipts). All seven are fixed in code and tests below.
+Orion approved the capability in review 1/3 ([PR #6009 review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6009#issuecomment-8141790803)) and confirmed all seven round-1 fixes in review 2/3 ([PR #6009 review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6009#issuecomment-8143488875)), holding approval on four remaining silent failure modes (hand-move + rewrite dropping history, header-slug collisions on hand-copies, malformed `.moves.jsonl` lines / unparseable `moved_at`, and depth/dot-dir alignment + Hub shelf warning display + governor startup probe). All six round-2 items are fixed in code and tests below.
 
 ## What this does not do
 
@@ -88,9 +88,9 @@ Orion can organize scratch wiki pages and skill pages into nested folders withou
 ## Tests run
 
 ```text
-node --test services/orion-hub/static/js/wiki.test.js services/orion-hub/static/js/hub-home.test.js: 14 passed
-pytest orion/dig/tests/test_wiki.py orion/dig/tests/test_wiki_skills.py orion/dig/tests/test_dig.py orion/dig/tests/test_capacities_cmd.py orion/dig/tests/test_pursuit_cmd.py orion/memory/tests/test_mesh_edge_wiki.py orion/harness/tests/test_working_notes.py tests/test_agents_wiki.py: 281 passed
-pytest services/orion-harness-governor/tests/test_wiki_archive_loop.py: 4 passed
+node --test services/orion-hub/static/js/wiki.test.js services/orion-hub/static/js/hub-home.test.js: 15 passed
+pytest orion/dig/tests/test_wiki.py orion/dig/tests/test_wiki_skills.py orion/dig/tests/test_dig.py orion/dig/tests/test_capacities_cmd.py orion/dig/tests/test_pursuit_cmd.py orion/memory/tests/test_mesh_edge_wiki.py orion/harness/tests/test_working_notes.py tests/test_agents_wiki.py: 286 passed
+pytest services/orion-harness-governor/tests/test_wiki_archive_loop.py tests/test_shutdown.py: 17 passed
 pytest services/orion-hub/tests/test_wiki_routes.py tests/test_orion_abilities_catalog.py tests/test_hub_home_layout.py: 20 passed
 python3 -m py_compile services/orion-hub/tests/test_hub_home_browser_smoke.py: PASS (Chromium smoke runs in CI schedule-browser-smoke)
 python3 scripts/check_personal_terms.py: no personal terms in tracked files
@@ -144,13 +144,19 @@ None on the host (no live deploy or container rebuild in this patch). Live Hub f
 - Finding (Orion review 1/3, Q7): deploy order between image-baked guards and sandbox sync was unnamed, and recursive scan counts/timing had no per-scan log line or nested startup probe receipt.
   - Fix: updated `wiki_read_probe()` to log `nested=`, `bytes=`, `scan_ms=`, and clean `sample_nested=wiki:<folder>/<leaf>`, updated `with_wiki_texts()` to log `mesh_edge_wiki_scan files=... nested=... bytes=... scan_ms=...` on cached scans and `nested=`/`scan_ms=` on loads, and documented deploy order + live receipts below.
   - Evidence: `orion/memory/mesh_edge.py` and `test_off_grammar_deep_and_pending_folders_stay_inside_mesh_edge_guard_and_probe_logs_nested`.
+- Finding (Orion review 2/3, Q1–Q6): hand-move + rewrite erased header-inferred history; two hand-copied pages sharing a header slug reassigned opens nondeterministically; malformed `.moves.jsonl` lines or bad `moved_at` silently dropped/misapplied history; `_unlisted_files` and `guard_files` disagreed on `GUARD_MAX_DEPTH`, dot-dirs vanished, and listings asserted "still in mesh-edge guard" even when refused; `wiki.js` did not render `unlisted_count` or warnings; and governor had no startup `wiki_read_probe()`.
+  - Fix: `write_page()` now persists an inferred `.moves.jsonl` row (`"inferred": true`) for an unambiguous hand-move before overwriting the header; `_hand_move_aliases_with_collisions()` walks sorted paths and reports collisions without reassigning history; `_moves_with_errors()` requires parseable `moved_at`, logs `wiki_moves_malformed`, and surfaces `moves_corrupt_lines` in CLI, Hub shelf, and `wiki_read_probe()`; unified `GUARD_MAX_DEPTH = 16` across `guard_files()` and `_guard_audit()`, refused dot-directories (`err=DotDir`) with `guard_skipped` warnings instead of blanket claims; rendered warning banner + status counts in `wiki.js`; and logged `wiki_read_probe()` at startup in `services/orion-harness-governor/app/main.py`.
+  - Evidence: `test_wiki_move_and_hand_move_preserve_opens_status_and_archive_survival`, `test_header_collision_corrupt_moves_dot_dir_and_depth_refusal_are_reported_honestly`, `test_dot_directory_and_excess_depth_hold_on_hub_and_log_on_host_session`, and `services/orion-hub/static/js/wiki.test.js`.
 
 ## Restart required
 
 ```text
 Deploy order (with Juniper's yes, after merge):
-1. Rebuild and recreate `orion-hub` and `orion-harness-governor` FIRST (or together, since `sandbox_sync_loop` runs inside the governor) so the image-baked mesh-edge guard walks nested folders before Orion's turns sync `/mnt/orion-fcc/repo`.
-2. Verify live startup receipt on Hub: `docker logs orion-athena-hub | grep mesh_edge_wiki_probe` -> `mesh_edge_wiki_probe readable=1 wiki_dir=present files=<N> nested=<M> bytes=<B> scan_ms=<T>` (plus `sample_nested=wiki:<folder>/<leaf>` once a nested page exists).
+1. Pull `main` on the primary host checkout AND rebuild/recreate BOTH `orion-hub` and `orion-harness-governor` together (before any nested pages exist; `sandbox_sync_loop` runs inside the governor, so Orion's turns do not sync `/mnt/orion-fcc/repo` until the updated governor container is running). `orion-notify` deliberately has no `/mnt/orion-fcc` mount (outside non-Juniper mail already fails closed).
+2. Verify live startup receipt on BOTH guard containers:
+   - `docker logs orion-athena-hub | grep mesh_edge_wiki_probe`
+   - `docker logs orion-athena-harness-governor | grep mesh_edge_wiki_probe`
+   Both print `mesh_edge_wiki_probe readable=1 wiki_dir=present files=<N> nested=<M> bytes=<B> scan_ms=<T>` (plus `sample_nested=wiki:<folder>/<leaf>` once a nested page exists).
 3. Verify outbound walk timing on any send: `docker logs orion-athena-hub | grep mesh_edge_wiki_scan` -> `mesh_edge_wiki_scan files=<N> nested=<M> bytes=<B> scan_ms=<T> cached=1`.
 4. Confirm `/mnt/orion-fcc/repo` synced to the merged commit so Orion's turns see nested folders and `wiki move`.
 ```

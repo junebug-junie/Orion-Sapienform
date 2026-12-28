@@ -141,6 +141,21 @@ test('a retry that waits for a GPU says so and counts no attempt', () => {
   assert.ok(!said.includes('attempt 1'));
 });
 
+test('a retry after pool_unreachable says the GPU pool could not be reached, not that no GPU was free', () => {
+  for (const reason of [
+    'stance_react_failed: gpu_pool_unavailable:pool_unreachable',
+    'pool_bus_unavailable',
+    `${'x'.repeat(240)} gpu_pool_bus_unavailable`,
+    'gpu pool unreachable: bus not connected',
+  ]) {
+    const said = retryText({ attempt: 1, next_attempt: 1, max_attempts: 3, waits_for_gpu: true, reason });
+    assert.ok(said.startsWith('Could not reach the GPU pool for your message ('), said);
+    assert.ok(said.includes('does not use up an attempt') && !said.includes('No GPU was free'));
+  }
+  const structured = retryText({ attempt: 1, next_attempt: 1, max_attempts: 3, waits_for_gpu: true, pool_unreachable: true, reason: 'short' });
+  assert.strictEqual(structured, 'Could not reach the GPU pool for your message (short). It waits and is tried again by itself. This does not use up an attempt. You can also press Stop.');
+});
+
 function named(turns, ...ids) {
   return ids.map((correlationId) => {
     const turn = turns.start();

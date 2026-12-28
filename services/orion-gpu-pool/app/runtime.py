@@ -763,8 +763,16 @@ class PoolRuntime:
                     else self.cfg.defaults.request_lease_ttl_sec
                 expiry = None if row.get("operator") else now + timedelta(seconds=ttl)
                 t = time.monotonic()
-                row = await self.store.touch_lease(lease_id, expires_at=expiry, updated_at=now) or row
+                touched = await self.store.touch_lease(lease_id, expires_at=expiry, updated_at=now)
                 self._phase("touch_lease", t)
+                if touched is None:
+                    logger.warning("gpu_pool_heartbeat_touch_missed lease=%s prior_status=%s",
+                                   lease_id, row.get("status"))
+                    current = await self.store.lease(lease_id)
+                    if current is None:
+                        return GpuLeaseReplyV1(status="unknown_lease", lease_id=lease_id)
+                    return await self._reply_for(current)
+                row = touched
                 seat = row.get("role")
                 if seat in self.cfg.roles:
                     self._mark_active(seat, now)
@@ -2184,8 +2192,10 @@ class PoolRuntime:
         return row
 
     async def _sync_row(self, lease_id: str) -> dict | None:
-        """The checkpoint is the truth; rewrite the projection row from it if they disagree
-        (e.g. a crash between the graph commit and the row upsert)."""
+        """The checkpoint is the truth for status/role/attempt; rewrite the projection row from it
+        if they disagree (e.g. a crash between the graph commit and the row upsert). Exception:
+        heartbeat-extended ``expires_at`` lives only on ``gpu_pool_leases`` and is preserved while
+        the lease remains ``granted`` or ``recalling``."""
         snap = await self.graph.aget_state(self._thread(lease_id))
         values = snap.values or {}
         if not values:
@@ -2208,8 +2218,14 @@ class PoolRuntime:
         if (row.get("status") in ("granted", "recalling") and not row.get("operator")
                 and prior and prior.get("status") in ("granted", "recalling")
                 and prior.get("expires_at") is not None):
-            if row.get("expires_at") is None or prior["expires_at"] > row["expires_at"]:
-                row["expires_at"] = prior["expires_at"]
+            prior_exp = prior["expires_at"]
+            row_exp = row.get("expires_at")
+            if prior_exp.tzinfo is None:
+                prior_exp = prior_exp.replace(tzinfo=timezone.utc)
+            if row_exp is not None and row_exp.tzinfo is None:
+                row_exp = row_exp.replace(tzinfo=timezone.utc)
+            if row_exp is None or prior_exp > row_exp:
+                row["expires_at"] = prior_exp
 
     def _row(self, values: dict, request: dict, parent_lease_id: str | None) -> dict[str, Any]:
         return {

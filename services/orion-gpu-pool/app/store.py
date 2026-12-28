@@ -158,7 +158,7 @@ class MemoryStore:
 
     async def touch_lease(self, lease_id, *, expires_at, updated_at):
         row = self.leases.get(lease_id)
-        if row is None:
+        if row is None or row.get("status") not in ("granted", "recalling"):
             return None
         row = {**row, "expires_at": expires_at, "updated_at": updated_at}
         self.leases[lease_id] = row
@@ -497,7 +497,8 @@ class PostgresStore:
     async def touch_lease(self, lease_id: str, *, expires_at: datetime | None,
                           updated_at: datetime) -> dict[str, Any] | None:
         row = await self._one(
-            "UPDATE gpu_pool_leases SET expires_at=%s, updated_at=%s WHERE lease_id=%s RETURNING *",
+            "UPDATE gpu_pool_leases SET expires_at=%s, updated_at=%s "
+            "WHERE lease_id=%s AND status IN ('granted', 'recalling') RETURNING *",
             (expires_at, updated_at, lease_id),
         )
         return self._merge("gpu_pool_leases", row)

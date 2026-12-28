@@ -827,27 +827,33 @@ def test_heartbeat_skips_checkpoint_and_preserves_expiry_across_recall():
         assert r.status == "granted"
         initial_history_len = len((await rt.graph.aget_state(rt._thread(r.lease_id))).values["history"])
 
-        # Heartbeat past the original grant-time TTL without ever touching LangGraph.
+        # Heartbeat past the original grant-time TTL without ever reading or writing LangGraph.
         original_ainvoke = rt.graph.ainvoke
-        invocations = 0
+        original_aget_state = rt.graph.aget_state
+        graph_calls = {"ainvoke": 0, "aget_state": 0}
 
         async def counting_ainvoke(*args, **kwargs):
-            nonlocal invocations
-            invocations += 1
+            graph_calls["ainvoke"] += 1
             return await original_ainvoke(*args, **kwargs)
 
+        async def counting_aget_state(*args, **kwargs):
+            graph_calls["aget_state"] += 1
+            return await original_aget_state(*args, **kwargs)
+
         rt.graph.ainvoke = counting_ainvoke
+        rt.graph.aget_state = counting_aget_state
         for _ in range(3):
             clock.advance(CFG.defaults.hold_lease_ttl_sec // 2)
             beat = await rt.heartbeat(r.lease_id)
             assert beat.status == "granted"
-        assert invocations == 0
+        assert graph_calls == {"ainvoke": 0, "aget_state": 0}
         after_beats = await rt.store.lease(r.lease_id)
         assert after_beats["expires_at"] == clock() + timedelta(seconds=CFG.defaults.hold_lease_ttl_sec)
+        rt.graph.ainvoke = original_ainvoke
+        rt.graph.aget_state = original_aget_state
         assert len((await rt.graph.aget_state(rt._thread(r.lease_id))).values["history"]) == initial_history_len
 
         # Now recall the hold (which resumes LangGraph) after grant-time TTL has long passed.
-        rt.graph.ainvoke = original_ainvoke
         recall_by = (clock() + timedelta(seconds=30)).isoformat()
         recalled = await rt._resume(r.lease_id, {"type": "recall", "reason": "test_recall", "recall_by": recall_by})
         assert recalled is not None and recalled["status"] == "recalling"
@@ -857,6 +863,13 @@ def test_heartbeat_skips_checkpoint_and_preserves_expiry_across_recall():
         clock.advance(5)
         await rt.tick()
         assert (await rt.store.lease(r.lease_id))["status"] == "recalling"
+
+        # Warm boot sync (_sync_row) also preserves the heartbeat-extended expiry even when
+        # projection healing rewrites the row (e.g. a naive checkpoint string vs aware DB row).
+        stale_row = {"status": "recalling", "operator": False,
+                     "expires_at": (clock() - timedelta(seconds=10)).replace(tzinfo=None)}
+        rt._keep_heartbeat_expiry(stale_row, after_beats)
+        assert stale_row["expires_at"] == after_beats["expires_at"]
     run(go())
 
 

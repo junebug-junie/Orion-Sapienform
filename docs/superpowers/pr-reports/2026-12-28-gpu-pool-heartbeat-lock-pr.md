@@ -28,7 +28,8 @@ This continues the GPU pool reliability and concurrency arc (`docs/superpowers/s
 
 ## Summary
 
-- Added `Store.touch_lease(lease_id, expires_at=..., updated_at=...)` to `Store`, `MemoryStore`, and `PostgresStore` (`UPDATE gpu_pool_leases SET expires_at=%s, updated_at=%s WHERE lease_id=%s RETURNING *`).
+- Orion's review 1/3: approved the direction with 9 questions (https://github.com/junebug-junie/Orion-Sapienform/pull/6004#issuecomment-3766436281); addressed in commit 2 (status predicate + miss logging in `touch_lease`, `_sync_row` docstring + UTC normalization in `_keep_heartbeat_expiry`, `aget_state` + Postgres restart test, structured `pool_unreachable` flag on `turn_retry` from `orion/hub/chat_turn_path.py`).
+- Added `Store.touch_lease(lease_id, expires_at=..., updated_at=...)` to `Store`, `MemoryStore`, and `PostgresStore` (`UPDATE gpu_pool_leases SET expires_at=%s, updated_at=%s WHERE lease_id=%s AND status IN ('granted', 'recalling') RETURNING *`).
 - Updated `PoolRuntime.heartbeat()` to call `self.store.touch_lease(...)` and `self._mark_active(...)` instead of `self._resume(lease_id, {"type": "heartbeat"})`, eliminating LangGraph `aget_state`/`ainvoke` round-trips on every heartbeat.
 - Added `PoolRuntime._keep_heartbeat_expiry(row, prior)` in `_resume_inner()` and `_sync_row()` so later transitions that stay `granted`/`recalling` (such as `recall`, `extend_deadline`, or boot sync) preserve the heartbeat-advanced `expires_at` instead of reverting to the grant-time expiry stored in the checkpoint.
 - Updated `retryText()` in `services/orion-hub/static/js/turn-tracker.js` to distinguish `pool_unreachable` / `pool_bus_unavailable` from GPU capacity wait copy.
@@ -142,4 +143,4 @@ python services/orion-gpu-pool/evals/run_pool_day_eval.py
 
 ## PR link
 
-(pending draft PR creation)
+https://github.com/junebug-junie/Orion-Sapienform/pull/6004

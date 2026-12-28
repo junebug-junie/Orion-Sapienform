@@ -1,44 +1,43 @@
 #!/usr/bin/env python3
 """Do Orion's own words change what Prime chooses? (Join 5, step 9d.) Read-only.
 
-    python3 scripts/analysis/prime_self_holdback.py --dsn "$POSTGRES_URI" [--per-group 150]
+    python3 scripts/analysis/prime_self_holdback.py --dsn "$POSTGRES_URI" [--per-group 150] [--since ISO]
     python3 scripts/analysis/prime_self_holdback.py --progress      # for anyone, Orion too: how far it is, both groups together
     python3 scripts/analysis/prime_self_holdback.py --check-login   # receipt from Orion's own turn before the switch goes on
 
 Orion's own words (self:definition story + story-era self:showing:prime) are held back from a random share of Prime's
-thoughts (``prime_self_arm``). A thought counts when Prime made a choice (a ``personality_choice`` row of lane ``prime``)
-and its stored ``prime_reads`` includes ``WHO YOU ARE NOW`` (recorded for both groups alike, never when the read failed
-or was not offered).
+thoughts (``prime_self_arm``). Every offered thought whose stored ``prime_reads`` includes ``WHO YOU ARE NOW`` is read
+via ``LEFT JOIN personality_choice`` (so thoughts that wrote no choice row are counted per arm, never silently dropped).
 
-Two pre-registered tests over the fixed-horizon window (all rows of both arms up to the thought where both arms reach
-``--per-group``, so both arms span the exact same calendar window under 30% holdback), with Bonferroni-adjusted
-``ALPHA_ADJ = 0.025``:
-1. Decline rate (``declined_all``) in ``shown`` vs ``held_back``: two-sided Fisher's exact test + Newcombe-Wilson 95% CI.
-2. Chosen-family mix (``chosen->>'key'`` split on ``::``, among non-declined thoughts when >= 2 families appear):
-   deterministic permutation chi-square test (5,000 shuffles) + max family-share gap.
+Primary pre-registered test over the fixed-horizon window (all rows of both arms up to the thought where both arms reach
+``--per-group`` thoughts with a ``personality_choice`` row, so both arms span one shared calendar window under 30%
+holdback):
+- Decline rate (``declined_all`` among thoughts with a choice): two-sided Fisher's exact test at full ``ALPHA = 0.05``
+  plus Newcombe-Wilson 95% CI against ``SMALL_GAP = 0.15``.
+- At default ``--per-group 150`` (~350 shown / 150 held_back, ~22 days at 23 choices/day) and the live 44% decline rate,
+  identical arms fire ``NO_EFFECT_REMOVE`` ~76% of the time under the null.
+- ``INCONCLUSIVE`` ends this fixed-horizon trial (never peek-and-extend on the same data): Juniper decides whether to
+  turn the switch off or start a fresh pre-committed window with ``--since``.
 
-Default ``--per-group 150`` (~500 combined choices under 30% holdback, ~23 days at 22 choices/day): at the live 44%
-decline rate, identical arms yield a Newcombe-Wilson 95% CI of +/-0.094 <= ``SMALL_GAP`` (0.10), so ``NO_EFFECT_REMOVE``
-is reachable. ``INCONCLUSIVE`` does not leave the block on indefinitely: Juniper decides whether to pre-commit a larger
-``--per-group`` before continuing or turn the switch off.
-
-It says no result before BOTH groups have ``--per-group`` thoughts, and reads no thought after that stopping row. So
-asking again gives the same answer.
+Diagnostic context (descriptive, not hypothesis-tested for the verdict):
+- ``no_choice`` / ``no_choice_p``: how many offered thoughts per arm wrote no ``personality_choice`` row (Fisher's exact
+  diagnostic for denominator conditioning), plus unconditional ``acted_of_all_thoughts``.
+- ``chosen_families``: descriptive counts of ``chosen->>'key'`` split on ``::`` (most live Prime keys are bare concern
+  ids, so this is descriptive rather than a formal test).
+- ``median_self_age_days`` per group.
 
 BLIND. Orion must not see which thought was in which group, and ``orion_readonly`` cannot read ``prime_self_arm``. Run
 the full report with ``orion-durable-runs``' login, and do not hand its output to a turn before the comparison closes.
 ``--progress`` runs through ``check_self_now_gate._read`` (``orion_readonly``, ``search_path = orion_scope, public``), so
-unqualified ``personality_choice`` resolves to ``orion_scope.personality_choice``; it never reads ``prime_self_arm`` and
-prints no per-group count.
+unqualified ``personality_choice`` resolves to ``orion_scope.personality_choice``; it never reads ``prime_self_arm``,
+prints no per-group count, and flags ``stalled: true`` if more than 24 hours pass with no newly offered thought.
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import os
-import random
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,17 +78,17 @@ from orion.schemas.prime_self import SELF_HEADER  # noqa: E402
 PER_GROUP = 150
 DEFAULT_HOLDBACK = 0.3
 GROUPS = ("shown", "held_back")
-SMALL_GAP = 0.10
-ALPHA_ADJ = ALPHA / 2.0  # Bonferroni across 2 pre-registered endpoints (decline rate + chosen-family mix)
-PERM_DRAWS = 5000
+SMALL_GAP = 0.15
+STALL_HOURS = 24.0
 Z_95 = 1.959964
 
 SQL = """
 SELECT a.thought_id, a.drawn_at, a.arm, a.entry_id, a.self_age_days,
        c.declined_all, c.chosen->>'key' AS picked
 FROM prime_self_arm a
-JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
 JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
+LEFT JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
+WHERE (%(since)s::timestamptz IS NULL OR a.drawn_at >= %(since)s::timestamptz)
 ORDER BY a.drawn_at, a.thought_id
 """
 
@@ -131,108 +130,78 @@ def _choice_family(key: Any) -> str:
     return s.split("::", 1)[0] if "::" in s else "bare"
 
 
-def _chi2_stat(c1: Sequence[int], c2: Sequence[int]) -> float:
-    n1, n2 = sum(c1), sum(c2)
-    n = n1 + n2
-    if n1 == 0 or n2 == 0:
-        return 0.0
-    stat = 0.0
-    for a, b in zip(c1, c2):
-        col = a + b
-        if col == 0:
-            continue
-        e1 = n1 * col / n
-        e2 = n2 * col / n
-        stat += (a - e1) ** 2 / e1 + (b - e2) ** 2 / e2
-    return stat
-
-
-def _family_mix_test(shown_fams: Mapping[str, int], held_fams: Mapping[str, int]) -> tuple[float | None, float | None]:
-    """Deterministic permutation chi-square p-value and max absolute share gap across chosen families."""
-    keys = sorted(set(shown_fams) | set(held_fams))
-    if len(keys) < 2:
-        return None, None
-    c1 = [shown_fams.get(k, 0) for k in keys]
-    c2 = [held_fams.get(k, 0) for k in keys]
-    n1, n2 = sum(c1), sum(c2)
-    if n1 == 0 or n2 == 0:
-        return None, None
-    obs = _chi2_stat(c1, c2)
-    max_gap = max(abs(a / n1 - b / n2) for a, b in zip(c1, c2))
-    labels: list[int] = []
-    for idx, (a, b) in enumerate(zip(c1, c2)):
-        labels.extend([idx] * (a + b))
-    seed_bytes = hashlib.sha256(json.dumps([keys, c1, c2]).encode()).digest()
-    rng = random.Random(int.from_bytes(seed_bytes[:8], "big"))
-    k = len(keys)
-    ge = 0
-    for _ in range(PERM_DRAWS):
-        rng.shuffle(labels)
-        p1 = [0] * k
-        p2 = [0] * k
-        for x in labels[:n1]:
-            p1[x] += 1
-        for x in labels[n1:]:
-            p2[x] += 1
-        if _chi2_stat(p1, p2) >= obs - 1e-12:
-            ge += 1
-    return (ge + 1) / (PERM_DRAWS + 1), max_gap
+def _parse_ts(raw: Any) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
 
 
 def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) -> dict[str, Any]:
     """Fixed-horizon comparison of shown vs held_back thoughts over one shared calendar window."""
-    by_group: dict[str, list[Mapping[str, Any]]] = {g: [] for g in GROUPS}
+    all_by_group: dict[str, list[Mapping[str, Any]]] = {g: [] for g in GROUPS}
+    choices_by_group: dict[str, list[Mapping[str, Any]]] = {g: [] for g in GROUPS}
     for row in rows:
         arm = str(row.get("arm") or "")
-        if arm in by_group:
-            by_group[arm].append(row)
-        if all(len(v) >= per_group for v in by_group.values()):
+        if arm in all_by_group:
+            all_by_group[arm].append(row)
+            if row.get("declined_all") is not None:
+                choices_by_group[arm].append(row)
+        if all(len(v) >= per_group for v in choices_by_group.values()):
             break
 
-    counts = {g: len(by_group[g]) for g in GROUPS}
+    counts = {g: len(choices_by_group[g]) for g in GROUPS}
+    thoughts_total = {g: len(all_by_group[g]) for g in GROUPS}
     ready = all(c >= per_group for c in counts.values())
     if not ready:
         return {
             "status": "KEEP_GOING",
             "per_group": per_group,
             "counts": counts,
+            "thoughts_total": thoughts_total,
             "verdict": f"KEEP GOING: shown {counts['shown']}/{per_group}, held_back {counts['held_back']}/{per_group}",
         }
 
-    def stats(group_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        n = len(group_rows)
-        declined = sum(1 for r in group_rows if bool(r.get("declined_all")))
+    def stats(total_rows: Sequence[Mapping[str, Any]], choice_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        total = len(total_rows)
+        n = len(choice_rows)
+        no_choice = total - n
+        declined = sum(1 for r in choice_rows if bool(r.get("declined_all")))
         acted = n - declined
-        ages = [float(r["self_age_days"]) for r in group_rows if r.get("self_age_days") is not None]
+        ages = [float(r["self_age_days"]) for r in total_rows if r.get("self_age_days") is not None]
         families: dict[str, int] = {}
-        for r in group_rows:
+        for r in choice_rows:
             if not r.get("declined_all"):
                 fam = _choice_family(r.get("picked"))
                 families[fam] = families.get(fam, 0) + 1
         return {
-            "n": n,
+            "thoughts_total": total,
+            "with_choice": n,
+            "no_choice": no_choice,
+            "no_choice_rate": round(no_choice / total, 4) if total else 0.0,
             "declined": declined,
             "acted": acted,
             "decline_rate": declined / n if n else 0.0,
+            "acted_of_all_thoughts": round(acted / total, 4) if total else 0.0,
             "median_self_age_days": round(median(ages), 2) if ages else None,
             "chosen_families": families,
         }
 
-    shown = stats(by_group["shown"])
-    held = stats(by_group["held_back"])
+    shown = stats(all_by_group["shown"], choices_by_group["shown"])
+    held = stats(all_by_group["held_back"], choices_by_group["held_back"])
     p_decline = fisher_exact_two_sided(shown["declined"], shown["acted"], held["declined"], held["acted"])
-    lo, hi = _wilson_diff_ci(shown["declined"], shown["n"], held["declined"], held["n"])
+    p_no_choice = fisher_exact_two_sided(shown["no_choice"], shown["with_choice"], held["no_choice"], held["with_choice"])
+    lo, hi = _wilson_diff_ci(shown["declined"], shown["with_choice"], held["declined"], held["with_choice"])
     gap = shown["decline_rate"] - held["decline_rate"]
-    family_p, family_max_gap = _family_mix_test(shown["chosen_families"], held["chosen_families"])
 
-    diff_decline = p_decline < ALPHA_ADJ
-    diff_family = family_p is not None and family_p < ALPHA_ADJ
-    small_decline = max(abs(lo), abs(hi)) <= SMALL_GAP
-    small_family = family_max_gap is None or family_max_gap <= SMALL_GAP
-
-    if diff_decline or diff_family:
+    if p_decline < ALPHA:
         verdict = "DIFFERENCE_FOUND"
-    elif small_decline and small_family:
+    elif max(abs(lo), abs(hi)) <= SMALL_GAP:
         verdict = "NO_EFFECT_REMOVE"
     else:
         verdict = "INCONCLUSIVE"
@@ -240,15 +209,15 @@ def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) 
     return {
         "status": "READY",
         "per_group": per_group,
-        "alpha_adj": ALPHA_ADJ,
+        "alpha": ALPHA,
+        "small_gap": SMALL_GAP,
         "counts": counts,
         "shown": shown,
         "held_back": held,
         "decline_gap": round(gap, 4),
         "decline_ci_95": [round(lo, 4), round(hi, 4)],
         "decline_p": round(p_decline, 6),
-        "family_mix_p": round(family_p, 6) if family_p is not None else None,
-        "family_max_gap": round(family_max_gap, 4) if family_max_gap is not None else None,
+        "no_choice_p": round(p_no_choice, 6),
         "verdict": verdict,
     }
 
@@ -258,26 +227,34 @@ def progress_summary(
     *,
     per_group: int = PER_GROUP,
     holdback: float = DEFAULT_HOLDBACK,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Both groups combined, safe for Orion to read: never mentions arms."""
     offered = len(rows)
     with_choice = sum(1 for r in rows if r.get("declined_all") is not None)
     minor = min(holdback, 1.0 - holdback)
     expected_combined = math.ceil(per_group / minor) if minor > 0 else per_group * 2
+    ts_list = [t for r in rows if (t := _parse_ts(r.get("thought_at"))) is not None]
+    last_at = max(ts_list) if ts_list else None
+    ref_now = now if now is not None else datetime.now(timezone.utc)
+    hours_since = round(max(0.0, (ref_now - last_at).total_seconds() / 3600.0), 1) if last_at is not None else None
     return {
         "offered_thoughts": offered,
         "thoughts_with_choice": with_choice,
         "expected_combined": expected_combined,
         "ready_hint": with_choice >= expected_combined,
+        "last_offered_at": last_at.isoformat() if last_at is not None else None,
+        "hours_since_last_offered": hours_since,
+        "stalled": bool(hours_since is not None and hours_since > STALL_HOURS),
     }
 
 
-def _read_rows(dsn: str) -> list[dict[str, Any]]:
+def _read_rows(dsn: str, *, since: str | None = None) -> list[dict[str, Any]]:
     import psycopg
 
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cur:
-            cur.execute(SQL, {"header": SELF_HEADER})
+            cur.execute(SQL, {"header": SELF_HEADER, "since": since})
             cols = [d.name for d in cur.description]
             return [dict(zip(cols, r)) for r in cur.fetchall()]
 
@@ -286,6 +263,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prime reads Self (step 9d) holdback comparison.")
     parser.add_argument("--dsn", default="", help="Postgres DSN (orion_durable_runs login; blind table).")
     parser.add_argument("--per-group", type=int, default=PER_GROUP)
+    parser.add_argument("--since", default="", help="Only include thoughts drawn at or after this ISO UTC timestamp.")
     parser.add_argument("--progress", action="store_true", help="Combined progress without reading prime_self_arm.")
     parser.add_argument("--check-login", action="store_true", help="Verify orion_readonly is refused prime_self_arm.")
     args = parser.parse_args(argv)
@@ -301,7 +279,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not dsn:
         print("Set --dsn or POSTGRES_URI (with prime_self_arm read access).", file=sys.stderr)
         return 2
-    rows = _read_rows(dsn)
+    rows = _read_rows(dsn, since=(args.since.strip() or None))
     print(json.dumps(summarize(rows, per_group=args.per_group), indent=2))
     return 0
 

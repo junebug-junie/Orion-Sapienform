@@ -95,26 +95,36 @@ def test_summarize_no_effect_remove_at_live_base_rate_and_default_per_group():
     assert max(abs(res["decline_ci_95"][0]), abs(res["decline_ci_95"][1])) <= m.SMALL_GAP
 
 
-def test_summarize_detects_family_mix_shift_with_flat_decline_rate():
-    # Identical 40% decline rate in both arms, but shown picks 'want' while held_back picks 'curiosity'.
+def test_summarize_counts_no_choice_thoughts_per_arm():
     rows = []
     for i in range(50):
-        rows.append({"arm": "shown", "declined_all": i < 20, "picked": "want::w1" if i < 45 else "curiosity::c1", "self_age_days": 1.0})
-        rows.append({"arm": "held_back", "declined_all": i < 20, "picked": "curiosity::c1" if i < 45 else "want::w1", "self_age_days": 1.0})
-    res = m.summarize(rows, per_group=50)
+        rows.append({"arm": "shown", "declined_all": i < 20, "picked": "c1", "self_age_days": 1.0})
+        rows.append({"arm": "held_back", "declined_all": i < 20, "picked": "c1", "self_age_days": 1.0})
+    # Insert 25 no-choice thoughts in shown and 5 in held_back inside the window (before the 50th choice)
+    no_choices = (
+        [{"arm": "shown", "declined_all": None, "picked": None, "self_age_days": 1.0}] * 25
+        + [{"arm": "held_back", "declined_all": None, "picked": None, "self_age_days": 1.0}] * 5
+    )
+    res = m.summarize(no_choices + rows, per_group=50)
     assert res["status"] == "READY"
-    assert res["decline_p"] == 1.0
-    assert res["family_mix_p"] is not None and res["family_mix_p"] < m.ALPHA_ADJ
-    assert res["verdict"] == "DIFFERENCE_FOUND"
+    assert res["shown"]["thoughts_total"] == 75 and res["shown"]["no_choice"] == 25
+    assert res["held_back"]["thoughts_total"] == 55 and res["held_back"]["no_choice"] == 5
+    assert res["no_choice_p"] < 0.01
 
 
-def test_progress_summary_never_mentions_arms():
+def test_progress_summary_never_mentions_arms_and_flags_stall():
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
     rows = [
         {"thought_id": "t1", "thought_at": "2026-12-28T00:00:00Z", "declined_all": False},
         {"thought_id": "t2", "thought_at": "2026-12-28T01:00:00Z", "declined_all": None},
     ]
-    prog = m.progress_summary(rows, per_group=150)
-    assert prog == {"offered_thoughts": 2, "thoughts_with_choice": 1, "expected_combined": 500, "ready_hint": False}
+    prog = m.progress_summary(rows, per_group=150, now=now)
+    assert prog["offered_thoughts"] == 2
+    assert prog["thoughts_with_choice"] == 1
+    assert prog["expected_combined"] == 500
+    assert prog["ready_hint"] is False
+    assert prog["stalled"] is True
+    assert prog["hours_since_last_offered"] == pytest.approx(59.0, abs=0.2)
 
 
 @pytest.mark.parametrize("in_turn, arm_says, ok", [

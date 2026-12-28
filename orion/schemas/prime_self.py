@@ -28,6 +28,7 @@ PRIME_SELF_PATH = "/self/prime-read"
 
 PrimeSelfAbsent = Literal[
     "switch_off",
+    "picture_trial_active",
     "attention_test_open",
     "no_definition",
     "not_a_story",

@@ -113,6 +113,11 @@ def test_switch_off_and_attention_test_open_never_touch_db():
     res_off = asyncio.run(off.for_prime("t1"))
     assert not res_off.offered and res_off.reason == "switch_off" and pool.queries == []
 
+    both_on = SimpleNamespace(prime_reads_self_enabled=True, understanding_reaches_prime_enabled=True, prime_self_holdback_fraction=0.3)
+    res_pic = asyncio.run(PrimeSelfDesk(pool, both_on, test_open=lambda: False, now=lambda: NOW).for_prime("t-pic"))
+    assert not res_pic.offered and res_pic.reason == "picture_trial_active" and pool.queries == []
+    assert prime_self_active(both_on) is False
+
     gated = PrimeSelfDesk(pool, ON, test_open=lambda: True, now=lambda: NOW)
     res_gated = asyncio.run(gated.for_prime("t2"))
     assert not res_gated.offered and res_gated.reason == "attention_test_open" and pool.queries == []

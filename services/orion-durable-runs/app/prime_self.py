@@ -61,8 +61,12 @@ ON CONFLICT (thought_id) DO NOTHING RETURNING arm
 
 
 def prime_self_active(settings: Any) -> bool:
-    """Step 9d is on and may act: its switch, and no attention test."""
-    return bool(getattr(settings, "prime_reads_self_enabled", False)) and not attention_test_open()
+    """Step 9d is on and may act: its switch, no picture holdback trial active, and no attention test."""
+    return (
+        bool(getattr(settings, "prime_reads_self_enabled", False))
+        and not bool(getattr(settings, "understanding_reaches_prime_enabled", False))
+        and not attention_test_open()
+    )
 
 
 class PrimeSelfDesk:
@@ -77,6 +81,7 @@ class PrimeSelfDesk:
     ) -> None:
         self.pool, self.test_open, self.draw, self.now = pool, test_open, draw, now
         self.to_prime = bool(getattr(settings, "prime_reads_self_enabled", False))
+        self.picture_on = bool(getattr(settings, "understanding_reaches_prime_enabled", False))
         self.holdback = float(getattr(settings, "prime_self_holdback_fraction", 0.3))
 
     async def _read(self) -> tuple[Optional[str], Optional[str], Optional[str], Optional[float], Optional[PrimeSelfAbsent]]:
@@ -108,6 +113,8 @@ class PrimeSelfDesk:
     async def for_prime(self, thought_id: str) -> PrimeSelfReadV1:
         if not self.to_prime:
             return PrimeSelfReadV1(offered=False, reason="switch_off")
+        if self.picture_on:
+            return PrimeSelfReadV1(offered=False, reason="picture_trial_active")
         text, entry_id, showing_entry_id, age_days, absent = await self._read()
         if absent is not None or not text or not entry_id:
             return PrimeSelfReadV1(offered=False, reason=absent or "no_definition")

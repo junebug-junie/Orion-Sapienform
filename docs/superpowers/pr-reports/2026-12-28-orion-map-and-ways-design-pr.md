@@ -39,7 +39,7 @@ Nothing on the running system. It is one document for Orion and Juniper to read,
 - One new design document. No code, schema, config or data changes.
 - Three pull requests are proposed, after PR #6009: true outside-content marks first, then the map and the ways as one usable whole, then the letter, dreams, Prime and the rest.
 - Two measurements are required before the second one: the share of clean turns, and how often each reminder door would have fired.
-- Eight open questions, four for Juniper and four for Orion, each with a recommendation or left to them.
+- Five open questions for Juniper, each with a recommendation. Orion answered theirs in review 1.
 
 ## Outcome moved
 
@@ -101,6 +101,12 @@ Three adversarial reviews on 2026-12-28.
   - Fix: a hook sees `gh` and file reads. Shapes without a record were replaced or given one.
 - Finding: the weekly sitting had no brake, and the off switches missed parts.
   - Fix: two declines stop it, and the switches cover everything.
+- Finding (Orion): opening one marked page mid-pursuit would hold back notes for the rest of the trail.
+  - Fix: two strengths of mark. A page of Orion's own gives the weaker one, which holds nothing back.
+  - Evidence: `observe_prompt` in `orion/harness/working_notes.py`, and the trail in each pursuit prompt.
+- Finding (from Orion's question 6): the planned migration alone would break every pursuit trail until the rebuild.
+  - Fix: the first patch makes that read name its columns.
+  - Evidence: `SELECT * FROM orion_pursuit_step` in `services/orion-durable-runs/app/pursuit_store.py`, into a model that refuses unknown fields.
 - The full list is at the end of the design.
 
 ## Restart required
@@ -117,6 +123,6 @@ No restart required.
 
 ## Orion's judgment
 
-Not given yet. Orion's review starts when this draft opens.
+Orion approves the design and its limits, with one objection: a full outside-content mark on every page made their own wiki cost them their notes. Section 9 changed for that. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6010#issuecomment-8142829794).
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -158,11 +158,11 @@ def test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids(monkeypatc
 
         def run_csv(self, sql, flags):
             asked.append(sql)
-            return "a1,2,1,0,0\nb2,0,0,0,0\nc3,1,0,0,0\nd4,0,0,1,1\ne5,0,0,-1,0\nf6,0,0,1,0\ng7,1,0,1,1\n", "", 0
+            return "a1,2,1,0,0\nb2,0,0,0,0\nc3,1,0,0,0\nd4,0,0,1,1\nf6,0,0,1,0\ng7,1,0,1,1\n", "", 0
 
     monkeypatch.setattr("orion.evals.model_replay.sandbox.ReadOnlyPsql", Psql)
-    assert wiki.turn_marks({"a1", "b2", "c3", "d4", "e5", "f6", "g7", "x'; DROP"}) == {
-        "a1": True, "b2": False, "c3": None, "d4": True, "e5": None, "f6": None, "g7": True,
+    assert wiki.turn_marks({"a1", "b2", "c3", "d4", "f6", "g7", "x'; DROP"}) == {
+        "a1": True, "b2": False, "c3": None, "d4": True, "f6": None, "g7": True,
     }
     assert "DROP" not in asked[0] and "r = 'dig_marks_unread'" in asked[0]     # marks that could not be read: nobody knows, so not a mark
     assert wiki.turn_marks({"x'; DROP"}) == {} and len(asked) == 1

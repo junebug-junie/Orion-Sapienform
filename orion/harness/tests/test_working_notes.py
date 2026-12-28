@@ -576,19 +576,19 @@ def test_helper_table_every_row() -> None:
     ]
     assert wn.outside_content_reasons(higher_count) == ["Agent"]
 
-    # Row 4a: background helper (run_in_background or unseen task_started) -> marked.
+    # Row 4a: background helper (run_in_background or is_backgrounded on task_started) -> marked.
     bg = [_raw_step("assistant", [{"type": "tool_use", "id": "h7", "name": "Agent",
                                    "input": {"prompt": "x", "run_in_background": True}}])]
     assert wn.outside_content_reasons(bg) == ["Agent"]
     bg_sys = [
-        {"type": "system", "raw": {"type": "system", "subtype": "task_started", "tool_use_id": "h8-unseen"}},
+        {"type": "system", "raw": {"type": "system", "subtype": "task_started", "tool_use_id": "h8-bg", "is_backgrounded": True}},
     ]
     assert wn.outside_content_reasons(bg_sys) == ["Agent"]
 
-    # Foreground helper emitting task_started + task_notification with matching count stays clean.
+    # Foreground helper emitting task_started BEFORE tool_use + task_notification with matching count stays clean.
     fg_sys = [
+        {"type": "system", "raw": {"type": "system", "subtype": "task_started", "tool_use_id": "h8fg", "is_backgrounded": False}},
         _raw_step("assistant", [{"type": "tool_use", "id": "h8fg", "name": "Agent", "input": {"prompt": "check"}}]),
-        {"type": "system", "raw": {"type": "system", "subtype": "task_started", "tool_use_id": "h8fg"}},
         _raw_step("assistant", [{"type": "tool_use", "id": "c8fg", "name": "Bash", "input": {"command": "ls"}}], parent="h8fg"),
         {"type": "system", "raw": {"type": "system", "subtype": "task_notification", "tool_use_id": "h8fg",
                                    "status": "completed", "usage": {"tool_uses": 1}}},

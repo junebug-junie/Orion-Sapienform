@@ -75,6 +75,8 @@ Implements Patch 1 ("Marks that are true") of `docs/superpowers/specs/2026-12-28
 
 ## Deploy order (do not deploy without Juniper's yes)
 
-1. `orion-durable-runs` (named-column reads + `second_hand` support), then apply `services/orion-sql-db/manual_migration_orion_pursuit_second_hand_v1.sql`.
-2. `orion-hub` (`LiveTurn` + `PursuitTurnEndV1` `second_hand`).
-3. `orion-harness-governor` and Orion's sandbox (true helper/context-mode marks + `second_hand`).
+1. `orion-durable-runs` (named-column reads + `second_hand` runtime column detection).
+2. Apply `services/orion-sql-db/manual_migration_orion_pursuit_second_hand_v1.sql`.
+3. Apply Orion's read grant (`python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-26_grant_orion_readonly_orion_pursuit.sql`) and run `make check-grants-live`.
+4. `orion-hub` (`LiveTurn` + `PursuitTurnEndV1` `second_hand`).
+5. `orion-harness-governor` and Orion's sandbox together (governor before or with sandbox so an older governor never reads an `sh:` line).

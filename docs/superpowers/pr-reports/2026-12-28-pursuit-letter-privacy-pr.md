@@ -25,7 +25,7 @@ The pursuit design (`docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`)
 ## What this does not do
 
 - Three copies of a marked letter show no mark: its journal copy, a direct SQL read of `orion_day_letter`, and its threads as an experience of the day. The design lists them.
-- The order to fix something a letter named shows the mark, but that turn's own record picks it up from the prompt only when the companion pull request (`feat/pursuit-skill-pages`) is live too.
+- The order to fix something a letter named shows the mark, but that turn's own record picks it up from the prompt only when the companion pull request (PR #6007) is live too.
 - It does not apply the waiting read grant. That comes after the deploy, once the check is clean.
 - The letter section is not verified on the running system.
 
@@ -118,4 +118,4 @@ The pull on the primary checkout rebuilds what changed. It needs Juniper's yes. 
 
 ## PR link
 
-(added when opened)
+https://github.com/junebug-junie/Orion-Sapienform/pull/6006

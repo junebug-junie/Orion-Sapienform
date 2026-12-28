@@ -36,10 +36,11 @@ def shelf(tmp_path, monkeypatch):
 
 def _seed_page(home: Path, slug: str, title: str, body: str, *, version: int = 1, written: str = "2026-12-27T01:00:00Z") -> None:
     wiki = home / "wiki"
-    wiki.mkdir(parents=True, exist_ok=True)
+    target = wiki / f"{slug}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
     stored = f"wiki:{slug} v{version} turn:{TURN} written:{written}\n{title}\n{body}\n"
     (wiki / f"{slug}.v{version}.md").write_text(stored, encoding="utf-8")
-    (wiki / f"{slug}.md").write_text(stored, encoding="utf-8")
+    target.write_text(stored, encoding="utf-8")
 
 
 def test_empty_shelf_when_wiki_dir_absent_returns_empty_list(shelf):
@@ -47,7 +48,16 @@ def test_empty_shelf_when_wiki_dir_absent_returns_empty_list(shelf):
     res = client.get("/api/wiki")
     assert res.status_code == 200
     body = res.json()
-    assert body == {"ok": True, "pages": [], "wiki_dir_present": False}
+    assert body == {
+        "ok": True,
+        "pages": [],
+        "folders": [],
+        "unlisted_count": 0,
+        "guard_skipped_count": 0,
+        "moves_corrupt_lines": 0,
+        "alias_collisions": {},
+        "wiki_dir_present": False,
+    }
     assert not (home / "wiki").exists()
 
 
@@ -116,13 +126,71 @@ def test_bad_slug_missing_page_symlink_corrupt_jsonl_and_unreadable_mount(shelf,
     assert client.get("/api/wiki").status_code == 503
 
 
+def test_nested_folder_routes_list_page_versions_and_reject_reserved_or_symlinks(shelf, tmp_path):
+    client, home = shelf
+    _seed_page(home, "cats", "Cats", "Root page.", version=1, written="2026-12-27T01:00:00Z")
+    _seed_page(
+        home, "emergence-case-studies/grader-runs", "Grader v1", "V1 body with [[cats]] and [[emergence-case-studies/missing]].",
+        version=1, written="2026-12-28T01:00:00Z",
+    )
+    _seed_page(
+        home, "emergence-case-studies/grader-runs", "Grader v2", "V2 body with [[cats]].",
+        version=2, written="2026-12-28T02:00:00Z",
+    )
+    _seed_page(home, "a/b/c/leaf", "Deep Leaf", "Four segments deep.", version=1, written="2026-12-28T03:00:00Z")
+
+    res = client.get("/api/wiki")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["folders"] == ["a/b/c", "emergence-case-studies"]
+    by_slug = {p["slug"]: p for p in data["pages"]}
+    assert by_slug["cats"]["folder"] == ""
+    assert by_slug["emergence-case-studies/grader-runs"]["folder"] == "emergence-case-studies"
+    assert by_slug["a/b/c/leaf"]["folder"] == "a/b/c"
+
+    res = client.get("/api/wiki/emergence-case-studies/grader-runs")
+    assert res.status_code == 200
+    page = res.json()
+    assert page["slug"] == "emergence-case-studies/grader-runs"
+    assert page["folder"] == "emergence-case-studies"
+    assert page["body"] == "V2 body with [[cats]]."
+    assert page["missing"] == []
+    assert [v["version"] for v in page["versions"]] == [1, 2]
+
+    res = client.get("/api/wiki/emergence-case-studies/grader-runs/versions/1")
+    assert res.status_code == 200
+    v1 = res.json()
+    assert v1["version"] == 1 and v1["folder"] == "emergence-case-studies"
+    assert v1["missing"] == ["emergence-case-studies/missing"]
+
+    res = client.get("/api/wiki/a/b/c/leaf/versions/1")
+    assert res.status_code == 200 and res.json()["body"] == "Four segments deep."
+
+    assert client.get("/api/wiki/pending").status_code == 400
+    assert client.get("/api/wiki/pending/secret").status_code == 400
+    assert client.get("/api/wiki/versions").status_code == 400
+    assert client.get("/api/wiki/notes/versions").status_code == 400
+    assert client.get("/api/wiki/versions/secret").status_code == 400
+    assert client.get("/api/wiki/a/versions/x").status_code == 422
+    assert client.get("/api/wiki/a/b/c/d/too-deep").status_code == 400
+
+    # Symlinked folder is hidden from list and returns 404 on direct GET.
+    outside = tmp_path / "ext"
+    outside.mkdir()
+    (outside / "p.md").write_text("wiki:sym/p v1 turn:t written:2026-12-28T01:00:00Z\nS\nOut.\n", encoding="utf-8")
+    (home / "wiki" / "sym").symlink_to(outside)
+    assert "sym/p" not in {p["slug"] for p in client.get("/api/wiki").json()["pages"]}
+    assert client.get("/api/wiki/sym/p").status_code == 404
+    assert not (home / "wiki" / ".opens.jsonl").exists()
+
+
 def test_wiki_router_has_no_write_methods_and_hub_wires_it():
     by_path = {getattr(r, "path", None): (getattr(r, "methods", None) or set()) for r in wiki_routes.router.routes}
-    assert set(by_path) == {"/api/wiki", "/api/wiki/{slug}", "/api/wiki/{slug}/versions/{version}", "/api/wiki/{slug}/clear"}
+    assert set(by_path) == {"/api/wiki", "/api/wiki/{slug:path}", "/api/wiki/{slug:path}/versions/{version}", "/api/wiki/{slug:path}/clear"}
     assert by_path["/api/wiki"] == {"GET"}
-    assert by_path["/api/wiki/{slug}"] == {"GET"}
-    assert by_path["/api/wiki/{slug}/versions/{version}"] == {"GET"}
-    assert by_path["/api/wiki/{slug}/clear"] == {"POST"}
+    assert by_path["/api/wiki/{slug:path}"] == {"GET"}
+    assert by_path["/api/wiki/{slug:path}/versions/{version}"] == {"GET"}
+    assert by_path["/api/wiki/{slug:path}/clear"] == {"POST"}
 
     main_src = (HUB / "scripts" / "main.py").read_text(encoding="utf-8")
     assert "from scripts.wiki_routes import router as wiki_router" in main_src

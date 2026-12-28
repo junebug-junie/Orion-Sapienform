@@ -214,11 +214,13 @@ class AttemptPage:
         reason = message.error.get("error") or message.error.get("reason")
         # The same test as durable-runs' harness_step.py: then it waits and runs this same attempt again.
         no_gpu = path.refused_for_no_gpu(reason, model_answered=message.error.get("model_answered"))
+        pool_unreachable = bool(no_gpu and path.refused_for_pool_unreachable(reason))
         if self._retry_remains or no_gpu:
             await message.send({
                 "type": "turn_retry", "correlation_id": message.chat_id, "attempt_correlation_id": self._attempt_id,
                 "attempt": self._attempt, "next_attempt": self._attempt + (0 if no_gpu else 1),
-                "max_attempts": self._max_attempts, "waits_for_gpu": no_gpu, "reason": reason})
+                "max_attempts": self._max_attempts, "waits_for_gpu": no_gpu,
+                "pool_unreachable": pool_unreachable, "reason": reason})
 
 
 def _final_frame(message: ChatMessage, text: str, *, turn_id: Optional[str], attempt: Optional[int], **extra: Any) -> dict[str, Any]:

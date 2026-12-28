@@ -115,17 +115,18 @@ _BASH_FETCH = re.compile(
 # What `dig pursue` prints on a pursuit's trail with words that followed outside content, and writes first in its saved file
 # (orion/pursuit/trail.py MARKED_TRAIL). Any tool can bring it in: the command, Read, cat.
 _MARKED_TRAIL = re.compile(r"MARKED TRAIL (pursuit_[0-9a-f]{12})")
+from orion.dig.wiki import SLUG_PATTERN as _WIKI_SLUG
 # The same for a skill or way page (orion/dig/wiki.py MARKED_PAGE).
-_MARKED_PAGE = re.compile(r"MARKED PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
+_MARKED_PAGE = re.compile(rf"MARKED PAGE ({_WIKI_SLUG}@\d+)")
 # A page nobody could judge, which Orion asked to read all the same (UNCHECKED_PAGE there). It counts too, under a name of its own: a reader of
 # the turn's record can tell "nobody knew" from "it was outside content".
-_UNCHECKED_PAGE = re.compile(r"UNCHECKED PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
+_UNCHECKED_PAGE = re.compile(rf"UNCHECKED PAGE ({_WIKI_SLUG}@\d+)")
 
 # Second-hand marks (section 9 of docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md):
 # hold no notes back and mark no letter, but travel with notes and trails so pages/ways written in this turn wait for review.
 _SECOND_HAND_TRAIL = re.compile(r"SECOND-HAND TRAIL (pursuit_[0-9a-f]{12})")
-_SECOND_HAND_PAGE = re.compile(r"SECOND-HAND PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
-_UNCHECKED_ORDINARY_PAGE = re.compile(r"UNCHECKED ORDINARY PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
+_SECOND_HAND_PAGE = re.compile(rf"SECOND-HAND PAGE ({_WIKI_SLUG}@\d+)")
+_UNCHECKED_ORDINARY_PAGE = re.compile(rf"UNCHECKED ORDINARY PAGE ({_WIKI_SLUG}@\d+)")
 
 # Direct file reads of a wiki page (Read, Bash, or context-mode shell).
 # Excludes repo docs under .agents/wiki/ by matching only paths inside the scratch wiki dir or explicit $ORION_DIG_HOME/wiki.
@@ -148,7 +149,7 @@ def _second_hand_words(text: str) -> set[str]:
 
 
 # A dig says here that it printed a mark. The result a turn sees can be cut (`dig ... | tail`), and then the mark in it is gone.
-_SHOWN_MARK = re.compile(r"(?:sh:)?(?:trail:pursuit_[0-9a-f]{12}|(?:unchecked_)?page:[a-z0-9][a-z0-9-]{0,62}@\d+)")
+_SHOWN_MARK = re.compile(rf"(?:sh:)?(?:trail:pursuit_[0-9a-f]{{12}}|(?:unchecked_)?page:{_WIKI_SLUG}@\d+)")
 
 
 SHOWN_MARKS_KEEP_SEC = 7 * 86400.0

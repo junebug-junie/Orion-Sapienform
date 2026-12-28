@@ -23,15 +23,54 @@
     return String(iso).slice(0, 10);
   }
 
+  function encodeSlug(slug) {
+    return String(slug || "").split("/").map(encodeURIComponent).join("/");
+  }
+
+  function folderOf(p) {
+    if (p && typeof p.folder === "string") return p.folder;
+    const slug = String((p && p.slug) || "");
+    const idx = slug.lastIndexOf("/");
+    return idx >= 0 ? slug.slice(0, idx) : "";
+  }
+
+  function leafOf(slug) {
+    const s = String(slug || "");
+    const idx = s.lastIndexOf("/");
+    return idx >= 0 ? s.slice(idx + 1) : s;
+  }
+
   function statusLine(data, errMsg) {
     if (errMsg) return errMsg;
     if (!data || !Array.isArray(data.pages)) return "Could not load Orion's scratch wiki.";
     const pages = data.pages;
     const archived = pages.filter(function (p) { return !!p.archived; }).length;
     const active = pages.length - archived;
-    if (!pages.length) return "0 scratch pages yet.";
+    const unlisted = Number(data.unlisted_count) || 0;
+    const guardSkipped = Number(data.guard_skipped_count) || 0;
+    const extras = [];
+    if (archived) extras.push(archived + " archived");
+    if (unlisted) extras.push(unlisted + " unlisted");
+    if (guardSkipped) extras.push(guardSkipped + " guard-skipped");
+    if (!pages.length && !extras.length) return "0 scratch pages yet.";
     const noun = active === 1 ? "scratch page" : "scratch pages";
-    return active + " " + noun + (archived ? " (" + archived + " archived)" : "") + ".";
+    return active + " " + noun + (extras.length ? " (" + extras.join(", ") + ")" : "") + ".";
+  }
+
+  function shelfWarnings(data) {
+    if (!data) return [];
+    const out = [];
+    const unlisted = Number(data.unlisted_count) || 0;
+    const guardSkipped = Number(data.guard_skipped_count) || 0;
+    const corrupt = Number(data.moves_corrupt_lines) || 0;
+    const collisions = data.alias_collisions && typeof data.alias_collisions === "object"
+      ? Object.keys(data.alias_collisions).length
+      : 0;
+    if (unlisted) out.push(unlisted + " file(s) under wiki/ skipped from listing (off-grammar name or depth > 4; in mesh-edge guard).");
+    if (guardSkipped) out.push("Warning: " + guardSkipped + " entry/entries under wiki/ refused by mesh-edge guard (dot-dir, symlink, unreadable, or too deep).");
+    if (corrupt) out.push("Warning: " + corrupt + " malformed line(s) in .moves.jsonl skipped.");
+    if (collisions) out.push("Warning: " + collisions + " header-slug collision(s); history was not reassigned.");
+    return out;
   }
 
   function badge(doc, text, cls) {
@@ -43,9 +82,50 @@
     return [p.slug, p.title, p.version, p.updated_at, !!p.archived, !!p.stale, p.opens || 0].join("|");
   }
 
+  function renderPageButton(doc, p, selected, onSelect, insideFolder) {
+    const active = p.slug === selected;
+    const btn = el(
+      doc,
+      "button",
+      "w-full text-left p-2.5 rounded-lg border transition " + (
+        active
+          ? "border-amber-400/70 bg-amber-950/30 text-white"
+          : "border-gray-700/80 bg-gray-800/50 text-gray-200 hover:border-amber-500/40"
+      ),
+    );
+    btn.type = "button";
+    btn.setAttribute("data-wiki-slug", p.slug);
+    btn.setAttribute("aria-pressed", String(active));
+
+    const top = el(doc, "div", "flex items-center justify-between gap-2");
+    top.appendChild(el(doc, "span", "font-semibold text-sm truncate", p.title || leafOf(p.slug)));
+    const pills = el(doc, "span", "flex items-center gap-1 shrink-0");
+    if (p.archived) pills.appendChild(badge(doc, "Archived", "bg-gray-700 text-gray-300"));
+    else pills.appendChild(badge(doc, "Draft", "bg-amber-900/60 text-amber-200"));
+    if (p.stale) pills.appendChild(badge(doc, "Stale", "bg-rose-900/60 text-rose-200"));
+    top.appendChild(pills);
+    btn.appendChild(top);
+
+    const displaySlug = insideFolder ? leafOf(p.slug) : p.slug;
+    const meta = displaySlug + " · v" + p.version + " · " + (p.opens || 0) + " opens" +
+      (p.updated_at ? " · " + shortDate(p.updated_at) : "");
+    btn.appendChild(el(doc, "div", "text-[11px] text-gray-400 mt-0.5 truncate", meta));
+    if (onSelect) btn.addEventListener("click", function () { onSelect(p.slug); });
+    return btn;
+  }
+
   function renderList(doc, listEl, pages, opts) {
     const prevScroll = listEl.scrollTop || 0;
     clear(listEl);
+    const warnings = (opts && Array.isArray(opts.warnings)) ? opts.warnings : [];
+    if (warnings.length) {
+      const box = el(doc, "div", "mb-2 p-2 rounded-lg border border-rose-500/40 bg-rose-950/30 text-[11px] text-rose-200 space-y-1");
+      box.setAttribute("data-wiki-warnings", String(warnings.length));
+      warnings.forEach(function (msg) {
+        box.appendChild(el(doc, "div", "", msg));
+      });
+      listEl.appendChild(box);
+    }
     const showArchived = !!(opts && opts.showArchived);
     const selected = (opts && opts.selectedSlug) || null;
     const onSelect = opts && opts.onSelect;
@@ -57,35 +137,46 @@
       listEl.appendChild(el(doc, "p", "text-xs text-gray-400 italic", msg));
       return;
     }
+
+    const groups = new Map();
     visible.forEach(function (p) {
-      const active = p.slug === selected;
-      const btn = el(
-        doc,
-        "button",
-        "w-full text-left p-2.5 rounded-lg border transition " + (
-          active
-            ? "border-amber-400/70 bg-amber-950/30 text-white"
-            : "border-gray-700/80 bg-gray-800/50 text-gray-200 hover:border-amber-500/40"
-        ),
-      );
-      btn.type = "button";
-      btn.setAttribute("data-wiki-slug", p.slug);
-      btn.setAttribute("aria-pressed", String(active));
+      const f = folderOf(p);
+      if (!groups.has(f)) groups.set(f, []);
+      groups.get(f).push(p);
+    });
+    const folderNames = Array.from(groups.keys()).filter(Boolean).sort();
+    const hasFolders = folderNames.length > 0;
 
-      const top = el(doc, "div", "flex items-center justify-between gap-2");
-      top.appendChild(el(doc, "span", "font-semibold text-sm truncate", p.title || p.slug));
-      const pills = el(doc, "span", "flex items-center gap-1 shrink-0");
-      if (p.archived) pills.appendChild(badge(doc, "Archived", "bg-gray-700 text-gray-300"));
-      else pills.appendChild(badge(doc, "Draft", "bg-amber-900/60 text-amber-200"));
-      if (p.stale) pills.appendChild(badge(doc, "Stale", "bg-rose-900/60 text-rose-200"));
-      top.appendChild(pills);
-      btn.appendChild(top);
+    if (!hasFolders) {
+      visible.forEach(function (p) {
+        listEl.appendChild(renderPageButton(doc, p, selected, onSelect, false));
+      });
+      listEl.scrollTop = prevScroll;
+      return;
+    }
 
-      const meta = p.slug + " · v" + p.version + " · " + (p.opens || 0) + " opens" +
-        (p.updated_at ? " · " + shortDate(p.updated_at) : "");
-      btn.appendChild(el(doc, "div", "text-[11px] text-gray-400 mt-0.5 truncate", meta));
-      if (onSelect) btn.addEventListener("click", function () { onSelect(p.slug); });
-      listEl.appendChild(btn);
+    const rootPages = groups.get("") || [];
+    if (rootPages.length) {
+      const sec = el(doc, "div", "space-y-1.5");
+      sec.setAttribute("data-wiki-folder", "");
+      sec.appendChild(el(doc, "div", "text-[11px] font-semibold uppercase tracking-wide text-gray-400 px-1", "Top level (" + rootPages.length + ")"));
+      rootPages.forEach(function (p) {
+        sec.appendChild(renderPageButton(doc, p, selected, onSelect, false));
+      });
+      listEl.appendChild(sec);
+    }
+
+    folderNames.forEach(function (fname) {
+      const items = groups.get(fname) || [];
+      const sec = el(doc, "div", "space-y-1.5 mt-2");
+      sec.setAttribute("data-wiki-folder", fname);
+      sec.appendChild(el(doc, "div", "text-[11px] font-semibold text-amber-300/90 px-1 truncate", fname + "/ (" + items.length + ")"));
+      const inner = el(doc, "div", "space-y-1.5 pl-2 border-l border-amber-500/25");
+      items.forEach(function (p) {
+        inner.appendChild(renderPageButton(doc, p, selected, onSelect, true));
+      });
+      sec.appendChild(inner);
+      listEl.appendChild(sec);
     });
     listEl.scrollTop = prevScroll;
   }
@@ -115,8 +206,10 @@
     titleWrap.appendChild(el(doc, "div", "text-[11px] text-gray-400", sub));
     head.appendChild(titleWrap);
 
-    const badges = el(doc, "div", "flex items-center gap-1.5");
+    const badges = el(doc, "div", "flex flex-wrap items-center gap-1.5");
     badges.appendChild(badge(doc, "Scratch draft (not a core page)", "bg-amber-900/50 text-amber-200 border border-amber-500/30"));
+    const pageFolder = folderOf(page);
+    if (pageFolder) badges.appendChild(badge(doc, pageFolder + "/", "bg-gray-800 text-amber-200 border border-gray-700"));
     if (page.archived) badges.appendChild(badge(doc, "Archived", "bg-gray-700 text-gray-200"));
     if (page.stale) badges.appendChild(badge(doc, "Stale slug", "bg-rose-900/60 text-rose-200"));
     head.appendChild(badges);
@@ -173,6 +266,7 @@
     const fetcher = fetchFn || global.fetch.bind(global);
     const interval = setIntervalFn || global.setInterval.bind(global);
     let pages = [];
+    let listWarnings = [];
     let lastListSig = null;
     let selectedSlug = null;
     let selectedMetaSig = null;
@@ -197,6 +291,7 @@
         showArchived: showArchived,
         selectedSlug: selectedSlug,
         onSelect: selectPage,
+        warnings: listWarnings,
       });
     }
 
@@ -217,7 +312,7 @@
         return;
       }
       try {
-        const res = await fetcher("/api/wiki/" + encodeURIComponent(slug) + "/versions/" + encodeURIComponent(String(version)));
+        const res = await fetcher("/api/wiki/" + encodeSlug(slug) + "/versions/" + encodeURIComponent(String(version)));
         if (tok !== versionReq || selectedSlug !== slug) return;
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
@@ -246,7 +341,7 @@
       selectedMetaSig = metaSig(match);
       paintList();
       try {
-        const res = await fetcher("/api/wiki/" + encodeURIComponent(slug));
+        const res = await fetcher("/api/wiki/" + encodeSlug(slug));
         if (tok !== pageReq || selectedSlug !== slug) return;
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
@@ -271,8 +366,10 @@
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         const nextPages = Array.isArray(data.pages) ? data.pages : [];
-        const nextListSig = nextPages.map(metaSig).join("\n");
+        const nextWarnings = shelfWarnings(data);
+        const nextListSig = nextPages.map(metaSig).join("\n") + "\nW:" + nextWarnings.join("|");
         pages = nextPages;
+        listWarnings = nextWarnings;
         statusEl.textContent = statusLine(data);
         const visible = showArchived ? pages : pages.filter(function (p) { return !p.archived; });
         if (!selectedSlug && visible.length) {

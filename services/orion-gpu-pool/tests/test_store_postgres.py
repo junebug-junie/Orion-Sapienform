@@ -84,9 +84,15 @@ def test_projection_roundtrip_and_single_writer_lock():
                                   "granted_at": now, "expires_at": now + timedelta(seconds=30)})
         got = await store.lease("a")
         assert got["status"] == "granted" and got["generation"] == 1 and got["role"] == "fast"
+        later = now + timedelta(seconds=90)
+        touched = await store.touch_lease("a", expires_at=later, updated_at=now + timedelta(seconds=15))
+        assert touched is not None and touched["expires_at"] == later and touched["status"] == "granted"
+        assert (await store.lease("a"))["expires_at"] == later
+        assert await store.touch_lease("missing", expires_at=later, updated_at=later) is None
         assert (await store.lease_by_request("ra"))["lease_id"] == "a"
         assert [r["lease_id"] for r in await store.live_leases()] == ["a"]
         await store.upsert_lease({**row, "status": "released"})
+        assert await store.touch_lease("a", expires_at=later, updated_at=later) is None
         assert await store.live_leases() == []
         assert len(await store.find_leases(work_class="fast", holder=None, status="released",
                                            since=now - timedelta(hours=1), until=None, limit=10)) == 1
@@ -152,6 +158,71 @@ def test_runtime_on_postgres_survives_restart():
         assert (await rt2.store.lease(b.lease_id))["status"] == "granted"
         path = [h["event"] for h in await rt2.history(b.lease_id)]
         assert path == ["admit", "grant"]
+    asyncio.run(go())
+
+
+def test_heartbeat_past_grant_ttl_survives_recall_and_restart_on_postgres():
+    """Orion review 1/3 Q3: real Postgres roundtrip of heartbeat past grant-time TTL -> recall ->
+    warm restart (_sync_row), verifying aware timestamptz vs checkpoint ISO string and zero new
+    checkpoints written during heartbeats."""
+    async def go():
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+        from app.runtime import PoolRuntime
+        from app.store import PostgresStore
+        from orion.gpu_pool.config import load_pool_config
+        from orion.gpu_pool.discovery import Probe, load_profiles
+        from orion.gpu_pool.lease_graph import build_lease_graph
+        from orion.schemas.gpu_pool import GpuLeaseRequestV1
+
+        cfg = load_pool_config()
+        pool = await _pool()
+        try:
+            saver = AsyncPostgresSaver(pool)
+            await saver.setup()
+            now_box = [datetime(2026, 12, 28, 1, 0, tzinfo=timezone.utc)]
+
+            async def prober(role, url, kind, health):
+                return Probe(kind == "service")
+
+            def runtime():
+                return PoolRuntime(cfg=cfg, profiles=load_profiles(), store=PostgresStore(pool),
+                                   graph=build_lease_graph(lambda: cfg, saver), prober=prober,
+                                   now=lambda: now_box[0])
+
+            rt = runtime()
+            await rt.start()
+            await rt.tick()
+            h = await rt.acquire(GpuLeaseRequestV1(
+                verb="acquire", work_class="diffusion", holder="h", request_id="pg-hb-1",
+                kind="hold", priority="background", retryable=True))
+            assert h.status == "granted"
+            before_cp = await _count(pool, "SELECT count(*) AS n FROM gpu_pool.checkpoints WHERE thread_id=%s",
+                                     (f"gpu_pool:{h.lease_id}",))
+
+            for _ in range(3):
+                now_box[0] += timedelta(seconds=cfg.defaults.hold_lease_ttl_sec // 2)
+                assert (await rt.heartbeat(h.lease_id)).status == "granted"
+            after_cp = await _count(pool, "SELECT count(*) AS n FROM gpu_pool.checkpoints WHERE thread_id=%s",
+                                    (f"gpu_pool:{h.lease_id}",))
+            assert after_cp == before_cp
+            after_beats = await rt.store.lease(h.lease_id)
+            assert after_beats["expires_at"] == now_box[0] + timedelta(seconds=cfg.defaults.hold_lease_ttl_sec)
+
+            recall_by = (now_box[0] + timedelta(seconds=30)).isoformat()
+            recalled = await rt._resume(h.lease_id, {"type": "recall", "reason": "pg_test", "recall_by": recall_by})
+            assert recalled is not None and recalled["status"] == "recalling"
+            assert recalled["expires_at"] == after_beats["expires_at"]
+
+            # Warm restart on the same Postgres DB: boot _sync_row + tick must keep it recalling.
+            rt2 = runtime()
+            await rt2.start()
+            now_box[0] += timedelta(seconds=5)
+            await rt2.tick()
+            reloaded = await rt2.store.lease(h.lease_id)
+            assert reloaded["status"] == "recalling" and reloaded["expires_at"] == after_beats["expires_at"]
+        finally:
+            await pool.close()
     asyncio.run(go())
 
 

@@ -343,8 +343,9 @@ def dig_command(day: str, part: int) -> str:
     return f"python -P -m orion.dig day-letter {day} {part}"
 
 
-def carry_instructions(day: str, *, why: str, repo: str, run_id: str, note_md: str, carry_forward_md: str) -> str:
-    from orion.dig.day_letter import split_letter, whole_letter
+def carry_instructions(day: str, *, why: str, repo: str, run_id: str, note_md: str, carry_forward_md: str, mark: str = "") -> str:
+    """``mark``: the letter's outside-content mark (orion/dig/day_letter.py mark_of_row), or ""."""
+    from orion.dig.day_letter import split_letter, under_mark, whole_letter
 
     parts = len(split_letter(whole_letter(note_md, carry_forward_md)))
     why_s = " ".join(str(why or "").split()) or "(no why)"
@@ -355,7 +356,7 @@ def carry_instructions(day: str, *, why: str, repo: str, run_id: str, note_md: s
         f"Why you took it on: {why_s}\n\n"
         f"The letter: letter_date {day}, run_id {run_id or '-'}, note_md_chars {len(note_md)}, "
         f"carry_forward_chars {len(carry_forward_md)}, {parts} part(s).\n"
-        f"What it carried forward:\n{carried}\n\n"
+        f"What it carried forward:\n{under_mark(carried, mark)}\n\n"
         "First read the whole letter yourself, not through a sub-agent. Run each line below as its own Bash call, "
         "exactly as written: no pipe, no redirect, no second command, not in the background. Hub checks the receipts, and a part that was not received whole does not count.\n"
         f"{reads}\n\n"

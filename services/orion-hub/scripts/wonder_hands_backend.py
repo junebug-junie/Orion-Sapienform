@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from orion.curiosity.wonder import HANDS_PER_SITTING
 from orion.curiosity.wonder_tension import format_readable_choice
+from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.dig.look import CAMERA_WORDS, LIVE_MAX_AGE_SEC, frames_dir
 from orion.schemas.orion_want import ORION_WANT_CHANNEL, ORION_WANT_KIND, OrionWantEventV1, new_want_id
 from orion.schemas.wonder import WonderHandRequestV1, WonderHandResponseV1
@@ -253,7 +254,7 @@ async def execute_wonder_hand(
         )
         if row is None:
             row = await pool.fetchrow(
-                "SELECT 'day_letter:' || letter_date::text AS src, letter_date AS at, note_md AS body "
+                f"SELECT 'day_letter:' || letter_date::text AS src, letter_date AS at, note_md AS body, {MARKED_SQL} "
                 "FROM orion_day_letter WHERE note_md ILIKE $1 ORDER BY letter_date DESC LIMIT 1",
                 like,
             )
@@ -276,7 +277,7 @@ async def execute_wonder_hand(
             except Exception:  # noqa: BLE001
                 row = None
         if row:
-            words = scrub(str(row["body"] or ""))
+            words = under_mark(scrub(str(row["body"] or "")), mark_of_row(row))
             day = _day(row.get("at") or now)
             source = str(row["src"] or "")
 

@@ -437,7 +437,7 @@ def _loop(db):
 
 
 async def _material_tables(conn) -> None:
-    await conn.execute("CREATE TABLE orion_day_letter (letter_date date PRIMARY KEY, created_at timestamptz, window_start timestamptz, note_md text)")
+    await conn.execute("CREATE TABLE orion_day_letter (letter_date date PRIMARY KEY, created_at timestamptz, window_start timestamptz, note_md text, material jsonb)")
     await conn.execute("CREATE TABLE orion_want_event (event_id text, want_id text, action text, words text, because text, at timestamptz)")
     await conn.execute("CREATE TABLE chat_history_log (id text, correlation_id text, created_at timestamp, prompt text, response text, "
                        "source text, client_meta jsonb)")

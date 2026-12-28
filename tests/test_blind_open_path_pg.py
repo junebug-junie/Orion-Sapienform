@@ -72,6 +72,7 @@ def test_the_open_arm_passes_and_plain_rows_are_still_read(sweep, full):
     {"feeling_transitions": {"in_window": 1, "inner": {"arm": "treated"}}},          # below the open path's parent
     {"other": {"arm": "treated"}},                                                   # a row without the open path
     {"feeling_transitions": {"arm": {"cooling_arm": "treated"}}},                    # more than a value at the open path
+    {"feeling_transitions": {"arm": json.dumps({"cooling_arm": "treated"})}},        # JSON in a string at the open path
     {"feeling_transitions": {"arm": [{"arm": "treated"}]}},
     {"feeling_transitions": [{"arm": "treated"}]},                                   # no object where the parent should be
 ])
@@ -85,8 +86,11 @@ def test_a_row_the_path_cannot_be_taken_out_of_is_unswept_never_clean(sweep):
     assert sweep(odd)[1] == ["public.substrate_durable_run_state.detail"]
 
 
-def test_a_repeated_key_that_jsonb_would_drop_is_still_seen(sweep):
-    twice = '{"feeling_transitions": {"curiosity_arm": "treated"}, "feeling_transitions": {"arm": "shown"}}'
+@pytest.mark.parametrize("twice", [
+    '{"feeling_transitions": {"curiosity_arm": "treated"}, "feeling_transitions": {"arm": "shown"}}',
+    '{"other": {"curiosity_arm": "treated"}, "other": 1, "feeling_transitions": {"arm": "shown"}}',
+])
+def test_a_repeated_key_that_jsonb_would_drop_is_still_seen(sweep, twice):
     found, unswept = sweep(twice)
     assert any("substrate_durable_run_state" in str(f) for f in found) and not unswept, found
 

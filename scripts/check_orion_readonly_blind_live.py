@@ -822,12 +822,14 @@ def open_paths_of(rel: str, column: str) -> tuple[tuple[str, ...], ...]:
 def swept_text(rel: str, column: str) -> str:
     """The column as text, without its open paths. Only a row that names such a path is parsed, so an odd row elsewhere cannot
     break the sweep. A row that cannot be parsed raises, and the column is then "unswept", not clean. The path is taken out only when it holds
-    a plain string and its parent key is written once: a json column keeps a repeated key that jsonb drops, and Orion can read both."""
+    one plain word (a string can hold JSON of its own) and jsonb dropped no key: a json column keeps a repeated key, and Orion can read both."""
+    keys = "'\"[[:space:]]*:'"
     text = f"{column}::text"
     for path in open_paths_of(rel, column):
         parent, at = path[-2] if len(path) > 1 else path[-1], f"'{{{','.join(path)}}}'"
         text = (f"CASE WHEN position('\"{parent}\"' in {text}) = 0 THEN {text} "
-                f"WHEN jsonb_typeof(({text})::jsonb #> {at}) = 'string' AND regexp_count({text}, '\"{parent}\"[[:space:]]*:') = 1 "
+                f"WHEN jsonb_typeof(({text})::jsonb #> {at}) = 'string' AND ({text})::jsonb #>> {at} ~ '^[a-z_]{{1,40}}$' "
+                f"AND regexp_count({text}, {keys}) = regexp_count(({text})::jsonb::text, {keys}) "
                 f"THEN (({text})::jsonb #- {at})::text ELSE {text} END")
     return text
 

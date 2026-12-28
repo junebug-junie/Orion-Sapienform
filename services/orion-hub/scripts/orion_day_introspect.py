@@ -30,6 +30,7 @@ from orion.orion_day.letter_parts import (
     split_carry,
     split_note,
 )
+from orion.dig.day_letter import under_mark
 from orion.orion_day.pursuit_day import letter_mark
 from orion.schemas.introspect import IntrospectItemV1, clip_json_text
 from orion.schemas.orion_day import OrionDayCorrectionV1, OrionDayLetterV1
@@ -93,9 +94,8 @@ def _first_line(text: str, cap: int = OUTLINE_LINE_CHARS) -> str:
 
 def _with_mark(letter: OrionDayLetterV1, text: str) -> str:
     """The letter's words, under the harness's outside-content mark when a marked pursuit was in what
-    it was written from. First, so a cut copy still carries it."""
-    mark = letter_mark(letter.material)
-    return f"({mark}: some words of this letter may follow outside content.)\n{text}" if mark else text
+    it was written from."""
+    return under_mark(text, letter_mark(letter.material))
 
 
 def part_name(part: LetterPart) -> str:

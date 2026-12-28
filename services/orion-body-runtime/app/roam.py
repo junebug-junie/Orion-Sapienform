@@ -19,7 +19,12 @@ reflex() is a pure function: same inputs, same outputs, no clock, no I/O. All
 the driving rules are there, so they are tested without hardware.
 
 Nothing here is a model. No model supplies a speed: a steer is a lean and a
-pace word, and the Pi turns words into speeds from its own table.
+pace word, and the Pi turns words into speeds from its own table. The table's
+numbers are fitted from the body's own motion receipts and CHECKED IN
+(orion/embodiment/roam/pace_policy.py) — nothing reads the fit at run time, and
+this process has no database to read it from. A number that stops matching the
+newest fit is a change to review (scripts/check_body_roam_pace_policy.py), not
+a thing that moves under the car.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from app.session import (
     ENDED_BY_OPERATOR, REQUEST_MAX_AGE_S, TAKEOVER_WINDOW_S, WINDOW_CLOSED, Lease, _flag, clean_who, new_window_lease,
 )
 from orion.embodiment.body_motion_table import ROAM_DEFAULT_CEILING, ROAM_PACE_ORDER, ROAM_PACE_SPEEDS
+from orion.embodiment.roam import pace_policy
 from orion.schemas.physical_body import PhysicalBodyOutcomeV1
 from orion.schemas.physical_body_roam import (
     ROAM_FREE_SECTORS, ROAM_MAX_SECONDS, ROAM_SENSE_COLUMNS, ROAM_SENSE_TRACE_MAX_ROWS, ROAM_TRACE_MAX_SAMPLES, ROAM_WINDOW_MAX_MIN, OperatorOp,
@@ -82,7 +88,10 @@ HEADING_GAIN = 0.6          # how hard the car turns toward the freest sector
 BIAS_GAIN = 0.6             # how hard a steer's lean turns the car
 TURN_CUT = 0.8              # at full turn the inner wheel runs this much slower; the outer wheel never speeds up
 BIAS_PICKS_SIDE = 0.3       # a lean at least this strong picks the side of a turn in place
-STALL_SHIFT_PX = 0.5        # camera shift below this (pixels at 160x120) reads as "the view did not move"
+STALL_SHIFT_PX = pace_policy.STALL_SHIFT_PX  # camera shift below this (pixels at 160x120) reads as "the view did not move":
+                                            # checked in via pace_policy.py (currently 0.5 standing fallback; clean
+                                            # non-coasting still frames read 0.0 px/tick at p95, and live replay at
+                                            # 1.42 flipped 15.4% of moving ticks).
 STUCK_AFTER_S = 1.5         # motors on and the view still this long: escape
 ESCAPE_BACK_S = 0.6         # back up this long ...
 ESCAPE_SPIN_S = 0.6         # ... then spin toward the freer side this long

@@ -218,11 +218,31 @@ def test_a_lost_search_path_is_reported(db, capsys):
     resolves to public and is refused, which reads as a missing table rather than a lost setting."""
     adm, sql_dir, writers = db
     capsys.readouterr()
-    _exec(adm, f"ALTER ROLE orion_readonly IN DATABASE {adm['dbname']} RESET search_path")
-    rc = _run(adm, sql_dir, writers)
-    out = capsys.readouterr().out
-    assert rc == 1, out
-    assert "search_path_missing orion_readonly" in out, out
+    # A shared CI Postgres server may carry a cluster-wide search_path set by an earlier test.
+    # Save and restore it so resetting here actually tests search_path_missing without leaking.
+    prev_rows = _exec(adm, "SELECT cfg FROM pg_db_role_setting s, unnest(coalesce(s.setconfig, '{}')) cfg "
+                           "WHERE s.setrole = 'orion_readonly'::regrole AND s.setdatabase = 0 "
+                           "AND cfg LIKE 'search_path=%'")
+    prev = prev_rows[0][0] if prev_rows else ""
+    try:
+        _exec(adm, "ALTER ROLE orion_readonly RESET search_path")
+        _exec(adm, f"ALTER ROLE orion_readonly IN DATABASE {adm['dbname']} RESET search_path")
+        rc = _run(adm, sql_dir, writers)
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert "search_path_missing orion_readonly" in out, out
+        # Also verify a per-database override to public fails even if a cluster-wide default exists.
+        _exec(adm, "ALTER ROLE orion_readonly SET search_path = orion_scope, public")
+        _exec(adm, f"ALTER ROLE orion_readonly IN DATABASE {adm['dbname']} SET search_path = public")
+        rc = _run(adm, sql_dir, writers)
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert "search_path orion_readonly live='public'" in out, out
+    finally:
+        if prev:
+            _exec(adm, f"ALTER ROLE orion_readonly SET search_path = {prev.split('=', 1)[1]}")
+        else:
+            _exec(adm, "ALTER ROLE orion_readonly RESET search_path")
 
 
 def test_the_registrys_named_relations_are_checked(db, capsys):

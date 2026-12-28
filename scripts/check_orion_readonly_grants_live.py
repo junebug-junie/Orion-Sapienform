@@ -436,12 +436,13 @@ def live_state(conn, role: str = READ_ROLE) -> dict:
         # a shared server cannot leak into this census.
         cur.execute(
             """
-            select r.rolname, unnest(coalesce(s.setconfig, '{}'))
+            select r.rolname, s.setdatabase, unnest(coalesce(s.setconfig, '{}'))
               from pg_db_role_setting s join pg_roles r on r.oid = s.setrole
              where s.setdatabase in (0, (select oid from pg_database where datname = current_database()))
+             order by s.setdatabase desc
             """
         )
-        settings = [{"role": r[0], "item": r[1]} for r in cur.fetchall()]
+        settings = [{"role": r[0], "db": int(r[1]), "item": r[2]} for r in cur.fetchall()]
         cur.execute(
             """
             select n.nspname||'.'||c.relname, c.relkind,
@@ -889,6 +890,8 @@ def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, di
     # ---- search_path -------------------------------------------------------------
     if parsed["search_path"]:
         want = "orion_scope,public"
+        # settings is ordered by setdatabase DESC, so the first matching row is the effective
+        # setting in this database (a per-database override beats the cluster-wide default).
         paths = [c["item"].split("=", 1)[1].strip().replace(" ", "")
                  for c in live["settings"] if c["role"] == role and c["item"].startswith("search_path=")]
         if not paths:
@@ -902,8 +905,8 @@ def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, di
                 unver.append(f"search_path {role}: pg_db_role_setting is readable and has no search_path "
                              "row; the setting could come from a per-session SET or the database default, "
                              "which no role but a superuser can rule out")
-        elif want not in paths:
-            fails.append(f"search_path {role} live={paths} expected={want!r} (a lost setting sends "
+        elif paths[0] != want:
+            fails.append(f"search_path {role} live={paths[0]!r} expected={want!r} (a lost setting sends "
                          "Orion's reads of bare names like grammar_acts to public, where they are refused)")
     return fails, notes, unver
 

@@ -4,11 +4,10 @@ Spec: docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md (sections 3
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
-
-from scipy import stats
 
 from orion.ways.record import (
     JUNIPER_PRIOR,
@@ -58,11 +57,16 @@ def _parse_iso(ts: Any) -> datetime | None:
 
 
 def _lower80(successes: float, failures: float, *, from_juniper: bool = False) -> float:
+    """Lower bound of the 80% credible interval for Beta(a, b) (pure Python, no scipy)."""
     ps = JUNIPER_PRIOR["successes"] if from_juniper else 0.0
     pf = JUNIPER_PRIOR["failures"] if from_juniper else 0.0
     a = 1.0 + ps + successes
     b = 1.0 + pf + failures
-    return float(stats.beta.ppf(0.1, a, b))
+    n = a + b
+    mean = a / n
+    sd = math.sqrt((a * b) / (n * n * (n + 1.0)))
+    # 10th percentile normal-Beta approximation (z_0.10 = 1.28155), clamped to [0, 1].
+    return max(0.0, min(1.0, mean - 1.2815515655446004 * sd))
 
 
 def _in_cooldown(events: list[dict[str, Any]], spot: str, now: datetime) -> bool:

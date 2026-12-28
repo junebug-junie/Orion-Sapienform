@@ -21,6 +21,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "ORION_PERSONAL_TERMS_FILE": str(denylist),
         "ORION_WAYS_ENABLED": "true",
         "ORION_MAP_REMINDER_ENABLED": "true",
+        "ORION_WIKI_CLEARS_FILE": str(tmp_path / "hub-clears" / "clears.jsonl"),
     }
     for k, v in e.items():
         monkeypatch.setenv(k, v)

@@ -142,8 +142,12 @@ def test_outcome_refusals_hook_allowlist_and_prediction_gate(tmp_path: Path):
                         expect="raw row differs", turn_id="t1", from_juniper=True, prompted=True, http_call=fake_http)
     assert res["p"] == 0.8 and posted[0][1]["body"] == "mind" and posted[0][1]["prior"] == {"successes": 3.0, "failures": 0.0}
 
-    record_clear(tmp_path, "ask-for-the-row", 2)
-    assert ("ask-for-the-row", 2) in cleared_versions(tmp_path)
+    # Unset ORION_WIKI_CLEARS_FILE refuses writes (never defaults inside Orion's writable wiki/).
+    with pytest.raises(WaysError):
+        record_clear(tmp_path, "ask-for-the-row", 2, environ={})
+    clears_env = {"ORION_WIKI_CLEARS_FILE": str(tmp_path / "hub-clears" / "clears.jsonl")}
+    record_clear(tmp_path, "ask-for-the-row", 2, environ=clears_env)
+    assert ("ask-for-the-row", 2) in cleared_versions(tmp_path, environ=clears_env)
 
     append_way_event(tmp_path, "used", "ask-for-the-row", turn_id="t1", bet_id="b1", expect="secret check", prompted=True)
     append_way_event(tmp_path, "went", "ask-for-the-row", turn_id="t1", bet_id="b1", outcome="worked", settled_by="code")

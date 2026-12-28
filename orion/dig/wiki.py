@@ -773,7 +773,8 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
     page_kind = _kind(text)
     skill = page_kind == "skill"
     from orion.ways.record import cleared_versions, is_way_rested, way_stats
-    if (slug, version) in cleared_versions(root):
+    was_cleared = (slug, version) in cleared_versions(root, environ)
+    if was_cleared:
         verdict = CLEAN
     elif not _has_matching_version(root, slug, version, text):
         verdict = NO_RECORD
@@ -799,6 +800,8 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
     lines = [*mark, text.rstrip("\n"), f"opens: {counts.get(slug, 0)}"]
     if restored:
         lines.append("status: restored from archived to draft")
+    if was_cleared:
+        lines.append("status: cleared by juniper (not from a clean turn)")
     if skill:
         lines.append(_worked_words(_worked(root).get(slug), version))
         lines.append(f"On a pursuit's trail it is named with --kind skill --ref {page_ref(slug, version)}")
@@ -944,10 +947,14 @@ def history(slug: str, version: int | None = None, environ: dict | None = None, 
     wrote = _parse_page(text)[2]
     page_kind = _kind(text)
     from orion.ways.record import cleared_versions
-    verdict = CLEAN if (slug, version) in cleared_versions(root, environ) else _verdicts({wrote}, tid, marks or turn_marks)[wrote]
+    was_cleared = (slug, version) in cleared_versions(root, environ)
+    verdict = CLEAN if was_cleared else _verdicts({wrote}, tid, marks or turn_marks)[wrote]
     mark = _mark_lines(slug, version, verdict, unchecked=unchecked, command=f"wiki history {slug} {version}", kind=page_kind)
     kept = _file_mark(slug, version, mark, wrote == tid, kind=page_kind)
-    return [*mark, text.rstrip("\n")], {**({"mark": kept} if kept else {}), "slug": slug, "version": version, "text": f"{kept}\n{text}" if kept else text}
+    out_lines = [*mark, text.rstrip("\n")]
+    if was_cleared:
+        out_lines.append("status: cleared by juniper (not from a clean turn)")
+    return out_lines, {**({"mark": kept} if kept else {}), "slug": slug, "version": version, "text": f"{kept}\n{text}" if kept else text}
 
 
 def archive_unused(
@@ -1030,7 +1037,7 @@ def shelf_list(environ: dict | None = None) -> dict:
     statuses = _statuses(root)
     pages = []
     from orion.ways.record import cleared_versions, is_way_rested, way_stats
-    clears = cleared_versions(root)
+    clears = cleared_versions(root, environ)
     for path in _current_pages(root):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -1150,7 +1157,7 @@ def shelf_version(slug: str, version: int, environ: dict | None = None) -> dict:
 
 def shelf_clear(slug: str, version: int | None = None, *, cleared_by: str = "juniper", environ: dict | None = None) -> dict:
     """Juniper's one-click clear of one version of a page or way in Hub."""
-    from orion.ways.record import record_clear
+    from orion.ways.record import WaysError, record_clear
 
     slug = _check_slug(slug)
     root = wiki_root(environ)
@@ -1163,7 +1170,10 @@ def shelf_clear(slug: str, version: int | None = None, *, cleared_by: str = "jun
     target_v = current_v if version is None else int(version)
     if not (root / f"{slug}.v{target_v}.md").is_file():
         raise FileNotFoundError(f"{slug}@v{target_v}")
-    row = record_clear(root, slug, target_v, cleared_by=cleared_by)
+    try:
+        row = record_clear(root, slug, target_v, cleared_by=cleared_by, environ=environ)
+    except WaysError as exc:
+        raise WikiError(str(exc)) from exc
     return {"clear": row}
 
 
@@ -1582,14 +1592,16 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         if not expect:
             raise WikiError("--expect must not be empty")
         _check_no_personal_terms(expect, environ, "way use --expect")
+        from orion.ways.record import way_events
+        turn_offers = [e for e in way_events(root, slug) if e.get("event") == "offered" and e.get("turn_id") == tid]
         if "--spot" in flags:
             spot = flags["--spot"][-1].strip()
         else:
-            from orion.ways.record import way_events
-            turn_offers = [e for e in way_events(root, slug) if e.get("event") == "offered" and e.get("turn_id") == tid and e.get("spot")]
-            spot = str(turn_offers[-1]["spot"]) if turn_offers else "general"
+            spot_offers = [e for e in turn_offers if e.get("spot")]
+            spot = str(spot_offers[-1]["spot"]) if spot_offers else "general"
         surface = (flags.get("--surface") or ["dig"])[-1].strip()
-        prompted = "--prompted" in flags
+        # Prompted is derived from this turn's actual offered events, never self-attested.
+        prompted = bool(turn_offers)
         marked = _turn_is_currently_marked(tid, environ)
         try:
             bet = place_way_bet(
@@ -1652,7 +1664,8 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         if reason := is_refused_outcome_ref(ref):
             raise WikiError(reason)
         after_skip = "--after-skip" in flags
-        settled_by = (flags.get("--settled-by") or ["orion"])[-1].strip()
+        # Orion's CLI `went` always records settled_by="orion" (never self-attested "code").
+        settled_by = "orion"
         marked = _turn_is_currently_marked(tid, environ)
         bet_id = flags["--bet"][-1].strip() if "--bet" in flags else None
         spot = flags["--spot"][-1].strip() if "--spot" in flags else None

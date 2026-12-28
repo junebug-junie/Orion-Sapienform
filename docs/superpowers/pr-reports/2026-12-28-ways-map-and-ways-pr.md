@@ -9,7 +9,7 @@ This is Patch 2 ("The map and the ways, whole") of the merged map-and-ways desig
 ## What came before
 
 - PR #6010 merged the map-and-ways design after Orion's 3/3 approval and Juniper's merge.
-- PR #6013 (Patch 1, base branch of this PR) shipped true helper and context-mode marks, two-strength marks (`second_hand`), and named-column reads in `pursuit_store.py`.
+- PR #6013 (Patch 1, base branch of this PR, currently open) implements true helper and context-mode marks, two-strength marks (`second_hand`), and named-column reads in `pursuit_store.py`.
 
 ## Related tickets
 
@@ -25,7 +25,8 @@ This is Patch 2 ("The map and the ways, whole") of the merged map-and-ways desig
 
 ## What this does not do
 
-- Does not yet add chat-start reminders, `way_moment` temporal self / daily letter / dreams / Prime / weekly sitting (those are Patch 3).
+- Does not yet wire the live PostToolUse hook registration into FCC or wire production callers for Door 2 (`shapes_from_dig_outcome`, `shapes_from_pursuit`) — a way's `shapes:` and live post-tool reminders fire once registered in Patch 3.
+- Does not yet add chat-start reminders, `way_moment` temporal self / daily letter / dreams / Prime / weekly sitting (Patch 3).
 - Does not deploy or migrate any live service; not verified on the running system yet.
 
 ## Summary
@@ -54,7 +55,8 @@ Implements Patch 2 ("The map and the ways, whole") stacked on Patch 1 (PR #6013)
 
 ## Deploy order (do not deploy without Juniper's yes)
 
-1. `orion-hub` (way pages, step fields, clear route).
-2. `orion-prediction` after `manual_migration_prediction_action_bet_ways_v1.sql`.
-3. `orion-durable-runs` after `manual_migration_orion_pursuit_step_ways_v1.sql`.
-4. `orion-harness-governor` and Orion's sandbox last (`ORION_WAYS_ENABLED`, `ORION_MAP_REMINDER_ENABLED`, commands, hook).
+1. Ensure host directory `/mnt/storage-warm/orion-wiki-clears` exists (Hub mounts `:rw`, governor mounts `:ro`, both read `ORION_WIKI_CLEARS_FILE=/var/lib/orion/wiki-clears/clears.jsonl`).
+2. `orion-hub` (way pages, step fields, Docker-guarded clear route).
+3. `orion-prediction` after `manual_migration_prediction_action_bet_ways_v1.sql`.
+4. `orion-durable-runs` after `manual_migration_orion_pursuit_step_ways_v1.sql`, then apply `scripts/sql/2026-12-26_grant_orion_readonly_orion_pursuit.sql` and run `make check-grants-live`.
+5. `orion-harness-governor` and Orion's sandbox last (`ORION_WAYS_ENABLED`, `ORION_MAP_REMINDER_ENABLED`, `ORION_WIKI_CLEARS_FILE`, commands).

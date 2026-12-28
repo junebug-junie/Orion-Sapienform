@@ -86,6 +86,8 @@ services:
       # /mnt/scripts/Orion-Sapienform. The only path back to the real repo is git
       # push to a non-main branch, gated by GitHub branch protection.
       - ${HARNESS_ORION_FCC_SANDBOX_HOST:-/mnt/orion-fcc}:/mnt/orion-fcc
+      # Juniper's one-click wiki clears (orion/ways/record.py): Hub writes here; governor reads :ro so Orion cannot self-clear.
+      - ${HUB_WIKI_CLEARS_HOST:-/mnt/storage-warm/orion-wiki-clears}:/var/lib/orion/wiki-clears:ro
       # Camera frames the retinas save every 0.5 s (kept 5 min), read-only, for `dig look`
       # (orion/dig/look.py; design docs/superpowers/specs/2026-11-13-camera-look-design.md).
       # Remove this line to take camera sight away from turns.
@@ -110,6 +112,7 @@ services:
       - ORION_DIG_WIKI_ENABLED=${ORION_DIG_WIKI_ENABLED:-true}
       - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
       - ORION_MAP_REMINDER_ENABLED=${ORION_MAP_REMINDER_ENABLED:-true}
+      - ORION_WIKI_CLEARS_FILE=${ORION_WIKI_CLEARS_FILE:-/var/lib/orion/wiki-clears/clears.jsonl}
       # Scratch wiki daily archive pass (Swing 3, app/wiki_archive_loop.py). Ships false until Swing 1 has live opens.
       - ORION_WIKI_ARCHIVE_ENABLED=${ORION_WIKI_ARCHIVE_ENABLED:-false}
       - ORION_WIKI_ARCHIVE_DAYS=${ORION_WIKI_ARCHIVE_DAYS:-30}

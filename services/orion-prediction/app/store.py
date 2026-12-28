@@ -57,9 +57,9 @@ JOINT_ISSUE_COLS = ("family", "run_id", "horizon_min", "issued_at", "origin_ts",
 JOINT_SCORE_COLS = ("scored_at", "status", "n_observed", "d2", "p_static", "p_adaptive", "p", "calibration",
                     "calm_point", "excess", "top_shares")
 ACTION_BET_COLS = ("bet_id", "domain", "body", "skill", "context", "place", "action", "model", "p", "p_baseline",
-                   "level", "counts", "chosen_rank", "session_id", "placed_at", "settled_at", "result", "outcome",
-                   "detail", "shadow")
-_ACTION_BET_JSONB = {"context", "action", "counts", "detail", "shadow"}
+                   "level", "counts", "chosen_rank", "session_id", "placed_at", "expires_at", "settled_at", "result",
+                   "outcome", "detail", "shadow", "prior", "settled_by", "prompted")
+_ACTION_BET_JSONB = {"context", "action", "counts", "detail", "shadow", "prior"}
 _SETTLED = "result IN ('success', 'failure')"
 TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "caller", "placed_at", "settled_at",
                       "status", "void_reason", "stated_p", "stated_lo", "stated_hi", "coverage", "observed", "reference",
@@ -765,6 +765,9 @@ class PostgresStore:
         if skills is not None:
             where.append("skill = ANY(%s)")
             args.append(list(skills))
+        if body is not None:
+            where.append("body = %s")
+            args.append(body)
         parts.append("SELECT 'skill' AS level, skill, NULL::text AS domain, NULL::jsonb AS context, NULL::text AS place, "
                      f"{wsum} FROM {weighted} WHERE {' AND '.join(where)} GROUP BY skill")
         scope, scope_args = [_SETTLED], []
@@ -1134,16 +1137,24 @@ class PostgresStore:
                                 None if c in _ACTION_BET_JSONB else row[c]) for c in cols])
         return self._bet(rows[0]) if rows else None
 
-    def settle_action_bet(self, bet_id: str, result: str, outcome: str, detail: dict, now: datetime) -> dict | None:
+    def settle_action_bet(self, bet_id: str, result: str, outcome: str, detail: dict, now: datetime,
+                          *, settled_by: str | None = None) -> dict | None:
         """Open -> settled only; None when the bet is unknown or already settled."""
-        rows = self._all("UPDATE prediction_action_bet SET result = %s, outcome = %s, detail = %s::jsonb, "
-                         "settled_at = %s WHERE bet_id = %s AND result IS NULL RETURNING *",
-                         (result, outcome, _j(detail), now, bet_id))
+        if settled_by is not None:
+            rows = self._all("UPDATE prediction_action_bet SET result = %s, outcome = %s, detail = %s::jsonb, "
+                             "settled_at = %s, settled_by = %s WHERE bet_id = %s AND result IS NULL RETURNING *",
+                             (result, outcome, _j(detail), now, settled_by, bet_id))
+        else:
+            rows = self._all("UPDATE prediction_action_bet SET result = %s, outcome = %s, detail = %s::jsonb, "
+                             "settled_at = %s WHERE bet_id = %s AND result IS NULL RETURNING *",
+                             (result, outcome, _j(detail), now, bet_id))
         return self._bet(rows[0]) if rows else None
 
     def expire_action_bets(self, placed_before: datetime, now: datetime, outcome: str) -> list[str]:
         rows = self._all("UPDATE prediction_action_bet SET result = 'void', outcome = %s, settled_at = %s "
-                         "WHERE result IS NULL AND placed_at < %s RETURNING bet_id", (outcome, now, placed_before))
+                         "WHERE result IS NULL AND ((expires_at IS NOT NULL AND expires_at < %s) "
+                         "OR (expires_at IS NULL AND placed_at < %s)) RETURNING bet_id",
+                         (outcome, now, now, placed_before))
         return [r["bet_id"] for r in rows]
 
     def _bet_where(self, domain: str | None, body: str | None, session_id: str | None = None) -> tuple[list, list]:
@@ -1158,7 +1169,7 @@ class PostgresStore:
         """Most recent settled success/failure bets (the grading + verdict input)."""
         where, args = self._bet_where(domain, body)
         where.append(_SETTLED)
-        return self._all("SELECT bet_id, session_id, placed_at, skill, p, p_baseline, counts, result, shadow "
+        return self._all("SELECT bet_id, session_id, placed_at, skill, p, p_baseline, counts, result, shadow, prior "
                          f"FROM prediction_action_bet WHERE {' AND '.join(where)} "
                          "ORDER BY settled_at DESC LIMIT %s", (*args, limit))
 

@@ -161,7 +161,12 @@
     const next = Number(frame && frame.next_attempt) || attempt + 1;
     const max = Number(frame && frame.max_attempts) || 0;
     const reason = clean(frame && frame.reason).slice(0, 200);
-    if (frame && frame.waits_for_gpu) return `No GPU was free for your message${reason ? ` (${reason})` : ''}. It waits and is tried again by itself. This does not use up an attempt. You can also press Stop.`;
+    if (frame && frame.waits_for_gpu) {
+      if (/pool_unreachable|pool_bus_unavailable/.test(reason)) {
+        return `Could not reach the GPU pool for your message (${reason}). It waits and is tried again by itself. This does not use up an attempt. You can also press Stop.`;
+      }
+      return `No GPU was free for your message${reason ? ` (${reason})` : ''}. It waits and is tried again by itself. This does not use up an attempt. You can also press Stop.`;
+    }
     const why = reason ? ` (${RETRY_REASONS[reason] || reason})` : '';
     return `Attempt ${attempt} gave no reply${why}. Trying again: attempt ${next}${max ? ` of ${max}` : ''}.`;
   }

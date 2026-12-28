@@ -84,6 +84,11 @@ def test_projection_roundtrip_and_single_writer_lock():
                                   "granted_at": now, "expires_at": now + timedelta(seconds=30)})
         got = await store.lease("a")
         assert got["status"] == "granted" and got["generation"] == 1 and got["role"] == "fast"
+        later = now + timedelta(seconds=90)
+        touched = await store.touch_lease("a", expires_at=later, updated_at=now + timedelta(seconds=15))
+        assert touched is not None and touched["expires_at"] == later and touched["status"] == "granted"
+        assert (await store.lease("a"))["expires_at"] == later
+        assert await store.touch_lease("missing", expires_at=later, updated_at=later) is None
         assert (await store.lease_by_request("ra"))["lease_id"] == "a"
         assert [r["lease_id"] for r in await store.live_leases()] == ["a"]
         await store.upsert_lease({**row, "status": "released"})

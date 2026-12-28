@@ -814,3 +814,62 @@ def test_a_flapping_session_recalls_again_and_spends_no_attempt():
             assert row["status"] == "granted" and row["attempt"] == 1 and row["reason"] is None
         assert row["deadline_at"] > deadline
     run(go())
+
+
+def test_heartbeat_skips_checkpoint_and_preserves_expiry_across_recall():
+    """Live 2026-12-28: heartbeats must extend expires_at directly on gpu_pool_leases without
+    resuming the LangGraph checkpoint, and a later recall past the grant-time TTL must not
+    clobber that newer expires_at back to the stale checkpoint value."""
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        r = await rt.acquire(hold_bg("agent"))
+        assert r.status == "granted"
+        initial_history_len = len((await rt.graph.aget_state(rt._thread(r.lease_id))).values["history"])
+
+        # Heartbeat past the original grant-time TTL without ever touching LangGraph.
+        original_ainvoke = rt.graph.ainvoke
+        invocations = 0
+
+        async def counting_ainvoke(*args, **kwargs):
+            nonlocal invocations
+            invocations += 1
+            return await original_ainvoke(*args, **kwargs)
+
+        rt.graph.ainvoke = counting_ainvoke
+        for _ in range(3):
+            clock.advance(CFG.defaults.hold_lease_ttl_sec // 2)
+            beat = await rt.heartbeat(r.lease_id)
+            assert beat.status == "granted"
+        assert invocations == 0
+        after_beats = await rt.store.lease(r.lease_id)
+        assert after_beats["expires_at"] == clock() + timedelta(seconds=CFG.defaults.hold_lease_ttl_sec)
+        assert len((await rt.graph.aget_state(rt._thread(r.lease_id))).values["history"]) == initial_history_len
+
+        # Now recall the hold (which resumes LangGraph) after grant-time TTL has long passed.
+        rt.graph.ainvoke = original_ainvoke
+        recall_by = (clock() + timedelta(seconds=30)).isoformat()
+        recalled = await rt._resume(r.lease_id, {"type": "recall", "reason": "test_recall", "recall_by": recall_by})
+        assert recalled is not None and recalled["status"] == "recalling"
+        assert recalled["expires_at"] == after_beats["expires_at"]
+
+        # Next tick must keep it in recalling, not expire it from the stale grant-time checkpoint.
+        clock.advance(5)
+        await rt.tick()
+        assert (await rt.store.lease(r.lease_id))["status"] == "recalling"
+    run(go())
+
+
+def test_operator_hold_heartbeat_keeps_no_expiry():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        r = await rt.acquire(GpuLeaseRequestV1(
+            verb="acquire", work_class="agent", holder="operator:juniper",
+            priority="interactive", kind="hold"), operator=True)
+        assert r.status == "granted"
+        clock.advance(30)
+        beat = await rt.heartbeat(r.lease_id)
+        assert beat.status == "granted"
+        assert (await rt.store.lease(r.lease_id))["expires_at"] is None
+    run(go())

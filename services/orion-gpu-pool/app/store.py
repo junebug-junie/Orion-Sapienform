@@ -129,6 +129,8 @@ async def ensure_checkpoint_schema(conninfo: str) -> None:
 class Store(Protocol):
     async def leader_alive(self) -> bool: ...
     async def upsert_lease(self, row: dict[str, Any]) -> None: ...
+    async def touch_lease(self, lease_id: str, *, expires_at: datetime | None,
+                          updated_at: datetime) -> dict[str, Any] | None: ...
     async def lease(self, lease_id: str) -> dict[str, Any] | None: ...
     async def lease_by_request(self, request_id: str) -> dict[str, Any] | None: ...
     async def live_leases(self) -> list[dict[str, Any]]: ...
@@ -153,6 +155,14 @@ class MemoryStore:
 
     async def upsert_lease(self, row):
         self.leases[row["lease_id"]] = {**self.leases.get(row["lease_id"], {}), **row}
+
+    async def touch_lease(self, lease_id, *, expires_at, updated_at):
+        row = self.leases.get(lease_id)
+        if row is None:
+            return None
+        row = {**row, "expires_at": expires_at, "updated_at": updated_at}
+        self.leases[lease_id] = row
+        return row
 
     async def lease(self, lease_id):
         return self.leases.get(lease_id)
@@ -483,6 +493,14 @@ class PostgresStore:
                f"ON CONFLICT (lease_id) DO UPDATE SET {sets}")
         async with self.pool.connection() as conn:
             await conn.execute(sql, [row[c] for c in cols])
+
+    async def touch_lease(self, lease_id: str, *, expires_at: datetime | None,
+                          updated_at: datetime) -> dict[str, Any] | None:
+        row = await self._one(
+            "UPDATE gpu_pool_leases SET expires_at=%s, updated_at=%s WHERE lease_id=%s RETURNING *",
+            (expires_at, updated_at, lease_id),
+        )
+        return self._merge("gpu_pool_leases", row)
 
     async def _one(self, sql, args):
         async with self.pool.connection() as conn:

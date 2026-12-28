@@ -33,6 +33,17 @@ What it detects (the spec's list, nothing more):
 8. every organ is in exactly one part of the mind in ``config/mind_view/mind_map.yaml``, or in its ``exempt_parts`` with a
    reason, every service that channels.yaml lets publish has a place on that map, and everything that map names exists (``orion/integration/mind_map.py`` ``check_map``). The Mind view in Hub is
    drawn from that file, so an organ that is not placed would be missing from the picture.
+9. every organ in ``config/integration/organs.yaml`` has a valid ``#rrggbb`` color in ``ORGAN_COLORS``
+   (``services/orion-hub/static/js/inner-sky-core.js``, shared by Inner Sky and Mind view), with no stale organ keys
+   left behind (other than ``unregistered``).
+10. every active ``TemporalSourceKind`` (excluding ``mind_map.yaml`` ``retired_kinds``) is classified once under
+    ``chronology:`` in ``config/integration/organs.yaml`` (``arcs``, ``folded``, or ``experience_only`` with a valid
+    category and reason), keeping ``chronology.experience_only`` in lockstep with
+    ``orion.temporal_self.sources.EXPERIENCE_ONLY_KINDS`` and ``chronology.arcs`` values within ``ArcKind``.
+11. every service named in Body Atlas's declared host files (``mesh-utilities/common/include_services_*.txt``,
+    ``config/biometrics/node_catalog.yaml`` ``runs_services``) maps to a folder under ``services/`` or a compose
+    service in ``services/*/docker-compose*.yml``, and every service declaring tables, ``shared_writers``, or ``reads``
+    in ``config/integration/postgres_table_writers.yaml`` maps to a real folder under ``services/``.
 
 Also: a registry entry naming a producer (family, workflow, adapter, kind, channel) that does not exist fails.
 
@@ -53,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -68,15 +80,22 @@ if str(REPO_ROOT) not in sys.path:
 
 from orion.integration import mind_map  # noqa: E402
 from orion.integration.act_actors import PASS_THROUGH, ActScan, scan  # noqa: E402
+from orion.mind_atlas.normalize import normalize_node  # noqa: E402
 
 REGISTRY = "config/integration/organs.yaml"
 FAMILIES = "config/physiology/families.yaml"
 CHANNELS = "orion/bus/channels.yaml"
 INTENTION_SOURCES = "orion/prime/intention_sources"
+INNER_SKY_CORE = "services/orion-hub/static/js/inner-sky-core.js"
+NODE_CATALOG = "config/biometrics/node_catalog.yaml"
+INCLUDE_SERVICES_GLOB = "mesh-utilities/common/include_services_*.txt"
 NOW_MODULE = "orion.temporal_self.now"
 NOW_ROUTE = "/temporal-self/now"
 USE_ROUTE = "/temporal-self/now/use"
 ACT_KEYS = ("acts", "exempt_acts", "owed_acts")
+FOLDED_ROLES = frozenset({"context", "constraint", "expectation"})
+EXPERIENCE_ONLY_CATEGORIES = frozenset({"standing_state", "point_receipt", "high_frequency", "telemetry", "deferred_arc"})
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 FIX = f"Fix: register it under an organ in {REGISTRY}, or add an exemption with a reason there."
 
 
@@ -101,6 +120,12 @@ class Inputs:
     base_mind: Optional[Mapping[str, Any]] = None  # {} when the merge base has no map: then every exemption is new
     writers: Mapping[str, Any] = field(default_factory=dict)
     services: list[str] = field(default_factory=list)  # folders under services/
+    # Optional pre-gathered inputs for Rules 9-11 (None skips each rule, mirroring mind=None in planted unit tests).
+    organ_colors: Optional[Mapping[str, str]] = None
+    arc_kinds: Optional[list[str]] = None
+    experience_only_kinds: Optional[list[str]] = None
+    retired_kinds: Optional[list[str]] = None
+    body_atlas_declared: Optional[Mapping[str, Any]] = None
 
 
 # --------------------------------------------------------------------------- gather (I/O)
@@ -128,17 +153,79 @@ def _producers(doc: Any) -> dict[str, list[str]]:
     return out
 
 
+def parse_organ_colors(text: str) -> dict[str, str]:
+    """Parse ``var ORGAN_COLORS = { ... }`` from ``services/orion-hub/static/js/inner-sky-core.js``."""
+    m = re.search(r"var\s+ORGAN_COLORS\s*=\s*\{([^}]*)\}", text, flags=re.S)
+    if not m:
+        return {}
+    body = re.sub(r"//[^\n]*", "", m.group(1))
+    out: dict[str, str] = {}
+    for qkey, bkey, val in re.findall(r"""(?:['"]([a-zA-Z0-9_-]+)['"]|([a-zA-Z_][a-zA-Z0-9_-]*))\s*:\s*['"]([^'"]*)['"]""", body):
+        out[qkey or bkey] = val
+    return out
+
+
+def _compose_services(root: Path) -> list[str]:
+    found: set[str] = set()
+    for path in sorted((root / "services").glob("*/docker-compose*.yml")):
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(doc, Mapping) and isinstance(doc.get("services"), Mapping):
+            found.update(str(k) for k in doc["services"])
+    return sorted(found)
+
+
+def _body_atlas_declared(root: Path, writers: Mapping[str, Any]) -> dict[str, Any]:
+    host_services: list[tuple[str, str]] = []
+    for path in sorted(root.glob(INCLUDE_SERVICES_GLOB)):
+        rel = path.relative_to(root).as_posix()
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if line:
+                host_services.append((rel, line))
+    cat_path = root / NODE_CATALOG
+    if cat_path.is_file():
+        cat = yaml.safe_load(cat_path.read_text(encoding="utf-8")) or {}
+        for section in ("nodes", "unmonitored_nodes"):
+            for node, spec in (cat.get(section) or {}).items():
+                for svc in (spec or {}).get("runs_services") or []:
+                    host_services.append((f"{NODE_CATALOG}:{section}.{node}", str(svc)))
+    writer_services: list[tuple[str, str]] = []
+    for svc, spec in (writers.get("services") or {}).items():
+        spec = spec or {}
+        if spec.get("tables") or spec.get("reads"):
+            writer_services.append((f"{mind_map.WRITERS}:services.{svc}", str(svc)))
+        for entry in spec.get("tables") or []:
+            if not isinstance(entry, Mapping):
+                continue
+            for sw in entry.get("shared_writers") or []:
+                if isinstance(sw, Mapping) and sw.get("service"):
+                    writer_services.append((f"{mind_map.WRITERS}:{entry.get('name')}.shared_writers", str(sw["service"])))
+    return {
+        "compose_services": _compose_services(root),
+        "host_services": host_services,
+        "writer_services": writer_services,
+    }
+
+
 def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
     from typing import get_args
 
     from orion.schemas.durable_run import DurableWorkflowV1
-    from orion.schemas.temporal_self import TemporalSourceKind
+    from orion.schemas.temporal_self import ArcKind, TemporalSourceKind
+    from orion.temporal_self.sources import EXPERIENCE_ONLY_KINDS
 
     registry = yaml.safe_load((root / REGISTRY).read_text(encoding="utf-8")) or {}
     families = sorted(((yaml.safe_load((root / FAMILIES).read_text(encoding="utf-8")) or {}).get("families") or {}))
     sources = sorted(p.stem for p in (root / INTENTION_SOURCES).glob("*.py") if p.stem != "__init__")
     channel_doc = yaml.safe_load((root / CHANNELS).read_text(encoding="utf-8"))
     channels_now = _channel_names(channel_doc)
+    mind_doc = yaml.safe_load((root / mind_map.MAP).read_text(encoding="utf-8")) or {}
+    writers_doc = yaml.safe_load((root / mind_map.WRITERS).read_text(encoding="utf-8")) or {}
+    sky_core_path = root / INNER_SKY_CORE
+    organ_colors = parse_organ_colors(sky_core_path.read_text(encoding="utf-8")) if sky_core_path.is_file() else {}
     notes: list[str] = []
     channels_base: Optional[list[str]] = None
     base_registry: Optional[Mapping[str, Any]] = None
@@ -157,9 +244,13 @@ def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
                   intention_sources=sources, temporal_kinds=sorted(get_args(TemporalSourceKind)),
                   channels_now=channels_now, channels_base=channels_base, act_scan=scan(root), repo_root=root, base_ref=base_ref,
                   base_registry=base_registry, notes=notes, base_mind=base_mind, producers=_producers(channel_doc),
-                  mind=yaml.safe_load((root / mind_map.MAP).read_text(encoding="utf-8")) or {},
-                  writers=yaml.safe_load((root / mind_map.WRITERS).read_text(encoding="utf-8")) or {},
-                  services=sorted(p.name for p in (root / "services").iterdir() if p.is_dir()))
+                  mind=mind_doc, writers=writers_doc,
+                  services=sorted(p.name for p in (root / "services").iterdir() if p.is_dir()),
+                  organ_colors=organ_colors,
+                  arc_kinds=sorted(get_args(ArcKind)),
+                  experience_only_kinds=sorted(EXPERIENCE_ONLY_KINDS),
+                  retired_kinds=sorted((mind_doc.get("retired_kinds") or {}).keys()),
+                  body_atlas_declared=_body_atlas_declared(root, writers_doc))
 
 
 # --------------------------------------------------------------------------- check (pure but for rule 5's file reads)
@@ -295,6 +386,90 @@ def _check_acts(inp: Inputs, organs: Mapping[str, Any]) -> list[str]:
     return errs
 
 
+def _check_organ_colors(organs: Mapping[str, Any], colors: Mapping[str, str]) -> list[str]:
+    """Rule 9: every registered organ has a distinct #rrggbb color in ORGAN_COLORS (Inner Sky + Mind view)."""
+    errs: list[str] = []
+    if not colors:
+        return [f"ORGAN_COLORS in {INNER_SKY_CORE} could not be parsed or is empty."]
+    for organ in sorted(organs):
+        val = colors.get(organ)
+        if not val:
+            errs.append(f"organ {organ!r} has no color in ORGAN_COLORS ({INNER_SKY_CORE}) and would draw grey in Inner Sky and Mind. Fix: add a distinct #rrggbb color.")
+        elif not _HEX_COLOR_RE.match(str(val)):
+            errs.append(f"organ {organ!r} in ORGAN_COLORS ({INNER_SKY_CORE}) has invalid color {val!r}; expected #rrggbb.")
+    stale = sorted(set(colors) - set(organs) - {"unregistered"})
+    for s in stale:
+        errs.append(f"ORGAN_COLORS ({INNER_SKY_CORE}) names unknown organ {s!r}; remove it.")
+    return errs
+
+
+def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
+    """Rule 10: every active TemporalSourceKind declares its chronology disposition in organs.yaml."""
+    chron = reg.get("chronology")
+    if not isinstance(chron, Mapping):
+        return [f"{REGISTRY}: missing top-level 'chronology' block (arcs, folded, experience_only)."]
+    arcs_map = chron.get("arcs") or {}
+    folded_map = chron.get("folded") or {}
+    exp_map = chron.get("experience_only") or {}
+    if not all(isinstance(m, Mapping) for m in (arcs_map, folded_map, exp_map)):
+        return [f"{REGISTRY}: chronology.arcs, chronology.folded and chronology.experience_only must be maps."]
+    errs: list[str] = []
+    retired = set(inp.retired_kinds or ())
+    active = set(inp.temporal_kinds) - retired
+    arc_kinds = set(inp.arc_kinds or ())
+    buckets = (("arcs", arcs_map), ("folded", folded_map), ("experience_only", exp_map))
+    owners: dict[str, list[str]] = {}
+    for bname, bmap in buckets:
+        for kind in bmap:
+            owners.setdefault(str(kind), []).append(bname)
+    for kind in sorted(active):
+        own = owners.get(kind, [])
+        if not own:
+            errs.append(f"TemporalSourceKind {kind!r} has no chronology disposition in {REGISTRY}. Fix: add it under chronology.arcs, chronology.folded, or chronology.experience_only (see .agents/wiki/mind-surfaces.md).")
+        elif len(own) > 1:
+            errs.append(f"TemporalSourceKind {kind!r} appears in multiple chronology buckets ({', '.join(own)}) in {REGISTRY}; pick one.")
+    for kind in sorted(set(owners) - active):
+        why = "is retired (mind_map.yaml retired_kinds)" if kind in retired else "is not a TemporalSourceKind"
+        errs.append(f"chronology.{owners[kind][0]}.{kind} in {REGISTRY} {why}; remove it.")
+    for kind, target in sorted(arcs_map.items()):
+        if str(target) not in arc_kinds:
+            errs.append(f"chronology.arcs.{kind} in {REGISTRY} names unknown ArcKind {target!r}.")
+    for kind, role in sorted(folded_map.items()):
+        if str(role) not in FOLDED_ROLES:
+            errs.append(f"chronology.folded.{kind} in {REGISTRY} has role {role!r}; expected one of {', '.join(sorted(FOLDED_ROLES))}.")
+    for kind, entry in sorted(exp_map.items()):
+        entry = entry if isinstance(entry, Mapping) else {}
+        cat = str(entry.get("category") or "")
+        if cat not in EXPERIENCE_ONLY_CATEGORIES:
+            errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has category {cat!r}; expected one of {', '.join(sorted(EXPERIENCE_ONLY_CATEGORIES))}.")
+        if not _reason(entry.get("why")):
+            errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has no why; say why it stays experience-only.")
+    if inp.experience_only_kinds is not None:
+        code_exp = set(inp.experience_only_kinds)
+        reg_exp = set(exp_map)
+        for kind in sorted(code_exp - reg_exp):
+            errs.append(f"TemporalSourceKind {kind!r} is in orion.temporal_self.sources.EXPERIENCE_ONLY_KINDS but not in {REGISTRY} chronology.experience_only; keep them in lockstep.")
+        for kind in sorted(reg_exp - code_exp):
+            errs.append(f"TemporalSourceKind {kind!r} is in {REGISTRY} chronology.experience_only but not in orion.temporal_self.sources.EXPERIENCE_ONLY_KINDS; keep them in lockstep.")
+    return errs
+
+
+def _check_body_atlas_declared(inp: Inputs) -> list[str]:
+    """Rule 11: Body Atlas declared host placements and postgres_table_writers services point to real services."""
+    declared = inp.body_atlas_declared or {}
+    errs: list[str] = []
+    folders = {normalize_node(s) for s in inp.services}
+    compose = {normalize_node(s) for s in declared.get("compose_services") or ()}
+    valid_host = folders | compose
+    for src, svc in declared.get("host_services") or ():
+        if normalize_node(svc) not in valid_host:
+            errs.append(f"{src} names service {svc!r}, which has no folder under services/ and no compose service in services/*/docker-compose*.yml.")
+    for src, svc in declared.get("writer_services") or ():
+        if normalize_node(svc) not in folders:
+            errs.append(f"{src} names service {svc!r}, which has no folder under services/.")
+    return errs
+
+
 def check(inp: Inputs) -> list[str]:
     reg = inp.registry or {}
     organs: Mapping[str, Any] = reg.get("organs") or {}
@@ -365,6 +540,15 @@ def check(inp: Inputs) -> list[str]:
     if inp.mind is not None:
         errors += mind_map.check_map(inp.mind, reg, inp.writers, channels=inp.channels_now, services=inp.services,
                                      root=inp.repo_root, producers=inp.producers)
+    # 9. Inner Sky / Mind organ colors
+    if inp.organ_colors is not None:
+        errors += _check_organ_colors(organs, inp.organ_colors)
+    # 10. Chronology arc vs. experience-only disposition
+    if inp.arc_kinds is not None:
+        errors += _check_chronology(inp, reg)
+    # 11. Body Atlas declared-config service integrity
+    if inp.body_atlas_declared is not None:
+        errors += _check_body_atlas_declared(inp)
     return errors
 
 
@@ -383,6 +567,13 @@ def new_exemptions(inp: Inputs) -> list[str]:
                 out[f"organs.{name}.retired_acts.{actor}"] = str(entry)
         for actor, entry in ((reg or {}).get("unproven_acts") or {}).items():
             out[f"unproven_acts.{actor}"] = f"until {entry['until']}: {entry['why']}" if isinstance(entry, Mapping) and {"until", "why"} <= set(entry) else str(entry)
+        chron = (reg or {}).get("chronology")
+        if isinstance(chron, Mapping):
+            for kind, entry in (chron.get("experience_only") or {}).items():
+                if isinstance(entry, Mapping) and {"category", "why"} <= set(entry):
+                    out[f"chronology.experience_only.{kind}"] = f"[{entry['category']}] {entry['why']}"
+                else:
+                    out[f"chronology.experience_only.{kind}"] = str(entry)
         return out
 
     if inp.base_registry is None:

@@ -190,7 +190,17 @@
   }
 
   // One colour per organ, the same in the sky and in the Mind view.
-  var ORGAN_COLORS = {camera:'#3fa9ff',body:'#ff8a5c',prediction:'#5cf2c4',metacognition:'#c9d3ff',reverie:'#b48cff',dream:'#7a8cff',memory:'#f2a65a',reading:'#9be564',curiosity:'#ffd166',painting:'#ff7ac6',play:'#ff5d73',chat:'#7cf0ff',prime:'#ffe9a8',intention:'#a0ffea',personality:'#ff9ee5',day_letter:'#d9c49a',pursuit:'#e63bff',unregistered:'#888888'};
+  var ORGAN_COLORS = {
+    camera: '#3fa9ff', body: '#ff8a5c', prediction: '#5cf2c4', metacognition: '#c9d3ff',
+    reverie: '#b48cff', dream: '#7a8cff', memory: '#f2a65a', reading: '#9be564',
+    curiosity: '#ffd166', painting: '#ff7ac6', play: '#ff5d73', chat: '#7cf0ff',
+    prime: '#ffe9a8', intention: '#a0ffea', personality: '#ff9ee5', day_letter: '#d9c49a',
+    pursuit: '#e63bff',
+    chores: '#6fb38a', exploration: '#24b8a0', feeling: '#ff6b4a', field_goals: '#d4e157',
+    physical_body: '#ff9f1c', projects: '#3b82f6', rhythm: '#4ea8de', understanding: '#e8f1ff',
+    wants: '#e09f3e',
+    unregistered: '#888888',
+  };
 
   var api = {
     ORGAN_COLORS: ORGAN_COLORS,

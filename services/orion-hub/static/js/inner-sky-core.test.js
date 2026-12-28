@@ -206,3 +206,16 @@ test('a pursuit has a colour of its own, clearly apart from every other organ', 
     assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 40, organ);
   }
 });
+
+test('every ORGAN_COLORS entry is a distinct #rrggbb hex colour and non-grey for registered organs', () => {
+  const seen = new Set();
+  for (const [organ, colour] of Object.entries(core.ORGAN_COLORS)) {
+    assert.match(colour, /^#[0-9a-f]{6}$/i, organ);
+    const key = colour.toLowerCase();
+    assert.equal(seen.has(key), false, 'duplicate colour ' + colour + ' on ' + organ);
+    seen.add(key);
+    if (organ !== 'unregistered') {
+      assert.notEqual(key, '#888888', organ);
+    }
+  }
+});

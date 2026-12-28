@@ -30,9 +30,10 @@ def real():
 
 
 def planted(real, **changes):
-    # mind=None: these tests plant organs that no part of the mind holds. Rule 8 has its own tests below and in
-    # tests/test_mind_map.py.
-    inp = replace(real, registry=copy.deepcopy(real.registry), notes=[], mind=None)
+    # mind=None and Rules 9-11 inputs=None: these tests plant organs/kinds to isolate Rules 1-7.
+    # Rules 8-11 have their own dedicated tests below and in tests/test_mind_map.py.
+    inp = replace(real, registry=copy.deepcopy(real.registry), notes=[], mind=None,
+                  organ_colors=None, arc_kinds=None, experience_only_kinds=None, body_atlas_declared=None)
     for k, v in changes.items():
         setattr(inp, k, v)
     if "repo_root" in changes:
@@ -390,3 +391,70 @@ def test_the_registry_parses_for_the_now(real):
 
     reg = load_organs()
     assert set(reg.organs) == set(real.registry["organs"])
+
+
+# ------------------------------------------------------------------ rules 9-11: mind-surface gates
+
+
+def test_rule9_every_organ_has_a_valid_color_in_inner_sky_core(real):
+    assert real.organ_colors is not None
+    assert seam.check(planted(real, organ_colors=dict(real.organ_colors))) == []
+    # Missing color fails
+    missing = {k: v for k, v in real.organ_colors.items() if k != "feeling"}
+    errs = seam.check(planted(real, organ_colors=missing))
+    assert len(errs) == 1 and "'feeling'" in errs[0] and "no color" in errs[0]
+    # Invalid hex and stale organ both fail
+    bad = {**real.organ_colors, "feeling": "coral", "ghost_organ": "#123456"}
+    errs = seam.check(planted(real, organ_colors=bad))
+    assert len(errs) == 2
+    assert any("'feeling'" in e and "invalid color" in e for e in errs)
+    assert any("unknown organ 'ghost_organ'" in e for e in errs)
+
+
+def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(real):
+    inp = planted(real, arc_kinds=list(real.arc_kinds), experience_only_kinds=list(real.experience_only_kinds),
+                  retired_kinds=list(real.retired_kinds))
+    assert seam.check(inp) == []
+    # Missing kind fails
+    del inp.registry["chronology"]["experience_only"]["reading_turn"]
+    errs = seam.check(inp)
+    assert any("'reading_turn' has no chronology disposition" in e for e in errs)
+    assert any("'reading_turn'" in e and "EXPERIENCE_ONLY_KINDS" in e for e in errs)
+    # Invalid category and empty why fail; bad ArcKind fails; double-bucket fails
+    inp2 = planted(real, arc_kinds=list(real.arc_kinds), experience_only_kinds=list(real.experience_only_kinds),
+                   retired_kinds=list(real.retired_kinds))
+    inp2.registry["chronology"]["experience_only"]["reading_turn"] = {"category": "bogus", "why": "  "}
+    inp2.registry["chronology"]["arcs"]["curiosity_run"] = "not_an_arc_kind"
+    inp2.registry["chronology"]["folded"]["curiosity_run"] = "context"
+    errs2 = seam.check(inp2)
+    assert any("has category 'bogus'" in e for e in errs2)
+    assert any("has no why" in e for e in errs2)
+    assert any("unknown ArcKind 'not_an_arc_kind'" in e for e in errs2)
+    assert any("'curiosity_run' appears in multiple chronology buckets" in e for e in errs2)
+    # New/changed experience_only entry surfaces in new_exemptions
+    base = copy.deepcopy(real.registry)
+    del base["chronology"]["experience_only"]["reading_turn"]
+    fresh = seam.new_exemptions(planted(real, base_registry=base))
+    assert any(line.startswith("chronology.experience_only.reading_turn: [high_frequency]") for line in fresh)
+
+
+def test_rule11_body_atlas_declared_services_exist_as_folders_or_compose_services(real):
+    assert real.body_atlas_declared is not None
+    assert seam.check(planted(real, body_atlas_declared=real.body_atlas_declared)) == []
+    # Compose-only service (like orion-closet-env) passes in host_services
+    ok_declared = {
+        "compose_services": ["orion-closet-env"],
+        "host_services": [("config/biometrics/node_catalog.yaml:unmonitored_nodes.pan-1", "orion-closet-env")],
+        "writer_services": [("config/integration/postgres_table_writers.yaml:services.orion-hub", "orion-hub")],
+    }
+    assert seam.check(planted(real, body_atlas_declared=ok_declared)) == []
+    # Unknown host service and unknown writer service both fail
+    bad_declared = {
+        "compose_services": [],
+        "host_services": [("mesh-utilities/common/include_services_circe.txt", "orion-no-such-host-svc")],
+        "writer_services": [("config/integration/postgres_table_writers.yaml:services.orion-ghost", "orion-ghost")],
+    }
+    errs = seam.check(planted(real, body_atlas_declared=bad_declared))
+    assert len(errs) == 2
+    assert any("orion-no-such-host-svc" in e for e in errs)
+    assert any("orion-ghost" in e for e in errs)

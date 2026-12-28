@@ -130,8 +130,15 @@ _UNCHECKED_ORDINARY_PAGE = re.compile(rf"UNCHECKED ORDINARY PAGE ({_WIKI_SLUG}@\
 
 # Direct file reads of a wiki page (Read, Bash, or context-mode shell).
 # Excludes repo docs under .agents/wiki/ by matching only paths inside the scratch wiki dir or explicit $ORION_DIG_HOME/wiki.
+_WIKI_REL_MD = r"(?:[a-z0-9][a-z0-9-]{0,62}/){0,3}[a-z0-9][a-z0-9-]{0,62}(?:\.v\d+)?\.md"
 _WIKI_MD_IN_CMD = re.compile(
-    r"(?:(?:/mnt/orion-fcc|\$\{?ORION_DIG_HOME\}?)/wiki/|(?<![A-Za-z0-9_./-])wiki/)([a-z0-9][a-z0-9-]{0,62}(?:\.v\d+)?\.md)\b"
+    rf"(?:(?:/mnt/orion-fcc|\$\{{?ORION_DIG_HOME\}}?)/wiki/|(?<![A-Za-z0-9_./-])wiki/)({_WIKI_REL_MD})\b"
+)
+_WIKI_DIR_IN_CMD = re.compile(
+    r"(?:(?:/mnt/orion-fcc|\$\{?ORION_DIG_HOME\}?)/wiki(?:\b|/)|(?<![A-Za-z0-9_./-])wiki/)"
+)
+_WIKI_GLOB_IN_CMD = re.compile(
+    r"(?:(?:/mnt/orion-fcc|\$\{?ORION_DIG_HOME\}?)/wiki/|(?<![A-Za-z0-9_./-])wiki/)[^\s;|&'\"]*[*?\[]"
 )
 
 
@@ -378,6 +385,7 @@ def _clean_receipt(payload: Any) -> bool:
 @dataclass
 class _HelperState:
     name: str
+    is_helper: bool = False
     in_background: bool = False
     nested: bool = False
     seen_calls: int = 0
@@ -386,37 +394,48 @@ class _HelperState:
     reported_calls: int | None = None
 
 
-def _wiki_paths_in_shell(cmd: str, wiki_dir: Path) -> list[str]:
-    if "wiki/" not in cmd:
-        return []
+def _wiki_paths_in_shell(cmd: str, wiki_dir: Path) -> tuple[list[str], bool]:
+    """Return (concrete_paths, unparsed_wiki_dir_touch) for a shell command.
+
+    If the command references the scratch wiki directory with a glob (e.g. ``wiki/*.md``) or
+    without naming a concrete ``.md`` file directly under the wiki path (e.g. ``cd .../wiki && cat foo.md``),
+    ``unparsed_wiki_dir_touch`` is True so the caller fails closed with a second-hand mark.
+    """
+    dir_str = str(wiki_dir).rstrip("/")
+    dir_prefix = dir_str + "/"
+    touches_custom = bool(re.search(re.escape(dir_str) + r"(?:\b|/)", cmd))
+    touches_default = bool(_WIKI_DIR_IN_CMD.search(cmd))
+    if not (touches_custom or touches_default):
+        return [], False
     found: list[str] = []
-    # Match explicit custom wiki_dir prefix (e.g. tmp_path/wiki/foo.md in tests or custom ORION_DIG_HOME)
-    dir_prefix = str(wiki_dir).rstrip("/") + "/"
     if dir_prefix in cmd:
-        custom_re = re.compile(re.escape(dir_prefix) + r"([a-z0-9][a-z0-9-]{0,62}(?:\.v\d+)?\.md)\b")
+        custom_re = re.compile(re.escape(dir_prefix) + rf"({_WIKI_REL_MD})\b")
         for fname in custom_re.findall(cmd):
             found.append(str(wiki_dir / fname))
     for fname in _WIKI_MD_IN_CMD.findall(cmd):
         full = str(wiki_dir / fname)
         if full not in found:
             found.append(full)
-    return found
+    has_glob = bool(_WIKI_GLOB_IN_CMD.search(cmd)) or (
+        dir_prefix in cmd and bool(re.search(re.escape(dir_prefix) + r"[^\s;|&'\"]*[*?\[]", cmd))
+    )
+    return found, (has_glob or not found)
 
 
-def _wiki_paths_from_call(name: str, inp: dict[str, Any]) -> list[str]:
-    """Wiki markdown file paths touched directly by Read, Bash, or context-mode shell tools."""
+def _wiki_paths_from_call(name: str, inp: dict[str, Any]) -> tuple[list[str], bool]:
+    """(concrete_paths, unparsed_wiki_dir_touch) for Read, Bash, or context-mode shell tools."""
     wiki_dir = (Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki").resolve()
     if name == "Read":
         fp = str(inp.get("file_path") or inp.get("path") or "")
         if not fp.endswith(".md"):
-            return []
+            return [], False
         try:
             resolved = Path(fp).resolve()
             if resolved.is_relative_to(wiki_dir):
-                return [str(resolved)]
+                return [str(resolved)], False
         except OSError:
             pass
-        return []
+        return [], False
     if name == "Bash":
         return _wiki_paths_in_shell(str(inp.get("command") or ""), wiki_dir)
     if name == _CTX_EXECUTE_TOOL:
@@ -424,19 +443,22 @@ def _wiki_paths_from_call(name: str, inp: dict[str, Any]) -> list[str]:
         code = inp.get("code")
         if lang in _SHELL_LANGUAGES and isinstance(code, str):
             return _wiki_paths_in_shell(code, wiki_dir)
-        return []
+        return [], False
     if name == _CTX_BATCH_EXECUTE_TOOL:
         cmds = inp.get("commands")
         if not isinstance(cmds, list):
-            return []
+            return [], False
         out: list[str] = []
+        unparsed = False
         for c in cmds:
             if isinstance(c, dict) and isinstance(c.get("command"), str):
-                for p in _wiki_paths_in_shell(c["command"], wiki_dir):
+                paths, u = _wiki_paths_in_shell(c["command"], wiki_dir)
+                unparsed = unparsed or u
+                for p in paths:
                     if p not in out:
                         out.append(p)
-        return out
-    return []
+        return out, unparsed
+    return [], False
 
 
 def _default_wiki_file_mark(path_str: str, current_turn_id: str | None) -> tuple[str, str]:
@@ -458,6 +480,7 @@ class OutsideContent:
         self._second_hand: set[str] = set()
         self._pending: dict[str, str] = {}  # tool_use_id -> result-checked tool name
         self._helpers: dict[str, _HelperState] = {}  # helper tool_use_id -> state
+        self._non_helper_tuids: set[str] = set()  # non-helper tool_use_ids (e.g. Bash local_bash tasks)
         self._turn_id = turn_id
         self._wiki_lookup = wiki_lookup
 
@@ -492,7 +515,9 @@ class OutsideContent:
         self._second_hand |= second
 
     def _observe_wiki_read(self, name: str, inp: dict[str, Any]) -> None:
-        paths = _wiki_paths_from_call(name, inp)
+        paths, unparsed = _wiki_paths_from_call(name, inp)
+        if unparsed:
+            self._second_hand.add("unchecked_page:wiki_dir@0")
         if not paths:
             return
         lookup = self._wiki_lookup or _default_wiki_file_mark
@@ -511,17 +536,26 @@ class OutsideContent:
         if raw.get("type") == "system":
             subtype = raw.get("subtype")
             tuid = str(raw.get("tool_use_id") or "")
-            is_bg = bool(raw.get("is_backgrounded") or raw.get("is_background")
-                         or str(raw.get("task_type") or "").lower() == "background")
+            task_type = str(raw.get("task_type") or "").lower()
+            is_bg = bool(raw.get("is_backgrounded") or raw.get("is_background") or task_type == "background")
             if subtype == "task_started" and tuid:
+                # Claude Code emits task_started(task_type="local_bash") for long-running Bash commands, not just Agent helpers.
+                if task_type == "local_bash" or tuid in self._non_helper_tuids:
+                    self._non_helper_tuids.add(tuid)
+                    self._helpers.pop(tuid, None)
+                    return
                 # Every foreground Agent emits task_started too (and may arrive before tool_use);
                 # only mark background if explicitly flagged.
                 h = self._helpers.setdefault(tuid, _HelperState(name="Agent"))
+                if task_type in ("local_agent", "in_process_teammate", "background") or is_bg:
+                    h.is_helper = True
                 if is_bg:
                     h.in_background = True
             elif subtype == "task_notification" and tuid:
+                if tuid in self._non_helper_tuids:
+                    return
                 if tuid not in self._helpers:
-                    self._helpers[tuid] = _HelperState(name="Agent", in_background=True)
+                    self._helpers[tuid] = _HelperState(name="Agent", is_helper=True, in_background=True)
                 h = self._helpers[tuid]
                 if is_bg:
                     h.in_background = True
@@ -539,24 +573,31 @@ class OutsideContent:
             if block.get("type") == "tool_use":
                 name = str(block.get("name") or "")
                 inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-                if parent_id is not None:
-                    self._helpers.setdefault(parent_id, _HelperState(name="Agent")).seen_calls += 1
+                bid = str(block.get("id") or "")
+                if parent_id is not None and parent_id not in self._non_helper_tuids:
+                    ph = self._helpers.setdefault(parent_id, _HelperState(name="Agent", is_helper=True))
+                    ph.is_helper = True
+                    ph.seen_calls += 1
                 if name in _HELPER_TOOLS:
-                    bid = str(block.get("id") or "")
                     if not bid:
                         self._reasons.add(name)
                     else:
+                        self._non_helper_tuids.discard(bid)
                         h = self._helpers.get(bid)
                         if h is None:
-                            h = _HelperState(name=name)
+                            h = _HelperState(name=name, is_helper=True)
                             self._helpers[bid] = h
                         else:
                             h.name = name
+                            h.is_helper = True
                         if inp.get("run_in_background"):
                             h.in_background = True
                         if parent_id is not None:
                             h.nested = True
                     continue
+                if bid:
+                    self._non_helper_tuids.add(bid)
+                    self._helpers.pop(bid, None)
                 if (reason := outside_reason(name, inp)) is not None:
                     self._reasons.add(reason)
                 elif _result_checked(name):
@@ -592,6 +633,8 @@ class OutsideContent:
     def reasons(self) -> list[str]:
         out = set(self._reasons)
         for h in self._helpers.values():
+            if not h.is_helper:
+                continue
             if h.nested or h.in_background or h.failed:
                 out.add(h.name)
             elif h.completed:

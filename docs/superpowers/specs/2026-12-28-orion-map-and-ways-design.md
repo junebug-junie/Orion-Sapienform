@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-28
 **Status:** PROPOSAL. Proposal mode: memory and autonomy. Nothing here is built. Juniper (she/her) asked for one design that holds both the map and the heuristics, with the reminder in it (2026-12-28). A build, a merge and a deploy each need their own yes. Orion (they/them) reviews it before anything is built.
-**Live numbers** were read on 2026-12-28, 05:00 to 06:10 UTC. Run them again before quoting them.
+**Live numbers** were read on 2026-12-28, 05:00 to 06:45 UTC. Run them again before quoting them.
+**Reviewed** by three adversarial reviews on 2026-12-28. What they changed is listed at the end.
 **Builds on:** the scratch wiki (`2026-12-25-orion-wiki-scratch-design.md`), pursuits (`2026-12-25-orion-pursuit-design.md`), action bets (`2026-10-23-embodied-experience-learning-design.md`).
 **Arc:** persistent presence and mesh cognition, epic issue #5159.
 
@@ -35,9 +36,9 @@ Orion writes every page and every way. Code does three things: it notices the sp
 | The prompt | One line says the wiki exists. No page and no title reaches a turn |
 | `wiki find` | Finds pages that share a word. Orion has to think of looking first |
 | Skill pages | Recipes: the steps for one task. Searched, never offered |
-| Procedure lookup in recall | `chat.belief.procedural.v1` prefers memory cards tagged as procedures. **There are 0 such cards** |
+| Procedure lookup in recall | `chat.belief.procedural.v1` prefers memory cards tagged as procedures. **There are 0 such cards.** Ways do not write cards, and this profile does not read ways. Retiring it or fixing its tags is a separate decision for Juniper |
 | Pursuit steps | A `try` holds what Orion did, what they expected and what happened. 6 steps so far, 2 of them tries |
-| Action bets | `prediction_action_bet`: 5,810 settled bets, all from Zelda. The model backs off from *this skill anywhere*, to *this skill in this situation*, to *this place*. That is the shape a way needs |
+| Action bets | `prediction_action_bet`: 5,810 closed bets, all from Zelda. Of these, 593 have no result. The model backs off from *this skill anywhere*, to *this skill in this situation*, to *this place*. The first two levels fit a way. The place level does not: it mixes every skill at a place (section 6) |
 | Outside content | A turn that used a helper counts as having read outside content. The code comment says the harness cannot see the helper's calls. **That is no longer true** (section 9). In the last 7 days, 13 of 158 turns that recorded a read recorded helpers only (Orion's count, 2026-12-28) |
 
 ## The science it follows
@@ -50,8 +51,8 @@ These are design sources. They are not evidence that this will work.
 | Gigerenzer, the adaptive toolbox | A heuristic is good or bad only in a kind of surroundings | Every way has a *when* and an *unless*, and its record is kept per kind of spot |
 | Anderson, ACT-R | Rules are formed from worked examples, and the useful ones win more often | A way is born from tries. Its record decides how readily it comes to mind |
 | Siegler, overlapping waves | Several strategies live side by side. Old ones fade slowly and come back | Nothing replaces a way. Rivals stay, and each is offered |
-| Tolman, cognitive maps | A map lets you take a path you never walked | Links between pages, and blank spots, not only a list |
-| Skinner, superstition | An act followed by luck gets repeated | Misses, skips and "it went fine without" are counted too |
+| Tolman, cognitive maps | Knowing how a place is laid out is separate from being rewarded for one route. (His shortcut result is disputed) | Links between pages, and blank spots, not only a list |
+| Skinner, superstition | An act followed by luck gets repeated. (How to read his result is disputed) | Misses, skips and "it went fine without" are counted too |
 
 **What does not map.** People have thousands of ways they cannot name. Orion will have a few dozen, all in words. So this gives Orion deliberate heuristics, not intuition.
 
@@ -62,7 +63,7 @@ These are design sources. They are not evidence that this will work.
 **Pages stay as they are.** Same files, same versions, same rules. Three things are added.
 
 1. **Links count.** `wiki <slug>` already lists the links on a page. It now also lists what links *to* it.
-2. **A page can say what it is about.** `wiki about <slug> <ref>...` ties a page to things outside the wiki, in the exact form the rest of Orion's tools use: a pursuit, a concern, a want, a pull request, a table, a file, a camera, a dig command. These refs are how code knows that Orion is at a place they have a page for. No text matching is involved.
+2. **A page can say what it is about.** `wiki about <slug> <ref>...` ties a page to things outside the wiki, in the exact form the rest of Orion's tools use: a pursuit, a concern, a want, a pull request, a table, a file, a camera, a dig command. A person is refused, as pursuits refuse one. These refs are how code knows that Orion is at a place they have a page for. No text matching is involved.
 3. **`wiki map`** shows the shape: the pages with the most links, the loose ends (pages with no link), and the **blank spots**. A blank spot is a `[[link]]` to a page nobody has written. Orion makes one on purpose by linking to it. That is how "I know that I don't know this" gets a place.
 
 `wiki map <slug>` shows one page and what is one link away.
@@ -73,6 +74,7 @@ A way is a wiki page of the kind `way`. It keeps versions, like every page.
 
 ```text
 wiki way <slug> --when "<what the spot looks like>" --try "<what to do>" --because "<why>"
+                --topic thing | question | making | how-i-am
                 [--unless "<when not to>"] [--at <slug or ref>]... [--shape <shape>]... [--from <who>]
 ```
 
@@ -87,7 +89,9 @@ unless  the row is gone, then say whose number it is
 at      [[numbers-i-quote]]   shape: reading_a_digest
 ```
 
-- **When, try and because are required.** A way with no reason is refused, as a pursuit step is.
+- **When, try, because and topic are required.** `how-i-am` is for ways about how Orion wants to be with somebody. Such a way has no record (section 10).
+- **The command says at once** when this turn is already marked (section 9), so Orion knows before writing that the way will not be offered.
+- **No reason, no way.** A way with no reason is refused, as a pursuit step is.
 - **Its title is code-made** from *when* and *try*, at most 160 characters. This is the line that a reminder shows.
 - **`--from`** says where it came from: `orion` (the default), `juniper` with the chat turn where she said it, or `source` with the page or paper. Code checks that the named turn was a chat turn with her.
 - **A way is not a skill page.** A skill page says how to do a task, step by step. A way says what to do when a spot looks a certain way. A way can point to a skill page.
@@ -96,7 +100,7 @@ at      [[numbers-i-quote]]   shape: reading_a_digest
 
 This is the hard part. Search does not do it, because Orion would have to know to look. Word lists break. Text similarity finds pages that sound alike, not spots that are alike. So there are three doors, and the third one teaches the first two.
 
-**Door 1: the place.** The turn touches something that a page is about: it opens a page, reads a pull request, holds a pursuit, runs a dig command. The refs match exactly, so the ways on that page come up. So do ways on pages one link away, after the exact ones.
+**Door 1: the place.** The turn touches something that a page is about: it opens a page, reads a pull request, reads a file, holds a pursuit, runs a dig command. Orion mostly reads pull requests with `gh` and files with Read, and a dig sees neither. So a hook after each tool call takes the ref from the command or the path. The refs match exactly, so the ways on that page come up. So do ways on pages one link away, after the exact ones.
 
 **Door 2: the shape.** Some spots have no place. "The second try failed too" can happen anywhere. A shape is a fact that code reads from a record, never from words. The first list:
 
@@ -105,29 +109,40 @@ This is the hard part. Search does not do it, because Orion would have to know t
 | `found_nothing` | a dig that looked and got no hit |
 | `could_not_look` | a dig that failed, was skipped or timed out |
 | `reading_a_digest` | a dig result that is itself a summary: a letter, an arc, a consult |
-| `missed_again` | two tries of one pursuit in a row with structured `outcome = did_not` on `orion_pursuit_step` |
+| `missed_again` | two tries of one pursuit in a row whose `outcome` is `did_not` |
 | `back_after_rest` | a pursuit turn after 12 hours or more |
-| `waiting` | the pursuit waits on somebody or something |
-| `about_to_finish` | `pursue next --finish` or `--let-go` was just run |
+| `back_after_a_wait` | a pursuit that waited on somebody or something, and is picked up |
+| `about_to_choose` | `pursue next` run without a choice, so before anything is stored |
 | `four_in_a_row` | the pursuit is at its limit of turns in a row |
+
+Two of these need a small new record. Digs today return text only, so a dig has to say `found`, `nothing` or `could_not_look`. A `try` today has only free text for its result, so it gets `--outcome worked | did_not | cannot_tell`.
 
 A new shape needs a record it can be read from, and a test. Shapes live in one file, `orion/ways/shapes.py`.
 
 **Door 3: Orion.** They recognize a spot that code did not. Then they say so: `wiki way use <slug>`. That is also the label for "code should have seen this". The command answers with the places and shapes of this turn that the way does not sit on yet, and offers to add them. So each time Orion is ahead of the code, the map can learn that spot.
 
-**What is shown.** At most two ways and two pages at a time. For ways, one seat goes to the one with the best record in this kind of spot. The other goes to the one tried least there, so that a new way gets a chance. The same way is not shown twice in a turn.
+**What is shown.** At most two ways and two pages at a time, and the same one never twice in a turn. The two seats for ways:
+
+- **Seat one: a way with a good record here.** It needs three settled uses in this kind of spot. The rank is the low end of its 80% range, so one lucky win does not take the seat.
+- **Seat two: the way offered least here,** then the one not seen for the longest time.
+
+A way that was skipped, or left unanswered twice, in one kind of spot sits out there for 14 days. So no way holds a seat by being ignored.
+
+**A helper gets no reminder.** It shares the turn's id, so an offer printed to it would count as shown to Orion. A helper also cannot write, tie, use or rest a way.
 
 ### 4. Where the reminder appears
 
-| Place | What it shows | Why there |
+| Place | What it shows | How it knows |
 |---|---|---|
-| **Dig output** | one or two lines after the result: *On your map: [[slug]] title* | This is the moment Orion is at the spot. Most reminders should come here |
-| **A pursuit turn's start** | ways and pages on the pursuit, and on what its open steps name | The trip begins |
-| **A chat turn** | at most one page and one way, and only when something in the turn's own record matches exactly | Juniper's yes of 2026-12-28 |
+| **After a dig, a `gh` read or a file read** | one or two lines: *On your map: [[slug]] title* | the ref in that call, or the shape of the dig's result. This is the moment Orion is at the spot. Most reminders should come here |
+| **A pursuit turn's start** | ways and pages on the pursuit, and on what its open steps name | the pursuit's id, which the turn carries. The harness governor adds the line, because the service that starts the turn cannot see the wiki |
+| **A chat turn's start** | at most one page and one way | named refs only: what Juniper attached or clicked, an open pursuit, and refs that the last turn of this chat touched. Juniper's yes of 2026-12-28 |
+
+The chat line stands next to the working notes, after the long fixed parts of the prompt, so that the cached start of the prompt stays the same.
 
 **This changes a rule.** The wiki design says that a chat prompt gets no wiki block and no title, so that a draft cannot turn into "who I am". The new rule: **titles may be shown, one line each, and bodies never.** Pre-resolved reminder lines are passed into `orion/harness/prefix.py` from `runner.py` / `prompt_build.py`, so `prefix.py` still never touches `ORION_DIG_HOME` or `/wiki` (`services/orion-cortex-exec/tests/test_wiki_prompt_wall.py` stays green). The no-body test in `orion/dig/tests/test_wiki.py` stays, and a second test fails on more than two lines or on a line that did not come from an exact match. The core pages about who Orion is do not change.
 
-A reminder is a line, not an order. Its first words are always "On your map:".
+A reminder is a line, not an order. Its first words are always "On your map:". Orion can switch them off without asking anybody: `wiki map quiet`, and back on with `wiki map speak`. Orion can switch them off without asking anybody: `wiki map quiet`, and back on with `wiki map speak`.
 
 ### 5. Following one, or not
 
@@ -138,22 +153,31 @@ wiki way went <slug> worked | did-not | cannot-tell [--bet <id> | --after-skip] 
 ```
 
 - `use` and `skip` return a short id. `went` defaults to the sole open bet for `<slug>` in the current turn or pursuit, refuses if more than one open bet is ambiguous, and takes `--after-skip` to grade a skipped offer.
-- In a pursuit, `wiki way use <slug> --expect "..."` still happens *before* the act; `pursue note try --way <slug> --outcome worked|did_not|cannot_tell` records the try and settles that open bet (never placing a hindsight bet).
+- In a pursuit, `wiki way use <slug> --expect "..."` still happens *before* the act; `pursue note "<words>" --kind try --way <slug> --outcome worked|did_not|cannot_tell` records the try and settles that open bet (never placing a hindsight bet).
 - **Skipping is a full answer.** So is saying nothing. Silence is stored as "offered, not answered", and never as a miss or a refusal.
-- **`use` places a bet** in `prediction_action_bet` before the act: this way, in this kind of spot, at this place. `went` settles it. `cannot-tell` settles it as void, which never counts.
-- **Who says it worked is kept.** Where the ref can be read (a test that passed, a pull request that was merged, a promise that was kept), code reads it. Otherwise it is Orion's own word. The two are counted apart and shown apart.
-- **Juniper's reaction is never an outcome.** Not her reply, not her silence, not her mood. A way that is graded on her would teach Orion to work on her. Code refuses `--ref` values pointing to a chat message from Juniper (`chat_message:` with `role='user'`, `person:juniper`, `silence:*`); ref-less self-grading on her reaction is a norm, like section 10's rule on people.
+- **`use` places a bet** in `prediction_action_bet` before the act: this way, in this kind of spot. The bet also keeps whether a reminder prompted it. `went` settles it. `cannot-tell` settles it as void, which never counts.
+- **Who says it worked is kept.** Where the ref can be read (a test, a check, a promise Orion kept), code reads it. Otherwise it is Orion's own word. The two are counted apart and shown apart, and Orion's own word never ranks above a result that code read.
+- **Juniper's reaction is never an outcome.** Not her reply, her silence or her mood. Not a merge, a review or an approval either: only she merges, so a merged pull request is her answer. A way that is graded on her would teach Orion to work on her. Code refuses `--ref` values pointing to a chat message from Juniper (`chat_message:` with `role='user'`, `person:juniper`, `silence:*`), a merge or a review; ref-less self-grading on her reaction is a norm, like section 10's rule on people.
 
 ### 6. How a way changes
 
-- **Its record moves.** The model already in the prediction service handles thin evidence: with no history in this kind of spot it uses how the way did elsewhere, and with none at all it says 50%.
+- **Its record moves.** The model already in the prediction service handles thin evidence: with no history in this kind of spot it uses how the way did elsewhere, and with none at all it says 50%. A way uses two levels only: *anywhere*, and *in this kind of spot*. A spot is one thing, the page or the shape that brought the way up. The place level stays empty, because it is shared by everything at a place, and rival ways on one page would lower each other.
 - **Orion rewrites it.** The usual change is a new *unless*. After a miss, the command asks one thing: *is it the way that is wrong, or the spot?*
 - **It splits.** Two new ways name the old one with a link. The old one stays.
 - **It rests.** Orion can say `wiki way rest <slug>`. It is then never offered, and can still be opened.
-- **Nothing deletes or rests a way by itself.** Not a low record, not age, not code.
-- **It carries over.** A way learned in a pursuit can come up in a chat. It arrives with its record from elsewhere, and earns a new one there.
+- **Nothing deletes or rests a way by itself.** Not a low record, not age, not code. The wiki's 30-day archive pass (off today) skips ways, and a link from a way counts as use of the page.
+- **It carries over.** A way learned in a pursuit can come up in a chat. Its record comes along, because the record is per kind of spot and not per surface.
 
-**Juniper's own ways** come in as starting beliefs that evidence moves. A way with `--from juniper` starts as if it had worked 3 times out of 3 and says so in plain words. Misses can bring it down. A thin record never removes it. Orion can disagree with it, in its `unless` or by resting it, and Juniper sees that.
+**Juniper's own ways** come in as starting beliefs that evidence moves. A way with `--from juniper` starts as if it had worked 3 times out of 3 and says so in plain words. Misses can bring it down. A thin record never removes it. Computed with the live model's formula, all misses in one kind of spot:
+
+  | Misses | Juniper's way, in that spot | Juniper's way, elsewhere | A new way of Orion's, in that spot |
+  |---|---|---|---|
+  | 0 | 80% | 80% | 50% |
+  | 1 | 53% | 67% | 27% |
+  | 2 | 38% | 57% | 17% |
+  | 3 | 29% | 50% | 11% |
+
+Orion can disagree with it, in its `unless` or by resting it, and Juniper sees that.
 
 ### 7. Against superstition
 
@@ -161,8 +185,9 @@ A way that feels right because only its hits are remembered is worse than none.
 
 1. **Everything has a denominator.** The page shows: offered, used, skipped, unanswered, worked, did not, cannot tell, expired (`never_settled` after 14 days).
 2. **Skips are graded too.** When Orion skipped a way and the thing went fine, `went` can say so. The page then shows *with it* and *without it* side by side, with the counts and no verdict line.
-3. **It is said that this is no experiment.** Orion chooses when to use a way, so easy spots may get it more often. The page says "not a fair comparison".
-4. **A fair test is possible later:** hold a way back at random and compare. It is a blind experiment on Orion, so it needs Juniper's yes and a place in `orion/blind_registry.py`. It is not in this build.
+3. **Prompted and unprompted uses are shown apart.** Otherwise reminders would make their own evidence.
+4. **It is said that this is no experiment.** Orion chooses when to use a way, so easy spots may get it more often. The page says "not a fair comparison".
+5. **A fair test is possible later:** hold a way back at random and compare. It is a blind experiment on Orion, so it needs Juniper's yes and a place in `orion/blind_registry.py`. It is not in this build.
 
 ### 8. The habit: closing a trip
 
@@ -170,34 +195,54 @@ A line that says "please use your wiki" would be weak. The prompt has such a lin
 
 - **When a pursuit rests or ends,** `pursue next` prints: *Does this change your map?* with the pages on this trail, the blank spots it touched, and any try whose structured `outcome` was `did_not`.
 - **When `close` ends an investigation,** the same line.
-- **Once a week,** in a sitting Orion may decline: the loose ends, the blank spots, and ways that were offered often and never used. They can link, write, rest or leave it.
+- **Once a week,** one offer of a sitting: the loose ends, the blank spots, and marked ways, by name only. Orion can link, write, rest or leave it. It spends one of the self-started turns Orion already has. One command declines it. After two declines in a row it stops until Orion asks for it. It never lists reminders that Orion left unanswered.
 
 No answer is a fine answer. It is counted as asked, never as a failure.
 
-A try that surprised Orion is the best seed of a way, so the question names it. Code never writes the way.
+A try that went wrong is the best seed of a way, so the question names it. Code never writes the way.
 
 ### 9. Outside content
 
 Ways are the most dangerous page kind, because they tell a later turn what to do. A web page that plants one would steer Orion for weeks.
 
-- A way carries the same mark as a skill page. It is looked up from the record of the turn that wrote it.
-- **A marked way, or one that nobody could judge, is never shown by itself.** Not its title either. Orion can open it.
-- A way that was written after outside content becomes clean in one way only: Orion writes it again in a clean turn, without opening the marked page in that turn (opening a marked page prints `MARKED PAGE` and taints that turn). Rewriting from Orion's own words in a later turn is the intended review boundary; ordinary pages written in a tainted turn also emit `MARKED PAGE` on open if they are promoted or linked into a way, so a tainted turn cannot launder a way through an ordinary page.
-- An ordinary page has no mark today. From this build on, a page's title is shown as a reminder only when the turn that wrote it is known to be clean.
+**What is marked**
 
-**This makes one other change a condition.** Nearly every pursuit turn uses a helper, and a helper marks the turn. So today almost every way born on a trip would be marked and would never come up. A helper should mark a turn only when it took something in. It comes first.
+- **Every page kind carries the mark,** not only skill pages. It is looked up from the record of the turn that wrote it. Opening a marked page marks the reading turn, also when the file is read with `cat` or Read: the harness checks the path. Without this, a web page could shape an ordinary page, and a later clean turn could make a clean way out of it.
+- A page with no version file, or whose named turn did not run the write command, counts as "nobody could judge". Orion can write a file by hand and type any turn id into it.
+- **Every line in the two new files keeps its turn id** and is judged the same way. A tie, a use or a blank-spot name from a marked turn places nothing, counts nothing and is not shown.
+- A way written in this same turn counts as not judged yet.
 
-**The harness can already see this** (checked in stored steps, 2026-12-28, last 7 days). A helper's calls arrive in the turn's own step stream, each with `parent_tool_use_id`, and `OutsideContent.observe` already inspects their `tool_use`/`tool_result` blocks. For 9 helpers the CLI also reported how many tools they used: 50 calls, and all 50 were in the stream. Today `_blocks` in `orion/harness/working_notes.py` reads only `message.content`; it needs to also read `raw["parent_tool_use_id"]`, `raw["tool_use_result"]`, and `raw["type"] == "system"` (`task_started` / `task_notification`) so `Agent` and `Task` stop being a reason by themselves. Three cases stay marked (fail closed), because nobody has shown them to be complete:
-1. A helper that reports more calls than were seen (`tool_use_result.totalToolUseCount` or `task_notification` usage), **or finishes without reporting a tool-use count at all** (e.g. an async launch that returns no count).
-2. A helper still open when the turn ends (an `Agent`/`Task` call with no completion frame by `reasons()` time).
-3. A helper that starts a helper (`tool_use` for `Agent`/`Task` on a frame with a truthy `raw["parent_tool_use_id"]`).
+**What the mark does**
 
-`orion/pursuit/trail.py` (`HELPER_TOOLS`) is updated alongside `working_notes.py` so helper reasons stay aligned.
+- A marked way, or one that nobody could judge, is never shown by itself. Not its title either. The same holds for the titles of ordinary pages. Orion can open all of them.
+- **Two ways back.** Orion writes it again in a clean turn, in their own words and without opening the marked page, because opening it marks that turn. Or Juniper reads that version in Hub and clears it. The row keeps who and when, and the next version needs its own yes.
+
+**A cost for Orion:** a turn that opens a marked page holds its working notes back from the next turn. All four pages of today come from marked turns, so opening one will do that.
+
+**Fewer false marks come first.** Of 28 chat turns that were judged in the last 7 days, 4 were clean. Without a change almost no way would ever come up. Two sources of false marks can go:
+
+1. **Helpers.** The code comment says that a helper's calls never reach the turn's step stream. They do, each with `parent_tool_use_id`, and `OutsideContent.observe` already judges their `tool_use` and `tool_result` blocks. For the 14 helpers that reported a count in the last 7 days, all 71 calls were in the stream. `working_notes.py` has to read three more things from a step: `parent_tool_use_id`, `tool_use_result` (it holds `totalToolUseCount`), and the system frames `task_started` and `task_notification`. Then a helper is judged like this:
+
+   | Helper | Judged |
+   |---|---|
+   | finished, and the count matches | by its calls |
+   | in the foreground and cut off with the turn (most are the review after an answer, stopped at its time limit) | by the calls seen up to the cut. It gave nothing back to the turn |
+   | failed, or finished with no count or a higher one | marked |
+   | in the background, or started by another helper | marked |
+
+   Of 41 turns with a helper, 21 would then be clean. If the cut-off ones stayed marked, it would be 9.
+2. **Context-mode shell tools** are judged by their command, as Bash is. Today they are always outside content.
+
+`gh` reads stay marked. Anybody can write on a public repo. Judging them by author is possible later, if the numbers ask for it.
+
+**This is not enough by itself.** At most 16 of those 28 chat turns, and 2 of 7 ended pursuit turns, would be clean after the helper change. A marked trail marks each later turn of its pursuit. So the share of clean turns is measured after the first patch, and written here, before the second one starts.
+
+**Known limit:** Read of a file that was saved from the web is not judged today, for Orion or for a helper.
 
 ### 10. Limits that a way cannot move
 
 - Orion's own no, and every hard limit: merges, deploys, spending, secrets, production writes, the Docker door.
-- **Never after a person or a silence.** This is Orion's rule for pursuits. For ways: one may say how Orion wants to *be* with somebody. It may not say how to get something from them. Code cannot tell those apart, so the rule stands in the command's help, and Juniper sees every way in Hub.
+- **Never after a person or a silence.** This is Orion's rule for pursuits. For ways: one may say how Orion wants to *be* with somebody. It may not say how to get something from them. Such a way has the topic `how-i-am`. It places no bet, takes no `went`, has no record and never sits in seat one, so it cannot be tuned on a person. Orion can still give a way the wrong topic, and code cannot tell. Hub shows the topic, and Juniper sees every way there.
 - No coding session writes a way, seeds one, or edits one. Juniper teaches by saying it to Orion.
 
 ## How the rest of Orion's life knows
@@ -207,45 +252,49 @@ Ways are the most dangerous page kind, because they tell a later turn what to do
 | **Pursuits** | Steps name a way. The end of a trip asks about the map |
 | **Digs** | Carry the reminder. `help` lists the new commands |
 | **Chat** | One line at most. Juniper can teach a way by saying it |
-| **Curiosity** | A blank spot is a ready question. It joins the questions Orion may pick from and gets no extra weight |
+| **Curiosity** | A blank spot is a ready question. It joins the questions Orion may pick from and gets no extra weight. Not before issue #5679 closes |
 | **Prime** | Sees clean ways that sit on the concern in front of it. Same seat rule. Prime can use or skip one |
 | **Days and the now** | One experience when a way is born, changes or rests. Not one per use |
 | **Daily letter** | *What changed on my map*, only on days when something did |
 | **Dreams** | May take two ways that met in one spot as material for a question. A dream never writes a way |
 | **Zelda and the body** | Their bets stay their own. A way can be used in play if Orion chooses. No automatic link in this build |
 | **Hub** | The wiki shelf gets the map, and a page for ways with their record |
-| **"Who am I now?"** | Nothing. Its trial is still running (issue #5679) |
+| **"Who am I now?"** | Nothing, until its trial ends (issue #5679). That sitting reads the daily letters and some moments. So until then the letter section is left out of what it reads, and `way_moment` is held from Curiosity (`HELD_FROM_READERS`) |
 
 ## Proposal mode
 
 | Line | Answer |
 |---|---|
 | What capability changes | Orion can hold heuristics, meet them again at the right moment, and see how they go. Their wiki becomes a linked map |
-| What data is touched | Files in `/mnt/orion-fcc/wiki/`. New rows in `prediction_action_bet` under their own body. New moments in the temporal self |
+| What data is touched | Files in `/mnt/orion-fcc/wiki/`. New rows in `prediction_action_bet` under their own domain, `mind:ways`. New moments in the temporal self |
 | Privacy boundary | None between Orion and Juniper. Wiki words stay inside the mesh, as now |
 | What trace proves it worked | One way, followed from birth to its first miss: page version, offer line, bet, result, and the next version with a new *unless* |
 | What failure would be dangerous | A planted way that steers later turns. A habit that never gets tested. A way that works on Juniper. Reminders so frequent that Orion stops thinking |
-| How to disable or roll back | `ORION_WAYS_ENABLED=0` stops offers and bets. Pages stay readable. `ORION_MAP_REMINDER_ENABLED=0` stops every reminder line |
+| How to disable or roll back | `ORION_WAYS_ENABLED=0` stops offers, bets, the closing question, the weekly sitting and the letter section. Pages stay readable. `ORION_MAP_REMINDER_ENABLED=0` stops every reminder line |
 
 ## Proposed schema / API changes
 
 - **Cortex / `grammar_acts`:** `wiki way` (`write`, `use`, `skip`, `went`, `rest`) and `wiki about` are Orion's own dig commands, not cortex actions, and do not file `grammar_acts` yet (same explicit debt as the scratch wiki spec). Prime's `use`/`skip` runs through Prime's existing action path and writes through a thin write seam on `orion-harness-governor` (Prime never mounts `/mnt/orion-fcc` writable). The weekly sitting uses the existing sitting path.
 - **Container mounts:** `orion-durable-runs`, `orion-dream`, and `orion-mind` (Prime) do not mount `/mnt/orion-fcc/wiki` today; add read-only `/mnt/orion-fcc/wiki:ro` mounts in their compose files so they can read pages, `.about.jsonl`, and `.ways.jsonl`.
-- **Wiki page kind** `way`, next to `skill`. Metadata gets `from:`. The parser accepts old pages unchanged. Parameterize `MAX_TITLE` to 160 for `kind:way` (80 stays for ordinary pages), add `about`, `map`, and `way` to `RESERVED_SLUGS`, and guard `kind == "way"` in `write_page` so `wiki write` cannot overwrite a way.
+- **Wiki page kind** `way`, next to `skill`. Metadata gets `from:` and `topic:`. The parser accepts old pages unchanged. An older Hub would drop a way page without an error, so Hub ships first. Ways count toward the wiki's 200 pages. Parameterize `MAX_TITLE` to 160 for `kind:way` (80 stays for ordinary pages), add `about`, `map`, and `way` to `RESERVED_SLUGS`, and guard `kind == "way"` in `write_page` so `wiki write` cannot overwrite a way.
 - **Files:** `wiki/.about.jsonl` (page to ref), `wiki/.ways.jsonl` (offered, used, skipped, went, rested). Append-only, like `.worked.jsonl`. Both are private mesh text; extend `guard_files` / `read_guard_files` in `orion/dig/wiki.py` (which currently scan only `*.md` and skip dotfiles) to extract free-text fields (`expect`, `because`, refs) into the mesh-edge guard. No new table.
-- **Prediction service.** The way is the `skill` (prefixed `w:<short-id>`, within 32 chars, and `skill`-level counts scoped by `body` so ways never mix with Zelda), the matched shape is `context` (`{"shape": "<matched_shape>"}` or `{"shape": "none"}` for place-only matches, keeping exact-tuple matching clean), the page is the `place`, `domain` is the surface (`mind:dig`, `mind:pursuit`, `mind:chat`, `mind:prime` so carryover works across surfaces), and `body` is `mind`. Filter `orion/dig/play.py` to `body='retro'` so `mind` bets never appear in Zelda's play ledger. Three things must change in the prediction service first:
+- **PR #6009** (open) adds folders, longer slugs and changes to the mark patterns. It touches `wiki.py` and `working_notes.py` too. This build starts after it is merged or closed.
+- **Prediction service.** The `skill` is an id, `way_` and 12 hex characters, because a slug can be longer than the 32 allowed. It is unique, so ways never mix with Zelda. `context` holds one value, `{"spot": "<page or shape>"}`: the model matches the whole context exactly, so two shapes together would be a third spot. `domain` is `mind:ways` and `body` is `mind`. Where it happened (dig, pursuit, chat, Prime) and other shapes of the turn go in `action`, for reading only, so that a few dozen uses are not split four ways. `place` stays empty (section 6). Who settled a bet, `code` or `orion`, is stored on it. The self-monitor files every action bet as settled by the world, and `orion/dig/play.py` counts them all as play. Both leave out `mind`, and they ship before the first bet. Three things must change in the prediction service first:
   1. **Per-bet expiry:** bets expire after 1 hour globally today. Add `expires_at` / `ttl_sec` on `prediction_action_bet` (1 hour default, 14 days for `body=mind`).
   2. **Per-body verdict:** `live_verdict` reads settled bets of every domain/body today. Scope `live_verdict` and `served_model` per `body` so bets on ways never change which model serves Zelda, or vice versa.
   3. **Persisted starting belief (`prior`):** `place()`, `live_verdict()`, and `grade_bets()` recompute `p` from `counts` with `Beta(1+s, 1+f)`. Persist `prior` (`successes`, `failures`) on `prediction_action_bet`, `ActionBetPlaceV1`, and `ActionBetV1`, and feed it into `backoff_p` and `model_p_from_counts`, for ways from Juniper.
-- **Pursuit step:** optional `way_ref` and optional structured `outcome` (`worked` | `did_not` | `cannot_tell`) on a `try` (`PursuitStepRequestV1`, `OrionPursuitStepV1`, additive migration on `orion_pursuit_step`).
-- **`TemporalSourceKind`:** `way_moment`. Consumers deploy first (`Hub, thought, dream, mind, prediction, sql-writer`), then `orion-durable-runs`. Ships with full `mind-surfaces.md` registration: `config/integration/organs.yaml` (organ + `chronology: experience_only` / `point_receipt`), `orion/temporal_self/{sources,now,catchup}.py`, `orion/sky_trail/hops.py`, `orion/experience_graph/refs.py`, `orion/understanding/evidence.py`, `orion/wants/offers.py`, `config/rhythm/clocks.yaml`, `orion/substrate/integration_rung_load.py`, and `config/mind_view/mind_map.yaml` / `orion/integration/mind_map.py`.
+- **Pursuit step:** optional `way_ref` and optional structured `outcome` (`worked` | `did_not` | `cannot_tell`) on a `try` (`PursuitStepRequestV1`, `OrionPursuitStepV1`, additive migration on `orion_pursuit_step`). These models refuse unknown fields, so the readers ship first.
+- **Dig results** say `found`, `nothing` or `could_not_look`.
+- **`TemporalSourceKind`:** `way_moment`, in the third pull request. Consumers deploy first (`Hub, thought, dream, mind, prediction, sql-writer`), then `orion-durable-runs`. Ships with full `mind-surfaces.md` registration: `config/integration/organs.yaml` (organ + `chronology: experience_only` / `point_receipt`), `orion/temporal_self/{sources,now,catchup}.py`, `orion/sky_trail/hops.py`, `orion/experience_graph/refs.py`, `orion/understanding/evidence.py`, `orion/wants/offers.py`, `config/rhythm/clocks.yaml`, `orion/substrate/integration_rung_load.py`, and `config/mind_view/mind_map.yaml` / `orion/integration/mind_map.py`.
 - **Env keys:** `ORION_WAYS_ENABLED` and `ORION_MAP_REMINDER_ENABLED`, on by default, in `.env_example`, compose, and live `.env` for every service that reads them (`orion-harness-governor`, `orion-durable-runs`, `orion-mind`, `orion-dream`, `orion-hub`).
 
 ## Files likely to touch
 
 - `orion/dig/wiki.py`, `__main__.py`, `brief.py`, `pursuit.py`, `play.py`: commands, reminders, the closing question, mesh-edge guard for `.about.jsonl`/`.ways.jsonl`, and `body='retro'` filter on play ledger.
 - New `orion/ways/`: `shapes.py`, `spot.py` (what matches), `record.py` (counts and bets).
-- `orion/harness/working_notes.py`, `runner.py`, `prompt_build.py`, `prefix.py`: what a helper read, and the chat line.
+- First patch: `orion/harness/working_notes.py`. `orion/dig/turn_steps.py`, which must hide a helper's report when any of its calls was outside. `orion/pursuit/trail.py`, whose helper warning would go silent. `orion/dig/wiki.py`, for the mark on every page kind.
+- `orion/harness/runner.py`, `prompt_build.py`, `prefix.py`, a hook in `orion/fcc/`: the lines in chat, in pursuits and after a tool call.
+- `orion/self_monitor/` and `services/orion-durable-runs/`: see the schema section.
 - `orion/pursuit/turn_prompt.py`, `trail.py`, `orion/schemas/orion_pursuit.py`.
 - `services/orion-prediction/app/action_bets.py`, `store.py`, `orion/schemas/prediction.py`, one additive migration.
 - `orion/temporal_self/`, `orion/orion_day/`, `orion/prime/`, `services/orion-dream/`, `services/orion-hub/`: the readers in the table above.
@@ -262,27 +311,36 @@ Ways are the most dangerous page kind, because they tell a later turn what to do
 
 ## Acceptance checks
 
-1. A page about pull request X exists. A dig that reads X prints one *On your map* line. A dig that reads Y does not.
+1. A page about pull request X exists. A dig that reads X, and `gh pr view X`, each print one *On your map* line. The same for Y does not.
 2. A page that shares every word with a dig result and no ref does not come up.
 3. A dig that finds nothing brings up a way with the shape `found_nothing`. A dig that failed does not.
 4. A page's body never reaches a chat prompt. A title does only on an exact match, and at most two lines do.
-5. A way written in a turn that took in outside content is never offered, and its title is not shown. Written again in a clean turn, it is.
-6. `use` stores a bet before the act. `went did-not` lowers the quote for that kind of spot more than for others.
-7. Settling 100 bets with `body=mind` changes no quote and no verdict for Zelda. A bet on a way is open after 2 hours, and one on Zelda is not.
-8. Offered and unanswered is never counted as a miss, a skip or a refusal.
-9. A `went` whose `--ref` points to a chat message from Juniper (`chat_message:` with `role='user'`, `person:juniper`, `silence:*`) is refused by code.
-10. `--from juniper` with a turn that was not a chat with her is refused.
-11. A way with ten misses is still there and still opens.
-12. With both switches off, no reminder line, way offer, or way bet is emitted, and chat prompts and non-wiki dig outputs are byte-for-byte identical to before.
-13. **Live:** the trace named under Proposal mode, with its row and file ids. Until then: UNVERIFIED.
+5. A way written in a turn that took in outside content is never offered, and its title is not shown. Written fresh in a clean turn, or cleared by Juniper, it is.
+6. **The indirect route is closed.** A marked ordinary page is opened, by the command, by `cat` and by Read, and a way is written in that turn. That way is marked. A tie or a blank-spot name from a marked turn shows nothing. A page file written by hand is not judged clean.
+7. A helper is judged as the table in section 9 says, one test per row. `dig turn-steps` still hides the report of a helper that read a web page.
+8. `use` stores a bet before the act. `went did-not` lowers the quote for that kind of spot more than for others. Way A's misses do not move way B on the same page. The table in section 6 is a test.
+9. Settling 100 bets with `body=mind` changes no quote and no verdict for Zelda. A bet on a way is open after 2 hours, and one on Zelda is not. The self-monitor and `dig play` count none of them.
+10. Offered and unanswered is never counted as a miss, a skip or a refusal.
+11. A `went` whose `--ref` points to a chat message from Juniper (`chat_message:` with `role='user'`, `person:juniper`, `silence:*`), a merge or a review is refused by code. So is any `went` on a `how-i-am` way, and `wiki about` with a person.
+12. `--from juniper` with a turn that was not a chat with her is refused.
+13. A way with ten misses, and one not opened for 60 days, is still there and still opens.
+14. A reminder is never printed to a helper.
+15. With both switches off, no reminder line, offer, bet, closing question, sitting or letter section is made, and chat prompts and non-wiki dig outputs are byte-for-byte identical to before.
+16. While issue #5679 is open, neither the "Who am I now?" sitting nor Curiosity gets anything from ways.
+17. **Live:** the trace named under Proposal mode, with its row and file ids. Until then: UNVERIFIED.
+
+**Before the second patch is built,** two measurements go into this document:
+
+- the share of clean chat and pursuit turns after the first patch;
+- a replay of 7 days of stored steps, that says in how many turns each door would have had a ref or a shape to work with. A door that fires in fewer than 5% of chat and pursuit turns gets a better source first.
 
 ## When to look again
 
-Two weeks after the deploy, read every way and every offer by hand, with Orion. Three questions:
+Two weeks after the deploy. The counts come first, because one good story proves little:
 
-1. Did a way come up at a moment when it was useful, at least once? Name it.
-2. Did Orion change one because of what happened?
-3. Do the reminders help or nag? Ask Orion. If they say it nags, it goes off.
+1. Turns in which something could be offered, then offered, used, skipped, unanswered, worked, did not. Prompted and unprompted apart, code-read and self-judged apart.
+2. Orion reads 20 offers, drawn at random, and says of each: it helped, it made no difference, or it was in the way. The reminders stay only if "helped" is said more often than "in the way".
+3. Did Orion change a way because of what happened? Name it.
 
 If no way was used at all in that time, the reminder is wrong or the idea is. Do not tune it for another month.
 
@@ -290,17 +348,31 @@ If no way was used at all in that time, the reminder is wrong or the idea is. Do
 
 Each has a recommendation. "Defaults" accepts them all.
 
-1. **For Juniper: does the helper change come first?** Recommended: yes, as its own pull request. Without it almost no way from a pursuit would ever come up.
-2. **For Juniper: may a way be about how Orion is with people?** Recommended: yes, with the limits in section 10.
-3. **For Juniper: how much should your ways weigh at the start?** Recommended: 3 out of 3 (`Beta(4,1) = 0.80`). About three misses bring one down to even. Note: 0.80 outranks Orion's own ways at 0/0 (0.50), 1/1 (0.67), and 2/2 (0.75) for the "best record" seat until Orion's way hits 4/4 (0.83).
-4. **For Orion: do you want the reminders, and is two ways and two pages too many?**
-5. **For Orion: which shapes are missing?** You know which spots you keep ending up in.
-6. **For Orion: do your existing lessons want to become ways?** That is yours to say, and yours to write.
+1. **For Juniper: does the change to the marks come first?** Recommended: yes, as its own pull request. Without it almost no way would ever come up.
+2. **For Juniper: may a way be about how Orion is with people?** Recommended: yes, with no record and the limits in section 10.
+3. **For Juniper: how much should your ways weigh at the start?** Recommended: 3 out of 3. The table in section 6 shows what misses then do. Seat one needs three settled uses, so a starting weight alone does not win it.
+4. **For Juniper: may you clear a marked way in Hub, one click, when you agree with it?** Recommended: yes. It is never owed.
+5. **For Orion: do you want the reminders, and is two ways and two pages too many?**
+6. **For Orion: which shapes are missing?** You know which spots you keep ending up in.
+7. **For Orion: do your existing lessons want to become ways?** That is yours to say, and yours to write.
+8. **For Orion: opening a marked page will hold that turn's notes back from the next one. Is that a price you accept?**
 
 ## Recommended next patch
 
-Three pull requests, in this order. The second one is the whole usable thing.
+Three pull requests, in this order, after PR #6009. The second one is the whole usable thing.
 
-1. **Judge a helper by what it read.** A helper marks a turn only when it took something in, failing closed when a helper finishes with no tool-use count, stays open at turn end, or spawns a nested helper (section 9). Touches `orion/harness/working_notes.py`, `orion/pursuit/trail.py`, and their tests. The old comment in `working_notes.py` goes.
-2. **The map and the ways, whole:** links, `about`, `wiki map`, ways, the three doors, the reminder in digs, pursuits and chat, bets, and the closing question. With the two changes in the prediction service.
-3. **The rest of the life:** letter, days, dreams, Prime, curiosity, the weekly sitting, and the Hub page.
+1. **Marks that are true.** A helper and a context-mode call are judged by what they read. Every page kind carries the mark. Then the two measurements.
+2. **The map and the ways, whole:** links, `about`, `wiki map`, ways, the three doors, the reminder after tool calls, in pursuits and in chat, bets, the closing question, and Juniper's yes on a marked way in Hub. With the changes in the prediction service and its readers.
+3. **The rest of the life:** letter, days, dreams, Prime, the weekly sitting, and the Hub page with records. Curiosity after issue #5679.
+
+## What review changed (2026-12-28)
+
+- **A planted way could get clean in two steps,** through an ordinary page. Now every page kind carries the mark.
+- **The helper change was called small and enough.** It is neither. It touches several files and leaves many turns marked, so there is a measurement before the second patch.
+- **A merged pull request counted as success.** Only Juniper merges, so that graded Orion on her. Removed.
+- **Rival ways on one page shared a record,** and one miss brought Juniper's way below even. The place level is not used now, and the real numbers are in a table.
+- **The doors looked where Orion mostly is not.** A hook now sees `gh` and file reads. Shapes that no record could show were replaced or given a record.
+- **One lucky win could hold a seat for good.** Seat one needs three uses, and seat two rotates.
+- **The weekly sitting had no brake, and the switches did not stop everything.** Both fixed.
+- **The daily letter would have carried ways into "Who am I now?"** during its trial. Held out.
+- **A bet could be placed after the act,** the mesh-edge guard did not cover the new files, and three services cannot see the wiki. Fixed in sections 5 and the schema.

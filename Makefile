@@ -492,11 +492,13 @@ check-postgres-live-drift:
 	$(METRIC_PYTHON) scripts/check_postgres_live_drift.py $(if $(JSON),--json,) $(ARGS)
 
 # The chore turn end to end (issue #5450's checks, automated): mind logs, the Postgres
-# offered->taken->review chain with a Prime act, and the board. Operator/agent command, not
-# a CI gate: CI has no database, no hub, no mind container. Exit 1 = a check failed;
-# 2 = a lane could not be read. Add BOARD_WRITE=1 to also round-trip a PUT /api/chores/order.
+# offered->taken->review|blocked|done chain with a Prime act, and the board. Operator/agent
+# command to run on the hub host (athena), not a CI gate: CI has no database, no hub, no
+# mind container. Exit 0 = passed; 1 = a check failed; 2 = a lane could not be read.
+# Add BOARD_WRITE=1 to also round-trip a PUT /api/chores/order (gated on today's offer
+# already being settled).
 check-chore-turn-live:
-	@python3 scripts/check_chore_turn_live.py $(if $(BOARD_WRITE),--board-write,) $(ARGS)
+	@$(METRIC_PYTHON) scripts/check_chore_turn_live.py $(if $(BOARD_WRITE),--board-write,) $(ARGS)
 
 # Postgres connection headroom. Needs a reachable Postgres AND psycopg2, so like
 # check-sql-migrations-applied this is an operator/agent command, not a CI gate.

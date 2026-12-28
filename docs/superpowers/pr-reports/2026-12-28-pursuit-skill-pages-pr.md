@@ -57,6 +57,7 @@ The dig wiki, the harness's outside-content tracking, the arc fold, dream replay
 - `orion/temporal_self/arcs.py`, `body.py`, `day_block.py`, `orion/schemas/temporal_self.py`: the pursuit arc.
 - `orion/pursuit/trail.py`, `turn_prompt.py`: a trail names page versions.
 - `orion/sky_trail/hops.py`, `resolve.py`, `services/orion-dream/app/replay.py`: the readers of an arc.
+- `orion/temporal_self/sources.py`, `services/orion-sql-writer/app/act_downstream_use.py`: a pursuit's moments count as arc evidence.
 - Two design files and `.agents/wiki/digs.md`.
 
 ## Schema / bus / API changes
@@ -79,6 +80,7 @@ Before the last commit: orion/dig orion/sky_trail orion/temporal_self orion/harn
 Before the last commit: orion-durable-runs full suite on real Postgres: 2565 passed, 3 skipped
 Before the last commit: orion-dream full suite: 330 passed, 9 skipped; Hub (wiki, shelf, trail, pursuit, arc, skill): 136 passed, 29 skipped
 orion-harness-governor: 176 passed, 1 failed (test_start_passes_settings_into_pool_config: permission denied on this host's ~/.fcc/.env; this branch does not touch that code)
+After the arc evidence fix: orion/temporal_self orion/understanding orion/pursuit: 1035 passed; orion-sql-writer: 1683 passed, 563 skipped (Postgres tests, run in CI)
 Merged with fix/pursuit-letter-privacy: 2330 passed, 41 skipped; Hub 112 passed; governor 6 passed
 ```
 
@@ -108,9 +110,13 @@ No image was built.
   - Fix: a bare name counts only for a version this turn opened or wrote. With `@<n>`, Orion says which one. The number is limited to nine digits.
   - Evidence: `test_worked_with_a_bare_name_never_credits_a_version_this_turn_did_not_open`.
 
+- Finding (CI): the SQL writer's list of arc evidence did not know the pursuit arc, and the "never in an arc" list still named a pursuit's moments.
+  - Fix: `orion_pursuit_moment` moved from the second list to the first. `pursuit:<id>` is only the arc's subject and stays out: with it, every pursuit act would read as "never used", when its use cannot be measured.
+  - Evidence: `test_arc_source_tables_match_the_temporal_self_sources`, `orion/temporal_self/tests/test_pursuit_arcs.py`.
+
 ## Restart required
 
-The pull on the primary checkout rebuilds what changed. It needs Juniper's yes. Order: orion-hub, orion-thought and orion-dream first, then orion-durable-runs. orion-harness-governor for the marks.
+The pull on the primary checkout rebuilds what changed. It needs Juniper's yes. Order: orion-hub, orion-thought and orion-dream first, then orion-durable-runs. orion-harness-governor for the marks. orion-sql-writer for the arc evidence list, in any order.
 
 ## Risks / concerns
 

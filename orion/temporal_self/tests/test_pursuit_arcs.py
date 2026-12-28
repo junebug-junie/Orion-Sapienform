@@ -46,6 +46,7 @@ def test_it_opens_rests_goes_on_and_closes(ending):
     assert (arc.status, arc.attention_returns, arc.last_seen_at) == ("open", 1, at(70))
     (arc,) = pursuits(folded((0, "opened", {}), (5, "paused", {}), (60, "picked_up", {}), (70, ending, {}), (71, "turn_ended", {"self_started": True})))
     assert (arc.status, arc.closed_reason, arc.ended_at, len(arc.evidence_refs)) == ("closed", "process_ended", at(70), 4)
+    assert all(ref.startswith("orion_pursuit_moment:") for ref in arc.evidence_refs)
     assert arc.cumulative_dwell_sec == 0, "a pursuit is not a stretch of work"
 
 

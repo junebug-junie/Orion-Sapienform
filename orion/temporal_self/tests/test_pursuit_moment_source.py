@@ -89,7 +89,8 @@ def test_the_line_in_the_now_is_whole_and_long_words_are_cut_at_a_word():
 def test_where_the_kind_stands():
     organs = load_organs()
     assert organs.organ_of["pursuit_moment"] == "pursuit" and "pursuit_moment" not in organs.magnitude_rule
-    assert "pursuit_moment" in S.EXPERIENCE_ONLY_KINDS and "orion_pursuit_moment" in S.EXPERIENCE_ONLY_TABLES
+    # An arc folds it, so its rows are arc evidence (orion-sql-writer ARC_SOURCE_TABLES).
+    assert "pursuit_moment" not in S.EXPERIENCE_ONLY_KINDS and "orion_pursuit_moment" not in S.EXPERIENCE_ONLY_TABLES
     assert "pursuit_moment" in EPISODE_KINDS and "pursuit_moment" in HELD_FROM_READERS["curiosity"]
     assert "pursuit_moment" not in OUTSIDE_KINDS        # a pursuit's own step can not make its want look touched from outside
     e = S.pursuit_moment(_row())

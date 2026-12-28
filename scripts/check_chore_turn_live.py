@@ -301,15 +301,17 @@ def _canonical_order(raw: Any) -> list[int]:
 
 
 def today_offer_settled(board: dict[str, Any], progress: dict[str, Any], now: Optional[datetime] = None) -> bool:
-    """True when today's Denver offer/refusal/take has already been recorded."""
-    if board.get("taken_today") or board.get("prime_chose"):
+    """True when today's Denver offer/refusal/take has already been recorded.
+
+    Matches `orion/chores/turn.py:progress_from_raw` top-level keys (`offered_day`, `refused_day`,
+    `taken_day`) and `GET /api/chores`'s `taken_today`. A card's `done_day` is a merge date and
+    does not settle today's offer.
+    """
+    if board.get("taken_today"):
         return True
     today = (now or datetime.now(timezone.utc)).astimezone(DENVER).date().isoformat()
-    for field in ("offered_day", "refused_day", "taken_day", "day"):
+    for field in ("offered_day", "refused_day", "taken_day"):
         if str(progress.get(field) or "") == today:
-            return True
-    for card in (progress.get("cards") or {}).values():
-        if isinstance(card, dict) and str(card.get("day") or "") == today:
             return True
     return False
 

@@ -90,7 +90,7 @@ No automated canary existed for the daily chore turn; verifying the end-to-end f
 
 ```text
 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/test_check_chore_turn_live.py -q -p no:cacheprovider
-20 passed in 0.49s
+21 passed
 ```
 
 ## Evals run
@@ -122,6 +122,9 @@ No Docker service images changed. Live production verification ran on 2026-12-28
 - Finding: Only latest chain's `act_id` was checked, `grammar_acts` was unqualified, `actor_sql()` did not re-validate `ACT_RE`, `not_prime` double-reported missing rows, and unknown verdicts crashed `VERDICTS.index` (Orion 1/3 Q7; Round 1 #2, #8; Round 2 #6, #7).
   - Fix: Check every unique `act_id` across all complete chains against `orion_scope.grammar_acts`, validate `ACT_RE` inside `actor_sql()`, exclude `None` from `not_prime`, restrict `parse_event_id` to known `VERDICTS`, and use `json_build_object` in `rows_sql()`.
   - Evidence: `test_actor_sql_qualifies_orion_scope_and_validates_act_id`, `test_unknown_verdict_is_rejected_by_parse_event_id`.
+- Finding: `today_offer_settled()` checked a nonexistent per-card `day` key and top-level `day` key instead of matching `orion/chores/turn.py:progress_from_raw` (Orion 2/3 Q1).
+  - Fix: Removed the dead per-card `day` loop and top-level `day` check so `today_offer_settled()` checks only `board.get("taken_today")` and the real top-level keys (`offered_day`, `refused_day`, `taken_day`), leaving card `done_day` (a merge date) out so merging an older PR does not falsely settle today's offer.
+  - Evidence: `test_today_offer_settled_uses_real_progress_keys`.
 - Finding: Host env mismatch (`ORION_READONLY_PG_DSN` / `.env` not read), `Makefile` used bare `python3`, CI never ran `tests/test_check_chore_turn_live.py`, PR description failed `pull-request-brief`, and report inaccurately claimed `offered` rows carry `act_id` (Orion 1/3 Q1, Q6, Q9; Round 2 #5, #12; Round 3 #1, #3, #6, #7).
   - Fix: Added `resolve_pg_dsn()` (`ORION_READONLY_PG_DSN` -> `ORION_CURIOSITY_PG_DSN` -> `.env`), switched `Makefile` to `$(METRIC_PYTHON)` and named the hub host, wired tests into `.github/workflows/letter-chore-tests.yml`, corrected the `offered` row `act_id` record, and updated the PR brief and report to full template compliance.
   - Evidence: `pytest tests/test_check_chore_turn_live.py -q` and `pull_request_brief_gate.py`.

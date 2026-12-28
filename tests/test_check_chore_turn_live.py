@@ -364,6 +364,20 @@ def test_board_write_refuses_when_fewer_than_two_issues(monkeypatch: pytest.Monk
     assert "fewer than two" in msg
 
 
+def test_today_offer_settled_uses_real_progress_keys() -> None:
+    now = datetime(2026, 12, 28, 16, 0, tzinfo=timezone.utc)  # 2026-12-28 Denver
+    assert live.today_offer_settled({"taken_today": True}, {}, now)
+    assert live.today_offer_settled({}, {"offered_day": "2026-12-28"}, now)
+    assert live.today_offer_settled({}, {"refused_day": "2026-12-28"}, now)
+    assert live.today_offer_settled({}, {"taken_day": "2026-12-28"}, now)
+    # A card's done_day (merge date) or an unrelated day key does not settle today's offer.
+    assert not live.today_offer_settled(
+        {"taken_today": False},
+        {"offered_day": "2026-12-27", "cards": {"5526": {"column": "done", "done_day": "2026-12-28"}}},
+        now,
+    )
+
+
 def test_board_write_refused_before_today_offer_settled(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -376,7 +390,7 @@ def test_board_write_refused_before_today_offer_settled(
     redis_map = {
         "orion:chores:board:juniper": "[1,2]",
         "orion:chores:board:orion": "[]",
-        "orion:chores:board:progress": json.dumps({"cards": {"5526": {"column": "done", "day": "2026-12-25"}}}),
+        "orion:chores:board:progress": json.dumps({"offered_day": "2026-12-25", "cards": {"5526": {"column": "done"}}}),
     }
     _patch_happy_env(monkeypatch, rows=rows, board=board, redis_map=redis_map)
     rc = live.main(["--hub", "http://hub.test", "--bus", "redis://bus.test/0", "--board-write"])

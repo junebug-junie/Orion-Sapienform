@@ -320,19 +320,20 @@ def test_nothing_lies_over_the_camera_picture(browser, width):
 
 def test_scratch_wiki_shelf_lists_opens_switches_versions_and_shows_archived(browser):
     hostile = '<img src=x onerror="window.__wikiXss=1">'
+    nested = "emergence-case-studies/draft-a"
     page, _ = _open(
         browser, 1440, 1000,
-        wiki={"ok": True, "wiki_dir_present": True, "pages": [
-            {"slug": "draft-a", "title": "[Draft A]", "version": 2, "updated_at": "2026-12-27T02:00:00Z",
-             "archived": False, "stale": False, "opens": 3},
-            {"slug": "draft-b", "title": hostile, "version": 1, "updated_at": "2026-12-27T01:00:00Z",
+        wiki={"ok": True, "wiki_dir_present": True, "folders": ["emergence-case-studies"], "pages": [
+            {"slug": nested, "folder": "emergence-case-studies", "title": "[Draft A]", "version": 2,
+             "updated_at": "2026-12-27T02:00:00Z", "archived": False, "stale": False, "opens": 3},
+            {"slug": "draft-b", "folder": "", "title": hostile, "version": 1, "updated_at": "2026-12-27T01:00:00Z",
              "archived": False, "stale": False, "opens": 1},
-            {"slug": "draft-old", "title": "[Archived Note]", "version": 1, "updated_at": "2026-11-01T00:00:00Z",
+            {"slug": "draft-old", "folder": "", "title": "[Archived Note]", "version": 1, "updated_at": "2026-11-01T00:00:00Z",
              "archived": True, "stale": False, "opens": 0},
         ]},
         **{
-            "wiki/draft-a": {
-                "ok": True, "slug": "draft-a", "title": "[Draft A]", "version": 2,
+            f"wiki/{nested}": {
+                "ok": True, "slug": nested, "folder": "emergence-case-studies", "title": "[Draft A]", "version": 2,
                 "updated_at": "2026-12-27T02:00:00Z", "archived": False, "stale": False, "opens": 3,
                 "body": "[Draft A v2 body]", "links": ["missing-slug"], "missing": ["missing-slug"],
                 "versions": [
@@ -340,19 +341,19 @@ def test_scratch_wiki_shelf_lists_opens_switches_versions_and_shows_archived(bro
                     {"version": 2, "written_at": "2026-12-27T02:00:00Z", "bytes": 48},
                 ],
             },
-            "wiki/draft-a/versions/1": {
-                "ok": True, "slug": "draft-a", "title": "[Draft A v1]", "version": 1,
+            f"wiki/{nested}/versions/1": {
+                "ok": True, "slug": nested, "folder": "emergence-case-studies", "title": "[Draft A v1]", "version": 1,
                 "updated_at": "2026-12-26T02:00:00Z", "body": "[Draft A v1 older body]",
                 "links": [], "missing": [],
             },
             "wiki/draft-b": {
-                "ok": True, "slug": "draft-b", "title": hostile, "version": 1,
+                "ok": True, "slug": "draft-b", "folder": "", "title": hostile, "version": 1,
                 "updated_at": "2026-12-27T01:00:00Z", "archived": False, "stale": False, "opens": 1,
-                "body": "Body with " + hostile, "links": ["draft-a"], "missing": [],
+                "body": "Body with " + hostile, "links": [nested], "missing": [],
                 "versions": [{"version": 1, "written_at": "2026-12-27T01:00:00Z", "bytes": 40}],
             },
             "wiki/draft-old": {
-                "ok": True, "slug": "draft-old", "title": "[Archived Note]", "version": 1,
+                "ok": True, "slug": "draft-old", "folder": "", "title": "[Archived Note]", "version": 1,
                 "updated_at": "2026-11-01T00:00:00Z", "archived": True, "stale": False, "opens": 0,
                 "body": "[Archived body text]", "links": [], "missing": [],
                 "versions": [{"version": 1, "written_at": "2026-11-01T00:00:00Z", "bytes": 35}],
@@ -360,14 +361,16 @@ def test_scratch_wiki_shelf_lists_opens_switches_versions_and_shows_archived(bro
         },
     )
     page.click('[data-hub-tile="wiki"]')
-    page.wait_for_selector('#wikiDetail [data-wiki-body="draft-a"]')
+    page.wait_for_selector(f'#wikiDetail [data-wiki-body="{nested}"]')
     assert page.locator("#wikiStatus").inner_text() == "2 scratch pages (1 archived)."
+    assert page.locator('#wikiList [data-wiki-folder="emergence-case-studies"]').count() == 1
     assert page.locator('#wikiList [data-wiki-slug]').count() == 2
     assert page.locator('#wikiList [data-wiki-slug="draft-old"]').count() == 0
     assert "[Draft A v2 body]" in page.locator("#wikiDetail").inner_text()
+    assert "emergence-case-studies/" in page.locator("#wikiDetail").inner_text()
     assert "Missing links: missing-slug" in page.locator("#wikiDetail").inner_text()
 
-    # Switch to v1 of draft-a and confirm v1 body + cleared missing links, then back to v2.
+    # Switch to v1 of nested page and confirm v1 body + cleared missing links, then back to v2.
     page.click('#wikiDetail [data-wiki-version="1"]')
     page.wait_for_function("() => document.getElementById('wikiDetail').innerText.includes('[Draft A v1 older body]')")
     assert "Missing links: missing-slug" not in page.locator("#wikiDetail").inner_text()

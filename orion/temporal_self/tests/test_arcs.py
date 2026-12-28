@@ -377,7 +377,8 @@ def test_every_declared_arc_folded_and_experience_only_kind_matches_fold_event()
     through ``fold()`` (preventing ``ARC_SOURCE_KINDS``/``FOLDED_SOURCE_KINDS`` from drifting
     away from ``_fold_event``)."""
     from orion.temporal_self.arcs import ARC_SOURCE_KINDS, FOLDED_SOURCE_KINDS
-    from orion.temporal_self.sources import EXPERIENCE_ONLY_KINDS
+    from orion.temporal_self.sources import EXPERIENCE_ONLY_KINDS, adapt
+    from orion.temporal_self.tests.test_pursuit_moment_source import _row as pursuit_row
 
     # 1. Every ARC_SOURCE_KINDS entry must produce or mutate an arc of its declared ArcKind.
     arc_samples = {
@@ -425,6 +426,7 @@ def test_every_declared_arc_folded_and_experience_only_kind_matches_fold_event()
             ev("presence_transition", "pr1", at(0), subject="cam:office", table="vision_presence_transition",
                payload={"to_state": "present", "from_state": "absent"}),
         ],
+        "pursuit_moment": adapt("pursuit_moment", [pursuit_row(at=at(0))]),   # real adapter: the reducer reads its payload
         "retro_look": [
             ev("retro_look", "rl1", at(0), subject="sit:1", label="Saw on the game screen: Link", table="retro_watch_look"),
         ],

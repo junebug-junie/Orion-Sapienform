@@ -1,4 +1,4 @@
-.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-postgres-table-writers check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-postgres-live-drift check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry causal-geometry-channel-census
+.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-postgres-table-writers check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-postgres-live-drift check-grants-live check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry causal-geometry-channel-census
 
 SERVICE ?=
 ARGS ?=
@@ -490,6 +490,17 @@ check-sql-migrations-applied-quiet:
 # gate: CI has no database. Exit 1 = unexplained drift; 2 = could not check.
 check-postgres-live-drift:
 	$(METRIC_PYTHON) scripts/check_postgres_live_drift.py $(if $(JSON),--json,) $(ARGS)
+
+# scripts/sql grant files vs the live database (issue #4040). The grant and orion_scope-view
+# files are NOT on the post-pull auto-apply allowlist -- each one is applied by hand -- so a
+# merged file nobody applied, or an applied grant a later drop-and-recreate lost, is silent.
+# Read-only; prefers a superuser (it can then rule out everything it is asked about) and falls
+# back to the read DSN. The same census runs unattended after every post-pull rebuild and logs
+# one GRANT_CHECK line (see scripts/rebuild_services_from_git_diff.sh check_grant_live); this
+# target is the on-demand form the ticket asked for. Operator/agent command, not a CI gate: CI
+# has no live database. Needs psycopg2, hence $(METRIC_PYTHON). Exit 1 = assertions failed.
+check-grants-live:
+	$(METRIC_PYTHON) scripts/check_orion_readonly_grants_live.py $(ARGS)
 
 # Postgres connection headroom. Needs a reachable Postgres AND psycopg2, so like
 # check-sql-migrations-applied this is an operator/agent command, not a CI gate.

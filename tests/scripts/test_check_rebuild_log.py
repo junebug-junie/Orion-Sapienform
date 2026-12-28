@@ -450,3 +450,16 @@ def test_the_live_check_reads_exit_1_as_an_answer_and_exit_2_as_none(tmp_path) -
     assert crl.live_migration_status(tmp_path) == {"a.sql": "MISSING"}
     checker.write_text("print('could not connect'); raise SystemExit(2)\n")
     assert crl.live_migration_status(tmp_path) is None
+
+
+def test_grant_check_severe_kinds_alert_on_one_line_and_ordinary_kinds_wait_two() -> None:
+    severe = [_pull("2026-12-16T09:54:00Z", 9,
+                    "GRANT_CHECK failed kinds=grant_columns_missing,blind_grant_unfiled findings=2 tables=4")]
+    assert len(crl.stuck_steps(severe, now=DEC16)) == 1
+    write_priv = [_pull("2026-12-16T09:54:00Z", 9,
+                        "GRANT_CHECK failed kinds=write_privilege findings=1 tables=4")]
+    assert len(crl.stuck_steps(write_priv, now=DEC16)) == 1
+    ordinary = [_pull("2026-12-16T09:54:00Z", 9,
+                      "GRANT_CHECK failed kinds=grant_columns_missing findings=1 tables=4")]
+    assert crl.stuck_steps(ordinary, now=DEC16) == []
+    assert len(crl.stuck_steps(ordinary * 2, now=DEC16)) == 1

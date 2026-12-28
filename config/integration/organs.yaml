@@ -551,6 +551,7 @@ chronology:
     field_dominance_run: interoception
     office_session: company
     presence_transition: company
+    pursuit_moment: pursuit
     retro_look: play
     retro_play: play
     street_event: street
@@ -595,7 +596,6 @@ chronology:
     prediction_surprise: {category: telemetry, as_of: 2026-12-26, why: "high-volume sensor forecast surprisals (~560/day); belongs in Now and Inner Sky, not daily arcs"}
     prime_thought: {category: point_receipt, why: "brief between-conversation wake pulse; covered by Prime's own daily letter section, while launched curiosity and imagery runs make arcs today (other launched work planned in PR 2)"}
     project_step: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
-    pursuit_moment: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to multi-day pursuit arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
     reading_turn: {category: high_frequency, as_of: 2026-12-26, why: "high-frequency background grazing (~60/day); kept in Now and daily organ roundup"}
     replica_thought: {category: point_receipt, why: "single curiosity-replica thought or answer; bounded runs already make curiosity arcs"}
     rest_transition: {category: point_receipt, why: "per-host (circe/hecate) rest or wake transition, not whole-body sleep"}

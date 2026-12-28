@@ -1494,6 +1494,8 @@ from app.expecting_threads import build_expecting_router
 app.include_router(build_expecting_router(lambda: _checkpointer_cm, lambda: _settings.understanding_expecting_enabled))
 from app.understanding_picture import PictureDesk, build_picture_router
 app.include_router(build_picture_router(lambda: PictureDesk(understanding.pool, _settings) if understanding is not None else None))
+from app.prime_self import PrimeSelfDesk, build_prime_self_router
+app.include_router(build_prime_self_router(lambda: PrimeSelfDesk(admission.pool, _settings) if admission is not None else None))
 
 
 @app.get("/health")

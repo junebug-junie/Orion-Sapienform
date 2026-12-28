@@ -643,6 +643,11 @@ The tick asks every role's port at once and before it takes the lock, so a host 
 tick by one probe timeout and delays no lease call. Until 2026-12-15 it asked one role after another
 with the lock held, and every call waited 3 s while hecate was off (issue #4267).
 
+Heartbeats update `gpu_pool_leases.expires_at` directly (`store.touch_lease`) instead of resuming the
+LangGraph checkpoint thread. Until 2026-12-28 every heartbeat read and appended a checkpoint under
+the runtime lock, growing `gpu_pool.checkpoint_*` past 7 GB and stalling acquires behind Postgres I/O
+(up to 16 s during the bi-hourly blind-gate scan) until callers timed out with `pool_unreachable`.
+
 ### vLLM discovery (staged Hecate integration)
 
 An LLM role can set `backend: vllm`. Discovery checks `/health`, `/v1/models`

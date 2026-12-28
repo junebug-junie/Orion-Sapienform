@@ -117,10 +117,12 @@ def test_bad_slug_missing_page_symlink_corrupt_jsonl_and_unreadable_mount(shelf,
 
 
 def test_wiki_router_has_no_write_methods_and_hub_wires_it():
-    methods = {m for r in wiki_routes.router.routes for m in (getattr(r, "methods", None) or set())}
-    assert methods == {"GET"}
-    paths = {getattr(r, "path", None) for r in wiki_routes.router.routes}
-    assert paths == {"/api/wiki", "/api/wiki/{slug}", "/api/wiki/{slug}/versions/{version}"}
+    by_path = {getattr(r, "path", None): (getattr(r, "methods", None) or set()) for r in wiki_routes.router.routes}
+    assert set(by_path) == {"/api/wiki", "/api/wiki/{slug}", "/api/wiki/{slug}/versions/{version}", "/api/wiki/{slug}/clear"}
+    assert by_path["/api/wiki"] == {"GET"}
+    assert by_path["/api/wiki/{slug}"] == {"GET"}
+    assert by_path["/api/wiki/{slug}/versions/{version}"] == {"GET"}
+    assert by_path["/api/wiki/{slug}/clear"] == {"POST"}
 
     main_src = (HUB / "scripts" / "main.py").read_text(encoding="utf-8")
     assert "from scripts.wiki_routes import router as wiki_router" in main_src

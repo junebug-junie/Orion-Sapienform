@@ -56,9 +56,13 @@ JOINT_ISSUE_COLS = ("family", "run_id", "horizon_min", "issued_at", "origin_ts",
                     "n_forecast", "difficulty")
 JOINT_SCORE_COLS = ("scored_at", "status", "n_observed", "d2", "p_static", "p_adaptive", "p", "calibration",
                     "calm_point", "excess", "top_shares")
+ACTION_BET_BASE_COLS = ("bet_id", "domain", "body", "skill", "context", "place", "action", "model", "p", "p_baseline",
+                        "level", "counts", "chosen_rank", "session_id", "placed_at", "settled_at", "result", "outcome",
+                        "detail", "shadow")
 ACTION_BET_COLS = ("bet_id", "domain", "body", "skill", "context", "place", "action", "model", "p", "p_baseline",
                    "level", "counts", "chosen_rank", "session_id", "placed_at", "expires_at", "settled_at", "result",
                    "outcome", "detail", "shadow", "prior", "settled_by", "prompted")
+_ACTION_BET_WAYS_EXTRA = frozenset({"expires_at", "prior", "settled_by", "prompted"})
 _ACTION_BET_JSONB = {"context", "action", "counts", "detail", "shadow", "prior"}
 _SETTLED = "result IN ('success', 'failure')"
 TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "caller", "placed_at", "settled_at",
@@ -1126,9 +1130,23 @@ class PostgresStore:
         rows = self._all("SELECT * FROM prediction_action_bet WHERE bet_id = %s", (bet_id,))
         return self._bet(rows[0]) if rows else None
 
+    def supports_ways_columns(self) -> bool:
+        """True once manual_migration_prediction_action_bet_ways_v1 has added expires_at/prior/settled_by/prompted."""
+        if getattr(self, "_has_ways_cols", False):
+            return True
+        rows = self._all(
+            "SELECT count(*) AS n FROM information_schema.columns "
+            "WHERE table_name = 'prediction_action_bet' AND column_name = ANY(%s)",
+            (sorted(_ACTION_BET_WAYS_EXTRA),),
+        )
+        if rows and int(rows[0].get("n") or 0) >= len(_ACTION_BET_WAYS_EXTRA):
+            self._has_ways_cols = True
+        return bool(getattr(self, "_has_ways_cols", False))
+
     def insert_action_bet(self, row: dict) -> dict | None:
         """Insert once by bet_id; None when a row with that id already exists (the caller reads it)."""
-        cols = [c for c in ACTION_BET_COLS if c in row]
+        allowed = ACTION_BET_COLS if self.supports_ways_columns() else ACTION_BET_BASE_COLS
+        cols = [c for c in allowed if c in row]
         sql = (f"INSERT INTO prediction_action_bet ({', '.join(cols)}) VALUES "
                f"({', '.join('%s::jsonb' if c in _ACTION_BET_JSONB else '%s' for c in cols)}) "
                "ON CONFLICT (bet_id) DO NOTHING RETURNING *")
@@ -1140,7 +1158,7 @@ class PostgresStore:
     def settle_action_bet(self, bet_id: str, result: str, outcome: str, detail: dict, now: datetime,
                           *, settled_by: str | None = None) -> dict | None:
         """Open -> settled only; None when the bet is unknown or already settled."""
-        if settled_by is not None:
+        if settled_by is not None and self.supports_ways_columns():
             rows = self._all("UPDATE prediction_action_bet SET result = %s, outcome = %s, detail = %s::jsonb, "
                              "settled_at = %s, settled_by = %s WHERE bet_id = %s AND result IS NULL RETURNING *",
                              (result, outcome, _j(detail), now, settled_by, bet_id))
@@ -1151,10 +1169,14 @@ class PostgresStore:
         return self._bet(rows[0]) if rows else None
 
     def expire_action_bets(self, placed_before: datetime, now: datetime, outcome: str) -> list[str]:
-        rows = self._all("UPDATE prediction_action_bet SET result = 'void', outcome = %s, settled_at = %s "
-                         "WHERE result IS NULL AND ((expires_at IS NOT NULL AND expires_at < %s) "
-                         "OR (expires_at IS NULL AND placed_at < %s)) RETURNING bet_id",
-                         (outcome, now, now, placed_before))
+        if self.supports_ways_columns():
+            rows = self._all("UPDATE prediction_action_bet SET result = 'void', outcome = %s, settled_at = %s "
+                             "WHERE result IS NULL AND ((expires_at IS NOT NULL AND expires_at < %s) "
+                             "OR (expires_at IS NULL AND placed_at < %s)) RETURNING bet_id",
+                             (outcome, now, now, placed_before))
+        else:
+            rows = self._all("UPDATE prediction_action_bet SET result = 'void', outcome = %s, settled_at = %s "
+                             "WHERE result IS NULL AND placed_at < %s RETURNING bet_id", (outcome, now, placed_before))
         return [r["bet_id"] for r in rows]
 
     def _bet_where(self, domain: str | None, body: str | None, session_id: str | None = None) -> tuple[list, list]:
@@ -1169,8 +1191,10 @@ class PostgresStore:
         """Most recent settled success/failure bets (the grading + verdict input)."""
         where, args = self._bet_where(domain, body)
         where.append(_SETTLED)
-        return self._all("SELECT bet_id, session_id, placed_at, skill, p, p_baseline, counts, result, shadow, prior "
-                         f"FROM prediction_action_bet WHERE {' AND '.join(where)} "
+        cols = ("bet_id, session_id, placed_at, skill, p, p_baseline, counts, result, shadow, prior"
+                if self.supports_ways_columns()
+                else "bet_id, session_id, placed_at, skill, p, p_baseline, counts, result, shadow")
+        return self._all(f"SELECT {cols} FROM prediction_action_bet WHERE {' AND '.join(where)} "
                          "ORDER BY settled_at DESC LIMIT %s", (*args, limit))
 
     def action_bets(self, domain: str | None = None, body: str | None = None, session_id: str | None = None,

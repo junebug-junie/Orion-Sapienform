@@ -323,7 +323,7 @@ class Pursuits:
         for s in steps:
             if (s.turn_no, s.kind, s.words, s.because, s.expected, s.result, s.refs, s.act_id, s.closes_step_id) == (
                     p.turn_no, req.kind, req.words, req.because, req.expected, req.result, req.refs, req.act_id, req.closes_step_id):
-                return self._stored(p, "That step is already on the trail.", step_id=s.step_id)
+                return self._stored(p, "That step is already on the trail.", step_id=s.step_id, way_ref=s.way_ref)
         if req.kind == "ask" and (asked := open_question(steps)):
             raise Refused(f"your question {asked.step_id} to Juniper is not answered yet. A silence is not followed up")
         await self._check_close(conn, req, steps)

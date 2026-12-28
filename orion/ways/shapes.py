@@ -70,11 +70,8 @@ def shapes_from_pursuit(
         last_at = getattr(ordered_moments[-1], "at", None)
         if isinstance(last_at, datetime) and now - last_at >= REST_THRESHOLD:
             shapes.append("back_after_rest")
-        prev_waiting = next(
-            (m for m in reversed(ordered_moments) if getattr(m, "verdict", None) == "waiting"),
-            None,
-        )
-        if prev_waiting is not None and getattr(prev_waiting, "wait_ref", None):
+        last_moment = ordered_moments[-1]
+        if getattr(last_moment, "verdict", None) == "waiting" and getattr(last_moment, "wait_ref", None):
             shapes.append("back_after_a_wait")
 
     if about_to_choose:

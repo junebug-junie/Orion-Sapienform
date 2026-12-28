@@ -943,7 +943,8 @@ def history(slug: str, version: int | None = None, environ: dict | None = None, 
     text = match[0].read_text(encoding="utf-8")
     wrote = _parse_page(text)[2]
     page_kind = _kind(text)
-    verdict = _verdicts({wrote}, tid, marks or turn_marks)[wrote]
+    from orion.ways.record import cleared_versions
+    verdict = CLEAN if (slug, version) in cleared_versions(root, environ) else _verdicts({wrote}, tid, marks or turn_marks)[wrote]
     mark = _mark_lines(slug, version, verdict, unchecked=unchecked, command=f"wiki history {slug} {version}", kind=page_kind)
     kept = _file_mark(slug, version, mark, wrote == tid, kind=page_kind)
     return [*mark, text.rstrip("\n")], {**({"mark": kept} if kept else {}), "slug": slug, "version": version, "text": f"{kept}\n{text}" if kept else text}
@@ -1028,22 +1029,40 @@ def shelf_list(environ: dict | None = None) -> dict:
     stale = _stale_slugs(root, hashes)
     statuses = _statuses(root)
     pages = []
+    from orion.ways.record import cleared_versions, is_way_rested, way_stats
+    clears = cleared_versions(root)
     for path in _current_pages(root):
         try:
+            text = path.read_text(encoding="utf-8", errors="replace")
             rec = _page_record(path, counts, stale, hashes, statuses, withhold_title=False)
+            from_who, topic = _meta_extra(text)
+            rec["from"] = from_who
+            rec["topic"] = topic
+            rec["cleared"] = (rec["slug"], rec["version"]) in clears
+            if rec["kind"] == "way":
+                rec["rested"] = is_way_rested(root, rec["slug"])
+                rec["stats"] = way_stats(root, rec["slug"])
         except (OSError, WikiError):
             continue
-        pages.append({
+        entry = {
             "slug": rec["slug"],
             "title": rec["title"],
             "version": rec["version"],
+            "kind": rec["kind"],
+            "from": rec["from"],
+            "topic": rec["topic"],
+            "cleared": rec["cleared"],
             "updated_at": rec["updated_at"],
             "archived": rec["archived"],
             "status": rec["status"],
             "stale": rec["stale"],
             "opens": rec["opens"],
             "bytes": rec["bytes"],
-        })
+        }
+        if rec["kind"] == "way":
+            entry["rested"] = rec["rested"]
+            entry["stats"] = rec["stats"]
+        pages.append(entry)
     pages.sort(key=lambda row: (row["updated_at"], row["slug"]), reverse=True)
     return {"pages": pages, "wiki_dir_present": True}
 
@@ -1127,6 +1146,25 @@ def shelf_version(slug: str, version: int, environ: dict | None = None) -> dict:
         "links": links,
         "missing": missing,
     }
+
+
+def shelf_clear(slug: str, version: int | None = None, *, cleared_by: str = "juniper", environ: dict | None = None) -> dict:
+    """Juniper's one-click clear of one version of a page or way in Hub."""
+    from orion.ways.record import record_clear
+
+    slug = _check_slug(slug)
+    root = wiki_root(environ)
+    if not _require_readable_shelf(root):
+        raise FileNotFoundError(slug)
+    path = root / f"{slug}.md"
+    if not path.is_file():
+        raise FileNotFoundError(slug)
+    _s, current_v, _t, _title, _body = _parse_page(path.read_text(encoding="utf-8", errors="replace"))
+    target_v = current_v if version is None else int(version)
+    if not (root / f"{slug}.v{target_v}.md").is_file():
+        raise FileNotFoundError(f"{slug}@v{target_v}")
+    row = record_clear(root, slug, target_v, cleared_by=cleared_by)
+    return {"clear": row}
 
 
 def run(args: list[str], environ: dict | None = None) -> tuple[str, list[str], dict]:
@@ -1273,14 +1311,39 @@ def _refuse_if_helper(environ: dict | None = None) -> None:
 
 def _turn_is_currently_marked(tid: str, environ: dict | None = None) -> bool:
     """True when this turn has already printed a marked trail or page (shown marks file)."""
-    from orion.harness.working_notes import _shown_path
-    p = _shown_path(tid)
-    if p is None or not p.is_file():
+    if not tid or not TURN_ID_RE.fullmatch(tid):
+        return False
+    p = wiki_root(environ).parent / "marks" / tid
+    if not p.is_file():
         return False
     try:
         return bool(p.read_text(encoding="utf-8", errors="replace").strip())
     except OSError:
         return True
+
+
+def _check_no_personal_terms(text: str, environ: dict | None, label: str) -> None:
+    """Refuse personal terms before appending free text to .about.jsonl or .ways.jsonl."""
+    hashes = _denylist(environ)
+    if hashes is None:
+        raise WikiError(f"the personal-terms list could not be read, so {label} is refused")
+    if hits := _hit_lines(text, hashes):
+        raise _personal_refusal(hits, label)
+
+
+def _default_juniper_turn_check(turn_id_to_check: str) -> bool:
+    """Verify turn_id_to_check was a real chat turn from Juniper (fails closed if DB unreadable)."""
+    if not TURN_ID_RE.fullmatch(turn_id_to_check):
+        return False
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    out, _err, code = ReadOnlyPsql(timeout_sec=10.0).run_csv(
+        "SELECT 1 FROM chat_history_log "
+        f"WHERE (correlation_id = '{turn_id_to_check}' OR id = '{turn_id_to_check}') "
+        "AND role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%' LIMIT 1",
+        ["-At"],
+    )
+    return code == 0 and out.strip() == "1"
 
 
 def load_map_index(
@@ -1290,13 +1353,24 @@ def load_map_index(
     environ: dict | None = None,
     marks: Optional[Marks] = None,
 ) -> tuple[dict[str, dict], set[str]]:
-    """Build (pages_by_slug, clean_slugs) for exact-match reminders and `wiki map`."""
+    """Build (pages_by_slug, clean_slugs) for exact-match reminders and `wiki map`.
+    Excludes STALE (personal-terms hit) and archived pages; fails closed if denylist is unreadable."""
     from orion.ways.record import cleared_versions
+
+    hashes = _denylist(environ)
+    if hashes is None:
+        return {}, set()
+    stale = _stale_slugs(root, hashes)
+    statuses = _statuses(root)
 
     pages_by_slug: dict[str, dict] = {}
     turns: set[str] = set()
-    clears = cleared_versions(root)
+    clears = cleared_versions(root, environ)
     for path in sorted(_current_pages(root)):
+        if path.stem in stale:
+            continue
+        if (statuses.get(path.stem) or {}).get("status") == "archived":
+            continue
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
             slug, version, wrote, title, body = _parse_page(text)
@@ -1353,6 +1427,7 @@ def _run_about(args: list[str], environ: dict | None = None) -> tuple[str, list[
     slug = _check_slug(args[0])
     if not (root / f"{slug}.md").is_file():
         raise WikiError(f"no wiki page {slug}")
+    _check_no_personal_terms(" ".join(args[1:]), environ, "about ref")
     marked = _turn_is_currently_marked(tid, environ)
     try:
         rows = add_about(root, slug, args[1:], turn_id=tid, marked_turn=marked)
@@ -1369,9 +1444,11 @@ def _run_map(args: list[str], environ: dict | None = None, marks: Optional[Marks
     tid = _require_ready(environ)
     root = wiki_root(environ)
     if args == ["quiet"]:
+        _refuse_if_helper(environ)
         set_map_quiet(root, True)
         return "wiki-map-quiet", ["map reminders are now quiet; run `wiki map speak` to turn them back on"], {"quiet": True}
     if args == ["speak"]:
+        _refuse_if_helper(environ)
         set_map_quiet(root, False)
         return "wiki-map-speak", ["map reminders are back on"], {"quiet": False}
 
@@ -1426,6 +1503,7 @@ def _run_wrong(args: list[str], environ: dict | None = None) -> tuple[str, list[
     root = wiki_root(environ)
     if not (root / f"{slug}.md").is_file():
         raise WikiError(f"no wiki page {slug}")
+    _check_no_personal_terms(ref, environ, "wrong ref")
     marked = _turn_is_currently_marked(tid, environ)
     ev = append_way_event(root, "wrong", slug, turn_id=tid, ref=ref, spot="contradicts_a_prior", marked_turn=marked)
     note = " (note waits because this turn is marked)" if marked else ""
@@ -1503,7 +1581,13 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         expect = flags["--expect"][-1].strip()
         if not expect:
             raise WikiError("--expect must not be empty")
-        spot = (flags.get("--spot") or ["general"])[-1].strip()
+        _check_no_personal_terms(expect, environ, "way use --expect")
+        if "--spot" in flags:
+            spot = flags["--spot"][-1].strip()
+        else:
+            from orion.ways.record import way_events
+            turn_offers = [e for e in way_events(root, slug) if e.get("event") == "offered" and e.get("turn_id") == tid and e.get("spot")]
+            spot = str(turn_offers[-1]["spot"]) if turn_offers else "general"
         surface = (flags.get("--surface") or ["dig"])[-1].strip()
         prompted = "--prompted" in flags
         marked = _turn_is_currently_marked(tid, environ)
@@ -1536,7 +1620,13 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         because = flags["--because"][-1].strip()
         if not because:
             raise WikiError("--because must not be empty")
-        spot = (flags.get("--spot") or ["general"])[-1].strip()
+        _check_no_personal_terms(because, environ, "way skip --because")
+        if "--spot" in flags:
+            spot = flags["--spot"][-1].strip()
+        else:
+            from orion.ways.record import way_events
+            turn_offers = [e for e in way_events(root, slug) if e.get("event") == "offered" and e.get("turn_id") == tid and e.get("spot")]
+            spot = str(turn_offers[-1]["spot"]) if turn_offers else "general"
         marked = _turn_is_currently_marked(tid, environ)
         ev = append_way_event(root, "skipped", slug, turn_id=tid, spot=spot, because=because, marked_turn=marked)
         return f"wiki-way-skip-{slug}", [f"skipped way [[{slug}]] ({ev['id']})"], {"event": ev}
@@ -1557,23 +1647,32 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         if topic == "how-i-am":
             raise WikiError(f"{slug} is a how-i-am way: it has no record and takes no `went`")
         ref = flags["--ref"][-1].strip() if "--ref" in flags else None
+        if ref:
+            _check_no_personal_terms(ref, environ, "way went --ref")
         if reason := is_refused_outcome_ref(ref):
             raise WikiError(reason)
         after_skip = "--after-skip" in flags
         settled_by = (flags.get("--settled-by") or ["orion"])[-1].strip()
         marked = _turn_is_currently_marked(tid, environ)
         bet_id = flags["--bet"][-1].strip() if "--bet" in flags else None
+        spot = flags["--spot"][-1].strip() if "--spot" in flags else None
         settled_bet = None
         if not after_skip:
+            opens = open_uses_for_way(root, slug, turn_id=tid)
+            matched_use: dict[str, Any] | None = None
             if not bet_id:
-                opens = open_uses_for_way(root, slug, turn_id=tid)
                 if len(opens) == 1:
-                    bet_id = str(opens[0]["bet_id"])
+                    matched_use = opens[0]
+                    bet_id = str(matched_use["bet_id"])
                 elif len(opens) > 1:
                     ids = ", ".join(str(o["bet_id"]) for o in opens)
                     raise WikiError(f"multiple open bets for {slug} ({ids}); pass --bet <id>")
                 else:
                     raise WikiError(f"no open bet for {slug}; run `wiki way use {slug}` before the act, or pass --after-skip")
+            else:
+                matched_use = next((o for o in open_uses_for_way(root, slug) if o.get("bet_id") == bet_id), None)
+            if spot is None and matched_use is not None and matched_use.get("spot"):
+                spot = str(matched_use["spot"])
             try:
                 settled_bet = settle_way_bet(
                     bet_id=bet_id, outcome=outcome, ref=ref, settled_by=settled_by, environ=environ, http_call=http_call,
@@ -1581,7 +1680,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
             except WaysError as exc:
                 raise WikiError(str(exc)) from exc
         ev = append_way_event(
-            root, "went", slug, turn_id=tid, bet_id=bet_id, outcome=outcome, ref=ref,
+            root, "went", slug, turn_id=tid, bet_id=bet_id, spot=spot or "general", outcome=outcome, ref=ref,
             settled_by=settled_by, after_skip=after_skip, marked_turn=marked,
         )
         lines = [f"recorded {outcome} for way [[{slug}]]" + (f" (bet {bet_id})" if bet_id else " (after skip)")]
@@ -1617,7 +1716,8 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         jturn = from_who.split(":", 1)[1].strip()
         if not jturn or not TURN_ID_RE.fullmatch(jturn):
             raise WikiError("--from juniper:<turn_id> requires a valid chat turn id")
-        if juniper_turn_check is not None and not juniper_turn_check(jturn):
+        checker = juniper_turn_check or _default_juniper_turn_check
+        if not checker(jturn):
             raise WikiError(f"refused: turn {jturn} was not a chat turn with Juniper")
     elif from_who != "orion" and not from_who.startswith("source:"):
         raise WikiError("--from must be 'orion', 'juniper:<turn_id>', or 'source:<ref>'")

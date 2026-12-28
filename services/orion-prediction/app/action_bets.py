@@ -403,10 +403,12 @@ class ActionBets:
 
     def health(self) -> dict:
         st = self.store.action_bet_status(None, None, self.clock() - timedelta(hours=24))
+        has_ways = getattr(self.store, "supports_ways_columns", lambda: True)()
+        bodies = list(SUPPORTED_BODIES) if has_ways else ["retro"]
         return {"open": st["open"], "never_settled_24h": st["never_settled"],
                 "served_model": self.served_model(body="retro"),
-                "verdicts_by_body": {b: self.verdict(body=b) for b in SUPPORTED_BODIES},
-                "supported_bodies": list(SUPPORTED_BODIES),
+                "verdicts_by_body": {b: self.verdict(body=b) for b in bodies},
+                "supported_bodies": bodies,
                 "world_model_shadow": self.shadow.status() if self.shadow else None}
 
     def live(self, domain: str | None, body: str | None, expire: bool = True) -> dict:

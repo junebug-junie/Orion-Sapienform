@@ -118,9 +118,20 @@ def set_map_quiet(root: Path, quiet: bool) -> None:
 
 # --- Juniper's one-click clears in Hub ----------------------------------------------------------
 
-def cleared_versions(root: Path) -> set[tuple[str, int]]:
+CLEARS_FILE_ENV = "ORION_WIKI_CLEARS_FILE"
+
+
+def clears_path(root: Path, environ: dict | None = None) -> Path:
+    """When ORION_WIKI_CLEARS_FILE is set (Hub-writable path mounted :ro into the governor), clears live
+    outside Orion's writable wiki folder so a marked turn cannot self-clear."""
+    env = os.environ if environ is None else environ
+    override = (env.get(CLEARS_FILE_ENV) or "").strip()
+    return Path(override) if override else (root / ".clears.jsonl")
+
+
+def cleared_versions(root: Path, environ: dict | None = None) -> set[tuple[str, int]]:
     out: set[tuple[str, int]] = set()
-    for row in _read_jsonl(root / ".clears.jsonl"):
+    for row in _read_jsonl(clears_path(root, environ)):
         slug = row.get("slug")
         ver = row.get("version")
         if isinstance(slug, str) and isinstance(ver, int):
@@ -128,9 +139,9 @@ def cleared_versions(root: Path) -> set[tuple[str, int]]:
     return out
 
 
-def record_clear(root: Path, slug: str, version: int, *, cleared_by: str = "juniper") -> dict[str, Any]:
+def record_clear(root: Path, slug: str, version: int, *, cleared_by: str = "juniper", environ: dict | None = None) -> dict[str, Any]:
     row = {"slug": slug, "version": int(version), "cleared_by": cleared_by, "at": _utc_now()}
-    _append_jsonl(root / ".clears.jsonl", row)
+    _append_jsonl(clears_path(root, environ), row)
     return row
 
 

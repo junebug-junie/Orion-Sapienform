@@ -85,6 +85,7 @@ from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
 from orion.schemas.prime_gate import PrimeGateWordsV1, storable
+from orion.schemas.prime_self import SELF_FRAME_HEAD
 from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
 
 READING_CAP = 600
@@ -679,6 +680,10 @@ class FrameInputs:
     # is off, there is none, or it was held back from this thought. ``picture_offered``: this thought is in the comparison either way.
     picture: Optional[str] = None
     picture_offered: bool = False
+    # Orion's own words (Join 5, step 9d, orion/schemas/prime_self.py), read at the start of the frame. None: its switch is off,
+    # there is no story definition, or it was held back from this thought. ``self_offered``: this thought is in the comparison either way.
+    self_words: Optional[str] = None
+    self_offered: bool = False
     # A curiosity run Prime may ask for now (orion/prime/run_now.py). None: the gate is off and nothing is said about it.
     run_now: Optional[RunNowView] = None
     # The lines of WHAT YOU ASKED A CAMERA (orion/prime/look.py). None: PRIME_LOOK_ENABLED is off or nothing was asked, and nothing is shown.
@@ -1048,6 +1053,7 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
         changes.append(f"- explorer thread {inputs.woke_thread} became ready and started this thought "
                        "(see WHAT YOUR PROCESSES ARE DOING -> THREADS FORMING)")
     sections = [
+        *([f"{SELF_FRAME_HEAD}:\n{inputs.self_words}"] if inputs.self_words else []),
         *([f"{LOOKED_HEADER} (one still picture each: what it showed then, not what is there now):\n" + "\n".join(inputs.looked)] if inputs.looked else []),
         "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(changes) or "(nothing)"),
         *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]

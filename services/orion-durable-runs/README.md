@@ -2820,6 +2820,19 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 
 **Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, how many thoughts were offered a picture, and how many started between a message of Juniper's and its stance, which are left out of the comparison; `--check-login` is the receipt from Orion's own turn before either switch goes on; `--hunger` says who first used each surprise that can make Prime hungry; Orion may run both) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
 
+### Prime starts from Orion's own words (Join 5, step 9d, built off)
+
+| Key | Default | What it does |
+|---|---|---|
+| `PRIME_READS_SELF_ENABLED` | `false` | On: Prime may ask `POST /self/prime-read` for Orion's own words (`self:definition` from a story sitting, plus `self:showing:prime` if present), formatted whole with the shared formatters (`orion/self_state/formatting.py`). The same key is in `orion-mind`: both must be on. Waits for the step 9c rerun and Juniper's yes. Does nothing while `config/attention_win_test.json` says a test is open. |
+| `PRIME_SELF_HOLDBACK_FRACTION` | `0.3` | The share of Prime's thoughts Orion's own words are held back from, at random. |
+
+**Route:** `POST /self/prime-read` (`app/prime_self.py`). Answers once per `thought_id`. Reasons when not offered: `switch_off`, `attention_test_open`, `no_definition`, `not_a_story`, `read_failed`, `group_not_stored`, `already_asked`.
+
+**Blind:** which group a thought drew lives only in `prime_self_arm` (`manual_migration_prime_reads_self_v1.sql`). `orion_readonly` has no grant on it, no log line names the arm, and `prime_thought_attention.prime_reads` records `WHO YOU ARE NOW` for both groups alike. Same known leak as `prime_picture_arm`: `llm_call_usage` and `bus_tract` record prompt sizes.
+
+**Report:** `scripts/analysis/prime_self_holdback.py` (`--dsn` for the blind comparison, `--progress` for combined counts without arms, `--check-login` for the receipt from Orion's own turn before the switch goes on).
+
 ### Reply outcomes (mind design step 4, built off)
 
 `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` starts one more loop (`app/understanding_replies.py`, 60 s). For each closed act of a chat reply it writes one `understanding_reply` row: which version of the picture stood when the reply was written, whether Juniper wrote again within the half hour, and the chance the act ledger stated for that when the act opened (`grammar_acts.predicted`, the running rate of Orion's earlier replies, so a gap means "unlike the earlier ones", not "better than no reply"). An act the ledger closed as "expired" or void is `unknown`, never a miss. From 3 replies on, the next picture is shown one line of it as context, which no claim can cite. `GET /understanding/replies?days=14` gives the counts, the last 50 rows, and how many closed replies have no row (`closed_without_a_row`: from before the switch went on, or from an outage of over 2 days; each leaves the count when it is older than the days asked for, so in the first two weeks the number is backlog). The act ledger and its stated chances are not touched.

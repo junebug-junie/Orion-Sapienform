@@ -124,6 +124,14 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "table at all. A hint is left: a shown picture makes the prompt longer, and llm_call_usage and bus_tract show sizes.",
     ),
     Experiment(
+        "prime_self_holdback",
+        ("services/orion-durable-runs/app/prime_self.py:PrimeSelfDesk.__init__",),
+        {"prime_self_arm": ("arm",)},
+        {},
+        "Whether Prime started this thought from Orion's own words (Join 5, step 9d, built off). Orion's login has no right to the "
+        "table at all. A hint is left: shown words make the prompt longer, and llm_call_usage and bus_tract show sizes.",
+    ),
+    Experiment(
         "now_shuffle",
         ("services/orion-durable-runs/app/main.py:temporal_self_now",),
         {},

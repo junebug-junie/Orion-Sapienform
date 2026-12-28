@@ -17,6 +17,8 @@ hid something lists it in ``gaps``, so the omission is visible.
 * personality_choice: ``situation`` and ``chosen_market_rank``, as its view does (PR #5344).
 * prime_picture_arm: ``arm``, whether a Prime thought was shown the standing picture (Understanding Step 1b). Orion has no
   grant on the table.
+* prime_self_arm: ``arm``, whether a Prime thought started from Orion's own words (Join 5, step 9d). Orion has no
+  grant on the table.
 * prediction_intervention, substrate_world_action_episodes: ``arm``, and the episodes' ``settlement_state``, which
   recovers it (NULL on every control row, 'expired' on every treated row, 2026-12-02). Orion cannot read either (#4190).
 """

@@ -733,6 +733,9 @@ services:
     - name: public.prime_picture_arm
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_picture.py
+    - name: public.prime_self_arm
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/prime_self.py
     - name: public.intent_head_start
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_picture.py

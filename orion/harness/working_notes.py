@@ -128,17 +128,19 @@ def _shown_path(correlation_id: str) -> Path | None:
     return Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "marks" / correlation_id
 
 
-def keep_shown_marks(text: str, correlation_id: str) -> None:
-    """Called by dig with what it is about to print. The mark in the text itself still counts when this cannot be written."""
+def keep_shown_marks(text: str, correlation_id: str) -> bool:
+    """Called by dig with what it is about to print. False: a mark could not be kept, so dig must not print the text."""
     path, words = _shown_path(correlation_id), _marked_words(text)
     if path is None or not words:
-        return
+        return True
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
             fh.write("".join(f"{w}\n" for w in sorted(words)))
     except OSError:
         logger.warning("dig_shown_mark_not_kept corr=%s", correlation_id, exc_info=True)
+        return False
+    return True
 
 
 def take_shown_marks(correlation_id: str) -> set[str]:

@@ -183,7 +183,18 @@ def test_marks_that_cannot_be_read_count_as_a_mark(world, monkeypatch):
     assert wn.take_shown_marks("reader") == {"dig_marks_unread"}
 
 
-def test_worked_never_credits_a_version_this_turn_did_not_open(world, capsys, marks, monkeypatch):
+def test_marked_words_are_not_shown_when_the_mark_cannot_be_kept(world, capsys, marks, monkeypatch):
+    from orion.harness import working_notes as wn
+
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    as_turn(monkeypatch, "reader")
+    wn._shown_path("reader").mkdir(parents=True)
+    code, out, err = run(capsys, "wiki", "small-picture")
+    assert code == 1 and STEPS not in out + err and "could not be written" in err
+
+
+def test_worked_with_a_bare_name_never_credits_a_version_this_turn_did_not_open(world, capsys, marks, monkeypatch):
     as_turn(monkeypatch, "a")
     run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
     run(capsys, "wiki", "small-picture")
@@ -193,7 +204,12 @@ def test_worked_never_credits_a_version_this_turn_did_not_open(world, capsys, ma
     code, _, err = run(capsys, "wiki", "worked", "small-picture")
     assert code != 0 and "wiki worked small-picture@1" in err
     assert "page:small-picture@1 worked" in run(capsys, "wiki", "worked", "small-picture@1")[1]
-    assert run(capsys, "wiki", "worked", "small-picture@9")[0] != 0
+    for wrong in ("small-picture@9", "small-picture@" + "9" * 5000):
+        code, _, err = run(capsys, "wiki", "worked", wrong)
+        assert code == 1 and "no version" in err
+    as_turn(monkeypatch, "c")        # opened nothing
+    code, _, err = run(capsys, "wiki", "worked", "small-picture")
+    assert code != 0 and "did not open it" in err
 
 
 def test_a_skill_step_names_a_skill_page_and_never_an_ordinary_one(world, capsys, marks):

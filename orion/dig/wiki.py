@@ -259,7 +259,7 @@ def page_ref(slug: str, version: int) -> str:
 def find_ref(ident: str, environ: dict | None = None) -> tuple[str, str]:
     """(page:<slug>@<n>, there | gone | could_not_check) for ``<slug>@<n>``, or for ``<slug>``: its newest version."""
     slug, at, n = ident.partition("@")
-    if not SLUG_RE.fullmatch(slug) or (at and not (n.isascii() and n.isdigit())):
+    if not SLUG_RE.fullmatch(slug) or (at and not re.fullmatch(r"[0-9]{1,9}", n)):
         return f"page:{ident}", "gone"
     try:
         found = [v for v, _path in _versions(wiki_root(environ), slug)]
@@ -375,7 +375,8 @@ def _opened_by(root: Path, slug: str, tid: str) -> list[int]:
 
 
 def worked(name: str, environ: dict | None = None) -> tuple[list[str], dict]:
-    """``<slug>`` or ``<slug>@<n>``. A version nobody tried is never credited: the page may have changed since this turn opened it."""
+    """``<slug>`` or ``<slug>@<n>``. A bare name counts only for a version this turn opened or wrote: the page may have
+    changed since. With ``@<n>`` Orion says which one, and that is taken as their account."""
     tid = _require_ready(environ)
     slug, at, n = name.partition("@")
     slug = _check_slug(slug)
@@ -393,8 +394,9 @@ def worked(name: str, environ: dict | None = None) -> tuple[list[str], dict]:
             if there != "there" or not names_skill(ref, environ):
                 raise WikiError(f"no version {name} of that skill page")
             version = int(ref.partition("@")[2])
-        elif (opened := _opened_by(root, slug, tid)) and version not in opened:
-            raise WikiError(f"{slug} is at v{version} now, and this turn opened v{opened[-1]}. Say which one worked: wiki worked {slug}@{opened[-1]}")
+        elif _parse_page(text)[2] != tid and version not in (opened := _opened_by(root, slug, tid)):
+            did = f"this turn opened v{opened[-1]}" if opened else "this turn did not open it"
+            raise WikiError(f"{slug} is at v{version} now, and {did}. Say which one worked: wiki worked {slug}@{opened[-1] if opened else '<n>'}")
         row = _say_worked(root, slug, version, tid)
     return [f"kept: {page_ref(slug, version)} worked {row['at']}, by your own account"], row
 

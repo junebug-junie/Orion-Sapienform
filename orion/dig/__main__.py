@@ -3320,7 +3320,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     from orion.harness.working_notes import keep_shown_marks
 
-    keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", ""))
+    if not keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", "")):
+        print("dig: not shown. This may follow outside content, and the note that says so could not be written. Try again.", file=sys.stderr)
+        return 1
     print(text)
     return 0
 

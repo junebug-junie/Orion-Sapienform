@@ -37,7 +37,7 @@ from orion.memory import lived_memory
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, CurrentPage, FoldSpec, PageCheck, PageSource,
-    _as_date, check_page, juniper_words, length_rule, render_text, source_lines,
+    _as_date, check_page, juniper_words, length_rule, render_text, source_lines, wiki_link_rule,
 )
 
 PAGE_LATELY = "page:lately"
@@ -218,6 +218,7 @@ Rules:
    record the sentence cites.
 7. Corrections win. When a later record corrects an earlier one, write the corrected fact.
 8. {length_rule()} Two or three paragraphs.
+9. {wiki_link_rule()}
 """
 
 

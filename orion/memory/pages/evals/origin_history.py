@@ -72,7 +72,7 @@ WEAK_RATIO = 0.25
 
 # A stored cite group: "[stance:abc, self_concept_history:xyz]".
 _STORED_GROUP = re.compile(
-    rf"\[\s*((?:{'|'.join(REF_KINDS)}):[^\]\s,;]+(?:\s*[,;]\s*(?:{'|'.join(REF_KINDS)}):[^\]\s,;]+)*)\s*\]"
+    rf"(?<!\[)\[\s*((?:{'|'.join(REF_KINDS)}):[^\]\s,;]+(?:\s*[,;]\s*(?:{'|'.join(REF_KINDS)}):[^\]\s,;]+)*)\s*\](?!\])"
 )
 _REF = re.compile(rf"(?:{'|'.join(REF_KINDS)}):[^\]\s,;]+")
 

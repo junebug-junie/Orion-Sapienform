@@ -31,6 +31,7 @@ from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CORRECTION_RE, EPISODE_MEMORY_KIND, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
     PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines, unbacked_dates,
+    wiki_link_rule,
 )
 
 PAGE_ORIGIN = "page:origin"
@@ -268,6 +269,7 @@ Rules:
    her family's troubles, her job), passing technical chatter, one-off moods, and body census
    numbers (parts, flows, watts, dollars).
 9. {length_rule()}
+10. {wiki_link_rule()}
 """
 
 

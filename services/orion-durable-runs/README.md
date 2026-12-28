@@ -1081,7 +1081,9 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
 - **LLM:** one gateway call on `CORE_PAGE_FOLD_ROUTE` (`memory_distill`: the agent seat on gpu1; the gateway
   takes its own pool lease). Thinking off. The fast and metacog lanes are refused in settings.
 - **Check** (`check_page`, deterministic): every sentence carries `[S..]` cites, every cite names a record,
-  every quote of 3+ words is in a cited record, at most 350 words, at least 3 sentences, and no sentence
+  every quote of 3+ words is in a cited record, optional `[[slug]]` wiki links obey the scratch-wiki slug
+  grammar and stay outside quotation marks (never a substitute for `[S..]`, and headings/lists stay refused),
+  at most 350 words, at least 3 sentences, and no sentence
   calls Juniper he/him/his (a sentence that starts with "Juniper", or the one right after it). A failed check
   publishes nothing (`rejected`, errors in `/health`); the next tick in the window tries again.
 - **Write:** a passing page is published as `SelfConceptHistoryV1` (`concept_id='page:juniper'`,

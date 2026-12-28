@@ -25,6 +25,15 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from orion.dig.wiki import (
+    MAX_SLUG_LEN as WIKI_MAX_SLUG_LEN,
+    RESERVED_SEGMENTS as WIKI_RESERVED_SEGMENTS,
+    RESERVED_SLUGS as WIKI_RESERVED_SLUGS,
+    RESERVED_TOP_NAMES as WIKI_RESERVED_TOP_NAMES,
+    SLUG_PATTERN as WIKI_SLUG_PATTERN,
+    SLUG_RE as WIKI_SLUG_RE,
+)
+
 PRODUCED_BY = "core_page_fold"
 WORD_CAP = 350
 # What every page's prompt aims at. Well under WORD_CAP: the model runs long (page:lately's first two
@@ -51,13 +60,18 @@ CURRENT_PAGE_SQL = (
 )
 MAX_VERSION_SQL = "SELECT coalesce(max(version), 0) AS v FROM self_concept_history WHERE concept_id = %(cid)s"
 
-_HANDLE_GROUP = re.compile(r"\s*\[\s*(S\d+(?:\s*[,;]\s*S\d+)*)\s*\]")
+_HANDLE_GROUP = re.compile(r"\s*(?<!\[)\[\s*(S\d+(?:\s*[,;]\s*S\d+)*)\s*\](?!\])")
 _HANDLE = re.compile(r"S\d+")
-# A stored cite: one or more real refs inside brackets.
+# A stored cite: one or more real refs inside single brackets (never double-bracket [[slug]] links).
 _REF_KINDS = "|".join(REF_KINDS)
 _STORED_CITE = re.compile(
-    rf"\s*\[\s*(?:{_REF_KINDS}):[^\]\s,;]+(?:\s*[,;]\s*(?:{_REF_KINDS}):[^\]\s,;]+)*\s*\]"
+    rf"\s*(?<!\[)\[\s*(?:{_REF_KINDS}):[^\]\s,;]+(?:\s*[,;]\s*(?:{_REF_KINDS}):[^\]\s,;]+)*\s*\](?!\])"
 )
+# Swing 4: optional [[slug]] wiki links on folded core pages. Grammar is imported from orion.dig.wiki
+# so core pages and scratch pages never drift.
+WIKI_LINK_RE = re.compile(rf"(?<!\[)\[\[({WIKI_SLUG_PATTERN})\]\](?!\])")
+_DOUBLE_BRACKET = re.compile(r"\[\[([^\[\]]*)\]\]")
+_STRAY_DOUBLE_BRACKET = re.compile(r"\[\[|\]\]")
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*$", re.MULTILINE)
 _LEADING_PUNCT = re.compile(r"^[\s.,;:!?)]+")
@@ -119,10 +133,88 @@ class PageCheck:
     refs: list[str] = field(default_factory=list)
     # Each sentence with the real refs it cites (in page order), for page-specific checks.
     cited: list[tuple[str, list[str]]] = field(default_factory=list)
+    # Valid [[slug]] wiki links on the page (deduplicated, in order of appearance).
+    wiki_links: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "errors": list(self.errors), "word_count": self.word_count,
-                "sentence_count": self.sentence_count, "refs": len(self.refs)}
+                "sentence_count": self.sentence_count, "refs": len(self.refs),
+                "wiki_links": len(self.wiki_links)}
+
+
+def is_valid_wiki_slug(slug: str) -> bool:
+    """True when ``slug`` matches the scratch-wiki slug grammar and is not a reserved command/segment."""
+    if not slug or len(slug) > WIKI_MAX_SLUG_LEN or not WIKI_SLUG_RE.fullmatch(slug):
+        return False
+    segs = slug.split("/")
+    if segs[0] in WIKI_RESERVED_SLUGS or segs[0] in WIKI_RESERVED_TOP_NAMES:
+        return False
+    if any(seg in WIKI_RESERVED_SEGMENTS for seg in segs):
+        return False
+    return True
+
+
+def _is_triple_bracketed(text: str, match: re.Match[str]) -> bool:
+    return (match.start() > 0 and text[match.start() - 1] == "[") or (
+        match.end() < len(text) and text[match.end()] == "]"
+    )
+
+
+def extract_wiki_links(text: str) -> list[str]:
+    """Valid ``[[slug]]`` targets in ``text``, deduplicated in order of appearance."""
+    seen: dict[str, None] = {}
+    for m in _DOUBLE_BRACKET.finditer(text or ""):
+        if _is_triple_bracketed(text, m):
+            continue
+        slug = m.group(1)
+        if is_valid_wiki_slug(slug):
+            seen.setdefault(slug, None)
+    return list(seen)
+
+
+def invalid_wiki_links(text: str) -> list[str]:
+    """Malformed ``[[...]]`` tokens or stray ``[[`` / ``]]`` in ``text``."""
+    bad: list[str] = []
+    if not text:
+        return bad
+    spans: list[tuple[int, int]] = []
+    for m in _DOUBLE_BRACKET.finditer(text):
+        if _is_triple_bracketed(text, m):
+            s = max(0, m.start() - 1) if m.start() > 0 and text[m.start() - 1] == "[" else m.start()
+            e = min(len(text), m.end() + 1) if m.end() < len(text) and text[m.end()] == "]" else m.end()
+            bad.append(text[s:e])
+            spans.append((s, e))
+            continue
+        spans.append((m.start(), m.end()))
+        if not is_valid_wiki_slug(m.group(1)):
+            bad.append(m.group(0))
+    if not spans:
+        remainder = text
+    else:
+        pieces: list[str] = []
+        cursor = 0
+        for s, e in spans:
+            if s > cursor:
+                pieces.append(text[cursor:s])
+            pieces.append(" ")
+            cursor = max(cursor, e)
+        pieces.append(text[cursor:])
+        remainder = "".join(pieces)
+    m_stray = _STRAY_DOUBLE_BRACKET.search(remainder)
+    if m_stray:
+        bad.append(remainder[max(0, m_stray.start() - 8):min(len(remainder), m_stray.end() + 24)].strip())
+    return bad
+
+
+def strip_wiki_links(text: str) -> str:
+    """Replace valid ``[[slug]]`` links with a space so dated/numbered slugs (e.g. ``[[2026-12-28-notes]]``)
+    do not read as prose number or date claims while malformed brackets remain visible."""
+    if not text or "[[" not in text:
+        return text
+    return _DOUBLE_BRACKET.sub(
+        lambda m: " " if (not _is_triple_bracketed(text, m) and is_valid_wiki_slug(m.group(1))) else m.group(0),
+        text,
+    )
 
 
 def _as_date(value: Any) -> date | None:
@@ -268,8 +360,8 @@ def date_parts(when: date | None) -> str:
 
 
 def sentence_numbers(sentence: str) -> list[str]:
-    """Digit numbers in a sentence, outside "Month D" dates, bare (``_bare_number``)."""
-    return [_bare_number(n) for n in _NUMBER.findall(DATE_MENTION.sub(" ", sentence))]
+    """Digit numbers in a sentence, outside "Month D" dates and valid ``[[slug]]`` links, bare (``_bare_number``)."""
+    return [_bare_number(n) for n in _NUMBER.findall(DATE_MENTION.sub(" ", strip_wiki_links(sentence)))]
 
 
 def unbacked_numbers(sentence: str, cited_texts: Sequence[str]) -> list[str]:
@@ -285,7 +377,9 @@ _YEAR_AFTER = re.compile(r",?\s+(\d{4})\b")
 
 
 def _date_claims(text: str) -> list[tuple[str, int | None, int, int]]:
-    """Every "Month D", "Month D, YYYY" and "YYYY-MM-DD" in a text: (as written, year or None, month, day)."""
+    """Every "Month D", "Month D, YYYY" and "YYYY-MM-DD" in a text (outside valid ``[[slug]]`` links):
+    (as written, year or None, month, day)."""
+    text = strip_wiki_links(text)
     out: list[tuple[str, int | None, int, int]] = []
     for m in DATE_MENTION.finditer(text):
         year = _YEAR_AFTER.match(text, m.end())
@@ -373,6 +467,8 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
             errors.append(f"list_or_heading_line: {line.strip()[:80]}")
         if quote_is_open(line):
             errors.append(f"unbalanced_quote: {line.strip()[:80]}")
+        for bad_link in invalid_wiki_links(line):
+            errors.append(f"invalid_wiki_link: {bad_link[:80]}")
         line_start = len(sentences)
         pos = 0
         for match in _HANDLE_GROUP.finditer(line):
@@ -402,23 +498,29 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
         cited.append((sentence, [handles[h].ref for h in cites if h in handles]))
         cited_texts: list[str] = []
         raw_texts: list[str] = []
+        cited_raw_bodies: list[str] = []
         for handle in cites:
             src = handles.get(handle)
             if src is None:
                 errors.append(f"unresolvable_cite: {handle}")
                 continue
             cited_texts.append(_norm(src.text))
+            cited_raw_bodies.append(src.text)
             raw_texts.append(" ".join([src.text, *map(date_parts, (src.when, *src.other_days))]))
             if src.ref not in refs:
                 refs.append(src.ref)
         if not cites:
             continue
-        # A quote is a claim about someone's exact words: it must be in a record this sentence cites.
+        # A quote is a claim about someone's exact words: it must be in a record this sentence cites,
+        # and the fold must not inject [[slug]] links inside a quoted span unless the record itself holds them.
         for span in quoted_spans(sentence):
             quote = _norm(span)
             # Whole words only: "1990" must not match inside "19901".
             if len(quote.split()) >= _QUOTE_MIN_WORDS and not any(f" {quote} " in f" {t} " for t in cited_texts):
                 errors.append(f"unsupported_quote: {span[:80]}")
+            for slug in extract_wiki_links(span):
+                if not any(f"[[{slug}]]" in body for body in cited_raw_bodies):
+                    errors.append(f"wiki_link_in_quote: [[{slug}]]")
         # A number is a claim too (#3776): it must be in a record this sentence cites. A kept sentence
         # whose cite moved to a record without its number is refused, not shipped.
         for number in dict.fromkeys(unbacked_numbers(sentence, raw_texts)):
@@ -434,6 +536,7 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
 
     clean = _clean(_HANDLE_GROUP.sub("", text))
     stored = _clean(_HANDLE_GROUP.sub(_stored, text))
+    wiki_links = extract_wiki_links(clean)
     words = len(clean.split())
     cited_sentences = sum(1 for _, cites in sentences if cites)
     if words > word_cap:
@@ -441,7 +544,7 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
     if cited_sentences < min_sentences:
         errors.append(f"too_thin: {cited_sentences} cited sentences < {min_sentences}")
     return PageCheck(ok=not errors, errors=errors, word_count=words, sentence_count=len(sentences),
-                     clean_text=clean, stored_text=stored, refs=refs, cited=cited)
+                     clean_text=clean, stored_text=stored, refs=refs, cited=cited, wiki_links=wiki_links)
 
 
 def render_text(content: str) -> str:
@@ -489,6 +592,17 @@ def length_rule() -> str:
             "closing note.")
 
 
+def wiki_link_rule() -> str:
+    """The optional wiki-link rule shared by folded core pages (Swing 4 of the wiki design)."""
+    return (
+        "You may optionally link to a related page or referent in double brackets using a lowercase "
+        "slug (letters, digits, hyphens, optional '/' folder), like [[lately]], [[origin]], [[juniper]], "
+        "or [[walkway-at-dusk]]. A link to a page that does not exist yet is allowed. Keep links sparse "
+        "and never put them inside quotation marks. A [[slug]] link is not a cite: every sentence still "
+        "ends with its [S..] cites."
+    )
+
+
 _OVER_CAP = re.compile(r"^over_cap: (\d+) words > (\d+)$")
 _UNBACKED_NUMBER = re.compile(r"^unbacked_(?:number|date): (.+?) in: ")
 
@@ -499,7 +613,9 @@ def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
     - over cap: says the word count and asks for a shorter page, with a sentence budget scaled from
       the last page (its sentences x TARGET_WORDS / its words), never above TARGET_SENTENCES;
     - unbacked numbers (#3776) and dates (issue #5595): names the numbers and asks to cite the record that holds each one or
-      leave it out.
+      leave it out;
+    - malformed wiki links or wiki links placed inside quotation marks: explains the [[slug]] rules
+      without echoing page text.
     Other errors get no note."""
     notes: list[str] = []
     for err in errors:
@@ -518,6 +634,17 @@ def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
     if numbers:
         notes.append(f"Your last page was thrown away because a sentence used a number that no record it cites "
                      f"holds: {', '.join(numbers)}. Cite the record that holds the number, or leave the number out.")
+    if any(str(e).startswith("invalid_wiki_link:") for e in errors):
+        notes.append(
+            "Your last page was thrown away because it had a malformed [[slug]] wiki link. Wiki links use "
+            "lowercase letters, digits, hyphens, and optional '/' folders (like [[lately]] or [[walkway-at-dusk]]), "
+            "never cite handles like [[S1]]; cite records with single brackets [S1]."
+        )
+    if any(str(e).startswith("wiki_link_in_quote:") for e in errors):
+        notes.append(
+            "Your last page was thrown away because it put a [[slug]] wiki link inside quotation marks. Keep "
+            "quoted words verbatim and place any [[slug]] link outside quotation marks."
+        )
     return "\n".join(notes) or None
 
 

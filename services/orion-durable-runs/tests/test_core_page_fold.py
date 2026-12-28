@@ -1119,3 +1119,51 @@ def test_not_started_writes_one_row_per_page_per_denver_day_with_the_reason():
     _asyncio.run(go())
     days = [r["local_date"] for r in loop_pool.tick_rows]
     assert len(days) == 2 and days[0] != days[1]          # one row per Denver day, not one per loop
+
+
+def test_swing_4_fold_publishes_wiki_links_and_sanitizes_invalid_link_retries():
+    good_with_link = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook, Vermont, see [[lately]] [S2]. "
+        "Our Biscuit is a dog [S3]."
+    )
+    h = Harness(answer=good_with_link)
+    res = h.tick()
+    assert res.decision == "folded"
+    assert len(h.published) == 1
+    assert "[[lately]]" in h.published[0][2].content
+    safe = res.as_dict(with_text=False)
+    assert safe["check"]["wiki_links"] == 1
+    assert "lately" not in json.dumps(safe)
+
+    bad_link = (
+        "Juniper uses she/her [[SecretBad]] [S1]. "
+        "She lives in Millbrook, Vermont [S2]. "
+        "Our Biscuit is a dog [S3]."
+    )
+    pool = FakePool()
+    answers = iter([bad_link, good_with_link])
+    calls: list[str] = []
+    published: list = []
+
+    async def call_llm(prompt):
+        calls.append(prompt)
+        return {"text": next(answers), "model": "test-27b"}
+
+    async def publish(channel, kind, model, corr):
+        published.append((channel, kind, model, corr))
+        return True
+
+    folder = CorePageFolder(settings=settings(), pool=pool, call_llm=call_llm, publish=publish, now=lambda: NOW)
+    rej = asyncio.run(folder.tick_once())
+    assert rej.decision == "rejected"
+    assert pool.attempt_rows[-1]["error_kinds"] == ["invalid_wiki_link"]
+    safe_rej = rej.as_dict(with_text=False)
+    assert "SecretBad" not in json.dumps(safe_rej)
+    assert safe_rej["error_kinds"] == ["invalid_wiki_link"]
+    # Next attempt carries the generic wiki-link retry note without echoing the rejected slug.
+    ok = asyncio.run(folder.tick_once())
+    assert ok.decision == "folded"
+    assert len(published) == 1
+    assert "malformed [[slug]]" in calls[-1]
+    assert "SecretBad" not in calls[-1]

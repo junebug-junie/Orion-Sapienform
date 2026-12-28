@@ -15,7 +15,7 @@ import json
 from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 
-from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans, render_text
+from orion.memory.pages.fold import PRODUCED_BY, _norm, extract_wiki_links, quoted_spans, render_text
 from orion.memory.pages.guard import (
     PageSentence, Veto, anchor_version, page_refs, page_sentences, pinned_quotes, quoted_on, veto_check,
 )
@@ -179,6 +179,7 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
         out_versions.append({
             "version": v, "created_at": _iso(r.get("created_at")), "produced_by": r.get("produced_by"),
             "chars": len(render_text(content)), "cites": len(page_refs(content)),
+            "wiki_links": extract_wiki_links(render_text(content)),
             "sentences": veto_marks([_sentence(s, i) for i, s in enumerate(page_sentences(content))], v, veto_list),
             "has_veto": None,   # set below from the marks
             "quotes": pinned_quotes(content),

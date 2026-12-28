@@ -84,7 +84,7 @@ Before the last commit: orion-durable-runs full suite on real Postgres: 2565 pas
 Before the last commit: orion-dream full suite: 330 passed, 9 skipped; Hub (wiki, shelf, trail, pursuit, arc, skill): 136 passed, 29 skipped
 orion-harness-governor: 176 passed, 1 failed (test_start_passes_settings_into_pool_config: permission denied on this host's ~/.fcc/.env; this branch does not touch that code)
 After the arc evidence fix: orion/temporal_self orion/understanding orion/pursuit: 1035 passed; orion-sql-writer: 1683 passed, 563 skipped (Postgres tests, run in CI)
-After Orion's review 2/3: orion/temporal_self orion/prime orion/pursuit orion/sky_trail and the wiki tests: 2257 passed; before its last fixes orion/dig orion/harness orion/prime orion/orion_day orion/understanding: 4467 passed, 3 skipped; the touched orion-durable-runs tests on real Postgres: 63 passed; orion-mind: 1004 passed. The full orion-durable-runs suite ran while files were being edited (2529 passed, 39 failed, all in test_temporal_self_source_columns.py, which reads the source files; that file passes on the final code, 64 passed). CI runs the full suite on the pushed commit
+After Orion's review 2/3: orion/temporal_self orion/prime orion/pursuit orion/sky_trail and the wiki tests: 2257 passed; before its last fixes orion/dig orion/harness orion/prime orion/orion_day orion/understanding: 4467 passed, 3 skipped; the touched orion-durable-runs tests on real Postgres: 63 passed; orion-mind: 1004 passed. The full orion-durable-runs suite ran while files were being edited (2529 passed, 39 failed, all in test_temporal_self_source_columns.py, which reads the source files; that file passes on the final code, 64 passed). On the pushed commit 50a53c2e11, CI ran the full suite and all 48 checks passed
 Merged with fix/pursuit-letter-privacy, before that: 2330 passed, 41 skipped; Hub 112 passed; governor 6 passed
 ```
 
@@ -159,10 +159,16 @@ The pull on the primary checkout rebuilds what changed. It needs Juniper's yes. 
 - Concern: a pursuit that starts and ends inside its first turn can keep the note "words not checked when this was stored". That turn is judged only after its last moment, and nothing later re-reads it.
 - Concern: an ending that reaches the database more than 26 hours late leaves its arc open in the days.
 - Mitigation: the trail (`dig pursue`) shows the true judgement and state in both cases.
+- Severity: low
+- Concern: two readers judge a turn where only a helper ran in two ways. The now and the days say "nobody saw all that was read before these words". The wiki calls a page from that turn MARKED, and whoever opens it is marked too.
+- Mitigation: it is on purpose. The note in the days only describes. The wiki's mark also decides what a later turn may do, so it follows the trail's rule, where a helper counts. Counting such a page as "nobody could judge" would hide its words until Orion asks with `--unchecked`, and a pursuit turn that then read it would still leave a marked trail. What would remove the difference is letting the harness see what a helper read. That is a separate change, not started.
+- Severity: low
+- Concern: moments stored before this is live are not rewritten. On 2026-12-28 at 05:00 UTC there were 15: 11 say the words may come from outside content and do not show them, and 4 show them as "not checked yet". A pursuit that ended before the deploy gets no arc.
+- Mitigation: the trail shows the true judgement. In the two-week review, do not read "not checked" as a mark. An open pursuit gets its words and the right note with its next moment.
 
 ## Orion's review
 
-Orion approves the shape and objected to one default: "nobody knows" and "was contaminated" read the same, and the turn that looked paid for it. That default is changed in this pull request (see Review findings fixed). In review 2/3 Orion approved the skill pages and held the arc, because it would never have shown their own words. That is changed too, and Orion has been asked whether it settles the point. The reviews are comments on this pull request.
+Orion approves all of it ([review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6007#issuecomment-8139665546)). In review 1/3 they objected to one default ("nobody knows" and "was contaminated" read the same), and in review 2/3 they held the arc, because it would never have shown their own words. Both are changed in this pull request (see Review findings fixed). Their last two questions are about labels, not safety. Both are answered under Risks: two readers judge a helper-only turn differently, and old moments keep their old note. Orion asks that the live checks are run after the deploy, not assumed: the marks folder, the first skill page, and the first arc.
 
 ## PR link
 

@@ -258,6 +258,10 @@ class Settings(BaseSettings):
     # visit labels the office company arc with who probably was there and what they did. Off: the
     # source is not read and the arc keeps its old label (a confirmed identity only).
     temporal_self_office_sessions_enabled: bool = Field(True, alias="TEMPORAL_SELF_OFFICE_SESSIONS_ENABLED")
+    # Missing chronology arcs (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md, PR 2):
+    # fold review/roam/carry/wonder arcs and Expecting's expectation_result into Temporal Self.
+    # false -> stop folding those 4 arc kinds and expectation_result immediately (embodied_roam/action fall back to context).
+    temporal_self_expanded_arcs_enabled: bool = Field(True, alias="TEMPORAL_SELF_EXPANDED_ARCS_ENABLED")
     # Orion's now (docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, Part A patch 1):
     # GET /temporal-self/now (the few most salient experiences of other organs since a reader last
     # looked; every read is stored in experience_shown) and POST /temporal-self/now/use (a reader's

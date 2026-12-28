@@ -49,7 +49,7 @@ def write_chore_event(*, issue: int, verdict: str, day: str, occurred_at: dateti
         "day_id": day,
         "occurred_at": occurred_at.astimezone(timezone.utc) if occurred_at.tzinfo else occurred_at.replace(tzinfo=timezone.utc),
         "source_ref": source_ref(day, issue, verdict),
-        "subject_ref": SUBJECT_REF,
+        "subject_ref": f"chore:{int(issue)}",
         "label": label or f"{verdict} issue #{int(issue)}",
         "verdict": verdict,
         "payload": payload(
@@ -90,7 +90,7 @@ def write_letter_chore_event(*, day: str, verdict: str, occurred_at: datetime, f
     ref = event_id_[len(lc.EVENT_PREFIX):]
     return _store({
         "event_id": event_id_, "day_id": denver_day(at), "occurred_at": at, "source_ref": ref,
-        "subject_ref": lc.SUBJECT_REF, "label": lc.label(verdict, day), "verdict": verdict,
+        "subject_ref": f"letter_chore:{day}", "label": lc.label(verdict, day), "verdict": verdict,
         "payload": lc.payload(day=day, verdict=verdict, facts=facts),
     }, "letter_chore", what=f"letter={day}", writer=writer)
 

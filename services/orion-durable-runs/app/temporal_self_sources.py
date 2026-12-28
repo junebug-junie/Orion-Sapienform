@@ -895,7 +895,7 @@ FROM understanding_version v WHERE v.stored_at >= %(lo)s AND v.stored_at < %(hi)
     # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md, sections 9 & 10):
     # only metadata (when, which thread, how it ended, whether asked/wanted/concerned) — NEVER words from the sitting.
     SourceQuery("wonder_sitting", """
-SELECT s.sitting_id, s.kind, s.thread_id, s.queued_at, s.finished_at, s.outcome,
+SELECT s.sitting_id, s.kind, s.thread_id, s.queued_at, s.started_at, s.finished_at, s.outcome,
   (s.asked_id IS NOT NULL) AS asked_juniper,
   (s.made_want_id IS NOT NULL) AS made_want,
   (s.made_concern_id IS NOT NULL) AS made_concern

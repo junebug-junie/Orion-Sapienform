@@ -305,6 +305,12 @@ ArcKind = Literal[
     # Something Orion took up on purpose (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md). ADDITIVE on the frame and the arc
     # (forbid): deploy the frame's readers before orion-durable-runs folds the first one.
     "pursuit",
+    # Missing chronology arcs (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md, PR 2).
+    # ADDITIVE on the frame and the arc (extra="forbid"): deploy consumers before orion-durable-runs folds the first one.
+    "review",
+    "roam",
+    "carry",
+    "wonder",
 ]
 
 ArcStatus = Literal["open", "suspended", "closed"]

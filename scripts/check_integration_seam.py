@@ -577,6 +577,32 @@ def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
                         errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} has since ({since.isoformat()}) after until ({until.isoformat()}).")
                     elif (until - since).days > MAX_DEFERRED_DAYS_WITHOUT_ISSUE and not (isinstance(entry.get("issue"), int) and not isinstance(entry.get("issue"), bool) and entry["issue"] > 0):
                         errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} has waited {(until - since).days}d since {since.isoformat()} (> {MAX_DEFERRED_DAYS_WITHOUT_ISSUE}d); link a tracked GitHub issue: <number>.")
+    unproven_arcs = chron.get("unproven_arcs")
+    if unproven_arcs is not None:
+        if not isinstance(unproven_arcs, Mapping):
+            errs.append(f"{REGISTRY}: chronology.unproven_arcs must be a map.")
+        else:
+            active_arc_kinds = {str(v) for v in arcs_map.values()} | {"attention"}
+            for akind, entry in sorted(unproven_arcs.items()):
+                entry = entry if isinstance(entry, Mapping) else {}
+                if akind not in active_arc_kinds:
+                    errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} is not an active ArcKind in chronology.arcs.")
+                if not _reason(entry.get("why")):
+                    errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} needs a why.")
+                since = entry.get("since")
+                until = entry.get("until")
+                if type(since) is not date:
+                    errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} needs since: YYYY-MM-DD (unquoted).")
+                if type(until) is not date:
+                    errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} needs until: YYYY-MM-DD (unquoted).")
+                elif until < inp.today:
+                    errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} expired on {until.isoformat()}; verify live rows or renew until.")
+                if type(since) is date and type(until) is date:
+                    base_since = _base_chronology_since(inp.base_registry, "unproven_arcs", akind)
+                    if base_since is not None and since != base_since:
+                        errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} changed since from {base_since.isoformat()} to {since.isoformat()}; since is immutable once set.")
+                    if since > until:
+                        errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} has since ({since.isoformat()}) after until ({until.isoformat()}).")
     if inp.code_retired_kinds is not None:
         code_ret = set(inp.code_retired_kinds)
         for kind in sorted(retired - code_ret):
@@ -747,6 +773,16 @@ def new_exemptions(inp: Inputs) -> list[str]:
                         out[f"chronology.planned_promotions.{kind}"] = f"[-> {entry['target_arc']}{span}] {entry['why']}"
                     else:
                         out[f"chronology.planned_promotions.{kind}"] = str(entry)
+            unproven = chron.get("unproven_arcs")
+            if isinstance(unproven, Mapping):
+                for akind, entry in unproven.items():
+                    if isinstance(entry, Mapping) and {"until", "why"} <= set(entry):
+                        span = (f"since {entry['since']} -> until {entry['until']} ({(entry['until'] - entry['since']).days}d)"
+                                if isinstance(entry.get("since"), date) and isinstance(entry.get("until"), date)
+                                else f"until {entry['until']}")
+                        out[f"chronology.unproven_arcs.{akind}"] = f"[{span}] {entry['why']}"
+                    else:
+                        out[f"chronology.unproven_arcs.{akind}"] = str(entry)
         return out
 
     if inp.base_registry is None:

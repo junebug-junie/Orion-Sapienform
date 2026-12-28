@@ -95,6 +95,8 @@ ARC_SOURCE_TABLES = (
     # A pursuit's moments are its arc's evidence. ``pursuit:<id>`` is only that arc's subject: a pursuit act carries it as
     # object_ref, and listing it here would call each one linked and never used, when its use cannot be measured.
     "orion_pursuit_moment",
+    # Missing chronology arcs (spec 2026-12-27, PR 2): review, carry, wonder, and Expecting expectation_result rows.
+    "body_change_review_event", "grammar_acts", "hub", "mind_expectation_result", "orion_project_step", "wonder_sitting",
 )
 
 # Families with an explicit (non-direct) join path. Any other actor links only through a

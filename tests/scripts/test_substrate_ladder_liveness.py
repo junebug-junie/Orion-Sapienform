@@ -346,6 +346,44 @@ def test_expired_chronology_deferred_arc_and_planned_promotions_raise_warning():
     assert all("2026-12-27" in p.text and "2027-01-15" in p.text for p in expired.problems)
 
 
+def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issues():
+    reg = {
+        "chronology": {
+            "arcs": {"curiosity_run": "curiosity", "street_event": "street", "wonder_sitting": "wonder"},
+            "folded": {"gpu_wait": "constraint", "expectation_result": "expectation"},
+            "unproven_arcs": {
+                "wonder": {"since": date(2026, 12, 28), "until": date(2027, 2, 28), "why": "0 rows so far"},
+            },
+            "experience_only": {
+                "feeling_transition": {
+                    "category": "deferred_arc", "since": date(2026, 12, 27), "until": date(2027, 2, 1),
+                    "issue": 5625, "why": "issue #5625",
+                },
+            },
+        },
+    }
+    mm = {"retired_kinds": {"reverie_chain": {"last": date(2026, 11, 24), "why": "retired"}}}
+    arcs = [("attention", 10, _SEEN), ("curiosity", 5, _SEEN), ("street", 1, _SEEN)]
+    evs = [("gpu_wait", 50, _SEEN), ("expectation_result", 3, _SEEN)]
+    ok = ll.evaluate_chronology_liveness(arcs, evs, reg, mm, date(2026, 12, 28), open_issues={5625: True})
+    assert not ok.red and ok.waiting_arcs == (("wonder", "2027-02-28"),) and ok.live_arcs == 3 and ok.live_folded == 2
+    # Silent thin kind (street), silent folded kind, retired kind resurfacing, expired unproven arc, and closed issue all alert
+    bad = ll.evaluate_chronology_liveness(
+        [("attention", 10, _SEEN), ("curiosity", 5, _SEEN)],
+        [("gpu_wait", 50, _SEEN), ("reverie_chain", 1, _SEEN)],
+        reg, mm, date(2027, 3, 1), open_issues={5625: False},
+    )
+    assert sorted(bad.red_keys()) == [
+        "chronology_liveness:arc_silent:street",
+        "chronology_liveness:arc_silent:wonder",
+        "chronology_liveness:folded_silent:expectation_result",
+        "chronology_liveness:issue_closed:feeling_transition",
+        "chronology_liveness:retired_seen:reverie_chain",
+    ]
+    rep = ll.LadderReport(chronology_liveness=bad)
+    assert rep.severity() == "warning" and "Rule 10 live half" in rep.alert_message()
+
+
 def test_notify_forgets_an_organ_act_card_once_its_actor_is_off_the_list(tmp_path):
     cli = _load_cli()
     state = tmp_path / "s.json"
@@ -1182,7 +1220,7 @@ def test_the_report_runs_the_sight_unread_read(monkeypatch, unread):
     conn = SimpleNamespace(cursor=lambda: Cur(), set_session=lambda **kw: None, close=lambda: None)
     monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
     for name, value in (("read_freshness", ({}, [])), ("read_alarm_pe_absence", (None, [])), ("read_organ_acts", (None, [])),
-                        ("read_detection_rates", ([], []))):
+                        ("read_chronology_liveness", (None, [])), ("read_detection_rates", ([], []))):
         monkeypatch.setattr(cli, name, lambda *a, value=value: value)
     report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
     assert report.red_keys() == (["sight_unread"] if unread else []) and report.cannot_check == []

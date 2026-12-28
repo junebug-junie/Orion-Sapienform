@@ -83,6 +83,16 @@ def _what(arc: ArcSummaryV1) -> str:
         return f"strained ({causes})" if causes else "strained"
     if arc.kind == "binding" and arc.binding is not None:
         return f"binding: {binding_words(arc.binding, short=True)}"
+    if arc.kind == "review":
+        return f"PR review: {label}"
+    if arc.kind == "pursuit":
+        return f"pursuit: {label}"
+    if arc.kind == "roam":
+        return f"car roam: {label}"
+    if arc.kind == "carry":
+        return f"carried work: {label}"
+    if arc.kind == "wonder":
+        return f"wonder sitting: {label}"
     return f"{arc.kind}: {label}"
 
 
@@ -143,11 +153,18 @@ def project_recent_arcs(
     n = max(1, min(int(limit), MAX_LIMIT))
     tz = ZoneInfo(tz_name)
     dreams = [a for a in closed if a.kind == "reverie"]
-    # Street arcs (passers-by) are about the outside world: only the latest one may take a line, so
-    # a busy walkway never pushes Orion's own arcs out of the block.
+    # Street arcs (passers-by) and busy review/carry bursts: only the latest one of each may take a line,
+    # so a busy walkway, 19 PR reviews, or a stretch of chores never pushes Orion's other arcs out of the block.
     latest_street = next((a for a in closed if a.kind == "street"), None)
-    others = [a for a in closed if a.kind != "reverie" and (a.kind != "street" or a is latest_street)][
-        : n - 1 if dreams else n]
+    latest_review = next((a for a in closed if a.kind == "review"), None)
+    latest_carry = next((a for a in closed if a.kind == "carry"), None)
+    others = [
+        a for a in closed
+        if a.kind != "reverie"
+        and (a.kind != "street" or a is latest_street)
+        and (a.kind != "review" or a is latest_review)
+        and (a.kind != "carry" or a is latest_carry)
+    ][: n - 1 if dreams else n]
     # (line, cited arc, sort key) -- the daydream line sits where its latest daydream ended
     rows = [(_line(a, tz), a, as_utc(a.ended_at)) for a in others]
     if dreams:

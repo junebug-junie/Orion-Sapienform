@@ -538,48 +538,57 @@ exempt_channels:
 #                       and host cron check_substrate_ladder_liveness.py); deferrals >90 days from since require issue: N.
 #                       any why quoting a count/rate MUST carry as_of: YYYY-MM-DD.
 #   planned_promotions  optional map of folded kinds slated to promote to an arc: kind -> {target_arc, since, until, why}
+#   unproven_arcs       optional map of active ArcKinds with no live temporal_self_arc rows yet: kind -> {since, until, why}
 chronology:
   arcs:
     arousal_transition: strain
     attention_loop_raised: concern
     attention_loop_verdict: concern
     body_binding: binding
+    body_change_review: review
     chat_turn: conversation
+    chore: carry
     curiosity_run: curiosity
     dream_cycle: sleep
+    embodied_action: roam
+    embodied_roam: roam
     faculty_status_changed: faculty
     field_dominance_run: interoception
+    intention_close: carry
+    letter_chore: carry
     office_session: company
     presence_transition: company
+    project_step: carry
     pursuit_moment: pursuit
     retro_look: play
     retro_play: play
     street_event: street
     visual_run: imagery
+    wonder_sitting: wonder
   folded:
     action_outcome: expectation
     attention_row: context
     consolidation_window_close: context
     dream_hypothesis: expectation
-    embodied_action: context
     embodied_body_event: context
-    embodied_roam: context
+    expectation_result: expectation
     gpu_wait: constraint
     memory_episode: context
     metacog_observation: context
     vision_percept: context
     visual_deferral: constraint
-  planned_promotions:
-    embodied_roam: {target_arc: roam, since: 2026-12-27, until: 2027-01-15, why: "currently buffered as context in arcs._fold_event; promoted to a roam arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+  unproven_arcs:
+    carry: {since: 2026-12-28, until: 2027-01-15, why: "newly promoted in PR 2; waiting for first post-deploy intention_close, project_step, chore, or letter_chore arc"}
+    pursuit: {since: 2026-12-28, until: 2027-01-15, why: "newly promoted in PR #6007; waiting for first post-deploy pursuit_moment arc"}
+    review: {since: 2026-12-28, until: 2027-01-15, why: "newly promoted in PR 2; waiting for first post-deploy body_change_review arc"}
+    roam: {since: 2026-12-28, until: 2027-01-15, why: "newly promoted in PR 2; waiting for first post-deploy embodied_roam or Orion embodied_action arc"}
+    wonder: {since: 2026-12-28, until: 2027-02-28, why: "newly promoted in PR 2; 0 wonder_sitting rows live so far (matches unproven_acts.durable.wonder)"}
   experience_only:
-    body_change_review: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to per-PR review arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
     camera_answer: {category: point_receipt, why: "single still-frame answer to a Prime camera question, not a stretch"}
     camera_switch: {category: point_receipt, why: "single on/off toggle of a camera by Juniper"}
     choice_sitting: {category: standing_state, why: "single sitting choice feeding Habits (Personality); downstream of Sleep, not a daily arc"}
-    chore: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
     day_letter: {category: point_receipt, why: "receipt that the daily letter was written; the letter summarizes the chronology"}
     dream_day: {category: point_receipt, why: "nightly day-dream summary receipt; the sleep cycle itself already makes a sleep arc"}
-    expectation_result: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "folded into chronology resolved expectations in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
     experiment_result: {category: point_receipt, why: "single finished randomised experiment result summary"}
     exploration_finding: {category: point_receipt, why: "background explorer lookup item placed on Prime's agenda"}
     feeling_transition: {category: deferred_arc, since: 2026-12-27, until: 2027-02-01, issue: 5625, why: "lasting spell candidate, deferred until provisional hand-set constants settle (issue #5625)"}
@@ -587,15 +596,12 @@ chronology:
     goal_episode: {category: point_receipt, why: "single field-goal verdict record; not a stretch of activity"}
     hub_browse: {category: high_frequency, why: "high-frequency Hub page pings; reaches chronology only when winning broadcast attention ticks"}
     integration_measure: {category: point_receipt, why: "weekly whole-mind integration census number"}
-    intention_close: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
-    letter_chore: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
     name_correction: {category: point_receipt, why: "single face-name correction by Juniper"}
     name_told: {category: point_receipt, why: "single camera face-name carried into a turn"}
-    orion_want: {category: standing_state, why: "long-lived commitment with its own multi-week story (dig want); daily work does not make pursuit or carry arcs yet (planned in PR 2, docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    orion_want: {category: standing_state, why: "long-lived commitment with its own multi-week story (dig want); daily work makes pursuit and carry arcs"}
     personality_choice: {category: standing_state, why: "folded Prime choice in Habits (Personality); downstream of Sleep, not a daily arc"}
     prediction_surprise: {category: telemetry, as_of: 2026-12-26, why: "high-volume sensor forecast surprisals (~560/day); belongs in Now and Inner Sky, not daily arcs"}
-    prime_thought: {category: point_receipt, why: "brief between-conversation wake pulse; covered by Prime's own daily letter section, while launched curiosity and imagery runs make arcs today (other launched work planned in PR 2)"}
-    project_step: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, why: "promoted to carry arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}
+    prime_thought: {category: point_receipt, why: "brief between-conversation wake pulse; covered by Prime's own daily letter section, while launched work makes curiosity, imagery, pursuit, and carry arcs"}
     reading_turn: {category: high_frequency, as_of: 2026-12-26, why: "high-frequency background grazing (~60/day); kept in Now and daily organ roundup"}
     replica_thought: {category: point_receipt, why: "single curiosity-replica thought or answer; bounded runs already make curiosity arcs"}
     rest_transition: {category: point_receipt, why: "per-host (circe/hecate) rest or wake transition, not whole-body sleep"}
@@ -603,4 +609,3 @@ chronology:
     rhythm_measure: {category: point_receipt, why: "daily clock-rate census receipt"}
     room_arrival: {category: point_receipt, why: "debounced arrival point event; the room stay itself already makes a company arc"}
     understanding_version: {category: standing_state, why: "standing picture revision in Understanding (Mind design Rule 10: no second list in Temporal Self)"}
-    wonder_sitting: {category: deferred_arc, since: 2026-12-27, until: 2027-01-15, as_of: 2026-12-27, why: "0 rows live so far (W1 merged in PR #5994 on 2026-12-27, matches unproven_acts.durable.wonder); promoted to wonder arc in PR 2 (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md)"}

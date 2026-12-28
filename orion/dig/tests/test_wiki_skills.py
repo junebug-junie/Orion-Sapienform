@@ -284,3 +284,36 @@ def test_a_search_still_finds_an_archived_skill_and_opening_it_brings_it_back(wo
     out = run(capsys, "wiki", "find", "picture")[1]
     assert "looked in 1 page, 1 of them skill" in out and "ARCHIVED" in out
     assert "restored from archived" in run(capsys, "wiki", "small-picture")[1] and "small-picture" in run(capsys, "wiki")[1]
+
+
+def test_nested_skill_page_works_with_refs_worked_and_outside_content_marks(world, capsys, monkeypatch, marks):
+    from orion.harness import working_notes
+
+    nested = "skills/how-to-paint"
+    as_turn(monkeypatch, "t-out")
+    marks["t-out"] = True
+    code, out, err = run(capsys, "wiki", "skill", nested, FOR, STEPS)
+    assert code == 0, err
+    assert pursuit.look_in_sandbox(f"page:{nested}@1") == (f"page:{nested}@1", "there")
+    assert wiki.names_skill(f"page:{nested}@1")
+
+    as_turn(monkeypatch, "t-reader")
+    code, out, err = run(capsys, "wiki", nested)
+    assert code == 0, err
+    assert f"MARKED PAGE {nested}@1" in out
+    assert f"page:{nested}@1" in working_notes._marked_words(out)
+    assert working_notes._SHOWN_MARK.fullmatch(f"page:{nested}@1")
+
+    # Unchecked nested skill page mark is also caught by working_notes.
+    unchecked_line = f"UNCHECKED PAGE {nested}@2: unknown."
+    assert f"unchecked_page:{nested}@2" in working_notes._marked_words(unchecked_line)
+    assert working_notes._SHOWN_MARK.fullmatch(f"unchecked_page:{nested}@2")
+
+    # Traversal and reserved folders are rejected by names_skill and _versions.
+    assert not wiki.names_skill("page:../skills/how-to-paint@1")
+    assert not wiki.names_skill("page:pending/how-to-paint@1")
+    assert wiki._versions(world / "home" / "wiki", "../skills/how-to-paint") == []
+    assert wiki._versions(world / "home" / "wiki", "pending/how-to-paint") == []
+
+    code, out, err = run(capsys, "wiki", "worked", nested)
+    assert code == 0 and f"page:{nested}@1 worked" in out

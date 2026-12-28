@@ -460,3 +460,115 @@ def test_shelf_readers_never_write_opens_or_status_and_list_omits_bodies(world, 
     assert BODY in v1["body"] and v1["version"] == 1
     assert not opens_path(world).exists()
     assert not (wiki_dir(world) / ".status.jsonl").exists()
+
+
+def test_nested_folders_write_list_open_history_links_find_archive_and_guards(world, capsys, tmp_path):
+    from datetime import datetime, timezone
+    from orion.dig import wiki as wiki_mod
+
+    nested = "emergence-case-studies/grader-runs"
+    deep = "notes/2026/dec/room-sketch"
+
+    # Write v1 and v2 into nested folders (including 4-segment depth).
+    code, out, err = run(capsys, "wiki", "write", nested, "Grader Runs", "Notes linking [[notes/2026/dec/room-sketch]] and [[missing/ref]].")
+    assert code == 0, err
+    assert (wiki_dir(world) / "emergence-case-studies" / "grader-runs.md").is_file()
+    assert (wiki_dir(world) / "emergence-case-studies" / "grader-runs.v1.md").is_file()
+
+    code, out, err = run(capsys, "wiki", "write", nested, "Grader Runs v2", "Updated notes linking [[notes/2026/dec/room-sketch]] and [[missing/ref]].")
+    assert code == 0, err
+    assert (wiki_dir(world) / "emergence-case-studies" / "grader-runs.v2.md").is_file()
+
+    code, out, err = run(capsys, "wiki", "write", deep, "Room Sketch", "Deeply nested note.")
+    assert code == 0, err
+
+    # Full list shows both nested paths; dig result JSON stem has no '/' so out.write() succeeds.
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert nested in out and deep in out
+
+    # Folder listing works with or without trailing slash, and never writes .opens.jsonl.
+    assert not opens_path(world).exists()
+    code, out, err = run(capsys, "wiki", "emergence-case-studies/")
+    assert code == 0, err
+    assert nested in out and deep not in out
+    code, out, err = run(capsys, "wiki", "emergence-case-studies")
+    assert code == 0, err
+    assert nested in out and deep not in out
+    assert not opens_path(world).exists()
+
+    # Opening nested page prints body, resolves existing nested link, flags missing nested link, logs open.
+    code, out, err = run(capsys, "wiki", nested)
+    assert code == 0, err
+    assert "Updated notes linking" in out
+    assert "missing: missing/ref" in out
+    assert "notes/2026/dec/room-sketch" not in out.split("missing:", 1)[-1]
+    assert opens_path(world).is_file()
+    assert json.loads(opens_path(world).read_text(encoding="utf-8").splitlines()[-1])["slug"] == nested
+
+    # History works on nested page and version 1.
+    code, out, err = run(capsys, "wiki", "history", nested)
+    assert code == 0 and "v1" in out and "v2" in out
+    code, out, err = run(capsys, "wiki", "history", nested, "1")
+    assert code == 0 and "Notes linking" in out
+
+    # Find matches words in folder names too.
+    code, out, err = run(capsys, "wiki", "find", "emergence")
+    assert code == 0 and nested in out
+
+    # Archive and restore work on nested slugs.
+    future = datetime(2027, 6, 1, tzinfo=timezone.utc)
+    res = wiki_mod.archive_unused(now=future, days=30)
+    assert nested in res["archived_slugs"] and deep in res["archived_slugs"]
+    code, out, err = run(capsys, "wiki", "emergence-case-studies/")
+    assert code == 0 and "no active wiki pages in emergence-case-studies/" in out
+    code, out, err = run(capsys, "wiki", "--include-archived", "emergence-case-studies/")
+    assert code == 0 and nested in out and "ARCHIVED" in out
+    code, out, err = run(capsys, "wiki", nested)
+    assert code == 0 and "restored from archived to draft" in out
+
+    # Personal-terms hit inside a folder segment is refused.
+    code, out, err = run(capsys, "wiki", "write", f"{SECRET}-folder/page", "T", "Body.")
+    assert code != 0 and "personal-terms hit in slug" in (out + err)
+
+    # Reserved folders, bad segments, traversal, and depth > 4 are refused.
+    for bad in ("pending/x", "a/versions/x", "write/x", "a/b/c/d/e", "/a/b", "a/b/", "a//b", "a/../b", "a/Bad"):
+        code, _, _ = run(capsys, "wiki", "write", bad, "T", "Body.")
+        assert code != 0, bad
+
+    # Hand-moved page into a folder is discovered under its disk path even if metadata header has old slug.
+    moved_dir = wiki_dir(world) / "moved-notes"
+    moved_dir.mkdir(parents=True, exist_ok=True)
+    (moved_dir / "hand-placed.md").write_text(
+        f"wiki:old-flat-slug v1 turn:{TURN} written:2026-12-28T01:00:00Z\nHand Placed\nBody moved by hand.\n",
+        encoding="utf-8",
+    )
+    listing = wiki_mod.shelf_list()
+    slugs = [p["slug"] for p in listing["pages"]]
+    assert "moved-notes/hand-placed" in slugs
+    assert "moved-notes" in listing["folders"]
+    assert wiki_mod.shelf_page("moved-notes/hand-placed")["body"] == "Body moved by hand."
+
+    # Symlinked folder inside wiki/ is ignored on list and refused on open/write.
+    outside_dir = tmp_path / "outside-folder"
+    outside_dir.mkdir()
+    (outside_dir / "leak.md").write_text(
+        f"wiki:sym/leak v1 turn:{TURN} written:2026-12-28T01:00:00Z\nLeak\nOutside.\n",
+        encoding="utf-8",
+    )
+    (wiki_dir(world) / "sym").symlink_to(outside_dir)
+    assert "sym/leak" not in [p["slug"] for p in wiki_mod.shelf_list()["pages"]]
+    assert run(capsys, "wiki", "sym/leak")[0] != 0
+    assert run(capsys, "wiki", "write", "sym/new-page", "T", "Body.")[0] != 0
+
+    # Folder forms still respect kill-switch and turn-id guard before touching disk or folder validation.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv("ORION_TURN_CORRELATION_ID", raising=False)
+        for argv in (["wiki", "emergence-case-studies/"], ["wiki", "emergence-case-studies"], ["wiki", "--include-archived", "emergence-case-studies/"]):
+            code, _, err = run(capsys, *argv)
+            assert code != 0 and "ORION_TURN_CORRELATION_ID" in err, argv
+        mp.setenv("ORION_TURN_CORRELATION_ID", TURN)
+        mp.setenv("ORION_DIG_WIKI_ENABLED", "0")
+        for argv in (["wiki", "emergence-case-studies/"], ["wiki", "emergence-case-studies"], ["wiki", "--include-archived", "emergence-case-studies/"]):
+            code, _, err = run(capsys, *argv)
+            assert code != 0 and "ORION_DIG_WIKI_ENABLED" in err, argv

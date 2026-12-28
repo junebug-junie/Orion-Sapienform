@@ -149,3 +149,58 @@ test("stale async responses from rapid clicks cannot overwrite the newer page or
   assert.match(detail.textContent, /Body B/);
   assert.doesNotMatch(detail.textContent, /Body A/);
 });
+
+test("nested folders group in the list and keep slashes unescaped in API URLs", async () => {
+  const status = el("span"), list = el("div"), detail = el("div"), toggle = el("button");
+  const urls = [];
+  const nestedSlug = "emergence-case-studies/grader-runs";
+  const answers = {
+    "/api/wiki": {
+      ok: true,
+      folders: ["emergence-case-studies"],
+      pages: [
+        { slug: nestedSlug, folder: "emergence-case-studies", title: "Grader Runs", version: 2, updated_at: "2026-12-28T05:00:00Z", archived: false, stale: false, opens: 1 },
+        { slug: "cats", folder: "", title: "Cats", version: 1, updated_at: "2026-12-27T01:00:00Z", archived: false, stale: false, opens: 2 },
+      ],
+    },
+    "/api/wiki/emergence-case-studies/grader-runs": {
+      ok: true, slug: nestedSlug, folder: "emergence-case-studies", title: "Grader Runs", version: 2,
+      updated_at: "2026-12-28T05:00:00Z", archived: false, stale: false, opens: 1,
+      body: "Current nested body.", links: [], missing: [],
+      versions: [{ version: 1, written_at: "2026-12-28T04:00:00Z", bytes: 40 }, { version: 2, written_at: "2026-12-28T05:00:00Z", bytes: 50 }],
+    },
+    "/api/wiki/emergence-case-studies/grader-runs/versions/1": {
+      ok: true, slug: nestedSlug, folder: "emergence-case-studies", title: "Grader Runs v1", version: 1,
+      updated_at: "2026-12-28T04:00:00Z", body: "Nested v1 body.", links: [], missing: [],
+    },
+  };
+  const doc = {
+    hidden: false,
+    createElement: el,
+    getElementById: function (id) {
+      return { wikiStatus: status, wikiList: list, wikiDetail: detail, wikiShowArchived: toggle }[id] || null;
+    },
+  };
+  const fetcher = async function (url) {
+    urls.push(url);
+    const data = answers[url];
+    return data ? { ok: true, status: 200, json: async function () { return data; } } : { ok: false, status: 404 };
+  };
+
+  wiki.mount(doc, fetcher, function () { return 0; });
+  await tick();
+
+  assert.ok(find(list, "data-wiki-folder", ""));
+  assert.ok(find(list, "data-wiki-folder", "emergence-case-studies"));
+  assert.ok(find(list, "data-wiki-slug", nestedSlug));
+  assert.ok(urls.includes("/api/wiki/emergence-case-studies/grader-runs"));
+  assert.equal(urls.some(function (u) { return u.includes("%2F"); }), false);
+  assert.match(detail.textContent, /emergence-case-studies\//);
+  assert.match(detail.textContent, /Current nested body\./);
+
+  const v1Btn = find(detail, "data-wiki-version", "1");
+  v1Btn.handlers.click();
+  await tick();
+  assert.ok(urls.includes("/api/wiki/emergence-case-studies/grader-runs/versions/1"));
+  assert.match(detail.textContent, /Nested v1 body\./);
+});

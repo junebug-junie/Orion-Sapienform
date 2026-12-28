@@ -111,11 +111,12 @@ _BASH_FETCH = re.compile(
 # What `dig pursue` prints on a pursuit's trail with words that followed outside content, and writes first in its saved file
 # (orion/pursuit/trail.py MARKED_TRAIL). Any tool can bring it in: the command, Read, cat.
 _MARKED_TRAIL = re.compile(r"MARKED TRAIL (pursuit_[0-9a-f]{12})")
+_WIKI_SLUG = r"[a-z0-9][a-z0-9-]{0,62}(?:/[a-z0-9][a-z0-9-]{0,62}){0,3}"
 # The same for a skill page (orion/dig/wiki.py MARKED_PAGE).
-_MARKED_PAGE = re.compile(r"MARKED PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
+_MARKED_PAGE = re.compile(rf"MARKED PAGE ({_WIKI_SLUG}@\d+)")
 # A page nobody could judge, which Orion asked to read all the same (UNCHECKED_PAGE there). It counts too, under a name of its own: a reader of
 # the turn's record can tell "nobody knew" from "it was outside content".
-_UNCHECKED_PAGE = re.compile(r"UNCHECKED PAGE ([a-z0-9][a-z0-9-]{0,62}@\d+)")
+_UNCHECKED_PAGE = re.compile(rf"UNCHECKED PAGE ({_WIKI_SLUG}@\d+)")
 
 
 def _marked_words(text: str) -> set[str]:
@@ -124,7 +125,7 @@ def _marked_words(text: str) -> set[str]:
 
 
 # A dig says here that it printed a mark. The result a turn sees can be cut (`dig ... | tail`), and then the mark in it is gone.
-_SHOWN_MARK = re.compile(r"trail:pursuit_[0-9a-f]{12}|(?:unchecked_)?page:[a-z0-9][a-z0-9-]{0,62}@\d+")
+_SHOWN_MARK = re.compile(rf"trail:pursuit_[0-9a-f]{{12}}|(?:unchecked_)?page:{_WIKI_SLUG}@\d+")
 
 
 SHOWN_MARKS_KEEP_SEC = 7 * 86400.0

@@ -394,3 +394,68 @@ def test_one_bad_file_holds_or_is_skipped_alone(tmp_path, monkeypatch, caplog, s
     else:
         assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
         assert any("wiki_guard_file_skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_nested_wiki_folder_pages_and_versions_block_in_mesh_edge(tmp_path, monkeypatch):
+    home = tmp_path / "fcc"
+    nested_dir = home / "wiki" / "emergence-case-studies"
+    nested_dir.mkdir(parents=True)
+    nested_old = "The earlier nested draft sentence about cedar floorboards stays private."
+    nested_cur = "The current nested draft sentence about copper kettle steam stays private."
+    (nested_dir / "grader-runs.v1.md").write_text(
+        f"wiki:emergence-case-studies/grader-runs v1 turn:t written:2026-12-28T01:00:00Z\nOld\n{nested_old}\n",
+        encoding="utf-8",
+    )
+    (nested_dir / "grader-runs.md").write_text(
+        f"wiki:emergence-case-studies/grader-runs v2 turn:t written:2026-12-28T02:00:00Z\nCur\n{nested_cur}\n",
+        encoding="utf-8",
+    )
+    guard = _guard_with_wiki(monkeypatch, home)
+    with pytest.raises(MeshEdgeLeak) as exc_cur:
+        guard.check(f"Quote: {nested_cur}", surface="github")
+    assert any(h.source == "wiki:emergence-case-studies/grader-runs" for h in exc_cur.value.hits)
+    with pytest.raises(MeshEdgeLeak) as exc_old:
+        guard.check(f"Quote: {nested_old}", surface="github")
+    assert any(h.source == "wiki:emergence-case-studies/grader-runs:v1" for h in exc_old.value.hits)
+
+
+@pytest.mark.parametrize("service", ["hub", "host-session"])
+def test_unreadable_or_symlinked_nested_folder_holds_or_skips_in_mesh_edge(tmp_path, monkeypatch, caplog, service):
+    home = _wiki(tmp_path)
+    nested = home / "wiki" / "locked-notes"
+    nested.mkdir()
+    (nested / "a.md").write_text("wiki:locked-notes/a v1 turn:t written:2026-12-28T01:00:00Z\nA\nPrivate nested text.\n", encoding="utf-8")
+    monkeypatch.setenv("SERVICE_NAME", service)
+    nested.chmod(0o000)
+    try:
+        with caplog.at_level(logging.WARNING, logger="orion.dig.wiki"):
+            if service == "hub":
+                with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+                    _guard_with_wiki(monkeypatch, home)
+            else:
+                assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
+                assert any("wiki_guard_dir_skipped" in r.getMessage() for r in caplog.records)
+    finally:
+        nested.chmod(0o755)
+
+    # Symlinked nested folder holds on hub and logs wiki_guard_dir_skipped on host-session.
+    caplog.clear()
+    outside = tmp_path / "outside-dir"
+    outside.mkdir()
+    (home / "wiki" / "sym-notes").symlink_to(outside)
+    with caplog.at_level(logging.WARNING, logger="orion.dig.wiki"):
+        if service == "hub":
+            with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+                _guard_with_wiki(monkeypatch, home)
+        else:
+            assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
+            assert any("wiki_guard_dir_skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_broken_symlink_at_wiki_root_holds_on_hub(tmp_path, monkeypatch):
+    home = tmp_path / "fcc"
+    home.mkdir()
+    (home / "wiki").symlink_to(tmp_path / "does-not-exist")
+    monkeypatch.setenv("SERVICE_NAME", "hub")
+    with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+        _guard_with_wiki(monkeypatch, home)

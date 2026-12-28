@@ -333,7 +333,11 @@ def test_expired_chronology_deferred_arc_and_planned_promotions_raise_warning():
             "embodied_roam": {"target_arc": "roam", "since": date(2026, 12, 27), "until": date(2027, 1, 15), "why": "PR 2"},
         },
     }
-    assert not ll.evaluate_organ_acts(_LIVE, organs, date(2027, 1, 15)).red
+    ok = ll.evaluate_organ_acts(_LIVE, organs, date(2027, 1, 15))
+    assert not ok.red
+    assert "chronology deferred:" in ok.summary()
+    assert "body_change_review (since 2026-12-27, until 2027-01-15, 19d)" in ok.summary()
+    assert "embodied_roam (since 2026-12-27, until 2027-01-15, 19d)" in ok.summary()
     expired = ll.evaluate_organ_acts(_LIVE, organs, date(2027, 1, 16))
     assert expired.red_keys() == [
         "organ_acts:chronology_expired:body_change_review",

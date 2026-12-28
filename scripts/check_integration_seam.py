@@ -470,6 +470,21 @@ def _check_organ_colors(organs: Mapping[str, Any], colors: Mapping[str, str]) ->
     return errs
 
 
+def _base_chronology_since(base_registry: Optional[Mapping[str, Any]], section: str, kind: str) -> Optional[date]:
+    if not isinstance(base_registry, Mapping):
+        return None
+    chron = base_registry.get("chronology")
+    if not isinstance(chron, Mapping):
+        return None
+    bucket = chron.get(section)
+    if not isinstance(bucket, Mapping):
+        return None
+    entry = bucket.get(kind)
+    if isinstance(entry, Mapping) and type(entry.get("since")) is date:
+        return entry["since"]
+    return None
+
+
 def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
     """Rule 10: every active TemporalSourceKind declares its chronology disposition in organs.yaml."""
     chron = reg.get("chronology")
@@ -526,6 +541,9 @@ def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
             elif until < inp.today:
                 errs.append(f"chronology.experience_only.{kind} in {REGISTRY} deferred_arc expired on {until.isoformat()}; promote it, reclassify it, or review and renew until.")
             if type(since) is date and type(until) is date:
+                base_since = _base_chronology_since(inp.base_registry, "experience_only", kind)
+                if base_since is not None and since != base_since:
+                    errs.append(f"chronology.experience_only.{kind} in {REGISTRY} changed since from {base_since.isoformat()} to {since.isoformat()}; since is immutable once set (renew until, never reset since).")
                 if since > until:
                     errs.append(f"chronology.experience_only.{kind} in {REGISTRY} has since ({since.isoformat()}) after until ({until.isoformat()}).")
                 elif (until - since).days > MAX_DEFERRED_DAYS_WITHOUT_ISSUE and not (isinstance(entry.get("issue"), int) and not isinstance(entry.get("issue"), bool) and entry["issue"] > 0):
@@ -552,6 +570,9 @@ def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
                 elif until < inp.today:
                     errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} expired on {until.isoformat()}; promote it, remove it, or renew until.")
                 if type(since) is date and type(until) is date:
+                    base_since = _base_chronology_since(inp.base_registry, "planned_promotions", kind)
+                    if base_since is not None and since != base_since:
+                        errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} changed since from {base_since.isoformat()} to {since.isoformat()}; since is immutable once set (renew until, never reset since).")
                     if since > until:
                         errs.append(f"chronology.planned_promotions.{kind} in {REGISTRY} has since ({since.isoformat()}) after until ({until.isoformat()}).")
                     elif (until - since).days > MAX_DEFERRED_DAYS_WITHOUT_ISSUE and not (isinstance(entry.get("issue"), int) and not isinstance(entry.get("issue"), bool) and entry["issue"] > 0):

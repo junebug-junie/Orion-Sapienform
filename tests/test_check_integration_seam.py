@@ -478,6 +478,20 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
     fresh = seam.new_exemptions(planted(real, base_registry=base))
     assert any(line.startswith("chronology.experience_only.reading_turn: [high_frequency as_of 2026-12-26]") for line in fresh)
     assert any(line.startswith("chronology.planned_promotions.embodied_roam: [-> roam since 2026-12-27 -> until 2027-01-15 (19d)]") for line in fresh)
+    # Changing since against the merge base is refused by Rule 10 (prevents resetting cumulative age)
+    inp_reset = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
+                        folded_source_kinds=dict(real.folded_source_kinds),
+                        experience_only_kinds=list(real.experience_only_kinds),
+                        retired_kinds=list(real.retired_kinds),
+                        code_retired_kinds=list(real.code_retired_kinds),
+                        source_query_kinds=list(real.source_query_kinds),
+                        base_registry=copy.deepcopy(real.registry),
+                        today=date(2026, 12, 28))
+    inp_reset.registry["chronology"]["experience_only"]["body_change_review"]["since"] = date(2026, 12, 28)
+    inp_reset.registry["chronology"]["planned_promotions"]["embodied_roam"]["since"] = date(2026, 12, 28)
+    errs_reset = seam.check(inp_reset)
+    assert any("body_change_review" in e and "changed since from 2026-12-27 to 2026-12-28" in e for e in errs_reset)
+    assert any("embodied_roam" in e and "changed since from 2026-12-27 to 2026-12-28" in e for e in errs_reset)
 
 
 def test_rule11_body_atlas_declared_services_exist_as_folders_or_compose_services(real, tmp_path):

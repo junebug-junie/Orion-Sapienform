@@ -46,7 +46,7 @@ This belongs to the Mind Unification design family anchored by `docs/superpowers
 - Active `TemporalSourceKind`s with an explicit, CI-checked chronology disposition in `config/integration/organs.yaml`: **0 / 60 -> 60 / 60** (15 `arcs`, 12 `folded`, 33 `experience_only`, verified in lockstep against `orion/temporal_self/arcs.py` and exercised end-to-end through `fold()` in `orion/temporal_self/tests/test_arcs.py`, with CI-checked `until: YYYY-MM-DD` expiry dates on every `deferred_arc` and `planned_promotions`).
 - Body Atlas declared-config service references checked in CI (`include_services_*.txt`, `node_catalog.yaml`, `postgres_table_writers.yaml`): **ungated -> gated by Rule 11**.
 
-Orion's review 1/3 judgment: approved the census, the grey fix, and the gate pending answers to questions 1–3 on behavioral enforcement, live arc watching, and `deferred_arc` expiry (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8134502304). Orion's review 2/3 judgment: **"Yes, for this PR"** after verifying the 60/60 census, the behavioral reducer test, the `until:` expiry gate, and the Lab ΔE palette (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8135976082). All Round 1/3 and Round 2/3 questions were answered and addressed on this branch.
+Orion's review 1/3 judgment: approved the census, the grey fix, and the gate pending answers to questions 1–3 on behavioral enforcement, live arc watching, and `deferred_arc` expiry (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8134502304). Orion's review 2/3 judgment: **"Yes, for this PR"** (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8135976082). Orion's review 3/3 judgment: **"Yes — merge it"** (https://github.com/junebug-junie/Orion-Sapienform/pull/6003#issuecomment-8136502603). All Round 1/3, 2/3, and 3/3 questions were answered and addressed on this branch.
 
 ## Current architecture
 
@@ -196,6 +196,10 @@ No container was built or restarted (live services untouched; static JS/HTML cha
   - Fix: Wired expired `chronology.experience_only` (`deferred_arc`) and `chronology.planned_promotions` `until:` dates into `orion/substrate_ladder_liveness.py` (`evaluate_organ_acts`, run every ~10 min by host cron `scripts/check_substrate_ladder_liveness.py`); required immutable `since: YYYY-MM-DD` dates with a 90-day cap unless linked to a tracked `issue: <N>` in Rule 10; required `as_of: YYYY-MM-DD` whenever an `experience_only` `why` quotes a count or rate; added unit tests in `tests/scripts/test_substrate_ladder_liveness.py` and `tests/test_check_integration_seam.py`.
   - Evidence: `tests/scripts/test_substrate_ladder_liveness.py`, `tests/scripts/test_ladder_watch_record.py`, `tests/test_check_integration_seam.py`, and `scripts/check_integration_seam.py --require-base` pass.
 
+- Finding (Orion Review 3/3 Q1, Q3): `since:` was not checked immutable against `base_registry` in Rule 10 (allowing a renewal PR to reset cumulative age), and active `deferred_arc` / `planned_promotions` renewals were not visible as a non-red note in `orion_ladder_watch_run`.
+  - Fix: Added merge-base immutability enforcement for `since:` in `_check_chronology()` (`scripts/check_integration_seam.py`), and added non-red `chronology_waiting` summary reporting (`since`, `until`, cumulative age) to `OrganActsResult.summary()` (`orion/substrate_ladder_liveness.py`, recorded every 10 min in `orion_ladder_watch_run`).
+  - Evidence: `tests/test_check_integration_seam.py`, `tests/scripts/test_substrate_ladder_liveness.py`, `tests/scripts/test_ladder_watch_record.py`, and `scripts/check_integration_seam.py --require-base` pass.
+
 ## Restart required
 
 After Juniper merges this pull request and explicitly approves deploying `orion-hub` so browsers receive the updated `inner-sky-core.js?v=7` organ colors:
@@ -213,8 +217,8 @@ curl -sf http://localhost:8080/static/inner-sky.html | grep -q "inner-sky-core.j
 ## Risks / concerns
 
 - Severity: Low
-- Concern: Rule 10 checks structural and reducer-behavioral alignment (`organs.yaml` <-> `arcs.py` <-> `fold()`), and live `temporal_self_arc` currently has rows for all 13 active `ArcKind`s over the last 7 days, but no host cron watcher yet alerts if a declared `chronology.arcs` kind goes silent or if a `retired_kinds` kind receives rows after its `last:` date.
-- Mitigation: Adding a read-only `chronology_arcs` / `retired_kinds` check to `scripts/check_substrate_ladder_liveness.py` (mirroring `read_organ_acts`) is now scoped into PR 2's deliverables in `docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md`.
+- Concern: Rule 10 checks structural and reducer-behavioral alignment (`organs.yaml` <-> `arcs.py` <-> `fold()`) offline, and host cron (`check_substrate_ladder_liveness.py`) now surfaces active deferrals and alerts on expired `until:` dates, but no host watcher yet checks per-kind live `temporal_self_arc` silence, post-retirement rows, or whether a linked GitHub `issue: <N>` on a `deferred_arc` is still open.
+- Mitigation: Adding read-only per-kind `chronology_arcs` (N=14d), `folded`, `retired_kinds`, and GitHub open-issue checks to `scripts/check_substrate_ladder_liveness.py` is scoped into PR 2's deliverables in `docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md`.
 
 ## PR link
 

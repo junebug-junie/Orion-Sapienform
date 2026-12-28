@@ -407,6 +407,7 @@ class OrganActsResult:
     waiting: tuple[tuple[str, str], ...] = ()  # (actor, until): claimed, no row yet, still inside its date
     arrived: tuple[str, ...] = ()  # listed as unproven and has rows now: a note, never a card (nothing is wrong)
     owing: tuple[str, ...] = ()  # organs with owed_acts: what they choose is not in grammar_acts at all
+    chronology_waiting: tuple[tuple[str, str, str, int], ...] = ()  # (kind, since, until, age_days): non-red visibility in orion_ladder_watch_run
 
     @property
     def red(self) -> bool:
@@ -420,7 +421,13 @@ class OrganActsResult:
         found = f"{len(self.problems)} problem(s)" if self.red else "each filed under one organ"
         arrived = f"; first act seen, remove from unproven_acts: {', '.join(self.arrived)}" if self.arrived else ""
         owing = f"; NOT covered, {len(self.owing)} organs still owe acts: {', '.join(self.owing)}" if self.owing else ""
-        return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}{arrived}{owing}"
+        chron = (
+            "; chronology deferred: "
+            + ", ".join(f"{k} (since {s}, until {u}, {d}d)" if s else f"{k} (until {u})" for k, s, u, d in self.chronology_waiting)
+            if self.chronology_waiting
+            else ""
+        )
+        return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}{arrived}{owing}{chron}"
 
 
 def _day(entry: object, key: str) -> Optional[date]:
@@ -464,34 +471,42 @@ def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date
         late = f", and its date to be seen by, {until.isoformat()}, has passed. Listed reason: {entry.get('why')}" if until else ""
         problems.append(OrganActProblem("never_seen", actor, f"{actor}: organ {organ} claims it and it has never filed an act{late}"))
     chron = registry.get("chronology")
+    chronology_waiting: list[tuple[str, str, str, int]] = []
     if isinstance(chron, Mapping):
         exp = chron.get("experience_only")
         if isinstance(exp, Mapping):
             for kind, entry in sorted(exp.items()):
                 if isinstance(entry, Mapping) and str(entry.get("category") or "") == "deferred_arc":
                     until = _day(entry, "until")
+                    since = _day(entry, "since")
                     if until is not None and today > until:
-                        since = _day(entry, "since")
                         span = f" (deferred since {since.isoformat()})" if since else ""
                         problems.append(OrganActProblem(
                             "chronology_expired", str(kind),
                             f"{kind}: chronology deferred_arc date {until.isoformat()} has passed{span}. Listed reason: {entry.get('why')}",
                         ))
+                    elif until is not None:
+                        age = max(0, (today - since).days) if since else 0
+                        chronology_waiting.append((str(kind), since.isoformat() if since else "", until.isoformat(), age))
         planned = chron.get("planned_promotions")
         if isinstance(planned, Mapping):
             for kind, entry in sorted(planned.items()):
                 if isinstance(entry, Mapping):
                     until = _day(entry, "until")
+                    since = _day(entry, "since")
                     if until is not None and today > until:
-                        since = _day(entry, "since")
                         span = f" (planned since {since.isoformat()})" if since else ""
                         problems.append(OrganActProblem(
                             "chronology_expired", str(kind),
                             f"{kind}: chronology planned_promotions date {until.isoformat()} has passed{span}. Listed reason: {entry.get('why')}",
                         ))
+                    elif until is not None:
+                        age = max(0, (today - since).days) if since else 0
+                        chronology_waiting.append((str(kind), since.isoformat() if since else "", until.isoformat(), age))
     return OrganActsResult(problems=tuple(problems), live=len(live), waiting=tuple(waiting),
                            arrived=tuple(sorted(a for a in map(str, unproven) if a in live)),
-                           owing=tuple(sorted(str(o) for o, s in organs.items() if (s or {}).get("owed_acts"))))
+                           owing=tuple(sorted(str(o) for o, s in organs.items() if (s or {}).get("owed_acts"))),
+                           chronology_waiting=tuple(chronology_waiting))
 
 
 def freshness_sql(rung: Rung) -> str:

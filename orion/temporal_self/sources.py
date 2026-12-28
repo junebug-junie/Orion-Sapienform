@@ -1063,7 +1063,7 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     The event id Hub stored is rebuilt from the same ``chore:{day}:{issue}:{verdict}``
     shape, so a chronicle re-read conflicts with the row already there.
     """
-    from orion.chores.experience import EVENT_PREFIX, SUBJECT_REF, VERDICTS, label as chore_label
+    from orion.chores.experience import EVENT_PREFIX, VERDICTS, label as chore_label
 
     event_id = str(row.get("event_id") or "")
     if not event_id.startswith(EVENT_PREFIX):

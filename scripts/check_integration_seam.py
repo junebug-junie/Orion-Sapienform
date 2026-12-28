@@ -603,6 +603,8 @@ def _check_chronology(inp: Inputs, reg: Mapping[str, Any]) -> list[str]:
                         errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} changed since from {base_since.isoformat()} to {since.isoformat()}; since is immutable once set.")
                     if since > until:
                         errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} has since ({since.isoformat()}) after until ({until.isoformat()}).")
+                    elif (until - since).days > MAX_DEFERRED_DAYS_WITHOUT_ISSUE and not (isinstance(entry.get("issue"), int) and not isinstance(entry.get("issue"), bool) and entry["issue"] > 0):
+                        errs.append(f"chronology.unproven_arcs.{akind} in {REGISTRY} has waited {(until - since).days}d since {since.isoformat()} (> {MAX_DEFERRED_DAYS_WITHOUT_ISSUE}d); link a tracked GitHub issue: <number>.")
     if inp.code_retired_kinds is not None:
         code_ret = set(inp.code_retired_kinds)
         for kind in sorted(retired - code_ret):

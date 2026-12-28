@@ -449,6 +449,9 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
     inp2.registry["chronology"]["experience_only"]["rest_transition"] = {
         "category": "deferred_arc", "since": date(2026, 12, 27), "until": date(2027, 6, 1), "why": ">90d without issue",
     }
+    inp2.registry["chronology"]["unproven_arcs"]["wonder"] = {
+        "since": date(2026, 12, 28), "until": date(2027, 6, 1), "why": ">90d unproven without issue",
+    }
     inp2.registry["chronology"]["arcs"]["curiosity_run"] = "sleep"  # valid ArcKind, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["gpu_wait"] = "context"  # valid role, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["curiosity_run"] = "context"
@@ -462,6 +465,7 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
     assert any("feeling_transition" in e and "needs since: YYYY-MM-DD" in e for e in errs2)
     assert any("feeling_transition" in e and "needs until: YYYY-MM-DD" in e for e in errs2)
     assert any("rest_transition" in e and "link a tracked GitHub issue" in e for e in errs2)
+    assert any("unproven_arcs.wonder" in e and "link a tracked GitHub issue" in e for e in errs2)
     assert any("unproven_arcs.review" in e and "expired on 2027-01-15" in e for e in errs2)
     assert any("planned_promotions.gpu_wait" in e and "expired on 2027-01-15" in e for e in errs2)
     assert any("planned_promotions.not_folded" in e and "currently in chronology.folded" in e for e in errs2)

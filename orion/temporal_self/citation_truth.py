@@ -62,7 +62,7 @@ KIND_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bbinding now ?[:(]|\bwas binding (?:\w{3} )?\d{1,2}:\d{2}\b|\blast read binding at\b|\bbody limits binding:", re.I), "binding"),
     (re.compile(r"\btrack record\b|\b(?:broken|unreliable|miscalibrated) since\b", re.I), "faculty"),
     (re.compile(r"\bPR reviews?\b|\bReviewed body change on PR #\d+\b", re.I), "review"),
-    (re.compile(r"\bpursuits?\b", re.I), "pursuit"),
+    (re.compile(r"\bpursuits?\s*(?:\(\d+|[:])", re.I), "pursuit"),
     (re.compile(r"\b(?:a )?car roams?\b", re.I), "roam"),
     (re.compile(r"\bcarried work\b", re.I), "carry"),
     (re.compile(r"\bwonder sittings?\b", re.I), "wonder"),

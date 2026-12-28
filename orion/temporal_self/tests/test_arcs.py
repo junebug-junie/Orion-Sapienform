@@ -626,3 +626,92 @@ def test_frame_previous_kinds_and_recent_arcs_review_carry_caps():
         source="chat", at=at(25), cited=[roam_arc.arc_id], attribution="inline", arcs=facts,
     )
     assert res.outcome == "match"
+
+
+def test_review_fixes_verify_offered_overlap_dwell_citation_truth_day_block_and_adapters():
+    from orion.chores import letter_chore as lc
+    from orion.temporal_self import sources
+    from orion.temporal_self.citation_truth import ArcFacts, check_sentence
+    from orion.temporal_self.day_block import render_closed_day_block
+
+    # Finding #1: letter_chore verify_offered is skipped (0 carry arcs); verify_taken creates a carry arc.
+    v_off = ev("letter_chore", "2026-10-09:verify_offered", at(0), subject="letter_chore:2026-10-09",
+               verdict="verify_offered", label="offered to verify 2026-10-09", table="hub",
+               payload={"day": "2026-10-09", "verdict": "verify_offered"})
+    v_take = ev("letter_chore", "2026-10-09:verify_taken", at(5), subject="letter_chore:2026-10-09",
+                verdict="verify_taken", label="took verification for 2026-10-09", table="hub",
+                payload={"day": "2026-10-09", "verdict": "verify_taken"})
+    assert arcs_of(fold(initial_state(), events=[v_off], cfg=CFG), "carry") == []
+    s_lc = fold(initial_state(), events=[v_off, v_take], cfg=CFG)
+    assert [a.subject_ref for a in arcs_of(s_lc, "carry")] == ["letter_chore:2026-10-09"]
+
+    # Finding #6: _merge_day_closed_arc computes interval-union dwell (no double-count) and keeps label on equal end.
+    r_a = ev("body_change_review", "rb:6010:r1", at(0), ended=at(10), subject="pr:6010",
+             label="Reviewed PR #6010: first label", table="body_change_review_event", payload={"pr_number": 6010})
+    r_b = ev("body_change_review", "rb:6010:r2", at(5), ended=at(10), subject="pr:6010",
+             label="Reviewed PR #6010: tie end label", table="body_change_review_event", payload={"pr_number": 6010})
+    (merged,) = arcs_of(fold(initial_state(), events=[r_a, r_b], cfg=CFG), "review")
+    assert merged.cumulative_dwell_sec == 600.0  # [0,10] union [5,10] == 10 min, not 15 min
+    assert merged.subject_label == "Reviewed PR #6010: first label"
+
+    # Finding #7: ordinary English prose mentioning "pursuit" must not false-mismatch a curiosity arc;
+    # the structured renderer form "Pursuits (1): ..." still matches a pursuit arc.
+    cur_ev = ev("curiosity_run", "c1", at(0), ended=at(20), subject="topic:x", label="topic x",
+                table="curiosity_run", verdict="completed")
+    pur_ev = ev("pursuit_moment", "pm1", at(1), subject=None, verdict="opened", label="I took something up: fix tests",
+                table="orion_pursuit_moment", payload={"pursuit_id": "p1", "verdict": "opened", "words": "fix tests"})
+    s_ct = fold(initial_state(), events=[cur_ev, pur_ev], cfg=CFG)
+    cur_arc = arcs_of(s_ct, "curiosity")[0]
+    pur_arc = arcs_of(s_ct, "pursuit")[0]
+    facts = {
+        cur_arc.arc_id: ArcFacts.from_row(cur_arc.model_dump(mode="json")),
+        pur_arc.arc_id: ArcFacts.from_row(pur_arc.model_dump(mode="json")),
+    }
+    prose = check_sentence(
+        f"Spent 20 min on that pursuit [arc:{cur_arc.arc_id}].",
+        source="chat", at=at(25), cited=[cur_arc.arc_id], attribution="inline", arcs=facts,
+    )
+    assert prose.outcome == "undecidable"
+    rendered = check_sentence(
+        f"Pursuits (1): fix tests [arc:{pur_arc.arc_id}].",
+        source="chat", at=at(25), cited=[pur_arc.arc_id], attribution="inline", arcs=facts,
+    )
+    assert rendered.outcome == "match"
+
+    # Finding #9: day_block clips >90-char work labels and keeps Track record (broken faculty) ahead of work lines.
+    long_label = "Reviewed body change on PR #6099: " + ("very long rationale words " * 8)
+    rev_long = ev("body_change_review", "rb:6099:r1", at(1), ended=at(2), subject="pr:6099",
+                  label=long_label, table="body_change_review_event", payload={"pr_number": 6099})
+    fac_bad = ev("faculty_status_changed", "f_bad", at(3), subject="faculty:camera_sight", label="camera_sight",
+                 verdict="broken", table="self_monitor",
+                 payload={"faculty": "camera_sight", "to": "broken", "since": at(3).isoformat()})
+    s_blk = advance_clock(fold(initial_state(), events=[rev_long, fac_bad], cfg=CFG), at(24 * 60), CFG)
+    full_blk = render_closed_day_block(s_blk.pending_closed_days[0])
+    assert "Track record:" in full_blk.text and "PR reviews (1):" in full_blk.text
+    assert full_blk.text.index("Track record:") < full_blk.text.index("PR reviews (1):")
+    assert "…" in [ln for ln in full_blk.text.splitlines() if ln.startswith("PR reviews")][0]
+    tight_blk = render_closed_day_block(s_blk.pending_closed_days[0], max_chars=380)
+    assert "Track record:" in tight_blk.text and "PR reviews" not in tight_blk.text
+
+    # Finding #11: direct adapter coverage for wonder_sitting, chore, and letter_chore subject_ref + started flag.
+    ws_unstarted = sources.wonder_sitting({
+        "sitting_id": "ws1", "outcome": "gave_up_waiting", "queued_at": at(0), "started_at": None, "finished_at": at(1),
+    })
+    assert ws_unstarted is not None and ws_unstarted.subject_ref == "wonder_sitting:ws1"
+    assert ws_unstarted.payload["started"] is False and ws_unstarted.occurred_at == at(1)
+    ws_started = sources.wonder_sitting({
+        "sitting_id": "ws2", "outcome": "stood", "queued_at": at(0), "started_at": at(2), "finished_at": at(5),
+    })
+    assert ws_started is not None and ws_started.payload["started"] is True
+    assert ws_started.occurred_at == at(2) and ws_started.ended_at == at(5)
+
+    ch_ev = sources.chore({
+        "event_id": "chore:2026-10-09:42:taken", "occurred_at": at(1), "label": "took issue #42",
+        "payload_json": {"issue": 42, "verdict": "taken", "day": "2026-10-09"},
+    })
+    assert ch_ev is not None and ch_ev.subject_ref == "chore:42"
+    lc_ev = sources.letter_chore({
+        "event_id": lc.event_id("2026-10-09", "taken"), "occurred_at": at(2),
+        "payload_json": {"day": "2026-10-09", "verdict": "taken"},
+    })
+    assert lc_ev is not None and lc_ev.subject_ref == "letter_chore:2026-10-09"

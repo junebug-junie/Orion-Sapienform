@@ -14,7 +14,7 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional
 
-from orion.chores.experience import SUBJECT_REF, event_id, payload, source_ref
+from orion.chores.experience import event_id, payload, source_ref
 from orion.chores.turn import denver_day
 
 logger = logging.getLogger("orion-hub.chore_events")

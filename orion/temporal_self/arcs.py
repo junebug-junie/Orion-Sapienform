@@ -1402,11 +1402,21 @@ def _merge_day_closed_arc(
     arc.began_at = min(arc.began_at, start)
     arc.ended_at = max(prev_end, end)
     arc.last_seen_at = max(arc.last_seen_at, end)
-    if end >= prev_end:
+    if end > prev_end:
         arc.subject_label = e.label
     if len(arc.segments) < SEGMENTS_CAP:
         arc.segments.append(ArcSegmentV1(began_at=start, ended_at=end))
-    arc.cumulative_dwell_sec += max(0.0, _secs(start, end))
+    else:
+        arc.segments_merged += 1
+    union, cur = 0.0, None
+    for s0, s1 in sorted((s.began_at, s.ended_at or s.began_at) for s in arc.segments):
+        if cur is not None and s0 <= cur[1]:
+            cur[1] = max(cur[1], s1)
+            continue
+        if cur is not None:
+            union += _secs(cur[0], cur[1])
+        cur = [s0, s1]
+    arc.cumulative_dwell_sec = union + (_secs(cur[0], cur[1]) if cur else 0.0)
     arc.attention_returns += 1
     _add_evidence(arc, ref)
     for r in e.related_refs:
@@ -1454,8 +1464,8 @@ def _fold_carry(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: Reducer
         return
     assert state.day_id is not None
     if e.source_kind in ("chore", "letter_chore"):
-        if e.verdict == "offered":
-            return  # unchosen offers do not count as work carried
+        if e.verdict in ("offered", "verify_offered"):
+            return  # unchosen offers (and unchosen live-check offers) do not count as work carried
         subject = e.subject_ref or (e.source_kind + ":" + str(e.source_ref))
         _merge_day_closed_arc(state, e, kind="carry", subject=subject)
         return

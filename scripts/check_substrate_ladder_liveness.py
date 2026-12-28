@@ -178,25 +178,35 @@ def read_organ_acts(conn, repo: str, now: datetime) -> tuple[Optional[ll.OrganAc
         return None, [f"{ll.ORGAN_ACTS_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
 
 
-def _check_github_issues_open(issue_numbers: set[int]) -> Optional[dict[int, bool]]:
-    """Best-effort check of linked GitHub issues via ``gh``; returns None if ``gh`` is unavailable."""
+def _check_github_issues_open(issue_numbers: set[int], *, repo: str) -> tuple[dict[int, bool], list[str]]:
+    """Check linked GitHub issues via ``gh`` run inside ``repo``; distinguish missing/404 from auth/network errors."""
     if not issue_numbers:
-        return {}
+        return {}, []
     out: dict[int, bool] = {}
+    errors: list[str] = []
     for num in sorted(issue_numbers):
         try:
             proc = subprocess.run(
                 ["gh", "issue", "view", str(num), "--json", "state", "--jq", ".state"],
-                capture_output=True, text=True, timeout=8, check=False,
+                cwd=repo, capture_output=True, text=True, timeout=8, check=False,
             )
-        except (OSError, subprocess.SubprocessError):
-            return None
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"{ll.CHRONOLOGY_LIVENESS_KEY}:issue#{num}: {type(exc).__name__}: {exc}")
+            continue
         if proc.returncode != 0:
+            err_text = (proc.stderr or proc.stdout or "").strip()
+            low = err_text.lower()
+            if "could not resolve to an issue" in low or "not found" in low or "404" in low:
+                out[num] = False
+            else:
+                errors.append(f"{ll.CHRONOLOGY_LIVENESS_KEY}:issue#{num}: gh exited {proc.returncode}: {err_text[:120]}")
             continue
         state = proc.stdout.strip().upper()
         if state in ("OPEN", "CLOSED"):
             out[num] = state == "OPEN"
-    return out
+        else:
+            errors.append(f"{ll.CHRONOLOGY_LIVENESS_KEY}:issue#{num}: unexpected gh state {state!r}")
+    return out, errors
 
 
 def read_chronology_liveness(conn, repo: str, now: datetime) -> tuple[Optional[ll.ChronologyLivenessResult], list[str]]:
@@ -209,23 +219,23 @@ def read_chronology_liveness(conn, repo: str, now: datetime) -> tuple[Optional[l
         mind_map = yaml.safe_load(mm_path.read_text(encoding="utf-8")) if mm_path.is_file() else {}
         with conn.cursor() as cur:
             cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
-            cur.execute(ll.CHRONOLOGY_ARCS_SQL, (ll.CHRONOLOGY_WINDOW_DAYS,))
+            cur.execute(ll.CHRONOLOGY_ARCS_SQL, (ll.CHRONOLOGY_WINDOW_DAYS, ll.CHRONOLOGY_WINDOW_DAYS))
             arc_rows = cur.fetchall()
-            cur.execute(ll.CHRONOLOGY_EVENTS_SQL, (ll.CHRONOLOGY_WINDOW_DAYS,))
+            cur.execute(ll.CHRONOLOGY_EVENTS_SQL, (ll.CHRONOLOGY_WINDOW_DAYS, ll.CHRONOLOGY_WINDOW_DAYS))
             event_rows = cur.fetchall()
         chron = registry.get("chronology") if isinstance(registry, dict) else {}
         linked: set[int] = set()
         if isinstance(chron, dict):
-            for sec in ("experience_only", "planned_promotions"):
+            for sec in ("experience_only", "planned_promotions", "unproven_arcs"):
                 bucket = chron.get(sec)
                 if isinstance(bucket, dict):
                     for entry in bucket.values():
                         if isinstance(entry, dict) and isinstance(entry.get("issue"), int) and not isinstance(entry.get("issue"), bool):
                             linked.add(entry["issue"])
-        open_issues = _check_github_issues_open(linked) if linked else {}
+        open_issues, issue_errors = _check_github_issues_open(linked, repo=repo) if linked else ({}, [])
         return ll.evaluate_chronology_liveness(
             arc_rows, event_rows, registry, mind_map, now.date(), open_issues=open_issues
-        ), []
+        ), issue_errors
     except Exception as exc:  # noqa: BLE001 - must not hide the rungs
         return None, [f"{ll.CHRONOLOGY_LIVENESS_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
 

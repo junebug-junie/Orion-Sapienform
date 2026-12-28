@@ -45,6 +45,7 @@ KIND_ORDER = ("attention", "conversation", "curiosity", "sleep", "imagery", "con
               "company", "strain", "play", "street", "binding", "faculty", "pursuit", "review", "carry", "roam",
               "wonder")
 MAX_SUMMARY_CITES = 3
+WORK_LABEL_MAX = 90
 
 
 def _clock(at: datetime | None, day_id: str, tz: ZoneInfo) -> str:
@@ -256,25 +257,6 @@ def render_closed_day_block(
         count = f" ({len(plays)} today, the {len(shown)} longest)" if len(plays) > len(shown) else ""
         lines.append((3, f"Play on the Retro service{count}: " + "; ".join(parts) + "."))
 
-    # Compact priority 3-4 summary lines for Orion's lived work (never one line per PR or chore,
-    # so conversations at priority 1 and top attention at 1-2 never get evicted from the 2,400-char cap).
-    def _compact_work_line(kind_name: str, heading: str, priority: int) -> None:
-        items = [a for a in arcs if a.kind == kind_name]
-        if not items:
-            return
-        newest = sorted(items, key=lambda a: (a.ended_at or a.last_seen_at, a.arc_id), reverse=True)[:MAX_SUMMARY_CITES]
-        shown = sorted(newest, key=lambda a: (a.began_at, a.arc_id))
-        parts = [f"{clock(a, a.began_at)} {a.subject_label.strip() or a.subject_ref} {ref(a, a.subject_label.strip())}"
-                 for a in shown]
-        extra = f" ({len(items)} today, latest {len(shown)})" if len(items) > len(shown) else f" ({len(items)})"
-        lines.append((priority, f"{heading}{extra}: " + "; ".join(parts) + "."))
-
-    _compact_work_line("pursuit", "Pursuits", 3)
-    _compact_work_line("roam", "Car roams", 3)
-    _compact_work_line("wonder", "Wonder sittings", 3)
-    _compact_work_line("review", "PR reviews", 4)
-    _compact_work_line("carry", "Carried work", 4)
-
     day_warnings = []
     for w in frame.warnings:
         # Per-arc warnings name their arc ("curiosity arc <id> (...)"): cite it, not the day.
@@ -316,6 +298,32 @@ def render_closed_day_block(
     lines.extend((3, text) for text, _ in immune_lines)
     if len(immune) > MAX_IMMUNE_LINES:
         lines.append((3, f"And {len(immune) - MAX_IMMUNE_LINES} more stuck gauges {day_ref}."))
+
+    # Compact priority 3-4 summary lines for Orion's lived work placed AFTER Track record and stuck
+    # gauges, with labels clipped so broken faculties and immune findings are never evicted first.
+    def _clip_work(text: str) -> str:
+        flat = " ".join(text.split())
+        return flat if len(flat) <= WORK_LABEL_MAX else flat[: WORK_LABEL_MAX - 1].rstrip() + "…"
+
+    def _compact_work_line(kind_name: str, heading: str, priority: int) -> None:
+        items = [a for a in arcs if a.kind == kind_name]
+        if not items:
+            return
+        newest = sorted(items, key=lambda a: (a.ended_at or a.last_seen_at, a.arc_id), reverse=True)[:MAX_SUMMARY_CITES]
+        shown = sorted(newest, key=lambda a: (a.began_at, a.arc_id))
+        parts = []
+        for a in shown:
+            raw = a.subject_label.strip()
+            short = _clip_work(raw) if raw else a.subject_ref
+            parts.append(f"{clock(a, a.began_at)} {short} {ref(a, short if raw else '')}")
+        extra = f" ({len(items)} today, latest {len(shown)})" if len(items) > len(shown) else f" ({len(items)})"
+        lines.append((priority, f"{heading}{extra}: " + "; ".join(parts) + "."))
+
+    _compact_work_line("pursuit", "Pursuits", 3)
+    _compact_work_line("roam", "Car roams", 3)
+    _compact_work_line("wonder", "Wonder sittings", 3)
+    _compact_work_line("review", "PR reviews", 4)
+    _compact_work_line("carry", "Carried work", 4)
 
     kept = list(lines)
     dropped = 0

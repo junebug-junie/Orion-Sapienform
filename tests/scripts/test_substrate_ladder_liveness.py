@@ -349,8 +349,17 @@ def test_expired_chronology_deferred_arc_and_planned_promotions_raise_warning():
 def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issues():
     reg = {
         "chronology": {
-            "arcs": {"curiosity_run": "curiosity", "street_event": "street", "wonder_sitting": "wonder"},
-            "folded": {"gpu_wait": "constraint", "expectation_result": "expectation"},
+            "arcs": {
+                "curiosity_run": "curiosity",
+                "faculty_status_changed": "faculty",
+                "street_event": "street",
+                "wonder_sitting": "wonder",
+            },
+            "folded": {
+                "gpu_wait": "constraint",
+                "expectation_result": "expectation",
+                "visual_deferral": "constraint",
+            },
             "unproven_arcs": {
                 "wonder": {"since": date(2026, 12, 28), "until": date(2027, 2, 28), "why": "0 rows so far"},
             },
@@ -363,17 +372,21 @@ def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issu
         },
     }
     mm = {"retired_kinds": {"reverie_chain": {"last": date(2026, 11, 24), "why": "retired"}}}
+    # Quiet sparse arc (faculty, 0 source events) and quiet sparse folded (visual_deferral, 0 events) stay GREEN.
     arcs = [("attention", 10, _SEEN), ("curiosity", 5, _SEEN), ("street", 1, _SEEN)]
     evs = [("gpu_wait", 50, _SEEN), ("expectation_result", 3, _SEEN)]
     ok = ll.evaluate_chronology_liveness(arcs, evs, reg, mm, date(2026, 12, 28), open_issues={5625: True})
     assert not ok.red and ok.waiting_arcs == (("wonder", "2027-02-28"),) and ok.live_arcs == 3 and ok.live_folded == 2
-    # Silent thin kind (street), silent folded kind, retired kind resurfacing, expired unproven arc, and closed issue all alert
+    # Continuous kind silent (curiosity), sparse kind whose source event landed with 0 arcs (street),
+    # non-sparse folded kind silent (expectation_result), retired kind resurfacing, expired unproven arc,
+    # and closed issue all alert — while quiet sparse faculty + visual_deferral still do NOT false-alert.
     bad = ll.evaluate_chronology_liveness(
-        [("attention", 10, _SEEN), ("curiosity", 5, _SEEN)],
-        [("gpu_wait", 50, _SEEN), ("reverie_chain", 1, _SEEN)],
+        [("attention", 10, _SEEN)],
+        [("gpu_wait", 50, _SEEN), ("street_event", 2, _SEEN), ("reverie_chain", 1, _SEEN)],
         reg, mm, date(2027, 3, 1), open_issues={5625: False},
     )
     assert sorted(bad.red_keys()) == [
+        "chronology_liveness:arc_silent:curiosity",
         "chronology_liveness:arc_silent:street",
         "chronology_liveness:arc_silent:wonder",
         "chronology_liveness:folded_silent:expectation_result",
@@ -382,6 +395,30 @@ def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issu
     ]
     rep = ll.LadderReport(chronology_liveness=bad)
     assert rep.severity() == "warning" and "Rule 10 live half" in rep.alert_message()
+    d = rep.to_dict()["chronology_liveness"]
+    assert d["red"] is True and d["live_arcs"] == 1 and d["live_folded"] == 1 and len(d["problems"]) == 6
+
+
+def test_check_github_issues_open_passes_repo_cwd_and_distinguishes_404_from_errors(monkeypatch, tmp_path):
+    cli = _load_cli()
+    seen_cwds = []
+
+    def fake_run(cmd, *, cwd=None, **kw):
+        seen_cwds.append(cwd)
+        num = cmd[3]
+        if num == "101":
+            return SimpleNamespace(returncode=0, stdout="OPEN\n", stderr="")
+        if num == "102":
+            return SimpleNamespace(returncode=0, stdout="CLOSED\n", stderr="")
+        if num == "103":
+            return SimpleNamespace(returncode=1, stdout="", stderr="GraphQL: Could not resolve to an Issue with the number of 103.")
+        return SimpleNamespace(returncode=1, stdout="", stderr="error connecting to api.github.com: auth token expired")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    states, errors = cli._check_github_issues_open({101, 102, 103, 104}, repo=str(tmp_path))
+    assert seen_cwds == [str(tmp_path)] * 4
+    assert states == {101: True, 102: False, 103: False}
+    assert len(errors) == 1 and "issue#104" in errors[0] and "auth token expired" in errors[0]
 
 
 def test_notify_forgets_an_organ_act_card_once_its_actor_is_off_the_list(tmp_path):

@@ -310,9 +310,9 @@ def names_skill(ref: str, environ: dict | None = None) -> bool:
 
 
 def turn_marks(turns: set[str]) -> dict[str, Optional[bool]]:
-    """turn id -> True when that turn took in outside content or carried a second-hand mark, None when all its record names is
-    something nobody could judge (a page, unreadable marks, or an older governor record with no ``second_hand`` field).
-    A turn that is not in the answer is one nobody knows about.
+    """turn id -> True when that turn took in outside content or carried a confirmed second-hand mark, None when all its
+    record names is something nobody could judge (unchecked_page or dig_marks_unread). Absent ``second_hand`` (from an older
+    governor before this field existed) is treated as empty so past clean turns are not retroactively un-judged.
 
     A page cannot carry this from the moment it is written: the harness judges a turn when it ends (harness_turn_trace.run_artifact)."""
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
@@ -324,7 +324,7 @@ def turn_marks(turns: set[str]) -> dict[str, Optional[bool]]:
     out, err, code = ReadOnlyPsql(timeout_sec=15.0).run_csv(
         "SELECT correlation_id, jsonb_array_length(run_artifact->'outside_content'), (SELECT count(*) FROM "
         "jsonb_array_elements_text(run_artifact->'outside_content') r WHERE NOT (starts_with(r, 'unchecked_page:') OR r = 'dig_marks_unread')), "
-        "CASE WHEN jsonb_typeof(run_artifact->'second_hand') = 'array' THEN jsonb_array_length(run_artifact->'second_hand') ELSE -1 END, "
+        "CASE WHEN jsonb_typeof(run_artifact->'second_hand') = 'array' THEN jsonb_array_length(run_artifact->'second_hand') ELSE 0 END, "
         "CASE WHEN jsonb_typeof(run_artifact->'second_hand') = 'array' THEN (SELECT count(*) FROM "
         "jsonb_array_elements_text(run_artifact->'second_hand') r WHERE NOT starts_with(r, 'unchecked_page:')) ELSE 0 END "
         "FROM harness_turn_trace "
@@ -332,13 +332,13 @@ def turn_marks(turns: set[str]) -> dict[str, Optional[bool]]:
     if code != 0:
         raise MarksUnread(f"rc={code}")
     rows = [line.rsplit(",", 4) for line in out.splitlines() if line.strip()]
-    if any(len(row) != 5 or not (row[1].isdigit() and row[2].isdigit() and (row[3] == "-1" or row[3].isdigit()) and row[4].isdigit()) for row in rows):
+    if any(len(row) != 5 or not (row[1].isdigit() and row[2].isdigit() and row[3].isdigit() and row[4].isdigit()) for row in rows):
         raise MarksUnread("the answer has another shape")
     res: dict[str, Optional[bool]] = {}
     for t, n, known, sh_n, known_sh in rows:
         if known != "0" or known_sh != "0":
             res[t] = True
-        elif n != "0" or sh_n == "-1" or sh_n != "0":
+        elif n != "0" or sh_n != "0":
             res[t] = None
         else:
             res[t] = False

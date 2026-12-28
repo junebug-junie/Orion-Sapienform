@@ -510,17 +510,19 @@ class OutsideContent:
         if raw.get("type") == "system":
             subtype = raw.get("subtype")
             tuid = str(raw.get("tool_use_id") or "")
+            is_bg = bool(raw.get("is_backgrounded") or raw.get("is_background")
+                         or str(raw.get("task_type") or "").lower() == "background")
             if subtype == "task_started" and tuid:
-                # Every foreground Agent emits task_started too; only mark background if explicitly flagged or unseen.
-                if tuid not in self._helpers:
-                    self._helpers[tuid] = _HelperState(name="Agent", in_background=True)
-                elif raw.get("is_background") or str(raw.get("task_type") or "").lower() == "background":
-                    self._helpers[tuid].in_background = True
+                # Every foreground Agent emits task_started too (and may arrive before tool_use);
+                # only mark background if explicitly flagged.
+                h = self._helpers.setdefault(tuid, _HelperState(name="Agent"))
+                if is_bg:
+                    h.in_background = True
             elif subtype == "task_notification" and tuid:
                 if tuid not in self._helpers:
                     self._helpers[tuid] = _HelperState(name="Agent", in_background=True)
                 h = self._helpers[tuid]
-                if raw.get("is_background") or str(raw.get("task_type") or "").lower() == "background":
+                if is_bg:
                     h.in_background = True
                 h.completed = True
                 if str(raw.get("status") or "").lower() in ("failed", "error", "killed", "timeout", "cancelled"):

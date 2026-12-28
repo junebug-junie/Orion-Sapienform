@@ -473,6 +473,7 @@ def test_the_report_runs_the_organ_acts_read(monkeypatch, fail):
     monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
     monkeypatch.setattr(cli, "read_freshness", lambda *a: ({}, []))
     monkeypatch.setattr(cli, "read_alarm_pe_absence", lambda *a: (None, []))
+    monkeypatch.setattr(cli, "read_chronology_liveness", lambda *a: (None, []))
     monkeypatch.setattr(cli, "read_detection_rates", lambda *a: ([], []))
     report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
     if fail:

@@ -51,24 +51,27 @@ def test_progress_sql_never_touches_blind_table():
     assert "prime_self_arm" not in m.PROGRESS_SQL and "arm" not in m.PROGRESS_SQL
 
 
-def test_summarize_respects_fixed_horizon_and_detects_difference():
+def test_summarize_respects_fixed_horizon_and_shared_window():
     # Below horizon -> KEEP_GOING
-    few = [{"arm": "shown", "declined_all": False, "picked": "want:1", "self_age_days": 1.0}] * 10
+    few = [{"arm": "shown", "declined_all": False, "picked": "curiosity::c1", "self_age_days": 1.0}] * 10
     few += [{"arm": "held_back", "declined_all": True, "picked": None, "self_age_days": 1.0}] * 10
     res_few = m.summarize(few, per_group=20)
     assert res_few["status"] == "KEEP_GOING"
 
-    # At horizon with clear difference -> DIFFERENCE_FOUND; extra rows after horizon ignored
+    # Under 70/30 split, shown keeps accumulating until held_back reaches per_group (shared calendar window)
     rows = []
     for i in range(50):
+        rows.append({"arm": "shown", "declined_all": i < 5, "picked": "curiosity::c1", "self_age_days": 2.0})
         rows.append({"arm": "shown", "declined_all": i < 5, "picked": "want:1", "self_age_days": 2.0})
-        rows.append({"arm": "held_back", "declined_all": i < 35, "picked": "want:1", "self_age_days": 2.0})
-    # Add opposing rows past the horizon of 50 per group; they must not change the result
+        rows.append({"arm": "held_back", "declined_all": i < 35, "picked": "curiosity::c1", "self_age_days": 2.0})
+    # Add opposing rows past the stopping row; they must not change the result
     extra = [{"arm": "shown", "declined_all": True, "picked": None, "self_age_days": 2.0}] * 50
     res_exact = m.summarize(rows, per_group=50)
     res_with_extra = m.summarize(rows + extra, per_group=50)
     assert res_exact == res_with_extra
     assert res_exact["status"] == "READY"
+    assert res_exact["counts"] == {"shown": 100, "held_back": 50}
+    assert res_exact["shown"]["chosen_families"] == {"curiosity": 45, "bare": 45}
     assert res_exact["verdict"] == "DIFFERENCE_FOUND"
     assert res_exact["decline_p"] < 0.001
 
@@ -89,7 +92,7 @@ def test_progress_summary_never_mentions_arms():
         {"thought_id": "t2", "thought_at": "2026-12-28T01:00:00Z", "declined_all": None},
     ]
     prog = m.progress_summary(rows, per_group=100)
-    assert prog == {"offered_thoughts": 2, "thoughts_with_choice": 1, "target_combined": 200, "ready_hint": False}
+    assert prog == {"offered_thoughts": 2, "thoughts_with_choice": 1, "expected_combined": 334, "ready_hint": False}
 
 
 @pytest.mark.parametrize("in_turn, arm_says, ok", [

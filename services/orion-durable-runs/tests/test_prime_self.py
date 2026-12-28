@@ -171,3 +171,27 @@ def test_router_serves_post_and_503_when_no_desk():
     assert resp.status_code == 200
     body = resp.json()
     assert body["offered"] is True and "I am a body that waits." in body["text"]
+
+
+def test_showing_absent_blank_definition_and_read_error():
+    # Showing absent or blank -> definition-only text and showing_entry_id=None
+    pool_no_show = FakePool(definition=_def(), showing=_showing(content="   "))
+    desk = PrimeSelfDesk(pool_no_show, ON, test_open=lambda: False, draw=lambda: 0.9, now=lambda: NOW)
+    res = asyncio.run(desk.for_prime("t-def-only"))
+    assert res.offered and res.text is not None and "How I show up" not in res.text
+    assert pool_no_show.arms["t-def-only"]["showing_entry_id"] is None
+
+    # Blank definition -> no_definition
+    pool_blank = FakePool(definition=_def(content="   "))
+    res_blank = asyncio.run(PrimeSelfDesk(pool_blank, ON, test_open=lambda: False, now=lambda: NOW).for_prime("t-blank"))
+    assert not res_blank.offered and res_blank.reason == "no_definition"
+
+    # DB read error -> read_failed
+    class BrokenPool:
+        @asynccontextmanager
+        async def connection(self):
+            raise RuntimeError("db down")
+            yield  # pragma: no cover
+
+    res_err = asyncio.run(PrimeSelfDesk(BrokenPool(), ON, test_open=lambda: False, now=lambda: NOW).for_prime("t-err"))
+    assert not res_err.offered and res_err.reason == "read_failed"

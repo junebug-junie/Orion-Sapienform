@@ -39,7 +39,7 @@ MIGRATION = "services/orion-sql-db/manual_migration_prime_reads_self_v1.sql"
 PRIME_SHOWING_SQL = """
 SELECT entry_id, content, version, evidence_refs, created_at, current_user AS read_role
 FROM self_concept_history
-WHERE concept_id = 'self:showing:prime' AND produced_by = 'curiosity_self_inquiry'
+WHERE concept_id = 'self:showing:prime' AND produced_by = 'curiosity_self_inquiry' AND withdrawn_at IS NULL
 ORDER BY created_at DESC
 LIMIT 1
 """
@@ -95,7 +95,8 @@ class PrimeSelfDesk:
         text, age_days = format_prime_self_text(definition, showing, now=now)
         if not text:
             return None, None, None, None, "no_definition"
-        showing_entry_id = str(showing.get("entry_id") or "").strip() or None if showing else None
+        showing_used = showing if showing and str(showing.get("content") or "").strip() else None
+        showing_entry_id = str(showing_used.get("entry_id") or "").strip() or None if showing_used else None
         return text, entry_id, showing_entry_id, age_days, None
 
     async def for_prime(self, thought_id: str) -> PrimeSelfReadV1:

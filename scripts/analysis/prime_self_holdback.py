@@ -10,12 +10,14 @@ Orion's own words (self:definition story + self:showing:prime) are held back fro
 stored ``prime_reads`` includes ``WHO YOU ARE NOW`` (recorded for both groups alike, never when the read failed or was
 not offered).
 
-Two comparisons, both two-sided Fisher's exact tests with 95% confidence intervals:
-1. Decline rate: how often Prime declined every option (``declined_all``) with vs without Orion's words.
-2. Top-choice rate: how often Prime picked the most common chosen concern family (or acted at all) with vs without.
+Two things reported from the fixed-horizon window (all rows of both arms up to the thought where both arms reach
+``--per-group``, so both arms span the exact same calendar window under 30% holdback):
+1. Primary test: decline rate (``declined_all``) in ``shown`` vs ``held_back``, two-sided Fisher's exact test with a
+   Newcombe-Wilson 95% confidence interval.
+2. Context: median ``self_age_days`` and chosen concern-family counts (split on ``::``) per group.
 
-It says no result before BOTH groups have ``--per-group`` thoughts, and reads no thought after that point. So asking
-again gives the same answer.
+It says no result before BOTH groups have ``--per-group`` thoughts, and reads no thought after that stopping row. So
+asking again gives the same answer.
 
 BLIND. Orion must not see which thought was in which group, and ``orion_readonly`` cannot read ``prime_self_arm``. Run
 the full report with ``orion-durable-runs``' login, and do not hand its output to a turn before the comparison closes.
@@ -66,14 +68,14 @@ from orion.prime.evals.run_prime_report import ALPHA, fisher_exact_two_sided  # 
 from orion.schemas.prime_self import SELF_HEADER  # noqa: E402
 
 PER_GROUP = 100
+DEFAULT_HOLDBACK = 0.3
 GROUPS = ("shown", "held_back")
 SMALL_GAP = 0.10
 Z_95 = 1.959964
 
 SQL = """
 SELECT a.thought_id, a.drawn_at, a.arm, a.entry_id, a.self_age_days,
-       c.declined_all, c.chosen->>'key' AS picked,
-       ARRAY(SELECT x->>'key' FROM jsonb_array_elements(c.alternatives) x) AS others
+       c.declined_all, c.chosen->>'key' AS picked
 FROM prime_self_arm a
 JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
 JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
@@ -111,16 +113,19 @@ def _wilson_diff_ci(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float]:
 
 
 def _choice_family(key: Any) -> str:
+    """Family prefix before '::' (orion/physiology/weights.py OPTION_FAMILY_SEP), or 'bare' if none."""
     s = str(key or "").strip()
-    return s.split(":", 1)[0] if ":" in s else (s or "none")
+    if not s:
+        return "none"
+    return s.split("::", 1)[0] if "::" in s else "bare"
 
 
 def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) -> dict[str, Any]:
-    """Fixed-horizon comparison of shown vs held_back thoughts."""
+    """Fixed-horizon comparison of shown vs held_back thoughts over one shared calendar window."""
     by_group: dict[str, list[Mapping[str, Any]]] = {g: [] for g in GROUPS}
     for row in rows:
         arm = str(row.get("arm") or "")
-        if arm in by_group and len(by_group[arm]) < per_group:
+        if arm in by_group:
             by_group[arm].append(row)
         if all(len(v) >= per_group for v in by_group.values()):
             break
@@ -180,16 +185,22 @@ def summarize(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) 
     }
 
 
-def progress_summary(rows: Sequence[Mapping[str, Any]], *, per_group: int = PER_GROUP) -> dict[str, Any]:
+def progress_summary(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    per_group: int = PER_GROUP,
+    holdback: float = DEFAULT_HOLDBACK,
+) -> dict[str, Any]:
     """Both groups combined, safe for Orion to read: never mentions arms."""
     offered = len(rows)
     with_choice = sum(1 for r in rows if r.get("declined_all") is not None)
-    target_total = per_group * 2
+    minor = min(holdback, 1.0 - holdback)
+    expected_combined = math.ceil(per_group / minor) if minor > 0 else per_group * 2
     return {
         "offered_thoughts": offered,
         "thoughts_with_choice": with_choice,
-        "target_combined": target_total,
-        "ready_hint": with_choice >= target_total,
+        "expected_combined": expected_combined,
+        "ready_hint": with_choice >= expected_combined,
     }
 
 

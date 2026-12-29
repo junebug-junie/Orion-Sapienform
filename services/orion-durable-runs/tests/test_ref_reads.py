@@ -126,6 +126,19 @@ def test_the_lookup_and_the_database_view_cover_the_same_actors():
     assert len(lists) == 2  # one for each covered field
     assert all(set(re.findall(r"'([^']+)'", names)) == set(REPLICA_ACTORS) for names in lists)
 
+    from app.main import REPLICA_ANSWER_COVERED
+    from orion.curiosity.replica.state import PLAN_REF_PREFIX
+    from orion.grammar.act_links import BLIND_GATE_REPLICA_PLAN_PREFIX
+    from orion.schemas.curiosity_replica import ANSWER_ACTOR
+
+    assert PLAN_REF_PREFIX == BLIND_GATE_REPLICA_PLAN_PREFIX and f"NOT LIKE '{PLAN_REF_PREFIX}%'" in body
+    assert ANSWER_ACTOR in REPLICA_ACTORS
+    # Field by field. The lookup covers these beyond the view: a known, open difference. A view that comes to cover
+    # them, or a field added to one side only, fails here and has to be written down.
+    in_view = set(re.findall(r"\bEND AS (\w+)", body))
+    assert in_view == {"test_before", "outcome_note"}
+    assert set(REPLICA_ANSWER_COVERED) - in_view == {"outcome_value", "predicted", "error", "surprise_nats", "surprise_kind"}
+
 
 @pytest.mark.parametrize("actor", ["prime", "curiosity", "curiosity.replicate", None])
 def test_every_other_act_is_returned_as_stored(monkeypatch, actor):

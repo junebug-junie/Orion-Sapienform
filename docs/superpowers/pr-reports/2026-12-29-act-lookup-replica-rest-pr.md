@@ -18,7 +18,8 @@ Orion's own tests only teach something if Orion cannot see which side a case is 
 ## What this changes
 
 - On the replica's answers, `dig act` no longer shows how the act turned out, or the numbers worked out from that.
-- A replica plan act now reads "not found" in `dig act`, as it is already absent from Orion's database view.
+- The note on those answers says that the note, the result and the numbers are left out on purpose, and why.
+- A replica plan act is no longer returned, as it is already absent from Orion's database view. Every act id that is not returned now says "not on the act ledger, or not shown while a blind test is open: not found", whichever it is.
 
 ## What this does not do
 
@@ -30,7 +31,8 @@ Orion's own tests only teach something if Orion cannot see which side a case is 
 ## Summary
 
 - `GET /acts/{act_id}` returns null for `outcome_value`, `predicted`, `error`, `surprise_nats` and `surprise_kind` when the actor is `curiosity.replica.answer`.
-- It returns the ordinary 404 when `object_ref` starts with `curiosity_replica_plan:`, worded the same as for an act that does not exist.
+- It returns a 404 when `object_ref` starts with `curiosity_replica_plan:`, worded the same as for an act that does not exist.
+- The plan prefix and the answer actor come from the shared constants. A test ties them, and the list of covered fields, to the view's SQL.
 - The rule goes by actor, never by what the fields hold.
 
 ## Outcome moved
@@ -50,6 +52,7 @@ One read-only route in orion-durable-runs.
 - `services/orion-durable-runs/app/main.py`: covers the five fields, and leaves plan acts out.
 - `services/orion-durable-runs/tests/test_ref_reads.py`: tests for both.
 - `services/orion-durable-runs/README.md`: says so.
+- `orion/refs.py`, `orion/dig/tests/test_refs_contract.py`: the wording for an act that is not returned.
 
 ## Schema / bus / API changes
 
@@ -68,6 +71,9 @@ None.
 ```text
 pytest services/orion-durable-runs/tests/test_ref_reads.py orion/dig/tests/test_refs_contract.py
 21 passed
+
+After Orion's first review, adding orion/dig/tests/test_days.py and orion/experience_graph/tests/test_refs.py:
+38 passed
 ```
 
 ## Evals run
@@ -91,12 +97,16 @@ The review raised one more, smaller point about this test. It went to Juniper an
 
 ## Restart required
 
-`orion-durable-runs`, with Juniper's separate yes. A restart of this service has taken about 17 minutes.
+`orion-durable-runs`, with Juniper's separate yes. A restart of this service has taken about 17 minutes. The new "not shown" wording in `dig act` appears once the image that runs `dig` is rebuilt; until then it prints "not found".
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: the database view still shows how the replica's answers turned out, so this lookup and the view differ.
 - Mitigation: raised with Juniper. It needs a change to the view.
+
+- Severity: medium
+- Concern: Orion asked whether the test is blind on every surface they can read. It is not proven to be. This pull request covers one surface.
+- Mitigation: what is known about the others went to Juniper.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

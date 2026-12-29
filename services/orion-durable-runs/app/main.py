@@ -2585,10 +2585,11 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
 # Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so the
 # covered fields read the same for each side of that blind test (issue #4858).
 REPLICA_NOTE_HIDDEN = "not shown here while the curiosity replica test is open"
+# The same on its answers, where the numbers are covered too, so an empty number is not taken for a missing one.
+REPLICA_ANSWER_NOTE_HIDDEN = "this note, how it turned out and its numbers are " + REPLICA_NOTE_HIDDEN
 # How the act turned out, and the numbers worked out from it (``predicted`` is a running average of earlier
 # outcomes): covered on the replica's answers.
 REPLICA_ANSWER_COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
-REPLICA_PLAN_PREFIX = "curiosity_replica_plan:"
 
 
 def _blind_replica_act(row: dict) -> dict:
@@ -2596,13 +2597,14 @@ def _blind_replica_act(row: dict) -> dict:
     ``REPLICA_ANSWER_COVERED`` too when it is one of its answers.
     By actor alone, never by what the fields hold: a rule that covered only some rows would itself tell them
     apart. Every other actor's row is returned as stored."""
+    from orion.schemas.curiosity_replica import ANSWER_ACTOR
     from orion.temporal_self.sources import REPLICA_ACTORS
 
     if row.get("actor") not in REPLICA_ACTORS:
         return row
     covered = {**row, "test_before": None, "outcome_note": REPLICA_NOTE_HIDDEN}
-    if row["actor"] == "curiosity.replica.answer":
-        covered.update(dict.fromkeys(REPLICA_ANSWER_COVERED))
+    if row["actor"] == ANSWER_ACTOR:
+        covered.update(dict.fromkeys(REPLICA_ANSWER_COVERED), outcome_note=REPLICA_ANSWER_NOTE_HIDDEN)
     return covered
 
 
@@ -2612,6 +2614,7 @@ async def act_by_id(act_id: str):
     ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``. On a
     curiosity-replica act some fields are covered (``_blind_replica_act``), and a replica plan act is a 404,
     as it is absent from the view ``orion_scope.grammar_acts``."""
+    from orion.grammar.act_links import BLIND_GATE_REPLICA_PLAN_PREFIX
     from orion.refs import KINDS
 
     if not KINDS["act"].id_re.fullmatch(act_id):
@@ -2620,8 +2623,8 @@ async def act_by_id(act_id: str):
         raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
     async with _checkpointer_cm.connection() as conn:
         row = await (await conn.execute(ACT_BY_ID_SQL, {"a": act_id})).fetchone()
-    if row is None or str(row.get("object_ref") or "").startswith(REPLICA_PLAN_PREFIX):
-        raise HTTPException(404, f"act {act_id} is not on the act ledger")
+    if row is None or str(row.get("object_ref") or "").startswith(BLIND_GATE_REPLICA_PLAN_PREFIX):
+        raise HTTPException(404, f"act {act_id} is not on the act ledger, or is not shown while a blind test is open")
     return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in _blind_replica_act(dict(row)).items()}
 
 

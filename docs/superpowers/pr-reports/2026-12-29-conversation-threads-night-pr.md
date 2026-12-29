@@ -96,7 +96,28 @@ Threads were pure code with a replay by hand. Recall found one claim at a time.
 - `.env_example` updated: yes, with settings and compose
 - local `.env` synced: yes, these seven new keys only, with `--force-keys`. Both switches are false there too. `--check` exits 0. No running service reads them.
 
-@@TESTS@@
+## Tests run
+
+After `feat/threads-block` (`40e3f4d3a7`, with PR #6036 and main) was merged in, on throw-away Postgres 15:
+
+```text
+services/orion-durable-runs/tests                            2709 passed, 3 skipped
+threads, dig, Hub reads, harness, privacy, temporal self,
+  GPU pool, memory (orion/...)                               7631 passed, 12 skipped
+the 12 skipped, with their database, and the dig             1519 passed
+services/orion-recall/tests and the bar eval's tests         846 passed, 14 skipped
+services/orion-sql-writer, the fix path                      15 passed
+services/orion-memory-consolidation, thread tests            62 passed
+orion-static-gates.yml, without the Hub node step            68 of 68
+```
+
+The end-to-end tests of the join are in these runs, and each passed: `test_a_cut_cause_again_and_what_changed_go_from_the_command_to_the_tables_and_back`, `test_the_leak_guard_reads_every_word_a_night_writes`, `test_by_hand_works_with_the_clock_off_from_the_route_to_the_saved_night`, `test_one_command_checks_a_night_and_finds_a_cut_cause_that_came_back`.
+
+Not run here: the Hub frontend node tests (no frontend file changed), the other sql-writer steps, the other consumers of the new kind since the last merge, and the steps that need FalkorDB. CI runs them. No test covers the skip of `run.resumed` while a night gives way.
+
+## Evals run
+
+The recall replay eval on fixtures passes. The bar eval ran on invented chats only. On real chats it waits for step 9.
 
 ## Docker/build/smoke checks
 
@@ -161,7 +182,12 @@ After Orion's first review of this pull request, a third review in a subagent lo
 - Finding: Orion's block quoted an owed question that says a cut cause
   - Fix: it is shown without its words, in recall too. Evidence: `test_a_question_or_a_doubt_that_says_a_cut_cause_is_shown_without_its_words`
 
-@@REV4@@
+A fourth review looked at those fixes. It found no blocker, 2 major and 3 minor points. All 5 are fixed.
+
+- Finding: the check missed a cause cut in the last two hours before a night
+  - Fix: every cut saved before the night read the tables counts. Evidence: the same test
+- Finding: after a chat, waiting to get the seat back used up the night's own time
+  - Fix: that wait counts as given away. Evidence: `test_waiting_to_get_the_seat_back_after_a_chat_is_not_the_nights_own_time`
 
 ## Restart required
 

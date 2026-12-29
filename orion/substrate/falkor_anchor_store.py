@@ -33,7 +33,9 @@ This store answers the same three questions with bounded Cypher reads:
   as a copy with a better tier, which then wins every tie.
   Goals, drives, tensions, snapshots, events and hypotheses are not asked for:
   the codec stores none of them (falkor_codec.py ``decode_node``). A test holds
-  that; a kind that becomes durable needs a read of its own here.
+  that, and once an hour a snapshot counts the stored kinds it does not read and
+  warns (``falkor_anchor_unread_kinds missed=...``) when a stance would show one.
+  A kind that becomes durable needs a read of its own here.
 * ``query_concept_region``: ``FalkorDirectConceptStore.read_concept_region``,
   whose equivalence with the hydrated cache is proved in
   ``orion/substrate/tests/test_falkor_direct.py``.
@@ -87,6 +89,9 @@ CONCEPT_REGION_NODES = 64
 # show what the turn's own producers just wrote.
 OWN_WRITES_SEC = 120.0
 OWN_WRITES_MAX = 256
+# How often a snapshot also counts the stored kinds it does not read (about 25 ms). Of these three the layer shows none.
+UNREAD_KINDS_EVERY_SEC = 3600.0
+KINDS_NEVER_SHOWN = frozenset({"evidence", "entity", "assertion"})
 
 _SCOPE_CONCEPTS = "MATCH (n:SubstrateNode) WHERE n.anchor_scope = $anchor AND n.payload_json IS NULL AND n.node_kind = 'concept' "
 # The order of orion/cognition/projection.py _rank_items (a missing tier ranks as 99), then the older node. It ranks decoded
@@ -109,6 +114,10 @@ ANCHOR_NODES_CYPHER = (
     "MATCH (n:SubstrateNode) WHERE id(n) IN $object_ids AND n.anchor_scope IN $anchors AND n.payload_json IS NULL "
     f"RETURN {_return_clause('n', NATIVE_NODE_RETURN_FIELDS)}, id(n) AS object_id "
     "ORDER BY object_id"
+)
+KINDS_CYPHER = (
+    "MATCH (n:SubstrateNode) WHERE n.anchor_scope IN $anchors AND n.payload_json IS NULL AND n.node_kind <> 'concept' "
+    "RETURN n.node_kind AS kind, count(n) AS stored"
 )
 NODE_ID_BY_IDENTITY_CYPHER = (
     "MATCH (n:SubstrateNode) WHERE n.identity_key = $identity_key AND n.payload_json IS NULL "
@@ -153,6 +162,7 @@ class FalkorAnchorStanceStore:
         self._last_good: MaterializedSubstrateGraphState | None = None
         self._own_writes: OrderedDict[str, float] = OrderedDict()
         self._own_writes_lock = threading.Lock()
+        self._kinds_counted_at: float | None = None
 
     def _query(self, cypher: str, params: dict[str, Any], fields: tuple[str, ...]) -> list[dict[str, Any]]:
         return _normalize_rows(self._read.graph_query(cypher, params), fields=fields, strict=True)
@@ -178,6 +188,25 @@ class FalkorAnchorStanceStore:
         with ThreadPoolExecutor(max_workers=SNAPSHOT_READERS) as pool:
             rows = pool.map(lambda read: self._query(read[0], read[1], ("object_id",)), reads)
             return sorted({int(row["object_id"]) for found in rows for row in found})
+
+    def _count_unread_kinds(self) -> None:
+        """Say in the log when the graph stores a kind that a stance shows and that no read here asks for (goals, drives, ...).
+        Without this such a kind would be missing from every stance and nothing would tell. Never fails a snapshot."""
+        now = time.monotonic()
+        if self._kinds_counted_at is not None and now - self._kinds_counted_at < UNREAD_KINDS_EVERY_SEC:
+            return
+        self._kinds_counted_at = now
+        try:
+            rows = self._query(KINDS_CYPHER, {"anchors": sorted(self.snapshot_anchor_scopes)}, ("kind", "stored"))
+            stored = {str(row["kind"]): int(row["stored"]) for row in rows}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("falkor_anchor_unread_kinds_not_counted err=%s", type(exc).__name__)
+            return
+        missed = {kind: n for kind, n in stored.items() if kind not in KINDS_NEVER_SHOWN}
+        logger.log(
+            logging.WARNING if missed else logging.INFO, "falkor_anchor_unread_kinds missed=%s never_shown=%s",
+            missed, {kind: n for kind, n in stored.items() if kind in KINDS_NEVER_SHOWN},
+        )
 
     def snapshot(self) -> MaterializedSubstrateGraphState:
         started = time.perf_counter()
@@ -231,6 +260,7 @@ class FalkorAnchorStanceStore:
             nodes=nodes, edges={}, node_identity_index=identity_index, edge_identity_index={},
         )
         self._last_good = state
+        self._count_unread_kinds()
         return state
 
     def query_concept_region(self, *, limit_nodes: int = 32, limit_edges: int = 64) -> SubstrateQueryResultV1:

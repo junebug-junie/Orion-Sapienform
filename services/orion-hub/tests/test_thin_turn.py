@@ -708,9 +708,14 @@ def test_no_gpu_for_the_short_path_spends_no_attempt_of_the_durable_message(dura
     durable(scenario)
 
 
-def test_an_escalated_message_is_answered_by_the_unified_turn_as_before(fluid):
-    """Checks 2 and 9 on the socket: one reply, under the message's own id, and its row says why."""
+@pytest.mark.parametrize("why", ["needs_move", "stance_timeout"])
+def test_an_escalated_message_is_answered_by_the_unified_turn_as_before(fluid, why):
+    """Checks 2 and 9 on the socket: one reply, under the message's own id, and its row says why. So a stance that ran out of
+    time can be counted, and it is no decision: nothing is published for it."""
     fluid.stance.thought = _thought(needs=["move"])
+    if why == "stance_timeout":
+        fluid.monkeypatch.setattr(thin, "THIN_STANCE_WAIT_SEC", 0.02)
+        fluid.stance.gate = asyncio.Event()
     seen: dict = {}
 
     async def _unified(page, **kw):
@@ -727,7 +732,7 @@ def test_an_escalated_message_is_answered_by_the_unified_turn_as_before(fluid):
         await _until(lambda: "drive to the door" in page.closed())
         [final] = _finals(page)
         assert final["llm_response"] == "On my way." and final["correlation_id"] == seen["correlation_id"]
-        assert (seen["client_meta"]["turn_depth"], seen["client_meta"]["turn_depth_reason"]) == (ESCALATE, "needs_move")
+        assert (seen["client_meta"]["turn_depth"], seen["client_meta"]["turn_depth_reason"]) == (ESCALATE, why)
         assert seen["payload"]["mode"] == "orion", "nothing after this reads a mode it does not know"
         assert fluid.bus.rows() == [] and [s["text"] for s in fluid.spoken] == ["On my way."]
     fluid.run(scenario)

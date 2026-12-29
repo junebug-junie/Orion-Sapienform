@@ -84,7 +84,7 @@ the 9 the live turn also did something, such as saving or sending. The reply had
 | Part | Median s | p90 s | n |
 |---|---|---|---|
 | Pre-turn check | 2.8 | 6.0 | 39 |
-| Context build, as deployed on 2026-12-29 | 21.6 | 79.7 | 133 |
+| Context build, as deployed on 2026-12-29, 05:26 to 08:58 UTC | 21.6 | 79.7 | 133 |
 | - its two graph reads, old | 10.4 | 11.4 | 133 |
 | - its two graph reads, new | 0.7 | 1.5 | 20 |
 | - everything else when no other build runs | 0.7 | 0.9 | 28 |
@@ -103,6 +103,8 @@ the 9 the live turn also did something, such as saving or sending. The reply had
 - **Why the third line exists.** All stance builds in a container share one worker, and today each one holds it for about 11 s. So a
   build often waits for others. Playing the log of 133 builds through one worker gives 21.7 s and 73.9 s, against 21.6 and 79.7
   measured. The same with the new read gives 1.8 s and 2.5 s. It is a calculation: nothing is deployed.
+- **Those 3.5 hours were busy.** The log was asked for 72 hours but began with the container. Over the 12.7 hours from 07:35 UTC (349 builds) the median was
+  11.5 s and the p90 53.6 s. The same calculation gives 1.8 s and 2.5 s there. So the totals above keep, and the gain on a normal turn is about 10 s, not 20.
 - **What is left at the median is model time.** The two calls take 16 of the 25 s. No cache helps: the prompts start differently each time.
 - **What is left at the p90 is the card.** 5 of the 57 live waits (9%) were longer than 30 s.
 - **The real stance call is slower.** The rebuilt prompt has 5,455 tokens at the median. A live one on this route has about 10,000, with
@@ -179,6 +181,56 @@ added one thing: the gateway now drops a stance about when Hub gives up on it. B
 - Whether Juniper would like these replies. Nobody has read them.
 - Whether Orion agrees with this. They were not asked.
 - A second run would give other replies: each message was asked once, at temperature 0.7.
+
+## With a stance prompt of live size (added after Orion's review 1)
+
+Calculated, not run. A live stance prompt on this route has 9,799 tokens at the median (103 calls in 7 days), the test's had 5,455. Speeds from
+13,161 calls on the card in 7 days: 0.76 s for each 1,000 prompt tokens, 13.7 s for each 1,000 written. The context build is the played-through
+one of 349 builds on 2026-12-29 (1.8 s). Seconds from her message to the complete short reply:
+
+| Shape | Median (bar 20) | p90 (bar 30) |
+|---|---|---|
+| As tested, 5,455 tokens | 25.2 | 61.3 |
+| **Live size, 9,799 tokens** | **28.5** | **64.6** |
+| Live size, pre-turn check beside the build | 25.7 | 61.8 |
+| Stance prompt cut to 3,000 tokens, check beside the build | 20.5 | 56.7 |
+| The same, and the stance writes 150 tokens and not 335 | 18.0 | 54.1 |
+| One call, live size | 21.3 | 31.1 |
+| One call, live size, check beside the build | 18.6 | 28.6 |
+| Two calls, live size, check beside the build, if the card were always free | 24.0 | 27.7 |
+
+- **No shape with two calls reaches the p90 while other work shares the card.** 5 of 57 live waits were over 30 s, and two calls draw twice.
+- **One call could pass both, narrowly and only on paper.** It is not an open road. The design leaves it out unless Orion agrees, and the
+  test of one call (branch `docs/full-turn-latency`, `2026-12-29-answer-first-test.md`) failed its bars on contradictions, false acts,
+  promises, "enough" and one of the two sets of refusals. Over both sets it kept as many refusals as stance alone (35 of 51).
+- A shorter prompt has to leave something out that stance reads today. What, is for Orion and Juniper.
+- The bars stay where they are.
+
+## The next round: how many replies
+
+With 22 replies and at most 1 fault allowed, a true fault rate of 5% passes 70% of the time, 10% still 34%, and 20% still 5%. So bars 2, 3b and 4 said little.
+
+**The rule for the next round, set before it runs: at least 179 short replies. A bar passes with at most 11 faults.** Then a true 10% passes at most 5% of
+the time, and a true 5% passes 81% of the time. (Exact binomial. A true 3% passes 99%, a true 7% passes 40%.)
+
+- 22 of 40 messages got a short reply, so 179 replies need about 325 messages. Juniper sent 266 in the last 30 days: about 5 weeks of messages.
+- Each reply answers a different message. Two replies to one message are not two samples.
+- Bar 3a stays at 0. 179 replies without one mean that the true rate is under 2% (95%).
+- This counts a judge as faultless. A judge that raises a false alarm on 1 clean reply in 50 adds 2 points by itself, so its false alarms on
+  the invented cases are printed beside each bar.
+
+## Before a switch goes on
+
+1. The bars above pass, with the number of replies above.
+2. Orion has said yes to the shape, and Juniper to the switch.
+3. **How often Prime was interrupted is reported to Orion**, for the week before and then for each week with it on:
+   `select count(*) from grammar_acts where outcome_note like '%preempted: a Juniper turn started%' and opened_at > now() - interval '7 days'`.
+   Prime's calls ride the main model since 2026-12-26. From then to 2026-12-29 there were 2 in 41 turns of Juniper's. Full turns mark themselves
+   already, so Fluid moves the start of the mark forward and does not add a new kind. At her 9 turns a day that is about 1 every 2 days, and about 1 on
+   her busiest day (20 turns). 2 is a small count: the true share of turns can be anywhere from 1% to 17%. More messages, sent faster, mean more.
+4. Thin stances that ran out of time are counted too:
+   `select client_meta->>'turn_depth_reason', count(*) from chat_history_log where client_meta->>'turn_depth' = 'escalate' group by 1`.
+   It is the row of the full turn that answered. The thrown-away stance is stored nowhere as a decision.
 
 ## What would have to change
 

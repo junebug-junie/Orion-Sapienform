@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -1593,8 +1594,15 @@ def _project_concept_from_beliefs(
     if beliefs is None:
         return None
 
-    buckets: dict[str, list[str]] = {"self": [], "relationship": [], "growth": [], "tension": []}
-    any_concepts = False
+    buckets = _concept_buckets(beliefs)
+    if not any(buckets.values()):
+        return None
+    return {k: _unique((label for label, _ in v), limit=6) for k, v in buckets.items()}
+
+
+def _concept_buckets(beliefs: UnifiedRelationalBeliefSetV1) -> dict[str, list[tuple[str, str]]]:
+    """(label, node id) of every concept in the belief set, in the order the stance's summary takes them."""
+    buckets: dict[str, list[tuple[str, str]]] = {"self": [], "relationship": [], "growth": [], "tension": []}
 
     for anchor_key, anchor_slice in beliefs.anchors.items():
         for node in anchor_slice.concepts:
@@ -1603,20 +1611,43 @@ def _project_concept_from_beliefs(
             label = _compact(getattr(node, "label", "") or "", limit=80)
             if not label:
                 continue
-            any_concepts = True
+            entry = (label, str(getattr(node, "node_id", "") or ""))    # only the log line needs the id
             ctype = str((node.metadata or {}).get("concept_type") or "").lower()
             if ctype in {"tension", "conflict"}:
-                buckets["tension"].append(label)
+                buckets["tension"].append(entry)
             elif ctype in {"growth", "development", "emergence", "goal"}:
-                buckets["growth"].append(label)
+                buckets["growth"].append(entry)
             elif anchor_key == "relationship" or ctype in {"relationship", "social"}:
-                buckets["relationship"].append(label)
+                buckets["relationship"].append(entry)
             else:
-                buckets["self"].append(label)
+                buckets["self"].append(entry)
+    return buckets
 
-    if not any_concepts:
-        return None
-    return {k: _unique(v, limit=6) for k, v in buckets.items()}
+
+def _log_shown_concepts(ctx: Dict[str, Any], beliefs: UnifiedRelationalBeliefSetV1 | None, concept: dict[str, list[str]] | None) -> None:
+    """One line per build with the ids of the concepts this turn was given, never their words, so two turns can be compared.
+
+    ``stance``: the summary the attention frame reads (at most six per bucket, the oldest first). ``projection``: the ranked list
+    for Mind (orion/cognition/projection.py). An id that is no plain token is shown as a hash."""
+    try:
+        def plain(node_id: Any) -> str:
+            text = str(node_id)
+            return text if re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", text) else "h-" + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+        stance: dict[str, list[str]] = {}
+        for bucket, entries in (_concept_buckets(beliefs) if beliefs is not None else {}).items():
+            first: dict[str, str] = {}
+            for label, node_id in entries:
+                first.setdefault(label, node_id)
+            stance[bucket] = [plain(first[label]) for label in (concept or {}).get(bucket) or [] if label in first]
+        anchors = (ctx.get("chat_cognitive_projection") or {}).get("anchors") or {}
+        projection = {name: [plain(item.get("node_id")) for item in part.get("items") or [] if item.get("bucket") == "concept"]
+                      for name, part in anchors.items()}
+        line = lambda part: ";".join(f"{k}:{','.join(ids)}" for k, ids in part.items() if ids) or "none"  # noqa: E731
+        logger.info("stance_shown_concepts corr=%s stance=%s projection=%s", ctx.get("correlation_id") or ctx.get("trace_id"),
+                    line(stance), line(projection))
+    except Exception as exc:  # noqa: BLE001 -- a log line never costs the turn its context
+        logger.warning("stance_shown_concepts_failed err=%s", type(exc).__name__)
 
 
 def _project_autonomy_from_beliefs(
@@ -2768,6 +2799,7 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
     identity = _project_identity_from_beliefs(beliefs, ctx)
     ctx.update(identity)
     concept = _project_concept_from_beliefs(beliefs, ctx) or _concept_summary_from_store(ctx)
+    _log_shown_concepts(ctx, beliefs, concept)
     social, social_bridge = _project_social_from_beliefs(beliefs, ctx)
     social["social_posture"] = _unique((social.get("social_posture") or []) + (social_bridge.get("posture") or []), limit=8)
     social["hazards"] = _unique((social.get("hazards") or []) + (social_bridge.get("hazards") or []), limit=8)

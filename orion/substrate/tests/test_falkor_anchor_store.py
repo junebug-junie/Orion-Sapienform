@@ -98,7 +98,8 @@ def test_snapshot_is_one_bounded_read_with_no_page_scan() -> None:
     assert snap.edges == {}
     assert snap.node_identity_index == {"concept:o1": "o1", "concept:j1": "j1"}
     # Every read of ids has a limit, so FalkorDB's 10,000-row cap can not cut one short unseen. Then one read by id.
-    *ids, (rows_cypher, rows_params) = read.calls
+    *ids, (rows_cypher, rows_params), (kinds_cypher, _) = read.calls
+    assert kinds_cypher == anchor_mod.KINDS_CYPHER    # once an hour, see below
     assert len(ids) == 3 * len(DEFAULT_STANCE_ANCHOR_SCOPES) + 1 and all("LIMIT" in c for c, _ in ids)
     assert "world" not in {p.get("anchor") for _, p in ids}
     assert rows_cypher == ANCHOR_NODES_CYPHER and rows_params["object_ids"] == [3, 9]
@@ -197,6 +198,43 @@ def test_concepts_are_the_only_kind_the_graph_stores_that_a_stance_shows() -> No
             return True
 
     assert {k for k in shown if stored(k)} == {"concept"}
+
+
+def test_a_stored_kind_that_no_read_covers_is_named_in_the_log(monkeypatch, caplog) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(anchor_mod.time, "monotonic", lambda: now[0])
+    store, read = _store({ANCHOR_NODES_CYPHER: [_row("o1", "orion", 1)],
+                          anchor_mod.KINDS_CYPHER: [{"kind": "evidence", "stored": 7}, {"kind": "goal", "stored": 3}]})
+    counted = lambda: sum(c == anchor_mod.KINDS_CYPHER for c, _ in read.calls)  # noqa: E731
+    with caplog.at_level("INFO"):
+        store.snapshot(), store.snapshot()
+    assert counted() == 1, "not on every turn"
+    [line] = [r for r in caplog.records if "falkor_anchor_unread_kinds" in r.message]
+    assert line.levelname == "WARNING" and "missed={'goal': 3} never_shown={'evidence': 7}" in line.message
+    now[0] += anchor_mod.UNREAD_KINDS_EVERY_SEC
+    read._responses[anchor_mod.KINDS_CYPHER] = [{"kind": "evidence", "stored": 7}]
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        store.snapshot()
+    [line] = [r for r in caplog.records if "falkor_anchor_unread_kinds" in r.message]
+    assert counted() == 2 and line.levelname == "INFO"
+
+
+def test_the_count_of_unread_kinds_never_fails_a_snapshot() -> None:
+    class _NoKinds(_ScriptedClient):
+        def graph_query(self, cypher, params=None):
+            if cypher == anchor_mod.KINDS_CYPHER:
+                raise ConnectionError("falkor down")
+            return super().graph_query(cypher, params)
+
+    store = _store_with(_NoKinds({ANCHOR_NODES_CYPHER: [_row("o1", "orion", 1)]}))
+    assert list(store.snapshot().nodes) == ["o1"] and store.snapshot_failed_total == 0
+
+
+def test_every_kind_never_shown_is_one_the_layer_leaves_out() -> None:
+    from orion.substrate.falkor_codec import DURABLE_NODE_KINDS
+
+    assert set(DURABLE_NODE_KINDS) == {"concept"} | anchor_mod.KINDS_NEVER_SHOWN
 
 
 def test_the_snapshot_reads_as_many_region_concepts_as_the_adapter_asks_for() -> None:
@@ -425,6 +463,37 @@ def test_a_concept_without_a_confidence_ranks_as_it_is_shown() -> None:
         full, anchor = _stores(graph_name)
         want = _mind_items(full, lambda _store: [])
         assert want[0][0] == "b" and _mind_items(anchor, lambda _store: []) == want
+    finally:
+        drop()
+
+
+@live
+def test_falkor_ranks_concepts_in_the_order_the_reader_does() -> None:
+    """The two sides of the seam: BEST_CONCEPTS_CYPHER picks the 64, projection.py ``_rank_items`` keeps six of them. Every mix of
+    a missing, zero and real salience, confidence and tier, with labels that differ in case, accent and length."""
+    import itertools
+
+    from orion.cognition.projection import _item_from_node, _rank_items
+    from orion.graph.falkor_client import RedisGraphQueryClient
+    from orion.substrate.falkor_codec import decode_node
+
+    mixes = list(itertools.product([None, 0.0, 0.5, 0.9], [None, 0.0, 0.3, 0.5, 1.0], [None, 0, 1, 3], ["b", "B", "é", "ba", "same", "same"]))
+    graph_name, drop = _graph_of([_concept(f"n{i:03d}", "orion") for i in range(len(mixes))])
+    try:
+        client = RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name)
+        for i, (s, c, t, label) in enumerate(mixes):
+            client.graph_query("MATCH (n:SubstrateNode {node_id: $id}) SET n.salience = $s, n.confidence = $c, n.provenance_tier_rank = $t, n.label = $l",
+                               {"id": f"n{i:03d}", "s": s, "c": c, "t": t, "l": label})
+        _, anchor = _stores(graph_name)
+        ids = [r["object_id"] for r in client.graph_query(anchor_mod.BEST_CONCEPTS_CYPHER, {"anchor": "orion", "limit": len(mixes)})]
+        rows = {r["object_id"]: r for r in anchor._query(ANCHOR_NODES_CYPHER, {"object_ids": ids, "anchors": ["orion"]},
+                                                         (*anchor_mod.NATIVE_NODE_RETURN_FIELDS, "object_id"))}
+        assert len(ids) == len(rows) == len(mixes)
+        shown = lambda item: (item.salience, item.confidence, item.tier_rank or 99, item.label)  # noqa: E731
+        falkor = [_item_from_node("orion", "concept", decode_node(rows[i])) for i in ids]
+        reader = _rank_items([_item_from_node("orion", "concept", decode_node(rows[i])) for i in sorted(ids)])
+        assert [shown(i) for i in falkor] == [shown(i) for i in reader]
+        assert [i.node_id for i in falkor] == [i.node_id for i in reader], "full ties: the older node first, on both sides"
     finally:
         drop()
 

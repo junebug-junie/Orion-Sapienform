@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 import orion.hub.thin_turn as thin
@@ -228,16 +229,16 @@ async def test_a_short_answer_is_shown_and_stored_once(stance):
 
 
 @pytest.mark.asyncio
-async def test_the_stance_is_asked_on_the_fast_route_under_its_own_id(stance):
+async def test_the_stance_is_asked_on_the_thin_route_under_its_own_id(stance):
     bus = _Bus()
     await _Door().run(_turn(), bus)
     [request] = stance.requests
-    assert request.llm_route == "quick_turn"
+    assert request.llm_route == "thin_turn"
     # An escalated turn asks again under the message id: a prepared stance context must not be handed across.
     assert request.correlation_id != MESSAGE_ID
     [asked] = bus.asked
     assert asked["channel"] == "orion:cortex:exec:request:chat"
-    assert asked["payload"]["args"]["extra"]["llm_route"] == "quick_turn"
+    assert asked["payload"]["args"]["extra"]["llm_route"] == "thin_turn"
     assert asked["payload"]["plan"]["verb_name"] == "thin_reply"
 
 
@@ -407,6 +408,84 @@ async def test_an_older_orion_thought_has_stored_the_stance_already_so_the_unifi
     bus, door = _Bus(), _Door()
     out = await door.run(_turn(), bus)
     assert out.escalates and out.depth.reason == "stance_worker_too_old" and door.shown == [] and bus.published == []
+
+
+@pytest.fixture
+def mind(monkeypatch):
+    """orion-mind's POST /turns/live: every mark it got, as (id, seconds)."""
+    marks: list[tuple[str, float]] = []
+
+    def answer(request):
+        body = json.loads(request.content)
+        assert request.url.path == "/turns/live"
+        marks.append((body["correlation_id"], body["seconds"]))
+        return httpx.Response(200, json={"live": True})
+
+    monkeypatch.setattr(thin, "_mind_transport", lambda: httpx.MockTransport(answer))
+    monkeypatch.setattr(SETTINGS, "HUB_MIND_URL", "http://mind.test", raising=False)
+    return marks
+
+
+async def _marks_sent():
+    await asyncio.gather(*thin._MARKS)
+
+
+@pytest.mark.parametrize("how", ["reply", "deep", "refuse", "escalate", "reply_fails", "stance_fails", "stopped", "raises", "cancelled"])
+@pytest.mark.asyncio
+async def test_prime_steps_back_for_her_short_turn_and_is_let_go_however_it_ends(stance, mind, how):
+    """The main model has one slot and never cuts a call short, so a thought of Prime's would sit in front of her reply."""
+    bus, door, kw = _Bus(), _Door(), {}
+    if how == "deep":
+        stance.thought = _thought(needs=["tool"])
+    elif how == "refuse":
+        stance.thought = _thought(disposition="refuse", reasons=["No."])
+    elif how == "escalate":
+        stance.thought = _thought(needs=["look"])
+    elif how == "reply_fails":
+        bus.reply = RuntimeError("no lane")
+    elif how == "stance_fails":
+        stance.failure = "timeout"
+    elif how == "stopped":
+        kw["stopped"] = lambda: True
+    elif how == "raises":
+        async def show(_frames, _text):
+            raise RuntimeError("page gone")
+        door.show = show
+    if how == "cancelled":
+        stance.gate = asyncio.Event()
+        task = asyncio.create_task(door.run(_turn(), bus))
+        await _until(lambda: mind)
+        assert len(mind) == 1    # on while the stance is asked
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    elif how == "raises":
+        with pytest.raises(RuntimeError):
+            await door.run(_turn(), bus)
+    else:
+        await door.run(_turn(), bus, **kw)
+    await _marks_sent()
+    thin_id = thin._rpc_correlation_id(MESSAGE_ID)
+    assert mind == [(thin_id, thin.LIVE_MARK_SEC), (thin_id, 0)]    # not the message's id: an escalated turn marks itself there
+    assert thin.LIVE_MARK_SEC > thin.THIN_STANCE_WAIT_SEC + thin.THIN_REPLY_WAIT_SEC
+
+
+@pytest.mark.asyncio
+async def test_a_mind_that_does_not_answer_costs_the_turn_nothing(stance, mind, monkeypatch):
+    def down(_request):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(thin, "_mind_transport", lambda: httpx.MockTransport(down))
+    out = await _Door().run(_turn(), _Bus())
+    await _marks_sent()
+    assert out.text == "The short answer."
+
+
+@pytest.mark.asyncio
+async def test_prime_does_not_step_back_for_orions_own_clock_line(stance, mind):
+    await _Door().run(_turn(surface="car", turn_origin="car_clock", utterance_origin=None), _Bus())
+    await _marks_sent()
+    assert mind == []
 
 
 @pytest.mark.asyncio

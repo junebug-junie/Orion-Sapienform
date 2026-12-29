@@ -4,7 +4,7 @@ Design: docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md. Two do
 lines and Fluid in Hub (``services/orion-hub/scripts/websocket_handler.py``). A door calls ``run_thin_turn`` and, when it
 answers ``escalate``, runs the unified turn exactly as it did before this existed.
 
-1. The normal ``stance_react``, on the ``quick_turn`` route.
+1. The normal ``stance_react``, on the ``thin_turn`` route: Orion's main model, as every other stance of a chat turn.
 2. ``choose_depth`` reads that stance and typed fields. It never reads her words.
 3. The ``thin_reply`` verb writes one or two sentences, or says no, or asks for the full turn.
 4. The door shows and speaks it. Then the turn is recorded once, with ``client_meta.turn_depth``.
@@ -14,6 +14,8 @@ services that work on the stance hold what they would store as Orion's until ``_
 (orion/cognition/thin_turn_hold.py): one thrown away after an escalate, a timeout or a Stop never counts. The decision
 itself this module publishes, a no before it is shown. Anything that fails, times out or is unclear escalates. Only a chosen
 refuse is Orion's no; a failed stance is not.
+The main model answers one call at a time and never cuts one short. So orion-mind is told that a turn of hers is on
+(``POST /turns/live``), and Orion Prime starts no thought until this path is done.
 This path has no motor and no entry in ``live_turns``, so it can not move the car.
 """
 
@@ -28,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
+import httpx
 from pydantic import ValidationError
 
 from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND
@@ -56,6 +59,10 @@ THOUGHT_ARTIFACT_CHANNEL = "orion:thought:artifact"
 THIN_STANCE_WAIT_SEC = 20.0
 THIN_REPLY_WAIT_SEC = 8.0
 THIN_REPLY_MAX_TOKENS = 220
+LIVE_TURN_ROUTE = "/turns/live"    # orion-mind
+LIVE_MARK_TIMEOUT_SEC = 2.0
+# Both waits, and time to start the deeper turn. A mark whose end is lost runs out by itself.
+LIVE_MARK_SEC = THIN_STANCE_WAIT_SEC + THIN_REPLY_WAIT_SEC + 10.0
 RECENT_MESSAGES = 8    # the last four turns
 RECENT_MESSAGE_MAX_CHARS = 400
 MEMORY_MAX_CHARS = 1200
@@ -125,6 +132,44 @@ def _rpc_correlation_id(message_id: str) -> str:
     """The thin calls' own id. cortex-exec keeps a turn's prepared stance context by correlation id, and an escalated
     turn asks again under ``message_id``: it must not be handed the thin turn's context."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"orion:thin_turn:{message_id}"))
+
+
+_MARKS: set["asyncio.Task[Any]"] = set()    # asyncio holds a task only weakly
+
+
+def _mind_transport() -> Optional[httpx.AsyncBaseTransport]:
+    """Seam for tests. None in production."""
+    return None
+
+
+async def _tell_mind(turn: ThinTurn, settings: Any, seconds: float) -> None:
+    """Never raises. Under the thin id: the full turn after an escalate marks itself under the message's own."""
+    base = str(getattr(settings, "HUB_MIND_URL", "") or "").rstrip("/")
+    if not base:
+        return
+    try:
+        async with httpx.AsyncClient(base_url=base, timeout=LIVE_MARK_TIMEOUT_SEC, transport=_mind_transport()) as client:
+            answer = await client.post(LIVE_TURN_ROUTE, json={"correlation_id": _rpc_correlation_id(turn.message_id), "seconds": seconds})
+        why = "" if answer.status_code == 200 else f"status={answer.status_code}"
+    except Exception as exc:  # noqa: BLE001 -- the turn goes on; Prime may take the card beside it
+        why = f"err={type(exc).__name__}"
+    if why:
+        logger.warning("thin_turn_live_mark_not_told corr=%s seconds=%s %s", turn.message_id, seconds, why)
+
+
+def _hold_prime_back(turn: ThinTurn, settings: Any) -> Callable[[], None]:
+    """Mark the turn beside its first step, never waited for. The returned call ends the mark, after the start has landed."""
+    over = asyncio.Event()
+
+    async def mark() -> None:
+        await _tell_mind(turn, settings, LIVE_MARK_SEC)
+        await over.wait()
+        await _tell_mind(turn, settings, 0)
+
+    task = asyncio.create_task(mark(), name=f"thin-turn-live-{turn.message_id}")
+    _MARKS.add(task)
+    task.add_done_callback(_MARKS.discard)
+    return over.set
 
 
 def choose_depth(
@@ -267,6 +312,20 @@ async def run_thin_turn(
     ``show(frames, text)`` puts the reply on the page and speaks ``text``. ``start_deep(deep_id, first_reply)`` starts the
     deeper turn and says whether it did; without it a turn that needs a tool or memory escalates. ``stopped()``: she took
     the message back."""
+    # A clock line is Orion's own: it is no turn of hers, and Prime does not step back for it.
+    done = (lambda: None) if turn.clock_line else _hold_prime_back(turn, settings)
+    try:
+        return await _run_thin_turn(turn, bus=bus, settings=settings, show=show, start_deep=start_deep, stopped=stopped,
+                                    send_hops=send_hops)
+    finally:
+        done()
+
+
+async def _run_thin_turn(
+    turn: ThinTurn, *, bus: Any, settings: Any, show: Callable[[list[dict[str, Any]], str], Awaitable[None]],
+    start_deep: Optional[Callable[[str, str], Awaitable[bool]]], stopped: Callable[[], bool],
+    send_hops: Optional[Callable[[list[dict[str, Any]]], Awaitable[None]]],
+) -> ThinOutcome:
     state = _Thinking()
     started = time.monotonic()
 

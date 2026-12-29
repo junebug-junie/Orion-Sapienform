@@ -33,7 +33,7 @@ def _sent(route):
 
 
 def test_the_fast_lane_is_sent_the_same_words_and_the_same_settings():
-    (slow_route, *normal), (fast_route, *fast) = _sent(None), _sent("quick_turn")
-    assert (slow_route, fast_route) == ("chat", "quick_turn")    # else both ran on one lane and this proves nothing
+    (slow_route, *normal), (fast_route, *fast) = _sent(None), _sent("thin_turn")
+    assert (slow_route, fast_route) == ("chat", "thin_turn")    # else both ran on one lane and this proves nothing
     assert TURN in str(normal[0]) and '"defer"' in str(normal[0])
     assert fast == normal

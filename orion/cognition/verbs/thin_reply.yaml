@@ -37,5 +37,5 @@ steps:
 physiology:
   tier: 0
   family: turn
-  lanes: [fast]
+  lanes: [chat]
   deferrable_window_s: 0

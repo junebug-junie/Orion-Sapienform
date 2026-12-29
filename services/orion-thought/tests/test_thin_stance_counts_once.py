@@ -63,7 +63,7 @@ async def _ask(monkeypatch, bus, route):
 async def test_a_thin_stance_is_left_to_hub_and_hub_is_told_so(monkeypatch):
     """Hub publishes it when it answers with it, and may throw it away: here it is nobody's decision, kept or not."""
     bus = _Bus()
-    await _ask(monkeypatch, bus, "quick_turn")
+    await _ask(monkeypatch, bus, "thin_turn")
     assert bus.sent[0][1].payload["recorded_by_caller"] is True
     await _hear(bus, thin_turn_hold.THIN_TURN_KEPT_KIND, ThinTurnKeptV1(correlation_id=CHAT, thin_correlation_id=THIN))
     assert bus.artifacts() == []
@@ -77,7 +77,7 @@ async def test_a_full_turns_stance_is_stored_at_once(monkeypatch):
     assert stored.payload["recorded_by_caller"] is False
 
 
-@pytest.mark.parametrize("route,at_once", [("quick_turn", 0), (None, 1)])
+@pytest.mark.parametrize("route,at_once", [("thin_turn", 0), (None, 1)])
 @pytest.mark.asyncio
 async def test_what_a_thin_stance_cited_is_not_used_until_it_is_kept(monkeypatch, route, at_once):
     used: list = []

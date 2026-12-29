@@ -6,6 +6,7 @@ because a keeper that died must not look like a quiet day. The reads and the clo
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
@@ -74,7 +75,8 @@ def _at(at: datetime, now: datetime) -> str:
 
 
 def _cut(text: Optional[str], limit: int) -> str:
-    text = " ".join((text or "").split())
+    # Only this renderer prints a double quote mark, so no title and nobody's words can look like one of its lines (orion/harness/thread_claims.py).
+    text = " ".join(re.sub('["“”„‟＂]', "'", text or "").split())
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 

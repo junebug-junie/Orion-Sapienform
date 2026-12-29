@@ -33,29 +33,35 @@ MOST_MOVES = 6000
 UNSAVED_AFTER = timedelta(minutes=30)      # a durable message with no saved row by then lost its reply. Its words are still kept
 
 # Which threads are read: those, then every thread joined to one of them, to the end. A state is always folded from whole threads. A row is
-# saved after it was said, so created_at finds all that was said lately, and said_at says which was last. "Not answered" is told roughly
-# here, on the side of reading one too many: only the fold knows. ``not_read`` leaves out what Orion let go and what was joined to another.
+# saved after it was said, so created_at finds all that was said lately, and said_at says which was last. Whether something was answered is told
+# here on the side of reading one too many, because only the fold knows: words that Orion placed answer no doubt, and a fix that they took back
+# (``undone``) let nothing go. ``not_read`` leaves out what Orion let go, and one of every two threads that were joined.
 PICK_SQL = f"""
-WITH RECURSIVE picked AS (
+WITH RECURSIVE undone AS MATERIALIZED (
+         SELECT DISTINCT t.fix_id FROM chat_thread_move c JOIN chat_thread_move t ON t.move_id = c.responds_to WHERE c.kind = 'cut' AND t.fix_id IS NOT NULL),
+     picked AS (
          (SELECT thread_id FROM chat_thread_move WHERE created_at >= $1 AND thread_id IS NOT NULL
           GROUP BY thread_id ORDER BY max(said_at) DESC, thread_id LIMIT {NEWEST})
          UNION (SELECT d.thread_id FROM chat_thread_move d WHERE d.kind = 'doubts' AND d.thread_id IS NOT NULL AND NOT EXISTS (
-                    SELECT 1 FROM chat_thread_move a WHERE a.thread_id = d.thread_id AND a.seq > d.seq
-                    AND ((a.kind = 'stands' AND (a.responds_to IS NULL OR a.responds_to IS NOT DISTINCT FROM d.responds_to))
-                         OR (a.made_by = 'orion' AND a.kind NOT IN ('stands', 'changed', 'again', 'doubts'))))
+                    SELECT 1 FROM chat_thread_move a WHERE a.thread_id = d.thread_id AND a.seq > d.seq AND a.made_by = 'orion'
+                    AND (a.kind IN ('cut', 'cut_cause', 'join', 'split', 'settle', 'reopen', 'let_go')
+                         OR (a.kind = 'stands' AND (a.responds_to IS NULL OR a.responds_to IS NOT DISTINCT FROM d.responds_to))))
                 GROUP BY d.thread_id ORDER BY max(d.said_at) DESC LIMIT {DOUBTED})
          UNION (SELECT q.thread_id FROM chat_thread_move q WHERE q.source_ref LIKE '{TELLING_REF}%' AND q.kind = 'asks' AND q.thread_id IS NOT NULL
-                AND NOT EXISTS (SELECT 1 FROM chat_thread_move a WHERE a.thread_id = q.thread_id AND a.seq > q.seq AND a.kind = 'changed')
+                AND NOT EXISTS (SELECT 1 FROM chat_thread_move a WHERE a.thread_id = q.thread_id AND a.seq > q.seq
+                                AND a.kind IN ('changed', 'settle', 'let_go') AND a.fix_id NOT IN (SELECT fix_id FROM undone))
                 GROUP BY q.thread_id ORDER BY max(q.said_at) DESC LIMIT {TELLINGS})),
      joined AS (SELECT thread_id FROM picked
                 UNION SELECT x.thread_id FROM joined j CROSS JOIN LATERAL (
                     SELECT other_thread AS thread_id FROM chat_thread_move WHERE thread_id = j.thread_id AND other_thread IS NOT NULL
-                    UNION ALL SELECT thread_id FROM chat_thread_move WHERE other_thread = j.thread_id AND thread_id IS NOT NULL) x)
+                    UNION ALL SELECT thread_id FROM chat_thread_move WHERE other_thread = j.thread_id AND thread_id IS NOT NULL) x),
+     gone AS (SELECT CASE WHEN o.created_at > t.created_at THEN o.thread_id ELSE t.thread_id END AS thread_id
+              FROM chat_thread_move m JOIN chat_thread t ON t.thread_id = m.thread_id JOIN chat_thread o ON o.thread_id = m.other_thread
+              WHERE m.kind = 'join' AND (m.fix_id IS NULL OR m.fix_id NOT IN (SELECT fix_id FROM undone))
+              UNION SELECT thread_id FROM chat_thread_move WHERE kind IN ('let_go', 'reopen') AND thread_id IS NOT NULL AND fix_id NOT IN (SELECT fix_id FROM undone)
+                    GROUP BY thread_id HAVING max(seq) FILTER (WHERE kind = 'let_go') > coalesce(max(seq) FILTER (WHERE kind = 'reopen'), 0))
 SELECT array_agg(j.thread_id) AS ids,
-       (SELECT count(*) FROM chat_thread) - (SELECT count(*) FROM (
-            SELECT thread_id FROM joined
-            UNION SELECT thread_id FROM chat_thread_move WHERE kind IN ('join', 'let_go', 'reopen') AND thread_id IS NOT NULL GROUP BY thread_id
-                  HAVING bool_or(kind = 'join') OR max(seq) FILTER (WHERE kind = 'let_go') > coalesce(max(seq) FILTER (WHERE kind = 'reopen'), 0)) x) AS not_read
+       (SELECT count(*) FROM chat_thread) - (SELECT count(*) FROM (SELECT thread_id FROM joined UNION SELECT thread_id FROM gone) x) AS not_read
 FROM joined j
 """
 THREADS_SQL = "SELECT thread_id, title, opened_turn, created_at FROM chat_thread WHERE thread_id = ANY($1::uuid[])"

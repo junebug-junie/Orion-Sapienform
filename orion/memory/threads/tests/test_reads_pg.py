@@ -20,6 +20,7 @@ import pytest
 from orion.hub import chat_threads
 from orion.hub.chat_threads import load_block
 from orion.memory import mesh_edge
+from orion.memory.threads.fold import fold
 from orion.memory.threads.store import save_moves
 from orion.memory.threads.tests.helpers import at, fix, move, thread, tid
 
@@ -208,6 +209,65 @@ def test_what_waits_for_orion_is_shown_behind_any_number_of_newer_threads(what):
         assert str(tid("waits")) in block.thread_ids
         assert ('IN DOUBT: Juniper said "No, it was the green one"' if what == "doubt" else "what is different in its last telling") in block.text
         assert picked["not_read"] == 40 and "40 older" in block.text      # n0 to n49 were not read. Ten of them Orion let go, and nobody waits for those
+
+    _with_db(body)
+
+
+def test_only_what_the_fold_calls_an_answer_hides_an_old_doubt_and_dead_questions_hide_nothing():
+    """Two reviews found doubts that the fold still held open and the read had dropped (2026-12-29)."""
+    async def body(pool):
+        old = NOW - timedelta(days=99)
+        threads, moves = [], []
+        for name in ("placed", "moved_in", "undone", "answered"):
+            threads.append(thread(name))
+            moves += [move("opens", name, old, f"{name}0", "An invented start"), move("doubts", name, old + timedelta(hours=2), f"{name}1", "No, the green one")]
+        fixed = old + timedelta(hours=3)
+        moves.append(move("adds", "placed", old + timedelta(hours=1), "p", "older words", made_by="orion", fix_id=uuid.uuid5(uuid.NAMESPACE_OID, "p"), because="b", made_in_turn="o"))
+        # Words that Orion cut out of another thread and moved in here
+        wrong, f = move("adds", "elsewhere", old, "w", "moved words"), uuid.uuid5(uuid.NAMESPACE_OID, "m")
+        threads.append(thread("elsewhere"))
+        moves += [move("opens", "elsewhere", old, "e0", "An invented start"), wrong,
+                  fix("cut", "elsewhere", fixed, "e1", responds_to=wrong.move_id, right_place="thread", other_thread=tid("moved_in"), fix_id=f),
+                  move("adds", "moved_in", old, "w", "moved words", made_by="orion", fix_id=f, because="b", made_in_turn="o")]
+        settled = fix("settle", "undone", fixed, "u2", n=71)
+        moves += [settled, fix("cut", "undone", fixed + timedelta(hours=1), "u3", n=72, responds_to=settled.move_id), fix("stands", "answered", fixed, "a2", n=73)]
+        for n in range(130):
+            when = NOW - timedelta(hours=130 - n)
+            threads.append(thread(f"n{n}"))
+            moves.append(move("opens", f"n{n}", when, f"a{n}", "An invented start"))
+        for n in range(12):      # a telling that nobody has to describe any more
+            moves += [move("asks", f"n{n}", NOW - timedelta(hours=120), None, "changed", None, owed_by="orion", source_ref="telling:2", made_by="night"),
+                      fix("let_go", f"n{n}", NOW - timedelta(hours=119), f"g{n}", n=100 + n)]
+        moves.append(move("asks", "answered", old, None, "changed", None, owed_by="orion", source_ref="telling:2", made_by="night"))
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await save_moves(conn, threads, moves)
+            picked = set((await conn.fetch(chat_threads.PICK_SQL, NOW - chat_threads.TOUCHED_WITHIN))[0]["ids"])
+        states = fold(moves, NOW, threads)
+        open_doubts = {t for t, s in states.items() if s.in_doubt}
+        assert {tid("placed"), tid("moved_in"), tid("undone")} <= open_doubts | {tid("undone")} and open_doubts <= picked      # taking a fix back is one more look at the thread, so it answers the doubt
+        assert not {tid("answered"), tid("undone")} & open_doubts and tid("answered") in picked      # for its question about a telling
+
+    _with_db(body)
+
+
+def test_a_join_is_one_thread_less_and_a_join_taken_back_is_not():
+    async def body(pool):
+        old = NOW - timedelta(days=99)
+        threads = [thread(n, when=old + timedelta(hours=i)) for i, n in enumerate(("a", "b", "c", "d", "e"))]
+        moves = [move("opens", n, old, f"{n}0", "An invented start") for n in ("a", "b", "c", "d", "e")]
+        back = fix("join", "e", old + timedelta(days=1), "x", n=3, other_thread=tid("d"))
+        moves += [fix("join", "a", old + timedelta(days=1), "x", n=1, other_thread=tid("b")), fix("join", "a", old + timedelta(days=1), "x", n=2, other_thread=tid("c")),
+                  back, fix("cut", "e", old + timedelta(days=2), "y", n=4, responds_to=back.move_id)]
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await save_moves(conn, threads, moves)
+            # Nothing was touched in the last 90 days, so nothing is read but one that is new.
+            await conn.execute("UPDATE chat_thread_move SET created_at = $1", old)
+            async with conn.transaction():
+                await save_moves(conn, [thread("new")], [move("opens", "new", NOW, "n0", "An invented start")])
+            row = (await conn.fetch(chat_threads.PICK_SQL, NOW - chat_threads.TOUCHED_WITHIN))[0]
+        assert row["ids"] == [tid("new")] and row["not_read"] == 3 == len(fold(moves, NOW, threads))      # a with b and c, d, e
 
     _with_db(body)
 

@@ -133,3 +133,9 @@ def test_one_run_that_was_not_offered_the_block_breaks_the_six_and_one_of_somebo
     assert judge([*six(NONE), off], NOW, KEEP_OFF) is None
     assert judge([*six(NONE), others], NOW, KEEP_OFF).messages == 6
     assert judge([msg(i, Receipt(hub="not_hers")) for i in range(6)], NOW, KEEP_OFF) is None
+
+
+@pytest.mark.parametrize("lost, reason", [(5, "no_receipt"), (3, "no_receipt"), (1, "block_unread")])
+def test_six_that_were_lost_or_unread_are_an_outage_whatever_the_mix(lost, reason):
+    assert judge([msg(i, NONE if i < lost else UNREAD) for i in range(6)], NOW, KEEP_OFF).reason == reason
+    assert judge([msg(i, NONE if i < lost else UNREAD) for i in range(5)] + [msg(5, GOOD)], NOW, KEEP_OFF) is None

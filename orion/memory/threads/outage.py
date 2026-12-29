@@ -6,8 +6,8 @@ that was never woken is found too.
 
 | Reason | When |
 |---|---|
-| ``no_receipt`` | The Hub sent a block with each of Juniper's last 6 answered messages, and none has a receipt, so no block reached the prompt |
-| ``block_unread`` | The same 6 have one, and each says that the threads could not be read |
+| ``no_receipt`` | The Hub sent a block with each of Juniper's last 6 answered messages, none was a list that Orion could read, and at least half have no receipt: the block did not reach the prompt |
+| ``block_unread`` | The same, and most have a receipt that says the threads could not be read |
 | ``not_kept`` | A message of the last 72 hours has gone 2 hours without being sorted, and the keeper is not being refused |
 | ``too_hot`` | The keeper is being refused, and a message has waited 12 hours |
 
@@ -99,10 +99,9 @@ def judge(messages: Sequence[MessageProof], now: datetime, watch: Watch = Watch(
         last = _answered(messages, watch)[-LAST_ANSWERED:]
         # All six, so that a Hub that was switched off or rolled back since is not judged by the runs from before.
         if len(last) == LAST_ANSWERED and all(_was_sent(m) for m in last):
-            if not any(_has_receipt(m) for m in last):
-                return Outage("no_receipt", last[0].said_at, len(last))
-            if all(_has_receipt(m) and not _was_read(m) for m in last):
-                return Outage("block_unread", last[0].said_at, len(last))
+            if not any(_was_read(m) for m in last):      # named after what most of them say
+                lost = sum(not _has_receipt(m) for m in last)
+                return Outage("no_receipt" if 2 * lost >= len(last) else "block_unread", last[0].said_at, len(last))
     if watch.keep:
         late = [m for m in messages if m.said_at >= max(watch.keep_from, now - KEEP_BACK) and now - m.said_at >= KEEP_WITHIN
                 and not (m.keep and m.keep.finished_at)]

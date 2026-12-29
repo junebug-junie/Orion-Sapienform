@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional
 from uuid import UUID, uuid4, uuid5
@@ -43,6 +44,7 @@ RETRY_SEC = 60.0                      # after a look that failed
 STALE = timedelta(seconds=2 * LOOK_SEC + 300)
 LOOK_BACK = timedelta(days=14)        # longer than the keeper's 72 hours, so a quiet weekend does not hide the last six answers
 RECEIPTS_OF = 60                      # the newest answered messages whose runs are read: six that count are among them
+HUB_SAID_OF = 20                      # the newest of them, for /health
 TRIES = 3                             # the keeper's: after that a turn stays failed, and is finished
 GOOD_LOOKS = 2
 RECENT = timedelta(hours=48)
@@ -158,6 +160,7 @@ class ChatThreadsWatch:
         self.on = {"keep": keep_on, "block": block_on}
         self.checked_at: Optional[datetime] = None
         self.hub_offers: Optional[bool] = None
+        self.hub_said: dict[str, int] = {}
         self.last_error: Optional[str] = None      # of the last look. The type only: a database error can quote a row
 
     async def _rows(self, conn: Any, sql: str, args: Optional[Mapping[str, Any]] = None) -> list[dict[str, Any]]:
@@ -186,8 +189,11 @@ class ChatThreadsWatch:
         receipts: dict[str, list[Receipt]] = {}
         for r in await self._rows(conn, RECEIPTS_SQL, {"ids": answered}):
             receipts.setdefault(r["turn_id"], []).append(Receipt(r["sha256"], r["health"], r["hub"]))
-        # Of the newest message with a stored run. False: the Hub or the governor predates the threads, was rolled back, or has them off.
-        self.hub_offers = next((any(r.hub in ("sent", "not_hers") for r in receipts[i]) for i in reversed(answered) if i in receipts), None)
+        # What the Hub said of the newest that it did not take for somebody else's. False: the Hub or the governor predates the threads, was
+        # rolled back, or has them off. All of these are hers by the saved row, so many "not_hers" are a fault that raises no outage: /health has them.
+        said_of = [next((h for h in ("sent", "off", "not_hers") if h in {r.hub for r in receipts[i]}), "nothing") for i in reversed(answered) if i in receipts]
+        self.hub_offers = next((h == "sent" for h in said_of if h != "not_hers"), None)
+        self.hub_said = dict(Counter(said_of[:HUB_SAID_OF]))
         return [MessageProof(i, said[i], bool(r["has_reply"]), receipts.get(i, ()), keeps.get(i), bool(r["has_prompt"])) for i, r in hers.items()]
 
     async def look(self) -> Optional[Outage]:
@@ -295,7 +301,8 @@ class ChatThreadsWatch:
                 pass
 
     def health(self) -> dict[str, Any]:
-        return {"checked_at": self.checked_at.isoformat() if self.checked_at else None, "last_error": self.last_error, "on": self.on, "hub_offers": self.hub_offers}
+        return {"checked_at": self.checked_at.isoformat() if self.checked_at else None, "last_error": self.last_error, "on": self.on, "hub_offers": self.hub_offers,
+                "hub_said": self.hub_said}
 
 
 def build_chat_threads_router(watch_of: Callable[[], Optional[ChatThreadsWatch]]) -> APIRouter:

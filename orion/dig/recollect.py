@@ -309,7 +309,7 @@ def cmd_open(args: Sequence[str], runner: Any, now: datetime) -> Shown:
                  f"came back {_count(s.came_back, 'time')}, doubted {_count(s.doubted, 'time')}, you stood by it {_count(s.stood, 'time')}."]
         lines += [f"{r.short(thread_id)} was joined into {r.short(s.thread_id)}: this is both."] if thread_id != s.thread_id else []
         lines += [f"owed by {'you' if o.by == 'orion' else 'Juniper' if o.by == 'juniper' else 'somebody else'}: "
-                  + (f'"{clip_words(o.quote, QUOTE_CHARS)}"' if o.quote else "telling Juniper that you stand by it" if o.kind == "stands" else o.kind)
+                  + ("telling Juniper that you stand by it" if o.kind == "stands" else f'"{clip_words(o.quote, QUOTE_CHARS)}"' if o.quote else o.kind)
                   + f" [{r.short(o.move_id)}]" for o in s.owed]
         lines += [f"in doubt: {r.short(d)}" + (f", about {r.short(about)}" if about else "") + ". Any fix answers it, and so does stands." for d, about in s.doubts]
     if telling:
@@ -398,13 +398,19 @@ class Command:
         first = words.split()
         return ChatThreadV1(thread_id=uuid4(), title=clip_words(" ".join(first[:TITLE_WORDS]), 80) + (" ..." if len(first) > TITLE_WORDS else ""), opened_turn=turn_id, created_at=self.now)
 
-    def answered(self, word: str, thread_id: Optional[UUID], said_at: datetime) -> ThreadMoveV1:
+    def answered(self, word: str, thread_id: Optional[UUID], said_at: datetime, turn_id: Optional[str], side: Optional[str]) -> ThreadMoveV1:
         """The question that --answers names. It has to be asked in the thread the words go to, and before them."""
         if thread_id is None or thread_id not in self.records.threads:
             raise RecollectError("a new thread holds no question yet, so --answers has nothing to name there.")
         q = self.records.of_thread(thread_id, word)
+        if q.kind == "stands":      # they told her. It is timed after the words when both were in one turn
+            if side != "orion":
+                raise RecollectError(f"{self.records.short(q.move_id)} is yours to tell Juniper, so only your own words answer it.")
+            if q.said_at > said_at and q.made_in_turn != turn_id:
+                raise RecollectError(f"you stood by it after those words were said, so they do not tell her that: {self.records.short(q.move_id)}.")
+            return q
         if q.kind not in ("asks", "proposes"):
-            raise RecollectError(f"--answers names a question or a proposal, and {self.records.short(q.move_id)} is {q.kind}.")
+            raise RecollectError(f"--answers names a question, a proposal or your own stands, and {self.records.short(q.move_id)} is {q.kind}.")
         if q.said_at > said_at:
             raise RecollectError(f"{self.records.short(q.move_id)} was asked after those words were said, so they do not answer it.")
         return q
@@ -443,8 +449,8 @@ def _cut(c: Command) -> Made:
     if answers:
         if m.kind not in ("opens", "adds", "answers", "decides"):
             raise RecollectError(f"{short} is {m.kind}, so it answers nothing. Leave --answers out.")
-        q = c.answered(answers, there, m.said_at)
-        kind, link = "answers" if q.kind == "asks" else "decides", q.move_id
+        q = c.answered(answers, there, m.said_at, m.turn_id, m.side)
+        kind, link = "decides" if q.kind == "proposes" else "answers", q.move_id
     elif m.kind in ("answers", "opens", "adds"):       # what it answered was in the thread it did not belong to
         kind = "opens" if fresh else "adds"
     copy = c.move(kind, there, turn_id=m.turn_id, side=m.side, quote=m.quote, said_at=m.said_at, owed_by=m.owed_by, closes=m.closes, responds_to=link, prompted_by=None)
@@ -497,7 +503,7 @@ def _place(c: Command) -> Made:
     state = None if fresh else r.state(there)
     if state and any((m.turn_id, m.side, m.quote, m.kind) == (c.evidence.turn_id, half, quote, kind) for m in state.moves):
         raise RecollectError(f"that is already in {r.name(there)}, with the same words and kind.")
-    q = c.answered(answers, there, c.evidence.said_at) if answers else None
+    q = c.answered(answers, there, c.evidence.said_at, c.evidence.turn_id, half) if answers else None
     m = c.move(kind, there, side=half, quote=quote, said_at=c.evidence.said_at, owed_by=owed_by, closes=bool(closes) if kind == "happens" else None, responds_to=q.move_id if q else None)
     return [m], fresh, "placed it in " + (f"a new thread [{str(there)[:8]}] {fresh.title}" if fresh else r.name(there))
 

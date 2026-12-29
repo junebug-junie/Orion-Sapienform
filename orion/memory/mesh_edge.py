@@ -443,15 +443,16 @@ def spoken_parts(text: str) -> List[str]:
         if isinstance(value, str):
             if len(value.split()) > 1 or not _CODE_FIELD.match(field):
                 out.append(value)
-        elif isinstance(value, dict):
-            for k, v in value.items():
-                walk(v, str(k))
+        elif isinstance(value, tuple):      # an object as pairs, so that a field given twice is read twice, and its name is read too
+            for k, v in value:
+                walk(k)
+                walk(v, k)
         elif isinstance(value, list):
             for v in value:
                 walk(v, field)
 
     try:
-        walk(json.loads(text))
+        walk(json.loads(text, object_pairs_hook=tuple))
     except ValueError:
         out = [*_JSON_STRING.findall(text), text]
     return out

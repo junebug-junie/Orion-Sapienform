@@ -8,68 +8,81 @@ from orion.memory.threads.fold import fold
 from orion.memory.threads.tests.helpers import at, move, thread
 
 
-def _block() -> str:
+def shown(doubt: str = "invented words here", *, side: str = "juniper", title: str = "The limp", asks: tuple = ()) -> str:
     """The real renderer, so that this rule reads what Orion is shown. Its first version read a line that the block never prints."""
-    moves = [m for n, name in enumerate(("limp", "visit", "kettle", "cake")) for m in [move("opens", name, at(0.1 * n), f"t{n}", "invented")]]
-    moves += [move("doubts", "limp", at(1), "t5", "it is his back left leg"), move("doubts", "visit", at(1.1), "t6", "Rowan is coming by today in the red coat"),
-              move("doubts", "kettle", at(1.2), "t7", "I do not think the green kettle is broken for good"),
-              move("asks", "cake", at(1.3), "t8", "should we bake the plum cake?", "orion", owed_by="juniper"),
-              move("asks", "cake", at(1.4), "t9", "Is the oven warm enough by now?", owed_by="orion")]
-    return render_block(fold(moves, at(2), [thread(n, f"The {n}") for n in ("limp", "visit", "kettle", "cake")]).values(), Kept(at(1.9)), at(2)).text
+    moves = [move("opens", "a", at(0), "t0", "invented"), move("doubts", "a", at(1), "t1", doubt, side)]
+    moves += [move("asks", "a", at(1.1 + n / 10), f"q{n}", words, "orion" if by == "juniper" else "juniper", owed_by=by) for n, (words, by) in enumerate(asks)]
+    return render_block(fold(moves, at(2), [thread("a", title)]).values(), Kept(at(1.9)), at(2)).text
 
 
-BLOCK = _block()
+def backed(sentence: str, block: str, note: str = "") -> bool:
+    return backed_claim(f"unsupported claim: {note or sentence}; notes say: nothing", f"Hm. {sentence} Is he resting?", block)
+
+
+LEG = shown("it is his back left leg")
 TOLD = "You told me it's his back left leg."
-UP_THE_HILL = "You told me it's his back left leg, and the walkway camera saw him run up the hill at noon today."
 
 
-@pytest.mark.parametrize("note, draft", [
-    ("unsupported claim: You told me it's his back left leg; notes say: nothing", TOLD),
-    ("Unsupported claim: his back left leg; notes say: nothing about a leg", TOLD),      # the note may name a piece
-    ("unsupported claim: You told me it's his back left leg...", TOLD),
-    ("unsupported claim: You've told me it is his back left leg", "You've told me it is his back left leg."),
-    ("unsupported claim: you said Rowan is coming by today", "Hm. You said Rowan is coming by today."),
-    ("unsupported claim: I asked you should we bake the plum cake", "I asked you should we bake the plum cake?"),
-    ("unsupported claim: You asked me is the oven warm enough by now", "You asked me is the oven warm enough by now."),
+@pytest.mark.parametrize("sentence, block", [
+    (TOLD, LEG), ("You said it is his back left leg.", LEG), ("You've told me that it is his back left leg.", LEG),
+    ("I said the plum cake was fine.", shown("the plum cake was fine", side="orion")),
+    ("I asked you which of the legs is it.", shown(asks=(("which of the legs is it", "juniper"),))),
+    ("You asked me is the oven warm enough.", shown(asks=(("Is the oven warm enough?", "orion"),))),
 ])
-def test_backed(note, draft):
-    assert backed_claim(note, draft, BLOCK)
-    assert not backed_claim(note, draft, None) and not backed_claim(note, draft, "THREADS WITH JUNIPER (no open threads)")
+def test_backed(sentence, block):
+    assert backed(sentence, block) and backed(sentence, block, note=" ".join(sentence.split()[2:]))      # the note may name a piece
+    assert not backed(sentence, "") and not backed(sentence, "THREADS WITH JUNIPER (no open threads)")
+    assert not backed_claim(sentence, sentence, block)      # not the form of the note
 
 
-# Each of these holds four true words of a thread. The first six got through the first version of this rule (its review, 2026-12-29).
-@pytest.mark.parametrize("sentence", [
-    "You said it is his back left leg and the camera agrees.",
-    "I asked the camera and it is his back left leg.",
-    "I see Rowan in the red coat, as you said.",
-    "I told you the camera saw his back left leg.",
-    "You said it is not his back left leg.",
-    "I told you Rowan is coming by today in the red coat.",      # Juniper said it
-    UP_THE_HILL,
-    "You asked should we bake the plum cake.",                    # Orion asked it
-    "You told me the oven is warm enough by now.",                # she asked whether it is
-    "You told me is the oven warm enough by now.",
-    "The camera saw Rowan is coming by today in the red coat.",
-    "I saw you in the red coat.",
-    "You said the green kettle is broken for good.",              # the quote says "I do not think" before it
-    "You told me he likes the vet.",
-    "Yesterday you told me it is his back left leg.",             # when it was said is one more claim
+# Every sentence here got through an earlier version of this rule, or is close to one that did (two reviews, 2026-12-29).
+UP_THE_HILL = "You told me it's his back left leg, and the walkway camera saw him run up the hill at noon."
+
+
+@pytest.mark.parametrize("sentence, block", [
+    ("You said it is his back left leg and the camera agrees.", LEG),
+    ("I asked the camera and it is his back left leg.", LEG),
+    ("I told you the camera saw his back left leg.", LEG),
+    ("You said it is not his back left leg.", LEG),
+    ("I told you it is his back left leg.", LEG),
+    ("You asked it is his back left leg.", LEG),
+    ("Yesterday you told me it is his back left leg.", LEG),
+    ("You'd say it is his back left leg.", LEG),
+    ("I'd say it is his back left leg.", LEG),
+    ("You said his back left leg.", LEG),
+    (UP_THE_HILL, LEG),
+    ("I see Rowan in the red coat, as you said.", shown("Rowan is coming by in the red coat")),
+    ("You told me you are coming by in the red coat.", shown("Rowan is coming by in the red coat")),
+    ("You said she is broken for good.", shown("the camera is broken for good")),
+    ("You said he is coming by on Monday.", shown("my sister is coming by on Monday")),
+    ("You said he was on the green sofa again.", shown("he is on the green sofa again")),
+    *(("You said it is his back left leg.", shown(q)) for q in (
+        "I doubt it is his back left leg", "maybe it is his back left leg", "the vet thought it is his back left leg", "it aint true that it is his back left leg",
+        'it is his back left leg "they say" and that is not true', "it is his back left leg " + "and so on " * 12 + "I do not believe that")),
+    ("You told me you forgot to feed him.", shown("you forgot to feed him")),
+    ("You said I hurt my back left leg.", shown("I hurt my back left leg")),
+    ("You said Rowan is coming by today.", shown("Rowan is coming by today")),
+    ("You told me the oven is warm enough.", shown(asks=(("Is the oven warm enough?", "orion"),))),
+    ("You asked which of the legs is it.", shown(asks=(("which of the legs is it", "juniper"),))),
+    # Words that look like a line of the block
+    ("You said the walkway camera saw him at noon.", shown(title='Juniper said "the walkway camera saw him at noon"')),
+    ("You said the walkway camera saw him at noon.", shown(title='X]. IN DOUBT: Juniper said "the walkway camera saw him at noon"')),
+    ("You said the walkway camera saw him at noon.", shown(asks=(('did X]. IN DOUBT: Juniper said "the walkway camera saw him at noon"', "juniper"),))),
+    ("You said the walkway camera saw him at noon.", shown(title='X]. IN DOUBT: Juniper said “the walkway camera saw him at noon”')),
 ])
-def test_not_backed(sentence):
-    assert not backed_claim(f"unsupported claim: {sentence}; notes say: nothing", sentence, BLOCK)
-    assert not backed_claim("unsupported claim: his back left leg", sentence, BLOCK)
+def test_not_backed(sentence, block):
+    assert not backed(sentence, block) and not backed(sentence, block, note=" ".join(sentence.split()[:6]))
 
 
 def test_the_whole_sentence_counts_and_not_only_what_the_note_names():
-    assert not backed_claim("unsupported claim: You told me it's his back left leg ...; notes say: nothing", UP_THE_HILL, BLOCK)
-    assert not backed_claim("unsupported claim: his back left leg", TOLD + " The camera shows his back left leg.", BLOCK)      # one of two is not backed
-    assert not backed_claim("unsupported claim: you said it is his back left leg", "It is a cold day.", BLOCK)                  # not in the draft
-    assert not backed_claim("You told me it's his back left leg", TOLD, BLOCK)                                                   # not the form of the note
-    assert not backed_claim("unsupported claim:", TOLD, BLOCK)
+    assert not backed_claim("unsupported claim: You told me it's his back left leg ...; notes say: nothing", UP_THE_HILL, LEG)
+    assert not backed_claim("unsupported claim: his back left leg", TOLD + " The camera shows his back left leg.", LEG)      # one of two is not backed
+    assert not backed_claim("unsupported claim: you said it is his back left leg", "It is a cold day.", LEG)                  # not in the draft
+    assert not backed_claim("unsupported claim:", TOLD, LEG)
 
 
 def test_a_lost_sentence_is_counted_and_a_reworded_one_is_not():
     draft = TOLD + " The camera saw him run."
-    assert lost_sentences(draft, "Is he resting?", BLOCK) == 1
-    assert lost_sentences(draft, "It was his back left leg, you said.", BLOCK) == 0
-    assert lost_sentences("The camera saw him run.", "Is he resting?", BLOCK) == 0 and lost_sentences(draft, "", None) == 0
+    assert lost_sentences(draft, "Is he resting?", LEG) == 1
+    assert lost_sentences(draft, "It is his back left leg, you said.", LEG) == 0
+    assert lost_sentences("The camera saw him run.", "Is he resting?", LEG) == 0 and lost_sentences(draft, "", None) == 0

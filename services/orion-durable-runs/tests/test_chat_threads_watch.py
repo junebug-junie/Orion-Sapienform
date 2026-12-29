@@ -617,3 +617,14 @@ def test_a_hub_that_was_switched_off_or_rolled_back_ends_the_outage_and_nobody_s
         [o] = await w.outages()
         assert o.closed_at and o.detail["ended"] == "not_offered" and "nobody knows whether it works" in w.sent[-1].body_text
     world(test)
+
+
+@postgres
+def test_her_messages_that_the_hub_took_for_somebody_elses_show_in_health():
+    async def test(w):
+        watch = w.watch(keep=False)
+        await watch.look()
+        w.at += timedelta(minutes=30)
+        await six(w, chat_threads_hub="not_hers")
+        assert await watch.look() is None and watch.health()["hub_said"] == {"not_hers": 6} and watch.health()["hub_offers"] is None
+    world(test)

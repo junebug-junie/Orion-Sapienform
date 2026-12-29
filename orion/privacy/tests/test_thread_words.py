@@ -84,3 +84,8 @@ def test_a_link_that_she_pasted_is_her_words():
     for kept in (link, json.dumps({"moves": [{"quote": link}]})):
         g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, [kept]))
         assert g.public_hits(f"See {link} for more.")
+
+
+def test_a_field_name_and_a_field_that_is_given_twice_count_too():
+    g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, ['{"my cousin is moving to quillville soon": 1, "quote": "the boat keys fell into the lake", "quote": "x"}']))
+    assert g.public_hits("my cousin is moving to Quillville soon") and g.public_hits("the boat keys fell into the lake")

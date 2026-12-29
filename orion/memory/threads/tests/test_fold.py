@@ -8,7 +8,10 @@ from uuid import uuid5
 import pytest
 from pydantic import ValidationError
 
+from orion.memory.threads.checks import check_moves
 from orion.memory.threads.fold import fold, move_id_for
+from orion.memory.threads.keeper import ask_labels, ask_view
+from orion.memory.threads.source import Turn
 from orion.memory.threads.tests.helpers import NS, at, fix, move, thread, tid
 from orion.schemas.chat_thread import ThreadMoveV1
 
@@ -213,27 +216,19 @@ def test_the_records_are_registered():
         assert resolve(name).__name__ == name
 
 
-@pytest.mark.parametrize("said, paid", [
-    (dict(when=at(14), turn="t10", quote="I looked, and it was the other leg only on Monday."), True),      # later, about the doubt
-    (dict(when=at(12.9), turn="t9", quote="I still see it that way."), True),      # in the reply of the turn in which they stood by it. That half is timed at the turn's start
-    (dict(when=at(14), turn="t10", quote="Did you book the vet?"), False),         # later, about something else. She has not heard it
-    (dict(when=at(14), turn="t10", quote="It was the other leg.", side="juniper"), False),
-    (dict(when=at(12.5), turn="t8", quote="It was the other leg."), False),        # before it
-])
-def test_what_orion_owes_after_standing_by_a_memory_is_paid_when_they_tell_her(said, paid):
-    """Nothing closed it before: the keeper offers its model only questions that have words (Orion's review of PR #6037, question 6)."""
+@pytest.mark.parametrize("when, turn", [(at(14), "t10"), (at(12.9), "t9")])      # later, or in the reply of the turn in which they stood by it
+def test_what_orion_owes_after_standing_by_a_memory_is_paid_when_the_keeper_sees_them_tell_her(when, turn):
+    """Nothing could close it: the keeper lists only what has words (Orion's review of PR #6037, question 6)."""
     doubt = move("doubts", "dog", at(12), "t8", "No, it was the other leg")
     stands = fix("stands", "dog", at(13), "t0", made_in_turn="t9")
-    spoken = move("adds", "dog", said["when"], said["turn"], said["quote"], said.get("side", "orion"))
-    state = one([OPEN, doubt, stands, spoken], at(15))
-    assert [o.kind for o in state.owed] == ([] if paid else ["stands"]) and state.stood == 1 and state.doubted == 1      # that they stood is still counted
-
-
-def test_a_sentence_that_orion_moved_to_its_right_thread_pays_there():
-    doubt, stands = move("doubts", "dog", at(12), "t8", "No, it was the other leg"), fix("stands", "dog", at(13), "t0")
-    wrong = move("adds", "leg", at(14), "t10", "It was the other leg only on Monday.", "orion")
-    f = uuid5(NS, "fix-9")
-    cut = fix("cut", "leg", at(15), n=9, responds_to=wrong.move_id, right_place="thread", other_thread=tid("dog"))
-    copy = move("adds", "dog", at(14), "t10", "It was the other leg only on Monday.", "orion", made_by="orion", fix_id=f, because="It is about the dog.", made_in_turn="t11")
-    assert [o.kind for o in one([OPEN, doubt, stands, wrong, move("opens", "leg", at(3), "t4", "My leg hurts.")], at(16)).owed] == ["stands"]
-    assert one([OPEN, doubt, stands, wrong, cut.model_copy(update={"fix_id": f}), copy, move("opens", "leg", at(3), "t4", "My leg hurts.")], at(16)).owed == ()
+    owed = one([OPEN, doubt, stands], at(13.5))
+    [(label, ask)] = ask_labels([owed]).items()
+    assert (ask.move_id, ask.by, ask.quote) == (stands.move_id, "orion", "No, it was the other leg")
+    [view] = ask_view({label: ask}, {tid("dog"): "t1"})
+    assert view["who"] == "Juniper" and view["owed"] == ", Orion owes the answer"
+    talk = move("adds", "dog", when, turn, "Did you book the vet?", "orion")
+    assert [o.kind for o in one([OPEN, doubt, stands, talk], at(15)).owed] == ["stands"]      # other talk is not telling her
+    got = check_moves([{"about": "which leg", "half": "orion", "quote": "it was the back left one", "thread": "t1", "kind": "answers", "answers": label}],
+                      Turn(turn, "hm", "I looked, and it was the back left one.", when), {"t1": tid("dog")}, {label: ask})
+    state = one([OPEN, doubt, stands, *got.kept], at(15))
+    assert state.owed == () and (state.stood, state.doubted) == (1, 1)      # that they stood is still counted

@@ -244,7 +244,7 @@ from orion.schemas.bus_traffic import BUS_TRACT_BATCH_KIND, BusTractBatchV1, Bus
 from orion.schemas.mind_atlas import MIND_ATLAS_BATCH_KIND, MindAtlasBatchV1
 from app.tract_persist import write_tract_batch
 from app.mind_atlas_persist import write_mind_atlas_batch
-from app import living_memory_persist
+from app import chat_thread_fix, living_memory_persist
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.telemetry.dream import DreamRequest, DreamResultV1
@@ -3114,6 +3114,8 @@ def _write_family_for_kind(kind: str) -> str:
         return "vision_crop_observation"
     if kind == "spark.state.snapshot.v1":
         return "spark_telemetry"
+    if kind == chat_thread_fix.KIND:
+        return chat_thread_fix.TABLE
     route_key = settings.route_map.get(kind)
     if route_key and route_key in MODEL_MAP:
         return str(getattr(MODEL_MAP[route_key][0], "__tablename__", route_key))
@@ -3161,6 +3163,20 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
         except Exception as exc:
             logger.exception("living memory write failed kind=%s", env.kind)
             await asyncio.to_thread(_write_fallback, env.kind, str(env.correlation_id or ""), payload, str(exc))
+        return
+
+    # One `recollect fix` of Orion's: all its rows in one transaction, or none. The error it raises holds no words from a chat, and no
+    # traceback is logged: the one from the database would hold them.
+    if env.kind == chat_thread_fix.KIND:
+        try:
+            new = await asyncio.to_thread(chat_thread_fix.write, payload)
+        except Exception as exc:
+            why = str(exc) if isinstance(exc, chat_thread_fix.FixRefused) else type(exc).__name__
+            logger.error("chat_thread_fix_not_saved fix_id=%s error=%s", str(payload.get("fix_id"))[:64], why)
+            await asyncio.to_thread(_write_fallback, env.kind, str(env.correlation_id or ""), chat_thread_fix.without_words(payload), why)
+            return
+        write_health.mark_written(new, chat_thread_fix.TABLE)
+        logger.info("chat_thread_fix_saved fix_id=%s moves=%s again=%s", str(payload.get("fix_id"))[:64], len(payload["moves"]), not new)
         return
 
     # Free roam (2026-12-25): one planner decision -> body_roam_decision. No ack: the planner keeps no outbox.

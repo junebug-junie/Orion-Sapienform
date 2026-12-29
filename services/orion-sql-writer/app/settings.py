@@ -1250,6 +1250,9 @@ class Settings(BaseSettings):
             channels.append("orion:dig:want")
         if "orion:dig:want:touch" not in channels:
             channels.append("orion:dig:want:touch")
+        # Same guarantee: without it Orion's corrections of threads are sent and never saved.
+        if "orion:dig:recollect" not in channels:
+            channels.append("orion:dig:recollect")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:

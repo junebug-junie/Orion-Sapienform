@@ -117,6 +117,8 @@ Pre-existing failure, also on main: tests/test_cortex_route_resolution.py::test_
 
 Offline, on the live 27B lane through the gateway (route `agent`, the same class as `memory_distill`; the new route only exists once this deploys). Episodes: the worked-example morning plus the five most recent other Rule 3 episodes with at least 3 content turns. Two 27B runs per episode, one 8B run (`quick_background`) for comparison. Turn text was read read-only from Postgres. Private output stayed under `/tmp`. The committed summary is counts only: `services/orion-memory-consolidation/evals/results/2026-10-02-episode-distill-eval-summary.json`.
 
+> Reconstructed: the check names are neutral ones given later and cannot be looked up in the stored run. The counts and scores are as measured.
+
 ```text
 python services/orion-memory-consolidation/evals/run_episode_distill_eval.py --out /tmp/...   (shipped prompt v2)
 

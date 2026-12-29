@@ -70,6 +70,8 @@ git diff --check                        clean
 
 ## Evals run
 
+> Reconstructed: the last hand control is a made-up stand-in for the pair that was run, so its result cannot be reproduced from these words. The counts are as measured.
+
 ```text
 Live dry run (read-only, backfill protocol), 2026-11-17:
   active rows snapshotted 488; candidate pairs 740; model-call errors 0

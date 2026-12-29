@@ -10,7 +10,9 @@
 
 Live 2026-10-16: Orion saw three events as one moment. The events were a cut-off turn (00:22 UTC), "night night" (07:47 UTC), and "what's the latest?" (16:56 UTC). Orion apologised for being cut off "just now" and claimed Juniper said night night "before I could finish". With this patch, the prompt shows the order and the two long gaps explicitly.
 
-Before (live prompt; one message reworded):
+Before (live prompt):
+
+> Reconstructed: one message is made up and cannot be looked up or reproduced. The times, counts and shape are as rendered.
 
 ```text
 RECENT CONVERSATION (this session so far, 8 prior message(s) -- you are mid-conversation, not opening a new one)
@@ -22,7 +24,9 @@ TASK THIS TURN (respond to this message, read with the recent conversation above
 User message: what's the latest?
 ```
 
-After (rendered by the new code from the real chat_history_log times; the same message reworded):
+After (rendered by the new code from the real chat_history_log times):
+
+> Reconstructed: one message is made up and cannot be looked up or reproduced. The times, counts and shape are as rendered.
 
 ```text
 RECENT CONVERSATION (this session so far, 6 prior message(s) -- you are mid-conversation, not opening a new one)

@@ -111,6 +111,8 @@ check_env_template_parity.py: PASS. git diff --check: clean.
 
 ## Evals run
 
+> Reconstructed: the episode names are neutral ones given later and cannot be looked up in the stored run. The counts and scores are as measured.
+
 ```text
 python services/orion-memory-consolidation/evals/run_episode_boundary_replay_eval.py --refresh   (read-only)
 105 direct turns, 30 days, captured 2026-10-02 04:45 UTC

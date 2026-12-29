@@ -6,7 +6,7 @@ Part A of Stage 0 of the memory redesign (`docs/superpowers/specs/2026-09-30-mem
 
 - **"Repair" now means real repair.** The Hub marked almost every chat turn as a repair, because the check was "did a repair appraisal run?" instead of "was there repair pressure?". It now only marks a repair when the pressure is high enough to change how Orion answers. That threshold is 0.45, the level the repair contract already uses to switch its reply mode.
 - **Greetings and commands are judged on Juniper's words alone.** Before, the gate judged her prompt together with Orion's reply. Orion's reply is never small talk, so "sup" and "Run github compactor." passed as real content. Those checks now run first, before the repair shortcut. The command list comes from the Hub's real workflow registry, not a hand-written list.
-- **A kept window is summarised by its real content.** A window like "Off to Dayton…" followed by "sup yo" was saved under the summary "sup yo". The summary is now the last prompt that isn't a greeting or a command.
+- **A kept window is summarised by its real content.** A window like "Off to Dayton…" (made up) followed by "sup yo" was saved under the summary "sup yo". The summary is now the last prompt that isn't a greeting or a command.
 - **Auto-saves leave an audit trail.** Every memory the policy saves on its own now gets an `auto_activate` history row (actor `system:formation_policy`). The reverie image seed still ignores these rows, and a test pins that.
 - **No more "Juniper approved" for auto-saved rows.** The self-study source text, the curiosity menu cards and the curiosity journal footer now say "auto-saved by policy, not reviewed by Juniper" They say "approved by Juniper" only when a real `op='approve'` history row exists (37 rows live).
 - **Graphiti writes can work, and a failure is visible.** The Hub uses host networking, so it cannot resolve the adapter's container name. It now uses `http://127.0.0.1:8640`. A failed write shows up in the approve response, the sync response and a red Hub status line, not only in a warning log.
@@ -14,6 +14,8 @@ Part A of Stage 0 of the memory redesign (`docs/superpowers/specs/2026-09-30-mem
 ## Outcome moved
 
 Replay of 30 days of real chat intake windows (`services/orion-memory-consolidation/evals/run_intake_gate_replay_eval.py`):
+
+> Reconstructed: the keeper names are neutral ones given later and cannot be looked up in the stored run. The counts and scores are as measured.
 
 | | Before | After |
 |---|---|---|
@@ -35,7 +37,7 @@ Replay of 30 days of real chat intake windows (`services/orion-memory-consolidat
   - a greeting in front of real news: "hi, my son was diagnosed today".
 
   All 13 are kept.
-- **The spec's live check of "0 new active rows under 40 characters"** would still not pass: 13 kept rows have a short summary, for example "sleepy", "meow", "another test", "I've got the hiccups.", "hey, which queue?". The rule keeps short statements and any question with a real topic in it, following Juniper's "over-index on remembering". If Juniper wants these gone, Stage 1's writer is the place to do it.
+- **The spec's live check of "0 new active rows under 40 characters"** would still not pass: 13 kept rows have a short summary, for example "sleepy", "meow", "another test", "I've got the hiccups.", "hey, which queue?" ("I've got the hiccups." is made up here and cannot be looked up; the count is as measured). The rule keeps short statements and any question with a real topic in it, following Juniper's "over-index on remembering". If Juniper wants these gone, Stage 1's writer is the place to do it.
 - **The novelty and significance floors no longer decide anything.** After the junk check, every window with at least one non-junk prompt is proposed. The floors in `consolidation_gate.py` only choose which reason is recorded on the row. Whether a real window deserves a memory is now the Stage 1 writer's job; a note to that effect is in the gate code and in the spec's Stage 1 section.
 - The spec's ~96% repair figure counted grammar atoms. The replay's 75.7% counts turns that have an appraisal row. Both measure the same defect.
 
@@ -140,6 +142,8 @@ These failures also fail on a clean main worktree at `f44dc1127`, unchanged by t
 - all the remaining checks in the workflow.
 
 ## Evals run
+
+> Reconstructed: the keeper names are neutral ones given later and cannot be looked up in the stored run. The counts and scores are as measured.
 
 ```text
 python services/orion-memory-consolidation/evals/run_intake_gate_replay_eval.py

@@ -33,6 +33,8 @@ how we feed it does not fix them.
 Real names are replaced with role placeholders ([subject], [home city], [trip city], [trip hotel],
 [spouse], [pet]). The repo is public and its privacy gate refuses them.
 
+> Reconstructed: a few edges below also have a place or a reason replaced by a placeholder ([earlier trip city], [reason]). They cannot be looked up or reproduced by these words. The counts, dates and shape are as measured.
+
 ## Summary
 
 - Trial 2 is a new mode of the existing trial script (`--source chat --ontology orion --thinking off

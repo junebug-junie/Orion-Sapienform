@@ -91,6 +91,8 @@ It runs in shadow next to today's recall. It replaces the old recall only when m
 
 **Keys emitted** (key: role count):
 
+> Reconstructed: the trip, event and film names are made up and cannot be looked up or reproduced. The counts and shape are as measured.
+
 | Key | Role(s) |
 |---|---|
 | `person:juniper` | subject 5, about 3 |
@@ -109,6 +111,8 @@ What this shows:
 - Machines are filed as `project`. The kind list in `validate.py:44` has no `machine`.
 
 **Aliases the writer emitted**, recovered from `checkpoint_writes.answer_text` for the `memdistill-*` threads:
+
+> Reconstructed: the trip, event and film names are made up and cannot be looked up or reproduced. The counts and shape are as measured.
 
 | Key | Aliases | Grounded in Juniper's words? |
 |---|---|---|
@@ -193,6 +197,8 @@ For comparison, one bounded Cypher query (focal → latest 6 evidence nodes) run
 | `chat_history_log` | 9 (1 prompt; 8 are Orion's unprompted outreach) | 1 | 1 | 1 | 3 |
 
 **How rare names are in Orion's own corpus.** The corpus is 574 non-AI-Town chat turns, 2,748 non-metacog journals and 1,029 claims: 4,351 documents. Document frequency over chat and journals:
+
+> Reconstructed: the terms "tulsa" and "festival" are made up and cannot be looked up or reproduced. The counts and shape are as measured.
 
 | Term | Documents |
 |---|---|

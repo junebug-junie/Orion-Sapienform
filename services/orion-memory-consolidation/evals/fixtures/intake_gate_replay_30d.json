@@ -1,7 +1,7 @@
 {
  "captured_at": "2026-10-01T02:08:24+00:00",
  "lookback_days": 30,
- "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log",
+ "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log. Reconstructed: the messages of 2 turns are made up and cannot be looked up; scores, lengths and counts as measured",
  "windows": [
   {
    "closed_at": "2026-09-01T18:40:11.853733+00:00",

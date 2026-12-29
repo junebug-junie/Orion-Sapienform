@@ -13,6 +13,8 @@
 
 **Boundaries (30 days, 106 of Juniper's turns, live `metacog_background` lane, both prompts on the same turns):**
 
+> Reconstructed: the two session names are neutral ones given later and cannot be looked up in the stored run. The counts and scores are as measured.
+
 | | before | after |
 |---|---|---|
 | mean boundary score | 0.90 | 0.31 |

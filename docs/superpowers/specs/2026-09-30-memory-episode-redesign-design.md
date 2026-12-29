@@ -18,7 +18,7 @@ Anything not checked live is marked **UNVERIFIED**.
 
 ## What changed in revision 2
 
-1. **A false claim is withdrawn.** Revision 1 said the chat compactor made up "as a homebody". It did not. Juniper's 09-28 09:06 message ends "wears me right out--I'm a homebody :)". (The quoted words are made up; the lengths are real.) My query had cut the prompt at 160 characters (`left(prompt,160)`), and the message is 188 characters long, so I never saw the end of it. The crystallization row, the digest, and `bus_fallback_log` all hold the full text. The compactor was faithful, and the claim is removed as the voice-rule regression case. The pronoun defect is real and stays: the digest says "He then pivoted…" about Orion (journal `68bb8201`). The lesson is written into the evals: **never judge fidelity against truncated text.**
+1. **A false claim is withdrawn.** Revision 1 said the chat compactor made up "as a homebody". It did not. Juniper's 09-28 09:06 message ends "wears me right out--I'm a homebody :)". (Reconstructed: the quoted words are made up and cannot be looked up; the lengths are as measured.) My query had cut the prompt at 160 characters (`left(prompt,160)`), and the message is 188 characters long, so I never saw the end of it. The crystallization row, the digest, and `bus_fallback_log` all hold the full text. The compactor was faithful, and the claim is removed as the voice-rule regression case. The pronoun defect is real and stays: the digest says "He then pivoted…" about Orion (journal `68bb8201`). The lesson is written into the evals: **never judge fidelity against truncated text.**
 2. **The episode boundary reuses what already exists.** No new idle timer. Orion already has a conversation wall clock and an LLM boundary run. Both are traced below, and each has a specific defect that is fixed rather than replaced. The worked example is re-run against the real boundaries.
 3. **PCR, Graphiti and pageindex are kept and fixed, not retired.** Each section now covers the original intent, what is actually broken, and a concrete role. Also, PCR means **Purpose-Conditioned Recall**; revision 1 expanded it wrongly.
 4. **Concept induction:** the spark concept-induction lane is dead, but concept induction through the topic model (topic-foundry) is alive and is a crosswalk source.
@@ -111,7 +111,9 @@ They are combined in `services/orion-memory-consolidation/app/boundary.py:23-34`
 
 **Defect 1: the wall clock never reaches consolidation.** Consolidation reads `turn.spark_meta["conversation_phase"]["phase_change"]` (`boundary.py:24-26`, `window_fetch.py:27-29`). Nothing writes that key into the persisted turn: `chat_history_log.spark_meta` has no `conversation_phase` key since 09-20. **0 of 3,586** window turns in the last 30 days carry a phase. So every close goes through the "unknown phase, LLM ≥ 0.85" branch.
 
-**Defect 2: the score that closes windows does not match the turn's own score.** On the worked example's day (messages made up, scores real), every one of the 9 window closures was triggered by a closing-turn score of **0.959–1.000** as stored in the window. The same turn's `conversation_boundary_score` in `chat_history_log.spark_meta` is **0.004–0.685**:
+**Defect 2: the score that closes windows does not match the turn's own score.** On the worked example's day, every one of the 9 window closures was triggered by a closing-turn score of **0.959–1.000** as stored in the window. The same turn's `conversation_boundary_score` in `chat_history_log.spark_meta` is **0.004–0.685**:
+
+> Reconstructed: the messages about the trip are made up and cannot be looked up or reproduced. The scores and counts are as measured.
 
 | turn | score in window (closed it) | score in chat_history_log |
 |---|---|---|
@@ -659,7 +661,7 @@ ALTER TABLE curiosity_self_questions
 
 ## Worked example 1: a trip, against the real boundaries
 
-The trip and Juniper's messages about it are made up. The times, gaps, phases, scores and row ids are the real ones.
+> Reconstructed: the trip, Juniper's messages about it and the names built from them are made up and cannot be looked up or reproduced. The return and follow-up dates below are made up too. In the turn table and the boundary replay, the times, gaps, phases, scores, counts and row ids are as measured.
 
 **Turns** (`chat_history_log`, 2026-09-28; the boundary score shown is the canonical per-turn score):
 

@@ -187,6 +187,13 @@ def _redact_old_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
+def _made_up_note(windows: list[dict[str, Any]]) -> str:
+    """Says how many turns hold a stand-in; nothing when the captured days hold none of them."""
+    n = len({t["correlation_id"] for w in windows for t in (w.get("turns") or [])} & set(STAND_INS))
+    return (f". Reconstructed: the messages of {n} turns are made up and cannot be looked up; "
+            "scores, lengths and counts as measured") if n else ""
+
+
 def refresh_fixture() -> tuple[dict[str, Any], dict[str, Any]]:
     """The stored fixture, and the replay of the live text it was made from."""
     windows = _psql_json(_CAPTURE_SQL)
@@ -194,7 +201,8 @@ def refresh_fixture() -> tuple[dict[str, Any], dict[str, Any]]:
     fixture = {
         "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "lookback_days": LOOKBACK_DAYS,
-        "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log",
+        "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log"
+                  + _made_up_note(windows),
         "windows": [
             {
                 **w,

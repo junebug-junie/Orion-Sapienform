@@ -74,6 +74,8 @@ check_env_key_single_source.py                          OK
 
 ## Evals run
 
+> Reconstructed: the "before" value is described, not quoted, and cannot be looked up by these words. The counts and times are as measured.
+
 ```text
 Live read-only run of the real graph + real SQL against production episode_memory
 (in-memory checkpointer, nothing published), at 2026-10-06T23:24Z and 2026-10-07T03:00Z:

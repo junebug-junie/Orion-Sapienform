@@ -78,6 +78,8 @@ def test_a_refresh_stores_the_made_up_text_for_the_two_trip_day_turns():
     stored = {t["correlation_id"]: t for w in fixture["windows"] for t in w["turns"]
               if t["correlation_id"] in ev.STAND_INS}
     assert set(stored) == set(ev.STAND_INS)
+    assert fixture["source"].endswith(ev._made_up_note(fixture["windows"])) and "2 turns are made up" in fixture["source"]
+    assert ev._made_up_note([{"turns": [{"correlation_id": "another"}]}]) == ""
     for cid, turn in stored.items():
         assert turn["prompt"] == ev.STAND_INS[cid] and turn["prompt_chars"] == len(turn["prompt"])
         fresh = ev._redact({"correlation_id": cid, "prompt": "a live sentence that must not be stored"})

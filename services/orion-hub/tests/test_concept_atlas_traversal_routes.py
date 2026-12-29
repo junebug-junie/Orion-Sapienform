@@ -77,7 +77,7 @@ def _stub():
                 return (RankedNode("sub-concept-seed-orion", "Orion", 0.0),)
             if v == "Juniper":
                 return (RankedNode("sub-concept-seed-juniper", "Juniper", 1.0),)
-            if v == "Garden":  # label made up; three real concepts shared one prefix live
+            if v == "Garden":  # reconstructed: labels made up, not reproducible; three real concepts shared one prefix
                 return (
                     RankedNode("c-h1", "Garden and summer chaos", 2.0),
                     RankedNode("c-h2", "Garden and frost worries", 2.0),
@@ -135,7 +135,9 @@ def test_neighborhood_resolves_a_label_and_returns_hops(client, stub):
 
 
 def test_neighborhood_refuses_to_guess_an_ambiguous_name(client, stub):
-    """Labels are not unique -- three live concepts shared one prefix ('Garden' is made up).
+    """Labels are not unique -- three live concepts shared one prefix.
+
+    Reconstructed: the 'Garden' labels are made up and cannot be looked up or reproduced; the count is as measured.
     Silently taking the first would answer a question about a node the caller
     did not mean."""
     body = client.get("/api/substrate/concepts/neighborhood", params={"node": "Garden"}).json()

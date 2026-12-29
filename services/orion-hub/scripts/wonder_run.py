@@ -650,7 +650,9 @@ async def execute_wonder_sitting_run(
             answered_card=answered_card,
             quiet_due_threads=quiet_due,
         )
-        offered = shown_offers or offered
+        # A new draw can come back empty (the small model pairs them). The list Orion was already asked about still stands.
+        earlier = saved.get("offered") or []
+        offered = shown_offers or offered or (json.loads(earlier) if isinstance(earlier, str) else list(earlier))
         if not offered:
             why = "sources_unread" if tensions_unread else "no_tension"
             await release_wonder_answers(pool, sitting_id=run_id)

@@ -42,8 +42,10 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
     async def holding(_bus):
         return ""
 
+    pairs = {"match": "T1: M1\nT2: M1\nT3: M1"}
+
     async def small_model(*_a, task, **_k):
-        return {"match": "T1: M1\nT2: M1\nT3: M1", "second_reading": "fits"}.get(task, "open")
+        return {**pairs, "second_reading": "fits"}.get(task, "open")
 
     monkeypatch.setattr(wonder_run, "read_wonder_now", nothing)
     monkeypatch.setattr(wonder_run, "fetch_prime_holding_words", holding)
@@ -83,9 +85,14 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
         ended, asked, row, _ = await attempt("w1", [RuntimeError("governor gone")])
         assert (ended, asked) == ("RuntimeError: governor gone", [1])
         assert json.loads(row["unreadable"])["last_stop"] == ended
-        assert (await attempt("w1", ["I look at the sea."]))[:2] == ("UnclearReply: turn 1 could not be read", [1])
+        ended, asked, row, _ = await attempt("w1", ["I look at the sea."])
+        assert (ended, asked) == ("UnclearReply: turn 1 could not be read", [1])
         assert not await heard(), "Orion has not seen a readable turn with her answer in it"
-        assert (await attempt("w1", ["PICK: 1\nThis one."], [True, True, False]))[:2] == (TALKING, [1])
+        # The next draw pairs nothing (live 2026-12-29: that ended the first sitting). The list already shown still stands.
+        shown, pairs["match"] = json.loads(row["offered"]), "none"
+        ended, asked, row, _ = await attempt("w1", ["PICK: 1\nThis one."], [True, True, False])
+        assert (ended, asked) == (TALKING, [1]) and shown and json.loads(row["offered"]) == shown
+        pairs["match"] = "T1: M1\nT2: M1\nT3: M1"
         assert await heard()
         assert (await attempt("w1", ["Still open."], [True, True, False]))[:2] == (TALKING, [2])
         ended, asked, row, _ = await attempt("w1", ["A page about the river.\nREADY"])

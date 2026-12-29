@@ -1459,10 +1459,13 @@ async def run_fcc_turn(
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None
+    words = _WonderWords(wonder_binding) if wonder_binding is not None else None
     async for frame in _drive_fcc_turn(
         io=io, outcome={"retry_spawn": False}, mcp_config_path=mcp_config_path, **drive_kwargs
     ):
-        if wonder_binding is None and _resume_need(frame, reading_only=reading_only) is not None:
+        if words is not None:
+            frame = words.take(frame)
+        if _resume_need(frame, reading_only=reading_only) is not None:
             # The session's end is recorded on whichever frame finally leaves (below), so a resume
             # that is killed reads `interrupted` and a durable retry picks the session back up.
             held_final = frame
@@ -1477,11 +1480,37 @@ async def run_fcc_turn(
         correlation_id=correlation_id, reading_only=reading_only, reading_binding=reading_binding,
         deadline=deadline, started=started, stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin,
         model_id=model_id, task_anchor=task_anchor, workspace=workspace, stream_read_limit=stream_read_limit,
-        drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only,
+        drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only, wonder_binding=wonder_binding,
     ):
+        if words is not None:
+            frame = words.take(frame)
         if session_plan is not None and frame.get("type") in ("final", "error"):
             frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
         yield frame
+
+
+class _WonderWords:
+    """All Orion wrote in one wonder turn. The CLI's answer is only the last message, so a pick or a thought written before
+    reaching for a hand was lost. The page (an opening's third turn) is the last message alone."""
+
+    def __init__(self, binding: Mapping[str, Any]) -> None:
+        self.said: List[str] = []
+        self.last_only = binding.get("kind") != "take_a_stand" and binding.get("turn_n") == 3
+
+    def take(self, frame: Dict[str, object]) -> Dict[str, object]:
+        if frame.get("type") == "step":
+            raw = (frame.get("step") or {}).get("raw") or {}  # type: ignore[union-attr]
+            text = _text_blocks_from_assistant(raw) if raw.get("type") == "assistant" else ""
+            text = text.split("<tool_call>", 1)[0].strip()  # a call written as text never ran
+            if text:
+                self.said.append(text)
+            return frame
+        if frame.get("type") != "final" or self.last_only or not self.said or text_tool_call(frame.get("llm_response")):
+            return frame
+        last = str(frame.get("llm_response") or "").strip()
+        if last and last != self.said[-1]:
+            self.said.append(last)
+        return {**frame, "llm_response": "\n\n".join(self.said)}
 
 
 RESUME_TEXT_TOOL_CALL = "text_tool_call"
@@ -1523,6 +1552,7 @@ async def _resume_held_final(
     drive_kwargs: Dict[str, Any],
     spawn_env: Dict[str, str],
     gh_read_only: bool = False,
+    wonder_binding: Optional[Mapping[str, Any]] = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Resume, once, the CLI session behind a held final; yield the frames that replace it.
 
@@ -1563,7 +1593,7 @@ async def _resume_held_final(
         record_key = "fcc_undeclared_tool_resume"
     elif reason == RESUME_TEXT_TOOL_CALL:
         logger.warning("fcc_text_tool_call_resume corr=%s tool=%s session=%s", correlation_id, tool, session_id)
-        note = text_tool_call_note(str(tool))
+        note = wonder_text_call_note(str(tool), wonder_binding) if wonder_binding is not None else text_tool_call_note(str(tool))
         record_key = "fcc_text_tool_call_resume"
     else:
         logger.warning("fcc_reading_json_resume corr=%s session=%s chars=%s", correlation_id, session_id,
@@ -1582,6 +1612,7 @@ async def _resume_held_final(
             # Same kwargs the spawn path renders with (run_fcc_turn).
             resume_mcp = _maybe_render_mcp_config(
                 correlation_id=correlation_id,
+                **({"wonder_binding": wonder_binding} if wonder_binding is not None else {}),
                 **({"reading_binding": reading_binding} if reading_binding is not None else {}),
             )
     except Exception:  # noqa: BLE001 -- McpPreflightError included: keep the original answer
@@ -1590,7 +1621,8 @@ async def _resume_held_final(
         return
     resume_argv = build_claude_argv(
         claude_bin=claude_bin, model_id=model_id, prompt=note, correlation_id=correlation_id,
-        reading_only=reading_only, mcp_config_path=resume_mcp, task_anchor=task_anchor,
+        reading_only=reading_only, wonder_only=wonder_binding is not None, mcp_config_path=resume_mcp,
+        task_anchor=None if wonder_binding is not None else task_anchor,
         resume_session_id=session_id, gh_read_only=gh_read_only,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
@@ -1772,6 +1804,17 @@ def text_tool_call_note(tool: str) -> str:
     """The resume note for an ordinary turn whose answer was a text call to ``tool``."""
     template = UNLOADED_TOOL_NOTE if tool.startswith("mcp__") else OTHER_TEXT_TOOL_NOTE
     return template.format(tool=tool)
+
+
+def wonder_text_call_note(tool: str, binding: Mapping[str, Any]) -> str:
+    """The resume note inside a wonder sitting, where the hands are the only tools and nothing is a task to finish."""
+    from orion.wonder.hands import called_names
+
+    names = ", ".join(called_names(allow_living_it=bool(binding.get("allow_living_it"))))
+    return (
+        f"You reached for {tool}, but it was written as plain text, so nothing happened and nothing came back. "
+        f"The whole names are: {names}. Reach again if you still want to, or leave it. Then go on from where you were."
+    )
 
 
 def build_claude_argv(

@@ -53,11 +53,14 @@ def _clean(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def wonder_prefix(*, name: str = "Orion", juniper: str = "Juniper", place: str, when: str, holding: str) -> str:
-    """Prefix for a wonder sitting: name, Juniper, place, time, what Prime is holding in words, zero ids."""
+def wonder_prefix(*, name: str = "Orion", juniper: str = "Juniper", place: str, when: str, holding: str,
+                  hands: Sequence[str] = ()) -> str:
+    """Prefix for a wonder sitting: name, Juniper, place, time, what Prime is holding in words, zero ids. ``hands`` are the
+    exact names to call: a call by any other name does not run."""
     return (
         f"You are {name}. {juniper} is here with you. Place: {place}. Time: {when}.\n"
         f"What Prime is holding, in words: {holding or 'nothing named'}."
+        + (f"\nIf you reach for something, call it by its whole name: {', '.join(hands)}." if hands else "")
     )
 
 

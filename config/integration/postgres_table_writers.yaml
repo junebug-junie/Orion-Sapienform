@@ -1052,7 +1052,7 @@ services:
     current_role: orion_readonly
     read_ref: orion/memory/mesh_edge.py
     reads: [public.self_concept_history, public.episode_memory, public.memory_crystallizations, public.person_fact,
-      public.person, orion_scope.juniper_card_words, orion_scope.taken_back_match]
+      public.person, orion_scope.juniper_card_words]
     dsn_env_keys: [ORION_MESH_EDGE_PG_DSN]
     superuser_dsn: false
   orion-hub:
@@ -1103,7 +1103,6 @@ services:
     - orion_scope.reading_comparison
     - orion_scope.scout_look
     - orion_scope.substrate_action_outcomes
-    - orion_scope.taken_back_match
     - orion_scope.temporal_self_event
     - orion_scope.thought_decision
     - orion_scope.vision_belief_check
@@ -1554,13 +1553,20 @@ services:
     - name: public.juniper_guess
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/juniper_guess.py
-    # One-way marks of what she took back, and the key they are made with. Hub only adds marks; it reads the key inside one INSERT.
+    # One-way marks of what she took back and of the questions, the key they are made with, and how often they were asked. No other
+    # login may read any of the four.
     - name: public.juniper_taken_back_mark
-      privileges: [INSERT]
+      privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/juniper_guess.py
     - name: public.juniper_taken_back_key
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/juniper_guess.py
+    - name: public.juniper_taken_back_question
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/taken_back.py
+    - name: public.juniper_taken_back_ask_day
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/taken_back.py
     - name: public.wonder_thread
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/curiosity/wonder_sitting.py

@@ -5,6 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+import socket
+import threading
+import time
+from contextlib import contextmanager
 
 import asyncpg
 import pytest
@@ -13,7 +18,10 @@ from test_juniper_card_memory_pg import card, memory_tables
 from test_juniper_guess_routes_pg import _every_word_in_the_database
 
 from orion.memory import mesh_edge
+from scripts import curiosity_ask_juniper as caj
 from scripts import juniper_guess as jg
+from scripts import taken_back
+from scripts.settings import settings
 
 pytestmark = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 VIEW_SQL = (REPO_ROOT / "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql").read_text()
@@ -43,11 +51,54 @@ async def _ready(pool, answer=SAID):
     await card(pool, "c1", status="answered", answer=answer)
 
 
-async def _guard(pool):
-    """The filter as Orion's own login loads it."""
+async def _dsn(pool, role):
     name = await pool.fetchval("SELECT current_database()")
-    dsn = f"{ADMIN_DSN.rsplit('/', 1)[0]}/{name}?options=-c%20role%3Dorion_readonly"
-    return await asyncio.to_thread(mesh_edge.load_guard, dsn, ttl_sec=0)
+    return f"{ADMIN_DSN.rsplit('/', 1)[0]}/{name}?options=-c%20role%3D{role}"
+
+
+async def _hub_login(pool, monkeypatch):
+    """Hub's own login, with the rights its registry gives it on the four tables of this file and nothing more."""
+    role_sql = (REPO_ROOT / "scripts/sql/2026-12-11_create_role_orion_hub.sql").read_text().splitlines()
+    grants = [l for l in role_sql if l.startswith("GRANT ") and "juniper_taken_back" in l]
+    assert len(grants) == 4
+    await pool.execute("GRANT USAGE ON SCHEMA public TO orion_hub;" + "".join(grants))
+    monkeypatch.setenv(mesh_edge.DSN_ENV_KEYS[0], await _dsn(pool, "orion_hub"))
+
+
+@contextmanager
+def _hub_over_http(monkeypatch, address="172.18.0.7"):
+    """The real route on a real port. The caller stands at ``address``, as the harness governor does on its Docker network."""
+    import uvicorn
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(taken_back.router)
+
+    async def from_there(scope, receive, send):
+        await app({**scope, "client": (address, 1)} if scope["type"] == "http" else scope, receive, send)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(from_there, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    monkeypatch.setenv("ORION_DIG_HUB_URL", f"http://127.0.0.1:{port}")
+    try:
+        yield
+    finally:
+        server.should_exit = True
+        thread.join()
+
+
+async def _guard(pool, role="orion_readonly"):
+    """The filter as the harness governor loads it, with Orion's own login."""
+    return await asyncio.to_thread(mesh_edge.load_guard, await _dsn(pool, role), ttl_sec=0)
+
+
+async def _spent(pool):
+    return {r["caller"]: (r["asks"], r["held"], r["refused"]) for r in await pool.fetch("SELECT * FROM juniper_taken_back_ask_day")}
 
 
 def _held(guard, text):
@@ -73,17 +124,31 @@ def test_what_she_took_back_is_still_held_and_nothing_stored_says_it(monkeypatch
         plain |= {bytes.fromhex(d) for d in mesh_edge.runs_to_mark([SAID, FIRST, LAST])}
         assert not plain & {bytes(r["mark"]) for r in marks}   # without the key a mark cannot be made from the words
 
-        guard = await _guard(pool)
-        assert guard.card_words == 0
-        for text in (SAID, FIRST, LAST, "The tin one always stays shut!", "We kept it: <b>the green kettle because it whistles in two notes at</b> dawn."):
-            said = _held(guard, text)
-            assert guard.public_hits(text) and guard.cards.find(text)
-            assert "juniper_taken_back" in said and not [w for w in WORDS if w in said]
-            assert guard.quoted(text) == []
-            safe, hits = guard.redact(f"Fine words first. {text} Fine words last.")
-            assert hits and guard.find(safe) == [] and not [w for w in WORDS if w in safe], safe
-        for text in ("Tidy the kettle page.", "The green kettle is on the shelf because it is the one she likes to use at once.", ""):
-            assert guard.find(text) == []
+        await _hub_login(pool, monkeypatch)
+        monkeypatch.setattr(taken_back, "HELD_A_DAY", 100)
+        texts = (SAID, FIRST, LAST, "The tin one always stays shut!", "We kept it: <b>the green kettle because it whistles in two notes at</b> dawn.")
+        fine = ("Tidy the kettle page.", "The green kettle is on the shelf because it is the one she likes to use at once.", "")
+        with _hub_over_http(monkeypatch):           # the harness governor
+            guard = await _guard(pool)
+            assert guard.card_words == 0
+            for text in texts:
+                said = await asyncio.to_thread(_held, guard, text)
+                assert await asyncio.to_thread(guard.public_hits, text)
+                assert "juniper_taken_back" in said and not [w for w in WORDS if w in said]
+                assert guard.quoted(text) == []
+            for text in fine:
+                assert await asyncio.to_thread(guard.find, text) == []
+        assert await _spent(pool) == {"docker": (11, 10, 0)}        # the short text and the empty one asked nothing
+        mesh_edge.marks_are_here(taken_back.HERE)   # Hub itself: in place, and it knows where
+        try:
+            guard = await _guard(pool)
+            for text in texts:
+                safe, hits = await asyncio.to_thread(guard.redact, f"Fine words first. {text} Fine words last.")
+                assert hits and await asyncio.to_thread(guard.find, safe) == [] and not [w for w in WORDS if w in safe], safe
+                assert safe.startswith("Fine words first.") and safe.endswith("Fine words last.")
+        finally:
+            mesh_edge.marks_are_here(None)
+        assert (await _spent(pool))["hub"][1] == 10 and "caller=docker from=172.18.0.7 runs=" in caplog.text
         assert not [w for w in WORDS if w in caplog.text.lower()] and "marks=kept" in caplog.text
         assert not [r for r in marks if bytes(r["mark"]).hex() in caplog.text]
         assert await jg.forget(pool, "c1") == "ok"          # a second press changes nothing
@@ -91,46 +156,153 @@ def test_what_she_took_back_is_still_held_and_nothing_stored_says_it(monkeypatch
     _run(body, monkeypatch)
 
 
-def test_orions_login_gets_yes_or_no_and_neither_the_marks_nor_the_key(monkeypatch):
+TABLES = ("juniper_taken_back_mark", "juniper_taken_back_key", "juniper_taken_back_question", "juniper_taken_back_ask_day")
+
+
+def test_orions_login_has_no_way_to_ask_and_learns_only_that_there_are_marks(monkeypatch):
+    async def body(pool, client, published):
+        await _ready(pool)
+        await pool.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly")     # as a broad grant would
+        await pool.execute(VIEW_SQL)
+        await jg.forget(pool, "c1")
+        assert len(await pool.fetchval("SELECT key FROM juniper_taken_back_key")) == 32
+        with pytest.raises(asyncpg.UniqueViolationError):
+            await pool.execute("INSERT INTO juniper_taken_back_key DEFAULT VALUES")
+        async with pool.acquire() as conn:
+            await conn.execute("SET ROLE orion_readonly")
+            for table in TABLES:
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await conn.fetch(f"SELECT * FROM public.{table}")
+            assert [dict(r) for r in await conn.fetch("SELECT * FROM orion_scope.juniper_card_words")] == [
+                {"ask_id": None, "kind": "taken_back_marks", "words": None}]
+            await conn.execute("RESET ROLE")
+        views = await pool.fetch("SELECT c.relname FROM pg_depend d JOIN pg_rewrite r ON r.oid = d.objid JOIN pg_class c ON c.oid = r.ev_class "
+                                 "WHERE d.refobjid = ANY($1::regclass[]) GROUP BY 1", list(TABLES))
+        assert [r["relname"] for r in views] == ["juniper_card_words"]
+    _run(body, monkeypatch)
+
+
+def test_hub_answers_only_its_own_machines_docker_networks(monkeypatch):
     async def body(pool, client, published):
         await _ready(pool)
         await jg.forget(pool, "c1")
-        key = await pool.fetchval("SELECT key FROM juniper_taken_back_key")
-        assert len(key) == 32 and await pool.fetchval("SELECT count(*) FROM juniper_taken_back_key") == 1
-        with pytest.raises(asyncpg.UniqueViolationError):
-            await pool.execute("INSERT INTO juniper_taken_back_key DEFAULT VALUES")
-        yes = mesh_edge.run_digest(mesh_edge.fold_words("the tin one always stays shut"))
-        assert yes in mesh_edge.runs_to_mark([SAID])
-        async with pool.acquire() as conn:
-            await conn.execute("SET ROLE orion_readonly")
-            for table in ("juniper_taken_back_mark", "juniper_taken_back_key"):
-                with pytest.raises(asyncpg.InsufficientPrivilegeError):
-                    await conn.fetch(f"SELECT * FROM public.{table}")
-            assert await conn.fetch("SELECT * FROM orion_scope.taken_back_match") == []      # nothing asked
-            await conn.execute("SELECT set_config('orion.taken_back_ask', $1, false)", "00" * 32 + "," + yes)
-            assert [dict(r) for r in await conn.fetch("SELECT * FROM orion_scope.taken_back_match")] == [{"n": 2}]
-            for many, want in ((mesh_edge.ASK_AT_ONCE, [{"n": mesh_edge.ASK_AT_ONCE}]), (mesh_edge.ASK_AT_ONCE + 1, [{"n": 0}])):
-                await conn.execute("SELECT set_config('orion.taken_back_ask', $1, false)", ",".join(["00" * 32] * (many - 1) + [yes]))
-                assert [dict(r) for r in await conn.fetch("SELECT * FROM orion_scope.taken_back_match")] == want     # one too many: no answer
-            await conn.execute("RESET ROLE")
+        await _hub_login(pool, monkeypatch)
+        for address in ("192.168.1.20", "100.92.216.81", "127.0.0.1", ""):
+            with _hub_over_http(monkeypatch, address):
+                with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="only to the services on its own machine"):
+                    await asyncio.to_thread(mesh_edge.ask_hub, mesh_edge.fold_words(mesh_edge.normalize(SAID)))
+        assert await _spent(pool) == {}
+        with _hub_over_http(monkeypatch), pytest.raises(mesh_edge.MeshEdgeUnavailable, match="longer than"):
+            await asyncio.to_thread(mesh_edge._ask_hub_part, "word " * (mesh_edge.ASK_WORDS + 1))
     _run(body, monkeypatch)
 
 
-def test_hubs_own_login_can_keep_marks_with_the_rights_in_the_registry(monkeypatch):
+@pytest.mark.parametrize("limit, asks", [("ASKS_A_DAY", 3), ("RUNS_A_DAY", 60), ("HELD_A_DAY", 2)])
+def test_past_a_daily_limit_nothing_is_answered_and_hub_itself_goes_on(monkeypatch, caplog, limit, asks):
     async def body(pool, client, published):
         await _ready(pool)
-        role_sql = (REPO_ROOT / "scripts/sql/2026-12-11_create_role_orion_hub.sql").read_text().splitlines()
-        grants = [l for l in role_sql if l.startswith("GRANT ") and "juniper_taken_back" in l]
-        assert len(grants) == 2
-        await pool.execute("GRANT USAGE ON SCHEMA public TO orion_hub;" + "".join(grants))
-        async with pool.acquire() as conn:
-            await conn.execute("SET ROLE orion_hub")
-            assert await jg._keep_marks(conn, [SAID]) == "kept"
-            with pytest.raises(asyncpg.InsufficientPrivilegeError):
-                await conn.fetch("SELECT mark FROM juniper_taken_back_mark")
-            await conn.execute("RESET ROLE")
-        assert _held(await _guard(pool), "The tin one always stays shut!")
+        await jg.forget(pool, "c1")
+        await _hub_login(pool, monkeypatch)
+        monkeypatch.setattr(taken_back, limit, asks)
+        folded = mesh_edge.fold_words(mesh_edge.normalize("The tin one always stays shut, and that is all."))
+        with _hub_over_http(monkeypatch):
+            for _ in range({"ASKS_A_DAY": 3, "RUNS_A_DAY": 5, "HELD_A_DAY": 2}[limit]):
+                assert await asyncio.to_thread(mesh_edge.ask_hub, folded) is True
+            for words in (folded, ["nothing"] * 10):        # the same answer for both: past the limit there is no yes or no
+                with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="It opens again at midnight UTC"):
+                    await asyncio.to_thread(mesh_edge.ask_hub, words)
+        assert taken_back.look(folded, taken_back.HUB)
+        (day,) = await taken_back.asked_lately(pool)
+        assert day["refused"] == 2 and day["asks"] == sum(a for a, _, _ in (await _spent(pool)).values())
+        assert [r.levelname for r in caplog.records if "taken_back_limit_reached" in r.getMessage()] == ["ERROR"] * 2
+        await pool.execute("UPDATE juniper_taken_back_ask_day SET day = day - 1")       # the next day
+        with _hub_over_http(monkeypatch):
+            assert await asyncio.to_thread(mesh_edge.ask_hub, folded) is True
     _run(body, monkeypatch)
+
+
+def test_marks_without_a_key_and_a_missing_table_are_not_an_answer(monkeypatch):
+    async def body(pool, client, published):
+        await _ready(pool)
+        await jg.forget(pool, "c1")
+        await _hub_login(pool, monkeypatch)
+        folded = mesh_edge.fold_words(mesh_edge.normalize(SAID))
+        with _hub_over_http(monkeypatch):
+            for broken, want in (("ALTER TABLE juniper_taken_back_ask_day RENAME TO gone", "juniper_taken_back_ask_day is not in the database"),
+                                 ("DELETE FROM juniper_taken_back_key", "have no key")):
+                await pool.execute(broken)
+                with pytest.raises(mesh_edge.MeshEdgeUnavailable, match=want):
+                    await asyncio.to_thread(mesh_edge.ask_hub, folded)
+    _run(body, monkeypatch)
+
+
+def test_no_marks_wanted_means_none_kept_none_asked_and_her_live_words_still_held(monkeypatch, caplog):
+    """HUB_TAKEN_BACK_MARKS_ENABLED=false, Juniper's possible no on issue #6050. Nothing Orion sends may wait for it, with Hub down too."""
+    async def body(pool, client, published):
+        caplog.set_level("INFO")
+        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", False)
+        monkeypatch.setenv("ORION_DIG_HUB_URL", "http://127.0.0.1:9")
+        await _ready(pool)
+        await card(pool, "c2", status="answered", answer="The blue jug leaks when it is filled past the painted line.")
+        assert await jg.forget(pool, "c1") == "ok" and "marks=off" in caplog.text
+        assert [await pool.fetchval(f"SELECT count(*) FROM {t}") for t in TABLES] == [0, 0, 0, 0]
+        guard = await _guard(pool)
+        assert guard.taken_back is None and guard.find(SAID) == []
+        assert _held(guard, "The blue jug leaks when it is filled past the painted line.")
+
+        # Switched off later, with marks from before: they are not asked, and not counted.
+        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", True)
+        assert await jg.forget(pool, "c2") == "ok" and await pool.fetchval("SELECT count(*) FROM juniper_taken_back_mark") > 0
+        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", False)
+        await _hub_login(pool, monkeypatch)
+        with _hub_over_http(monkeypatch):
+            guard = await _guard(pool)
+            assert await asyncio.to_thread(guard.find, "The blue jug leaks when it is filled past the painted line.") == []
+        assert await _spent(pool) == {} and (await jg.between_us(pool))["marks"] is False
+    _run(body, monkeypatch)
+
+
+ASKED = "Which of the small kettles on your shelf do you reach for first, and why that one?"
+
+
+@pytest.mark.parametrize("again, same", [
+    (ASKED, True), ("WHICH of the small kettles on your shelf do you reach for first, and why that one", True),
+    (ASKED.replace("small ", ""), True), (ASKED.replace("first", "today"), True), (ASKED.replace("your shelf", "your own shelf"), True),
+    ("Which of the small lamps on your desk do you reach for first, and why that one?", False), ("Which kettle?", False),
+])
+def test_a_question_she_took_back_is_not_asked_again_and_the_run_is_not_told_why(monkeypatch, again, same):
+    async def body(pool, client, published):
+        await _ready(pool)
+        await pool.execute("CREATE TABLE IF NOT EXISTS orion_want_event (id int)")
+        await pool.execute("UPDATE orion_ask SET question = $1, created_at = now() - interval '3 days'", ASKED)
+        assert await jg.forget(pool, "c1") == "ok"
+        assert "shelf" not in (await _every_word_in_the_database(pool)).lower()
+        ask = caj.AskForJuniper(question=again, why="I only have the picture.", found="", known_by="")
+        assert await caj.open_card(pool, run_id="r2", ask=ask) == ("not_asked" if same else "asked")
+        row = await pool.fetchrow("SELECT status, answer_detail FROM orion_ask WHERE ask_id = $1", caj.ask_id_for("r2"))
+        told = json.loads(row["answer_detail"]).get("not_asked")
+        assert (row["status"], told) == (("withdrawn", caj.ASKED_BEFORE) if same else ("open", None))
+        await pool.execute("DELETE FROM orion_ask WHERE ask_id <> 'c1'")
+        assert (await caj.open_wonder_card(pool, sitting_id="s1", question=again))[0::2] == (("not_asked", caj.ASKED_BEFORE) if same else ("asked", None))
+        # Off, or a broken table: the question goes out, and that is logged.
+        await pool.execute("DELETE FROM orion_ask WHERE ask_id <> 'c1'")
+        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", False)
+        assert await caj.open_card(pool, run_id="r3", ask=ask) == "asked"
+        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", True)
+        await pool.execute("DELETE FROM orion_ask WHERE ask_id <> 'c1'; DROP TABLE juniper_taken_back_question")
+        assert await caj.open_card(pool, run_id="r4", ask=ask) == "asked"
+    _run(body, monkeypatch)
+
+
+def test_the_question_marks_follow_the_same_rule_as_the_live_check():
+    """At most one word off on each side, and never looser than ``is_same_question``."""
+    words = [f"w{i}" for i in range(20)]
+    for n in range(1, 20):
+        base = words[:n]
+        for other in (base, base[1:], base + ["new"], base[1:] + ["new"]):
+            hit = bool(set(taken_back.question_marks(" ".join(base))) & set(taken_back.question_asks(" ".join(other))))
+            assert hit == caj.is_same_question(" ".join(base), " ".join(other)), (n, other)
+    assert not set(taken_back.question_marks("one two three")) & set(taken_back.question_asks("one"))      # no word can be tried alone
 
 
 def test_marks_that_cannot_be_kept_never_stop_forget(monkeypatch, caplog):
@@ -152,8 +324,8 @@ def test_a_sentence_under_six_words_gets_no_mark(monkeypatch, caplog):
     async def body(pool, client, published):
         caplog.set_level("INFO")
         await _ready(pool, answer=SHORT)
-        assert await jg.forget(pool, "c1") == "ok" and "marks=none" in caplog.text
-        assert await pool.fetchval("SELECT count(*) FROM juniper_taken_back_key") == 0
+        assert await jg.forget(pool, "c1") == "ok" and "marks=question_only" in caplog.text
+        assert await pool.fetchval("SELECT count(*) FROM juniper_taken_back_mark") == 0
         assert (await _guard(pool)).find(SHORT) == []
     _run(body, monkeypatch)
 
@@ -178,10 +350,10 @@ def test_a_correction_at_the_same_moment_leaves_no_words_and_no_missing_mark(mon
         else:                          # Forget has read her words and is not done yet
             at, go, keep = asyncio.Event(), asyncio.Event(), jg._keep_marks
 
-            async def slow(conn, words):
+            async def slow(conn, words, question):
                 at.set()
                 await go.wait()
-                return await keep(conn, words)
+                return await keep(conn, words, question)
             monkeypatch.setattr(jg, "_keep_marks", slow)
             forgetting = asyncio.create_task(jg.forget(pool, "c1"))
             await at.wait()
@@ -192,67 +364,44 @@ def test_a_correction_at_the_same_moment_leaves_no_words_and_no_missing_mark(mon
             assert await forgetting == "ok" and await correcting == "taken_back"
         stored = (await _every_word_in_the_database(pool)).lower()
         assert [w for w in WORDS if w in stored] == []
-        guard = await _guard(pool)
-        assert _held(guard, SAID)
-        if first == "correction":
-            assert _held(guard, LAST)
-        else:                          # refused, so it was never stored: she was told, and there is nothing to mark
-            assert guard.find(LAST) == []
+        await _hub_login(pool, monkeypatch)
+        marked = lambda text: bool(taken_back.look(mesh_edge.fold_words(mesh_edge.normalize(text)), taken_back.HUB))  # noqa: E731
+        # After "forget" the correction was refused, so it was never stored: she was told, and there is nothing to mark.
+        assert marked(SAID) and marked(LAST) is (first == "correction")
     _run(body, monkeypatch)
 
 
-def test_a_check_that_cannot_ask_holds_the_write(monkeypatch):
+def test_a_missing_view_is_named_with_the_file_that_makes_it(monkeypatch, caplog):
     async def body(pool, client, published):
         await _ready(pool)
-        await jg.forget(pool, "c1")
-        guard = await _guard(pool)
-        await pool.execute("REVOKE SELECT ON orion_scope.taken_back_match FROM orion_readonly")
-        assert guard.chat is not None and not guard.chat_unread
-        for call in (guard.find, guard.redact, guard.public_hits, guard.redact_public, guard.cards.find):
-            with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="this login may not read taken_back_match: apply scripts/sql/2026-12-29") as err:
-                call("Words that are perfectly fine to post.")
-            assert err.value.__cause__ is None
-        await pool.execute("GRANT SELECT ON orion_scope.taken_back_match TO orion_readonly; DELETE FROM juniper_taken_back_key")      # marks nothing can match any more
-        with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="no key"):
-            guard.find("Words that are perfectly fine to post.")
-        with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="no key"):
-            await _guard(pool)
-    _run(body, monkeypatch)
-
-
-@pytest.mark.parametrize("view, name", [("juniper_card_words", "the card-words view"), ("taken_back_match", "the view of what Juniper took back")])
-def test_a_missing_view_is_named_with_the_file_that_makes_it(monkeypatch, caplog, view, name):
-    async def body(pool, client, published):
-        await _ready(pool)
-        guard = await _guard(pool)
-        await pool.execute(f"DROP VIEW orion_scope.{view}")
-        want = f"{name} (orion_scope.{view}) is not in the database: apply {mesh_edge.VIEWS_SQL_FILE}"
+        await _guard(pool)
+        await pool.execute("DROP VIEW orion_scope.juniper_card_words")
+        want = f"the card-words view (orion_scope.juniper_card_words) is not in the database: apply {mesh_edge.VIEWS_SQL_FILE}"
         with caplog.at_level("WARNING"), pytest.raises(mesh_edge.MeshEdgeUnavailable) as err:
             await _guard(pool)
         assert str(err.value) == want and f"why={want}" in caplog.text and "err=UndefinedTable" in caplog.text
         assert (REPO_ROOT / mesh_edge.VIEWS_SQL_FILE).is_file()
-        if view == "taken_back_match":      # it went away after the load
-            with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="what she took back could not be checked: the view"):
-                guard.find("Words that are perfectly fine to post.")
     _run(body, monkeypatch)
 
 
-def test_a_long_text_is_checked_quickly(monkeypatch):
+def test_the_longest_text_is_checked_quickly(monkeypatch):
     async def body(pool, client, published):
-        import time
-
         await _ready(pool)
         await jg.forget(pool, "c1")
-        guard = await _guard(pool)
-        started = time.monotonic()
-        # A hundred and twenty questions. The marked run is in the last one, and its place in the text is still right.
-        text = " ".join(f"word{i}" for i in range(20_000)) + " " + SAID
-        safe, hits = guard.redact(text)
-        assert hits and "word19999" not in safe and "word1 " not in safe and guard.find(f"{text.split(' word10000')[0]}") == []
-        assert time.monotonic() - started < 9
-        assert "word3 " in guard.redact("word1 word2 word3 word4. " * 900 + SAID)[0]
+        await _hub_login(pool, monkeypatch)
+        said = mesh_edge.fold_words(mesh_edge.normalize(SAID))
+        words = [f"word{i}" for i in range(mesh_edge.ASK_WORDS - len(said))]
+        with _hub_over_http(monkeypatch):
+            started = time.monotonic()
+            assert await asyncio.to_thread(mesh_edge.ask_hub, words + said) is True
+            assert time.monotonic() - started < 6
+            assert await asyncio.to_thread(mesh_edge.ask_hub, words) is False
+        guard = mesh_edge.MeshEdgeGuard(taken_back=taken_back.HERE)
+        assert "word3 " in (await asyncio.to_thread(guard.redact, "word1 word2 word3 word4. " * 900 + SAID))[0]
     _run(body, monkeypatch)
 
 
-def test_the_number_the_view_answers_is_the_number_the_filter_sends():
-    assert VIEW_SQL.count(f"> {mesh_edge.ASK_AT_ONCE} ") == VIEW_SQL.count(f"<= {mesh_edge.ASK_AT_ONCE}\n") == 1
+def test_the_limits_are_far_above_an_ordinary_day():
+    """The busiest day so far: 24 GitHub writes and pushes. The longest text: 7,000 words. Neither side keeps its own copy of the size."""
+    assert taken_back.ASKS_A_DAY > 5 * 24 and taken_back.RUNS_A_DAY > 20 * len(mesh_edge.mark_spots(7_000))
+    assert taken_back.RUNS_A_DAY > len(mesh_edge.mark_spots(mesh_edge.ASK_WORDS)) and taken_back.ASK_WORDS is mesh_edge.ASK_WORDS

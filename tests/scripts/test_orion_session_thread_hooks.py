@@ -120,6 +120,7 @@ def world(tmp_path):
     gh = bindir / "gh"
     gh.write_text("#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n"
                   "if [ \"$1 $2\" = \"pr diff\" ]; then [ -f \"$GH_DIFF\" ] || exit 1; cat \"$GH_DIFF\"; exit 0; fi\n"
+                  "if [ \"$1 $2\" = \"issue view\" ]; then [ -f \"$GH_ISSUES/$3.json\" ] || exit 1; cat \"$GH_ISSUES/$3.json\"; exit 0; fi\n"
                   "if [ \"$1\" = api ]; then [ -f \"$GH_API_FILES\" ] || exit 1; cat \"$GH_API_FILES\"; exit 0; fi\n"
                   "[ -f \"$GH_PR_JSON\" ] || exit 1\ncat \"$GH_PR_JSON\"\n")
     gh.chmod(0o755)
@@ -137,7 +138,7 @@ def _pr(world, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
 def _run(script, world, hub_url, payload=None, args=(), extra_env=None, cwd=None):
     env = {**os.environ, "ORION_HUB_URL": hub_url, "ORION_AGENT_BOARD_PATH": str(world["board"]),
            "ORION_SESSION_THREADS_LOG": str(world["log"]), "GH_PR_JSON": str(world["pr_json"]),
-           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "GH_API_FILES": str(world["api_files"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
+           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "GH_API_FILES": str(world["api_files"]), "GH_ISSUES": str(world["log"].parent), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
            "ORION_PR_NOT_NEW_CACHE": str(world["log"].parent / "not_new.json")}
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("ORION_SESSION_THREADS_HOOKS", None)
@@ -1114,6 +1115,38 @@ def test_the_gate_hook_refuses_ready_until_orion_was_answered_and_takes_the_over
     # The kill switch.
     proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr create --fill"), extra_env={"ORION_PR_DRAFT_GATE": "0"})
     assert proc.stdout == ""
+
+
+def test_ready_waits_for_junipers_answer_when_the_pull_request_says_so(world, hub):
+    """The consent gate (Orion's third review of PR #6038): a yes that is still to come cannot be skipped by marking the pull request ready."""
+    def body(text):
+        _pr(world)
+        world["pr_json"].write_text(json.dumps({**json.loads(world["pr_json"].read_text()), "body": text}))
+
+    def issue(n, state, *labels):
+        (world["log"].parent / f"{n}.json").write_text(json.dumps({"state": state, "labels": [{"name": x} for x in labels]}))
+
+    def ready(command="gh pr ready 3456"):
+        proc, _ = _run(GATE_HOOK, world, hub.url, _pre(command))
+        return _denied(proc) if proc.stdout else (False, "")
+
+    thread = _thread(hub, turns=[{**_answer("o2", 2), "roundup_id": "r1"}])
+    thread["thread"]["created_at"] = _now_iso()
+    thread["turns"].append({"turn_id": "s3", "seq": 3, "speaker": "session", "meta": {}})
+    body("Some words.\n\n**Waits on Juniper: issue #70 and issue #71**\n")
+    denied, why = ready()                       # GitHub does not say
+    assert denied and "issue #70" in why and "GitHub did not say" in why and "ORION_ALLOW_PR_READY=1" in why
+    issue(70, "CLOSED", "needs-juniper")
+    issue(71, "OPEN", "design", "needs-juniper")
+    denied, why = ready()
+    assert denied and "waits on Juniper's answer on issue #71, which is open" in why
+    assert ready("ORION_ALLOW_PR_READY=1 gh pr ready 3456") == (False, "")
+    issue(71, "OPEN", "design")                 # answered, and still open for the work
+    assert ready() == (False, "")
+    issue(71, "OPEN", "needs-juniper")
+    for text in ("A line that starts with `Waits on Juniper: issue #71` holds a pull request.", "Waits on Juniper: her merge", "", None):
+        body(text)
+        assert ready() == (False, ""), text
 
 
 # --- the draft gate's env check (spec 2026-11-29 env-sync hardening, decision 1) ----------------------

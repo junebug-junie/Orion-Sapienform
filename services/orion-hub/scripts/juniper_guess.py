@@ -37,6 +37,7 @@ from orion.llm.routes import ACCEPTED_LLM_ROUTES
 from orion.memory.episode.card_answer import CARD_KINDS, forget_answer
 from orion.memory.mesh_edge import runs_to_mark
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
+from scripts import taken_back
 
 logger = logging.getLogger("orion-hub.juniper-guess")
 
@@ -222,7 +223,7 @@ FORGET_GUESS_SQL = (
 # The row first, so a correction made at the same moment waits for Forget, or is read by it.
 FORGET_ROW_SQL = "INSERT INTO juniper_guess (ask_id) VALUES ($1) ON CONFLICT (ask_id) DO NOTHING"
 HER_WORDS_SQL = (
-    "SELECT array_remove(ARRAY[a.answer, g.correction] || g.earlier_corrections, NULL) FROM juniper_guess g "
+    "SELECT array_remove(ARRAY[a.answer, g.correction] || g.earlier_corrections, NULL) AS words, a.question FROM juniper_guess g "
     "JOIN orion_ask a USING (ask_id) WHERE g.ask_id = $1 FOR UPDATE OF g"
 )
 # One-way marks of them (orion/memory/mesh_edge.py). The key is drawn and used inside Postgres: neither ever comes back here.
@@ -557,7 +558,13 @@ async def between_us(pool: Any, *, offset: int = 0, limit: int = PAGE_LIMIT) -> 
     """One page, newest first. ``more``: there are older ones. Switched off: no guesses and no tally."""
     rows = await pool.fetch(PAGE_SQL, list(CARD_KINDS), limit + 1, offset)
     on = enabled()
-    out = {"cards": [_page_row(r, on) for r in rows[:limit]], "more": len(rows) > limit, "counts": None, "models": [], "look_at": LOOK_AT_PAIRS}
+    out = {"cards": [_page_row(r, on) for r in rows[:limit]], "more": len(rows) > limit, "counts": None, "models": [], "look_at": LOOK_AT_PAIRS,
+           "marks": taken_back.enabled(), "marks_asked": []}
+    try:
+        out["marks_asked"] = await taken_back.asked_lately(pool)
+    except Exception as exc:  # noqa: BLE001 -- a count that cannot be read must not hide her page
+        logger.warning("taken_back_count_not_read err=%s", type(exc).__name__)
+        out["marks_asked"] = None
     if on:
         counts = {k: int(v or 0) for k, v in dict(await pool.fetchrow(COUNTS_SQL)).items()}
         out["counts"] = {**counts, "pairs": counts["orion"] + counts["stranger"]}
@@ -577,16 +584,19 @@ async def correct(pool: Any, ask_id: str, words: str) -> str:
     return "ok" if stored is not None else TAKEN_BACK
 
 
-async def _keep_marks(conn: Any, words: Sequence[str]) -> str:
-    """Marks of what she took back, so the privacy filter still knows it. In a savepoint: it can fail, and the words are erased anyway.
-    "kept", "none" (no sentence is long enough) or "failed"."""
+async def _keep_marks(conn: Any, words: Sequence[str], question: str) -> str:
+    """Marks of what she took back, so the privacy filter still knows it, and of the question, so it is not asked again. In a savepoint:
+    it can fail, and the words are erased anyway. "kept", "question_only" (no sentence of hers is long enough), "off" or "failed"."""
+    if not taken_back.enabled():
+        return "off"
     try:
         async with conn.transaction():
             runs = runs_to_mark(words)
-            if not runs:
-                return "none"
             await conn.execute("SET LOCAL lock_timeout = '2s'")
             await conn.execute(KEEP_KEY_SQL)
+            await conn.execute(taken_back.KEEP_QUESTION_SQL, taken_back.question_marks(question))
+            if not runs:
+                return "question_only"
             await conn.execute(KEEP_MARKS_SQL, runs)
             return "kept"
     except Exception as exc:  # noqa: BLE001 -- her words must go whatever happens here
@@ -596,7 +606,7 @@ async def _keep_marks(conn: Any, words: Sequence[str]) -> str:
 
 async def forget(pool: Any, ask_id: str) -> str:
     """Take the whole exchange back, all of it or none: the card's words, both guesses, Orion's line, her correction and the
-    memory. The row stays with its id and dates, and one-way marks of her words stay with nothing. "ok" (also the second time), "ok_unmarked" (erased, but the marks could not be kept: the page tells
+    memory. The row stays with its id and dates, and one-way marks of her words and of the question stay with nothing (taken_back.py). "ok" (also the second time), "ok_unmarked" (erased, but the marks could not be kept: the page tells
     her), not_found, or not_answered."""
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -608,12 +618,12 @@ async def forget(pool: Any, ask_id: str) -> str:
             if status != "answered":
                 return "not_answered"
             await conn.execute(FORGET_ROW_SQL, ask_id)
-            words = await conn.fetchval(HER_WORDS_SQL, ask_id)
+            words, question = await conn.fetchrow(HER_WORDS_SQL, ask_id)
             await conn.execute(FORGET_ASK_SQL, ask_id, QUESTION_TAKEN_BACK)
             await conn.execute(FORGET_COPIES_SQL, ask_id, QUESTION_TAKEN_BACK, COPY_TAKEN_BACK, list(CARD_KINDS))
             await conn.execute(FORGET_GUESS_SQL, ask_id)
             had_memory = await forget_answer(conn, ask_id)
-            marks = await _keep_marks(conn, words)
+            marks = await _keep_marks(conn, words, question)
     logger.info("juniper_card_taken_back ask_id=%s had_memory=%s marks=%s", ask_id, had_memory, marks)
     return "ok_unmarked" if marks == "failed" else "ok"
 

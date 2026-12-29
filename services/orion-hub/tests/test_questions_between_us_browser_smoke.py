@@ -20,7 +20,7 @@ class Api:
     """As scripts/ask_routes.py and juniper_guess_routes.py answer (tests/test_juniper_guess_routes_pg.py pins the real shapes)."""
 
     def __init__(self, alone: bool = False):
-        self.alone, self.fail_next, self.posts, self.older = alone, False, [], []
+        self.alone, self.fail_next, self.posts, self.older, self.marks = alone, False, [], [], True
         self.card = {"ask_id": "q1", "kind": "curiosity_question", "asked_at": "2026-12-28T02:00:00+00:00", "forgotten": False,
                      "question": f"Which kettle? {BOLD}", "answer": None, "guesses": None, "pick": None, "took": None, "correction": None}
 
@@ -29,7 +29,8 @@ class Api:
         counts = dict.fromkeys(("orion", "stranger", "both", "neither", "skipped", "no_stranger", "not_tapped", "pairs"), 0)
         if self.card.get("pick") == "orion":
             counts |= {"orion": 1, "pairs": 1}
-        return {"ok": True, "cards": [self.card, old] if self.card.get("answer") or self.card["forgotten"] else [old], "counts": counts, "look_at": 40}
+        return {"ok": True, "cards": [self.card, old] if self.card.get("answer") or self.card["forgotten"] else [old], "counts": counts, "look_at": 40,
+                "marks": self.marks, "marks_asked": [{"day": "2027-01-03", "asks": 12, "runs": 900, "held": 1, "refused": 0}]}
 
     def __call__(self, route):
         path = route.request.url.split("http://hub.test", 1)[1]
@@ -190,7 +191,9 @@ def test_the_page_tap_correct_and_forget_with_a_second_look_first(browser):
 
     card.get_by_role("button", name="Forget this").click()
     expect(card).to_contain_text("This can't be undone.")
-    expect(card).to_contain_text("keeps one-way marks of your answer and corrections")
+    expect(card).to_contain_text("keeps one-way marks of your answer and corrections, so they still stay off GitHub, and of the question, so Orion doesn't ask it again")
+    expect(card).to_contain_text("a text that is held back is a yes")
+    expect(page.locator("#betweenUsRoot")).to_contain_text("on 2027-01-03: 12, held back 1")
     expect(card).to_contain_text("A sentence of under six words, or one that is almost only a link, gets no mark.")
     assert not [p for p in api.posts if p[0] == "forget"]
     card.get_by_role("button", name="Keep it").click()
@@ -225,4 +228,18 @@ def test_an_old_exchange_can_still_be_forgotten(browser):
     expect(page.get_by_role("alert")).to_contain_text("the marks could not be saved")   # nothing else would tell her
     expect(page.locator("[data-between-us]")).to_have_count(5)   # still on the page she had opened
     assert api.posts == [("forget", "old3")]
+    _fits(page)
+
+
+def test_with_marks_switched_off_the_page_says_none_are_kept(browser):
+    from playwright.sync_api import expect
+
+    api = Api()
+    api.card |= {"answer": "It is the noise."}
+    api.marks = False
+    page = browser(api, "/questions-between-us")
+    card = page.locator('[data-between-us="q1"]')
+    card.get_by_role("button", name="Forget this").click()
+    expect(card).to_contain_text("No marks of your words are kept. So nothing stops a copy Orion still has from going on GitHub")
+    expect(card).not_to_contain_text("one-way marks")
     _fits(page)

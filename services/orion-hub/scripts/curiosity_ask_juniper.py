@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from orion.curiosity.ask_juniper import ASK_KIND, NO_QUESTION, OUTCOME_MISSING, AskForJuniper
 from orion.curiosity.wonder import WONDER_ASK_KIND
 from orion.reverie.questions import WORD
+from scripts import taken_back
 
 SHARED_QUESTION_KINDS = (ASK_KIND, WONDER_ASK_KIND)
 
@@ -161,6 +162,8 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
             has_want = bool(await conn.fetchval(WANT_SQL, refs))
             reason = why_not_asked(ask.question, list(earlier), has_want=has_want)
             told = name_the_earlier_one(ask.question, list(earlier)) if reason == ASKED_BEFORE else reason
+            if reason is None and await taken_back.same_question(conn, ask.question):
+                reason = told = ASKED_BEFORE      # the card is gone, so there is nothing to name
             detail = {"why": ask.why, "found": ask.found, "known_by": ask.known_by,
                       **({"not_asked": told} if told else {})}
             stored = await conn.fetchval(
@@ -257,6 +260,8 @@ async def open_wonder_card(
             earlier = await conn.fetch(EARLIER_SQL, list(SHARED_QUESTION_KINDS), ONE_A_DAY_HOURS, EARLIER_DAYS)
             reason = why_not_asked(q, list(earlier), has_want=False)
             told = name_the_earlier_one(q, list(earlier)) if reason == ASKED_BEFORE else reason
+            if reason is None and await taken_back.same_question(conn, q):
+                reason = told = ASKED_BEFORE
             detail = {"sitting_id": sitting_id, **({"not_asked": told} if told else {})}
             stored = await conn.fetchval(
                 INSERT_SQL,

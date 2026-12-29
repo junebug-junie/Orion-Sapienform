@@ -441,7 +441,7 @@ def test_forgetting_one_with_no_side_tapped_removes_no_tap(monkeypatch, pick):
 def test_forget_says_so_when_the_marks_tables_are_missing(monkeypatch, caplog):
     async def body(pool, client, published):
         ask_id = await ready(pool, run_id=RUN)
-        await pool.execute("DROP TABLE juniper_taken_back_mark, juniper_taken_back_key")
+        await pool.execute("DROP TABLE juniper_taken_back_mark, juniper_taken_back_key CASCADE")
         await client.post(f"/api/asks/{ask_id}/answer", json={"answer": "The tin one, since it has a rattle I like to hear."})
         r = await client.post(f"/api/asks/{ask_id}/forget", json={}, headers=HERS)
         assert r.status_code == 200 and r.json() == {"ok": True, "marks_kept": False}

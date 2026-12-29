@@ -137,7 +137,7 @@ def pr_info(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0, rep
     REST API (#5322). When that fails too, ``changedFiles`` still says how many there are."""
     started = time.monotonic()
     args = (["gh", "pr", "view"] + ([ref] if ref else []) + (["-R", repo] if repo else [])
-            + ["--json", "number,url,title,files,changedFiles,headRefName,headRefOid,isDraft,state,isCrossRepository"])   # files carry path, additions, deletions
+            + ["--json", "number,url,title,body,files,changedFiles,headRefName,headRefOid,isDraft,state,isCrossRepository"])   # files carry path, additions, deletions
     out = _run(args, cwd=cwd, timeout=timeout)
     if not out:
         return None
@@ -151,6 +151,16 @@ def pr_info(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0, rep
         left = timeout - (time.monotonic() - started)
         data["files"] = _all_pr_files(data, cwd=cwd, timeout=max(1.0, left)) or data.get("files") or []
     return data
+
+
+def issue_info(number: int, *, cwd: str | Path = REPO_ROOT, timeout: float = 8.0, repo: str = "") -> dict[str, Any] | None:
+    """``gh issue view``: state and label names. None when GitHub did not answer."""
+    out = _run(["gh", "issue", "view", str(int(number))] + (["-R", repo] if repo else []) + ["--json", "state,labels"], cwd=cwd, timeout=timeout)
+    try:
+        data = json.loads(out or "")
+        return {"state": str(data["state"]).upper(), "labels": [str(x["name"]) for x in data["labels"]]}
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def unlisted_files(pr: dict[str, Any]) -> int:

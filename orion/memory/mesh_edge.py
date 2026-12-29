@@ -42,15 +42,14 @@ author in the loop to rewrite (the Claude consult send, issue #3541).
 
 **Words she took back** (2026-12-29). Forget keeps a mark of each run of ``SHINGLE_WORDS`` words, or of a whole shorter sentence
 of ``MIN_WORDS`` or more: the same runs as above, so a shorter sentence gets none. A long sentence that links cut up gets one mark, of
-its run with the most words outside a link. So every mark is 6, 7 or 8 words long (``MARK_WORDS``), and no view has to tell. A mark is
-SHA-256 over a random 32-byte key and the SHA-256 of the run. The key is made inside Postgres at the first Forget and never leaves it.
-This module reads one view, ``taken_back_match``: which of the digests this session put in ``orion.taken_back_ask`` are marked. It
-answers ``ASK_AT_ONCE`` digests at a time and refuses a longer list, so a long text is asked about in parts, on one connection. A check
-that cannot run raises ``MeshEdgeUnavailable``, with the reason in plain words (``why_not``). A mark alone gives no words, but **the
-marks can be used to work them out**: the view says yes or no about any run, and neighbouring runs share all words but one. So a
-reader who already has seven words in a row can try likely eighth words, and go on from there. The limit on one list only slows that:
-nothing stops many queries in a row. That reader is Orion's own login, Hub's, a database admin, or whoever holds a full
-backup; the last three can reach the key too. Nobody outside the house can ask. Any filter that catches every run has this limit.
+its run with the most words outside a link. So every mark is 6, 7 or 8 words long (``MARK_WORDS``). A mark is SHA-256 over a random
+32-byte key and the SHA-256 of the run. The key is made inside Postgres at the first Forget and never leaves it.
+**Only Hub can ask the marks** (services/orion-hub/scripts/taken_back.py). Hub's own checks do it in place (``marks_are_here``). The
+harness governor, where Orion works, posts the outgoing words to Hub and gets held or not held, nothing more (``ask_hub``); Hub counts
+each ask and allows so many a day. Orion's database login has no right on them: it only learns, from the card-words view, that there
+are marks at all, and with none Hub is not asked. No answer from Hub raises ``MeshEdgeUnavailable`` with the reason in plain words, and
+the write is held; the next write asks again. **What remains: a held write is itself a yes**, so a patient reader inside the house can
+still test guesses, slowly, and it shows in Hub's count.
 
 Failure mode is closed: a writer that cannot load the guarded text must refuse, not send
 (``load_guard`` raises ``MeshEdgeUnavailable``).
@@ -59,14 +58,17 @@ from __future__ import annotations
 
 import hashlib
 import html
+import http.client
+import json
 import logging
 import os
 import re
 import threading
 import time
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from functools import partial
 from typing import Any, Callable, Iterable, Iterator, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
@@ -105,22 +107,21 @@ GUARD_MEMORY_SQL = (
 
 # Her answers on Orion's own question cards and her corrections (2026-12-29). Schema named on purpose: orion_ask is closed to
 # orion_readonly, so the governor and Hub read the same view (scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql).
-CARD_WORDS_SQL = ("SELECT 'juniper_card:' || ask_id || ':' || kind AS source, words AS text "
+CARD_WORDS_SQL = ("SELECT 'juniper_card:' || coalesce(ask_id, '') || ':' || kind AS source, words AS text "
                   "FROM orion_scope.juniper_card_words")
 
-# Marks of what she took back (same file). The key and the marks themselves are in tables no view shows.
-TAKEN_BACK_ASK_SQL = "SELECT set_config('orion.taken_back_ask', %s, false)"
-TAKEN_BACK_MATCH_SQL = "SELECT n FROM orion_scope.taken_back_match"
+# What she took back. The marks are in tables that only Hub's login may read; this one row says that there are some.
+MARKS_ROW = "juniper_card::taken_back_marks"
 TAKEN_BACK_SOURCE = "juniper_taken_back"
-MARK_WORDS = (6, 7, 8)      # every mark is a run of this many words (``runs_to_mark``), so no view has to say how long they are
-# The view answers no longer list: the same number is in its SQL. Measured 2026-12-29 on 3,743 real outgoing texts: a median comment
-# has 1,700 runs and the longest pull request 21,000, which is 42 questions and 0.3 seconds. Fewer at once costs time (100: 1.2 seconds).
-ASK_AT_ONCE = 500
-LIST_TOO_LONG, MARKS_WITHOUT_KEY = 0, -1    # what the view gives instead of a place
+TAKEN_BACK_PATH = "/api/privacy/taken-back"
+MARK_WORDS = (6, 7, 8)      # every mark is a run of this many words (``runs_to_mark``)
+ASK_WORDS = 20_000          # one question to Hub. Hub reads the same number. The longest of 3,743 real outgoing texts (2026-12-29) has 7,000
+ASK_TIMEOUT_SEC = 15.0
+ASK_AGAIN_SEC = 2.0         # one more try when nothing listens at Hub's address
 PROSE_WORDS_TO_MARK = 4      # a sentence with fewer words outside its links gets no mark: that mark would hold every write naming the link
 # Which file makes a view this check needs, for the reason a held write is given.
 VIEWS_SQL_FILE = "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
-OWN_VIEWS = {"orion_scope.juniper_card_words": "the card-words view", "orion_scope.taken_back_match": "the view of what Juniper took back"}
+OWN_VIEWS = {"orion_scope.juniper_card_words": "the card-words view"}
 
 # Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
 # ``PUBLIC_NAMES`` (orion/privacy/public_text.py) is the one place that says which names are public, so a second row with
@@ -319,15 +320,69 @@ def runs_to_mark(texts: Iterable[str]) -> List[str]:
     return sorted(run_digest(run.split()) for run in runs)
 
 
+def mark_spots(count: int) -> List[tuple[int, int]]:
+    """(place, words) of every run that could be a mark in a text of ``count`` words."""
+    return [(i, n) for n in MARK_WORDS for i in range(count - n + 1)]
+
+
 @dataclass(frozen=True)
 class TakenBack:
-    """Which runs of an outgoing text she took back. ``ask`` gets their digests and gives the places (from 1) that are marked."""
+    """Whether an outgoing text, given as folded words, repeats what she took back. ``places``: where, (place, words) of each run. Only
+    inside Hub, for ``redact``; elsewhere None, and then a held text is withheld whole."""
 
-    ask: Callable[[List[str]], Iterable[int]]
+    held: Callable[[Sequence[str]], bool]
+    places: Optional[Callable[[Sequence[str]], List[tuple[int, int]]]] = None
 
-    def spans(self, folded: Sequence[str]) -> List[tuple[int, int]]:
-        spots = [(i, n) for n in MARK_WORDS for i in range(len(folded) - n + 1)]
-        return [spots[k - 1] for k in self.ask([run_digest(folded[i:i + n]) for i, n in spots])] if spots else []
+
+_marks_here: Optional[TakenBack] = None
+
+
+def marks_are_here(asked: Optional[TakenBack]) -> None:
+    """Called once by Hub, the one process whose login may read the marks. Its filter then asks them in place."""
+    global _marks_here
+    _marks_here = asked
+
+
+def ask_hub(folded: Sequence[str]) -> bool:
+    """Hub's answer for one outgoing text: held or not. Raises ``MeshEdgeUnavailable`` when there is none. A long text goes in parts
+    that overlap, so a run that stands across a cut is still seen."""
+    if len(folded) < min(MARK_WORDS):
+        return False
+    lap = max(MARK_WORDS) - 1
+    return any(_ask_hub_part(" ".join(folded[at:at + ASK_WORDS])) for at in range(0, max(1, len(folded) - lap), ASK_WORDS - lap))
+
+
+def _ask_hub_part(words: str) -> bool:
+    from orion.dig.body_move import hub_url
+
+    request = urllib.request.Request(hub_url() + TAKEN_BACK_PATH, data=json.dumps({"words": words}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    why = "Hub gave an answer this check does not know"
+    for tries_left in (1, 0):
+        try:
+            # No proxy: the words go to Hub on this machine and nowhere else.
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=ASK_TIMEOUT_SEC) as resp:
+                held = json.loads(resp.read()).get("held")
+            if isinstance(held, bool):
+                return held
+        except urllib.error.HTTPError as exc:
+            try:
+                why = str(json.loads(exc.read())["detail"]["why"])     # Hub's own fixed words
+            except Exception:  # noqa: BLE001
+                why = {403: "Hub refused this caller", 404: "this Hub does not have the check yet"}.get(exc.code, f"Hub failed ({exc.code})")
+        except (OSError, http.client.HTTPException) as exc:     # URLError and a timeout are OSErrors
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, ConnectionRefusedError) and tries_left:
+                time.sleep(ASK_AGAIN_SEC)
+                continue
+            late = isinstance(reason, TimeoutError)
+            why = (f"Hub took longer than {ASK_TIMEOUT_SEC:g} seconds" if late else "Hub did not answer") + (
+                ". It may be starting again, which takes a few minutes: a later write asks again")
+        except (ValueError, AttributeError):
+            pass
+        break
+    logger.warning("mesh_edge_taken_back_not_checked why=%s", why)
+    raise MeshEdgeUnavailable(f"what she took back could not be checked: {why}")
 
 
 @dataclass
@@ -348,7 +403,7 @@ class MeshEdgeGuard:
     chat: Optional["MeshEdgeGuard"] = None
     chat_unread: str = ""
     taken_back: Optional[TakenBack] = None   # None: not loaded from the database (a test, the wiki part)
-    # Her card answers, corrections and what she took back, alone, for the push check (orion/privacy/pre_push.py). ``find`` has them too.
+    # Her card answers and corrections alone, for the push check (orion/privacy/pre_push.py). ``find`` has them too.
     cards: Optional["MeshEdgeGuard"] = None
     card_words: int = 0   # rows read from orion_scope.juniper_card_words, for the load log
 
@@ -397,9 +452,8 @@ class MeshEdgeGuard:
             if src not in seen:
                 covered.setdefault(src, set()).update(range(i, i + self.shingle_n))
         hits.extend(LeakHit(source=src, words=len(idx), kind="shingle") for src, idx in covered.items())
-        if self.taken_back and (spans := self.taken_back.spans(folded)):
-            hits.append(LeakHit(source=TAKEN_BACK_SOURCE, words=len({j for i, n in spans for j in range(i, i + n)}),
-                                kind="shingle" if any(n >= self.shingle_n for _, n in spans) else "verbatim"))
+        if self.taken_back and self.taken_back.held(folded):
+            hits.append(LeakHit(source=TAKEN_BACK_SOURCE, words=0))    # how much of it matched is not said
         return hits
 
     def quoted(self, text: str, limit: int = 3) -> List[str]:
@@ -463,8 +517,11 @@ class MeshEdgeGuard:
         n = self.shingle_n
         for i, _src in self._shingle_positions(norm_words):
             withheld.update(owner[j] for j in range(i, i + n))
-        for i, length in self.taken_back.spans(norm_words) if self.taken_back else ():
-            withheld.update(owner[j] for j in range(i, i + length))
+        if any(h.source == TAKEN_BACK_SOURCE for h in hits):
+            if self.taken_back is None or self.taken_back.places is None:
+                return marker, hits
+            for i, length in self.taken_back.places(norm_words):
+                withheld.update(owner[j] for j in range(i, i + length))
         joined = " ".join(norm_words)
         hay = " " + joined + " "
         # Char offset in ``joined`` -> word index, for placing verbatim sentences.
@@ -546,13 +603,13 @@ def _load_chat(cur: Any) -> MeshEdgeGuard:
 
 
 @contextmanager
-def _reader(dsn: str) -> Iterator[Any]:
+def _reader(dsn: str, *, readonly: bool = True) -> Iterator[Any]:
     import psycopg2  # type: ignore
     import psycopg2.extras  # type: ignore
 
     conn = psycopg2.connect(dsn, connect_timeout=5)
     try:
-        conn.set_session(readonly=True, autocommit=True)
+        conn.set_session(readonly=readonly, autocommit=True)
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             # First, so every later read has them. A locked table then ends the read, and the writer holds: it never waits on.
             cur.execute("SET lock_timeout = '2s'")
@@ -560,32 +617,6 @@ def _reader(dsn: str) -> Iterator[Any]:
             yield cur
     finally:
         conn.close()
-
-
-def _marked(cur: Any) -> List[int]:
-    cur.execute(TAKEN_BACK_MATCH_SQL)
-    places = [int(r["n"]) for r in cur.fetchall()]
-    if MARKS_WITHOUT_KEY in places:   # marks nothing can match any more
-        raise MeshEdgeUnavailable("the marks of what she took back have no key")
-    if LIST_TOO_LONG in places:
-        raise MeshEdgeUnavailable("the view of what she took back refused the list: it was too long")
-    return places
-
-
-def _ask_marks(dsn: str, digests: List[str]) -> List[int]:
-    found: List[int] = []
-    try:
-        with _reader(dsn) as cur:
-            for start in range(0, len(digests), ASK_AT_ONCE):
-                cur.execute(TAKEN_BACK_ASK_SQL, (",".join(digests[start:start + ASK_AT_ONCE]),))
-                found += [start + n for n in _marked(cur)]
-        return found
-    except MeshEdgeUnavailable:
-        raise
-    except Exception as exc:  # noqa: BLE001 -- not checked is not clean. No "from": the driver's text can hold the digests
-        why = why_not(exc)
-        logger.warning("mesh_edge_taken_back_not_checked err=%s why=%s", type(exc).__name__, why)
-        raise MeshEdgeUnavailable(f"what she took back could not be checked: {why}") from None
 
 
 def _load_sync(dsn: str) -> MeshEdgeGuard:
@@ -598,11 +629,11 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
         items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
         cur.execute(CARD_WORDS_SQL)
         cards = [(str(r["source"]), str(r["text"] or "")) for r in cur.fetchall()]
+        there_are_marks = any(source == MARKS_ROW for source, _ in cards)
+        cards = [card for card in cards if card[0] != MARKS_ROW]
         items.extend(cards)
-        # Asked about nothing, to learn at the load, not at the first long text, that the view is missing or the key is gone.
-        # The marks themselves are asked for with each text, after her live words were read: a Forget between the two is seen there.
-        _marked(cur)
-        taken_back = TakenBack(partial(_ask_marks, dsn))
+        # Read after her live words: what a Forget takes between two reads is still in one of them.
+        taken_back = _marks_here or (TakenBack(ask_hub) if there_are_marks else None)
         cur.execute(PERSON_NAMES_SQL)
         labels = [str(r["text"] or "") for r in cur.fetchall()]
         chat, chat_unread = None, ""
@@ -614,7 +645,7 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     guard = MeshEdgeGuard.from_texts(items)
     guard.card_words = len(cards)
     guard.taken_back = taken_back
-    guard.cards = replace(MeshEdgeGuard.from_texts(cards), taken_back=taken_back)
+    guard.cards = MeshEdgeGuard.from_texts(cards)
     guard.names = name_hashes(labels)
     guard.chat, guard.chat_unread = chat, chat_unread
     if chat:
@@ -825,7 +856,6 @@ def note_public_write(surface: str, held: str = "", *, root: Any = None) -> None
     """One line per GitHub write or push Orion made in a turn, passed or held, so a check that starts to hold everything
     can be counted. Holds no words of the write. ``held`` is why it did not go: "chat", "unchecked" (the check could not
     run) or "other"; empty for a pass. Never raises."""
-    import json
     from datetime import datetime, timezone
 
     try:

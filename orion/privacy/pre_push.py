@@ -137,16 +137,17 @@ def _commits(sha: str, have: Sequence[str]) -> Iterable[Tuple[str, List[str], st
 
 def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, hashes: set[str],
                   allow: Sequence[Tuple[str, str]], people: Collection[str], url: str = "",
-                  chat: Optional[Any] = None, cards: Optional[Any] = None) -> List[str]:
+                  chat: Optional[Any] = None, cards: Optional[Any] = None, taken_back: Optional[Any] = None) -> List[str]:
     """Where the push holds a private name: a commit's message, author or path, a file, a ref name, a tag's message.
-    ``chat`` (a MeshEdgeGuard of Juniper's chat words) and ``cards`` (of her card answers, and of what she took back) are looked for in messages, in the names of refs and
-    files, and in the prose a commit adds."""
-    from orion.memory.mesh_edge import chat_sources
+    ``chat`` (a MeshEdgeGuard of Juniper's chat words) and ``cards`` (of her card answers) are looked for in messages, in the names of refs and
+    files, and in the prose a commit adds. ``taken_back`` is asked about all of that at once: only Hub can answer, and it counts each ask."""
+    from orion.memory.mesh_edge import chat_sources, fold_words, normalize
     from orion.privacy.personal_terms import line_hits
     from orion.privacy.public_text import holds_name
 
     found: Dict[str, None] = {}
     public = _public_refs(remote, url)
+    said: Dict[str, None] = {}     # every text ``from_chat`` saw
     signed: Optional[set] = None   # every name and address that signed a public commit
 
     def bad(text: str, path: str) -> bool:
@@ -158,10 +159,11 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
     def from_chat(lines: Iterable[str]) -> str:
         """The first words that match, for the message to Orion; "" when none do."""
         text = "\n".join(lines)
+        said[text] = None
         hits = chat.find(text) if chat else []
         if hits:
             return f'{chat_sources(hits)}: "{(chat.quoted(text, 1) or ["?"])[0]}"'
-        return CARD_WORDS if cards and cards.find(text) else ""      # never which words: she may have taken them back
+        return CARD_WORDS if cards and cards.find(text) else ""      # never which words
 
     def new_signer(who: Iterable[str], have: Sequence[str]) -> bool:
         nonlocal signed
@@ -206,6 +208,8 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
                         found[f"a file name in commit {short}"] = None
                 elif bad(line, path):
                     found[f"{path} in commit {short}"] = None
+    if taken_back and taken_back.held(fold_words(normalize("\n".join(said)))):
+        found[f"a commit message, a file name or the text of this push ({CARD_WORDS})"] = None
     return list(found)
 
 
@@ -238,7 +242,7 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
         if guard.chat_unread:
             raise Unreadable(guard.chat_unread)
         found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url, chat=guard.chat,
-                              cards=guard.cards)
+                              cards=guard.cards, taken_back=guard.taken_back)
     except Exception as exc:  # noqa: BLE001 -- a check that breaks must not let the push through
         why = str(exc) if isinstance(exc, (Unreadable, MeshEdgeUnavailable)) else type(exc).__name__
         _note("unchecked")

@@ -12,7 +12,23 @@
 
   // Her words are gone either way. This is the one thing that did not work, and nobody else would tell her.
   const UNMARKED = "Forgotten, but the marks could not be saved. The filter that keeps your words off GitHub no longer knows these " +
-    "words, so a copy Orion still has could get through it.";
+    "words, so a copy Orion still has could get through it, and Orion could ask the question again.";
+
+  const MARKS = "Hub keeps one-way marks of your answer and corrections, so they still stay off GitHub, and of the question, so Orion doesn't ask it again. " +
+    "Nobody can read your words from the marks. Only Hub can check a text against them, and it counts every check. But a text that is held back " +
+    "is a yes, so someone inside this system, Orion included, could still test guesses that way, slowly. " +
+    "A sentence of under six words, or one that is almost only a link, gets no mark. If the marks can't be saved, your words are erased anyway.";
+  const NO_MARKS = "No marks of your words are kept. So nothing stops a copy Orion still has from going on GitHub, and Orion could ask the same question again.";
+
+  // How often an outgoing text was checked against the marks. Many checks with some held can mean that someone is testing guesses.
+  function askedLine(days) {
+    if (days === null) return "How often a text was checked against what you took back could not be read.";
+    if (!days || !days.length) return "";
+    const last = days[0];
+    const most = Math.max.apply(null, days.map(function (d) { return Number(d.asks) || 0; }));
+    return "Texts checked against what you took back, on " + last.day + ": " + (Number(last.asks) || 0) + ", held back " + (Number(last.held) || 0) +
+      ", refused because it was too many " + (Number(last.refused) || 0) + ". Most in one day in the last two weeks: " + most + ".";
+  }
 
   function dayText(value) {
     const at = value ? new Date(value) : null;
@@ -130,7 +146,7 @@
   }
 
   // drafts: corrections she is still writing, by card. A change on any card redraws them all, and must not lose one.
-  function renderCard(doc, card, fetchFn, onChanged, drafts) {
+  function renderCard(doc, card, fetchFn, onChanged, drafts, marks) {
     const id = String(card.ask_id || "");
     drafts = drafts || {};
     const node = el(doc, "article", "card");
@@ -196,10 +212,7 @@
     dropBox.appendChild(el(doc, "p", "quiet", "It does not reach what Orion already wrote elsewhere. Their page about you is " +
       "written again the next night; older versions of it, and the notes of their own runs, stay as they are, and so does the line beside a picture they made from your answer. If you had tapped a guess, " +
       "only the fact that a tap was removed stays. " +
-      "The filter that keeps your words off GitHub keeps one-way marks of your answer and corrections, so it still knows them. " +
-      "Nobody can read your words straight from the marks. But someone inside this system who already has part of a sentence, " +
-      "Orion included, could use the marks to work out the rest word by word. " +
-      "A sentence of under six words, or one that is almost only a link, gets no mark. If the marks can't be saved, your words are erased anyway."));
+      (marks === false ? NO_MARKS : MARKS)));
     const yes = button(doc, "Yes, forget it", "forget-yes", "danger");
     const no = button(doc, "Keep it", "forget-no");
     const dropRow = el(doc, "div", "row");
@@ -243,7 +256,7 @@
         // An answer given between two reads moves the rest one down: the same question must not stand here twice.
         cards.forEach(function (c) { if (!seen[c.ask_id]) { seen[c.ask_id] = true; all.cards.push(c); } });
         all.more = body.more === true;
-        if (!i) { all.counts = body.counts; all.look_at = body.look_at; all.models = body.models; }
+        if (!i) { all.counts = body.counts; all.look_at = body.look_at; all.models = body.models; all.marks = body.marks; all.marks_asked = body.marks_asked; }
         if (!all.more) break;
       }
       return { data: all };
@@ -272,7 +285,9 @@
         return;
       }
       countLines(data.counts, data.look_at, data.models).forEach(function (text, i) { root.appendChild(el(doc, "p", i ? "quiet" : "", text)); });
-      cards.forEach(function (card) { root.appendChild(renderCard(doc, card, fetchFn, refresh, drafts)); });
+      const asked = askedLine(data.marks_asked);
+      if (asked) root.appendChild(el(doc, "p", "quiet", asked));
+      cards.forEach(function (card) { root.appendChild(renderCard(doc, card, fetchFn, refresh, drafts, data.marks)); });
       if (data.more) {
         const older = button(doc, "Show older questions", "older");
         older.addEventListener("click", function () { older.disabled = true; pages += 1; return refresh(); });
@@ -282,7 +297,7 @@
     return { refresh: refresh, ready: refresh() };
   }
 
-  const api = { countLines: countLines, dayText: dayText, errorLine: errorLine, renderCard: renderCard, whoseGuess: whoseGuess, mount: mount };
+  const api = { askedLine: askedLine, countLines: countLines, dayText: dayText, errorLine: errorLine, renderCard: renderCard, whoseGuess: whoseGuess, mount: mount };
   global.OrionBetweenUs = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined" && typeof global.fetch === "function") {

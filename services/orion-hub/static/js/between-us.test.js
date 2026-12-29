@@ -21,6 +21,14 @@ test('only taps on one of the two are counted, and the rest are named', () => {
   assert.deepEqual(page.countLines(null, 40), []);   // guessing is switched off
 });
 
+test('how often the marks were asked is shown, and that it could not be read', () => {
+  const days = [{ day: '2027-01-03', asks: 12, held: 1, refused: 2 }, { day: '2027-01-02', asks: 31, held: 0, refused: 0 }];
+  assert.equal(page.askedLine(days), 'Texts checked against what you took back, on 2027-01-03: 12, held back 1, refused because it was too many 2. ' +
+    'Most in one day in the last two weeks: 31.');
+  assert.match(page.askedLine(null), /could not be read/);
+  assert.deepEqual([page.askedLine([]), page.askedLine(undefined)], ['', '']);
+});
+
 test('a tap while guessing is switched off does not say the question is gone', () => {
   for (const line of [page.errorLine(404, 'juniper_guess_off'), asks.errorLine(404, 'juniper_guess_off')]) assert.match(line, /switched off/);
 });

@@ -5,9 +5,9 @@
 -- Orion reads it through orion_scope.juniper_guess, a separate file: this auto-apply list takes no GRANT and no VIEW.
 -- Rollback, in this order. Another order fails, or holds every GitHub write and every consult Hub sends to Claude:
 --   1. the code: Hub and the harness governor go back to a version that does not read orion_scope.juniper_card_words;
---   2. the views: DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words,
---      orion_scope.taken_back_match;
---   3. the tables: DROP TABLE juniper_guess, juniper_taken_back_mark, juniper_taken_back_key;
+--   2. the views: DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words;
+--   3. the tables: DROP TABLE juniper_guess, juniper_taken_back_mark, juniper_taken_back_question, juniper_taken_back_key,
+--      juniper_taken_back_ask_day;
 --      (this erases the guesses and her corrections; and words she took back are then no longer kept off GitHub)
 CREATE TABLE IF NOT EXISTS juniper_guess (
     ask_id text PRIMARY KEY,
@@ -62,4 +62,19 @@ CREATE TABLE IF NOT EXISTS juniper_taken_back_mark (
 CREATE TABLE IF NOT EXISTS juniper_taken_back_key (
     only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
     key bytea NOT NULL DEFAULT sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid())) CHECK (octet_length(key) = 32)
+);
+-- One-way marks of the questions she took back, so Hub does not ask one again. A mark is over ALL the words of the question together,
+-- or all but one, never over one word alone. Read by Hub only (services/orion-hub/scripts/taken_back.py).
+CREATE TABLE IF NOT EXISTS juniper_taken_back_question (
+    mark bytea PRIMARY KEY CHECK (octet_length(mark) = 32)
+);
+-- How often the marks were asked, by day (UTC). Counts only. The daily limit is read from here, so a restart of Hub does not reset it.
+CREATE TABLE IF NOT EXISTS juniper_taken_back_ask_day (
+    day date NOT NULL,
+    caller text NOT NULL,          -- 'hub': Hub's own checks. 'docker': the harness governor, or another container on the same machine
+    asks integer NOT NULL DEFAULT 0,
+    runs bigint NOT NULL DEFAULT 0,        -- runs of 6, 7 or 8 words in the texts asked about
+    held integer NOT NULL DEFAULT 0,
+    refused integer NOT NULL DEFAULT 0,    -- asked past the daily limit, and not answered
+    PRIMARY KEY (day, caller)
 );

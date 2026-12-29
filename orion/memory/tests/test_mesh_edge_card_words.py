@@ -3,12 +3,15 @@
 The Postgres test needs ORION_MEMORY_EPISODE_TEST_DATABASE_URL (admin DSN of a throwaway server). Synthetic rows only."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
+import threading
 import time
 import types
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -75,8 +78,8 @@ def test_only_what_no_run_covers_is_marked_whole():
 
 def _finds(taken_back, text):
     marks = set(mesh_edge.runs_to_mark([taken_back]))
-    guard = mesh_edge.MeshEdgeGuard(taken_back=mesh_edge.TakenBack(lambda ds: [i for i, d in enumerate(ds, 1) if d in marks]))
-    return bool(guard.find(text))
+    held = lambda folded: any(mesh_edge.run_digest(folded[i:i + n]) in marks for i, n in mesh_edge.mark_spots(len(folded)))  # noqa: E731
+    return bool(mesh_edge.MeshEdgeGuard(taken_back=mesh_edge.TakenBack(held)).find(text))
 
 
 def test_every_mark_is_six_to_eight_words_and_a_sentence_cut_up_by_a_link_still_has_one(monkeypatch):
@@ -94,7 +97,7 @@ def test_every_mark_is_six_to_eight_words_and_a_sentence_cut_up_by_a_link_still_
 @pytest.mark.parametrize("name, code, text, want", [
     ("UndefinedTable", "42P01", 'relation "orion_scope.juniper_card_words" does not exist', "the card-words view (orion_scope.juniper_card_words) is not in the database: apply scripts/sql/"),
     ("UndefinedTable", "42P01", 'relation "person" does not exist\nLINE 1: SELECT secret', "person is not in the database"),
-    ("InsufficientPrivilege", "42501", "permission denied for view taken_back_match", "this login may not read taken_back_match: apply scripts/sql/"),
+    ("InsufficientPrivilege", "42501", "permission denied for view juniper_card_words", "this login may not read juniper_card_words: apply scripts/sql/"),
     ("InsufficientPrivilege", "42501", "permission denied for table person", "this login may not read person"),
     ("UndefinedColumn", "42703", "column secret", "another version than this code"),
     ("LockNotAvailable", "55P03", "canceling statement due to lock timeout", "was locked by other work for more than 2 seconds"),
@@ -121,7 +124,7 @@ def test_the_load_log_counts_the_card_words_and_holds_none(monkeypatch, caplog):
 
 
 @pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
-@pytest.mark.parametrize("locked", ["self_concept_history", "juniper_guess", "juniper_taken_back_mark", "juniper_taken_back_key"])
+@pytest.mark.parametrize("locked", ["self_concept_history", "juniper_guess", "juniper_taken_back_mark"])
 def test_a_locked_table_ends_the_load_in_seconds_and_nothing_leaves(monkeypatch, locked):
     """Without a limit the load waited for as long as the lock was held, and every writer with it."""
     psycopg2 = pytest.importorskip("psycopg2")
@@ -172,7 +175,9 @@ def test_every_role_that_loads_the_filter_is_granted_the_view():
 
     services = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())["services"]
     body = "\n".join(l for l in VIEW_SQL.read_text().splitlines() if not l.lstrip().startswith("--"))
-    for view in ("juniper_card_words", "taken_back_match"):
+    assert "GRANT SELECT ON orion_scope.juniper_card_words TO orion_readonly;" in body
+    assert not re.search(r"GRANT .*taken_back", body) and set(re.findall(r"VIEW orion_scope\.(\w+) ", body)) == {"juniper_guess", "juniper_card_words"}
+    for view in ("juniper_card_words",):
         granted = set(re.findall(rf"GRANT SELECT ON orion_scope\.{view} TO (\w+);", body))
         for name in ("orion-hub", "orion-harness-governor"):
             assert f"orion_scope.{view}" in services[name]["reads"]
@@ -236,9 +241,113 @@ def test_orions_own_login_reads_the_words_and_not_the_table():
         c.execute("RESET ROLE")
         with pytest.raises(psycopg2.errors.DependentObjectsStillExist):   # why the rollback notes name an order
             c.execute("DROP TABLE juniper_guess")
-        c.execute("DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words, orion_scope.taken_back_match")
-        c.execute("DROP TABLE juniper_guess, juniper_taken_back_mark, juniper_taken_back_key")
+        c.execute("DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words")
+        c.execute("DROP TABLE juniper_guess, juniper_taken_back_mark, juniper_taken_back_question, juniper_taken_back_key, juniper_taken_back_ask_day")
     finally:
         db.close()
         cur.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
         admin.close()
+
+
+class _Hub:
+    """Something that answers at Hub's address, or does not."""
+
+    def __init__(self):
+        self.answer, self.wait, self.got = (200, {"held": False}), 0.0, []
+        hub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                hub.got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                time.sleep(hub.wait)
+                status, body = hub.answer
+                try:
+                    self.send_response(status)
+                    self.end_headers()
+                    self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        self.make = lambda port: ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+    def start(self, port=0):
+        self.server = self.make(port)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self.server.server_address[1]
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    it = _Hub()
+    it.port = it.start()
+    monkeypatch.setenv("ORION_DIG_HUB_URL", f"http://127.0.0.1:{it.port}")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")      # must not be used
+    monkeypatch.setattr(mesh_edge, "ASK_AGAIN_SEC", 0.01)
+    yield it
+    it.stop()
+
+
+MARKS = [{"source": mesh_edge.MARKS_ROW, "text": None}]
+TEXT = "The cap on this page is too low, and the test says so."
+
+
+def test_hub_is_asked_only_when_there_are_marks_and_says_held_or_not(monkeypatch, hub):
+    """No marks (she has taken nothing back, or she said no to marks): nothing Orion sends waits for Hub."""
+    clean = _fake(monkeypatch, [{"source": "juniper_card:c1:answer", "text": ANSWER}])
+    assert clean.taken_back is None and clean.find(TEXT) == [] and clean.find(ANSWER) and hub.got == []
+
+    guard = _fake(monkeypatch, [{"source": "juniper_card:c1:answer", "text": ANSWER}, *MARKS])
+    assert guard.card_words == 1 and guard.find(TEXT) == []
+    assert hub.got == [(mesh_edge.TAKEN_BACK_PATH, {"words": "a cap on this page is too low and a test says so"})]
+    hub.answer = (200, {"held": True})
+    (hit,) = guard.find(TEXT)
+    assert (hit.source, hit.words) == ("juniper_taken_back", 0)
+    assert guard.redact(TEXT) == (mesh_edge.REDACTION_MARKER, [hit])       # nobody outside Hub learns the place: all of it goes
+    hub.got.clear()
+    assert guard.find("Too short to mark.") == [] and hub.got == []
+
+
+@pytest.mark.parametrize("answer, wait, want", [
+    ((503, {"detail": {"why": "what she took back could not be checked: juniper_taken_back_mark is not in the database"}}), 0, "is not in the database"),
+    ((429, {"detail": {"why": "this check was asked too often today. It opens again at midnight UTC"}}), 0, "opens again at midnight UTC"),
+    ((403, {"detail": "x"}), 0, "Hub refused this caller"),
+    ((404, {"detail": "Not Found"}), 0, "does not have the check yet"),
+    ((500, b"boom"), 0, "Hub failed (500)"),
+    ((200, b"<html>"), 0, "an answer this check does not know"),
+    ((200, {"held": "no"}), 0, "an answer this check does not know"),
+    ((200, ["held"]), 0, "an answer this check does not know"),
+    ((200, {"held": False}), 1.0, "Hub took longer than 0.3 seconds"),
+])
+def test_every_way_hub_can_fail_holds_the_write_with_its_own_reason(monkeypatch, caplog, hub, answer, wait, want):
+    guard = _fake(monkeypatch, MARKS)
+    monkeypatch.setattr(mesh_edge, "ASK_TIMEOUT_SEC", 0.3)
+    hub.answer, hub.wait = answer, wait
+    with pytest.raises(mesh_edge.MeshEdgeUnavailable, match=re.escape(want)):
+        mesh_edge.check_outbound(TEXT, surface="email", guard=guard)
+    assert want in caplog.text and "cap on this page" not in caplog.text
+
+
+def test_a_restart_of_hub_holds_a_write_and_the_next_one_goes_out(monkeypatch, hub):
+    guard = _fake(monkeypatch, MARKS)       # the same loaded guard all the way: nothing remembers the failure
+    hub.stop()
+    with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="Hub did not answer. It may be starting again"):
+        guard.find(TEXT)
+    hub.start(hub.port)
+    assert guard.find(TEXT) == []
+
+
+def test_a_long_text_is_asked_in_parts_and_a_run_across_the_cut_is_seen(monkeypatch, hub):
+    monkeypatch.setattr(mesh_edge, "ASK_WORDS", 20)
+    words = [f"w{i}" for i in range(50)]
+    assert mesh_edge.ask_hub(words) is False
+    parts = [got["words"].split() for _, got in hub.got]
+    assert max(map(len, parts)) == 20
+    for n in mesh_edge.MARK_WORDS:
+        assert all(any(words[i:i + n] == p[j:j + n] for p in parts for j in range(len(p))) for i in range(50 - n + 1))

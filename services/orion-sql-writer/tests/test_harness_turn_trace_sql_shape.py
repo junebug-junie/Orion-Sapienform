@@ -239,3 +239,21 @@ def test_workflow_column_is_nullable_text_and_has_its_migration() -> None:
     assert migration.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
     statements = [line for line in migration.splitlines() if line.strip() and not line.startswith("--")]
     assert statements == ["ALTER TABLE harness_turn_trace ADD COLUMN IF NOT EXISTS workflow text;"]
+
+
+def test_a_key_whose_value_is_null_is_stored_with_the_run() -> None:
+    """The outage check of conversation threads tells "no receipt" from "a governor that never heard of receipts" by the key."""
+    from sqlalchemy.dialects import postgresql
+
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+    from orion.core.bus.codec import OrionCodec
+    from orion.schemas.harness_finalize import HarnessRunV1
+
+    run = HarnessRunV1(correlation_id="c-1", final_text="x", finalize_ran=True, step_count=1, compliance_verdict="completed", grounding_status="grounded")
+    codec = OrionCodec()
+    sent = codec.encode(BaseEnvelope(kind="harness.run.v1", source=ServiceRef(name="orion-harness-governor", node="t"), payload=run.model_dump(mode="json")))
+    payload = codec.decode(sent).envelope.payload
+    sess = MagicMock()
+    assert upsert_harness_turn_trace(sess, payload)
+    stored = sess.execute.call_args.args[0].compile(dialect=postgresql.dialect()).params["run_artifact"]
+    assert "chat_threads_sha256" in stored and stored["chat_threads_sha256"] is None

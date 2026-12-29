@@ -99,3 +99,10 @@ def test_table_redactor_leaves_ordinary_words_alone():
     redact = score._load_privacy_redactor()
     assert redact("What am I, and what am I made of? 0.51 node:substrate.chat") == (
         "What am I, and what am I made of? 0.51 node:substrate.chat")
+
+
+def test_a_body_run_that_names_no_question_is_the_old_one_only_before_the_question_was_recorded():
+    assert score.body_question_id({"t": "2026-12-19T19:15:14+00:00"}, {}) == "anatomy.made_of"
+    assert score.body_question_id({"t": "2026-12-30T01:00:00+00:00"}, {}) is None
+    assert score.body_question_id({"t": "2026-12-30T01:00:00+00:00"}, {"question_id": "anatomy.as_one"}) == "anatomy.as_one"
+    assert score.body_question_id({"t": "2026-12-30T01:00:00+00:00", "qid": "anatomy.as_one"}, {}) == "anatomy.as_one"

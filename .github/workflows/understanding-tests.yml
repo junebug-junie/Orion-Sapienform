@@ -28,6 +28,11 @@ on:
       - 'orion/prime/thought.py'
       - 'scripts/analysis/benchmark_understanding_prompt.py'
       - 'scripts/analysis/tests/test_benchmark_understanding_prompt.py'
+      # The blind comparison cuts Mind's part out of this prompt by its headers.
+      - 'orion/cognition/prompts/stance_react.j2'
+      - 'orion/cognition/prompt_render.py'
+      - 'scripts/analysis/compare_chat_head_start.py'
+      - 'scripts/analysis/tests/test_compare_chat_head_start.py'
       - '.github/workflows/understanding-tests.yml'
   push:
     branches: [main]
@@ -53,10 +58,10 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/understanding-tests.yml
-      - run: pip install pytest pydantic==2.10.3 PyYAML numpy==2.2.6 pandas==2.3.3 scipy==1.18.1  # numpy and pandas: the replay scores with orion-prediction's own paired test
+      - run: pip install pytest pydantic==2.10.3 PyYAML jinja2 numpy==2.2.6 pandas==2.3.3 scipy==1.18.1  # numpy and pandas: the replay scores with orion-prediction's own paired test
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
           python-version: "3.12"
           cache-dependency-path: .github/workflows/understanding-tests.yml
-      - run: python -m pytest -q -p no:cacheprovider orion/understanding orion/expecting scripts/analysis/tests/test_benchmark_understanding_prompt.py scripts/analysis/tests/test_replay_expecting.py
+      - run: python -m pytest -q -p no:cacheprovider orion/understanding orion/expecting scripts/analysis/tests/test_benchmark_understanding_prompt.py scripts/analysis/tests/test_replay_expecting.py scripts/analysis/tests/test_compare_chat_head_start.py

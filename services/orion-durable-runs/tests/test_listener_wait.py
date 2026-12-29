@@ -625,7 +625,10 @@ def test_every_graph_that_opts_into_in_flight_resends_declares_its_counter():
     opted = [f for f in sorted(app_dir.glob("*.py")) if "in_flight_resends=" in f.read_text()]
     # harness_smoke_graph.py: session_roundup.orion_turn only (#4127); nothing leaves Hub until it applies a
     # completed run, so a re-sent round-up turn duplicates nothing.
-    assert [f.name for f in opted] == ["harness_smoke_graph.py", "reading_graph.py"], \
+    # admitted_graph.py: the wonder line only. Every turn is saved before the next is asked, and a finished sitting run
+    # again gives back how it ended (Hub's execute_wonder_sitting_run). Its state is declared in graph.py.
+    assert [f.name for f in opted] == ["admitted_graph.py", "harness_smoke_graph.py", "reading_graph.py"], \
         "a new opt-in needs its own safety review"
     for f in opted:
-        assert "    listener_in_flight_resends: int" in f.read_text(), f.name
+        declared = app_dir / "graph.py" if f.name == "admitted_graph.py" else f
+        assert "    listener_in_flight_resends: int" in declared.read_text(), f.name

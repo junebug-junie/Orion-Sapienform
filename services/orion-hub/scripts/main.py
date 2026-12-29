@@ -1313,6 +1313,7 @@ async def startup_event():
                     connections_provider=room_claude_relay.connections,
                     commenter=GitHubCommenter(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
                     pr_comments=settings.HUB_SESSION_ROUNDUP_PR_COMMENTS,
+                    orion_pr_fix_enabled=settings.HUB_ORION_PR_FIX_ENABLED,
                     interval_sec=settings.HUB_SESSION_ROUNDUP_INTERVAL_SEC,
                     tick_sec=settings.HUB_SESSION_ROUNDUP_TICK_SEC,
                     max_concurrent=settings.HUB_SESSION_ROUNDUP_MAX_CONCURRENT,

@@ -45,6 +45,8 @@ COPY config/integration/organs.yaml /app/config/integration/organs.yaml
 COPY config/rhythm /app/config/rhythm
 # Hecate project sessions (spec 2026-12-16 section 5, part 3): one config file for all limits.
 COPY config/projects /app/config/projects
+# Personal-terms denylist for core-page [[slug]] wiki-link screening (orion/memory/pages/fold.py).
+COPY config/privacy/personal_terms.sha256 /app/config/privacy/personal_terms.sha256
 COPY services/orion-durable-runs /app
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8121"]

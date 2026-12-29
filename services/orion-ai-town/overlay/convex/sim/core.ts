@@ -524,6 +524,48 @@ function normCondition(s: State, raw: unknown): Condition {
   return c;
 }
 
+// Refuse a goal no state of this town can meet, such as trust >= 1.5 when trust stops at 1.
+// Conditions on one target are judged together, so >= 0.8 with < 0.2 is refused too. This
+// asks only whether the values exist, never whether the residents are likely to get there.
+// It runs when the quest is posted. A quest that is already open is left alone.
+function checkGoalPossible(s: State, goal: Condition[]) {
+  const groups: Record<string, Condition[]> = {};
+  for (const c of goal) (groups[`${c.kind} ${c.target}`] ??= []).push(c);
+  for (const key of keys(groups)) {
+    const { values, rule } = valuesToTry(s, groups[key]);
+    check(values.some((v) => groups[key].every((c) => holds(v, c))),
+      `quest goal can never hold: ${key} ${groups[key].map((c) => `${c.cmp} ${String(c.value)}`).join(' and ')} (${rule})`);
+  }
+}
+
+// Values that decide whether conditions on one target can hold together. A comparison only
+// changes its answer at the number it names, so those numbers and the gaps beside them are enough.
+function valuesToTry(s: State, conditions: Condition[]): { values: Value[]; rule: string } {
+  const { kind, target } = conditions[0];
+  const wanted = conditions.map((c) => c.value);
+  const nums = wanted.filter(isNum);
+  if (kind === 'stock') {
+    const dot = target.indexOf('.');
+    const owner = target.slice(0, dot);
+    const isPlace = has(s.places, owner);
+    const canHold = has(s.stock, target)
+      || ((isPlace || !s.characters[owner].visitor) && itemsFor(s, isPlace).has(target.slice(dot + 1)));
+    if (!canHold) return { values: [0], rule: `${owner} can never hold that item, so it stays 0` };
+    return {
+      values: [0, ...nums.flatMap((n) => [Math.floor(n), Math.floor(n) + 1])].filter((n) => n >= 0),
+      rule: 'stock is a whole number, 0 or more',
+    };
+  }
+  // A fact can be set to any value, so its range only has to reach past every number named.
+  const [lo, hi] = kind === 'trust' ? [-1, 1] : kind === 'need' ? [0, 1]
+    : [Math.min(0, ...nums) - 1, Math.max(0, ...nums) + 1];
+  const edges = [lo, hi, ...nums.filter((n) => n > lo && n < hi)].sort((a, b) => a - b);
+  const values: Value[] = edges.concat(edges.slice(1).map((n, i) => (n + edges[i]) / 2));
+  if (kind !== 'fact') return { values, rule: `${kind} stays between ${lo} and ${hi}` };
+  // The last one is a text that no condition names.
+  return { values: values.concat(wanted, `${wanted.join('')}~`), rule: 'no single value fits, and only numbers have an order' };
+}
+
 function normEffects(s: State, raw: unknown, max: number, what: string, reserved: boolean): Effect[] {
   if (raw === undefined || raw === null) return [];
   check(Array.isArray(raw) && raw.length <= max, `${what} must be a list of at most ${max}`);
@@ -536,7 +578,10 @@ export function checkInjectSource(source: unknown): void {
 }
 
 export function checkCondition(s: State, c: Condition): boolean {
-  const a = readTarget(s, c);
+  return holds(readTarget(s, c), c);
+}
+
+function holds(a: Value | undefined, c: Condition): boolean {
   if (c.cmp === '==') return a === c.value;
   if (c.cmp === '!=') return a !== c.value;
   if (!isNum(a) || !isNum(c.value)) return false;
@@ -593,6 +638,7 @@ function applyCore(state: State, input: EventInput, reserved: boolean): { state:
     check(typeof rawQuest === 'object' && !Array.isArray(rawQuest), 'quest must be an object');
     check(Array.isArray(rawQuest.goal) && rawQuest.goal.length >= 1 && rawQuest.goal.length <= 8, 'quest goal needs 1..8 conditions');
     const goal = rawQuest.goal.map((c) => normCondition(s, c));
+    checkGoalPossible(s, goal);
     check(Array.isArray(rawQuest.participants) && rawQuest.participants.length >= 1 && rawQuest.participants.length <= 8,
       'quest needs 1..8 participants');
     const missing = rawQuest.participants.filter((p) => typeof p !== 'string' || !has(s.characters, p));

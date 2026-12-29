@@ -182,6 +182,61 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
   };
 }
 
+// A goal no state can meet is refused when it is posted; an unlikely one still opens.
+{
+  const post = (...goal: [string, string, string, unknown][]) => err(() => applyEvent(s0, {
+    source: 'orion', kind: 'notice_board', title: 'q', quest: {
+      goal: goal.map(([kind, target, cmp, value]) => ({ kind, target, cmp, value })),
+      participants: ['cam_lin', 'sofia_bell'], deadline_in_minutes: 60 } } as any));
+  const T = 'cam_lin|sofia_bell';
+  out.impossible = {
+    trust_over: post(['trust', T, '>=', 1.5]),
+    trust_above_ceiling: post(['trust', T, '>', 1]),
+    trust_under: post(['trust', T, '<', -1]),
+    trust_equal_outside: post(['trust', T, '==', 2]),
+    trust_equal_text: post(['trust', T, '==', 'high']),
+    trust_clash: post(['trust', T, '>=', 0.8], ['trust', T, '<', 0.2]),
+    need_over: post(['need', 'cam_lin.social', '>', 1]),
+    need_under: post(['need', 'cam_lin.money', '<', 0]),
+    stock_negative: post(['stock', 'diner.coffee', '<', 0]),
+    stock_fraction: post(['stock', 'diner.coffee', '==', 2.5]),
+    stock_between: post(['stock', 'diner.coffee', '>', 2], ['stock', 'diner.coffee', '<', 3]),
+    stock_unknown_item: post(['stock', 'diner.gold', '>=', 1]),
+    stock_visitor: post(['stock', 'orion.parts', '>=', 1]),
+    fact_order_on_text: post(['fact', 'generator.fixed', '>=', 'yes']),
+    fact_two_values: post(['fact', 'generator.fixed', '==', true], ['fact', 'generator.fixed', '==', false]),
+    one_of_two: post(['trust', T, '>=', 0.4], ['need', 'cam_lin.rest', '>', 1]),
+  };
+  out.possible = {
+    trust_ceiling: post(['trust', T, '>=', 1]),
+    trust_floor: post(['trust', T, '<=', -1]),
+    trust_near_ceiling: post(['trust', T, '>', 0.99]),
+    trust_window: post(['trust', T, '>', 0.4], ['trust', T, '<', 0.5]),
+    trust_not_ceiling: post(['trust', T, '>', 0.9], ['trust', T, '!=', 1]),
+    trust_not_text: post(['trust', T, '!=', 'high']),
+    both_directions: post(['trust', T, '>=', 0.8], ['trust', 'sofia_bell|cam_lin', '<', 0.2]),
+    need_full: post(['need', 'cam_lin.social', '==', 1]),
+    stock_far: post(['stock', 'diner.coffee', '>=', 999]),
+    stock_none: post(['stock', 'diner.coffee', '<', 0.5]),
+    stock_skip: post(['stock', 'diner.coffee', '>=', 3], ['stock', 'diner.coffee', '!=', 3], ['stock', 'diner.coffee', '!=', 4]),
+    stock_new_key: post(['stock', 'workshop.coffee', '>=', 1]),
+    stock_visitor_none: post(['stock', 'orion.parts', '==', 0]),
+    fact_new: post(['fact', 'bridge.open', '==', true]),
+    fact_number: post(['fact', 'bridge.height', '>', 1e6]),
+    fact_not_these: post(['fact', 'generator.fixed', '!=', true], ['fact', 'generator.fixed', '!=', false]),
+  };
+}
+
+// A quest saved before that rule is not touched: it still runs to its deadline.
+{
+  const opened = applyEvent(s0, { source: 'orion', kind: 'notice_board', title: 'old', quest: {
+    goal: [{ kind: 'trust', target: 'cam_lin|sofia_bell', cmp: '>=', value: 0.9 }],
+    participants: ['cam_lin', 'sofia_bell'], deadline_in_minutes: 60 } });
+  opened.state.quests[opened.event.id].goal[0].value = 1.5;
+  const status = (minutes: number) => tick(opened.state, minutes).state.quests[opened.event.id].status;
+  out.impossible_saved = [status(30), status(60)];
+}
+
 // Extra keys on effects and conditions are dropped: stored and logged shapes
 // match the simEvents validator exactly.
 {

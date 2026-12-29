@@ -116,6 +116,24 @@ def test_malformed_quest_input_is_a_sim_error(report):
     assert "unknown target cam_lin.toString" in m["proto_need_goal"]
 
 
+def test_a_goal_that_can_never_hold_is_refused_when_posted(report):
+    refused = report["impossible"]
+    for name, msg in refused.items():
+        assert msg and msg.startswith("SimError: quest goal can never hold: "), (name, msg)
+    # The reason names the goal and the limit, so whoever posted it can fix it.
+    assert refused["trust_over"].endswith("trust cam_lin|sofia_bell >= 1.5 (trust stays between -1 and 1)")
+    assert "need cam_lin.rest > 1 (need stays between 0 and 1)" in refused["one_of_two"]
+    assert "orion can never hold that item" in refused["stock_visitor"]
+
+
+def test_a_hard_goal_still_opens(report):
+    assert {name: msg for name, msg in report["possible"].items() if msg} == {}
+
+
+def test_a_saved_impossible_quest_still_runs_to_its_deadline(report):
+    assert report["impossible_saved"] == ["open", "failed"]
+
+
 def test_stored_shapes_match_the_simevents_validator(report):
     # schema.ts: simEffect allows optional source (belief_set only).
     schema = (_SIM / "schema.ts").read_text(encoding="utf-8")

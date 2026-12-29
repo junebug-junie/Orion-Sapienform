@@ -16,6 +16,12 @@ const open = (s: State, goal: Condition[], participants = [CAM, SOF]): State => 
   if (r.event.status !== 'quest_opened') throw new Error('no quest');
   return r.state;
 };
+// A goal the town refuses today, saved before it did (or written by hand).
+const saved = (s: State, goal: Condition[]): State => {
+  const r = open(s, [c('trust', REV, '>=', 0.4)]);
+  for (const q of Object.values(r.quests)) q.goal = goal;
+  return r;
+};
 const list = (s: State) => legalResults(s, [CAM, SOF], 'quest_step');
 const ids = (s: State) => list(s).map((r) => r.id);
 
@@ -55,7 +61,7 @@ const cases: Record<string, string[]> = {
   trust_up: ids(open(world(), [c('trust', REV, '>=', 0.4)])),
   trust_up_strict_at_value: ids(open(world(trusts(0.4)), [c('trust', REV, '>', 0.4)])),
   trust_already_holds: ids(open(world(trusts(0.5)), [c('trust', REV, '>=', 0.4)])),
-  trust_at_ceiling: ids(open(world((s) => { s.trust[FWD] = 1; }), [c('trust', FWD, '>=', 1.5)])),
+  trust_at_ceiling: ids(saved(world((s) => { s.trust[FWD] = 1; }), [c('trust', FWD, '>=', 1.5)])),
   trust_down: ids(open(world(trusts(0.5)), [c('trust', REV, '<=', 0.2)])),
   stock_up: ids(open(world(), [c('stock', `${SOF}.cash`, '>=', 50)])),
   stock_down: ids(open(world(), [c('stock', `${SOF}.cash`, '<', 39)])),

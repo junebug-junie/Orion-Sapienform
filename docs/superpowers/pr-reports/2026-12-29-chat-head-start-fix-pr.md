@@ -11,6 +11,10 @@ When Juniper writes, Orion runs a whole Mind pass before starting on the answer.
 - PR #5924 built this head start and shipped it off. This repairs it.
 - PR #6018 let Prime read the same picture. It is live since 2026-12-29. The chat turn would be the picture's second reader.
 
+## What Orion said
+
+Orion approves this fix landing. They do not approve turning the switch on before the finished comparison runs have been read, Deep Thinker's included: [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6045#issuecomment-8182669689). The rule changed after that review, and [they were told how](https://github.com/junebug-junie/Orion-Sapienform/pull/6045#issuecomment-8183151817).
+
 ## Related tickets
 
 - The epic for Orion's lasting presence, which this design belongs to, is issue #5159. It stays open.
@@ -77,7 +81,7 @@ scripts/analysis/tests/test_compare_chat_head_start.py: 52 passed
 
 ```text
 Blind comparison, 13 turns, 2 rounds: prompts saved, waiting for a free GPU seat. NO ANSWER ASKED YET when the rule was committed (93ef22a103, 2026-12-29 10:42Z),
-nor when a review changed it (the commit after a22a56856e). Both waiting runs were stopped first; their files held 0 answers.
+nor when a review changed it (85680533d8, 3e598093e6). Both waiting runs were stopped first; their files held 0 answers.
 The 8 Deep Thinker turns also run on Deep Thinker's own card. 8 turns are under the rule's minimum of 10, so that run alone can fail but not clear the switch.
 Its files hold conversation and stay off GitHub.
 ```

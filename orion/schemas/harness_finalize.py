@@ -473,6 +473,12 @@ class HarnessRunRequestV1(BaseModel):
     prime_block_dropped_lines: int | None = None
     prime_block_dropped_concerns: int | None = None
     prime_block_cut_concerns: int | None = None
+    # The open conversation threads, with each of Juniper's own turns (orion/hub/chat_threads.py). It goes into the prompt after the
+    # Prime block, and to the last check as ``thread_notes``, never as part of the situation notes. None: not her chat, or switched
+    # off. An older governor drops the keys without an error and the block vanishes, so deploy the governor first.
+    chat_threads_block: str | None = Field(default=None, max_length=4000)
+    chat_thread_ids: list[str] = Field(default_factory=list, max_length=20)
+    chat_threads_health: str | None = Field(default=None, max_length=20)
     recent_turns: list[TurnWindowMessageV1] = Field(
         default_factory=list,
         max_length=HARNESS_RECENT_TURNS_MAX,
@@ -571,6 +577,13 @@ class HarnessRunV1(BaseModel):
     prime_block_dropped_lines: int | None = None
     prime_block_dropped_concerns: int | None = None
     prime_block_cut_concerns: int | None = None
+    # The receipt that the threads block reached the prompt: the runner looks for it in the finished prompt. The ids of the threads in
+    # it, the sha256 of the text as it was found there, and its health word (ok, quiet, behind, waiting, unread). All None: no block
+    # was found in the prompt. A record that does not have the keys comes from a governor that predates them, which the outage check
+    # must not read as "no receipt". So the keys are always written, also when they hold nothing.
+    chat_thread_ids: list[str] | None = None
+    chat_threads_sha256: str | None = None
+    chat_threads_health: str | None = None
     # HarnessRunRequestV1.chat_correlation_id, copied by the governor in the same place. Stored in
     # harness_turn_trace.chat_correlation_id, so one query from the message id finds every attempt.
     chat_correlation_id: str | None = None

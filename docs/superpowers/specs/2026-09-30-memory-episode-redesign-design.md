@@ -83,7 +83,7 @@ Orion does not form memories. It photocopies Juniper's last message, and the pho
 | Rail | Producer | Trigger | Writes | Live state |
 |---|---|---|---|---|
 | Crystallization intake | `services/orion-memory-consolidation` → `orion/memory/crystallization/intake_pipeline.py` | Each persisted turn (`orion:memory:turn:persisted`) is classified by an 8B model (`app/worker.py:318`); a window is judged when it closes | `memory_crystallizations`; summary = raw last prompt | 3,678 consolidated windows (321 direct chat, 3,359 AI Town), averaging 2.3–2.4 turns. 350 auto-active rows |
-| Per-turn card extractor | `services/orion-cortex-orch/app/memory_extractor.py` (`quick_background`, 8B) | Every chat turn | `memory_cards`, `pending_review` | 63 cards, never reviewed. Content is often decent ("User is traveling to Dayton and will return on Thursday") but written in third person with no voice |
+| Per-turn card extractor | `services/orion-cortex-orch/app/memory_extractor.py` (`quick_background`, 8B) | Every chat turn | `memory_cards`, `pending_review` | 63 cards, never reviewed. Content is often decent ("User is traveling to Dayton and will return on Thursday") but written in third person with no voice (example text) |
 | Daily chat compactor | `services/orion-cortex-orch/app/chat_history_compactor_memory.py`, 06:00 America/Denver (`orion-actions/app/workflow_schedule_bootstrap.py:159`) | Daily, or on command | A `memory_cards` digest (49 active) plus a `journal_entries` row (`source_kind=manual`) | Faithful to what was said (revision 1 was wrong about this), but calls Orion "He" |
 
 On top of those, `orion/memory/crystallization/projection_cards.py:41` copies crystallizations into memory cards (`operator_distiller`, 386 active). That is how the junk reaches card recall.
@@ -885,7 +885,7 @@ Evals are label-free. Juniper reads the report if she wants to; she never labels
    - Fix 1: 100% of new chat and outreach turns carry `spark_meta.conversation_phase`;
    - Fix 2: the window score equals the chat-log score for every turn (a test plus a 48 h live check).
    - Rule 3 in shadow (`MEMORY_EPISODE_BOUNDARY_RULE=v2`, compared against legacy on the same turns): report episodes per day, turns per episode, `close_lag_sec` p50/p95, and the over-split rate (consecutive episodes sharing an `event:` referent). The worked-example replay gives one episode, 06:26–09:56.
-2. **Worked-example fixture** (frozen turns, property checks):
+2. **Worked-example fixture** (frozen turns, property checks; the live eval checks the same properties with its own words):
    - M1 has an `event:` referent with the alias "dayton";
    - M2 has voice `juniper_said` and a verified quote containing "homebody";
    - F1 has `due_after` ≥ 2026-10-01;

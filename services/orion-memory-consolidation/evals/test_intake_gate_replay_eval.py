@@ -82,3 +82,21 @@ def test_a_refresh_stores_the_made_up_text_for_the_two_trip_day_turns():
         assert turn["prompt"] == ev.STAND_INS[cid] and turn["prompt_chars"] == len(turn["prompt"])
         fresh = ev._redact({"correlation_id": cid, "prompt": "a live sentence that must not be stored"})
         assert fresh["prompt"] == ev.STAND_INS[cid] and fresh["redacted"] is False
+
+
+def test_a_refresh_fails_when_the_live_trip_text_is_dropped(monkeypatch, tmp_path, capsys):
+    """The stand-ins always pass, so the exit code must judge the live text as well."""
+    import copy
+
+    windows = json.loads(ev.FIXTURE.read_text(encoding="utf-8"))["windows"]
+    live = copy.deepcopy(windows)
+    trip = next(cid for cid, label in ev.NAMED_KEEPERS.items() if label == "trip")
+    for w in live:
+        if any(t["correlation_id"] == trip for t in w["turns"]):
+            w["turns"] = [{**t, "prompt": "hi", "repair_level": 0.0} for t in w["turns"]]
+    monkeypatch.setattr(ev, "FIXTURE", tmp_path / "fixture.json")
+    monkeypatch.setattr(ev, "_psql_json", lambda sql: windows)
+    assert ev.main(["--refresh", "--json"]) == 0
+    monkeypatch.setattr(ev, "_psql_json", lambda sql: live)
+    assert ev.main(["--refresh", "--json"]) == 1
+    assert "trip" in capsys.readouterr().err

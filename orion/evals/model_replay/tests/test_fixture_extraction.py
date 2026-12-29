@@ -93,17 +93,43 @@ def test_committed_fixture_has_no_credentials():
         assert not re.search(pattern, text), pattern
 
 
-def test_a_fresh_extract_is_never_written_inside_the_checkout(monkeypatch, tmp_path, rows):
+def test_a_fresh_extract_is_never_written_inside_a_checkout(monkeypatch, tmp_path, rows):
     """A fresh extract holds private chat, and this repo is public."""
     import scripts.extract_model_replay_fixture as cli
 
     before = FIXTURE_PATH.read_bytes()
     monkeypatch.setattr(cli, "build", lambda: extract.build_tasks(*rows))
     assert cli.main(["--out", str(FIXTURE_PATH)]) == 2 and FIXTURE_PATH.read_bytes() == before
+    sibling = tmp_path / "sibling"                    # another worktree: its .git is a file
+    (sibling / "deep").mkdir(parents=True)
+    (sibling / ".git").write_text("gitdir: elsewhere")
+    (tmp_path / "link").symlink_to(sibling / "deep")
+    monkeypatch.chdir(sibling)
+    for bad in (str(sibling / "deep" / "t.jsonl"), str(tmp_path / "link" / "t.jsonl"), "t.jsonl"):
+        assert cli.main(["--out", bad]) == 2, bad
     with pytest.raises(SystemExit):
         cli.main([])                                 # no default target
     assert cli.main(["--out", str(tmp_path / "t.jsonl")]) == 0
     assert len(load_tasks(tmp_path / "t.jsonl")) == 30
+
+
+def test_check_ignores_example_text_but_still_sees_drift(monkeypatch):
+    import scripts.extract_model_replay_fixture as cli
+
+    tasks = load_tasks(FIXTURE_PATH)
+    i = next(i for i, t in enumerate(tasks) if t.task_id in cli.EXAMPLE_TEXT_TASKS)
+    j = next(i for i, t in enumerate(tasks) if t.task_id not in cli.EXAMPLE_TEXT_TASKS)
+    assert cli.EXAMPLE_TEXT_TASKS <= {t.task_id for t in tasks}
+
+    def check(at, **change):
+        fresh = list(tasks)
+        fresh[at] = tasks[at].model_copy(update=change)
+        monkeypatch.setattr(cli, "build", lambda: fresh)
+        return cli.main(["--check"])
+
+    assert check(i, user_message="live text") == 0
+    assert check(j, user_message="live text") == 1
+    assert check(i, task_id="another-task") == 1
 
 
 def test_a_stance_prompt_holds_its_own_brief_exactly():

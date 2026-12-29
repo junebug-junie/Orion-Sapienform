@@ -1,8 +1,8 @@
 """Stage 0A: greetings and Hub skill commands never become memories.
 
-Every prompt here is a real one from the live intake (memory_crystallizations
-auto-activated rows, 2026-09-01..09-29), not an invented example. Real memories
-that must keep passing follow the redesign spec's worked example.
+Every junk prompt here is a real one from the live intake (memory_crystallizations
+auto-activated rows, 2026-09-01..09-29), not an invented example. The messages
+that must keep passing are made up, in the redesign spec's shapes.
 """
 
 from __future__ import annotations

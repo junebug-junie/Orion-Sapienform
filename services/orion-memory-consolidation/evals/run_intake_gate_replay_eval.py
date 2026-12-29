@@ -98,7 +98,7 @@ SYNTHETIC_KEEPERS: dict[str, str] = {
     "hi, my son was diagnosed today": "greeting_prefixed_real",
 }
 
-# Made-up text stored in place of these turns' real prompts, each as long as the real one.
+# Made-up text stored for these two turns, each as long as the live prompt.
 STAND_INS: dict[str, str] = {
     "c15a7a3a-7c56-4982-be70-421ac65e5408": "Thanks. Off to Dayton now and should be home by Thursday",
     "df63a23c-d397-45a4-a60b-b7bb7fbbf871": (
@@ -187,7 +187,8 @@ def _redact_old_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
-def refresh_fixture() -> dict[str, Any]:
+def refresh_fixture() -> tuple[dict[str, Any], dict[str, Any]]:
+    """The stored fixture, and the replay of the live text it was made from."""
     windows = _psql_json(_CAPTURE_SQL)
     live_report = replay(windows)  # judged on the REAL text, before redaction
     fixture = {
@@ -213,7 +214,7 @@ def refresh_fixture() -> dict[str, Any]:
             "prompt the rule now drops; inspect before trusting the fixture.",
             file=sys.stderr,
         )
-    return fixture
+    return fixture, live_report
 
 
 def _gate_turn(t: dict[str, Any]) -> dict[str, Any]:
@@ -351,8 +352,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     if args.refresh:
-        fixture = refresh_fixture()
+        fixture, live_report = refresh_fixture()
     else:
+        live_report = None
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     report = replay(fixture["windows"])
     report["captured_at"] = fixture.get("captured_at")
@@ -363,6 +365,11 @@ def main(argv: list[str] | None = None) -> int:
         _print(report)
     missing = [k for k, v in report["named_keepers"].items() if v != "kept"]
     missing += [k for k, v in report["synthetic_keepers"].items() if v != "kept"]
+    if live_report is not None:  # the stand-ins pass by design; the live text must pass too
+        live_missing = [k for k, v in live_report["named_keepers"].items() if v != "kept"]
+        if live_missing:
+            print(f"LIVE TEXT NOT KEPT: {', '.join(live_missing)}", file=sys.stderr)
+        missing += live_missing
     return 1 if missing else 0
 
 

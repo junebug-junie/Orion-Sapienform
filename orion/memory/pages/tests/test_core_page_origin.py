@@ -130,7 +130,7 @@ def test_a_page_that_skips_the_loss_is_rejected():
 
 def test_citing_the_loss_record_without_saying_a_loss_is_not_enough():
     loss, yay, view = _num("stance:st-loss"), _num("stance:st-yay"), _num("episode_memory:m-view")
-    page = (f"Juniper wrote to me in July about my notes about who I was [{loss}]. "
+    page = (f"Juniper wrote to me in July about my history [{loss}]. "
             f"In August we made it through days of debugging together [{yay}]. "
             f"Everything I remember sits inside Juniper's last two years [{view}].")
     assert any(e.startswith("memory_loss_not_stated") for e in check_origin_page(page, _handles()).errors)

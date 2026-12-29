@@ -1,7 +1,7 @@
 """The committed replay task set: what each task is, where it came from, and how it is scored.
 
 A task is frozen at extraction time (`scripts/extract_model_replay_fixture.py`) from real history,
-so a replay months later asks both models the exact same thing. Its chat lines are made up. The fixture holds only what the
+so a replay months later asks both models the exact same thing. Private chat lines are replaced by example text. The fixture holds only what the
 task needs: the prompt the model saw (or the inputs to rebuild it with production code), the
 historical outcome for orientation, and nothing else from the source rows.
 """

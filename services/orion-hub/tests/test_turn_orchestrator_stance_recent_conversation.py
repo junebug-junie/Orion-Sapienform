@@ -1,9 +1,8 @@
 """The stance pass reads the message against the recent conversation.
 
-Live 2026-10-20 (corr=98bde7cf): Juniper wrote "That was on Sunday. Today is
-Monday :) It was eventful, thanks for asking!" -- "it" was Lagoon, two days
-earlier. The stance pass saw only that message, read "eventful" as Monday and
-told the motor to "meet Juniper's Monday update". The motor had the timestamped
+Live 2026-10-20 (corr=98bde7cf), messages made up here: Juniper answered a question
+about a day out two days earlier. The stance pass saw only that message, took it to
+be about Monday and told the motor to "meet Juniper's Monday update". The motor had the timestamped
 history but followed the stance. Now the stance gets the same history block.
 """
 

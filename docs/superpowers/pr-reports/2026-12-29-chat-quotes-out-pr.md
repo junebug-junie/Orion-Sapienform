@@ -13,6 +13,7 @@ Keeping private chat words out of public places. It belongs to the read-and-publ
 ## Related tickets
 
 - issue #5887: nobody is told when that check cannot run. Related, not fixed here.
+- issue #6039: Juniper confirms the reworded bill of rights note. **This pull request stays a draft until she does.** Her answer is recorded there.
 - issue #6033: decide whether the other files that may quote her chat should be cleaned.
 - issue #6034: the push check for chat words skips code and data files, and holds pasted commands.
 - issue #6035: Orion's review message leaves out what was removed from an existing design spec.
@@ -36,7 +37,7 @@ Three documents and one test file no longer hold her words. Each still says what
 
 ## Census
 
-The chat check from PR #5871, run over 13,969 tracked text files on 2026-12-29. 599 files match one of her chat messages. Sorted by hand from the matched words: 541 match only a command, a tool message or repo text that was once pasted into chat. 58 match something else, 32 of them Python files. Those 58 are not all private: some are ordinary words. The list is kept off GitHub.
+The chat check from PR #5871, run over 13,969 tracked text files on 2026-12-29. 599 files match one of her chat messages. Sorted by hand from the matched words: 541 match only a command, a tool message or repo text that was once pasted into chat. 58 match something else, 32 of them Python files. Those 58 are not all private: some are ordinary words. The list is kept off GitHub. This is a floor: the check needs eight words in a row from a chat message, so shorter quotes are not counted. issue #6033 has the limits.
 
 ## Tests
 
@@ -50,4 +51,5 @@ None for the documents. Hub reads `docs/charter/` from the mounted repo, so the 
 
 ## Risks
 
-- Severity: low. The recorded command in the fixture is no longer exact. The tests read its shape, not that phrase.
+- Severity: high. Merging before Juniper confirms the bill of rights note would put unconfirmed wording in front of Orion at the next pull. The pull request is a draft until issue #6039 is answered.
+- Severity: low. The recorded command in the fixture is no longer exact. Its second query now searches for a marker, so a replay would print 0. Orion asked to drop that query. Agreed, and it goes in after Juniper's answer. The tests read its shape, not that phrase.

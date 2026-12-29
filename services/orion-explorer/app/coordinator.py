@@ -503,7 +503,9 @@ class Coordinator:
         free = {s.ref for s in await self._free_starts([Start(r, "graph", now, now) for r in refs])}
         agenda = self.agenda.agenda
         out = [r for r in refs if r not in free or direction_for(agenda, look_names(r)).stop]
-        return {r: max(d.at for d in agenda.directions if look_names(r) & set(d.applies_to)) for r in out}
+        # The agenda can be read again while the starts are: with the answer gone, the start is left alone this time and not written off.
+        said = agenda.directions if agenda else ()
+        return {r: max((d.at for d in said if look_names(r) & set(d.applies_to)), default=now) for r in out}
 
     async def _graph_debt(self, now: datetime) -> Optional[ExplorationWorkV1]:
         """A start whose graph look failed while the graph login was gone gets one, or is written off in its own row (issue #6025).

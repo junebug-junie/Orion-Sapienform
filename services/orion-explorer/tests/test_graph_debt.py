@@ -454,3 +454,23 @@ def test_mind_now_drops_a_start_once_a_graph_look_opened_it(db):
         return sorted(r[0] for r in db.execute(UNLOOKED_SQL).fetchall()), db.execute(UNLOOKED_SQL).fetchall()[0][2]
 
     assert play(go) == (["referent:c", "referent:d"], 2)
+
+
+@needs_pg
+def test_an_answer_that_goes_away_while_the_starts_are_read_ends_no_debt(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a", days_ago=30)
+        readable(world)
+        put(world, said(about=("referent:a",), avoid_refs=["referent:a"], at=NOW - timedelta(days=22)))
+        await c.read_agenda()
+        before = c._free_starts
+
+        async def slow(starts=None):
+            got = await before(starts)
+            put(world)
+            await c.read_agenda()
+            return got
+        c._free_starts = slow
+        return await c._graph_debt(NOW), c.graph_debt_error, asked(db, "referent:a")
+
+    assert play(go) == (None, None, [])

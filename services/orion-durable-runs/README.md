@@ -756,8 +756,9 @@ orion-cortex-orch, then orion-durable-runs, then orion-hub last.
 
 One writable turn in which Orion fixes a pull request they opened, after their review raised questions. Hub submits it
 (`scripts/session_roundup_loop.py`, `_start_pr_fix`). Run id `orion-pr-fix-pr<n>-<round id>`; same single-step graph
-(`build_orion_pr_fix_graph`). A turn that vanished mid-reply is not re-sent blindly, but a failed attempt is retried by the
-shared policy, so a later attempt can find commits of an earlier one. Run act `make:durable.orion_pr_fix`, graded by the
+(`build_orion_pr_fix_graph`). A turn whose Hub vanished mid-reply ends the run (`lost_in_flight`): its harness may still be
+writing. A turn that did not run or came back failed is retried by the shared policy, so a later attempt can find commits of
+an earlier one. Run act `make:durable.orion_pr_fix`, graded by the
 run: 1 only when the pull request's head commit moved while the turn ran (`pr_fix_grade`; the run's finish detail holds
 `head_before`, `head_after`, `produced`, `produced_note`). A summary with no pushed commit grades 0, and so does a head
 that GitHub did not give. Contract: `orion/schemas/orion_pr_fix_run.py`. Deploy order: orion-sql-writer, orion-actions,

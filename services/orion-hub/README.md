@@ -481,9 +481,9 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
 - **Orion fixes their own pull requests** (`orion_pr_fix.orion_turn`, 2026-12-29, `HUB_ORION_PR_FIX_ENABLED`). When a review
   of a pull request that `orion-sapienform` opened has questions, Hub starts one fresh, writable fix turn. Its whole life is
-  one record on the review's `orion` turn, `meta.orion_pr_fix`: `due` (could not start: tried again each tick, 10 tries in
-  all), `running`, `ended` (with `head_before`, `head_after`, `pushed`), or `not_started` (with `reason`: `author_unread`,
-  `switched_off`, `no_branch`, ...). At its end, also when it failed, Hub puts the summary and its own check of the pull
+  one record on the review's `orion` turn, `meta.orion_pr_fix`: `due` (stored with the review; tried each tick, 10 tries
+  in all), `running`, `ended` (with `status`, `head_before`, `head_after`, `pushed`), or `not_started` (with `reason`:
+  `author_unread`, `switched_off`, `another_fix_running`, ...). At its end, also when it failed, Hub puts the summary and its own check of the pull
   request's head on the thread and on the pull request, and the thread is held for Orion's next review. A cancelled turn is
   not held again. So a pull request gets at most 3 fix turns (one per round of questions), plus one per review Juniper asks
   for. Claude keep-up leaves these pull requests alone.

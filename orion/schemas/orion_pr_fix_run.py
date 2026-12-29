@@ -7,8 +7,8 @@ keeps `session_roundup.orion_turn` read-only.
 
 The turn runs inside `orion-harness-governor` behind the safe sandbox wall (Docker door,
 `mesh_edge_hook` privacy guard, `pre_push.py`), with `gh_read_only=False` so Orion can checkout
-their PR branch, edit, test, commit, and push fixes. `in_flight_resends=0` and
-`retry_cut_short=False` on the graph ensure a writable turn is never blindly re-sent mid-flight.
+their PR branch, edit, test, commit, and push fixes. A turn whose Hub vanished mid-reply ends the run
+(`fail_when_lost` on the graph): its harness may still be writing, and a retry would be a second writer.
 
 ADDITIVE ``DurableWorkflowV1`` value on ``extra="forbid"`` / ``Literal`` models: deploy
 orion-sql-writer, orion-actions and orion-cortex-orch, then orion-durable-runs, then orion-hub LAST.

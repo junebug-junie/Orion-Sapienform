@@ -24,7 +24,7 @@ class Commenter(FakeCommenter):
 
     async def pr_meta(self, pr_number, **_kw):
         author = self.authors.pop(0) if len(self.authors) > 1 else self.authors[0]
-        return (self.pr_state_now, author) if author else (None, None)
+        return (self.pr_state_now, author, "feat/a") if author else (None, None, None)
 
 
 def world(monkeypatch, mode, scenario, *authors, **kw):
@@ -177,10 +177,19 @@ def test_a_refused_submit_is_tried_again(monkeypatch):
         w.durable.finish(started["started"], answer((tid, "1. Why?")))
         w.durable.refuse_with = 503
         await w.loop.tick()
-        assert (await fix_of(w, tid))["reason"] == "submit_refused:http_503"
+        assert w.durable.runs.get(w.durable.fix_submits[0].run_id) is None
         w.durable.refuse_with = 0
         await w.loop.tick()
-        assert (await fix_of(w, tid))["state"] == "running"
+        assert len(w.durable.fix_submits) == 2 and w.durable.runs[w.durable.fix_submits[0].run_id]["status"] == "running"
+        # A request durable-runs will never take is not sent again: the record says why.
+        tid2 = (await send_pr(w, pr=3457))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        w.durable.finish(w.durable.submits[-1]["run_id"], answer((tid2, "1. Why?")))
+        w.durable.refuse_with = 422
+        await w.loop.tick()
+        fix = await fix_of(w, tid2)
+        assert (fix["state"], fix["reason"]) == ("not_started", "submit_refused:http_422")
 
     world(monkeypatch, "fake", scenario)
 
@@ -193,6 +202,83 @@ def test_a_run_marked_but_never_submitted_is_submitted_under_its_own_id(monkeypa
         del w.durable.runs[run_id]
         await w.loop.tick()
         assert [q.run_id for q in w.durable.fix_submits] == [run_id, run_id]
+
+    world(monkeypatch, "fake", scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_restart_right_after_the_review_is_stored_still_starts_the_fix(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        started = await w.loop.tick()
+        w.durable.finish(started["started"], answer((tid, "1. Why?")))
+
+        async def killed(*_a, **_kw):
+            raise KeyboardInterrupt
+
+        w.loop._comment = killed
+        with pytest.raises(KeyboardInterrupt):
+            await w.loop.tick()
+        w.loop = w.make_loop(commenter=w.commenter, diff_reader=w.reader)
+        assert (await fix_of(w, tid))["state"] == "due" and w.durable.fix_submits == []
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["state"] == "running" and len(w.durable.fix_submits) == 1
+
+    world(monkeypatch, mode, scenario)
+
+
+def test_a_submit_that_timed_out_but_was_taken_keeps_the_head_from_before(monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        real = w.durable.submit
+
+        async def times_out(request):
+            await real(request)
+            if request["workflow"] == "orion_pr_fix.orion_turn":
+                w.reader.head = NEW   # the run it did start pushes before Hub looks again
+                raise TimeoutError
+            return 202, "{}"
+
+        w.durable.submit = times_out
+        await review(w, tid)
+        w.durable.finish(w.durable.fix_submits[0].run_id, "Fixed.")
+        await w.loop.tick()
+        fix = await fix_of(w, tid)
+        assert (fix["head_before"], fix["head_after"], fix["pushed"]) == (OLD, NEW, True) and len(w.durable.fix_submits) == 1
+
+    world(monkeypatch, "fake", scenario)
+
+
+@pytest.mark.parametrize("step", [
+    {"text": "[Cut short - not a finished answer.] I was about to"},
+    {"text": "I was about to", "debug": {"harness_grounding_status": "fcc_timeout"}},
+])
+def test_a_cut_short_turn_is_never_told_as_finished(monkeypatch, step):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        w.durable.runs[w.durable.fix_submits[0].run_id] = {"status": "completed", "harness_steps": {"turn": step}}
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["status"] == "cut_short"
+        comment = w.commenter.posts[-1][1]
+        assert "ended `cut_short`" in comment and "ran out of time" in comment and "about to" not in comment
+
+    world(monkeypatch, "fake", scenario)
+
+
+def test_a_salvaged_first_review_starts_a_fix_too(monkeypatch):
+    async def scenario(w):
+        due = w.loop._pr_fix_due({"pr_number": 3456}, "session-roundup-x")["orion_pr_fix"]
+        assert (due["state"], due["roundup_id"]) == ("due", "session-roundup-x")
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.store.threads[tid]["status"] = "failed"
+        kept = w.store._add_turn(tid, "orion", "1. Why?", roundup_id="session-roundup-x", meta={"requeued": True, "judgment_missing_what": "x"})
+        monkeypatch.setattr(core, "held_first_review_try", lambda turns: kept)
+        await w.loop._salvage_one(w.pool, w.store.threads[tid])
+        assert (await fix_of(w, tid))["state"] == "due"
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["state"] == "running" and len(w.durable.fix_submits) == 1
 
     world(monkeypatch, "fake", scenario)
 

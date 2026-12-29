@@ -34,6 +34,7 @@ import logging
 from typing import Any, TypedDict
 
 from app.admitted_graph import (
+    LOST_IN_FLIGHT, listener_absence,
     AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, failed_attempt, listener_wait,
     replay_if_requeued, resource_nodes, retry_wait_node, retry_would_run, taken_back,
 )
@@ -371,11 +372,12 @@ def build_session_roundup_graph(run_turn: RunTurn, admission: AdmissionDeps, che
 
 def build_orion_pr_fix_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any, *, head_of: Any):
     """orion_pr_fix.orion_turn: fresh single-PR turn where Orion fixes their own PR after review.
-    Writable turn (git commit/push inside the safe sandbox), so in_flight_resends=0 and
-    retry_cut_short=False: never blindly re-sent mid-flight."""
+    Writable turn (git commit/push inside the safe sandbox), so a turn lost mid-reply ends the run (``fail_when_lost``);
+    Orion's next review starts the next one. A turn that did not run, or that came back failed, is retried."""
     return build_single_step_harness_graph(run_turn, admission, checkpointer, step_key=ORION_PR_FIX_STEP_KEY,
                                            brief_model=OrionPrFixBriefV1, step_args=_orion_pr_fix_step,
-                                           retry_cut_short=False, in_flight_resends=0, grade=pr_fix_grade(head_of))
+                                           retry_cut_short=False, in_flight_resends=0, grade=pr_fix_grade(head_of),
+                                           fail_when_lost=True)
 
 
 def build_harness_smoke_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
@@ -408,7 +410,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
                                     step_key: str, brief_model: Any, step_args: Any, retry_cut_short: bool = False,
                                     in_flight_resends: int = 0, carry_prompt: Any = continue_prompt,
                                     carry_drafts: bool = False, keep_cut_on_failure: bool = False,
-                                    grade: Any = None):
+                                    grade: Any = None, fail_when_lost: bool = False):
     """One admitted run, one harness turn: the graph harness.echo_smoke and consult.orion_turn share.
     ``step_args(brief)`` gives the turn's prompt, source_tag, session_id and optional
     retrieval_query / require_lookup / workdir. ``retry_cut_short``: see the module docstring.
@@ -420,7 +422,9 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
     ``keep_cut_on_failure`` (chat): a run that would fail while holding a cut-short reply completes with that
     labelled text instead (attempts spent, take-back limit). The driver's own failure exits (deadline while
     waiting, resume failures) skip the ``failed`` node: ``AdmissionRuntime._fail_run`` does the same there.
-    ``grade(state)`` (orion_pr_fix): after the GPU is given back, what a finished run really made, as state fields."""
+    ``grade(state)`` (orion_pr_fix): after the GPU is given back, what a finished run really made, as state fields.
+    ``fail_when_lost`` (orion_pr_fix): a turn whose listener vanished mid-reply ends the run. Its harness may still be
+    writing, so a retry would be a second writer on the same branch."""
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
@@ -470,6 +474,10 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
                                       {"status": "waiting_resource"})
             return {**update, "harness_turn_meta": turn_meta}
         except Exception as exc:  # noqa: BLE001 -- refusal, timeout, empty turn, transport: the shared policy
+            if fail_when_lost and (listener_absence(exc) or (None,))[0] == LOST_IN_FLIGHT:
+                released = await admission.release(state, "attempt_failed")
+                return {**released, "status": "failed", "attempt": int(state.get("attempt") or 0) + 1,
+                        "last_error": f"{LOST_IN_FLIGHT}: {type(exc).__name__}: {exc}"[:500], "harness_turn_meta": turn_meta}
             # A failed turn may be the pool's (it took the hold back mid-turn): replay, no attempt.
             replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"}, exc)
             if replay is not None:

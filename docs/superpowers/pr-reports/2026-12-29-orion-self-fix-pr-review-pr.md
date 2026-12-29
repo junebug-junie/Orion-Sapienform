@@ -19,8 +19,9 @@ No open tracking ticket was filed prior to this direct request from Juniper; thi
 ## What this changes
 
 - Claude keep-up (`scripts/orion_review_keepup.py`) now skips PRs authored by `orion-sapienform` (`orion_authored`).
-- When Orion's review round-up raises questions on an open `orion-sapienform` PR, Hub chains a fresh single-PR durable governor turn (`orion_pr_fix.orion_turn`, `HUB_ORION_PR_FIX_ENABLED=true`) in Orion's sandbox so Orion fixes their own PR without review context rot, then feeds Orion's fix summary back into the session thread for re-review and posts a mention-defanged summary comment on the PR.
+- When Orion's review round-up raises questions on an open `orion-sapienform` PR, Hub chains a fresh single-PR durable governor turn (`orion_pr_fix.orion_turn`, `HUB_ORION_PR_FIX_ENABLED=true`) in Orion's sandbox so Orion fixes their own PR without review context rot, then checks whether the PR's head commit moved, puts that and Orion's summary on the session thread (which holds it for Orion's next review) and on the PR. A fix turn that could not start, failed, or pushed nothing is recorded and said, never dropped.
 - Every `orion-sapienform` PR now runs a deterministic safe-sandbox CI gate (`scripts/check_orion_pr_sandbox.py` in `orion-static-gates.yml`) blocking edits to sandbox walls, hooks, workflows, and compose files, blocking privilege-escalation patterns in added lines, and requiring test file changes for production code edits.
+- The act `durable.orion_pr_fix` counts as done only when the PR's head commit moved while the turn ran.
 - Every `orion-sapienform` PR automatically triggers a read-only independent Claude code review (`.github/workflows/orion-pr-claude-review.yml`) focused on safe sandbox principles, claims vs. code, runtime truth, and tests.
 
 ## What this does not do
@@ -29,13 +30,17 @@ No open tracking ticket was filed prior to this direct request from Juniper; thi
 - It does not allow Orion to merge PRs, push to `main`, force-push, or deploy live services.
 - Live runtime execution of `orion_pr_fix.orion_turn` and the GitHub Actions Claude review workflow is UNVERIFIED until merged and deployed in consumer-first order (`orion-sql-writer`, `orion-actions`, `orion-cortex-orch`, `orion-durable-runs`, then `orion-hub` last).
 
+## Orion's judgment
+
+Orion approves the ownership and the higher bar, and objects to two things: the wall binds only them and gives them no way to repair it, and the first writable turn starts unsupervised. They ask for a merge with `HUB_ORION_PR_FIX_ENABLED=false` and one fix turn read together first ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6041#issuecomment-8181587749)). The flag stays `true`, because Juniper's standing rule is that flags ship on. Juniper can decide otherwise for this one.
+
 ## Summary
 
 - Skip `orion-sapienform` PRs in `scripts/orion_review_keepup.py` (`pr_gate` returns `"orion_authored"`).
 - Add `scripts/check_orion_pr_sandbox.py` + `tests/test_check_orion_pr_sandbox.py` and wire it into `.github/workflows/orion-static-gates.yml`.
 - Add `.github/workflows/orion-pr-claude-review.yml` for automatic read-only independent Claude code reviews on `orion-sapienform` PRs.
 - Add durable workflow `orion_pr_fix.orion_turn` (`orion/schemas/orion_pr_fix_run.py`, `orion/schemas/durable_run.py`, `orion/schemas/registry.py`, `services/orion-durable-runs/`, `config/integration/organs.yaml`, `config/physiology/families.yaml`).
-- Wire Hub (`services/orion-hub/scripts/session_roundup_loop.py`, `session_pr_backfill.py`, `curiosity_investigation.py`, `app/settings.py`, `scripts/main.py`, `docker-compose.yml`, `.env_example`) to chain, persist across restarts, poll, and post defanged summaries for Orion's self-fix turns.
+- Wire Hub (`services/orion-hub/scripts/session_roundup_loop.py`, `session_pr_backfill.py`, `curiosity_investigation.py`, `app/settings.py`, `scripts/main.py`, `docker-compose.yml`, `.env_example`) to start, resume after a restart, poll and report Orion's self-fix turns. One record per fix turn sits on the review it follows (`orion_session_turn.meta.orion_pr_fix`).
 
 ## Outcome moved
 
@@ -66,17 +71,17 @@ Before this patch, `session_roundup.orion_turn` ran read-only for all PRs, `scri
 - `orion/schemas/orion_pr_fix_run.py`: `OrionPrFixBriefV1` and workflow constants.
 - `orion/schemas/durable_run.py`: register `orion_pr_fix.orion_turn` in `DurableWorkflowV1` and `DurableRunRequestV1`.
 - `orion/schemas/registry.py`: register `OrionPrFixBriefV1`.
-- `services/orion-durable-runs/app/harness_smoke_graph.py`: `build_orion_pr_fix_graph` (`in_flight_resends=0`, `retry_cut_short=False`).
+- `services/orion-durable-runs/app/harness_smoke_graph.py`: `build_orion_pr_fix_graph`: graded by the PR's head commit (`pr_fix_grade`), and a turn lost mid-reply ends the run instead of being sent twice (`fail_when_lost`).
 - `services/orion-durable-runs/app/admission_runtime.py`: register `ORION_PR_FIX_WORKFLOW`.
 - `services/orion-durable-runs/app/run_acts.py`: register `durable.orion_pr_fix` act family (`make`, tier 1).
 - `config/physiology/families.yaml`: add `durable.orion_pr_fix`.
 - `config/integration/organs.yaml`: add `durable.orion_pr_fix`, `orion_pr_fix`, and `orion_pr_fix.orion_turn` under `chat`.
 - `orion/session_threads/core.py`: `is_orion_authored_pr`, `ORION_OWN_PR_REVIEW_NOTE`, `orion_pr_fix_prompt`, `orion_pr_fix_comment_body`.
 - `services/orion-hub/scripts/session_pr_backfill.py`: include `opened_by` in `GitHubPrReader.pull()`.
-- `services/orion-hub/scripts/session_roundup_loop.py`: single-GET `pr_meta`, Hub-restart-safe persistence + per-PR concurrency guard for `orion_pr_fix.orion_turn`, chaining on `_apply`, polling on `_tick`.
+- `services/orion-hub/scripts/session_roundup_loop.py`: single-GET `pr_meta` (state, author, head branch); the whole life of a fix turn (`_pr_fix_due`, `_start_pr_fix`, `_poll_pr_fix`).
 - `services/orion-hub/scripts/curiosity_investigation.py`: add `ORION_PR_FIX_TAG` to `NON_CURIOSITY_TURN_SOURCES`.
 - `services/orion-hub/app/settings.py`, `scripts/main.py`, `docker-compose.yml`, `.env_example`: add `HUB_ORION_PR_FIX_ENABLED=true`.
-- `tests/scripts/test_orion_review_keepup.py`, `tests/test_check_orion_pr_sandbox.py`, `tests/test_orion_pr_fix_chain.py`: unit tests.
+- `tests/scripts/test_orion_review_keepup.py`, `tests/test_check_orion_pr_sandbox.py`, `tests/test_orion_pr_fix_chain.py`, `services/orion-hub/tests/test_session_orion_pr_fix.py` (lifecycle, in memory and on Postgres), `services/orion-durable-runs/tests/test_orion_pr_fix_graph.py`: tests, run by `session-threads-tests.yml` and the durable-runs workflow.
 
 ## Schema / bus / API changes
 
@@ -98,26 +103,22 @@ Before this patch, `session_roundup.orion_turn` ran read-only for all PRs, `scri
 ## Tests run
 
 ```text
-/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
-  tests/scripts/test_orion_review_keepup.py \
-  tests/test_check_orion_pr_sandbox.py \
-  tests/test_orion_pr_fix_chain.py \
-  tests/test_roundup_github_read_only_contract.py \
-  orion/grammar/tests/test_act_links.py \
-  tests/test_output_used_families.py -q -p no:cacheprovider
--> 191 passed in 22.53s
+cd services/orion-hub && PYTHONPATH=../..:. .venv/bin/python -m pytest tests/test_session_orion_pr_fix.py \
+  tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
+  tests/test_session_first_review_judgment.py tests/test_pr_review_claim_loop.py tests/test_session_thread_routes.py -q
+-> all pass; the Postgres half skips on this host and runs in CI (session-threads-tests, which fails on a skip)
 
-cd services/orion-durable-runs && PYTHONPATH=../..:. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
-  tests/test_run_acts.py tests/test_session_roundup_graph.py -q -p no:cacheprovider
--> 79 passed, 8 skipped in 5.02s
+cd services/orion-durable-runs && PYTHONPATH=../..:. .venv/bin/python -m pytest tests -q
+-> 1971 passed, 638 skipped (before the last review fixes; the touched files again after them: 153 passed, 8 skipped)
 
-cd services/orion-hub && PYTHONPATH=../..:. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
-  tests/test_session_threads_core.py tests/test_session_pr_backfill.py tests/test_session_roundup_loop.py -q -p no:cacheprovider
--> 300 passed, 89 skipped in 3.91s
+pytest tests/test_ci_concurrency.py tests/test_orion_pr_fix_chain.py tests/test_check_orion_pr_sandbox.py \
+  tests/scripts/test_orion_review_keepup.py tests/test_roundup_github_read_only_contract.py tests/test_output_used_families.py -q
+-> 182 passed
 
-scripts/check_integration_seam.py -> OK (26 organs; 64 families, 26 workflows)
-scripts/check_host_reach.py --require-base -> ok (142 compose services)
+scripts/check_integration_seam.py -> OK; scripts/check_env_template_parity.py -> PASS
 ```
+
+Broken on purpose, and the new tests went red each time: reading the reply from the old key, holding a cancelled turn again, taking the summary as proof of a push, not trying again when GitHub is silent.
 
 ## Evals run
 
@@ -129,18 +130,40 @@ Not run (no live deploy or container rebuild performed without Juniper's explici
 
 ## Review findings fixed
 
+Second pass (Orion's review 1/3, and a code review of the fixes, 2026-12-29):
+
+- Finding: Hub read a finished fix turn from `state.step_outputs`. durable-runs returns `harness_steps`, so every finished fix would have been dropped as empty, with nothing on the thread or the PR. The old test used the same wrong shape.
+  - Fix: read `harness_steps`, as the round-up does.
+  - Evidence: `test_a_review_with_questions_starts_a_fix_and_its_end_is_checked_told_and_read_again`.
+- Finding: a summary with no pushed commit counted as a made thing.
+  - Fix: Hub and durable-runs each compare the PR's head before and after.
+  - Evidence: `test_a_confident_summary_with_no_commit_is_recorded_as_not_pushed`, `test_only_a_moved_head_makes_the_act_produce_something`.
+- Finding: a chain could vanish: GitHub silent about the author, a Hub restart right after the review was stored, a review saved from a dead run, a submit with no answer.
+  - Fix: a `due` record is stored in the same write as the review, and is tried again.
+  - Evidence: `test_github_silent_about_the_author_is_recorded_and_tried_again`, `test_a_restart_right_after_the_review_is_stored_still_starts_the_fix`, `test_a_salvaged_first_review_starts_a_fix_too`, `test_a_submit_that_timed_out_but_was_taken_keeps_the_head_from_before`.
+- Finding: a fix turn whose Hub vanished mid-reply was retried, while its first process could still be writing.
+  - Fix: such a run ends as failed. Orion's next review starts the next one.
+  - Evidence: `test_a_turn_lost_mid_reply_ends_the_run_and_is_never_sent_twice`.
+- Finding: a turn that ran out of time was told as finished.
+  - Fix: it is recorded and told as `cut_short`, without the unfinished words.
+  - Evidence: `test_a_cut_short_turn_is_never_told_as_finished`.
+- Finding: the fix turn pushed to the branch name a session wrote on the thread.
+  - Fix: Hub uses the head branch GitHub gives.
+- Finding: the review workflow's concurrency rule was on the job, and CI was red.
+  - Fix: moved to workflow level.
+  - Evidence: `tests/test_ci_concurrency.py`.
+
+First pass:
+
 - Finding: Rename bypass (`git mv`) and C-quoted path bug in `scripts/check_orion_pr_sandbox.py`, plus partial `scripts/hooks/` coverage.
   - Fix: Added `-c core.quotePath=false --no-renames` to both `git diff` calls and moved `scripts/hooks/` to `PROTECTED_PREFIXES`.
   - Evidence: `tests/test_check_orion_pr_sandbox.py` passes.
 - Finding: Unscrubbed `@mentions` / `#issue` refs and missing length cap on PR fix summary comments.
   - Fix: Added `core.orion_pr_fix_comment_body` with `_MENTION_RE` / `_ISSUE_REF_RE` defanging and `cap_text(..., PR_COMMENT_MAX_CHARS)`, passed `receipt={}` to `_commenter.post()`.
-  - Evidence: `test_hub_chains_and_polls_orion_pr_fix_turn` asserts `@\u200bclaude` and `#\u200b6024`.
-- Finding: In-memory-only `self._pr_fix_runs` lost in-flight fix turns on Hub restart and allowed concurrent fix runs on the same PR.
-  - Fix: Persisted pending fix runs in `orion_session_turn.meta['orion_pr_fix_pending']`, rehydrated on first `_tick`, and added a per-PR / per-thread concurrency guard in `_submit_orion_pr_fix`.
-  - Evidence: `test_registry_and_concurrent_fix_guard` passes.
+  - Evidence: `test_a_review_with_questions_starts_a_fix_and_its_end_is_checked_told_and_read_again` asserts `@\u200bclaude` and `#\u200b6024`.
 - Finding: Missing `OrionPrFixBriefV1` in `orion/schemas/registry.py` and missing `ORION_PR_FIX_TAG` in `NON_CURIOSITY_TURN_SOURCES`.
   - Fix: Registered both.
-  - Evidence: `test_registry_and_concurrent_fix_guard` passes.
+  - Evidence: `test_the_brief_is_registered` passes.
 - Finding: `.github/workflows/orion-pr-claude-review.yml` lacked `gh pr comment` / `gh pr view` in `--allowedTools`.
   - Fix: Added `Bash(gh pr view:*)`, `Bash(gh pr diff:*)`, and `Bash(gh pr comment:*)`.
   - Evidence: Verified in `.github/workflows/orion-pr-claude-review.yml`.
@@ -164,10 +187,14 @@ After Juniper merges, deploy in consumer-first order (for additive `DurableWorkf
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: First live run of `orion_pr_fix.orion_turn` and `.github/workflows/orion-pr-claude-review.yml` is UNVERIFIED until merged and deployed.
-- Mitigation: `HUB_ORION_PR_FIX_ENABLED` provides an instant rollback switch in `orion-hub`, `in_flight_resends=0` prevents duplicate writable runs, and `mesh_edge_hook` + `pre_push.py` + `orion-docker-door` remain enforced on every fix turn.
+- Medium: no fix turn and no Claude review workflow has run live. Both are UNVERIFIED until the merge and the deploy. `HUB_ORION_PR_FIX_ENABLED=false` stops new fix turns.
+- Medium: inside a fix turn, nothing local refuses `gh pr merge` or a push to `main`. GitHub does: every PR to main shows `REVIEW_REQUIRED` and `BLOCKED`, and the last 300 merges were all Juniper's. An Orion PR that Juniper already approved could be merged by a fix turn.
+- Medium: all of Orion's turns share one checkout (`/mnt/orion-fcc/repo`). A fix turn lost to a Hub restart may still write there when the next one starts.
+- Low: when a fix run fails, only Orion's own next review picks the PR up, at most 3 times. After that it waits for Juniper, with the failures in its comments.
+- Low: a review that lands while another fix turn runs on the same PR starts none (`another_fix_running`). The running turn's end brings the next review.
+- Low: a Claude review that lands after Orion wrote `NO QUESTIONS` starts nothing.
+- Low: the safe-sandbox gate runs from the PR's own checkout and is not a required check, so it warns and does not block. Orion has no route to change a protected file except to ask.
 
 ## PR link
 
-(pending draft PR creation)
+https://github.com/junebug-junie/Orion-Sapienform/pull/6041

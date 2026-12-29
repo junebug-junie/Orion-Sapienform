@@ -13,6 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app import run_acts
 from app.admitted_graph import AdmissionDeps
 from app.harness_smoke_graph import build_orion_pr_fix_graph, orion_pr_fix_finish_detail
+from orion.core.bus.async_service import RpcNoListener
 from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_WORKFLOW
 from tests.test_harness_smoke_graph import World
 
@@ -39,6 +40,27 @@ def _run(head_of, *, head_before=OLD):
         assert world.turns[0].source_tag == f"orion_pr_fix:{RUN_ID}"
         return result
     return asyncio.run(go())
+
+
+def test_a_turn_lost_mid_reply_ends_the_run_and_is_never_sent_twice():
+    """Its harness may still be writing on the branch: a retry would be a second writer."""
+    async def go():
+        lost = RpcNoListener("no listener on hub:turn while awaiting its reply")
+        world = World(replies=[lost])
+        world.grant()
+        graph = build_orion_pr_fix_graph(
+            world.turn, AdmissionDeps(world.register, world.lease, world.execute, world.release, world.event,
+                                      now=lambda: world.now, max_attempts=3, retry_base_seconds=10.0),
+            InMemorySaver(), head_of=_down)
+        state = {"run_id": RUN_ID, "correlation_id": "c", "workflow": ORION_PR_FIX_WORKFLOW, "attempt": 0,
+                 "admission": {"resource": "llm.route.agent"},
+                 "brief": {"pr_fix": ORION_PR_FIX_WORKFLOW, "run_id": RUN_ID, "thread_id": "t1", "pr_number": 6024,
+                           "branch": "feat/x", "prompt": "Fix it.", "session_id": f"orion_{RUN_ID}", "timeout_sec": 900}}
+        result = await asyncio.wait_for(graph.ainvoke(state, {"configurable": {"thread_id": RUN_ID}}), 5)
+        assert result["status"] == "failed" and result["last_error"].startswith("lost_in_flight: ")
+        assert len(world.turns) == 1 and world.releases[0] == "attempt_failed"
+        assert run_acts.run_could_not_run("failed", result["last_error"], result["attempt"]) is False   # it did run
+    asyncio.run(go())
 
 
 def _act_outcome(state):

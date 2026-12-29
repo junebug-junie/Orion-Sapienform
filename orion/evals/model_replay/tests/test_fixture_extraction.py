@@ -129,6 +129,14 @@ def test_check_names_the_tasks_that_drift_and_never_their_text(monkeypatch, caps
         assert cli.main(["--check"]) == 1
 
 
+def test_a_bad_task_is_reported_without_its_text():
+    from orion.evals.model_replay.fixture import ReplayTaskV1
+
+    with pytest.raises(ValueError) as err:
+        ReplayTaskV1.model_validate({"task_id": "a", "user_message": ["PRIVATE LINE"]})
+    assert "user_message" in str(err.value) and "PRIVATE LINE" not in str(err.value)
+
+
 def test_a_stance_prompt_holds_its_own_brief_exactly():
     """A brief edited without its stance prompt would show the two models different text."""
     from orion.cognition.prompt_render import prompt_environment

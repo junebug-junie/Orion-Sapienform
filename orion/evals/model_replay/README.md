@@ -21,4 +21,4 @@ zero misreported writes, and finish rate within 5 points of Q4.
 | `write_claims.py` | the write-claim check: write-up vs what landed in the scratch graph (catches d4db8c2bacb4). |
 | `scoring.py`, `report.py` | finished / contract / length / tokens / time, decision rule, `report.md`, blind A/B sheet. |
 
-Results go to `~/.orion/model-replay/<UTC timestamp>/` (`--out DIR` to resume).
+Results go to `~/.orion/model-replay/<UTC timestamp>/` (`--out DIR` to resume). A missing task file stops the run. Resuming or `--finalize` is refused when the directory's answers were made with another task file (`fixture_sha256` in `plan.json`).

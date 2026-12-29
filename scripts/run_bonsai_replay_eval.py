@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.evals.model_replay import runner  # noqa: E402
 from orion.evals.leased_llm import EXIT_RECALLED, gateway_url  # noqa: E402
-from orion.evals.model_replay.fixture import FIXTURE_PATH, load_tasks  # noqa: E402
+from orion.evals.model_replay.fixture import FIXTURE_PATH, FixtureError, read_fixture  # noqa: E402
 from orion.evals.model_replay.pool_hold import (  # noqa: E402
     SEATS, HoldLedger, LeaseHoldTransport, http_seat_check, http_sweeper, release_leftovers,
 )
@@ -45,7 +45,8 @@ ACTOR = "bonsai-replay-eval"
 
 
 def select_tasks(args: argparse.Namespace):
-    tasks = load_tasks(FIXTURE_PATH)
+    """The picked tasks, and the hash of the file they were read from."""
+    tasks, sha = read_fixture(FIXTURE_PATH)
     if args.only:
         kinds = set(args.only.split(","))
         tasks = [t for t in tasks if t.kind in kinds]
@@ -54,7 +55,7 @@ def select_tasks(args: argparse.Namespace):
         tasks = [t for t in tasks if t.task_id in ids]
     if args.limit:
         tasks = tasks[: args.limit]
-    return tasks
+    return tasks, sha
 
 
 def preflight(pool_http: str, image: str) -> list[str]:
@@ -105,7 +106,7 @@ def snapshot_repo(repo: Path, out: Path) -> dict:
     return {"path": str(dest), "head": marker.read_text().strip()}
 
 
-async def live(args: argparse.Namespace, tasks) -> int:
+async def live(args: argparse.Namespace, tasks, sha: str) -> int:
     from orion.evals.model_replay.graph_scratch import COPIED_GRAPHS, ProdGraphSource, prod_falkordb_image
     from orion.evals.model_replay.sandbox import DockerReadOnly, FetchCache, HostHttpGet, ReadOnlyPsql
 
@@ -127,7 +128,8 @@ async def live(args: argparse.Namespace, tasks) -> int:
     print(f"repo snapshot (tracked files at {repo['head'][:12]}, no .env): {repo['path']}")
     try:
         http = HostHttpGet()
-        cfg = runner.ReplayConfig(out_dir=out, tasks=tasks, repo=args.repo, grant_timeout_sec=args.grant_timeout_sec)
+        cfg = runner.ReplayConfig(out_dir=out, tasks=tasks, repo=args.repo, grant_timeout_sec=args.grant_timeout_sec,
+                                  fixture_sha=sha)
         repo_path = Path(repo["path"])
         async with LeaseHoldTransport(bus_url) as transport:
             loop = asyncio.get_running_loop()
@@ -186,13 +188,19 @@ def main() -> int:
     args = ap.parse_args()
     if args.release_leftovers:
         return asyncio.run(leftovers(args))
-    tasks = select_tasks(args)
+    try:  # before any hold, container or network call
+        tasks, sha = select_tasks(args)
+        runner.check_same_fixture(runner.ReplayConfig(out_dir=args.finalize or args.out, tasks=tasks,
+                                                      repo=args.repo, fixture_sha=sha))
+    except FixtureError as exc:
+        print(f"STOPPED: {exc}")
+        return 2
     if args.finalize:
-        cfg = runner.ReplayConfig(out_dir=args.finalize, tasks=tasks, repo=args.repo)
+        cfg = runner.ReplayConfig(out_dir=args.finalize, tasks=tasks, repo=args.repo, fixture_sha=sha)
         print(runner.finalize(cfg)["decision"]["verdict"])
         return 0
     if args.dry_run:
-        cfg = runner.ReplayConfig(out_dir=args.out, tasks=tasks, repo=args.repo, dry_run=True)
+        cfg = runner.ReplayConfig(out_dir=args.out, tasks=tasks, repo=args.repo, dry_run=True, fixture_sha=sha)
         p = runner.plan(cfg)
         print(json.dumps({k: v for k, v in p.items() if k != "tasks"}, indent=1))
         for t in p["tasks"]:
@@ -201,7 +209,7 @@ def main() -> int:
         print(f"\nDRY RUN: nothing held, started or sent. Would write results to {args.out}")
         return 0
     t0 = time.time()
-    rc = asyncio.run(live(args, tasks))
+    rc = asyncio.run(live(args, tasks, sha))
     print(f"wall {(time.time() - t0) / 3600:.2f} h")
     return rc
 

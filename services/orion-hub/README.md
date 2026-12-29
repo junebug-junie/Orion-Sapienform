@@ -1914,10 +1914,9 @@ co-restart lag does not leave ``memory_pg_pool`` permanently ``None`` (live
 fewer than `MIN_HARNESS_STEPS` harness steps did not look anything up, and its
 fluent prose is refused rather than journalled.
 
-**The ACL is re-asserted before every run**, not just at startup. `aclfile` is
-unset *and* immutable on this FalkorDB (`CONFIG SET aclfile` → "can't set
-immutable config"), so the grant lives only in the running process's memory and
-does not survive a restart. See `orion/curiosity/acl.py` — including why
+**The ACL is re-asserted before every run**, not just at startup. FalkorDB
+keeps its logins on disk since 2026-12-29 (issue #5267). The re-assert is what
+brings a changed password or rule into effect. See `orion/curiosity/acl.py` — including why
 `clearselectors` is load-bearing there (without it, every Hub start appends a
 duplicate selector, measured live).
 

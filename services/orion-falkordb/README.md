@@ -170,9 +170,35 @@ docker run --rm --entrypoint cp -v /mnt/graphdb/falkordb:/data -v ~/.orion/falko
 4. Pull. The older version starts from the copy. The counts are checked against the ones taken with that copy.
 5. Tell Orion. Their graphs went back to the time in the copy's name. The recorded restart shows it as the data's time.
 
-Orion's own login, `orion_curiosity`, lives only in FalkorDB's memory. A restart drops it. Hub sets it again before
-each curiosity run. If the `orion_explorer` login has been set up, nothing sets it again: follow
-`config/falkordb/orion_explorer.acl.md`.
+Going back does not touch the logins: they are in `users.acl`, not in the copy.
+
+Before any version change, check that the new image still has `/var/lib/falkordb/bin/run.sh`, which the compose file
+starts: `docker run --rm --entrypoint ls falkordb/falkordb:<version> /var/lib/falkordb/bin/run.sh`. Without it FalkorDB
+does not start.
+
+## Logins
+
+FalkorDB reads its logins at start from `users.acl` in the data folder: password hashes only, root can read it. So
+`orion_explorer` and `orion_curiosity` survive a restart, a crash and a new container (issue #5267). `pre_rebuild.sh`
+writes the running logins into it before a deploy restarts FalkorDB, and `post_rebuild.sh` fails with `LOGIN LOST` when
+one is gone afterwards. After changing a login by hand, save it, or a crash brings the old one back:
+`docker exec orion-athena-falkordb sh -c 'redis-cli ACL SAVE && chmod 600 /var/lib/falkordb/data/users.acl'`.
+Hub still sets `orion_curiosity` again before each curiosity run, so a changed password takes effect there by itself.
+
+Nothing sets `orion_explorer` again. Its password in FalkorDB must match `EXPLORER_FALKORDB_PASSWORD` in
+`services/orion-explorer/.env`. If it does not, every graph look fails until someone sets it, and a saved wrong password
+survives every restart. No card is raised for that yet: the checks look at names, not passwords (issue #6029). To change it,
+follow all four steps in `config/falkordb/orion_explorer.acl.md`.
+
+If FalkorDB does not start and its log says "Aborting Redis startup because of ACL errors", `users.acl` is damaged. The
+graphs are not. Move that file away and start FalkorDB: it makes a new one with only `default`. Hub sets
+`orion_curiosity` again by itself. Set `orion_explorer` with `config/falkordb/orion_explorer.acl.md`. Or put
+back the copy of `users.acl` that the nightly backup keeps beside `dump.rdb`, as root with mode 600.
+
+The mesh guardian looks every minute, and raises a `falkordb_login_lost` card when either login is gone, also after a
+crash or a reboot.
+
+The `default` login still has no password and every right: issue #5268.
 
 Move one major version at a time. FalkorDB's 6.4 notes say 4.x data must go through 4.24.0 first.
 

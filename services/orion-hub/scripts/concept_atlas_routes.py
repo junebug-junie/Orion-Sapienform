@@ -2177,7 +2177,7 @@ async def concept_atlas_structure(graph: Optional[str] = Query(None)) -> dict[st
         # the most useful part is not thematic grouping but DUPLICATE
         # DETECTION: restricted to associated_with it surfaced
         # ("Rest and support", "Rest and recovery"),
-        # ("Hospital and family chaos", "Hospital and medical concerns") and
+        # ("Garden and summer chaos", "Garden and watering plans") (names made up) and
         # ("AI Model Transparency", "AI Model Configuration") as their own
         # 2-3 member communities -- near-duplicate concepts the induction
         # pipeline minted separately.
@@ -2191,7 +2191,7 @@ async def concept_atlas_structure(graph: Optional[str] = Query(None)) -> dict[st
         #
         # and every duplicate pair named above -- ("Rest and support", "Rest
         # and recovery"), ("AI Model Transparency", "AI Model Configuration"),
-        # ("Hospital and family chaos", "Hospital and medical concerns") --
+        # ("Garden and summer chaos", "Garden and watering plans"; names made up) --
         # appears ONLY in the restricted run. Running unrestricted and citing
         # the restricted result would be documenting a query this route does
         # not make.
@@ -2326,7 +2326,7 @@ def _parse_rel_types(raw: Optional[str]) -> Optional[list[str]]:
 def _resolved_or_candidates(analytics: Any, value: str) -> tuple[Optional[str], list[dict[str, Any]]]:
     """(node_id, candidates). node_id is set only on an unambiguous match.
 
-    Labels are NOT unique here -- "Hospital" prefix-matches three distinct
+    Labels are NOT unique here -- "Garden" (label made up) prefix-matches three distinct
     concepts live -- so a silent first-match would answer a traversal question
     about a node the caller did not mean. Ambiguity is returned to the caller
     to resolve, never guessed.
@@ -2458,7 +2458,7 @@ async def concept_atlas_path(
             # returns the full match list even on a clean resolve, so reporting
             # both made a caller that reads "the first non-empty list" suggest
             # alternatives for the endpoint that was already fine: from="Orion"
-            # (resolved) + to="Hospital" (3 matches) rendered
+            # (resolved) + to="Garden" (3 matches) rendered
             # "did you mean: Orion" and hid the three real ones.
             return {
                 "hops": [],

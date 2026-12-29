@@ -150,7 +150,7 @@ JUNIPER_CHAT = [
      "prompt": "", "response": "I found something in my reading queue I wanted to show you. " + "More detail. " * 80,
      "unsolicited": True},
     {"id": "turn-0002-bbbbbbbb", "correlation_id": "turn-0002-bbbbbbbb", "created_at": _t(130).replace(tzinfo=None),
-     "prompt": "The dog had surgery yesterday, I am wiped out.",
+     "prompt": "The quilt fair was yesterday, I am wiped out.",
      "response": "That is a long night on top of a long day. " + "I am here. " * 300, "unsolicited": False},
     {"id": "turn-0003-cccccccc", "correlation_id": "turn-0003-cccccccc", "created_at": _t(140).replace(tzinfo=None),
      "prompt": "Pizza helped.", "response": "Good. Tell me what you got.", "unsolicited": False},

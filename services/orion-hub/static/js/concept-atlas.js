@@ -254,7 +254,7 @@ function coverageLine(networkPayload, structurePayload, rendered) {
   return `view truncated — showing ${shownNodes} node(s), ${shownEdges} edge(s)`;
 }
 
-// Labels are not unique: "Hospital" prefix-matches three distinct concepts
+// Labels are not unique: "Garden" (label made up) prefix-matches three distinct concepts
 // live. The route refuses to guess and returns candidates; this renders them
 // rather than silently drilling into whichever came back first.
 function candidateHint(payload) {

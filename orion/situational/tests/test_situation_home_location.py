@@ -1,7 +1,6 @@
-"""2026-10-05 (correlation 5063fb71): Juniper was in a Chicago hotel and said a
-camera would soon point "out towards the road". Orion answered with "whatever
-Chicago looks like at 2 AM from your hotel window". The unified-turn Situation
-block carried a timezone but no place: the Hub adapter hardcoded
+"""2026-10-05 (correlation 5063fb71): Juniper was away on a trip and
+mentioned a camera at home. Orion answered as if that camera stood at her
+hotel. The unified-turn Situation block carried a timezone but no place: the Hub adapter hardcoded
 `location_label="Unknown"`, `locality=None`. These tests pin the fix: the Hub
 settings reach the block, and `home_location`/`physical_location` render as
 fixed facts (and stay silent when unconfigured).
@@ -22,15 +21,15 @@ from orion.situational.context import (
 )
 
 NOW = datetime.now(timezone.utc)
-HOME = "Millbrook, Utah"
+HOME = "Millbrook, Ohio"
 BODY = "Server cabinet in basement, in office, laundry closet"
 
 
 def _hub(**extra) -> SimpleNamespace:
     base = dict(
-        ORION_SITUATION_LOCATION_LABEL="Utah",
+        ORION_SITUATION_LOCATION_LABEL="Ohio",
         ORION_SITUATION_LOCALITY="Millbrook",
-        ORION_SITUATION_REGION="Utah",
+        ORION_SITUATION_REGION="Ohio",
         ORION_SITUATION_COUNTRY="US",
         ORION_SITUATION_HOME_LOCATION=HOME,
         ORION_SITUATION_PHYSICAL_LOCATION=BODY,
@@ -56,7 +55,7 @@ def _fragment_text(hub: SimpleNamespace) -> str:
 
 def test_hub_adapter_carries_place_fields_not_unknown() -> None:
     cfg = settings_from_runtime(hub_settings_to_runtime_namespace(_hub()))
-    assert (cfg.location_label, cfg.locality, cfg.region, cfg.country) == ("Utah", "Millbrook", "Utah", "US")
+    assert (cfg.location_label, cfg.locality, cfg.region, cfg.country) == ("Ohio", "Millbrook", "Ohio", "US")
     assert cfg.home_location == HOME
     assert cfg.physical_location == BODY
     place = situation_mod._build_place_context(cfg)

@@ -5,8 +5,8 @@ The validator now escalates a statement that names a known person, place, projec
 that Juniper never said in its episode and that none of its own quotes contain
 (orion/memory/episode/validate.py ``ungrounded_names``; spec
 docs/superpowers/specs/2026-10-07-situation-graph-design.md section 7). Rows stored before that
-check are re-run here with the SAME function. Live case: c0dc86c8 "Juniper corrected me that she
-lives in [home city], not Chicago", whose "Chicago" came from Orion's own reply.
+check are re-run here with the SAME function. Live case: c0dc86c8, a stored
+correction of her home city that named the trip city, which came from Orion's own reply.
 
 A flagged row is not rewritten or deleted. It moves from settled (low / auto) to asked
 (high / "ungrounded_name" / pending_confirmation), so the existing confirmation loop asks

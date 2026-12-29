@@ -23,7 +23,7 @@ PEOPLE = [
      "value_text": "Pip is my daughter and she is my small bright star.", "created_at": T},
 ]
 EPISODES = [
-    {"memory_id": "m-chicago", "purpose": "happened", "statement": "Juniper is in Boston for a team meeting.",
+    {"memory_id": "m-trip", "purpose": "happened", "statement": "Juniper is in Boston for a team meeting.",
      "confirmation_state": "auto", "at": datetime(2026, 10, 5, tzinfo=timezone.utc)},
     {"memory_id": "m-home", "purpose": "about_juniper",
      "statement": "Juniper corrected me that she lives in Millbrook, Vermont, not Boston.",
@@ -56,7 +56,7 @@ def test_sources_number_people_first_then_memories_oldest_first():
     sources = sources_from_rows(PEOPLE, EPISODES)
     assert [s.ref for s in sources] == [
         "person_fact:f-pron", "person_fact:f-rowan", "person_fact:f-pip",
-        "episode_memory:m-chicago", "episode_memory:m-home", "episode_memory:m-biscuit"]
+        "episode_memory:m-trip", "episode_memory:m-home", "episode_memory:m-biscuit"]
     assert "Juniper confirmed it" in sources[4].label
     assert "own words" in sources[0].label
 

@@ -46,9 +46,11 @@ At 671 nodes / 1464 edges it finds real structure, and the most useful part is n
 communities(rel=associated_with)
      2  ['Rest and support', 'Rest and recovery']
      2  ['AI Model Transparency', 'AI Model Configuration']
-     2  ['Hospital and family chaos', 'Hospital and medical concerns']
+     2  ['Garden and summer chaos', 'Garden and watering plans']
      3  ['Conceptual Pressure and Ontology', "Athena's unresolved signal", ...]
 ```
+
+(The three "Garden" labels here and below are made up. The counts and shape are as measured.)
 
 Those are near-duplicate concepts the induction pipeline minted separately. The UI highlights small communities for that reason rather than the 645-member blob.
 
@@ -57,9 +59,9 @@ Those are near-duplicate concepts the induction pipeline minted separately. The 
 `resolve_node()` matches exact id, then exact label, then prefix — and returns **candidates**, because labels are not unique here:
 
 ```
-resolve_node("Hospital") -> Hospital and family chaos
-                            Hospital and fear experience
-                            Hospital and medical concerns
+resolve_node("Garden") -> Garden and summer chaos
+                            Garden and frost worries
+                            Garden and watering plans
 ```
 
 A silent first-match would answer a traversal question about a node the caller did not mean. The routes return `node_ambiguous` / `endpoint_not_resolved` with the candidate list, and never traverse before the node is pinned down (asserted by test).
@@ -131,16 +133,16 @@ Live against the deployed FalkorDB via a TestClient over the real router:
 
 ```text
 neighborhood(Orion,d=1): available=True  56 nodes  truncated=False
-neighborhood(Hospital):  node_ambiguous  ['Hospital and family chaos',
-                          'Hospital and fear experience',
-                          'Hospital and medical concerns']
+neighborhood(Garden):  node_ambiguous  ['Garden and summer chaos',
+                          'Garden and frost worries',
+                          'Garden and watering plans']
 neighborhood(nope):      node_not_found
 path Orion->Juniper:     found  ['Orion','Sync Issue Resolution','Juniper']
-path Orion->Hospital:    endpoint_not_resolved
+path Orion->Garden:    endpoint_not_resolved
 rel_types="x) RETURN 1 //":  invalid_rel_types  (refused)
 structure communities:   [(645,[Orion,Juniper]), (10,[Burst Test...]),
                           (3,[AI model updates...]),
-                          (2,[Hospital and family chaos, Hospital and medical concerns])]
+                          (2,[Garden and summer chaos, Garden and watering plans])]
 degraded_measures: []
 ```
 

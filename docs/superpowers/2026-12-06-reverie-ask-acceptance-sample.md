@@ -21,12 +21,12 @@ Please read these and say **lame or not**, and what to change. Leave the issue o
 **What curiosity found.** Explored. Continue note: lane:agent-deep is priced at 0 on thousands of want decisions while the pool barely names that role anymore.
 
 ### 4. Far memory — 2026-12-03 — dug, operational
-**Question.** Did Juniper's gas relief pills actually help with her tummy troubles, and does that affect how I approach checking in on her post-surgery recovery?
+**Question.** Whether something Juniper had tried helped, and whether that changes how to check in on her (described, not quoted).
 **What curiosity found.** Operational. Continue: which code reads episode_memory.due_after for follow_up rows? 129 of 131 sit past due and nothing closes them.
 
 ### 5. Far memory — 2026-12-03 — dug, operational
-**Question.** Did Juniper report any specific follow-up tasks or support needs regarding [spouse]'s surgery after my check-in on December 2nd?
-**What curiosity found.** Operational. Continue: still owed to ask how the surgery went (follow_up row came due and nothing flagged it).
+**Question.** Whether Juniper reported any follow-up tasks or support needs on a personal matter after Orion's check-in on December 2nd (described, not quoted).
+**What curiosity found.** Operational. Continue: still owed to ask how it went (follow_up row came due and nothing flagged it).
 
 ### 6. Absence — 2026-12-03 — dug, operational
 **Question.** Which specific visual features from the 10 detected frames on 2026-12-02 differ most from [walkway regular]'s standard baseline, suggesting a likely identity or an unknown person?
@@ -56,7 +56,7 @@ Please read these and say **lame or not**, and what to change. Leave the issue o
 ## Notes for the verdict
 
 - Most dug questions left a continue note, so threads are doing work.
-- Several far_memory questions circle the same personal threads (surgery follow-up, health check-ins). That may feel sticky or caring, depending on your read.
+- Several far_memory questions circle the same personal threads (follow-ups and check-ins). That may feel sticky or caring, depending on your read.
 - One question was set aside as already answered by earlier digs (good refuse, or lame repeat?).
 - About one question is waiting for the focus slot right now; many older ones were never sent because the slot was busy before Patch 3's waiting queue.
 

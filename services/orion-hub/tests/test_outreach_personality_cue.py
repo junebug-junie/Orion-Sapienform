@@ -38,7 +38,7 @@ def frame() -> dict:
 
 def _situation() -> dict:
     until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
-    return {"juniper": {"whereabouts": {"gist": "Juniper is in Chicago", "valid_until": until,
+    return {"juniper": {"whereabouts": {"gist": "Juniper is in Tulsa", "valid_until": until,
                                         "until_source": "stated"}}}
 
 

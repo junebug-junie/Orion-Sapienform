@@ -1,7 +1,8 @@
 """Arturo former-name update: the event stays, the living name does not.
 
 Fixture statements are the four 2026-11-08 rows plus the 2026-11-27 rename row
-named in docs/superpowers/evidence/2026-12-04-embodiment-chat-cognition-read/README.md.
+named in docs/superpowers/evidence/2026-12-04-embodiment-chat-cognition-read/README.md,
+with the place details made up.
 """
 from __future__ import annotations
 
@@ -20,13 +21,13 @@ CRATE_AT = datetime(2026, 11, 8, 4, 21, tzinfo=timezone.utc)
 RENAME_AT = datetime(2026, 11, 26, 21, 33, tzinfo=timezone.utc)
 
 ADOPTION = ("Juniper told me she adopted a 3-year-old dog named Arturo Sol, "
-            "who was rescued from a Mexican dump and brought to Utah.")
+            "who was rescued from a harbor fair and brought to Ohio.")
 CRATE = "Juniper told me a friend is adamant that Arturo goes to the crate."
 NAP = "Juniper told me she is sitting near Arturo while he naps."
 FOLLOW = ("I want to ask Juniper if Arturo slept his first night or patrolled, "
           "and if he has claimed the crate yet.")
 RENAME = "Juniper told me that Arturo Sol and el Coco are the same dog, renamed the day after adoption."
-EL_COCO = "Juniper told me she took her dog, el Coco, to the hospital for a surgical repair."
+EL_COCO = "Juniper told me she took her dog, el Coco, to the harbor fair for a new ribbon."
 
 STATEMENTS = {
     "ec39f0db-f7f7-50a5-be04-901c208900a6": (ADOPTION, "happened", NOV8),
@@ -49,7 +50,7 @@ def _event(mid: str, statement: str, purpose: str, when: datetime, **extra):
 def _rows():
     rows = [_event(mid, text, purpose, when) for mid, (text, purpose, when) in STATEMENTS.items()]
     rows.append(_event(RENAME_MEMORY_ID, RENAME, "about_juniper", RENAME_AT))
-    rows.append(_event("el-coco-hospital", EL_COCO, "happened", datetime(2026, 11, 11, tzinfo=timezone.utc)))
+    rows.append(_event("el-coco-fair", EL_COCO, "happened", datetime(2026, 11, 11, tzinfo=timezone.utc)))
     return rows
 
 
@@ -77,7 +78,7 @@ def _after(rows, plan):
 def test_alias_marks_the_name_former_and_keeps_the_event():
     assert alias_former_name(ADOPTION) == (
         "Juniper told me she adopted a 3-year-old dog named el Coco (formerly Arturo Sol), "
-        "who was rescued from a Mexican dump and brought to Utah.")
+        "who was rescued from a harbor fair and brought to Ohio.")
     assert "crate" in alias_former_name(CRATE)
     assert "naps" in alias_former_name(NAP)
     assert "patrolled" in alias_former_name(FOLLOW)

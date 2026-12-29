@@ -19,20 +19,20 @@ PIP_ROWS = [
 ]
 PIP = aliases_from_rows(PIP_ROWS)
 
-# Live rows (episode_memory daaa8510 / 93b48ee0 and the rows they retired, 2026-12-04).
+# Live rows (episode_memory daaa8510 / 93b48ee0 and the rows they retired, 2026-12-04), with the place details made up.
 ARTURO_ROWS = [
     {"old_statement": "Juniper told me she adopted a 3-year-old dog named Arturo Sol, who was rescued from a "
-                      "Mexican dump and brought to Utah.",
+                      "harbor fair and brought to Ohio.",
      "new_statement": "Juniper told me she adopted a 3-year-old dog named el Coco (formerly Arturo Sol), who was "
-                      "rescued from a Mexican dump and brought to Utah."},
-    {"old_statement": "Juniper told me her wife is adamant that Arturo goes to the crate.",
-     "new_statement": "Juniper told me her wife is adamant that el Coco (formerly Arturo) goes to the crate."},
+                      "rescued from a harbor fair and brought to Ohio."},
+    {"old_statement": "Juniper told me a friend is adamant that Arturo goes to the crate.",
+     "new_statement": "Juniper told me a friend is adamant that el Coco (formerly Arturo) goes to the crate."},
 ]
 ARTURO = aliases_from_rows(ARTURO_ROWS)
-# page:juniper v17 (stored 2026-12-06) and v16 (2026-12-04), cites removed.
-V17 = ("The family recently adopted a 3-year-old dog named el Coco, formerly Arturo Sol, rescued from a Mexican "
-       "dump, though they also have a dog named el Coco, who is a dog, not a cat, as Juniper explicitly corrected me.")
-V16 = ("The family recently adopted a 3-year-old dog named Arturo Sol, rescued from a Mexican dump, though they "
+# page:juniper v17 (stored 2026-12-06) and v16 (2026-12-04), cites removed and the place details made up.
+V17 = ("The family recently adopted a 3-year-old dog named el Coco, formerly Arturo Sol, rescued from a harbor "
+       "fair, though they also have a dog named el Coco, who is a dog, not a cat, as Juniper explicitly corrected me.")
+V16 = ("The family recently adopted a 3-year-old dog named Arturo Sol, rescued from a harbor fair, though they "
        "also have a dog named el Coco, who is a dog, not a cat, as Juniper explicitly corrected me.")
 
 
@@ -56,7 +56,7 @@ def test_live_v17_and_v16_are_refused_and_the_one_name_page_passes():
     assert page_referent_errors([V17], ARTURO)[0].startswith(f"{ONE_REFERENT_AS_TWO}: el Coco in: ")
     v16_kinds = [e.split(":", 1)[0] for e in page_referent_errors([V16], ARTURO)]
     assert v16_kinds == [FORMER_NAME_AS_LIVING, ONE_REFERENT_AS_TWO]
-    good = "The family adopted el Coco (formerly Arturo Sol), a 3-year-old dog rescued from a Mexican dump."
+    good = "The family adopted el Coco (formerly Arturo Sol), a 3-year-old dog rescued from a harbor fair."
     assert page_referent_errors([good, "el Coco is a dog, not a cat."], ARTURO) == []
 
 

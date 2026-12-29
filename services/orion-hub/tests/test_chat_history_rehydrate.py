@@ -510,7 +510,7 @@ def test_blend_keeps_own_history_object_untouched(monkeypatch) -> None:
     append_live_assistant_reply extends, and what publish_chat_turn writes
     under this session id."""
     _patch_other_rows(
-        monkeypatch, [_row(PHONE, "hospital", "resting", "2026-12-13T10:10:00+00:00")]
+        monkeypatch, [_row(PHONE, "orchard", "resting", "2026-12-13T10:10:00+00:00")]
     )
     history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
     before = [dict(m) for m in history]
@@ -834,7 +834,7 @@ def test_legacy_path_messages_stay_llmmessage_buildable() -> None:
 
     blended = blend_other_chats(
         [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}],
-        [_row(PHONE, "hospital", "resting", "2026-12-12T10:10:00+00:00")],
+        [_row(PHONE, "orchard", "resting", "2026-12-12T10:10:00+00:00")],
         session_id=LAPTOP,
         max_turns=12,
     )

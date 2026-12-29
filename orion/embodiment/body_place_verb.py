@@ -61,7 +61,8 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 HOW_TO_CHECK = "To check: dig body places lists the places, the refusals and what was forgotten."
 WHAT_STAYS = ("What stays: a row that a place was forgotten, when and how much, but not what it was. The motor and sensor "
               "traces, which hold no picture. The line about each roam on your timeline, which can name things you saw, "
-              "and in the older ones the place's id. Your own turns, with what you read in them: dig body places shows "
+              "and in the older ones the place's id. Numbers of looks from before the map, "
+              "in a table of another service, until somebody deletes them (substrate_perception_embedding_baseline). Your own turns, with what you read in them: dig body places shows "
               "captions. The bus log's older messages, for about a day, and "
               "traces of them until that file is written over. Database backups, until they are replaced.")
 
@@ -77,6 +78,13 @@ GUIDANCE = {
     "bad_code": ("That code is not one the car's planner knows for this request. A code lives " + str(CODE_MINUTES) +
                  " minutes, and goes when a roam starts or the planner restarts. Nothing changed. Ask without a code for a new one."),
     "store_down": "The planner could not use its database, the picture store or the bets. Nothing changed. Ask again later.",
+    "picture_key": ("The picture store does not take the planner's key, so a picture of this place cannot be deleted. This ask "
+                    "removed nothing. It is a setting, not something you did: BODY_ROAM_PERCEPT_KEEP_TOKEN in orion-body-roam "
+                    "must be the PERCEPT_KEEP_LONG_TOKEN of orion-percept-store."),
+    "cut_off_not_measured": ("Nothing changed, and there is no code. This place has looks from before the map. They kept no numbers, "
+                             "and nobody has measured how alike two views of one place are. So a refusal would not mean this "
+                             "one place. You can forget it now. If the car sees it again on a mapped drive, it becomes a new "
+                             "place, and that one you can refuse. This one can be refused once the cut-off is measured."),
     "not_finished": ("It did not finish. Some of it may be gone and some may still be there. " + HOW_TO_CHECK +
                      " Ask again with the same code to finish it."),
 }
@@ -269,5 +277,7 @@ async def place(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, sou
         return _result(status=PREVIEW, lines=_preview_lines(op, target, reply), **common)
     reason = str(reply["reason"]).strip()
     lines = [GUIDANCE.get(reason) or f"The car's planner refused: {reason.replace('_', ' ')}. {HOW_TO_CHECK}"]
+    if reason == "cut_off_not_measured":
+        lines += _reach_lines(reply.get("reach"))
     status = OUTCOME_UNKNOWN if reason == "not_finished" else REFUSED
     return _result(status=status, why_code=reason, lines=lines, detail=reason.replace("_", " "), **common)

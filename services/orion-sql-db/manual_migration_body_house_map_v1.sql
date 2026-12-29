@@ -5,8 +5,10 @@
 --   look_embedding, embedding_model: what the look was. Numbers, not a picture. Kept until Orion forgets the place.
 --   belief: the likeliest places and their chances. place_sure: the likeliest one had a chance of 0.6 or more.
 --   route_guess: per way on offer, the likely next places and the chance of no trouble, made before the steer.
---   place_refused: Orion refused this place, so the row does not describe it.
---   map_state: writing or ended (its driving time or its days ran out, in this roam or before it).
+--   place_refused: true: Orion refused this place, so the row does not describe it. false: compared with every refusal,
+--   and none matched. Null: not compared.
+--   map_state: writing or ended (its driving time or its days ran out, in this roam or before it), or unknown (nobody
+--   could say, so nothing was written). Null: before the map, or switched off.
 --   A forgotten look keeps embedding_model and loses the rest: that is how it can be told from an old row.
 --   Writer: orion-sql-writer. orion-body-roam blanks the columns of a forgotten look.
 -- body_place_route: from this place, driving this way, the car got to that place. A read copy: orion-body-roam works

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.clients import StageError
+from app.clients import PictureKeyError, StageError
 from app.forgetting import CODE_LIVES_S, Forgetting
 from app.map_keeper import MapKeeper, Refusal, Stored
 from app.map_store import PlaceHolds
@@ -28,12 +28,13 @@ class Store:
         self.store = type("S", (), {"available": True})()
         self.place_id, self.refusals, self.fail, self.log = place_id, {}, None, []
         self.lose_answer = self.read_fails = False
+        self.old_looks, self.measured = 0, False
 
     def holds(self, pid):
-        return PlaceHolds(5, 3, T0, ("aa" * 32, "bb" * 32), (1.0, 0.0), "m") if pid == self.place_id else None
+        return PlaceHolds(5, 3, T0, ("aa" * 32, "bb" * 32), (1.0, 0.0), "m", self.old_looks) if pid == self.place_id else None
 
     def reach(self, *_):
-        return REACH
+        return REACH.model_copy(update={"cut_off_measured": self.measured})
 
     def forget(self, pid, *, pictures, refuse=None, refusal_id=None):
         if self.fail:
@@ -70,7 +71,7 @@ class Case:
         self.pid = self.places.observe([1.0, 0.0], model="m", at=T0).place.place_id
         self.keeper, self.store, self.t = MapKeeper(places=self.places), Store(self.pid), 0.0
         self.since, self.there, self.bets, self.bets_fail = 1000.0, {"aa" * 32}, 4, None
-        self.storing, self.lost, self.go_on = False, [], asyncio.Event()
+        self.storing, self.lost, self.go_on, self.key = False, [], asyncio.Event(), True
 
         async def sleep(_s):
             await self.go_on.wait()
@@ -91,7 +92,8 @@ class Case:
 
         self.f = Forgetting(keeper=self.keeper, store=self.store, picture_there=picture_there, drop_picture=drop, bets=bets,
                             since_roam_s=lambda: self.since, db_lock=asyncio.Lock(), mono=lambda: self.t,
-                            still_storing=lambda: self.storing, lost_pictures=lambda _p: self.lost, sleep=sleep)
+                            still_storing=lambda: self.storing, lost_pictures=lambda _p: self.lost, sleep=sleep,
+                            has_picture_key=lambda: self.key)
 
     async def ask(self, op, target=None, code=None):
         return await self.f.answer(BodyPlaceRequestV1(request_id="q", correlation_id="c", op=op,
@@ -160,6 +162,67 @@ def test_a_failure_half_way_is_said_and_the_same_code_finishes_it():
         c.store.fail = None
         done = await c.ask("forget", code=code)
         assert done.done and len(c.places) == 0
+
+    asyncio.run(go())
+
+
+def test_what_an_earlier_try_deleted_is_counted_in_the_answer_and_the_receipt():
+    async def go():
+        c = Case()
+        c.there.add("bb" * 32)
+        code = (await c.ask("forget")).code
+        drop = c.f._drop_picture
+
+        async def one_fails(sha):
+            if sha == "aa" * 32:
+                raise StageError("percept delete: status 500")
+            await drop(sha)
+
+        c.f._drop_picture = one_fails
+        assert (await c.ask("forget", code=code)).reason == "not_finished"
+        assert c.there == {"aa" * 32} and c.store.log == []
+        c.f._drop_picture, c.store.fail = drop, OSError("database")
+        assert (await c.ask("forget", code=code)).reason == "not_finished"
+        assert not c.there and c.bets == 0
+        c.store.fail = None
+        done = await c.ask("forget", code=code)
+        assert done.done and (done.pictures, done.bets) == (2, 4)
+        assert c.store.log[0] == ("forget", 2, None)
+
+    asyncio.run(go())
+
+
+def test_a_place_from_before_the_map_can_be_forgotten_but_not_refused_until_the_cut_off_is_measured():
+    async def go():
+        c = Case()
+        c.store.old_looks = 1
+        said = await c.ask("refuse")
+        assert (said.ok, said.reason, said.code) == (False, "cut_off_not_measured", None) and said.reach == REACH
+        assert (await c.ask("refuse", code="c0de42")).reason == "bad_code"
+        assert c.store.log == [] and len(c.places) == 1 and c.there and c.bets == 4 and c.keeper.known
+        assert (await c.ask("forget")).code
+        c.store.measured = True
+        assert (await c.ask("refuse")).code
+
+    asyncio.run(go())
+
+
+def test_without_the_picture_key_it_is_said_before_anything_goes():
+    async def go():
+        c = Case()
+        c.key = False
+        assert (await c.ask("forget")).reason == "picture_key"
+        c.there.clear()  # no picture is left, so no key is needed
+        assert (await c.ask("forget")).code
+        c.key, c.there = True, {"aa" * 32}
+        code = (await c.ask("forget")).code
+
+        async def refused(_sha):
+            raise PictureKeyError("percept delete: status 403")
+
+        c.f._drop_picture = refused
+        assert (await c.ask("forget", code=code)).reason == "picture_key"
+        assert c.bets == 4 and c.store.log == [] and len(c.places) == 1 and c.keeper.known
 
     asyncio.run(go())
 

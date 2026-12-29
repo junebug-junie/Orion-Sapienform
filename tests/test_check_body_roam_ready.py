@@ -83,6 +83,22 @@ def test_the_planner_starts_only_after_every_reader_of_the_map():
         assert ready.verdict(ready.map_readers(world(down=(name,)))) == 2
 
 
+def test_the_picture_key_must_be_the_same_in_both_and_is_never_printed():
+    def world(roam, store):
+        def run(cmd):
+            got = roam if cmd[2] == "orion-athena-body-roam" else store
+            if got is None:
+                raise RuntimeError("exec refused")
+            return f"{got}\n"
+        return run
+
+    assert ready.picture_key(world("aa11", "aa11"))[0] is True
+    for roam, store in (("aa11", "bb22"), ("empty", "bb22"), ("aa11", "empty"), ("empty", "empty")):
+        ok, said = ready.picture_key(world(roam, store))
+        assert ok is False and "aa11" not in said and "bb22" not in said
+    assert ready.picture_key(world("aa11", None))[0] is None
+
+
 def _stop(**over) -> str:
     return json.dumps([{"asked_at": "2026-12-27T04:34:53+00:00", "taken_at": "2026-12-27T04:34:53+00:00",
                         "state": "answered", "taken": True, "ms": 116, "days": 0.1, **over}])

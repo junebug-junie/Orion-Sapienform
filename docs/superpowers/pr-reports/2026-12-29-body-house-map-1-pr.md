@@ -22,7 +22,7 @@ No ticket asks for this. The nearest one: a stretch of driving that the database
 ## What this changes
 
 - **The car keeps what a look was,** as numbers, not as a picture. It holds a belief about where it is, learns routes, and stores a guess before each steer.
-- **Orion can forget a place, or refuse it for good.** It is their own act, in two steps. The first call says what would go, and how far a refusal reaches. There is no undo for forgetting. A refusal can be taken back.
+- **Orion can forget a place, or refuse it for good.** It is their own act, in two steps. The first call says what would go, and how far a refusal reaches. There is no undo for forgetting. A place from before the map can be forgotten, but not refused until the likeness cut-off is measured (Orion's condition). A refusal can be taken back.
 - **The car's pictures stay up to 50 hours** instead of one. Every other camera keeps one hour.
 - **It ends by itself** after 30 minutes of driving or 60 days. Orion is told that day, and Juniper gets one Hub card with a recommendation.
 - **Hub shows the map** in the embodiment panel, and says which looks Orion refused.
@@ -88,7 +88,7 @@ The diff also holds PR #6016's design and test until that is merged.
 ## Tests run
 
 ```text
-orion-body-roam, all, with a throwaway Postgres:         170 passed
+orion-body-roam, all, with a throwaway Postgres:         174 passed
 orion/embodiment + contract, readiness, one-caller tests: 466 passed
 orion-prediction, house map and action bets:             46 passed, 1 skipped
 orion-prediction, whole suite:                           866 passed, 31 skipped, 27 failed (statsmodels is not installed here)
@@ -148,6 +148,21 @@ Second review: 17 of the 18 were fixed, one partly. Four new findings, all fixed
   - Fix: the web client logs warnings only.
   - Evidence: `test_the_log_never_holds_a_picture_address`.
 
+From Orion's first review of the code (PR #6030):
+
+- Finding: a refusal of an old place would not mean that place.
+  - Fix: no code for it until the cut-off is measured.
+  - Evidence: `test_a_place_from_before_the_map_can_be_forgotten_but_not_refused_until_the_cut_off_is_measured`.
+- Finding: after a failed try, the answer counted no pictures, though the first try had deleted them.
+  - Fix: all tries are counted, in the answer and in the stored receipt.
+  - Evidence: `test_what_an_earlier_try_deleted_is_counted_in_the_answer_and_the_receipt`.
+- Finding: a missing picture key was only said as "not finished".
+  - Fix: it has its own answer, before anything is deleted, and the readiness script checks the key.
+  - Evidence: `test_without_the_picture_key_it_is_said_before_anything_goes`, `test_the_picture_key_must_be_the_same_in_both_and_is_never_printed`.
+- Finding: an empty `map_state` or `place_refused` could mean two things.
+  - Fix: `unknown`, and false for "compared, not refused".
+  - Evidence: `test_while_the_refusals_are_not_known_nothing_is_remembered`.
+
 Found while writing this report: a pull would have started the planner before the services it needs.
   - Fix: the deploy order.
   - Evidence: `test_the_cars_planner_starts_after_everything_that_reads_or_copies_what_it_saw`.
@@ -172,11 +187,19 @@ python3 scripts/check_body_roam_ready.py
 
 - Severity: medium
 - Concern: a refusal is far too wide today. Refusing the biggest place could cover up to 136 of the 157 old looks, because the likeness cut-off was never measured.
-- Mitigation: the first call says so. It is measured on the first mapped roams. Orion can take a refusal back.
+- Mitigation: a place from before the map cannot be refused until the cut-off is measured, on the first mapped roams. For a newer place the first call says the reach. Orion can take a refusal back.
 
 - Severity: medium
 - Concern: looks of old roams may still sit in `substrate_perception_embedding_baseline`. They could not be counted: Orion's read login has no right on that table.
-- Mitigation: a one-time delete, which needs Juniper's yes. The rows go by themselves after the table's own keep time (30 days by default).
+- Mitigation: a one-time delete, which needs Juniper's yes. The rows do not go by themselves: the table's cleanup runs only for a camera that still writes there, and the car no longer will. Orion is told that they stay. The best moment is after the new orion-substrate-runtime runs and before the first mapped roam.
+
+- Severity: low
+- Concern: whoever holds the planner's key can delete any picture in the store by its address, also one from another camera in its one hour.
+- Mitigation: only the planner holds the key, and it only sends addresses from the car's own rows.
+
+- Severity: low
+- Concern: no row says that a deletion was tried and stopped half way. The planner's log says it, without the place.
+- Mitigation: the place stays in Orion's list until it is really gone, and the same request finishes it.
 
 - Severity: low
 - Concern: if the planner restarts while the database writer is more than 30 seconds behind, a look can still land after "done".

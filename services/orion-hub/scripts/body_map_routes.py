@@ -125,7 +125,7 @@ def read_where(*, running: Optional[str]) -> Dict[str, Any]:
             "place_sure": None if newest.get("place_sure") is None else bool(newest["place_sure"]),
         },
         "last_look_refused": bool(placed and placed.get("place_refused")),
-        "map_state": next((r["map_state"] for r in looks if r.get("map_state")), None),
+        "map_state": next((r["map_state"] for r in looks if r.get("map_state") in ("writing", "ended")), None),
     }
 
 

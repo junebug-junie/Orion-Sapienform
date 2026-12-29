@@ -99,6 +99,7 @@ def test_a_look_keeps_its_embedding_belief_and_a_guess_made_before_the_steer():
 
     rig, d = run(go())
     assert d.look_embedding == A and d.embedding_model == MODEL and d.map_state == "writing"
+    assert d.place_refused is False  # compared, and not refused
     assert d.belief == {d.place_id: 1.0} and d.place_sure is True
     assert d.route_guess["left"]["way"] == "left" and "hold" not in d.route_guess
     assert rig.kept == [b"\xff\xd8jpeg"] and rig.dropped == []
@@ -220,7 +221,7 @@ def test_while_the_refusals_are_not_known_nothing_is_remembered():
 
     _, first, second = run(go())
     assert first.place_id is None and first.caption is None and first.look_sha256 is None and first.place_refused is None
-    assert first.map_state is None and first.outcome == "chose"
+    assert first.map_state == "unknown" and first.outcome == "chose"
     assert second.place_id and second.map_state == "writing"
 
 
@@ -242,7 +243,7 @@ FIRST = T0 - timedelta(days=2)
     (MapUse(0, None), 30, "writing"), (MapUse(0, None), 0, None),
     (MapUse(29.9, FIRST), 30, "writing"), (MapUse(30, FIRST), 30, "ended"), (MapUse(31, FIRST), 60, "writing"),
     (MapUse(1, T0 - timedelta(days=61)), 30, "ended"),
-    (MapUse(MAP_MINUTES_CAP, FIRST), 9999, "ended"), (RuntimeError("down"), 30, None)])
+    (MapUse(MAP_MINUTES_CAP, FIRST), 9999, "ended"), (RuntimeError("down"), 30, "unknown")])
 def test_the_map_stops_by_itself(use, minutes, want):
     async def go():
         rig = MapRig(use=use, minutes=minutes)
@@ -397,7 +398,7 @@ def test_three_rows_that_did_not_land_hold_up_the_map_until_one_does():
         return held, said, await rig.look(A)
 
     held, said, after = run(go())
-    assert said is True and held.place_id and held.map_state is None and held.look_embedding is None
+    assert said is True and held.place_id and held.map_state == "unknown" and held.look_embedding is None
     assert after.map_state == "writing" and after.look_embedding == A
 
 

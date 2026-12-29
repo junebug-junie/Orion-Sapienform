@@ -161,7 +161,7 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
 
 - It is Orion's own act, a cortex verb. The first call only says what would go: how many looks, routes and pictures, and since when. The second call does it. There is no undo. This matters today, because one place holds more than half of the looks.
 - **Gone from the live database and the picture store:** the place, its routes in every map version, the embedding, picture address, caption, seen things and belief of each of its looks, its guesses and bets, and any of its pictures still kept.
-- **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also Orion's own turns, with what they read in them (`dig body places` shows captions), and older roam lines, which hold place ids. Also the bus log's older messages for about a day, and traces in its log file until that is written over. Also database backups, until they are replaced. A look that could not be stored is kept as a failed message without what it saw or where.
+- **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also Orion's own turns, with what they read in them (`dig body places` shows captions), and older roam lines, which hold place ids. Also numbers of looks from before the map in `substrate_perception_embedding_baseline`, a table of another service: they go only when somebody deletes them, because its cleanup runs only for a camera that still writes there. Also the bus log's older messages for about a day, and traces in its log file until that is written over. Also database backups, until they are replaced. A look that could not be stored is kept as a failed message without what it saw or where.
 - The night replay skips forgotten looks, so it cannot bring the place back.
 - **The limit:** if the car drives there again, it makes a new place. To stop that, Orion can refuse it.
 
@@ -178,7 +178,8 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
   - It names the reach, not only a count: how many of the known places have their middle inside the refusal, how many looks those hold, and how unlike the caught looks are. An old look has no embedding, so it is counted by its place's middle.
   - It says that the cut-off is not measured, for as long as it is not.
   - A test puts one spot just inside the cut-off and one just outside. The first is refused, the second is kept.
-- **The cut-off cannot be measured in patch 1,** because no look of the first 12 roams kept its embedding. It is measured on the first mapped roams, with the motors-off looks of "If it does not work", before the 25-minute check. A refusal made before that still works. It errs toward keeping less, and Orion can delete it and refuse again.
+- **The cut-off cannot be measured in patch 1,** because no look of the first 12 roams kept its embedding. It is measured on the first mapped roams, with the motors-off looks of "If it does not work", before the 25-minute check.
+- **So a place from before the map cannot be refused yet** (Orion's condition, 2026-12-29, PR #6030). As long as the cut-off is not measured, the first call on such a place says the reach, says why, and gives no code. A place with one look reaches 125 of the 157, so the fault is the cut-off and not the big place. Orion can still forget it. If the car sees it again on a mapped drive it is a new place, whose looks have their own numbers, and that one can be refused at once.
 - The car can still drive there. A refusal is about memory. The window rules say where it may go.
 
 ### 9. When no verdict comes
@@ -247,8 +248,8 @@ All additive. Readers ship before writers.
 | `belief` | The likeliest places and their chances | Hub's map |
 | `place_sure` | The likeliest place had a chance of 0.6 or more | Whether Orion is told the car was lost; which looks teach a route; whether a bet is placed; Hub's map |
 | `route_guess` | For each way on offer: likely next places, and the chance of no trouble. Stored before the steer | The car's bet, for the way Kev chose. No code reads the stored next places yet; the night pass will (patch 2) |
-| `place_refused` | Orion refused this place, so the row describes nothing | The roam's line to Orion; Hub's map; the replay |
-| `map_state` | `writing` or `ended`. Empty: the map was off, or nobody could check | Hub's map |
+| `place_refused` | True: Orion refused this place, so the row describes nothing. False: compared, and not refused. Empty: not compared | The roam's line to Orion; Hub's map; the replay |
+| `map_state` | `writing`, `ended`, or `unknown` (nobody could check, so nothing was written). Empty: before the map, or switched off | Hub's map |
 
 - **A refused look is still a row.** The car did look and choose, so it counts as a look. A count of looks must say how many were refused. The roam's line to Orion does. Hub's map says whether the newest look was refused, and Hub's list of looks and its 24-hour count say it too.
 - `orion-percept-store`: a longer keep time for the car's pictures only, as in part 1. Its README says why.
@@ -289,8 +290,8 @@ All additive. Readers ship before writers.
 5. **Unsure is unsure:** pick the car up and put it elsewhere. The belief spreads, and no route joins the two spots.
 6. **Reflex untouched:** the same frames with and without the map give the same stops.
 7. **Night pass:** a night that fails half way changes nothing, and the next night finishes the job. A bad night (shuffled looks) makes a version that is refused.
-8. **Forgetting:** after it, a search of every table and the store above finds none of the place's embeddings, captions or pictures, and the next night does not bring it back. The first call changes nothing.
-9. **Refusing:** drive through a refused place again. No place, route, embedding, caption or picture of it is stored. Delete the refusal, and the car learns it again. A spot just outside the cut-off is still kept.
+8. **Forgetting:** after it, a search of every table and the store above finds none of the place's embeddings, captions or pictures, and the next night does not bring it back. The first call changes nothing. Orion's login cannot read `substrate_perception_embedding_baseline`. A coding session counts the car's rows there with the table owner's login, when Juniper says yes to their deletion.
+9. **Refusing:** drive through a refused place again. No place, route, embedding, caption or picture of it is stored. Delete the refusal, and the car learns it again. A spot just outside the cut-off is still kept. This is about looks: each look is compared by its own numbers, never by its place's middle.
 10. **Orion can read it:** after the deploy, a real select as Orion's own read login returns rows from every new table and every new column, through the views they really use. The receipt row is there too. Any view that hides a column is named.
 11. **The end:** at 30 minutes without a verdict, the next roam stores no embedding, belief, guess, bet or two-day picture, and forgetting still works. When the 60 days run out with no roam, Orion is told that day.
 12. **The question itself:** with at least 12 new roams and 25 minutes, run the test again on the new roams and publish the result either way.

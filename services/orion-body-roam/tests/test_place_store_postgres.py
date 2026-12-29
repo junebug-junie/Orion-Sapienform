@@ -170,6 +170,7 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
             {"a": T0, "b": T0 + timedelta(seconds=12), "t": json.dumps([[t * 1000, 60, 160, 80, 30, 0] for t in range(13)])})
     use = maps.use()
     assert (round(use.minutes, 2), use.first_look_at) == (0.2, T0)
+    assert round(use.with_a_place * 60) == 9  # four looks, 3 s apart: nothing says how long the last one lasted
 
     keeper = MapKeeper(places=PlaceMemory(), known=False)
     keeper.load(maps.open())
@@ -204,6 +205,7 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
     assert gone[0][0]["free"] == 0.5 and gone[1] == "m" and gone[2] is None
     # The driving time still counts, and nothing brings the place back.
     assert maps.use().minutes == use.minutes
+    assert round(maps.use().with_a_place * 60) == 3  # but the gate can only score what still names a place
     stored = maps.open()
     assert [r.refusal_id for r in stored.refusals] == [refusal] and [p.place_id for p in stored.places] == ["place-b"]
     again = MapKeeper(places=PlaceMemory(), known=False)
@@ -242,10 +244,76 @@ def test_a_refusal_names_its_whole_reach_with_old_looks_too(role_dsn):
             if unlike is None:
                 conn.execute(text("UPDATE body_roam_decision SET look_embedding = NULL, embedding_model = NULL "
                                   "WHERE decision_id = :i"), {"i": f"d{100 + n}"})
+        conn.execute(text("UPDATE body_roam_decision SET map_state = NULL WHERE look_embedding IS NULL"))
+        conn.execute(text("UPDATE body_roam_decision SET map_state = 'ended' WHERE decision_id = 'd101'"))
+    assert maps.holds("big").old_looks == 1  # d100. d101 is a look from after the map's end
     reach = maps.reach("big", at(0.0), "m", 0.25)
     assert (reach.looks_total, reach.looks_caught, reach.caught_by_middle, reach.looks_not_compared) == (10, 6, 3, 2)
     assert (reach.places_total, reach.places_inside, reach.places_inside_looks) == (3, 1, 3)
     assert (round(reach.unlike_median, 3), round(reach.unlike_max, 3)) == (0.1, 0.2)
+    store.close()
+
+
+def test_forgetting_one_place_keeps_every_route_of_the_others(role_dsn):
+    """The routes are worked out again from the stored rows and then replace the stored ones (Orion's question, PR #6030)."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    from app.forgetting import Forgetting
+    from app.map_keeper import MapKeeper, route_rows
+    from app.map_store import MapStore
+    from app.place_store import PlaceStore
+    from orion.embodiment.roam.places import Place, PlaceMemory
+    from orion.schemas.physical_body_roam import BodyPlaceRequestV1
+
+    dsn, admin = role_dsn
+    vec = {"place-a": [1.0, 0.0, 0.0], "place-b": [0.0, 1.0, 0.0], "place-c": [0.0, 0.0, 1.0]}
+    store = PlaceStore(dsn)
+    maps = MapStore(store)
+    assert maps.open() is not None, store.why_down
+    for pid, v in vec.items():
+        store.save_place(Place(pid, T0, T0, 2, None, None, tuple(v), "m"))
+    # r1 passes through a between b and c. r2 never sees a. r3 saw nothing but a, so no look of it names a place later.
+    with admin.begin() as conn:
+        conn.execute(text("DELETE FROM body_roam_decision"))
+        conn.execute(text("DELETE FROM embodied_roam_segment"))
+        for r, seen in (("r1", "bcabc"), ("r2", "bcbc"), ("r3", "aa")):
+            for n, p in enumerate(seen):
+                _decision(conn, n, f"place-{p}", vec=vec[f"place-{p}"], roam=r, id=f"{r}-{n}")
+            conn.execute(text(
+                "INSERT INTO embodied_roam_segment (segment_id, roam_id, lease_id, seq_no, started_by, intent, started_at,"
+                " ended_at, speed_ceiling, trace, events, driven_share, shift_px_total) VALUES (:s, :s, 'w', 0, 'juniper',"
+                " 'look around', :a, :b, 180, CAST(:t AS jsonb), '[]'::jsonb, 1.0, 24.0)"),
+                {"s": r, "a": T0, "b": T0 + timedelta(seconds=15), "t": json.dumps([[t * 1000, 60, 160, 80, 30, 0] for t in range(16)])})
+    keeper = MapKeeper(places=PlaceMemory(), known=False)
+    keeper.load(maps.open())
+    maps.save_routes(route_rows(keeper.routes), replace=True)
+
+    def stored():
+        with admin.connect() as conn:
+            return {tuple(r) for r in conn.execute(text("SELECT from_place, did, to_place, tries FROM body_place_route"))}
+
+    before = stored()
+    others = {r for r in before if "place-a" not in (r[0], r[2])}
+    assert others == {("place-b", "left", "place-c", 4), ("place-c", "left", "place-b", 1)} and others != before
+
+    async def yes(*_):
+        return True
+
+    async def none(*_):
+        return 0
+
+    async def go():
+        f = Forgetting(keeper=keeper, store=maps, picture_there=yes, drop_picture=none, bets=none,
+                       since_roam_s=lambda: 1000.0, db_lock=asyncio.Lock())
+        ask = dict(request_id="q", correlation_id="c", op="forget", target_id="place-a")
+        code = (await f.answer(BodyPlaceRequestV1(**ask))).code
+        return await f.answer(BodyPlaceRequestV1(**ask, code=code))
+
+    keeper.routes.rows.clear()  # what memory held before does not matter
+    assert asyncio.run(go()).done
+    assert stored() == others
     store.close()
 
 

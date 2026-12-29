@@ -68,6 +68,7 @@ class MapUse:
     """What the stored rows say about how much the map has written."""
     minutes: float                     # driving time of the roams that have a look with an embedding
     first_look_at: Optional[datetime]  # None: it never wrote
+    with_a_place: Optional[float] = None  # of the minutes: after a look that still names a place, so the gate can score them
 
 
 @dataclass
@@ -272,10 +273,14 @@ class MapKeeper:
         return self.known and self.state == "writing" and self.rows_lost < ROWS_LOST_MAX
 
     def row_state(self, roam_id: str) -> Optional[str]:
-        """map_state of a decision row. None while the writing is held up: nobody can say how it stands."""
-        if self.trip is None or self.trip.roam_id != roam_id or self.rows_lost >= ROWS_LOST_MAX:
+        """map_state of a decision row. unknown: nobody could say how it stands, or the writing is held up. None: the map
+        is switched off."""
+        if self._read_use is None:
             return None
-        return self.trip.state
+        trip = self.trip
+        if trip is None or trip.roam_id != roam_id or not trip.decided or self.rows_lost >= ROWS_LOST_MAX:
+            return "unknown"
+        return trip.state
 
     def row_landed(self) -> None:
         self.rows_lost = 0
@@ -289,6 +294,7 @@ class MapKeeper:
         used = self.minutes_used if self.use is not None else None
         return {"state": "unknown" if used is None else "ended" if self._over() else "writing",
                 "minutes_used": None if used is None else round(used, 1), "minutes_allowed": round(self.minutes),
+                "minutes_with_a_place": None if self.use is None or self.use.with_a_place is None else round(self.use.with_a_place, 1),
                 "minutes_left": None if used is None else round(max(0.0, self.minutes - used), 1),
                 "ends_at": self.ends_at.isoformat() if self.ends_at else None, "why_unknown": self.why_unknown,
                 "held_up": self.rows_lost >= ROWS_LOST_MAX,

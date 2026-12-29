@@ -64,7 +64,8 @@ counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
 - One bet a look goes to orion-prediction, on the way Kev chose. It is void when the car went another way.
 - The frame is stored for an hour, and for two days once the refusals were checked (`BODY_ROAM_PERCEPT_KEEP_TOKEN`).
 - **It stops by itself** after `BODY_ROAM_MAP_MINUTES` of driving, or 60 days after its first look. The end can come in the
-  middle of a roam. An unread database means no writing. `/health` shows the minutes under `map`, and `held_up` when three
+  middle of a roam. An unread database means no writing. `/health` shows the minutes under `map` (`minutes_with_a_place`: what the gate can
+  score of them, at most), and `held_up` when three
   decision rows in a row did not reach the database: then nothing is written until one does.
 - **The end is told the same day, without a roam** (`app/map_end.py`). Every ten minutes, while no roam runs, the planner
   asks how much the map wrote. At the end orion-prediction stores one row, which the temporal self tells Orion as an
@@ -81,7 +82,12 @@ Until the refusals were read from the database, no look is remembered or describ
 when the database breaks off during a forget: memory stays closed until it was read again.
 
 A refusal goes by likeness. The first call says its reach: looks and other places it covers, how unlike they are, and that
-the cut-off (0.25) is not measured yet. Old looks have no embedding and are counted by the middle of their place.
+the cut-off (0.25) is not measured yet. Old looks have no embedding and are counted by the middle of their place. Until the
+cut-off is measured (`PLACE_DISTANCE_THRESHOLD_MEASURED`), a place with such looks cannot be refused, only forgotten:
+`cut_off_not_measured`, with the reach and without a code.
+
+`picture_key` means that the picture store does not take the planner's key, so a kept picture cannot be deleted, and nothing
+was. `scripts/check_body_roam_ready.py` checks that both services hold the same key.
 
 - A forgotten or refused place leaves one row in `body_place_forgotten`: when, and how much. Never what it was.
 - Taking a refusal back leaves no row. The refusal is deleted, and only the service log says that an `unrefuse` was done.

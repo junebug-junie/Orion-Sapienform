@@ -42,7 +42,12 @@ SEGMENTS_SQL = ("SELECT roam_id, started_at, ended_at, trace, events FROM embodi
 USE_SQL = (
     "SELECT (SELECT coalesce(sum(extract(epoch FROM ended_at - started_at)), 0) / 60.0 FROM embodied_roam_segment "
     "WHERE roam_id IN (SELECT DISTINCT roam_id FROM body_roam_decision WHERE embedding_model IS NOT NULL)) AS minutes, "
-    "(SELECT min(decided_at) FROM body_roam_decision WHERE embedding_model IS NOT NULL) AS first_look_at")
+    "(SELECT min(decided_at) FROM body_roam_decision WHERE embedding_model IS NOT NULL) AS first_look_at, "
+    # What the gate can score, at most: from each look that names a place to the next look of its roam.
+    "(SELECT coalesce(sum(extract(epoch FROM next_at - look_taken_at)), 0) / 60.0 FROM (SELECT place_id, embedding_model, "
+    "look_taken_at, lead(look_taken_at) OVER (PARTITION BY roam_id ORDER BY look_taken_at) AS next_at "
+    "FROM body_roam_decision WHERE look_taken_at IS NOT NULL) l WHERE place_id IS NOT NULL AND embedding_model IS NOT NULL) "
+    "AS with_a_place")
 UPSERT_ROUTE_SQL = (
     "INSERT INTO body_place_route (map_version, from_place, did, did_from, to_place, tries, troubles, seconds_p50, last_at) "
     "VALUES (:map_version, :from_place, :did, :did_from, :to_place, :tries, :troubles, :seconds_p50, :last_at) "
@@ -72,6 +77,7 @@ class PlaceHolds:
     pictures: tuple[str, ...]      # addresses young enough that the picture may still be there
     embedding: Optional[tuple[float, ...]]
     embedding_model: Optional[str]
+    old_looks: int = 0             # from before the map: nothing says how unlike each other they are
 
 
 def _json(v: Any) -> Any:
@@ -136,7 +142,7 @@ class MapStore:
         with self._engine().begin() as conn:
             self._read(conn)
             r = conn.execute(text(USE_SQL)).mappings().one()
-        return MapUse(minutes=float(r["minutes"]), first_look_at=r["first_look_at"])
+        return MapUse(minutes=float(r["minutes"]), first_look_at=r["first_look_at"], with_a_place=float(r["with_a_place"]))
 
     # ------------------------------------------------------------ routes
     def save_routes(self, rows: Sequence[dict[str, Any]], *, replace: bool = False) -> None:
@@ -159,8 +165,8 @@ class MapStore:
             self._read(conn)
             place = conn.execute(text("SELECT first_seen_at, sample_look_sha256, embedding, embedding_model FROM body_place "
                                       "WHERE place_id = :id"), {"id": place_id}).mappings().first()
-            looks = conn.execute(text("SELECT count(*) AS n, min(decided_at) AS since FROM body_roam_decision "
-                                      "WHERE place_id = :id"), {"id": place_id}).mappings().one()
+            looks = conn.execute(text("SELECT count(*) AS n, min(decided_at) AS since, count(*) FILTER (WHERE look_embedding IS NULL "
+                                      "AND map_state IS NULL) AS old FROM body_roam_decision WHERE place_id = :id"), {"id": place_id}).mappings().one()
             routes = conn.execute(text("SELECT count(*) FROM body_place_route WHERE from_place = :id OR to_place = :id"),
                                   {"id": place_id}).scalar_one()
             shas = [r[0] for r in conn.execute(text(
@@ -174,7 +180,7 @@ class MapStore:
                     default=None)
         return PlaceHolds(looks=int(looks["n"]), routes=int(routes), since=since, pictures=tuple(shas),
                           embedding=tuple(float(x) for x in _json(place["embedding"])) if place is not None else None,
-                          embedding_model=place["embedding_model"] if place is not None else None)
+                          embedding_model=place["embedding_model"] if place is not None else None, old_looks=int(looks["old"]))
 
     def reach(self, place_id: str, embedding: Sequence[float], model: str, threshold: float) -> BodyPlaceReachV1:
         """What a refusal of this embedding would cover. An old look has no embedding of its own: the middle of its

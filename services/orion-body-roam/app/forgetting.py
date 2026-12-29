@@ -3,8 +3,11 @@
 Spec: docs/superpowers/specs/2026-12-29-body-house-map-design.md, part 8. Two steps. A request without a code changes
 nothing: it says what would go and gives a code. The same request with that code does it. There is no undo.
 
+A refusal goes by likeness. A place with looks from before the map cannot be refused until the cut-off was measured: those
+looks kept no numbers, so nobody can say what the refusal would mean (Orion, 2026-12-29). It can be forgotten.
+
 Order: memory closes first, so that a roam that starts now remembers nothing. Then the pictures and the bets go, in
-their own services, then one database transaction, then memory reads the database again and opens. A failure on the way
+their own services (the pictures while the database still knows their addresses), then one database transaction, then memory reads the database again and opens. A failure on the way
 answers not_finished and keeps the code, so the same request can finish the job. Nothing is said to be gone that is not.
 Something of the place can still arrive while it goes: a look sql-writer stored late, or a stretch the Pi sent again. The
 steps that are still open are dropped first, so a late stretch makes no route. A late look found after the deletion is
@@ -25,6 +28,7 @@ from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from orion.schemas.physical_body_roam import BodyPlaceReplyV1, BodyPlaceRequestV1
 
+from app.clients import PictureKeyError
 from app.map_keeper import MapKeeper, route_rows
 from app.map_store import MapStore
 
@@ -49,6 +53,9 @@ class _Offer:
     refusal_id: Optional[str] = None  # chosen here, so that a refusal whose commit was not confirmed can be looked up
     tried: bool = False               # its write was sent to the database
     went: bool = False                # and it happened. A later try only takes away what came after it
+    dropped: set[str] = field(default_factory=set)  # pictures deleted, over all tries
+    bets: int = 0                                   # bets deleted, over all tries
+    noted: int = 0                                  # of the pictures: already in a stored receipt
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,7 @@ class Forgetting:
                  since_roam_s: Callable[[], Optional[float]], db_lock: asyncio.Lock,
                  still_storing: Callable[[], bool] = lambda: False,
                  lost_pictures: Callable[[str], Iterable[str]] = lambda _place: (),
+                 has_picture_key: Callable[[], bool] = lambda: True,
                  mono: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         """since_roam_s: None while a roam runs, else the seconds since one was last seen. still_storing: something a
@@ -71,7 +79,7 @@ class Forgetting:
         self.keeper, self.store = keeper, store
         self._picture_there, self._drop_picture, self._bets = picture_there, drop_picture, bets
         self._since_roam_s, self._mono, self._db, self._sleep = since_roam_s, mono, db_lock, sleep
-        self._still_storing, self._lost_pictures = still_storing, lost_pictures
+        self._still_storing, self._lost_pictures, self._has_picture_key = still_storing, lost_pictures, has_picture_key
         self._offers: dict[tuple[str, str], _Offer] = {}
         self._one_at_a_time = asyncio.Lock()
         self._closed: Optional[_Closed] = None
@@ -114,6 +122,9 @@ class Forgetting:
                     said = await (self._ask_unrefuse(req) if req.op == "unrefuse" else self._ask(req))
                 else:
                     said = await (self._unrefuse(req, offer) if req.op == "unrefuse" else self._forget(req, offer))
+            except PictureKeyError:
+                logger.warning("body_place_picture_key op=%s step=%s", req.op, "do" if req.code else "ask")
+                return reply(ok=False, reason="picture_key")
             except Exception as exc:  # noqa: BLE001 - said in the answer. The place's id stays out of the log
                 logger.warning("body_place_not_finished op=%s step=%s err=%s", req.op, "do" if req.code else "ask",
                                type(exc).__name__)
@@ -145,13 +156,18 @@ class Forgetting:
         holds = await asyncio.to_thread(self.store.holds, req.target_id)
         if holds is None or (req.op == "refuse" and holds.embedding is None):
             return {"ok": False, "reason": "unknown_place"}
+        if req.op == "refuse":
+            reach = await asyncio.to_thread(self.store.reach, req.target_id, holds.embedding, holds.embedding_model,
+                                            self.keeper.places.threshold)
+            if holds.old_looks and not reach.cut_off_measured:
+                return {"ok": False, "reason": "cut_off_not_measured", "looks": holds.looks, "reach": reach}
         kept = await self._kept(req.target_id, holds.pictures)
+        if kept and not self._has_picture_key():
+            raise PictureKeyError("no key for the picture store")
         said: dict[str, Any] = {"ok": True, "looks": holds.looks, "routes": holds.routes, "pictures": len(kept),
                                 "since": holds.since, "bets": await self._bets(req.target_id, True)}
         if req.op == "refuse":
-            said["reach"] = await asyncio.to_thread(
-                self.store.reach, req.target_id, holds.embedding, holds.embedding_model,
-                self.keeper.places.threshold)
+            said["reach"] = reach
         return said
 
     # ------------------------------------------------------------ the second call
@@ -183,18 +199,28 @@ class Forgetting:
         if refuses and not offer.went and holds.embedding is None:
             return {"ok": False, "reason": "unknown_place"}
         kept = await self._kept(place, holds.pictures)
+
+        async def drop(sha: str) -> None:
+            await self._drop_picture(sha)
+            offer.dropped.add(sha)
+
         try:
             async with self._db:
                 # Side by side: the verb waits 45 s for the answer, and a big place has many pictures.
-                await asyncio.gather(*(self._drop_picture(sha) for sha in kept))
-                bets = await self._bets(place, False)
+                # Every one is tried before the first failure is raised, so that what went is counted.
+                failed = [e for e in await asyncio.gather(*(drop(sha) for sha in kept), return_exceptions=True) if e is not None]
+                if failed:
+                    raise failed[0]
+                offer.bets += await self._bets(place, False)
                 refuse = (holds.embedding, holds.embedding_model) if refuses and not offer.went else None
                 self._closed, offer.tried = _Closed(place), True
                 looks, routes, _ = await asyncio.to_thread(
-                    lambda: self.store.forget(place, pictures=len(kept), refuse=refuse, refusal_id=offer.refusal_id))
+                    lambda: self.store.forget(place, pictures=len(offer.dropped) - offer.noted, refuse=refuse,
+                                              refusal_id=offer.refusal_id))
+                offer.noted = len(offer.dropped)
             if not offer.went:
                 offer.went = True
-                offer.said.update(looks=looks, routes=routes, pictures=len(kept), bets=bets, since=holds.since)
+                offer.said.update(looks=looks, routes=routes, pictures=len(offer.dropped), bets=offer.bets, since=holds.since)
                 done.update(offer.said)
         except Exception:
             if self._closed is None:

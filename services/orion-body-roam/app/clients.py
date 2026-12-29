@@ -26,6 +26,10 @@ class StageError(Exception):
     """One stage of a plan step failed. The message is for the log."""
 
 
+class PictureKeyError(StageError):
+    """The planner has no key for the picture store, or the store did not take it. No picture can be deleted."""
+
+
 @dataclass(frozen=True)
 class Frame:
     jpeg: bytes
@@ -229,15 +233,20 @@ class Clients:
             raise StageError("percept: BODY_ROAM_PERCEPT_KEEP_TOKEN is empty, the picture goes after an hour")
         await self.store_percept(jpeg, keep=True)
 
+    def has_picture_key(self) -> bool:
+        return bool(self.s.percept_keep_token)
+
     async def drop_percept(self, sha: str) -> None:
         """Delete one picture now. No error: it is gone."""
-        if not self.s.percept_keep_token:
-            raise StageError("percept: BODY_ROAM_PERCEPT_KEEP_TOKEN is empty, nothing can be deleted")
+        if not self.has_picture_key():
+            raise PictureKeyError("percept: BODY_ROAM_PERCEPT_KEEP_TOKEN is empty, nothing can be deleted")
         try:
             r = await self.http.delete(f"{self.s.percept_store_url.rstrip('/')}/{sha}",
                                        headers=self._percept_headers(keep_key=True), timeout=self.s.vision_timeout_s)
         except httpx.HTTPError as exc:
             raise StageError(f"percept delete: {type(exc).__name__}") from exc
+        if r.status_code in (401, 403):
+            raise PictureKeyError(f"percept delete: status {r.status_code}, the store did not take the key")
         if r.status_code >= 400:
             raise StageError(f"percept delete: status {r.status_code}")
 

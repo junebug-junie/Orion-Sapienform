@@ -123,6 +123,29 @@ def map_readers(run: Callable[[list[str]], str] = _run) -> list[Line]:
     return lines
 
 
+# The planner's key for the picture store, under its name in each container. Without the same key in both, no picture can
+# be deleted, so no place with a kept picture can be forgotten.
+PICTURE_KEY = {"orion-athena-body-roam": "BODY_ROAM_PERCEPT_KEEP_TOKEN", "orion-athena-percept-store": "PERCEPT_KEEP_LONG_TOKEN"}
+
+
+def picture_key(run: Callable[[list[str]], str] = _run) -> Line:
+    """Never prints the key: the containers answer with a hash, and that is not printed either."""
+    seen: dict[str, str] = {}
+    for name, key in PICTURE_KEY.items():
+        ask = (f"import hashlib, os; k = os.environ.get('{key}', '').strip(); "
+               "print(hashlib.sha256(k.encode()).hexdigest() if k else 'empty')")
+        try:
+            seen[name] = (run(["docker", "exec", name, "python3", "-c", ask]).split() or ["empty"])[-1]
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            return None, f"picture key: {name} not read: {exc}"
+    empty = [f"{PICTURE_KEY[n]} in {n}" for n, h in seen.items() if h == "empty"]
+    if empty:
+        return False, f"picture key not set: {', '.join(empty)}. No picture can be deleted"
+    same = len(set(seen.values())) == 1
+    return same, "picture key: the planner and the store hold the same one" if same else (
+        "picture key: the planner and the store hold different ones. No picture can be deleted")
+
+
 def sensors(run: Callable[[list[str]], str] = _run) -> list[Line]:
     sql = ("SELECT json_build_object('column', count(*) > 0, 'orion', coalesce(bool_or("
            "has_column_privilege('orion_readonly', attrelid, attnum, 'SELECT')), false)) FROM pg_attribute "
@@ -225,4 +248,4 @@ def verdict(lines: list[Line], what: str = "mind side") -> int:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--sensors"]:
         raise SystemExit(verdict(sensors(), "the car may send its sensors"))
-    raise SystemExit(verdict([*database(), stop(), readers(), *map_readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))
+    raise SystemExit(verdict([*database(), stop(), readers(), *map_readers(), picture_key(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))

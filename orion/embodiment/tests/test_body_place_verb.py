@@ -131,6 +131,17 @@ def test_refuse_says_how_much_it_would_catch_and_that_one_embedding_stays():
     assert "could not be counted" in unknown and "None" not in unknown
 
 
+def test_a_place_from_before_the_map_is_not_refused_yet_and_the_answer_says_why_and_how_far_it_would_reach():
+    old = dict(looks_total=157, looks_caught=136, caught_by_middle=136, places_total=16, places_inside=7,
+               places_inside_looks=54, cut_off=0.25)
+    got = run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, ok=False, reason="cut_off_not_measured", looks=82, reach=old)]))
+    assert (got["status"], got["why_code"], got["code"]) == ("refused", "cut_off_not_measured", None)
+    for words in ("Nothing changed, and there is no code", "You can forget it now", "would catch 136 of all 157 stored looks"):
+        assert words in text(got), words
+    got = run({**ASK, "code": "c1"}, Bus(lambda r: [reply_to(r, ok=False, reason="picture_key")]))
+    assert got["status"] == "refused" and "removed nothing" in text(got) and "BODY_ROAM_PERCEPT_KEEP_TOKEN" in text(got)
+
+
 def test_unrefuse_talks_about_the_refusal_only():
     said = text(run({"op": "unrefuse", "target_id": "refusal-1"}, Bus(lambda r: [reply_to(r, code="c1")])))
     assert "delete refusal refusal-1" in said and "unknown number" not in said and "does not come back" in said

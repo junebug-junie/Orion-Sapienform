@@ -148,7 +148,8 @@ async def lifespan(app: FastAPI):
     service.forgetting = Forgetting(keeper=keeper, store=map_store, picture_there=clients.percept_there,
                                     drop_picture=clients.drop_percept, bets=clients.forget_bets,
                                     since_roam_s=service.since_roam_s, db_lock=map_lock,
-                                    still_storing=service.still_storing, lost_pictures=service.lost_pictures)
+                                    still_storing=service.still_storing, lost_pictures=service.lost_pictures,
+                                    has_picture_key=clients.has_picture_key)
 
     # One listener for all channels. It also sends the service heartbeat.
     hunter = Hunter(_chassis_config(), handler=service.on_envelope, patterns=[STATUS_CHANNEL, SEGMENT_CHANNEL, PLACE_REQUEST_CHANNEL])

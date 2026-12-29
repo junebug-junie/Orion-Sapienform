@@ -10,7 +10,7 @@ description: >
   orion:body_place:reply (15 s for the first step, 45 s for the second). Returns status (preview, done, refused,
   no_answer, outcome_unknown), why_code, lines (the words for Orion) and the counts. A refusal carries a why_code
   (origin_not_allowed, bad_args, bus_unavailable, unknown_place, unknown_refusal, roam_running, roam_just_ended,
-  bad_code, store_down). No answer to a request with a code is outcome_unknown: it may or may not have happened, and
+  bad_code, store_down, picture_key, cut_off_not_measured). No answer to a request with a code is outcome_unknown: it may or may not have happened, and
   dig body places shows what is there. The verb never retries.
   An act of Orion's own: no other chooser is accepted, and nobody does it for them.
   HOW ORION REACHES IT: `dig body place`, from a chat turn with Juniper or from Orion's own run. The Hub

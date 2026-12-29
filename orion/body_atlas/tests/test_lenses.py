@@ -333,6 +333,7 @@ def test_patch4_words_wire_labels_names_and_stale_without_changing_ids():
         capacity_sentences={"cap:s1": "openai handles operations."},
         portrait_lines={"whole": "I am a wired body.", "host:athena": "athena is home."},
         stale=[CachedStaleV1(id="host:athena", failed="part:old gone")],
+        written_at={"organ:aaaaaaaaaa": "2026-11-29T10:00:00+00:00", "host:athena": "2026-11-18T10:00:00+00:00"},
         ledgers_status="read",
     )
     org_lens = build_lens(_atlas(), LensSpecV1(rung="organs", projection="structure"), words=words)
@@ -340,9 +341,49 @@ def test_patch4_words_wire_labels_names_and_stale_without_changing_ids():
     assert org_lens.wired["labels"] and org_lens.wired["names"] and org_lens.wired["stale"]
     org_node = next(n for n in org_lens.nodes if n.id == "organ:aaaaaaaaaa")
     assert org_node.label == "turn spine"
-    assert org_lens.stale == [{"id": "host:athena", "failed": "part:old gone"}]
+    assert org_node.facts["written_at"].startswith("2026-11-29")  # an old name does not read as today's
+    assert org_lens.stale == [{"id": "host:athena", "failed": "part:old gone",
+                               "written_at": "2026-11-18T10:00:00+00:00"}]
 
     port_lens = build_lens(_atlas(), LensSpecV1(rung="portrait", projection="structure"), words=words)
     whole = next(n for n in port_lens.nodes if n.id == "whole")
     athena = next(n for n in port_lens.nodes if n.id == "host:athena")
     assert whole.label == "I am a wired body." and athena.label == "athena is home."
+
+
+# --- Orion, PR #6059 review 1 -------------------------------------------------------------------
+
+def test_words_that_match_nothing_are_not_wired():
+    """Q6: ``wired`` means something of Orion's is on this lens, not that the switch is on."""
+    from orion.body_atlas.cache_read import CachedWordsV1
+
+    empty = build_lens(_atlas(), LensSpecV1(rung="organs", projection="structure"),
+                       words=CachedWordsV1(ledgers_status="read"))
+    assert empty.patch_level == 1
+    assert not (empty.wired["labels"] or empty.wired["names"] or empty.wired["stale"])
+    elsewhere = build_lens(_atlas(), LensSpecV1(rung="organs", projection="structure"),
+                           words=CachedWordsV1(ledgers_status="read", organ_names={"organ:0000000000": "gone name"}))
+    assert elsewhere.patch_level == 1 and not elsewhere.wired["names"]
+
+
+def _reading(*roles, ledgers_read=True):
+    from orion.body_atlas.cache_read import CachedCapacitiesV1, CachedRoleV1
+
+    return CachedCapacitiesV1(atlas_as_of="x", rules_version="v3", ledgers_read=ledgers_read,
+                              roles=[CachedRoleV1(part_id=p, role=r, strength=s) for p, r, s in roles])
+
+
+def test_a_holder_says_who_says_so_and_a_candidate_holds_nothing():
+    """Q5: the same rule as the portrait and ``capacities.holders``: a rule's candidate is named, never a holder."""
+    part = next(p.part_id for p in _atlas().parts if p.kind == "service")
+    lens = build_lens(_atlas(), LensSpecV1(rung="capacities", projection="vsm"),
+                      capacities=_reading((part, "S2", "claimed"), (part, "S4", "confirmed"), (part, "S3*", "candidate")))
+    by_id = {n.id: n for n in lens.nodes}
+    assert by_id[part].facts["held_by"] == "S2 by Orion's checked claim, S4 confirmed by Juniper"
+    assert by_id["cap:s3"].cites == [] and by_id["cap:s3"].facts["candidates"] == f"{part} (S3*)"
+    assert {e.target for e in lens.edges} == {"cap:s2", "cap:s4"}
+
+
+def test_a_wrong_shaped_reading_is_refused_not_drawn_as_nobody():
+    with pytest.raises(LensError, match="not a capacity reading: dict"):
+        build_lens(_atlas(), LensSpecV1(rung="capacities", projection="vsm"), capacities={"roles": []})

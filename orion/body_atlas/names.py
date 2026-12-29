@@ -134,6 +134,11 @@ def apply_names(atlas: BodyAtlasV1, records: list[OrganNameV1]) -> BodyAtlasV1:
     return out
 
 
+def named_since(atlas: BodyAtlasV1, records: list[OrganNameV1]) -> dict[str, str]:
+    """organ id -> when Orion wrote the name that organ wears (``named_at`` of the record ``apply_names`` uses)."""
+    return {oid: rec.named_at for oid, (rec, _) in _assign(atlas, records).items()}
+
+
 def find_organ(atlas: BodyAtlasV1, ref: str) -> OrganV1:
     ref = ref.strip()
     key = ref if ref.startswith("organ:") else f"organ:{ref}"

@@ -229,7 +229,7 @@ def test_reuse_parses_once_and_sees_the_next_publish(tmp_path: Path, monkeypatch
     monkeypatch.setattr(CR, "_validate", lambda raw: calls.append(1) or real(raw))
     first = CR.read_cache_why(target, reuse=True)
     assert CR.read_cache_why(target, reuse=True).cache is first.cache and len(calls) == 1
-    C.write_cache(_atlas("2026-12-27T06:00:00+00:00"), target, snapshots=[])
+    C.write_cache(_atlas("2026-12-27T06:00:00+00:00"), target, snapshots=[], include_words=False)
     assert CR.read_cache_why(target, reuse=True).cache.atlas_as_of == "2026-12-27T06:00:00+00:00"
     assert len(calls) == 2
 
@@ -406,3 +406,65 @@ def test_patch4_include_words_reads_checked_ledgers_without_because_or_hops(tmp_
     # Daily archive stays structure-only (words=None)
     day_cache, why = CR.read_archive_day(target, "2026-12-26")
     assert why == "" and day_cache is not None and day_cache.words is None
+
+
+# --- Orion, PR #6059 review 1 -------------------------------------------------------------------
+
+def _word_ledgers(tmp_path: Path) -> Path:
+    self_dir = _ledgers(tmp_path)
+    (self_dir / "organ_names.jsonl").write_text(json.dumps({
+        "organ_id": "organ:1111111111", "members": ["part:svc-a", "part:svc-b"], "name": "turn spine",
+        "because": "x", "cites": ["svc-a"], "named_at": "2026-11-29T00:00:00+00:00", "dig": "d"}) + "\n")
+    (self_dir / "capacities.jsonl").write_text(json.dumps({
+        "cap_id": "cap:s1", "sentence": "a sentence of mine.", "because": "x", "cites": ["left-long-ago"],
+        "at": "2026-11-17T00:00:00+00:00", "dig": "d"}) + "\n")
+    return self_dir
+
+
+def test_words_do_not_flicker_with_the_writer(tmp_path: Path):
+    """Q1: the ticker owns the switch; a writer that says nothing about words follows the file."""
+    self_dir = _word_ledgers(tmp_path)
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+
+    def dig() -> CR.BodyLensCacheV1:
+        return C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, writer="dig reminisce")
+
+    assert dig().words is None  # nothing on disk yet: the ticker decides, not dig
+    C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, include_words=True)
+    assert dig().words.organ_names == {"organ:1111111111": "turn spine"}
+    C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, include_words=False)
+    assert dig().words is None  # and the switch stays off
+
+
+def test_a_failed_rebuild_with_the_switch_off_drops_the_words(tmp_path: Path):
+    """Q10: ``BODY_LENS_INCLUDE_WORDS=false`` takes the words down even when the live atlas cannot be built."""
+    self_dir = _word_ledgers(tmp_path)
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, include_words=True)
+    assert C.write_unread_receipt("timeout", target, include_words=True).words is not None
+    receipt = C.write_unread_receipt("timeout", target, include_words=False)
+    assert receipt.words is None and receipt.atlas is not None
+    assert "turn spine" not in target.read_text()
+
+
+def test_every_published_word_has_its_date_and_a_stale_line_gives_the_reason_only(tmp_path: Path):
+    """Q7 and Q8."""
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    words = C.write_cache(_atlas(), target, self_dir=_word_ledgers(tmp_path), now_root=tmp_path,
+                          include_words=True).words
+    assert words.written_at == {"organ:1111111111": "2026-11-29T00:00:00+00:00",
+                                "cap:s1": "2026-11-17T00:00:00+00:00"}
+    assert words.capacity_sentences["cap:s1"] == "a sentence of mine."
+    (stale,) = words.stale
+    assert stale.id == "cap:s1" and stale.failed == "left-long-ago no longer holds S1"
+
+
+def test_a_confirmation_outranks_the_rules_candidate_for_the_same_job():
+    """Q5: the merge kept the first row, so Juniper's yes on a candidate was published as a bare candidate."""
+    from orion.body_atlas.capacities import RoleEvidenceV1, read_capacities
+
+    row = {"part_id": "part:svc-a", "role": "S3*"}
+    reading = read_capacities(_atlas()).model_copy(update={
+        "roles": [RoleEvidenceV1(**row, rule="R-census-reader", strength="candidate")],
+        "confirmed": [RoleEvidenceV1(**row, rule="confirmed", strength="confirmed")]})
+    assert [r.strength for r in C.strip_capacities(reading).roles] == ["confirmed"]

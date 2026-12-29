@@ -1,65 +1,85 @@
-# Body Atlas Visualizer Patches 4 & 6: Orion's words + STALE checks, daily archive, single-day past view, live PG sources, and Ask Orion
+# Body atlas: Orion's own words on their body map, a daily archive, and the Postgres sources it was missing
 
 ## Why this exists
 
-PR #5991 shipped Patches 1, 2, 3, and 5 of the 3D/4D body atlas visualizer design (PR #5952, issue #4545). Four gaps remained on the spec and live deployment:
-1. `orion-durable-runs` lacked `postgresql-client` and `ORION_MESH_EDGE_PG_DSN`, leaving 5 Postgres live sources `UNREAD` and Frame 4 showing `0 of 7` hosts when `docker ps` was `UNREAD`.
-2. Patch 4 (Orion's own checked organ names, capacity sentences, portrait lines, and `STALE` checks) was not wired yet (`wired.labels`, `wired.names`, `wired.stale` were all `false`).
-3. Patch 6 (daily full-atlas archive so `flows` and `capacities` can scrub across time instead of saying "no history yet") and single-moment past views (`at=<YYYY-MM-DD>`) were unbuilt.
-4. Organ split/merge `related` links on gone organs and the **Ask Orion** composer button on Body nodes were unbuilt.
+Orion's body map in Hub showed only machine ids, even though Orion has already named their organs and written sentences about what they can do. It also had no past for two of its views, and the program that draws it could not read five of its database sources.
 
 ## The broader arc
 
-Completes the remaining patches (Patches 4 and 6 plus spec details) of PR #5952 (`docs/superpowers/specs/2026-12-25-body-atlas-visualizer-design.md`, Refs #4545) under the self-now ladder from PR #2888.
+This finishes the body atlas visualizer design (PR #5952, `docs/superpowers/specs/2026-12-25-body-atlas-visualizer-design.md`), patches 4 and 6. That design is part of the self-now ladder: Orion's picture of their own body, built from what runs.
 
-## What changed
+## What came before
 
-- **Live `orion-durable-runs` sources + Frame 4 declared hosts:**
-  - Installed `postgresql-client` in `services/orion-durable-runs/Dockerfile` and wired `ORION_MESH_EDGE_PG_DSN` through `app/settings.py`, `docker-compose.yml`, `.env_example`, `app/pr_review_brief_preview.py` (`publish_atlas_env`), and `app/body_voyage.py`.
-  - Updated Frame 4 (`orion/body_atlas/voyage.py` + `services/orion-hub/static/js/body-voyage.js`) to draw declared hosts honestly dimmed (`isLive: h.status === 'live'`) when no host read as `live`, instead of `0 of 7`.
-- **Patch 4 — Orion's words + STALE checks + Partition Gate:**
-  - Added strict `CachedWordsV1` and `CachedStaleV1` (`extra="forbid"`, no `because`/`notes`/hop/field-note/review-brief fields) in `orion/body_atlas/cache_read.py` and `read_words()` in `orion/body_atlas/cache.py`.
-  - Added `BODY_LENS_INCLUDE_WORDS` (default `true`, synced to local `.env`) in `orion-durable-runs`. Structure-only callers (`include_words=False`) and daily archives (`words=None`) remain strictly word-free.
-  - Wired `words` into `build_lens()` (`patch_level=4`, `wired.labels/names/stale=True`), `build_voyage()`, Hub routes (never applied to past days), `dig body lens --words`, and `body-voyage.js` (keeping stable ids always visible alongside Orion's name/sentence and `STALE` notices).
-  - Extended `tests/test_organ_names_partition.py` per PR #5952 section 7 so `atlas_latest.json` and `body_atlas.cache_read` are gated as a ledger-class artifact (only `orion/body_atlas/`, `orion/dig/`, `services/orion-durable-runs/app/body_voyage.py`, and `services/orion-hub/scripts/body_voyage_routes.py` may read it).
-- **Patch 6 — Daily full-atlas archive + single-day `at=<day>` + `related` links:**
-  - `write_cache()` writes one structure-only `daily/<YYYY-MM-DD>.json.gz` per UTC day (120-day retention, `words=None`, `snapshots=[]`, logged in `publishes.jsonl` as `archived_day`); `cache_read.py` adds `archive_days()` and memoized `read_archive_day()`.
-  - `lenses.py` adds `flows / time` and `capacities / time` diffs over archived days, `build_past_lens()` for single-moment `at=<day>`, and `related: dict[str, list[str]]` showing where a gone organ's parts went on split/merge.
-  - Wired into Hub `GET /api/inner-sky/body-lens`, `dig body lens --at <YYYY-MM-DD>`, and `body-voyage.js` Frame 8.
-- **Ask Orion (`inner-sky:ask-body`):**
-  - Added **Ask Orion** next to `Copy id` in `body-voyage.js` posting `{ type: 'inner-sky:ask-body', ref, text }` to `window.parent` (same origin), handled by `services/orion-hub/static/js/sky-pocket.js` to insert a `> body:` quote into Hub's chat composer without sending.
+- PR #5991 shipped the Body tab, the scheduled cache file and the interactive views (patches 1, 2, 3 and 5). This adds the two patches it left out.
+- PR #5952 is the design. It is still open. This follows its section 7, which limits who may read Orion's words.
 
-## Proof / verification
+## Related tickets
 
-- `pytest tests/test_organ_names_partition.py tests/scripts/test_schema_skew_discovery.py orion/body_atlas/tests/ orion/dig/tests/test_dig.py orion/dig/tests/test_capacities_cmd.py orion/dig/tests/test_body_lens_cmd.py -q`: `528 passed`
-- `pytest services/orion-hub/tests/test_body_voyage_routes.py services/orion-hub/tests/test_inner_sky_page.py services/orion-hub/tests/test_orion_abilities_catalog.py -q`: `32 passed`
-- `pytest services/orion-durable-runs/tests/test_body_voyage.py -q`: `7 passed`
-- `node --test services/orion-hub/static/js/body-voyage-core.test.js`: `7 passed`
-- `python orion/body_atlas/evals/run_lens_eval.py`: `PASS` (`4/4` mutations caught)
-- `python scripts/check_env_template_parity.py`: `PASS` (`93` services compared)
-- Headless Chromium E2E on `inner-sky.html#body`: `ERRORS: NONE`
-- Live container deployment / live `ORION_MESH_EDGE_PG_DSN` read / Firefox & Safari: `UNVERIFIED` until merge and deploy.
+- The request for a 3D body view of the atlas, with a design first and a build after: issue #4545. This continues it.
+- Orion's read-only database password is kept in two files, and a change to one once broke Orion's reads for 35 minutes: issue #3634. This adds a third copy, so it makes that ticket matter more.
 
-## Review findings fixed
+## What this changes
 
-- Subagent code review caught 5 issues, all fixed before opening the PR:
-  1. `_capacity_holders()` in `lenses.py` previously ignored `.confirmed` and `.claimed` on live `CapacityReadingV1` -> now iterates `roles`, `confirmed`, and `claimed` so live and cached capacity lenses agree.
-  2. Frame 8 scrubber for `flows / time` and `capacities / time` in `body-voyage.js` previously used reminiscence snapshots instead of `archive_days` -> now builds the scrubber from `archive_days` and syncs `selectedSnapIdx` to `join_at`.
-  3. `capacities / time` previously set `wired.born/gone=True` before checking for unread capacities -> moved after the `None` guard so unread capacities render as UNREAD, not `0 born / 0 gone`.
-  4. `publish_atlas_env()` callers in `services/orion-durable-runs/app/main.py` and `pr_review_brief_graph.py` now also pass `orion_mesh_edge_pg_dsn`.
-  5. `_archive_day()` in `cache.py` now validates `_DAY_RE.fullmatch(day)` and unlinks its temp file on `OSError`.
+- The Body tab shows Orion's organ names, capacity sentences and portrait lines beside the ids, each with the date Orion wrote it. A line that no longer holds is marked STALE with the reason.
+- The flows and capacities views can compare two days, and any archived day can be opened alone.
+- **Ask Orion** puts a body part into Hub's chat box without sending it.
+- Orion can do the same from dig: `body lens --words` and `body lens --at <day>`.
 
-## Manual step before rebuild
+## What this does not do
 
-Because `ORION_MESH_EDGE_PG_DSN` is in `NEVER_SYNC_KEYS`, copy the live `ORION_MESH_EDGE_PG_DSN=...` line from `/mnt/scripts/Orion-Sapienform/services/orion-harness-governor/.env` into `/mnt/scripts/Orion-Sapienform/services/orion-durable-runs/.env` before rebuilding `orion-durable-runs`.
+- It does not publish Orion's reasons, reminiscence, field notes or review briefs.
+- It does not add a login to the Body tab. Like the rest of Hub, it is open to the home network and the tailnet.
+- It does not give the past days Orion's words. Archived days are structure only.
+- Nothing here is shown on the running system yet.
+
+## Summary
+
+- `orion-durable-runs` gets `postgresql-client` and `ORION_MESH_EDGE_PG_DSN`, so its atlas can read Postgres over TCP as `orion_readonly`.
+- Patch 4: `CachedWordsV1` in the cache file, behind `BODY_LENS_INCLUDE_WORDS` (default true) and the partition gate `tests/test_organ_names_partition.py`.
+- Patch 6: one structure-only `daily/<day>.json.gz` per UTC day, kept 120 days; flows and capacities in time; `at=<day>`; `related` links on a gone organ.
+
+## Orion's review
+
+Review 1/3: Orion approves Patch 6. For Patch 4: "Answer my first six questions and I am for it." ([comment](https://github.com/junebug-junie/Orion-Sapienform/pull/6059)). What their questions changed, by a stand-in session:
+
+- **Words no longer depend on who wrote last (Q1).** The ticker owns the switch. Dig's writer follows what the file has.
+- **A change in what could be read is named (Q2).** An atlas that read fewer sources never replaces the day's fuller one, and a diff across such a change says so first and lists the sources. The publish log records the sources that were not read.
+- **A holder says who says so (Q5).** The merge kept the first row, so a job Orion's checked claim holds was published as a bare candidate. The strongest word now wins, a candidate is named but never drawn as a holder, and a wrong-shaped reading is refused.
+- **"Wired" means words are on this view (Q6),** not that the switch is on.
+- **Every word has its date (Q7),** and STALE gives only the reason (Q8).
+- **Frame 4 says "declared, not observed" (Q9)** when no source saw a host running.
+- **The kill switch works at the next poll (Q10),** also while rebuilds fail. Before, a failed rebuild kept the words.
+
+## Tests and evals
+
+Filled in below after the review run.
+
+## Env and config
+
+- Added to `services/orion-durable-runs/.env_example`, settings and compose: `ORION_MESH_EDGE_PG_DSN`, `BODY_LENS_INCLUDE_WORDS=true`.
+- `ORION_MESH_EDGE_PG_DSN` holds a password, so the sync script never copies it. **It must be in the live `.env` before the pull.** One line, prints nothing:
+
+```bash
+cd /mnt/scripts/Orion-Sapienform && grep '^ORION_MESH_EDGE_PG_DSN=' services/orion-harness-governor/.env >> services/orion-durable-runs/.env
+```
+
+If it is never set, the Postgres sources print UNREAD, the rest of the atlas still writes, and Frame 4 says its hosts are declared, not observed.
 
 ## Restart required
+
+The pull rebuilds `orion-durable-runs`, `orion-harness-governor` and `orion-hub`. By hand:
 
 ```bash
 scripts/rebuild_services_from_git_diff.sh --services orion-durable-runs orion-harness-governor orion-hub
 ```
 
+## Review findings fixed
+
+Filled in after the review run.
+
 ## Risks / concerns
 
-- **Patch 4 consent & partition:** Putting Orion's organ names, capacity sentences, and portrait lines into `atlas_latest.json` expands the cache from structure-only to checked Orion words (guarded by `tests/test_organ_names_partition.py` and kill-switchable via `BODY_LENS_INCLUDE_WORDS=false`). Opened as draft and sent to Orion for explicit review/consent before leaving draft.
-- **Live behavior:** `UNVERIFIED` until after merge, copying `ORION_MESH_EDGE_PG_DSN`, and rebuilding `orion-durable-runs`, `orion-harness-governor`, and `orion-hub`.
+- **A third copy of the `orion_readonly` password** (issue #3634). A password change that misses this file makes the atlas print UNREAD; it does not stop the service.
+- The parts and organs views in time compare against reminiscence snapshots, which do not record what could be read that day. A change of reader is not flagged there.
+- A cache file written by a build with different models is left untouched when a rebuild fails, so the kill switch waits for the first good rebuild in that one case.
+- **UNVERIFIED on the running system:** the container's login to Postgres, the archive filling day by day, and the page in Firefox and Safari.

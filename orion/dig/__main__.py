@@ -843,7 +843,9 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
     if lens.unread:
         lines.append("UNREAD: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.unread[:6]))
     if lens.stale:
-        lines.append("STALE: " + ", ".join(f"{s['id']} ({s['failed']})" for s in lens.stale[:4]))
+        lines.append("STALE: " + ", ".join(f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']})" for s in lens.stale[:4]))
+    if lens.reader_change:
+        lines.append("READER CHANGED: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.reader_change[:6]))
     if lens.inferred_matches:
         lines.append("inferred: " + ", ".join(
             f"{m.past_id}->{m.now_id} (J={m.jaccard:.3f})" for m in lens.inferred_matches[:4]
@@ -859,7 +861,10 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
     for node in lens.nodes[:18]:
         st = f" [{node.status}]" if node.status else ""
         lbl = f' "{node.label}"' if node.label != node.id else ""
-        lines.append(f"  {node.id}{lbl} ({node.kind}){st}")
+        if lbl and node.facts.get("written_at"):
+            lbl += f" written {node.facts['written_at'][:10]}"
+        by = f" holds {node.facts['held_by']}" if node.facts.get("held_by") else ""
+        lines.append(f"  {node.id}{lbl} ({node.kind}){st}{by}")
     if len(lens.nodes) > 18:
         lines.append(f"  ... ({len(lens.nodes) - 18} more nodes in file)")
     for edge in lens.edges[:8]:
@@ -2496,7 +2501,7 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
                     try:
                         from orion.body_atlas import cache as lens_cache
                         lens_cache.write_cache(atlas, path=lens_cache.default_cache_path(home()), self_dir=home() / "self",
-                                               writer="dig reminisce")
+                                               writer="dig reminisce", now_root=now_root())
                     except (OSError, ValueError) as exc:  # the hop is saved; Hub's copy waits for the ticker
                         cache_note = f"\nHub's body picture was not refreshed ({type(exc).__name__}); the six-hour ticker will"
                 if need_gaps:

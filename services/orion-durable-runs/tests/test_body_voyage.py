@@ -159,3 +159,18 @@ def test_tick_once_publishes_pg_dsn_env(world, tmp_path, monkeypatch):
     ticker = _ticker(tmp_path, orion_mesh_edge_pg_dsn="postgresql://orion_readonly@db:5432/conjourney")
     asyncio.run(ticker.tick_once())
     assert os.environ.get("ORION_MESH_EDGE_PG_DSN") == "postgresql://orion_readonly@db:5432/conjourney"
+
+
+def test_flipping_the_words_switch_does_not_wait_six_hours(world, tmp_path):
+    """Orion, PR #6059 review 1 Q10: the kill switch works at the next poll, even while rebuilds fail."""
+    (tmp_path / "self").mkdir()
+    on = _ticker(tmp_path, body_lens_include_words=True)
+    assert asyncio.run(on.tick_once()).words is not None and on._needs_refresh() is False
+    off = _ticker(tmp_path, body_lens_include_words=False)
+    assert off._needs_refresh() is True
+    world["atlas"] = None  # the live atlas cannot be built
+    assert asyncio.run(off.tick_once()).words is None
+    assert off._needs_refresh() is False  # words are gone, so the ordinary back-off holds again
+    world["atlas"] = _atlas().model_copy(update={"as_of": datetime.now(timezone.utc).isoformat()})
+    assert asyncio.run(off.tick_once()).words is None and off._needs_refresh() is False
+    assert on._needs_refresh() is True  # and turning it back on does not wait either

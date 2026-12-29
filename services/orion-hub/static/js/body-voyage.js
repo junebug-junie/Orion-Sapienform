@@ -124,6 +124,11 @@ if (pane) {
     }
   }
 
+  // When Orion wrote the words shown, so an old line does not read as today's.
+  function writtenOn(at) {
+    return at ? ` (written ${String(at).slice(0, 10)})` : '';
+  }
+
   function unreadSummary(item, voyage) {
     const list = (item && item.unread && item.unread.length) ? item.unread : (voyage && voyage.unread) || [];
     return list;
@@ -1452,7 +1457,7 @@ if (pane) {
       const orgTitle = el('div', 'bav-lbl is-organ-title');
       orgTitle.append(el('div', '', organNode.id));
       if (organNode.label && organNode.label !== organNode.id) {
-        orgTitle.append(el('span', 'bav-sub', organNode.label));
+        orgTitle.append(el('span', 'bav-sub', `${organNode.label}${writtenOn(organNode.facts && organNode.facts.written_at)}`));
       }
       addProjectedLabel(orgTitle, new THREE.Vector3(0, 2.55, 0.3), {
         parent: root, clickNode: organNode, clickItem: item,
@@ -1544,13 +1549,15 @@ if (pane) {
         lbl.append(el('span', 'bav-sub', 'Hosts are not'));
         lbl.append(el('span', 'bav-sub', 'organ members'));
       }
+      if (!hostLive) lbl.append(el('span', 'bav-sub', h.status === 'declared_only' || !h.status ? '(declared, not observed)' : `(${h.status})`));
       addProjectedLabel(lbl, new THREE.Vector3(slot.pos[0], slot.pos[1] - 0.12, slot.pos[2] + 0.9), {
         parent: root, clickNode: h, clickItem: item,
       });
     });
 
     const cap = el('div', 'bav-caption-bottom');
-    cap.append(el('span', 'bav-rule'), document.createTextNode(`${item.rung} / ${item.projection}`), el('span', 'bav-rule right'));
+    const unseen = hostNodes.length && !hostNodes.some((h) => h.status === 'live') ? ' · hosts declared, not observed' : '';
+    cap.append(el('span', 'bav-rule'), document.createTextNode(`${item.rung} / ${item.projection}${unseen}`), el('span', 'bav-rule right'));
     overlay.append(cap);
 
     let t = 0;
@@ -2234,6 +2241,10 @@ if (pane) {
       timeView.append(banner);
     }
 
+    if (isArchiveDiffTime && (item.reader_change || []).length) {
+      timeView.append(el('div', 'bav-time-banner', `Not all of this is the body: ${item.reader_change.length} source(s) were read on only one of these two days. The ids drawer names them.`));
+    }
+
     // Interactive Multi-Day Timeline Scrubber ending in hollow white NOW marker
     const scrubber = el('div', 'bav-scrubber');
     const track = el('div', 'bav-scrub-track');
@@ -2505,7 +2516,7 @@ if (pane) {
     }
     const staleList = item.stale || (voyage && voyage.stale) || [];
     if (staleList.length) {
-      const sLine = staleList.map((s) => `STALE ${s.id}: ${s.failed}`).join(' · ');
+      const sLine = staleList.map((s) => `STALE ${s.id}${writtenOn(s.written_at)}: ${s.failed}`).join(' · ');
       const sw = el('p', 'bav-note', sLine);
       sw.style.color = '#f0a642';
       drawer.append(sw);
@@ -2513,9 +2524,16 @@ if (pane) {
     const worded = (item.nodes || []).filter((x) => x.label && x.label !== x.id);
     if (worded.length) {
       worded.slice(0, 8).forEach((x) => {
-        drawer.append(el('p', 'bav-note', `${x.id} — ${x.label}`));
+        drawer.append(el('p', 'bav-note', `${x.id} — ${x.label}${writtenOn(x.facts && x.facts.written_at)}`));
       });
     }
+    (item.nodes || []).forEach((x) => {
+      if (x.facts && x.facts.held_by) drawer.append(el('p', 'bav-note', `${x.id} holds ${x.facts.held_by}`));
+      if (x.facts && x.facts.candidates) drawer.append(el('p', 'bav-note', `${x.id}: a rule suggests ${x.facts.candidates}, not a holder`));
+    });
+    (item.reader_change || []).forEach((r) => {
+      drawer.append(el('p', 'bav-note', `reader changed: ${r.source} (${r.detail})`));
+    });
     if (item.note) drawer.append(el('p', 'bav-note', item.note));
     const relEntries = Object.entries(item.related || {});
     if (relEntries.length) {
@@ -2829,6 +2847,7 @@ if (pane) {
       stale: lens.stale || [],
       wired: lens.wired || {},
       related: lens.related || {},
+      reader_change: lens.reader_change || [],
       archive_days: lens.archive_days || [],
       note: lens.note || '',
       counts: spec.projection === 'time' ? [] : (lens.counts || []),

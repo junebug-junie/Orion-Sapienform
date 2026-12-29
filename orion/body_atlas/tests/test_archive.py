@@ -138,3 +138,58 @@ def test_one_earlier_day_from_a_snapshot_draws_parts_and_organs_and_refuses_the_
     assert "secret" not in organs.model_dump_json()
     with pytest.raises(LensError, match="no flows.*daily archive"):
         build_past_lens(snap, LensSpecV1(rung="flows", projection="structure", at="2026-12-20"), id_space="carried")
+
+
+# --- Orion, PR #6059 review 1 Q2: what a day could read --------------------------------------------
+
+def _reads(atlas: BodyAtlasV1, **status: str) -> BodyAtlasV1:
+    from orion.body_atlas.model import SourceReadV1
+
+    reads = [SourceReadV1(name=f"live:{n}", origin="live", status=s) for n, s in sorted(status.items())]
+    return atlas.model_copy(update={"sources": atlas.sources.model_copy(update={"reads": reads})})
+
+
+def test_a_narrower_read_never_replaces_the_days_wider_atlas(tmp_path: Path):
+    wide = _reads(_with_flow(_on("2026-12-26"), "part:worker-a", "part:orion-bus"), bus="read", postgres="read")
+    target = _write(tmp_path, "2026-12-26", wide)
+    _write(tmp_path, "2026-12-26", _reads(_on("2026-12-26"), bus="read", postgres="unread"))
+    kept, _ = CR.read_archive_day(target, "2026-12-26")
+    assert kept is not None and len(kept.atlas.flows) == len(wide.flows)
+    line = C.last_publish(target.parent)
+    assert line["archived_day"] == "" and "did not read live:postgres" in line["archive_detail"]
+    assert line["sources_not_read"] == ["live:postgres"]
+    # as wide or wider: the later one wins, as before
+    _write(tmp_path, "2026-12-26", _reads(_on("2026-12-26"), bus="read", postgres="read"))
+    kept, _ = CR.read_archive_day(target, "2026-12-26")
+    assert len(kept.atlas.flows) == len(_atlas().flows)
+    assert C.last_publish(target.parent)["archived_day"] == "2026-12-26"
+
+
+def test_a_diff_across_a_change_in_readers_says_so_first():
+    then = _reads(_on("2026-12-26"), bus="read", postgres="unread")
+    now = _reads(_with_flow(_on("2026-12-27"), "part:worker-a", "part:orion-bus"), bus="read", postgres="read")
+    spec = LensSpecV1(rung="flows", projection="time", join_at="2026-12-26")
+    lens = build_lens(now, spec, past_atlas=then)
+    assert [(c.source, c.detail) for c in lens.reader_change] == [
+        ("live:postgres", "unread on 2026-12-26, read on 2026-12-27")]
+    assert lens.note.startswith("What could be read changed") and "the reader, not the body" in lens.note
+    same = build_lens(now, spec, past_atlas=_reads(_on("2026-12-26"), bus="read", postgres="read"))
+    assert same.reader_change == [] and same.note.startswith("Flows joined by id")
+
+
+def test_a_claim_read_on_one_day_only_is_not_a_new_holder():
+    """Turning the words on also reads the claims; that must not look like a part taking up a job overnight."""
+    from orion.body_atlas.cache_read import CachedRoleV1
+    from orion.body_atlas.capacities import read_capacities
+
+    atlas = _atlas()
+    rules = C.strip_capacities(read_capacities(atlas))
+    assert rules.ledgers_read is False
+    claim = CachedRoleV1(part_id="part:r5", role="S4", strength="claimed")
+    full = rules.model_copy(update={"ledgers_read": True, "roles": [*rules.roles, claim]})
+    spec = LensSpecV1(rung="capacities", projection="time", join_at="2026-12-26")
+    lens = build_lens(atlas, spec, capacities=full, past_atlas=atlas, past_capacities=rules)
+    assert lens.born == [] and "only rule-held jobs are compared" in lens.note
+    both = build_lens(atlas, spec, capacities=full, past_atlas=atlas,
+                      past_capacities=rules.model_copy(update={"ledgers_read": True}))
+    assert both.born == ["holds:part:r5|cap:s4"]

@@ -47,6 +47,9 @@ class CachedSnapshotV1(BaseModel):
 
 
 class CachedRoleV1(BaseModel):
+    """``strength`` is who says so: a ``rule``, Juniper (``confirmed``, config/body_atlas/vsm_confirmed.yaml), or
+    Orion (``claimed``, a claim whose evidence check passes). A ``candidate`` holds nothing."""
+
     model_config = ConfigDict(extra="forbid")
 
     part_id: str
@@ -69,6 +72,9 @@ class CachedCapacitiesV1(BaseModel):
     atlas_as_of: str
     rules_version: str
     roles: list[CachedRoleV1] = Field(default_factory=list)
+    # False: rules only. True: Juniper's confirmations and Orion's claims were read too. Two days that differ here
+    # are compared on rules only (``lenses._fill_capacities_time``).
+    ledgers_read: bool = False
     gaps: list[CachedGapV1] = Field(default_factory=list)
 
 
@@ -78,7 +84,7 @@ class CachedStaleV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    failed: str
+    failed: str  # why the check broke; never Orion's sentence (that stays in capacity_sentences / portrait_lines)
 
 
 class CachedWordsV1(BaseModel):
@@ -94,6 +100,8 @@ class CachedWordsV1(BaseModel):
     portrait_lines: dict[str, str] = Field(default_factory=dict)
     portrait_status: dict[str, Literal["holds", "stale", "not written", "cannot be checked"]] = Field(default_factory=dict)
     stale: list[CachedStaleV1] = Field(default_factory=list)
+    # organ / cap / host id or "whole" -> when Orion wrote the words shown for it
+    written_at: dict[str, str] = Field(default_factory=dict)
     ledgers_status: Literal["read", "partial", "unread"] = "unread"
     ledgers_detail: str = ""
 

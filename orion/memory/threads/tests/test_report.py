@@ -141,7 +141,7 @@ def test_nothing_to_keep_is_not_the_same_as_a_keeper_that_did_not_run():
         assert await counted() == (1, 0, True)       # it read one and found nothing. What was said long before its first look is not its
         await said("skipped", 5)
         await said("guest", 5, "retro_guest")        # not her chat
-        await said("fresh", 0)                       # not due yet
+        await said("fresh", 1)                       # it can still be on its way
         assert await counted() == (2, 1, True)
 
     saved_in(test)

@@ -474,7 +474,7 @@ def start_keeper(*, dsn: str, bus: Any, settings: Any) -> Optional[ChatThreadKee
     if missing := what_is_missing():
         what = f"not started, missing: {', '.join(missing)}"
         logger.error("chat_threads_keeper_refused %s", what)
-        STATUS.update(state="broken", last_problem=what, last_problem_at=datetime.now(timezone.utc).isoformat())
+        STATUS.update(enabled=True, state="broken", last_problem=what, last_problem_at=datetime.now(timezone.utc).isoformat())
         return None
     return build_keeper(dsn=dsn, bus=bus, settings=settings)
 

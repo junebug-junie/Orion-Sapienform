@@ -38,7 +38,7 @@ Juniper, 2026-12-29. The main session told her that the trial passed 7 of 8 and 
 
 So she allowed side threads, and the build before the real days. "As draft pull requests" were the session's words, in the question she said go to. All three pull requests were marked ready for a while on 2026-12-29, which went past that. They are drafts again and stay so until she has read the days. She has approved no merge, no deploy and no switch-on. It is written in the design under "Decisions, 2026-12-29".
 
-**What makes threads "no better" is written down before the run** (design, "The pass rule for the three real days", commit `14aec0608e`, 10:57Z, with the run still in the queue): she picks the threads side on at least 2 of 3 days, and the keeper read those days. The same section says when a broken day may be run again. The session chose those numbers, not Juniper.
+**What makes threads "no better" is written down before the run** (design, "The pass rule for the three real days", commit `14aec0608e` at 10:57Z, two holes closed after a review, both with the run still in the queue): she picks the threads side on at least 2 of 3 days, the keeper read those days, and the other side had its stories. The same section says when a broken day may be run again. The session chose those numbers, not Juniper.
 
 ## Summary
 
@@ -59,9 +59,10 @@ The trial waited 5.4 hours because it asked as background work, which has to wai
 | The card for a whole run (a night's distilling, a dream). Not what the keeper does | 32 | - | - | 61.6 min | 28 |
 | One call, while such a run already held the card for it | 225 | 0.3 s | - | under 1 min | 0 |
 | One call with no run behind it. **This is the keeper's kind** | 23 | 13 s | - | 4.9 min | 5 |
-| For comparison, the judge's single calls through cortex-exec, same priority, same card or chat's when lent | 315 | 6 s | 2.4 min | 5.0 min, where it gives up | - |
 
-**Expected from a saved message to its thread: usually under half a minute, for about one in ten several minutes.** After 15 minutes without a seat a call gives up and is asked again. When the cabinet is hot all of them wait until it cools. 23 calls are few and the keeper has never run live, so this is UNVERIFIED until `figures` has a week of rows. A turn that waits shows as `waiting` for up to 72 hours. One that nobody read by then gets a row `missed`, and is counted.
+Two more grants came over http. Grants alone look too good, because a call that gave up has none. A reviewer followed the requests with no run behind them from the moment they were asked, and counts a few more of them (27 granted): **of 47, 22 got the card within a minute, 5 later, and 20 got nothing and stopped after about 5 minutes.** Some of those may be the same work asked again, and most of this work is done at night, when the card is busiest.
+
+**Expected from a saved message to its thread: for about half of them under a minute, for the other half several minutes, and longer than 5 for many of those.** How long the last ones take is not known, because nobody has waited longer than 5 minutes for a single call. After 15 minutes the keeper's call gives up and is asked again. When the cabinet is hot all of them wait until it cools. The keeper has never run live, so this is UNVERIFIED until `figures` has a week of rows. A turn that waits shows as `waiting` for up to 72 hours. One that nobody read by then gets a row `missed`, and is counted.
 
 What the block of the second pull request can mean at that lag: a thread from hours or days ago, yes. The last few minutes, no, and Orion has the recent turns in the prompt for those.
 

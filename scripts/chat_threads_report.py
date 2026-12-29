@@ -54,12 +54,13 @@ WHERE p.chat_correlation_id IN (SELECT turn_id FROM chat_thread_keep) AND p.mess
   AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id)
 """
 # "Nothing to keep" is a row, written after a model read the turn. A turn the keeper never came to has none. The two are told apart here, from the saved
-# chat and not from the keeper's own rows. The keeper's first look goes 72 hours back, and it waits up to 30 minutes for a reply.
+# chat and not from the keeper's own rows. The keeper's first look goes 72 hours back, and a turn can
+# take over an hour to get its row: 30 minutes for a reply, 15 to the next look, 15 for a seat.
 ROWS_SQL = "SELECT min(coalesce(asked_at, finished_at)) AS first, max(coalesce(finished_at, asked_at)) AS newest FROM chat_thread_keep"
 SAVED_SQL = f"""
 SELECT {_META}, coalesce(btrim(prompt), '') <> '' AS has_prompt, EXISTS (SELECT 1 FROM chat_thread_keep k WHERE k.turn_id = c.correlation_id) AS has_row
 FROM chat_history_log c WHERE correlation_id IS NOT NULL AND coalesce(btrim(prompt), '') || coalesce(btrim(response), '') <> ''
-  AND created_at >= '{{start}}' AND created_at < (now() AT TIME ZONE 'UTC') - interval '30 minutes'
+  AND created_at >= '{{start}}' AND created_at < (now() AT TIME ZONE 'UTC') - interval '75 minutes'
 """
 # From when the Hub took her message to when the reply reached her page.
 REPLIES_SQL = """

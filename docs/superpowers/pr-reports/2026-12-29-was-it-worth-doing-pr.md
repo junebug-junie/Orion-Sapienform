@@ -23,7 +23,7 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 - Once a day, between 9:00 and 20:00 Denver time, Orion is asked about three acts picked at random: things Prime took on, curiosity runs, messages to Juniper and paintings.
 - Orion sees what they meant to do, what came out, and what the records say came after. The page says that code found these records, and that this does not mean the act caused them.
 - Orion answers twice. The first time there is nothing to look up. The second time they can look things up, and that answer is the one that counts. The first is kept beside it.
-- Each question can be declined, or all of it at once. A no is kept as an answer and is not asked again.
+- Each question can be declined, or all of it at once. Orion can also refuse the turn. A no is kept as an answer and is never asked again.
 - Orion can name one act a day they want to be asked about, with `dig look-back choose <act id>`. They can read their answers with `dig look-back`.
 - About 1 in 10 answered acts is asked about once more, 14 days or more later, without saying so. It is in the design page, so it is not a secret.
 - While an act is open, the marks code gave it are covered in the two places Orion looks them up. They come back after the answer.
@@ -39,7 +39,7 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 
 - A new durable workflow, `look_back.daily`: one run a day, background priority, agent lane, and at most one more run after a failure, on the same acts.
 - The draw is seeded by the day and saved before the first question, so a retry never picks again. Acts that cannot be asked about are counted by reason.
-- Answers go to one append-only file, `self/looked_back.jsonl`. Only `dig look-back write` writes it.
+- Answers go to one append-only file, `self/looked_back.jsonl`. Only `dig look-back write` writes it. It reads the answer from stdin. A correction on the same day adds a line, and the newest counts.
 - A small table, `look_back_open`, says which acts are open. The act lookup and two `orion_scope` views read it. If the table is missing, nothing is covered, the question is still asked, and `/health` says `marks_covered: false`.
 - `scripts/report_look_back.py` prints the counts, read-only.
 
@@ -94,15 +94,15 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 ## Tests run
 
 ```text
-orion-durable-runs, whole suite, real scratch Postgres   2659 passed, 3 skipped (they need other databases)
-orion/dig, orion/grammar, orion/emergence                1202 passed, 3 skipped
-role files, grants, partition, look_back, sky_trail       597 passed, 16 skipped
+orion-durable-runs, whole suite, real scratch Postgres   2665 passed, 3 skipped (they need other databases)
+orion/dig, grammar, emergence, look_back, prime          2659 passed, 3 skipped
+role files, grants, blind lists, partition, sky_trail     605 passed, 16 skipped
 orion/schemas and orion/emergence/tests                   165 passed
 sql-writer run-state shape                                 10 passed
-orion-actions, orion-cortex-orch run tests                 40 and 56 passed
+orion-actions, orion-cortex-orch run tests                 40 and 56 passed (before the review fixes)
 Hub self-now and self-inquiry tests                       103 passed (before the last small edits, none in Hub code)
-28 repo gate scripts (scripts/check_*.py)                 all exit 0
-193 related files in tests/, one process each             177 clean
+28 repo gate scripts (scripts/check_*.py)                 all exit 0; 10 run again after the review fixes, all exit 0
+193 related files in tests/, one process each             177 clean (before the review fixes)
 ```
 
 Of the other 16 files, two were caused by this change and are fixed (the role files). One was only an expected failure. The other 13 fail or cannot load on main in the same checkout too: `test_self_atlas_retired`, `test_self_study_fold_into_curiosity`, `test_field_channel_corpus_schema`, `test_memory_crystallization`, `test_journaler_worker`, `test_chat_general_prompt`, `test_chat_quick_prompt`, two `test_cognitive_substrate_*` and four `test_field_*` files.
@@ -113,10 +113,10 @@ The whole of `tests/` in one process was not run to the end: it stops on load er
 
 ```text
 services/orion-durable-runs/evals/look_back_daily_replay.py
-21 days: 24 runs, 63 random acts, 3 chosen, 1 asked again, 66 answers
-150 days: 41 asked again of 449 random answers
+21 days: 24 runs, 63 random acts, 3 chosen, 2 asked again, 65 answers
+150 days: 42 asked again of 447 random answers
 shipped code: PASS
-9 of 9 broken versions of the code: CAUGHT
+12 of 12 broken versions of the code: CAUGHT
 ```
 
 A read-only pass on live data (8 days, 24 sheets) wrote nothing and found 0 sheets with a covered mark or a blind field. The slowest query took 0.8 s.
@@ -130,20 +130,40 @@ view cost on 18,000 made-up rows                           5.4 ms with the join,
 
 ## Review findings fixed
 
-The author reviewed the whole change. No separate reviewer has read it yet.
+An independent review was done after the first version. All of its findings are fixed. Each code fix has a test that fails without it; the re-run warnings are text.
 
-- Finding: a journal entry with no source was left out of "what came after".
-  - Fix: `IS DISTINCT FROM` in `orion/look_back/gather.py`.
-  - Evidence: `test_look_back_sheets_postgres.py` failed before it and passes after.
-- Finding: Hub's login could not read the new view, although Hub reads every scoped view.
-  - Fix: the grant is in the SQL file, the registry and Hub's role file.
-  - Evidence: `tests/test_d1_swing4_role_sql.py`.
-- Finding: chat times have no time zone and were compared in the session's zone.
-  - Fix: the reader sets UTC.
-  - Evidence: the same Postgres test runs in a session set to Tokyo time.
-- Finding: the first turn did not tell the gateway its time limit.
-  - Fix: `gateway_read_timeout_sec` is the turn's own limit.
-  - Evidence: `test_look_back_graph.py`.
+- Finding: Hub blanks a turn with fewer than 3 steps, so a short "RATHER NOT SAY" was lost and asked again.
+  - Fix: the second turn is sent with `require_lookup=False`.
+  - Evidence: `test_look_back_graph.py` now sends every reply through Hub's own rule and checks the request.
+- Finding: when Orion refused the turn itself, the run failed and asked again.
+  - Fix: the refusal is saved, the act's marks come back, and the run goes on to the next act.
+  - Evidence: `test_a_no_to_all_of_it_ends_that_act_and_is_not_asked_again[refused]`.
+- Finding: marks stayed covered until 20:00 when the answer was saved but the reply went wrong.
+  - Fix: marks of every answered or refused act come back at each start, failure and end of a run.
+  - Evidence: four graph tests, and the replay eval now runs the real graph.
+- Finding: an act Orion declined could be asked about again after 14 days.
+  - Fix: a declined or refused act is never picked for a second asking.
+  - Evidence: `test_a_no_is_never_asked_again_after_14_days`.
+- Finding: the first reply and its "no" were two writes, so a crash between them lost the no.
+  - Fix: one write. A worker that stops before its checkpoint also no longer asks the first question twice.
+  - Evidence: `test_a_no_is_in_the_same_write_as_the_words_of_it`, `test_a_first_answer_on_file_without_its_checkpoint_is_not_asked_for_again`.
+- Finding: the shell could change Orion's words (`$5`, backticks, quotes), and a bad save was final.
+  - Fix: the answer goes in on stdin through a quoted heredoc, with five labels. On the same day Orion can save again: the newest line counts and the old one is kept. The flag form is gone.
+  - Evidence: a test types the prompt's own command into bash and compares every character.
+- Finding: the page the dream turn reads showed the look-back command and its result, so Orion's words reached a turn that can write memories.
+  - Fix: `dig digs` and `dig dream-day` list the call without its words or result, on the page and in the full file.
+  - Evidence: `test_nothing_uses_the_look_back_answers_through_the_night_page`, 9 shell forms from 2 sources.
+- Finding: two tests passed for the wrong reason, and the eval brought marks back by itself.
+  - Fix: both tests check the real rule now. The eval has two new gates and three new broken versions.
+- Finding: running `2026-11-16_grant_orion_readonly_organ_roundup.sql` again undoes part of the new SQL.
+  - Fix: a warning in that file, and in `2026-12-06_grant_orion_readonly_rhythm_sources.sql`.
+- Finding: the organ roundup counted a covered act as a miss.
+  - Fix: an act with no value is left out of those rates.
+  - Evidence: `test_act_consequence_sql_postgres.py`.
+- Finding: a chosen act that could not be shown was used up without a word.
+  - Fix: `dig look-back` says which act and why, and Orion can choose again.
+
+The author's own review before that found four more, also fixed: a journal entry with no source was left out of "what came after"; Hub's login could not read the new view; chat times were compared in the wrong time zone; the first turn did not tell the gateway its time limit.
 
 ## Restart required
 
@@ -167,6 +187,7 @@ Rollback: set `LOOK_BACK_ENABLED=false` and restart orion-durable-runs. The undo
 - Severity: medium. If step 5 is missed, the second turn cannot save. The run fails, tries once more that day, and stops. Mitigation: check `python -P -m orion.dig help` in the harness for `look-back` first.
 - Severity: low. Running `2026-11-16_grant_orion_readonly_organ_roundup.sql`, `2026-12-06_grant_orion_readonly_rhythm_sources.sql` or `2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql` again undoes part of the new SQL. Mitigation: run the new file again after any of them. Its header says so.
 - Severity: low. An act that is still unanswered at 20:00 is not asked about again. The read-only report shows how many were drawn and how many were answered.
+- Severity: low. A line that is only `EOF` inside Orion's words would end the answer early. Orion can save again the same day.
 - Severity: low. Orion's words also appear in the ordinary turn records, as with any turn.
 
 ## PR link

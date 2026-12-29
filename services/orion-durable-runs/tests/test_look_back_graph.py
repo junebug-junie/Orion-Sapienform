@@ -189,6 +189,13 @@ def test_a_new_run_of_the_day_brings_back_the_marks_of_what_was_settled_before_i
     assert asyncio.run(w.start(InMemorySaver()))["status"] == "completed" and w.log == [] and w.uncovered == w.acts(1, 2)
 
 
+def test_the_marks_of_a_settled_act_are_back_before_the_next_one_is_asked_about(tmp_path):
+    w, seen = World(tmp_path), []
+    w.store.save_first(DAY, 1, text="RATHER NOT SAY", model="m")
+    w.turn_replies = [lambda n: (seen.append(list(w.uncovered)), w.save(n))[1]]
+    assert asyncio.run(w.start(InMemorySaver()))["status"] == "completed" and seen == [w.acts(1)]
+
+
 def test_a_no_is_in_the_same_write_as_the_words_of_it(tmp_path, monkeypatch):
     """The worker stops right after the first write. The no is on file, and nothing is asked again."""
     w, saver = World(tmp_path), InMemorySaver()

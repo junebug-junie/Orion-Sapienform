@@ -17,6 +17,8 @@
     name_empty: "Please type a name first.",
     name_too_long: "That name is too long.",
     person_not_known: "That person is no longer in the list. Please reload the page.",
+    picture_not_on_this_card: "The pictures of this card have changed. Please reload the page.",
+    every_picture_needs_an_answer: "The pictures of this card have changed. Please reload the page.",
     sitting_not_found: "These cards are gone. Please reload the page.",
   };
 
@@ -35,12 +37,14 @@
     if (state.open) {
       return "You have checked " + state.open.answered + " of " + visits(state.open.total) + ". You can go on where you stopped.";
     }
+    const who = state.who ? "up to " + visits(state.who) + " no camera could put a name to. Those cards ask who it is." : "";
+    if (!state.ready && who) return "There is no name to check right now, but there " + (state.who === 1 ? "is " : "are ") + who;
     if (!state.ready) return "There is nothing to check right now. Orion has not put a name to a visit you have not checked yet.";
     const few = state.named_visits < state.goal
       ? " That is fewer than planned: the new way of telling people apart has named only " + visits(state.named_visits) +
         " so far, and " + state.goal + " are needed. You can check these now and the rest another day."
       : "";
-    return "There " + (state.ready === 1 ? "is " : "are ") + visits(state.ready) + " to check." + few;
+    return "There " + (state.ready === 1 ? "is " : "are ") + visits(state.ready) + " to check." + few + (who ? " After them come " + who : "");
   }
 
   function answeredKeys(cards) {
@@ -61,6 +65,10 @@
     return r.right + " right, " + r.wrong + " wrong, " + r.unsure + " can't tell";
   }
 
+  function whoLine(w) {
+    return "you named " + w.named + ", " + w.stranger + " you don't know, " + w.mixed + " with more than one person, " + w.unsure + " can't tell";
+  }
+
   function el(doc, tag, cls, text) {
     const node = doc.createElement(tag);
     if (cls) node.className = cls;
@@ -70,7 +78,11 @@
 
   function mount(doc, fetchFn) {
     const root = doc.getElementById("sittingRoot");
-    let cards = [], people = [], sitting = null, at = -1, picking = false, busy = false, done = false, shownAt = 0, error = null;
+    let cards = [], people = [], sitting = null, at = -1, busy = false, done = false, shownAt = 0, error = null;
+    let picking = "";       // "": the card itself, "who": who it was instead, "each": one picture after the other
+    let each = null;        // while picking "each": {pictures, answers, at}
+    let again = null;       // {ids, at}: looking again at cards of a finished sitting. Every one of them keeps its answer until she gives another.
+    let mine = null;        // the last answer, when this page gave it and the sitting was not finished before
 
     function button(cls, text, onClick, action) {
       const b = el(doc, "button", cls, text);
@@ -142,7 +154,7 @@
         say(e.message);
         return;
       }
-      const canStart = state.open || state.ready;
+      const canStart = state.open || state.ready || state.who;
       show(
         el(doc, "h1", "", "Who was it?"),
         el(doc, "p", "", "This checks if Orion recognizes people correctly. You see some pictures from one visit and the name Orion would have said. Say if it is right."),
@@ -181,7 +193,7 @@
 
     // Back on this page: she may have answered or undone cards on another device meanwhile.
     function catchUp() {
-      if (busy || picking || !sitting || done) return;
+      if (busy || picking || again || !sitting || done) return;
       return run(async function () {
         const s = await load(sitting.sitting_id);
         if (at >= 0 && answeredKeys(s.cards) === answeredKeys(cards)) return;
@@ -191,43 +203,65 @@
     }
 
     async function next() {
-      picking = false;
+      picking = "";
+      if (again) {
+        again.at += 1;
+        if (again.at < again.ids.length) return showAgain();
+        again = null;
+        return result(sitting.sitting_id);
+      }
       at = nextCard(cards);
       if (at < 0) return result(sitting.sitting_id);
       card();
     }
 
     // ---- one card ----
+    // One picture: the close-up of the face and the whole figure side by side.
+    function shot(p, name, onGone) {
+      const box = el(doc, "div", "shot");
+      p.gone = false;
+      function lost(img) {
+        if (img) img.remove();
+        if (box.firstChild) return;
+        p.gone = true;
+        box.remove();
+        onGone();
+      }
+      p.refs.forEach(function (ref, i) {
+        const url = thumbUrl(ref);
+        if (!url) return;
+        const img = el(doc, "img");
+        img.alt = name + (p.refs.length > 1 ? (i ? ", the whole figure" : ", the face") : "");
+        img.addEventListener("error", function () { lost(img); });
+        img.src = url;
+        box.appendChild(img);
+      });
+      return box;
+    }
+
     function pictures(c) {
       const box = el(doc, "div", "pictures");
       function gone() {
         if (box.querySelector("img")) return;
         box.appendChild(el(doc, "p", "quiet", "The pictures of this visit are gone. “Can't tell” is right here."));
       }
-      c.pictures.forEach(function (ref, i) {
-        const url = thumbUrl(ref);
-        if (!url) return;
-        const img = el(doc, "img");
-        img.alt = "Picture " + (i + 1) + " of this visit";
-        img.addEventListener("error", function () { img.remove(); gone(); });
-        img.src = url;
-        box.appendChild(img);
-      });
+      c.pictures.forEach(function (p, i) { box.appendChild(shot(p, "Picture " + (i + 1) + " of this visit", gone)); });
       gone();
       return box;
     }
 
     function head() {
       const top = el(doc, "div", "top");
-      const text = el(doc, "span", "", (sitting.answered + 1) + " of " + sitting.total);
+      const n = again ? again.at : sitting.answered, of = again ? again.ids.length : sitting.total;
+      const text = el(doc, "span", "", (again ? "Looking again: " : "") + (n + 1) + " of " + of);
       text.id = "sittingCount";
       top.appendChild(text);
       const undo = button("", "Undo", function () { act("undo"); }, "undo");
-      undo.disabled = !sitting.last_answered;
+      undo.disabled = again ? !again.at : !sitting.last_answered;
       top.appendChild(undo);
       const bar = el(doc, "div", "bar"); // a <progress> at 0 reads as full in Firefox's dark theme
       const done = el(doc, "div");
-      done.style.width = (100 * sitting.answered / sitting.total) + "%";
+      done.style.width = (100 * n / of) + "%";
       bar.appendChild(done);
       const wrap = el(doc, "div");
       wrap.appendChild(top);
@@ -236,34 +270,58 @@
     }
 
     function card() {
+      if (picking === "each") return onePicture();
       shownAt = Date.now();
       const c = cards[at];
-      const box = el(doc, "section", "card");
+      const box = el(doc, "section", c.who ? "card who" : "card");
       box.setAttribute("data-check-id", c.check_id);
+      if (c.who) box.appendChild(el(doc, "p", "tag", "No name yet"));
       box.appendChild(pictures(c));
-      const q = el(doc, "p", "question", picking ? "Who was it?" : "Is this " + c.name + "?");
+      const q = el(doc, "p", "question", c.who ? "Who is this?" : picking ? "Who was it?" : "Is this " + c.name + "?");
       q.tabIndex = -1;
       box.appendChild(q);
       box.appendChild(el(doc, "p", "quiet", c.camera + ", " + c.when));
-      show(head(), box, errorLine(), picking ? picker(c) : answers());
+      show(head(), box, errorLine(), c.who ? whoAnswers(c) : picking ? picker(c) : answers(c), again ? button("wide", "Stop looking again", function () {
+        run(function () {
+          again = null;
+          return result(sitting.sitting_id);
+        });
+      }, "stop") : null);
       q.focus({ preventScroll: true });
       const later = cards.slice(at + 1).find(function (x) { return !x.answered; });
-      if (later) later.pictures.forEach(function (ref) { if (thumbUrl(ref)) new global.Image().src = thumbUrl(ref); });
+      if (later) later.pictures.forEach(function (p) { p.refs.forEach(function (ref) { if (thumbUrl(ref)) new global.Image().src = thumbUrl(ref); }); });
     }
 
-    function answers() {
+    function answers(c) {
+      const box = el(doc, "div");
       const row = el(doc, "div", "answers");
       row.appendChild(button("yes", "Yes", function () { act("right"); }, "right"));
       row.appendChild(button("no", "No", function () { act("wrong"); }, "wrong"));
       row.appendChild(button("", "Can't tell", function () { act("unsure"); }, "unsure"));
-      return row;
+      box.appendChild(row);
+      const more = moreThanOne(c);
+      if (more) box.appendChild(more);
+      return box;
     }
 
-    function picker(c) {
+    function moreThanOne(c) {
+      if (!sitting.by_picture || c.pictures.length < 2) return null;
+      return button("wide", "More than one person", function () {
+        if (busy || tooSoon()) return;
+        const there = c.pictures.filter(function (p) { return !p.gone; });
+        if (!there.length) return say("The pictures of this visit are gone.");
+        picking = "each";
+        each = { pictures: there, answers: [], at: 0 };
+        card();
+      }, "mixed");
+    }
+
+    // The names, a box for a new one, and "I don't know them". ``give`` gets who it is.
+    function whoButtons(said, note, give) {
       const box = el(doc, "div");
       const names = el(doc, "div", "names");
-      otherPeople(people, c.name).forEach(function (p) {
-        names.appendChild(button("", p.name, function () { answer("wrong", { kind: "known", person_id: p.person_id }); }, "person"));
+      otherPeople(people, said).forEach(function (p) {
+        names.appendChild(button("", p.name, function () { give({ kind: "known", person_id: p.person_id }); }, "person"));
       });
       box.appendChild(names);
       const form = el(doc, "form", "typed");
@@ -280,21 +338,79 @@
       form.addEventListener("submit", function (e) {
         e.preventDefault();
         if (!input.value.trim()) return say(PROBLEMS.name_empty);
-        answer("wrong", { kind: "other", name: input.value });
+        give({ kind: "other", name: input.value });
       });
       box.appendChild(form);
-      box.appendChild(el(doc, "p", "quiet", "A name you type here is added to your people list, and Orion may be told it was them. Type only the name, every word with a capital. Anything else, like “mail carrier”, stays with your answer: Orion is told only that it was not " + c.name + "."));
-      box.appendChild(button("wide", "I don't know them", function () { answer("wrong", { kind: "stranger" }); }, "stranger"));
-      box.appendChild(button("wide", "Back", function () { picking = false; card(); }, "back"));
+      box.appendChild(el(doc, "p", "quiet", note));
+      box.appendChild(button("wide", "I don't know them", function () { give({ kind: "stranger" }); }, "stranger"));
       return box;
+    }
+
+    const NEW_NAME = "A name you type here is added to your people list, and Orion learns the face. Type only the name, every word with a capital. Anything else, like “mail carrier”, stays with your answer: Orion does not learn it as a name.";
+
+    function picker(c) {
+      const box = whoButtons(c.name, "A name you type here is added to your people list, and Orion may be told it was them. Type only the name, every word with a capital. Anything else, like “mail carrier”, stays with your answer: Orion is told only that it was not " + c.name + ".", function (who) { answer("wrong", who); });
+      box.appendChild(button("wide", "Back", function () { picking = ""; card(); }, "back"));
+      return box;
+    }
+
+    function whoAnswers(c) {
+      const box = whoButtons("", NEW_NAME, function (who) { answer("who", who); });
+      box.appendChild(button("wide", "Can't tell", function () { act("unsure"); }, "unsure"));
+      const more = moreThanOne(c);
+      if (more) box.appendChild(more);
+      return box;
+    }
+
+    // ---- more than one person: who is in each picture ----
+    function onePicture() {
+      shownAt = Date.now();
+      const c = cards[at];
+      const box = el(doc, "section", c.who ? "card who" : "card");
+      box.setAttribute("data-check-id", c.check_id);
+      const one = el(doc, "div", "pictures one");
+      one.appendChild(shot(each.pictures[each.at], "This picture", function () {
+        one.appendChild(el(doc, "p", "quiet", "This picture is gone. “Can't tell” is right here."));
+      }));
+      box.appendChild(one);
+      const q = el(doc, "p", "question", "Who is in this picture?");
+      q.tabIndex = -1;
+      box.appendChild(q);
+      box.appendChild(el(doc, "p", "quiet", "Picture " + (each.at + 1) + " of " + each.pictures.length + ". " + c.camera + ", " + c.when));
+      const said = c.who ? null : button("wide", c.name, function () { inPicture({ kind: "said" }); }, "said");
+      const rest = whoButtons(c.name, NEW_NAME, inPicture);
+      rest.appendChild(button("wide", "Can't tell", function () { inPicture({ kind: "unsure" }); }, "unsure"));
+      rest.appendChild(button("wide", "Back", back, "back"));
+      show(head(), box, errorLine(), said, rest);
+      q.focus({ preventScroll: true });
+    }
+
+    function inPicture(who) {
+      if (busy || tooSoon()) return;
+      each.answers[each.at] = Object.assign({ crop_id: each.pictures[each.at].crop_id }, who);
+      if (each.at + 1 < each.pictures.length) {
+        each.at += 1;
+        return card();
+      }
+      // A picture she could not see is one she cannot tell.
+      const unseen = cards[at].pictures.filter(function (p) { return !each.pictures.includes(p); });
+      return answer("mixed", null, each.answers.concat(unseen.map(function (p) { return { crop_id: p.crop_id, kind: "unsure" }; })));
+    }
+
+    function back() {
+      if (busy) return;
+      if (picking === "each" && each.at > 0) each.at -= 1;
+      else picking = "";
+      card();
     }
 
     function act(action) {
       if (busy) return;
       if (action === "undo") return undo();
       if (at < 0 || picking || tooSoon()) return;
+      if (cards[at].who && action !== "unsure") return;
       if (action === "wrong") {
-        picking = true;
+        picking = "who";
         return card();
       }
       return answer(action, null);
@@ -302,15 +418,17 @@
 
     function tooSoon() { return Date.now() - shownAt < SETTLE_MS; }
 
-    function answer(verdict, who) {
+    function answer(verdict, who, pictures) {
       if (tooSoon()) return;
       const c = cards[at];
       return run(async function () {
-        const got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer", { verdict: verdict, who: who });
+        const got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer",
+          pictures ? { verdict: verdict, pictures: pictures } : { verdict: verdict, who: who });
         c.answered = true;
         people = got.people || people;      // a name she just typed is a button from now on
         Object.assign(sitting, { answered: got.answered, total: got.total, last_answered: c.check_id });
-        const stale = cards.some(function (x) { return x.answered !== got.answered_ids.includes(x.check_id); });
+        mine = again ? null : c.check_id;
+        const stale = !again && cards.some(function (x) { return x.answered !== got.answered_ids.includes(x.check_id); });
         if (stale) take(await load(sitting.sitting_id));   // cards were answered or undone on another device
         await next();
       });
@@ -318,18 +436,41 @@
 
     // One step: the last answer is taken back and its card comes up again. The one before it stays.
     function undo() {
+      if (again) {
+        if (!again.at) return;
+        again.at -= 1;
+        picking = "";
+        return showAgain();
+      }
       const id = sitting && sitting.last_answered;
       if (!id) return;
+      // The sitting was finished elsewhere, or she looked again at a card: taken back, the answer would leave it unfinished.
+      if (sitting.answered >= sitting.total && mine !== id) return lookAgain(sitting.sitting_id, [id]);
       return run(async function () {
         await call("/api/sitting/checks/" + encodeURIComponent(id) + "/undo", {});
         done = false;       // a card is open again, also when the next line fails
         take(await load(sitting.sitting_id));   // ours can be old: this page may have ended on answers from another device
         sitting.last_answered = null;
-        picking = false;
+        picking = "";
         at = cards.findIndex(function (c) { return c.check_id === id && !c.answered; });
         if (at < 0) return next();
         card();
       });
+    }
+
+    function lookAgain(sittingId, ids) {
+      return run(async function () {
+        take(await load(sittingId));
+        mine = null;
+        if (nextCard(cards) >= 0) return next();        // a card was opened again elsewhere: that one first
+        again = { ids: ids, at: 0 };
+        showAgain();
+      });
+    }
+
+    function showAgain() {
+      at = cards.findIndex(function (c) { return c.check_id === again.ids[again.at]; });
+      card();
     }
 
     // ---- the end ----
@@ -352,7 +493,9 @@
       }
       done = true;
       if (sitting) sitting.last_answered = r.last_answered;
-      const parts = [el(doc, "h1", "", "Done. Thank you."), el(doc, "p", "", "You checked " + visits(r.total) + ".")];
+      const parts = [el(doc, "h1", "", "Done. Thank you."), null];
+      const named = r.who ? r.who.named + r.who.stranger + r.who.mixed + r.who.unsure : 0;
+      if (r.total > named) parts[1] = el(doc, "p", "", "You checked " + visits(r.total - named) + ".");
       if (r.cameras.length) {
         parts.push(el(doc, "h2", "", "The new way of recognizing people"));
         r.cameras.forEach(function (c) {
@@ -373,7 +516,18 @@
         });
         parts.push(el(doc, "p", "quiet", "This one already gives Orion names. Your answers here change nothing by themselves."));
       }
+      if (named) {
+        parts.push(el(doc, "h2", "", "Visits without a name"));
+        const box = el(doc, "section", "card who");
+        box.setAttribute("data-who", "");
+        box.appendChild(el(doc, "p", "", "Of " + visits(named) + ": " + whoLine(r.who) + "."));
+        box.appendChild(el(doc, "p", "quiet", "These count for no camera. The faces you named help Orion know them next time."));
+        parts.push(box);
+      }
       parts.push(errorLine());
+      if (r.look_again && r.look_again.length) {
+        parts.push(button("wide", "Look again at " + visits(r.look_again.length) + " you couldn't tell", function () { lookAgain(sittingId, r.look_again); }, "again"));
+      }
       if (sitting && sitting.last_answered) parts.push(button("wide", "Undo my last answer", undo, "undo"));
       const home = el(doc, "a", "", "Back to the Hub");
       home.href = "/";
@@ -388,10 +542,7 @@
     doc.addEventListener("keydown", function (e) {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || "")) return;
-      if (e.key === "Escape" && picking && !busy) {
-        picking = false;
-        return card();
-      }
+      if (e.key === "Escape" && picking) return back();
       const action = KEYS[String(e.key).toLowerCase()];
       if (action) act(action);
     });
@@ -400,7 +551,7 @@
   }
 
   const api = { thumbUrl: thumbUrl, problem: problem, introText: introText, nextCard: nextCard, otherPeople: otherPeople,
-                countLine: countLine, mount: mount };
+                countLine: countLine, whoLine: whoLine, mount: mount };
   global.OrionSitting = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined") mount(document, global.fetch.bind(global));

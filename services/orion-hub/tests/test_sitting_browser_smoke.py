@@ -1,7 +1,8 @@
 """Browser smoke for the sitting: the REAL templates/sitting.html and static/js/sitting.js, the API played by this file.
 
 Juniper uses Firefox on the laptop and Safari on her phone, so it runs in Firefox (keyboard, wide) and WebKit (taps, 390 px).
-A run goes: start, answer, undo, "No" and who it was, a failed save, leave and come back, the end.
+A run goes: start, answer, undo, "No" and who it was, a failed save, leave and come back, the end. Then the same page with more than one
+person on a card, "Who is this?" cards, and looking again at a finished sitting.
 """
 from __future__ import annotations
 
@@ -22,7 +23,10 @@ class Api:
 
     def __init__(self, n: int):
         self.cards = [{"check_id": f"{i:032x}", "camera": "Walkway", "when": "Saturday 19 December, 9:12 PM", "name": "Ana <b>x</b>",
-                       "pictures": [f"thumb:{i * 10 + k:064x}" for k in range(1, 7)], "answered": False} for i in range(n)]
+                       "pictures": [{"crop_id": f"crop-{i}-{k}", "refs": [f"thumb:{i * 100 + k * 10 + r:064x}" for r in range(1 + k % 2)]} for k in range(6)],
+                       "answered": False} for i in range(n)]
+        self.look_again: list[str] = []
+        self.by_picture = True
         self.posts: list[tuple[str, dict]] = []
         self.started = False
         self.people = [{"person_id": "p-ana", "name": "Ana <b>x</b>"}, {"person_id": "p-bo", "name": "Bo"}]
@@ -59,7 +63,7 @@ class Api:
                     not self.started or self.progress()["answered"] == len(self.cards)):
                 self.new_sittings += 1
             self.started = True
-            return send({"ok": True, **self.progress(), "cards": self.cards, "people": self.people})
+            return send({"ok": True, **self.progress(), "cards": self.cards, "people": self.people, "by_picture": self.by_picture})
         m = re.fullmatch(r"/api/sitting/checks/([0-9a-f]{32})/(answer|undo)", path)
         if m:
             if self.fail_next:
@@ -78,7 +82,8 @@ class Api:
             row = {"camera": "Walkway", "clue": "Face", "right": 2, "wrong": 1, "unsure": 1}
             return send({"ok": True, **self.progress(), "cameras": [
                 {**row, "passed": False, "why": "3 of 60 checks over all cameras"}, {**row, "camera": "Laptop", "passed": True, "why": "passed"}],
-                "today": [{**row, "clue": "Body only"}]})
+                "today": [{**row, "clue": "Body only"}], "look_again": self.look_again,
+                "who": {"named": sum(c.get("who", False) for c in self.cards), "stranger": 0, "mixed": 0, "unsure": 0}})
         return route.fulfill(status=404, body="")
 
 
@@ -129,11 +134,15 @@ def test_a_whole_sitting(opened):
     # One card: six pictures, camera, time, the question as text. The answers are in reach without scrolling.
     expect(question).to_have_text("Is this Ana <b>x</b>?")
     expect(count).to_have_text("1 of 4")
-    expect(page.locator(".pictures img")).to_have_count(6)
+    expect(page.locator(".shot")).to_have_count(6)                   # six pictures: a close-up and the whole figure are one
+    expect(page.locator(".pictures img")).to_have_count(9)
+    pair = [i.bounding_box() for i in page.locator(".shot").nth(1).locator("img").all()]
+    assert len(pair) == 2 and pair[0]["y"] == pair[1]["y"] and pair[0]["x"] + pair[0]["width"] <= pair[1]["x"]
     expect(page.locator(".card")).to_contain_text("Walkway, Saturday 19 December, 9:12 PM")
     assert page.locator("[data-action=undo]").is_disabled()
-    box = page.locator("[data-action=unsure]").bounding_box()
-    assert box["y"] + box["height"] <= 720 and box["height"] >= 48
+    for action in ("unsure", "mixed"):
+        box = page.locator(f"[data-action={action}]").bounding_box()
+        assert box["y"] + box["height"] <= 720 and box["height"] >= 48
     fits()
 
     assert page.locator(".bar div").bounding_box()["width"] == 0
@@ -178,12 +187,12 @@ def test_a_whole_sitting(opened):
     page.locator("[data-action=back]").click()
 
     # Leave and come back, with one picture gone since.
-    api.cards[3]["pictures"][0] = "thumb:" + GONE
+    api.cards[3]["pictures"][0]["refs"] = ["thumb:" + GONE]
     page.reload()
     expect(root).to_contain_text("You have checked 3 of 4 visits.")
     page.locator("[data-action=start]").click()
     expect(count).to_have_text("4 of 4")
-    expect(page.locator(".pictures img")).to_have_count(5)
+    expect(page.locator(".shot")).to_have_count(5)
     press("wrong")
     page.wait_for_timeout(SETTLE)
     page.locator("[data-action=person]").first.click()
@@ -240,7 +249,8 @@ def test_answers_from_another_device_are_picked_up(opened):
     page.locator("[data-action=undo]").click()
     expect(page.locator(".question")).to_be_visible()
     expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[3]["check_id"])
-    expect(count).to_have_text("4 of 4")
+    expect(count).to_have_text("Looking again: 1 of 1")              # finished over there: her answer stands until she gives another
+    assert "undo" not in [p[0] for p in api.posts] and api.cards[3]["answered"]
     page.wait_for_timeout(SETTLE)
     page.locator("[data-action=right]").click()
     expect(page.locator("h1")).to_have_text("Done. Thank you.")
@@ -340,3 +350,148 @@ def test_nothing_can_be_pressed_while_the_page_catches_up(opened):
     api(held[0])
     expect(page.locator("[data-action=right]")).to_be_enabled()
     assert page.locator("[data-action=undo]").is_disabled()          # nothing to undo yet: that has not changed
+
+
+def _press(page, action: str) -> None:
+    page.wait_for_timeout(SETTLE)
+    page.locator(f"[data-action={action}]").click()
+
+
+def test_more_than_one_person_asks_about_each_picture(opened):
+    from playwright.sync_api import expect
+
+    page, api, phone = opened
+    api.cards[0]["pictures"] = api.cards[0]["pictures"][:4]
+    api.cards[0]["pictures"][2]["refs"] = ["thumb:" + GONE]          # she cannot see this one, so she cannot tell
+    page.locator("[data-action=start]").click()
+    expect(page.locator(".shot")).to_have_count(3)
+    _press(page, "mixed")
+    question, card = page.locator(".question"), page.locator(".card")
+    expect(question).to_have_text("Who is in this picture?")
+    expect(card).to_contain_text("Picture 1 of 3")
+    expect(page.locator(".shot")).to_have_count(1)
+    expect(page.locator("[data-action=said]")).to_have_text("Ana <b>x</b>")
+    assert page.locator("[data-action=person]").all_text_contents() == ["Bo"]
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    box = page.locator("[data-action=person]").first.bounding_box()
+    assert box["y"] + box["height"] <= 720 and box["height"] >= 48
+    page.wait_for_timeout(SETTLE)
+    page.locator("[data-action=said]").dblclick()                    # answers one picture, not two
+    expect(card).to_contain_text("Picture 2 of 3")
+    page.keyboard.press("y")                                         # a key is for the whole card, and does nothing here
+    _press(page, "stranger")
+    expect(card).to_contain_text("Picture 3 of 3")
+    _press(page, "back")
+    expect(card).to_contain_text("Picture 2 of 3")
+    _press(page, "person")
+    page.locator("form.typed input").type("Yuna Tun")
+    page.wait_for_timeout(SETTLE)
+    api.fail_next = True
+    page.locator("form.typed button").click()
+    expect(page.locator(".error")).to_contain_text("The database did not answer.")
+    assert api.posts == []
+    page.locator("form.typed button").click()
+    expect(page.locator("#sittingCount")).to_have_text("2 of 4")
+    assert api.posts == [("answer", {"verdict": "mixed", "pictures": [
+        {"crop_id": "crop-0-0", "kind": "said"}, {"crop_id": "crop-0-1", "kind": "known", "person_id": "p-bo"},
+        {"crop_id": "crop-0-3", "kind": "other", "name": "Yuna Tun"}, {"crop_id": "crop-0-2", "kind": "unsure"}]})]
+    # All the way back gives the card again, and undo takes the whole card back.
+    _press(page, "mixed")
+    _press(page, "back")
+    expect(question).to_have_text("Is this Ana <b>x</b>?")
+    _press(page, "undo")
+    expect(page.locator("#sittingCount")).to_have_text("1 of 4")
+    # One picture, or no place to keep the answers: nothing to choose between.
+    api.cards[0]["pictures"] = api.cards[0]["pictures"][:1]
+    page.reload()
+    page.locator("[data-action=start]").click()
+    expect(question).to_be_visible()
+    assert page.locator("[data-action=mixed]").count() == 0
+    api.by_picture = False
+    api.cards[0]["pictures"] = api.cards[1]["pictures"]
+    page.reload()
+    page.locator("[data-action=start]").click()
+    expect(page.locator(".shot")).to_have_count(6)
+    assert page.locator("[data-action=mixed]").count() == 0
+
+
+def test_who_is_this_cards_look_different_and_take_a_name(opened):
+    from playwright.sync_api import expect
+
+    page, api, phone = opened
+    for c in api.cards[1:]:
+        c.pop("name")
+        c["who"] = True
+    page.locator("[data-action=start]").click()
+    expect(page.locator(".card.who")).to_have_count(0)
+    _answer(page, 1)
+    expect(page.locator(".question")).to_have_text("Who is this?")
+    expect(page.locator(".card.who")).to_contain_text("No name yet")
+    expect(page.locator("#sittingCount")).to_have_text("2 of 4")
+    assert "undefined" not in page.content() and page.locator("[data-action=right]").count() == 0
+    assert page.locator("[data-action=person]").all_text_contents() == ["Ana <b>x</b>", "Bo"]
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    page.wait_for_timeout(SETTLE)
+    page.keyboard.press("y"), page.keyboard.press("n")               # there is no yes or no to this question
+    page.wait_for_timeout(100)
+    assert len(api.posts) == 1
+    page.locator("[data-action=person]").nth(1).click()
+    expect(page.locator("#sittingCount")).to_have_text("3 of 4")
+    assert api.posts[-1] == ("answer", {"verdict": "who", "who": {"kind": "known", "person_id": "p-bo"}})
+    _press(page, "undo")
+    expect(page.locator("#sittingCount")).to_have_text("2 of 4")
+    _press(page, "stranger")
+    expect(page.locator("#sittingCount")).to_have_text("3 of 4")
+    page.wait_for_timeout(SETTLE)
+    page.keyboard.press("t")
+    expect(page.locator("#sittingCount")).to_have_text("4 of 4")
+    assert api.posts[-1][1]["verdict"] == "unsure"
+    _press(page, "mixed")
+    expect(page.locator(".question")).to_have_text("Who is in this picture?")
+    assert page.locator("[data-action=said]").count() == 0
+    for _ in range(6):
+        page.wait_for_timeout(SETTLE)
+        page.locator("[data-action=person]").first.click()
+    root = page.locator("#sittingRoot")
+    expect(root).to_contain_text("You checked 1 visit.")             # the ones without a name are apart
+    expect(page.locator("[data-who]")).to_contain_text("Of 3 visits: you named 3")
+    expect(page.locator("[data-who]")).to_contain_text("These count for no camera.")
+
+
+def test_looking_again_takes_nothing_back(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    api.look_again = [api.cards[1]["check_id"], api.cards[3]["check_id"]]
+    page.locator("[data-action=start]").click()
+    _answer(page, 4)
+    page.locator("[data-action=again]").click()
+    count, card = page.locator("#sittingCount"), page.locator(".card")
+    expect(count).to_have_text("Looking again: 1 of 2")
+    expect(card).to_have_attribute("data-check-id", api.look_again[0])
+    assert page.locator("[data-action=undo]").is_disabled()
+    _press(page, "right")
+    expect(count).to_have_text("Looking again: 2 of 2")
+    # Coming back to the page does not throw her out, and undo only shows the card again.
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    _press(page, "undo")
+    expect(count).to_have_text("Looking again: 1 of 2")
+    expect(card).to_have_attribute("data-check-id", api.look_again[0])
+    _press(page, "unsure")
+    _press(page, "stop")
+    expect(page.locator("h1")).to_have_text("Done. Thank you.")
+    # The last answer was one of those: undo shows its card, and does not take it back.
+    page.wait_for_timeout(SETTLE)
+    page.keyboard.press("u")
+    expect(count).to_have_text("Looking again: 1 of 1")
+    expect(card).to_have_attribute("data-check-id", api.look_again[0])
+    _press(page, "right")
+    expect(page.locator("h1")).to_have_text("Done. Thank you.")
+    assert [p[0] for p in api.posts] == ["answer"] * 7 and api.new_sittings == 1
+    # On another day, from the start page.
+    page.context.route("**/api/sitting", lambda r: r.fulfill(body=json.dumps({"ok": True, "open": None, "ready": 0, "who": 0, "last_sitting": "s1"}),
+                                                             content_type="application/json"))
+    page.reload()
+    page.locator("[data-action=last]").click()
+    page.locator("[data-action=again]").click()
+    expect(count).to_have_text("Looking again: 1 of 2")

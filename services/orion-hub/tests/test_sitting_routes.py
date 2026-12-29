@@ -34,7 +34,8 @@ ADMIN_DSN = os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL")
 SQL = REPO_ROOT / "services" / "orion-sql-db"
 MIGRATIONS = [SQL / f"manual_migration_{f}.sql" for f in (
     "walkway_camera_v1", "walkway_privacy_v2", "vision_confirm_asks_v1", "vision_ask_names_v1", "person_record_v1",
-    "person_merge_v1", "vision_office_session_v1", "vision_visit_belief_v1")]
+    "person_merge_v1", "vision_office_session_v1", "vision_visit_belief_v1", "sitting_pictures_v1")]
+BEFORE_PICTURES = MIGRATIONS[:-1]
 needs_pg = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 T0 = datetime(2026, 12, 20, 4, 12, tzinfo=timezone.utc)      # 9:12 PM on the 19th in Denver
 
@@ -125,7 +126,7 @@ def test_sitting_js_cases_pass_under_node() -> None:
         pytest.skip("node not on PATH -- sitting.test.js was NOT executed")
     got = subprocess.run([node, "--test", "--test-reporter=tap", str(HUB_ROOT / "static/js/sitting.test.js")],
                          capture_output=True, text=True, timeout=60)
-    assert got.returncode == 0 and "# fail 0" in got.stdout and "# pass 6" in got.stdout, got.stdout + got.stderr
+    assert got.returncode == 0 and "# fail 0" in got.stdout and "# pass 7" in got.stdout, got.stdout + got.stderr
 
 
 # --- real Postgres -------------------------------------------------------------------------------------
@@ -172,13 +173,14 @@ async def _crop(pool, *, at, stream="walkway", face=True, picture=True, individu
 
 
 async def _belief(pool, person, *, at=T0, stream="walkway", kind="known", shadow=True, revoked=None, crops=None, clue="face",
-                  model="m1", decided=None) -> str:
+                  model="m1", decided=None, clues=None) -> str:
     crops = crops if crops is not None else [await _crop(pool, at=at, stream=stream)]
     bid = f"v{next(_N)}#0"
     await pool.execute(
         "INSERT INTO vision_visit_belief (belief_id, visit_id, visit_kind, stream_id, crop_ids, answer_kind, person_label, top_clue, "
-        "model_version, shadow, started_at, ended_at, decided_at, revoked_at) VALUES ($1, $1, 'story', $2, $3, $4, $5, $6, $7, $8, "
-        "$9, $9, coalesce($11, now()), $10)", bid, stream, crops, kind, person, clue, model, shadow, at, revoked, decided)
+        "model_version, shadow, started_at, ended_at, decided_at, revoked_at, clues) VALUES ($1, $1, 'story', $2, $3, $4, $5, $6, $7, $8, "
+        "$9, $9, coalesce($11, now()), $10, $12::jsonb)", bid, stream, crops, kind, person, clue, model, shadow, at, revoked, decided,
+        json.dumps(clues or {}))
     return bid
 
 
@@ -219,7 +221,7 @@ def test_only_named_unchecked_visits_with_a_picture_are_picked() -> None:
         await _belief(pool, "Ana", crops=[await _crop(pool, at=T0, picture=False)])
         await _belief(pool, "Ana", crops=["deleted"])
         state = (await client.get("/api/sitting")).json()
-        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None}
+        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None, "who": 0}
         assert await pool.fetchval("SELECT count(*) FROM vision_belief_check") == 0       # looking writes nothing
         got = await _start(client)
         row = dict(await pool.fetchrow("SELECT * FROM vision_belief_check"))
@@ -392,11 +394,14 @@ def test_pictures_are_faces_first_and_spread_over_the_visit() -> None:
         bodies = [await _crop(pool, at=T0 + timedelta(minutes=i), face=False) for i in range(20)]
         await _belief(pool, "Ana", crops=faces)
         await _belief(pool, "Bo", crops=bodies)
+        await _belief(pool, "Cy", crops=[x for pair in zip(faces, bodies) for x in pair])
         cards = {c["name"]: c["pictures"] for c in (await _start(client))["cards"]}
         refs = {r["crop_id"]: r for r in await pool.fetch("SELECT crop_id, thumb_ref, face_thumb_ref FROM vision_crop_observation")}
-        assert cards["Ana"][:4] == [refs[faces[i]]["face_thumb_ref"] for i in (0, 5, 10, 15)]
-        assert len(cards["Ana"]) == 6 and set(cards["Ana"][4:]) <= {refs[c]["thumb_ref"] for c in faces}
-        assert cards["Bo"] == [refs[bodies[i]]["thumb_ref"] for i in (0, 4, 7, 10, 14, 17)]
+        # A close-up and the whole figure of one crop are one picture.
+        assert cards["Ana"] == [{"crop_id": faces[i], "refs": [refs[faces[i]]["face_thumb_ref"], refs[faces[i]]["thumb_ref"]]}
+                                for i in (0, 4, 7, 10, 14, 17)]
+        assert cards["Bo"] == [{"crop_id": bodies[i], "refs": [refs[bodies[i]]["thumb_ref"]]} for i in (0, 4, 7, 10, 14, 17)]
+        assert [p["crop_id"] for p in cards["Cy"]] == [faces[i] for i in (0, 5, 10, 15)] + [bodies[i] for i in (0, 10)]
 
     _run(body)
 
@@ -487,7 +492,7 @@ def test_a_typed_name_makes_a_person_and_reaches_orion(caplog) -> None:
             return told, [p["name"] for p in r.json()["people"]]
 
         async def shown():
-            return [r["display_name"] for r in await pool.fetch(people_routes._LIST_SQL, 50)]
+            return [r["display_name"] for r in await pool.fetch(people_routes._LIST_SQL.format(said=people_routes.said_in_a_sitting(True)), 50)]
 
         assert await typed(one, "  Zelda   Quux ") == ("Zelda Quux", ["Ana", "Bo", "Zelda Quux"])
         row = await pool.fetchrow("SELECT person_id, role, status FROM person WHERE display_name = 'Zelda Quux'")
@@ -620,7 +625,7 @@ def test_missing_tables_are_said_not_a_crash() -> None:
                   await client.post("/api/sitting/checks/x/answer", json={"verdict": "right"}), await client.get("/api/sitting/x/result")):
             assert (r.status_code, r.json()["detail"]) == (503, "ask_schema_missing")
 
-    _run(body, migrations=MIGRATIONS[:-1])
+    _run(body, migrations=MIGRATIONS[:-2])
 
 
 @needs_pg
@@ -647,6 +652,359 @@ def test_a_missing_grant_is_said_not_a_crash() -> None:
             r = await client.get("/api/sitting")
             assert (r.status_code, r.json()["detail"]) == (503, "sitting_no_access")
         finally:
+            await pool.execute(f"DROP ROLE {role}")
+
+    _run(body)
+
+
+# --- "Who is this?", and one name per picture ------------------------------------------------------------
+
+async def _unnamed(pool, *, best=0.4, nearest="Ana", kind="unclear", **more) -> str:
+    return await _belief(pool, None, kind=kind, clue=None, clues={"best": best, "nearest": nearest}, **more)
+
+
+async def _answer(client, cid, verdict, **more):
+    return await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": verdict, **more})
+
+
+def _each(card, *kinds) -> dict:
+    """One answer per picture: a kind, a person id of the list, or a typed name with a "+" before it."""
+    def one(k):
+        return {"kind": "known", "person_id": k} if k.startswith("p-") else {"kind": "other", "name": k[1:]} if k[0] == "+" else {"kind": k}
+    assert len(card["pictures"]) == len(kinds)
+    return {"pictures": [{"crop_id": p["crop_id"], **one(k)} for p, k in zip(card["pictures"], kinds)]}
+
+
+async def _gate_sees_finished(pool, sitting_id) -> bool:
+    return await pool.fetchval("SELECT count(*) = count(verdict) FROM vision_belief_check WHERE sitting_id = $1", sitting_id)
+
+
+def test_who_cards_take_turns_over_cameras_and_new_people_come_first() -> None:
+    rows = [{"id": f"{cam}/{who}/{i}", "stream_id": cam, "nearest": who} for cam, who, n in
+            (("walkway", "Ana", 30), ("walkway", "Bo", 3), ("doorbell", "Ana", 2), ("doorbell", None, 2)) for i in range(n)]
+    got = sr.pick_who(rows, random.Random(1), ["ana ", "Ana", "Ana"])
+    assert len(got) == len(set(got)) == 10
+    assert _cameras(got) == {"walkway": 6, "doorbell": 4}
+    assert [g.split("/")[1] for g in got if g.startswith("walkway")][:3] == ["Bo"] * 3      # she named Ana three times already
+    assert sr.pick_who(rows[:4], random.Random(1)) and sr.pick_who([], random.Random(1)) == []
+
+
+@needs_pg
+def test_only_unnamed_visits_worth_asking_about_are_picked_and_never_twice() -> None:
+    async def body(pool, client):
+        near = await _unnamed(pool, best=0.35)
+        far = await _unnamed(pool, kind="familiar", best=0.1, nearest=None, stream="cam0")
+        await _unnamed(pool, best=0.34)
+        await _unnamed(pool, best=None)
+        await _belief(pool, None, kind="new", clue=None, clues={"best": 0.5})
+        await _unnamed(pool, revoked=T0)
+        await _unnamed(pool, model="m0", decided=T0 + timedelta(hours=1))
+        await _unnamed(pool, decided=T0 + timedelta(minutes=10))                 # decided half way
+        await _unnamed(pool, crops=[await _crop(pool, at=T0, picture=False)])
+        shared, judged = await _crop(pool, at=T0), await _crop(pool, at=T0)
+        await _belief(pool, "Ana", crops=[shared])
+        await _unnamed(pool, crops=[shared])                                     # its picture is on a card with a name already
+        await _unnamed(pool, crops=[judged])
+        await pool.execute("INSERT INTO vision_ask_picture_verdict (ask_id, image_ref, picture_index, individual_id, verdict, crop_id, "
+                           "answered_at) VALUES ('a', 'x', 0, 'g', 'same', $1, $2)", judged, T0)
+        state = (await client.get("/api/sitting")).json()
+        assert (state["ready"], state["who"]) == (1, 3)                          # up to: the shared one is not known yet
+        assert await pool.fetchval("SELECT count(*) FROM vision_who_card") == 0
+        got = await _start(client)
+        rows = {r["belief_id"]: r for r in await pool.fetch("SELECT * FROM vision_who_card")}
+        assert {b: (r["why"], r["nearest_label"], r["stream_id"], r["seen_at"], r["answer"]) for b, r in rows.items()} == {
+            near: ("near_miss", "Ana", "walkway", T0, None), far: ("familiar", None, "cam0", T0, None)}
+        for c in got["cards"]:
+            await _answer(client, c["check_id"], "unsure")
+        r = await client.post("/api/sitting/start")
+        assert (r.status_code, r.json()["detail"]) == (409, "nothing_to_check")
+
+    _run(body)
+
+
+@needs_pg
+def test_who_cards_come_last_show_no_name_and_the_gate_does_not_wait_for_them() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        for i in range(5):
+            await _belief(pool, "Bo", at=T0 + timedelta(hours=i))
+            await _unnamed(pool, at=T0 + timedelta(hours=i), nearest="Nearest Quux")
+        got = await _start(client)
+        assert [c.get("who", False) for c in got["cards"]] == [False] * 5 + [True] * 5 and got["total"] == 10
+        for c in got["cards"][5:]:
+            assert set(c) == {"check_id", "who", "camera", "when", "pictures", "answered"}
+        for tell in ("Nearest", "near_miss", "0.4", "best"):
+            assert tell not in json.dumps(got)
+        sid = got["sitting_id"]
+        for c in got["cards"][:5]:
+            assert not await _gate_sees_finished(pool, sid)
+            r = await _answer(client, c["check_id"], "right")
+        assert r.json()["answered"] == 5 and await _gate_sees_finished(pool, sid)
+        assert (await client.get("/api/sitting")).json()["open"]["answered"] == 5        # the page is not finished
+        assert (await client.get(f"/api/sitting/{sid}/result")).json()["detail"] == "sitting_not_finished"
+        who = [c["check_id"] for c in got["cards"][5:]]
+        await _answer(client, who[0], "who", who={"kind": "known", "person_id": "p-ana"})
+        await _answer(client, who[1], "who", who={"kind": "stranger"})
+        await _answer(client, who[2], "who", who={"kind": "other", "name": "Zelda Quux"})
+        await _answer(client, who[3], "who", who={"kind": "other", "name": "mail carrier"})
+        r = await _answer(client, who[4], "unsure")
+        assert "Zelda Quux" in [p["name"] for p in r.json()["people"]] and set(r.json()["answered_ids"]) == {c["check_id"] for c in got["cards"]}
+        assert [tuple(await pool.fetchrow("SELECT answer, true_label, answered_at IS NOT NULL FROM vision_who_card WHERE card_id = $1", c))
+                for c in who] == [("named", "Ana", True), ("stranger", None, True), ("named", "Zelda Quux", True),
+                                  ("named", "mail carrier", True), ("unsure", None, True)]
+        assert await pool.fetchval("SELECT count(*) FROM person WHERE display_name ILIKE '%carrier%'") == 0
+        assert await pool.fetchval("SELECT count(*) FROM vision_name_correction") == 0   # no name was said
+        end = (await client.get(f"/api/sitting/{sid}/result")).json()
+        assert end["who"] == {"named": 3, "stranger": 1, "mixed": 0, "unsure": 1} and end["look_again"] == [who[4]]
+        assert [(c["right"], c["wrong"], c["unsure"]) for c in end["cameras"]] == [(5, 0, 0)]
+        # Undo of one: the gate still sees a finished sitting, the page does not.
+        assert (await client.post(f"/api/sitting/checks/{who[2]}/undo")).json()["answered"] == 9
+        assert await _gate_sees_finished(pool, sid)
+        assert "Zelda Quux" not in [p["name"] for p in (await _start(client))["people"]]
+
+    _run(body)
+
+
+@needs_pg
+def test_a_sitting_of_who_cards_alone_works_from_start_to_end() -> None:
+    async def body(pool, client):
+        await _unnamed(pool)
+        state = (await client.get("/api/sitting")).json()
+        assert (state["ready"], state["who"], state["open"]) == (0, 1, None)
+        got, twin = [r.json() for r in await asyncio.gather(*(client.post("/api/sitting/start") for _ in range(2)))]
+        assert got["cards"] == twin["cards"] and await pool.fetchval("SELECT count(*) FROM vision_who_card") == 1
+        await _answer(client, got["cards"][0]["check_id"], "who", who={"kind": "stranger"})
+        end = (await client.get(f"/api/sitting/{got['sitting_id']}/result")).json()
+        assert (end["total"], end["cameras"], end["today"], end["who"]["stranger"], end["look_again"]) == (1, [], [], 1, [])
+        assert (await client.get("/api/sitting")).json()["last_sitting"] == got["sitting_id"]
+
+    _run(body)
+
+
+@needs_pg
+def test_one_name_per_picture_and_what_it_makes_of_the_card() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        crops = [await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(9)]       # six of them are shown
+        await _belief(pool, "Annie", shadow=False, crops=crops)                           # Annie is Ana
+        (card,) = (await _start(client))["cards"]
+        cid = card["check_id"]
+
+        async def now():
+            check = tuple(await pool.fetchrow("SELECT verdict, true_label FROM vision_belief_check"))
+            told = [r[0] for r in await pool.fetch("SELECT true_label FROM vision_name_correction WHERE withdrawn_at IS NULL")]
+            rows = await pool.fetch("SELECT crop_id, answer, true_label FROM vision_picture_answer WHERE card_id = $1 ORDER BY crop_id", cid)
+            assert {r["crop_id"] for r in rows} <= {p["crop_id"] for p in card["pictures"]}   # none for a picture she was not shown
+            by = {r["crop_id"]: (r["answer"], r["true_label"]) for r in rows}
+            return check, told, [by[p["crop_id"]] for p in card["pictures"] if p["crop_id"] in by]
+
+        # Somebody on it is the one Orion said: neither right nor wrong. Every way to say that name is that name.
+        r = await _answer(client, cid, "mixed", **_each(card, "said", "p-ana", "+annie", "p-bo", "stranger", "unsure"))
+        assert r.status_code == 200, r.text
+        assert await now() == (("unsure", None), [], [("named", "Annie")] * 3 + [("named", "Bo"), ("stranger", None), ("unsure", None)])
+        # Nobody is, and they are different people.
+        await _answer(client, cid, "mixed", **_each(card, "p-bo", "p-bo", "p-bo", "p-bo", "p-bo", "stranger"))
+        assert await now() == (("wrong", None), [None], [("named", "Bo")] * 5 + [("stranger", None)])
+        # Nobody is, and it is one person on all of them.
+        await _answer(client, cid, "mixed", **_each(card, *["p-bo"] * 6))
+        assert await now() == (("wrong", "Bo"), ["Bo"], [("named", "Bo")] * 6)
+        n = await pool.fetchval("SELECT count(*) FROM vision_name_correction")
+        await _answer(client, cid, "mixed", **_each(card, *["p-bo"] * 6))                 # the same twice
+        assert await pool.fetchval("SELECT count(*) FROM vision_name_correction") == n
+        # One she cannot tell could be the one Orion said: no correction.
+        await _answer(client, cid, "mixed", **_each(card, *["p-bo"] * 5, "unsure"))
+        assert await now() == (("unsure", None), [], [("named", "Bo")] * 5 + [("unsure", None)])
+        # A name Orion may not read: on her rows, not in the correction.
+        await _answer(client, cid, "mixed", **_each(card, *["+mail carrier"] * 6))
+        assert await now() == (("wrong", "mail carrier"), [None], [("named", "mail carrier")] * 6)
+        # A new name makes a person, one, and the page offers them, also when no correction names them.
+        r = await _answer(client, cid, "mixed", **_each(card, "said", *["+Zelda Quux"] * 5))
+        assert "Zelda Quux" in [p["name"] for p in r.json()["people"]]
+        assert await pool.fetchval("SELECT count(*) FROM person WHERE display_name = 'Zelda Quux'") == 1
+        # Undo, and a plain answer, take the pictures' answers with them.
+        assert (await client.post(f"/api/sitting/checks/{cid}/undo")).json()["answered"] == 0
+        assert await now() == ((None, None), [], [])
+        await _answer(client, cid, "mixed", **_each(card, "said", *["p-bo"] * 5))
+        await _answer(client, cid, "right")
+        assert await now() == (("right", "Annie"), [], [])
+        await _answer(client, cid, "mixed", **_each(card, *["unsure"] * 6))               # the same as "can't tell"
+        assert await now() == (("unsure", None), [], [])
+
+    _run(body)
+
+
+@needs_pg
+def test_the_people_page_shows_somebody_named_on_one_picture_only() -> None:
+    from scripts import people_routes
+
+    async def body(pool, client):
+        await _belief(pool, "Ana", crops=[await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(2)])
+        (card,) = (await _start(client))["cards"]
+        await _answer(client, card["check_id"], "mixed", **_each(card, "said", "+Zelda Quux"))
+        sql = people_routes._LIST_SQL.format(said=people_routes.said_in_a_sitting(await people_routes.picture_answers_ready(pool)))
+        assert [r["display_name"] for r in await pool.fetch(sql, 50)] == ["Zelda Quux"]
+
+    _run(body)
+
+
+@needs_pg
+def test_pictures_of_a_who_card_and_undo() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        await _unnamed(pool, crops=[await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(2)])
+        (card,) = (await _start(client))["cards"]
+        cid = card["check_id"]
+        await _answer(client, cid, "mixed", **_each(card, "p-ana", "unsure"))
+        assert tuple(await pool.fetchrow("SELECT answer, true_label FROM vision_who_card")) == ("mixed", None)
+        assert await pool.fetch("SELECT answer, true_label FROM vision_picture_answer ORDER BY answer") == [("named", "Ana"), ("unsure", None)]
+        assert (await client.get(f"/api/sitting/{await _start_id(pool)}/result")).json()["look_again"] == []
+        await client.post(f"/api/sitting/checks/{cid}/undo")
+        assert tuple(await pool.fetchrow("SELECT answer, true_label, answered_at FROM vision_who_card")) == (None, None, None)
+        assert await pool.fetchval("SELECT count(*) FROM vision_picture_answer") == 0
+
+    _run(body)
+
+
+async def _start_id(pool) -> str:
+    return await pool.fetchval("SELECT sitting_id FROM vision_who_card")
+
+
+@needs_pg
+def test_picture_answers_that_do_not_fit_the_card_change_nothing() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        for name in ("Ana", "Bo"):
+            await _belief(pool, name, crops=[await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(8)])
+        await _unnamed(pool, at=T0 + timedelta(hours=1))
+        a, b, w = (await _start(client))["cards"]
+        full = _each(a, "+Zelda Quux", *["said"] * 5)["pictures"]
+        hidden = (set(await pool.fetchval("SELECT crop_ids FROM vision_belief_check WHERE check_id = $1", a["check_id"]))
+                  - {p["crop_id"] for p in a["pictures"]}).pop()
+        for card, verdict, more, detail in (
+                (a, "mixed", {}, "every_picture_needs_an_answer"),
+                (a, "mixed", {"pictures": full[:5]}, "every_picture_needs_an_answer"),
+                (a, "mixed", {"pictures": full[:5] + [{"crop_id": b["pictures"][0]["crop_id"], "kind": "said"}]}, "picture_not_on_this_card"),
+                (a, "mixed", {"pictures": full[:5] + [{"crop_id": hidden, "kind": "said"}]}, "picture_not_on_this_card"),
+                (a, "mixed", {"pictures": full[:5] + [full[0]]}, "picture_not_on_this_card"),
+                (a, "mixed", _each(a, "+Zelda Quux", "p-van", *["said"] * 4), "person_not_known"),
+                (a, "who", {"who": {"kind": "stranger"}}, "this_card_has_a_name"),
+                (w, "right", {}, "no_name_was_said"), (w, "wrong", {"who": {"kind": "stranger"}}, "no_name_was_said"),
+                (w, "who", {}, "who_missing"), (w, "mixed", _each(w, "said"), "no_name_was_said")):
+            r = await _answer(client, card["check_id"], verdict, **more)
+            assert (r.status_code, r.json()["detail"]) == (422, detail)
+        for table, column in (("vision_belief_check", "verdict"), ("vision_who_card", "answer"), ("vision_picture_answer", "answer")):
+            assert await pool.fetchval(f"SELECT count({column}) FROM {table}") == 0
+        assert await pool.fetchval("SELECT count(*) FROM person WHERE display_name = 'Zelda Quux'") == 0     # nor a person from a refused answer
+
+    _run(body)
+
+
+@needs_pg
+def test_looking_again_never_leaves_the_sitting_unfinished() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        for i in range(3):
+            await _belief(pool, "Ana", at=T0 + timedelta(minutes=i), crops=[await _crop(pool, at=T0), await _crop(pool, at=T0)])
+        got = await _start(client)
+        one, two, three = got["cards"]
+        await _answer(client, one["check_id"], "unsure")
+        await _answer(client, two["check_id"], "right")
+        await _answer(client, three["check_id"], "mixed", **_each(three, "said", "p-bo"))     # she answered that one
+        end = (await client.get(f"/api/sitting/{got['sitting_id']}/result")).json()
+        assert end["look_again"] == [one["check_id"]]
+        # Every state another connection could see while she looks again.
+        await pool.execute("CREATE TABLE seen (open BIGINT)")
+        await pool.execute("CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO seen SELECT count(*) FROM "
+                           "vision_belief_check WHERE verdict IS NULL; RETURN NULL; END $$")
+        await pool.execute("CREATE TRIGGER note AFTER UPDATE ON vision_belief_check FOR EACH STATEMENT EXECUTE FUNCTION note()")
+        await _answer(client, one["check_id"], "mixed", **_each(one, "p-bo", "p-bo"))
+        await _answer(client, one["check_id"], "right")
+        assert [r[0] for r in await pool.fetch("SELECT open FROM seen")] == [0, 0]
+        end = (await client.get(f"/api/sitting/{got['sitting_id']}/result")).json()
+        assert end["look_again"] == [] and end["cameras"][0]["right"] == 2
+
+    _run(body)
+
+
+@needs_pg
+def test_two_devices_answer_one_card_at_once_and_one_whole_answer_stays() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        await _belief(pool, "Ana", crops=[await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(3)])
+        (card,) = (await _start(client))["cards"]
+        await asyncio.gather(*(pool.fetchval("SELECT pg_sleep(0.05)") for _ in range(4)))
+        for _ in range(5):
+            rs = await asyncio.gather(_answer(client, card["check_id"], "mixed", **_each(card, "said", "p-bo", "p-bo")),
+                                      _answer(client, card["check_id"], "mixed", **_each(card, "p-bo", "p-bo", "p-bo")),
+                                      _answer(client, card["check_id"], "right"))
+            assert [r.status_code for r in rs] == [200] * 3
+            verdict = await pool.fetchval("SELECT verdict FROM vision_belief_check")
+            rows = [r[0] for r in await pool.fetch("SELECT true_label FROM vision_picture_answer ORDER BY true_label")]
+            assert rows == {"unsure": ["Ana", "Bo", "Bo"], "wrong": ["Bo"] * 3, "right": []}[verdict]
+            assert await pool.fetchval("SELECT count(*) FROM vision_name_correction WHERE withdrawn_at IS NULL") == (verdict == "wrong")
+
+    _run(body)
+
+
+@needs_pg
+def test_without_the_new_tables_everything_works_as_before() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        await _belief(pool, "Ana", crops=[await _crop(pool, at=T0), await _crop(pool, at=T0)])
+        await _unnamed(pool, at=T0 + timedelta(hours=1))
+        assert "who" not in (await client.get("/api/sitting")).json()
+        got = await _start(client)
+        assert got["by_picture"] is False and len(got["cards"]) == 1
+        cid = got["cards"][0]["check_id"]
+        r = await _answer(client, cid, "mixed", **_each(got["cards"][0], "said", "p-bo"))
+        assert (r.status_code, r.json()["detail"]) == (503, "ask_schema_missing")
+        assert (await _answer(client, "nope", "right")).status_code == 404
+        await _answer(client, cid, "wrong", who={"kind": "other", "name": "Zelda Quux"})
+        assert (await client.post(f"/api/sitting/checks/{cid}/undo")).json()["answered"] == 0
+        await _answer(client, cid, "unsure")
+        end = (await client.get(f"/api/sitting/{got['sitting_id']}/result")).json()
+        assert "who" not in end and "look_again" not in end and end["cameras"][0]["unsure"] == 1
+
+    _run(body, migrations=BEFORE_PICTURES)
+
+
+@needs_pg
+def test_the_hub_needs_exactly_these_rights_on_the_new_tables() -> None:
+    """The real routes as a role that has them and nothing more; one missing means the page works as before the tables."""
+    async def body(pool, client):
+        await _people(pool)
+        role = f"r_{uuid.uuid4().hex[:8]}"
+        await pool.execute(f"CREATE ROLE {role}")
+        try:
+            await pool.execute(f"GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO {role}")
+            await pool.execute(f"REVOKE ALL ON vision_who_card, vision_picture_answer FROM {role}")
+            real = pool.acquire
+
+            class As:
+                def __init__(self):
+                    self.ctx = real()
+
+                async def __aenter__(self):
+                    self.conn = await self.ctx.__aenter__()
+                    await self.conn.execute(f"SET ROLE {role}")
+                    return self.conn
+
+                async def __aexit__(self, *a):
+                    await self.conn.execute("RESET ROLE")
+                    return await self.ctx.__aexit__(*a)
+
+            client._transport.app.state.memory_pg_pool = type("P", (), {"acquire": staticmethod(As)})()
+            await _unnamed(pool, crops=[await _crop(pool, at=T0), await _crop(pool, at=T0)])
+            assert "who" not in (await client.get("/api/sitting")).json()
+            await pool.execute(f"GRANT SELECT, INSERT, UPDATE ON vision_who_card TO {role}")
+            assert "who" not in (await client.get("/api/sitting")).json()
+            await pool.execute(f"GRANT SELECT, INSERT, DELETE ON vision_picture_answer TO {role}")
+            (card,) = (await _start(client))["cards"]
+            for pictures in (("p-ana", "p-bo"), ("p-bo", "p-ana")):
+                assert (await _answer(client, card["check_id"], "mixed", **_each(card, *pictures))).status_code == 200
+            assert (await client.post(f"/api/sitting/checks/{card['check_id']}/undo")).status_code == 200
+        finally:
+            await pool.execute(f"DROP OWNED BY {role}")
             await pool.execute(f"DROP ROLE {role}")
 
     _run(body)

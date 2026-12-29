@@ -29,7 +29,7 @@ cli() { docker exec "$CONTAINER" redis-cli "$@" | tr -d '\r'; }
 
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
-rm -f -- "$BACKUP_DIR/this-restart"
+rm -f -- "$BACKUP_DIR/this-restart" "$BACKUP_DIR/this-restart.logins"
 # Going on would count the damaged database as the new "before", pass, and push out the good copy.
 [ ! -e "$BACKUP_DIR/graphs-lost" ] || fail "graphs were lost at an earlier restart: $(cat "$BACKUP_DIR/graphs-lost"). See README, Version"
 
@@ -78,6 +78,14 @@ elif [ -z "$RUNNING" ] && [ ! -e "$DUMP" ]; then
 fi
 
 [ -s "$DUMP" ] || fail "no data file at $DUMP"
+# The logins as they are now, into the file FalkorDB reads when it starts (docker-compose.yml). Hashes, no passwords.
+if [ "$RUNNING" = "true" ]; then
+    LOGINS="$(cli ACL LIST)" || fail "cannot read the logins"
+    grep -q '^user default ' <<<"$LOGINS" || fail "cannot read the logins"
+    docker exec -i "$CONTAINER" sh -c 'umask 077; cd /var/lib/falkordb/data && cat >users.acl.new && mv users.acl.new users.acl' <<<"$LOGINS" ||
+        fail "cannot save the logins"
+    awk '{ print $2 }' <<<"$LOGINS" >"$BACKUP_DIR/this-restart.logins"
+fi
 # Nothing can say which version last ran here, but the file says which format it is.
 [ "$VERSION" != "stopped" ] || VERSION="stopped-rdb$(head -c 9 "$DUMP" | tr -dc '0-9')"
 COUNTS=""

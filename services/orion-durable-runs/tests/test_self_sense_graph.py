@@ -153,6 +153,25 @@ def test_publish_copies_the_definition_the_turn_hydrated():
     assert "self_definition_moved_mid_eval" not in (plain.notes or "")
 
 
+def test_publish_says_whether_the_prompt_already_held_the_felt_lane_name():
+    world = _World()
+    original = world._run_turn
+
+    async def _named(request):
+        result = await original(request)
+        return result.model_copy(update={"text": "A feeling_transition row shows it.",
+                                         "debug": {"prompt_felt_lane": ["feeling_transition"]}})
+
+    world._run_turn = _named
+    graph = build_self_sense_graph(world.deps(), InMemorySaver())
+    initial = {"run_id": "sse-run-felt", "correlation_id": "corr-felt", "workflow": "self_sense_eval",
+               "brief": _brief(), "attempt": 0}
+    asyncio.run(graph.ainvoke(initial, _cfg("sse-run-felt")))
+    notes = {r.question_key: r.notes or "" for r in world.published_rows}
+    assert "felt_lane=feeling_transition:prompt_had_it" in notes["what_felt_different"]
+    assert not any("felt_lane" in n for k, n in notes.items() if k != "what_felt_different")
+
+
 def test_a_failed_question_still_publishes_a_none_source_row_for_the_others():
     fail_key = SELF_SENSE_QUESTIONS[0][0]
     world = _World(fail_keys={fail_key})

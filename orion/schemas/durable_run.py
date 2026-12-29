@@ -175,7 +175,7 @@ CURIOSITY_NODES: tuple[str, ...] = (
 # self_sense_eval's own graph (services/orion-durable-runs/app/self_sense_graph.py):
 # no material/worldview read, no journal, no outreach -- ask the fixed
 # self-sense questions, score and publish self_sense_eval_log rows, done.
-# The brief prompt string stays "four fixed questions": run_story matches it.
+# The brief's `questions` list is the count; its prompt is only a placeholder (run_story skips it).
 SELF_SENSE_EVAL_NODES: tuple[str, ...] = ("ask_questions", "publish", "finish")
 
 DurableRunStatusV1 = Literal[
@@ -281,7 +281,7 @@ class CuriosityRunBriefV1(BaseModel):
     # is rejected and Hub falls back in-process, which still has the id.
     rendered_prior_run_id: str | None = Field(default=None, max_length=200)
     # Additive, self-inquiry only: the picked question_id (e.g. "self.now" vs
-    # "anatomy.made_of") so finish_detail carries which question was answered even
+    # "anatomy.as_one") so finish_detail carries which question was answered even
     # if Orion omitted s.question_id on :SelfDefinition. Omitted when None.
     # ADDITIVE ON A `forbid` MODEL: deploy orion-durable-runs before orion-hub.
     self_question_id: str | None = Field(default=None, max_length=120)

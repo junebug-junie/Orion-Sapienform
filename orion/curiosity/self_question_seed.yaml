@@ -1,11 +1,14 @@
 # Juniper-pinned starter pack. Orion may mint more at runtime (Postgres).
 questions:
-  - question_id: anatomy.made_of
+  # Juniper, 2026-12-29: replaces anatomy.made_of ("What am I, and what am I made of?"), which was
+  # asked 163 times and answered with a parts count. A new id, because it is a new question: the old
+  # answers keep their label. The old row stays in Postgres and is never asked (RETIRED_QUESTION_IDS).
+  - question_id: anatomy.as_one
     family: anatomy
     pinned: true
     minted_by: juniper
     words_by: juniper
-    text: "What am I, and what am I made of?"
+    text: "How does my body live as one?"
   # Evolving self (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 1).
   # Orion's own words, agreed by Juniper 2026-12-17. minted_by: juniper keeps it out of the
   # question door (not held, not rewritten, not demoted); words_by: orion records who wrote

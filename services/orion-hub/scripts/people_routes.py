@@ -65,7 +65,8 @@ _SAID_ON_A_PICTURE = "".join(f" OR EXISTS (SELECT 1 FROM {t} n WHERE lower(btrim
 _PICTURE_ANSWERS_READY_SQL = """
 SELECT bool_and(coalesce(has_table_privilege(to_regclass(t), p), false))
 FROM (VALUES ('vision_who_card', 'SELECT'), ('vision_who_card', 'INSERT'), ('vision_who_card', 'UPDATE'),
-             ('vision_picture_answer', 'SELECT'), ('vision_picture_answer', 'INSERT'), ('vision_picture_answer', 'DELETE')) AS x(t, p)
+             ('vision_picture_answer', 'SELECT'), ('vision_picture_answer', 'INSERT'), ('vision_picture_answer', 'DELETE'),
+             ('vision_who_told', 'SELECT'), ('vision_who_told', 'INSERT'), ('vision_who_told', 'UPDATE')) AS x(t, p)
 """
 
 

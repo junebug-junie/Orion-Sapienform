@@ -438,6 +438,7 @@ services:
     - public.vision_presence_transition
     - public.vision_scene_inventory
     - public.vision_visit_belief
+    - public.vision_who_told
     - public.want_ledger
     - public.world_pulse_read_seed
     - public.world_pulse_run
@@ -1736,6 +1737,9 @@ services:
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-hub/scripts/sitting_routes.py
     - name: public.vision_who_card
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
+    - name: public.vision_who_told
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/sitting_routes.py
     - name: public.world_pulse_read_seed

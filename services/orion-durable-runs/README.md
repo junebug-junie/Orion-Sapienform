@@ -1466,6 +1466,13 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   A name whose belief is silent (`shadow`) is never said, so a name that was withheld has no moment. "Somebody else" (empty `true_label`) names only the wrong name and
   still links. Keys: `belief_id`, `visit_id`, `visit_kind` on both (null for a body match, which has no belief), `correction_id` on the second.
   A correction stored while the telling turn still ran has no link until she takes it back. `now.HELD_FROM_READERS` keeps both out of `organ=curiosity` while that trial runs, and out of `organ=play` for good: a guest can be the one playing.
+- **Who somebody was** (`who_told`; table `vision_who_told`, Juniper's yes of 2026-12-29). She answered a "Who is this?" card of the sitting: a visit no
+  camera could name. One moment per answer, at the time she gave it: "Juniper said who somebody was: at 7:48 pm on December 27 at the door it was Kit Marlow".
+  It says what she said, never that Orion saw or knew them. Somebody she does not know, and a name Orion may not read ("somebody whose name is not given"),
+  are said without a name; the table has no such name, and this service has no right to the two tables that do (`vision_who_card`, `vision_picture_answer`).
+  Taken back, the same row says so and the old words go to `payload.supersedes`; taken back before it was stored, it never becomes a moment. It links the
+  visit's belief (`vision_visit_belief:<belief_id>`). Without the table or its grant the rest goes on (`temporal_self_source_waits_for_grant`, once per start),
+  and an answer from before the grant has no moment. Held from the same readers as the two above.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no

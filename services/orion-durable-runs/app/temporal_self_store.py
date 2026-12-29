@@ -99,8 +99,8 @@ _REVISED = ("(" + _EMBODIED + " AND (temporal_self_event.verdict IS DISTINCT FRO
 # 10-minute wait. Only a fuller copy replaces a shorter one, so "(1 not saved)" is taken back and nothing is lost.
 _REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'choice_sitting'"
             " AND (EXCLUDED.payload_json->>'not_saved')::int < (temporal_self_event.payload_json->>'not_saved')::int))")
-# The third kind: Juniper took back a name correction. Only that way round: a stored withdrawal never turns into a correction again.
-_REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'name_correction'"
+# Two more: Juniper took back a name correction, or whom she named on a card. Only that way round: a stored withdrawal never turns back.
+_REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind IN ('name_correction', 'who_told')"
             " AND EXCLUDED.payload_json->>'withdrawn_at' IS NOT NULL AND temporal_self_event.payload_json->>'withdrawn_at' IS NULL))")
 _MOVED = ("(" + _EMBODIED + " AND temporal_self_event.payload_json->'available_at'"
           " IS DISTINCT FROM EXCLUDED.payload_json->'available_at')")
@@ -138,7 +138,7 @@ ON CONFLICT (event_id) DO UPDATE SET
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
 # Every other conflict keeps the first row: an event is written once.
 #
-# Three exceptions. choice_sitting and name_correction: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
+# Exceptions. choice_sitting, name_correction and who_told: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
 # is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
 # moves stored_at, so the adapter emits the same event id again). When a data field differs (_REVISED; never the label),
 # the stored label, verdict, payload and salience take the new values (salience only when the new row carries one:

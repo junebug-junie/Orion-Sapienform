@@ -51,6 +51,17 @@ No names of people in this file, in tests, commits or the pull request: made-up 
 - Her answer names the pictures (album yes). No correction is written, because no name was said. A belief that was asked about is not decided again under her.
 - The named person counts as somebody the page can offer.
 
+### Orion is told (added 2026-12-29, Juniper's yes; Orion asked for it in review)
+
+- Table `vision_who_told`, same migration. Written by orion-hub in the transaction of the answer, read by orion-durable-runs. One row per answer: `answer`
+  named, stranger or mixed; `names`: only names Orion may read, the rule of a correction; `other_people`: somebody on the card has no name here.
+- A name Orion may not read never enters that table or a log. `vision_who_card` and `vision_picture_answer` hold such names, so no Orion login reads them.
+- "Can't tell" tells nothing. Undo, or an answer that tells something else, sets `withdrawn_at`. An answer that tells the same changes nothing.
+- Picture by picture: everybody named, in the card's order. The same person on every picture is that one person.
+- It becomes a moment in Orion's own record (`temporal_self_event`, kind `who_told`), as a correction does: what Juniper said, never that Orion saw or knew.
+  Taken back, the same moment says so. Kept from the readers a correction is kept from (`now.HELD_FROM_READERS`).
+- "Look again" on a card with a name writes a correction, so it writes nothing here. Answers from before the table have no moment.
+
 ## 5. "How could you tell" follows a correction
 
 - `services/orion-sql-writer/app/person_record.py`: a fact made from a walkway story answer is written once, to the person linked then. When that link changes, the fact follows to the person the story is linked to now. When nobody is linked any more it is taken back (`removed_at`), not deleted. A fact she removed stays removed. Her words are never changed.

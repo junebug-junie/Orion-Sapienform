@@ -1,4 +1,4 @@
-"""name_told and name_correction on real Postgres: the live tables' own columns, the real queries, the real store.
+"""name_told, name_correction and who_told on real Postgres: the live tables' own columns, the real queries, the real store.
 
 Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one). Each test makes its own schema.
 """
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 TZ = "America/Denver"
 T0 = datetime(2027, 2, 20, 18, tzinfo=timezone.utc)      # 11 am for Juniper
 MIN, HOUR = timedelta(minutes=1), timedelta(hours=1)
-KINDS = ["name_told", "name_correction"]
+KINDS = ["name_told", "name_correction", "who_told"]
 # The live columns (psql \d, 2026-12-25).
 TURNS_DDL = """
 CREATE TABLE cockpit_turn_sighting (correlation_id varchar NOT NULL, seq integer NOT NULL, ts timestamp NOT NULL, stage varchar NOT NULL,
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS harness_turn_trace (correlation_id varchar PRIMARY KE
   run_artifact jsonb, workflow text, chat_correlation_id text);
 """
 BELIEF_DDL = (REPO_ROOT / "services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql").read_text()
+WHO_DDL = (REPO_ROOT / "services/orion-sql-db/manual_migration_sitting_pictures_v1.sql").read_text()
 
 
 class World:
@@ -90,8 +91,17 @@ class World:
     async def take_back(self, cid, at):
         await self.conn.execute("UPDATE vision_name_correction SET withdrawn_at = %s WHERE correction_id = %s", (at, cid))
 
+    async def say_who(self, tid, at, answer="named", names=("Kit Marlow",), *, other=False, stream="doorbell", card="card"):
+        """What orion-hub writes for one answer on a "Who is this?" card (services/orion-hub/scripts/sitting_routes.py)."""
+        await self.conn.execute(
+            "INSERT INTO vision_who_told (told_id, card_id, belief_id, stream_id, seen_at, answer, names, other_people, told_at)"
+            " VALUES (%s, %s, 'b-v1', %s, %s, %s, %s, %s, %s)", (tid, card, stream, T0 - 20 * MIN, answer, list(names), other, at))
 
-def in_world(scenario, *, beliefs=True, turns=True):
+    async def take_back_who(self, tid, at):
+        await self.conn.execute("UPDATE vision_who_told SET withdrawn_at = %s WHERE told_id = %s", (at, tid))
+
+
+def in_world(scenario, *, beliefs=True, turns=True, who=True):
     from psycopg import AsyncConnection
     from psycopg.rows import dict_row
     from psycopg_pool import AsyncConnectionPool
@@ -111,6 +121,8 @@ def in_world(scenario, *, beliefs=True, turns=True):
                             await conn.execute(BELIEF_DDL, prepare=False)
                         if turns:
                             await conn.execute(TURNS_DDL, prepare=False)
+                        if who:
+                            await conn.execute(WHO_DDL, prepare=False)
                         await scenario(World(conn, pool))
             finally:
                 await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
@@ -238,7 +250,7 @@ def test_a_telling_and_its_correction_read_together_are_still_linked():
         await w.turn("turn-1", T0 + MIN, [await w.belief()])               # both are there before the first window is read
         await w.correct("c1", T0 + 4 * MIN, true="Link")
         read = (await w.reader.read(T0, T0 + HOUR, ticks=False, kinds=KINDS))[1]
-        assert [e.source_kind for e in read] == KINDS and read[1].related_refs == [read[0].event_id]
+        assert [e.source_kind for e in read] == ["name_told", "name_correction"] and read[1].related_refs == [read[0].event_id]
         assert read[1].label.startswith("Juniper said a name Orion was told was wrong")
 
     in_world(scenario)
@@ -396,7 +408,7 @@ def test_a_silent_name_is_never_said_in_a_correction():
     in_world(scenario)
 
 
-@pytest.mark.parametrize("there", [{"beliefs": False}, {"turns": False}])
+@pytest.mark.parametrize("there", [{"beliefs": False}, {"turns": False}, {"who": False}])
 def test_a_missing_table_costs_only_these_moments(there):
     async def scenario(w):
         await w.run(T0 + HOUR)          # step() reports an error when any read fails
@@ -433,6 +445,103 @@ def test_without_the_read_grant_the_chronicle_goes_on():
             await w.conn.execute(f"DROP OWNED BY {role}; DROP ROLE {role}", prepare=False)
 
     in_world(scenario)
+
+
+WHO = "Juniper said who somebody was: at 10:40 am on February 20 at the door "
+
+
+@pytest.mark.parametrize("answer, names, other, words", [
+    ("named", ["Kit Marlow"], False, "it was Kit Marlow"),
+    ("named", [], True, "it was somebody whose name is not given"),
+    ("stranger", [], True, "it was somebody she does not know"),
+    ("mixed", ["Kit Marlow", "Bo"], False, "it was Kit Marlow and Bo"),
+    ("mixed", ["Kit Marlow"], True, "it was Kit Marlow and somebody else"),
+    ("mixed", ["Kit Marlow", "Bo"], True, "it was Kit Marlow, Bo and somebody else"),
+    ("mixed", ["Kit Marlow"], False, "in some of the pictures it was Kit Marlow"),
+    ("mixed", [], True, "it was somebody whose name is not given")])
+def test_who_she_said_it_was_is_one_moment_in_plain_words(answer, names, other, words):
+    async def scenario(w):
+        await w.say_who("t1", T0 + 5 * MIN, answer, names, other=other)
+        await w.run(T0 + 2 * HOUR)
+        (row,) = await w.rows()
+        assert row["label"] == WHO + words
+        assert (row["event_id"], row["occurred_at"], row["verdict"], row["related_refs"]) == (
+            "who_told:t1", T0 + 5 * MIN, None, ["vision_visit_belief:b-v1"])
+        assert (row["p"]["names"], row["p"]["other_people"], row["p"]["privacy_class"]) == (names, other, "juniper_chat")
+        assert w.chronicle.moved_total == 0
+
+    in_world(scenario)
+
+
+def test_who_she_said_it_was_taken_back_rewrites_the_same_moment():
+    async def scenario(w):
+        await w.say_who("t1", T0 + 5 * MIN)
+        await w.run(T0 + HOUR)
+        (said,) = await w.rows()
+        await w.take_back_who("t1", w.at + MIN)
+        await w.say_who("t2", w.at + MIN, names=["Bo"])            # a changed answer: the old row goes back, a new one comes
+        await w.run(w.at + HOUR)
+        rows = {r["event_id"]: r for r in await w.rows()}
+        back = rows["who_told:t1"]
+        assert len(rows) == 2 and rows["who_told:t2"]["label"] == WHO + "it was Bo"
+        assert back["label"] == "Juniper took back who somebody was: at 10:40 am on February 20 at the door"
+        assert back["p"]["withdrawn_at"] and [s["label"] for s in back["p"]["supersedes"]] == [said["label"]]
+        assert back["occurred_at"] == said["occurred_at"] and w.chronicle.moved_total == 0
+
+    in_world(scenario)
+
+
+def test_who_she_said_it_was_taken_back_before_it_was_stored_is_no_moment():
+    async def scenario(w):
+        await w.say_who("t1", T0 + MIN)
+        await w.take_back_who("t1", T0 + 2 * MIN)
+        await w.run(T0 + 2 * HOUR)
+        assert await w.rows() == []
+
+    in_world(scenario)
+
+
+def test_without_the_grant_on_who_told_the_chronicle_goes_on(caplog):
+    """The reader as a login with every other right: it waits, says so, and reads the rest. The grant is the one of the role file."""
+    async def scenario(w):
+        from app.temporal_self_sources import SourceReader
+
+        role = "wt_" + uuid4().hex[:8]
+        schema = (await (await w.conn.execute("SELECT current_schema() AS s")).fetchone())["s"]
+        await w.say_who("t1", T0 + 5 * MIN)
+        await w.correct("c1", T0 + 5 * MIN)
+        await w.conn.execute(f'CREATE ROLE {role}; GRANT USAGE ON SCHEMA "{schema}" TO {role};'
+                             f'GRANT SELECT ON ALL TABLES IN SCHEMA "{schema}" TO {role};'
+                             f'REVOKE ALL ON vision_who_told, vision_who_card, vision_picture_answer FROM {role}', prepare=False)
+        try:
+            async with w.reader._pool.connection() as conn:
+                await conn.execute(f"SET ROLE {role}")
+
+                class One:
+                    def connection(self):
+                        return self
+
+                    async def __aenter__(self):
+                        return conn
+
+                    async def __aexit__(self, *exc):
+                        return None
+
+                async def read():
+                    return [e.source_kind for e in (await SourceReader(One(), TZ).read(T0, T0 + HOUR, ticks=False))[1]]
+
+                assert await read() == ["name_correction"]
+                assert "temporal_self_source_waits_for_grant table=vision_who_told" in caplog.text
+                await w.conn.execute(f"GRANT SELECT ON vision_who_told TO {role}")
+                assert await read() == ["name_correction", "who_told"]
+                await conn.execute("RESET ROLE")
+        finally:
+            await w.conn.execute(f"DROP OWNED BY {role}; DROP ROLE {role}", prepare=False)
+
+    in_world(scenario)
+    role_file = (REPO_ROOT / "scripts/sql/2026-12-11_create_role_orion_durable_runs.sql").read_text()
+    assert "GRANT SELECT ON public.vision_who_told TO orion_durable_runs;" in role_file
+    assert "vision_who_card" not in role_file and "vision_picture_answer" not in role_file      # they hold names Orion may not read
 
 
 def test_every_frame_that_names_a_model_also_says_whether_it_was_resumed():

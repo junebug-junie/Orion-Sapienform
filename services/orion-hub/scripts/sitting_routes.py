@@ -25,7 +25,9 @@ GitHub knows only that table.
 
 **"Who is this?"** (``vision_who_card``, 2026-12-29). At most 10 visits no camera could name: close to somebody, or seen on other days. They
 come after all the other cards and look different on purpose: no name was said, so there is nothing to be blind about. The gate never
-sees them (it reads ``vision_belief_check`` only), and no correction is written.
+sees them (it reads ``vision_belief_check`` only), and no correction is written. Her answer is told to Orion instead (``vision_who_told``,
+Juniper's yes of 2026-12-29): orion-durable-runs makes one moment of it in Orion's own record. "Can't tell" tells nothing, and undo or
+another answer takes the row back. The two other tables hold what she typed, so Orion never reads those.
 
 **More than one person on a card** (``vision_picture_answer``, 2026-12-29). She names every picture shown. A picture she was not shown gets no
 answer. The card itself becomes "can't tell" when somebody on it is the name Orion said, or when that stays open, and "wrong" when nobody is.
@@ -33,11 +35,12 @@ answer. The card itself becomes "can't tell" when somebody on it is the name Ori
 **Looking again** at a card she could not tell never changes what a sitting counted: she has seen the counts by then, so it is not blind.
 The verdict stays "can't tell", and her answer goes on the pictures she was shown: they teach faces. A "no" still gives Orion a correction.
 Any new answer to a card that says "can't tell" is taken this way. Only undo, which empties the card first, lets her answer it afresh.
-Without the two new tables the page works as before them.
+Without the three new tables the page works as before them.
 
 **A name she types** that is not in the list makes a ``person`` row (Juniper, 2026-12-25), the same one a camera card would make, and
 Orion reads it in the correction. Only a name the check for GitHub knows in full from that table: every word with a capital and no
-remark. Anything else ("mail carrier", "Quillon (Zelda)", a pet's name) stays on her check row, and the correction says only that the name was wrong. Taken back, the
+remark. Anything else ("mail carrier", "Quillon (Zelda)", a pet's name) stays on her check row, and the correction says only that the name was wrong.
+What a "Who is this?" card tells Orion follows the same rule: it says only that somebody was there whose name Orion is not given. Taken back, the
 row stays, but no list shows it any more. A typed name is never logged. On a picture or a "Who is this?" card her words are kept too,
 and orion-sql-writer lets only a name of the first kind into an album (app/vision_person_model.py): Orion must never be given those columns.
 """
@@ -511,14 +514,15 @@ async def _is_said(conn: Any, said: str, person_id: str, name: Optional[str]) ->
 async def _picture_answers(conn: Any, body: AnswerBody, shown: Iterable[str], said: str = "") -> tuple[dict[str, tuple], list[tuple]]:
     """(crop id -> (answer, name) as it is saved, (name, what Orion may read of it) of every picture but "can't tell").
     ``shown``: the pictures on the card. Each needs one answer, and nothing else may have one."""
-    shown, given = set(shown), [p.crop_id for p in body.pictures]
+    order = {crop_id: n for n, crop_id in enumerate(shown)}
+    shown, given = set(order), [p.crop_id for p in body.pictures]
     if len(given) != len(set(given)) or not set(given) <= shown:
         raise HTTPException(status_code=422, detail="picture_not_on_this_card")
     if not shown or set(given) != shown:
         raise HTTPException(status_code=422, detail="every_picture_needs_an_answer")
     saved: dict[str, tuple] = {}
     names: list[tuple] = []
-    for p in body.pictures:
+    for p in sorted(body.pictures, key=lambda p: order[p.crop_id]):
         if p.kind == "unsure":
             saved[p.crop_id] = ("unsure", None)
             continue
@@ -556,16 +560,25 @@ async def _check_answer(conn: Any, body: AnswerBody, said: str, shown: Iterable[
 
 
 async def _who_answer(conn: Any, body: AnswerBody, shown: Iterable[str]) -> tuple:
-    """(answer, name, pictures) of a "Who is this?" card."""
+    """(answer, name, pictures, what Orion is told) of a "Who is this?" card."""
     if body.verdict == "unsure":
-        return "unsure", None, {}
+        return "unsure", None, {}, None
     if body.verdict == "who":
-        _, name, _ = await _who_it_was(conn, body.who, True)
-        return ("named", name, {}) if name else ("stranger", None, {})
+        _, name, told = await _who_it_was(conn, body.who, True)
+        return "named" if name else "stranger", name, {}, _told([(name, told)], True)
     if body.verdict != "mixed":
         raise HTTPException(status_code=422, detail="no_name_was_said")
     pictures, names = await _picture_answers(conn, body, shown)
-    return ("mixed", None, pictures) if names else ("unsure", None, {})
+    return ("mixed", None, pictures, _told(names, len(names) == len(pictures))) if names else ("unsure", None, {}, None)
+
+
+def _told(names: Sequence[tuple], every_picture: bool) -> tuple[str, list[str], bool]:
+    """(answer, names, other_people) of a ``vision_who_told`` row, from the (name, what Orion may read of it) pairs. ``every_picture``: she could
+    tell all of them. A name Orion may not read only makes ``other_people`` true."""
+    people = {name and (name_key(name) or name): told for name, told in names}
+    readable = [told for told in people.values() if told]
+    alone = every_picture and len(people) == 1
+    return ("mixed" if not alone else "named" if names[0][0] else "stranger"), readable, len(readable) < len(people)
 
 
 async def _save_pictures(conn: Any, card_id: str, pictures: Mapping[str, tuple]) -> bool:
@@ -638,11 +651,25 @@ async def _save_who(conn: Any, k: Mapping[str, Any], card_id: str, body: Optiona
     shown = ()
     if body and body.verdict == "mixed":
         shown = [p["crop_id"] for p in (await _pictures(conn, card_id, "vision_who_card", "card_id", "card_id")).get(card_id, [])]
-    answer, label, pictures = await _who_answer(conn, body, shown) if body else (None, None, {})
+    answer, label, pictures, told = await _who_answer(conn, body, shown) if body else (None, None, {}, None)
     if await _save_pictures(conn, card_id, pictures) or (answer, label) != (k["answer"], k["true_label"]):
         await conn.execute("UPDATE vision_who_card SET answer = $2::text, true_label = $3, "
                            "answered_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END WHERE card_id = $1", card_id, answer, label)
+        await _tell(conn, card_id, told)
     return answer
+
+
+async def _tell(conn: Any, card_id: str, told: Optional[tuple]) -> None:
+    """What Orion reads about this card from now on, or nothing. An answer that tells the same as before leaves the row alone: to take it
+    back and say it again would be two moments of nothing."""
+    live = await conn.fetchrow("SELECT answer, names, other_people FROM vision_who_told WHERE card_id = $1 AND withdrawn_at IS NULL", card_id)
+    if told == (tuple(live) if live else None):
+        return
+    await conn.execute("UPDATE vision_who_told SET withdrawn_at = now() WHERE card_id = $1 AND withdrawn_at IS NULL", card_id)
+    if told:
+        await conn.execute("INSERT INTO vision_who_told (told_id, card_id, belief_id, stream_id, seen_at, answer, names, other_people, told_at) "
+                           "SELECT $2, card_id, belief_id, stream_id, seen_at, $3, $4, $5, now() FROM vision_who_card WHERE card_id = $1",
+                           card_id, uuid.uuid4().hex, *told)
 
 
 async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> dict[str, Any]:

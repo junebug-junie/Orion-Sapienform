@@ -56,6 +56,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "expectation_result",
     # A camera's name for somebody reached Orion in a turn, or Juniper said such a name was wrong. Rare, once per person and visit.
     "name_told", "name_correction",
+    # Juniper said who somebody was that no camera could name. At most ten a sitting.
+    "who_told",
     # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
     "understanding_version",
     # Something Orion took up on purpose: opened, gone on with, paused, starved, ended. A record of the now, never an offer to Prime.

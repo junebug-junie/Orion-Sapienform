@@ -870,6 +870,100 @@ def test_pictures_of_a_who_card_and_undo() -> None:
     _run(body)
 
 
+async def _told(pool) -> list[tuple]:
+    return [tuple(r) for r in await pool.fetch(
+        "SELECT answer, names, other_people, withdrawn_at IS NULL FROM vision_who_told ORDER BY told_at, withdrawn_at NULLS LAST")]
+
+
+@needs_pg
+def test_a_who_card_tells_orion_who_it_was_and_never_a_name_orion_may_not_read(caplog) -> None:
+    async def body(pool, client):
+        await _people(pool)
+        bid = await _unnamed(pool, stream="doorbell")
+        (card,) = (await _start(client))["cards"]
+        cid = card["check_id"]
+
+        async def said(verdict="who", **who):
+            """The live row after this answer. Every other one is taken back."""
+            r = await _answer(client, cid, verdict, **({"who": who} if who else {}))
+            assert r.status_code == 200, r.text
+            live = [r[:3] for r in await _told(pool) if r[3]]
+            assert len(live) <= 1
+            return live[0] if live else None
+
+        assert await said(kind="known", person_id="p-ana") == ("named", ["Ana"], False)
+        row = await pool.fetchrow("SELECT * FROM vision_who_told")
+        assert (row["card_id"], row["belief_id"], row["stream_id"], row["seen_at"]) == (cid, bid, "doorbell", T0)
+        before = await pool.fetch("SELECT * FROM vision_who_told")
+        await said(kind="known", person_id="p-ana")                                       # the same twice
+        await said(kind="other", name="annie")                                            # and the same person, typed
+        assert await pool.fetch("SELECT * FROM vision_who_told") == before
+        assert await said(kind="known", person_id="p-bo") == ("named", ["Bo"], False)     # a changed answer
+        assert [r[1:] for r in await _told(pool)] == [(["Ana"], False, False), (["Bo"], False, True)]
+        assert await said(kind="other", name="Kit Marlow") == ("named", ["Kit Marlow"], False)
+        assert await said(kind="other", name="mail carrier") == ("named", [], True)
+        n = len(await _told(pool))
+        assert await said(kind="other", name="postie by van") == ("named", [], True) and len(await _told(pool)) == n     # it tells the same
+        assert await said(kind="stranger") == ("stranger", [], True)
+        assert await said("unsure") is None
+        assert await said(kind="known", person_id="p-bo") == ("named", ["Bo"], False)
+        assert (await client.post(f"/api/sitting/checks/{cid}/undo")).status_code == 200
+        rows = await _told(pool)
+        assert not [r for r in rows if r[3]] and len(rows) == 6                           # taken back, none deleted
+        everything = json.dumps([dict(r) for r in await pool.fetch("SELECT * FROM vision_who_told")], default=str) + caplog.text
+        for word in ("mail", "carrier", "postie", "van"):
+            assert word not in everything
+        assert "Kit Marlow" not in caplog.text
+
+    with caplog.at_level("INFO"):
+        _run(body)
+
+
+@needs_pg
+@pytest.mark.parametrize("pictures, told", [
+    (("p-ana", "p-ana", "p-ana"), ("named", ["Ana"], False)),
+    (("p-bo", "p-ana", "p-bo"), ("mixed", ["Bo", "Ana"], False)),
+    (("p-bo", "stranger", "p-bo"), ("mixed", ["Bo"], True)),
+    (("+mail carrier", "p-ana", "p-ana"), ("mixed", ["Ana"], True)),
+    (("+mail carrier", "+Mail Carrier", "+mail carrier"), ("named", ["Mail Carrier"], False)),
+    (("+mail carrier", "+mail carrier", "+mail carrier"), ("named", [], True)),
+    (("+mail carrier", "stranger", "stranger"), ("mixed", [], True)),
+    (("stranger", "stranger", "stranger"), ("stranger", [], True)),
+    (("p-ana", "unsure", "p-ana"), ("mixed", ["Ana"], False)),
+    (("unsure", "unsure", "unsure"), None)])
+def test_what_a_card_answered_picture_by_picture_tells_orion(pictures, told) -> None:
+    async def body(pool, client):
+        await _people(pool)
+        await _unnamed(pool, crops=[await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(3)])
+        (card,) = (await _start(client))["cards"]
+        answer = _each(card, *pictures)
+        for sent in (answer["pictures"], answer["pictures"][::-1]):                       # the order of the card, not of the message
+            assert (await _answer(client, card["check_id"], "mixed", pictures=sent)).status_code == 200
+        assert await _told(pool) == ([(*told, True)] if told else [])
+        if len(set(pictures)) == 1 and pictures[0] == "p-ana":                            # one answer for the whole card says the same
+            await _answer(client, card["check_id"], "who", who={"kind": "known", "person_id": "p-ana"})
+            assert await _told(pool) == [(*told, True)]
+        assert (await client.post(f"/api/sitting/checks/{card['check_id']}/undo")).status_code == 200
+        assert not [r for r in await _told(pool) if r[3]]
+
+    _run(body)
+
+
+@needs_pg
+def test_a_card_with_a_name_tells_orion_nothing_here() -> None:
+    """It has the correction already."""
+    async def body(pool, client):
+        await _people(pool)
+        await _belief(pool, "Ana", crops=[await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(2)])
+        (card,) = (await _start(client))["cards"]
+        for verdict, more in (("wrong", {"who": {"kind": "known", "person_id": "p-bo"}}), ("unsure", {}),
+                              ("wrong", {"who": {"kind": "known", "person_id": "p-bo"}}), ("mixed", _each(card, "p-bo", "stranger"))):
+            assert (await _answer(client, card["check_id"], verdict, **more)).status_code == 200
+        assert await pool.fetchval("SELECT count(*) FROM vision_name_correction") == 3 and await _told(pool) == []
+
+    _run(body)
+
+
 async def _start_id(pool) -> str:
     return await pool.fetchval("SELECT sitting_id FROM vision_who_card")
 
@@ -1064,7 +1158,7 @@ def test_the_hub_needs_exactly_these_rights_on_the_new_tables() -> None:
         await pool.execute(f"CREATE ROLE {role}")
         try:
             await pool.execute(f"GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO {role}")
-            await pool.execute(f"REVOKE ALL ON vision_who_card, vision_picture_answer FROM {role}")
+            await pool.execute(f"REVOKE ALL ON vision_who_card, vision_picture_answer, vision_who_told FROM {role}")
             real = pool.acquire
 
             class As:
@@ -1086,6 +1180,8 @@ def test_the_hub_needs_exactly_these_rights_on_the_new_tables() -> None:
             await pool.execute(f"GRANT SELECT, INSERT, UPDATE ON vision_who_card TO {role}")
             assert "who" not in (await client.get("/api/sitting")).json()
             await pool.execute(f"GRANT SELECT, INSERT, DELETE ON vision_picture_answer TO {role}")
+            assert "who" not in (await client.get("/api/sitting")).json()
+            await pool.execute(f"GRANT SELECT, INSERT, UPDATE ON vision_who_told TO {role}")
             (card,) = (await _start(client))["cards"]
             for pictures in (("p-ana", "p-bo"), ("p-bo", "p-ana")):
                 assert (await _answer(client, card["check_id"], "mixed", **_each(card, *pictures))).status_code == 200

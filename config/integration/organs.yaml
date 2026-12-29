@@ -125,7 +125,7 @@ organs:
     exempt_read: "no read-back planned in the spec yet (#3457)"
   camera:
     acts: [orion.look, orion.look_check, vision.ask, vision.room_arrival]
-    temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session, camera_switch, camera_answer, name_told, name_correction]
+    temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session, camera_switch, camera_answer, name_told, name_correction, who_told]
     # camera_answer (2026-12-25): what one still picture showed when Prime asked. The act that asked is Prime's (actor prime, verb look); the
     # seeing is this organ's. No magnitude: an answer has no size.
     # vision_percept has no magnitude: entity count stepped from 1 to 4-5 per percept on 2026-11-09 (a
@@ -595,6 +595,7 @@ chronology:
     integration_measure: {category: point_receipt, why: "weekly whole-mind integration census number"}
     name_correction: {category: point_receipt, why: "single face-name correction by Juniper"}
     name_told: {category: point_receipt, why: "single camera face-name carried into a turn"}
+    who_told: {category: point_receipt, why: "Juniper named one visit no camera could name"}
     orion_want: {category: standing_state, why: "long-lived commitment with its own multi-week story (dig want); daily work makes pursuit and carry arcs"}
     personality_choice: {category: standing_state, why: "folded Prime choice in Habits (Personality); downstream of Sleep, not a daily arc"}
     prediction_surprise: {category: telemetry, as_of: 2026-12-26, why: "high-volume sensor forecast surprisals (~560/day); belongs in Now and Inner Sky, not daily arcs"}

@@ -26,6 +26,8 @@ CHANNELS = {
     "orion:physical_body:roam:status": ("PhysicalBodyRoamStatusV1", ["orion-body-runtime"]),
     "orion:physical_body:roam:segment": ("PhysicalBodyRoamSegmentV1", ["orion-body-runtime"]),
     "orion:body_roam:decision": ("BodyRoamDecisionV1", ["orion-body-roam"]),
+    "orion:body_place:request": ("BodyPlaceRequestV1", ["orion-cortex-exec"]),
+    "orion:body_place:reply": ("BodyPlaceReplyV1", ["orion-body-roam"]),
 }
 
 
@@ -182,3 +184,33 @@ def test_the_waiver_starts_with_the_car_side_deploy_and_not_with_a_merge() -> No
     line = next(row for row in text.splitlines() if "Waived 2026-12-25 (Juniper)" in row)
     assert "takes effect only when she says yes to the deploy" in line and "orion-body-runtime" in line
     assert "takes effect when she merges" not in line
+
+
+def test_a_map_field_travels_only_when_it_holds_something() -> None:
+    # A reader built before the map refuses a message that names an unknown field.
+    d = m.BodyRoamDecisionV1(**_decision())
+    assert not set(m.BodyRoamDecisionV1.MAP_FIELDS) & set(d.message())
+    assert set(d.model_dump(mode="json")) - set(d.message()) == set(m.BodyRoamDecisionV1.MAP_FIELDS)
+    full = m.BodyRoamDecisionV1(**_decision(look_embedding=[0.1, 0.2], embedding_model="m", belief={"place-a": 0.9},
+                                            place_sure=True, map_state="writing"))
+    assert m.BodyRoamDecisionV1.model_validate(full.message()) == full
+
+
+def test_a_refused_place_is_not_described() -> None:
+    m.BodyRoamDecisionV1(**_decision(place_refused=True, look_sha256=None, caption=None, place_id=None,
+                                     options=[{"option_id": "ahead", "summary": "go straight ahead"}], chosen="ahead"))
+    with pytest.raises(ValidationError):
+        m.BodyRoamDecisionV1(**_decision(place_refused=True, caption="a room", options=[{"option_id": "ahead", "summary": "x"}], chosen="ahead"))
+    with pytest.raises(ValidationError):
+        m.BodyRoamDecisionV1(**_decision(place_refused=True, look_sha256=None, caption=None, place_id=None,
+                                         options=[{"option_id": "ahead", "summary": "x", "things": ["lamp"]}], chosen="ahead"))
+
+
+def test_only_orion_may_forget_a_place() -> None:
+    base = dict(request_id="r", correlation_id="c", op="forget", target_id="place-a")
+    m.BodyPlaceRequestV1(**base)
+    for bad in ({"chooser": "juniper"}, {"source_controller": "orion-hub"}, {"op": "rename"}):
+        with pytest.raises(ValidationError):
+            m.BodyPlaceRequestV1(**{**base, **bad})
+    with pytest.raises(ValidationError):
+        m.BodyPlaceReplyV1(request_id="r", op="forget", target_id="place-a", ok=False)

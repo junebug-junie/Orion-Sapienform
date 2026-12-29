@@ -20,7 +20,7 @@ Three rules these shapes keep:
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import Any, ClassVar, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -30,6 +30,8 @@ PHYSICAL_BODY_ROAM_REQUEST_KIND = "physical_body.roam_request.v1"
 PHYSICAL_BODY_ROAM_STATUS_KIND = "physical_body.roam_status.v1"
 PHYSICAL_BODY_ROAM_SEGMENT_KIND = "physical_body.roam_segment.v1"
 BODY_ROAM_DECISION_KIND = "body_roam.decision.v1"
+BODY_PLACE_REQUEST_KIND = "body_place.request.v1"
+BODY_PLACE_REPLY_KIND = "body_place.reply.v1"
 
 # A lease minted from the Hub panel starts with this prefix. It is live at
 # once (no RC stick proof): Juniper's written waiver of 2026-12-25 in
@@ -452,6 +454,20 @@ class BodyRoamDecisionV1(BaseModel):
     outcome: str = Field(min_length=1, max_length=60)
     # Milliseconds for each stage: fetch, detect, caption, embed, kev.
     timings_ms: dict[str, float] = Field(default_factory=dict)
+    # The house map (docs/superpowers/specs/2026-12-29-body-house-map-design.md). Each is left out of the message while
+    # it is None, so a reader built before the map still takes the row.
+    # What the look was, kept for good unless Orion forgets the place. Not a picture. Never shown or logged.
+    look_embedding: Optional[list[float]] = Field(default=None, min_length=1, max_length=4096)
+    embedding_model: Optional[str] = None
+    # The likeliest places and their chances, and whether the likeliest one is likely enough to learn from.
+    belief: Optional[dict[str, float]] = Field(default=None, max_length=8)
+    place_sure: Optional[bool] = None
+    # Per way on offer: {way, next: [[place, chance]], no_trouble, tries, troubles}. Made before the steer.
+    route_guess: Optional[dict[str, Any]] = None
+    # True: Orion refused this place. The row then holds no picture address, caption, things, place or embedding.
+    place_refused: Optional[bool] = None
+    # "ended_now": the first roam after the map used up its driving time with no verdict. "ended": a later one.
+    map_state: Optional[Literal["writing", "ended_now", "ended"]] = None
 
     @model_validator(mode="after")
     def _choice_matches(self) -> BodyRoamDecisionV1:
@@ -461,4 +477,87 @@ class BodyRoamDecisionV1(BaseModel):
             raise ValueError("reflex_only carries no choice and no steer")
         if self.chosen is not None and self.chosen not in {o.option_id for o in self.options}:
             raise ValueError("chosen must be one of the options")
+        if self.place_refused:
+            held = [f for f in ("look_sha256", "caption", "place_id", "look_embedding", "belief", "route_guess")
+                    if getattr(self, f) is not None]
+            if held or any(o.things for o in self.options):
+                raise ValueError(f"a refused place is not described: {', '.join(held) or 'things'}")
+        return self
+
+    # The map's fields. A reader built before them refuses a message that names one.
+    MAP_FIELDS: ClassVar[tuple[str, ...]] = ("look_embedding", "embedding_model", "belief", "place_sure", "route_guess",
+                                             "place_refused", "map_state")
+
+    def message(self) -> dict[str, Any]:
+        """The bus payload: every field, but a map field only when it holds something."""
+        data = self.model_dump(mode="json")
+        return {k: v for k, v in data.items() if v is not None or k not in self.MAP_FIELDS}
+
+
+PlaceOp = Literal[
+    "forget",    # delete what is stored about a place. If the car sees it again, it becomes a new place
+    "refuse",    # forget it, and keep one embedding so that the car never remembers it again
+    "unrefuse",  # delete a refusal: the car may learn the place again
+]
+
+
+class BodyPlaceRequestV1(BaseModel):
+    """Orion forgets a place, refuses it for good, or takes a refusal back. Two steps: a request without a code only
+    says what would go; the answer holds a code; the same request with that code does it. There is no undo.
+
+    An act of Orion's own, from the cortex verb skills.body.place.v1. Nobody else may send it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["body_place.request.v1"] = BODY_PLACE_REQUEST_KIND
+    schema_version: Literal["v1"] = "v1"
+    body_id: str = Field(default="orion-body", min_length=1)
+    request_id: str = Field(min_length=1)
+    correlation_id: str = Field(min_length=1)
+    op: PlaceOp
+    # forget and refuse: a place_id. unrefuse: a refusal_id.
+    target_id: str = Field(min_length=1, max_length=80)
+    code: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    chooser: Literal["orion"] = "orion"
+    source_controller: Literal["orion-cortex-exec"] = "orion-cortex-exec"
+    requested_at: datetime = Field(default_factory=_utcnow)
+
+
+class BodyPlaceReplyV1(BaseModel):
+    """The planner's answer. done=False with ok=True is the preview. It never says what the place looked like."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["body_place.reply.v1"] = BODY_PLACE_REPLY_KIND
+    schema_version: Literal["v1"] = "v1"
+    body_id: str = Field(default="orion-body", min_length=1)
+    request_id: str = Field(min_length=1)
+    op: PlaceOp
+    target_id: str = Field(min_length=1, max_length=80)
+    ok: bool
+    done: bool = False
+    # A word: unknown_place, unknown_refusal, roam_running, roam_just_ended, bad_code, store_down, not_finished.
+    reason: Optional[str] = None
+    # What would go, or what went.
+    looks: Optional[int] = Field(default=None, ge=0)
+    routes: Optional[int] = Field(default=None, ge=0)
+    pictures: Optional[int] = Field(default=None, ge=0)
+    bets: Optional[int] = Field(default=None, ge=0)
+    since: Optional[datetime] = None
+    # refuse, preview: how many stored looks a refusal would catch, of how many.
+    would_catch: Optional[int] = Field(default=None, ge=0)
+    looks_total: Optional[int] = Field(default=None, ge=0)
+    # preview: say this back to do it.
+    code: Optional[str] = None
+    # refuse, done: the id that takes it back.
+    refusal_id: Optional[str] = None
+    replied_at: datetime = Field(default_factory=_utcnow)
+
+    @model_validator(mode="after")
+    def _refusal_says_why(self) -> BodyPlaceReplyV1:
+        if not self.ok and not (self.reason or "").strip():
+            raise ValueError("ok=false requires reason")
+        if self.done and not self.ok:
+            raise ValueError("done requires ok")
         return self

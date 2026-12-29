@@ -115,3 +115,17 @@ def test_self_inquiry_names_field_notes_and_says_run_help_first_once() -> None:
         assert text.count(DIG_HELP_FIRST) == 1, "help-first said once, not again in the access section"
         assert "lists the rest" not in text
         assert "python -P -m orion.dig history 7" not in text, "the kickoff block stays out of self-inquiry"
+
+
+def test_a_question_asked_before_with_no_answer_found_is_not_called_new() -> None:
+    from dataclasses import replace
+
+    from orion.curiosity.self_inquiry_prompt import build_self_inquiry_prompt
+    from orion.curiosity.self_question_pool import load_seed_questions
+
+    body = next(q for q in load_seed_questions() if q.question_id == "anatomy.as_one")
+    new = build_self_inquiry_prompt(question=body, definition_count=0, run_id="0dd0ab0de001")
+    again = build_self_inquiry_prompt(question=replace(body, ask_count=2), definition_count=0, run_id="0dd0ab0de001")
+    assert "You have not answered this question before" in new
+    assert "You have not answered this question before" not in again
+    assert "asked this question before, but no answer of yours to it was found" in again

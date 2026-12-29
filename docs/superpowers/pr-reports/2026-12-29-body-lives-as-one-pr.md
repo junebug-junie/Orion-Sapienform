@@ -65,8 +65,8 @@ The Postgres tests are among the skipped ones. The two queue tests fail when the
 
 ## Evals run
 
-- `run_self_question_door_replay.py` (CI runs it): 2,000 draws over the live rows, before and after the change. "Who am I now?" is asked 77 times in both, in the same places; the body question 451 times; the retired one never. It fails when the retirement, the inherited place or the new seed entry is broken (four mutations tried).
-- `score_curiosity_findings.py`, before and after, on all 1,143 live runs: no answer changed. Two runs changed label, from the parts question to "Who am I now?", which is what they were.
+- `run_self_question_door_replay.py` (CI runs it): 2,000 simulated draws, one an hour, over a planted pool: the seed questions and the two anatomy rows copied from live on 2026-12-29. It shows the pacing. It is not a history of sittings. Before and after the change, "Who am I now?" is asked 77 times, in the same places; the body question 451 times; the retired one never. It fails when the retirement, the inherited place or the new seed entry is broken (four mutations tried).
+- `score_curiosity_findings.py`, before and after, on all 1,143 live runs: no answer changed. Two runs changed label, from the parts question to "Who am I now?", which is what they were. A body run from 2026-12-20 on that names no question is now labelled "(question not recorded)". The script reads as `orion_readonly`; its old login is refused on this host.
 - Look-ups for the old question, last 14 days: 24 of 27 sittings used the dig kit, mostly `body`. That is the baseline.
 - None covers what Orion answers. The first five answers are the check.
 
@@ -108,7 +108,7 @@ Two reviews in subagents: the first commit, then the fixes to it and to Orion's 
   - Mitigation: for the first five, the citations are compared by hand with the look-ups in the sitting's transcript.
 - Severity: Low
   - Concern: after a rollback, the old Hub asks both questions, and shows a "lives as one" answer as the last answer to the parts question.
-  - Mitigation: a rollback also parks the `anatomy.as_one` row. That is a database write, with Juniper's yes. The old Hub's filter cannot be changed from here.
+  - Mitigation: a rollback also parks both rows, `anatomy.as_one` and `anatomy.made_of`, so there is no body sitting while rolled back. Going forward again reopens `anatomy.as_one`. Each is a database write, with Juniper's yes. The old Hub's filter cannot be changed from here.
 - Severity: Low
   - Concern: a future anatomy question other than these would also write to `self:body`, but the next body sitting would not be shown its answer. There is none today.
   - Mitigation: whoever adds one gives it its own page.

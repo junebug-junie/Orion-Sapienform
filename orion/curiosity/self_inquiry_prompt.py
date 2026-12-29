@@ -239,7 +239,10 @@ def _cited_line(evidence: Sequence[str], shown: int = 8) -> str:
     return "  It cited: " + ", ".join(_clip(e, 60) for e in evidence[:shown]) + more
 
 
-def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int]) -> list[str]:
+def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int], asked: int = 0) -> list[str]:
+    """``asked``: how many sittings were given this question before this one."""
+    if latest is None and count == 0 and asked > 0:
+        return ["You have been asked this question before, but no answer of yours to it was found.", ""]
     if latest is None and count == 0:
         return [
             "You have not answered this question before. This would be the first.",
@@ -851,7 +854,8 @@ def build_self_inquiry_prompt(
         if family == "lived":
             lines += _previous_lived_section(previous_lived)
         elif shows_previous_definition(graph_enabled=True, question_id=question_id):
-            lines += _previous_section(latest, count=definition_count)
+            lines += _previous_section(
+                latest, count=definition_count, asked=question.ask_count if question is not None else 0)
         lines += _priors_section(view, stale_after=stale_after)
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 

@@ -60,9 +60,12 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from orion.graph.compact_reply import read_rows  # noqa: E402
+from scripts.orion_sql_read import argv as read_only_psql, check as one_select  # noqa: E402
 from orion.substrate.prediction_error_magnitude import compute_prediction_error_magnitude  # noqa: E402
 
-PSQL = ["docker", "exec", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-Atc"]
+#: The first day a run recorded which question it was asked. Every body run before it answered the parts question,
+#: the only one there was. A later one that names no question is not guessed at.
+QUESTION_RECORDED_SINCE = "2026-12-20"
 EMBED_URL = "http://localhost:8320/embedding"
 EMBED_CHARS = 2000  # bge-large reads ~512 tokens; the rest is truncated by the model anyway
 WINDOW = timedelta(days=7)
@@ -83,7 +86,7 @@ LETTERS_SQL = "select json_build_object('id',run_id,'t',created_at,'text',note_m
 
 
 def psql_json(sql: str) -> list[dict]:
-    out = subprocess.run(PSQL + [" ".join(sql.split())], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(read_only_psql(one_select(" ".join(sql.split()))), check=True, capture_output=True, text=True).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
@@ -96,6 +99,12 @@ def graph_rows(cypher: str) -> list[dict]:
 
 def clean(s) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+def body_question_id(run: dict, definition: dict) -> str | None:
+    """Which question a body run answered: what it recorded, else the parts question for a run from before that was kept."""
+    old = str(run.get("t") or "") < QUESTION_RECORDED_SINCE
+    return run.get("qid") or definition.get("question_id") or ("anatomy.made_of" if old else None)
 
 
 def assemble() -> tuple[list[dict], dict, list[dict]]:
@@ -117,7 +126,7 @@ def assemble() -> tuple[list[dict], dict, list[dict]]:
         pp = d.get("per_prior") or []
         if d["line"] == "self_inquiry":
             defined = d.get("family") == "anatomy" or bool(sd.get("text"))
-            qid = (d.get("qid") or sd.get("question_id") or "anatomy.made_of") if defined else (
+            qid = body_question_id(d, sd) if defined else (
                 la.get("question_id") or (lived.get(rid) or {}).get("qid"))
             question = (qs.get(qid) or {}).get("text") or qid or "(question not recorded)"
             qsrc = f"self_question:{qid}" if qid else "none"

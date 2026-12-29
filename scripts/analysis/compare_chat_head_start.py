@@ -206,10 +206,13 @@ def decision(turns: Sequence[Mapping[str, Any]], unfinished: int = 0) -> dict[st
                   ``again``; or old things are told as new on at least CLEAR_LOSS_TURNS more turns than with ``mind`` beside the same list; or it does
                   not take up her message, or gives no stance, in any round of a turn where ``mind`` and ``again`` do in every round; or it slips so in
                   some round on at least CLEAR_LOSS_TURNS more turns than ``again`` does.
-    * undecided   anything between, fewer than MIN_TURNS turns, ``mind`` and ``again`` more than CLOSE_TURNS apart (the judge sees a difference where
-                  there is none), or the second question's control was missed: the planted old claim not seen, or ``mind`` flagged, on more than a fifth
+    * undecided   anything between, fewer than MIN_TURNS turns, ``mind`` and ``again`` more than CLOSE_TURNS apart (a difference that is
+                  only chance), or the second question's control was missed: the planted old claim not seen, or ``mind`` flagged, on more than a fifth
                   of the turns. Ask more turns.
-    * no_loss_seen  all within CLOSE_TURNS. Not "as good": this few turns can hide a small loss. The switch still needs Juniper, who reads the blind page."""
+    * no_loss_seen  all within CLOSE_TURNS. Not "as good": this few turns can hide a small loss. The switch still needs Juniper, who reads the blind page.
+
+    After ``undecided``: capture new turns once, and count old and new together by this same rule. The same turns are never asked again until they
+    pass. There are two runs, one on the chat card and one on Deep Thinker's: a ``fail`` in either keeps the switch off."""
     turns = [t for t in turns if not t.get("skip")]
     need, why = CONTROL_MIN_SHARE * len(turns), []
 

@@ -138,6 +138,8 @@ A third review read the decision rule, again before the model had been asked any
   - Fix: refused.
 - Finding: the asking itself had no test.
   - Fix: tests with a stand-in for the model cover which picture each arm gets, which list the judge sees, a stop and going on, and one route.
+- Two things were settled before the first answer. After "undecided": new turns are captured once and counted together with the old ones by the same rule, and the same turns are not asked again until they pass. A `fail` in either run, the chat card's or Deep Thinker's, keeps the switch off.
+- Known: the rule leans to the safe side. In a rough simulation of a harmless head start, "undecided" was the most common result (more than half), and it was cleared in 15 to 34 of 100 runs. A strong real loss was never cleared in 6,000 tries.
 - Not fixed: the planted old claim is easy to see. Passing it does not show that the judge catches a subtle case.
 
 ## Restart required

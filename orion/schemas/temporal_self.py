@@ -285,6 +285,11 @@ TemporalSourceKind = Literal[
     # One finished wonder sitting (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
     # Experience only, no magnitude: salience NULL. The label never quotes the page or a position.
     "wonder_sitting",
+    # One finished night of the conversation threads (docs/superpowers/specs/2026-12-24-conversation-threads-design.md, section 5): Orion
+    # looked back over a day of talk with Juniper, and told what it touched again. Counts only, never a title or a word of a chat.
+    # Experience only, no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
+    # orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first one.
+    "thread_night",
 ]
 
 ArcKind = Literal[

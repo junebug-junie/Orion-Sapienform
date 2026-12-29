@@ -46,6 +46,9 @@ None for this pull request. The switch itself takes effect with the 2026-12-29 d
 
 ## Risks
 
-- Low: no held want names a need yet, so for now only open needs are offered. In the 30-day replay (PR #5972's report) that made 10 offers, under the 20 thoughts acceptance check 5 needs. Naming is Orion's to do (`dig want hold <id> --for <need>`).
+- Low: one held want names a need so far (`want_8e83d32439bc`, learning, held 2026-12-29 08:56Z in answer to the first offer). The other needs come as open needs only. In the 30-day replay (PR #5972's report) open needs alone made 10 offers. Naming is Orion's to do (`dig want hold <id> --for <need>`).
+- Medium: a need that rose and was refused (2 offers a day, or an open need once in 7 days) leaves no row, count or log line. In the live record it looks like a need that never rose. The replay script can tell them apart afterwards. Not fixed here, because it changes orion-durable-runs and this pull request restarts nothing.
+- Low: nothing says by itself that an offer was never shown. It takes a join of `orion_need_reach` with `prime_thought_attention.event_refs`. Both offers so far were shown (6 thoughts and 2). Not fixed here, for the same reason.
+- Low: nobody was named to read acceptance check 5. The design now proposes who, when (2027-01-26) and what follows. Juniper decides.
 - Low: a host that loses the `.env` line goes off with no alarm. The only trace is `prime_thought_attention.prime_reads`, which stops listing `switch: a need brings a want`.
 - Low: Prime reads new text and can get at most 2 need offers a day. To switch off: `false` in orion-durable-runs first, then orion-mind, and restart each.

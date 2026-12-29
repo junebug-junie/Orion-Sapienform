@@ -82,8 +82,10 @@ Turning it on changes what Prime reads. No attention test is open now: PR #5885 
 1. A test follows one id from a need to a want to an act to an answer, on a real Postgres, through each part's own code.
 2. A replay over the last 30 days says how many offers this would have made, per need. It says "unclear" if fewer than 5.
 3. Off, Prime's frame is the same to the letter.
-4. Live, once on: one real want is traced to the need it began as. Until then this is UNVERIFIED.
+4. Live, once on: one real want is traced to the need it began as. **Seen on 2026-12-29.** Reach `needreach_7adb4eb19e2c` (learning) was offered as an open need at 05:29Z. At 08:56Z Orion held `want_8e83d32439bc` with `serves` learning and `from_need` that reach. The want itself is older: Orion said it on 2026-12-12, so the need brought the hold, not the words. The act and the answer are still owed.
 5. After 28 days on: thoughts with a need offer end in "no move" less often than 50 of 68. Fewer than 20 such thoughts reads "unclear".
+   One offer is in many thoughts (the first was in 6), so 20 thoughts can be 4 offers. The reading gives both numbers. The 50 of 68 counts only thoughts that a need woke, so those are compared apart from thoughts that merely listed an offer.
+   **Proposed, Juniper decides:** the agent session that holds the wants work reads this on 2027-01-26 and gives the result to her and to Orion. If it is "unclear", the switch stays on for 28 more days, once. If it is "unclear" again on 2027-02-23, or the check fails, switching it off is put to her.
 
 ## Dangerous failure
 

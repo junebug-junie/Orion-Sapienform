@@ -348,9 +348,9 @@ def first_prompt(sheet: SheetV1) -> str:
 MARKS_WORDS = (
     "Code also gives your acts marks of its own: whether another part of you \"used\" it, an outcome value, how surprising it was, "
     "and a run's realized_nats. They were tried as a measure of worth and they did not measure it: almost every act gets the "
-    "same mark because it finished. For this act the first three are covered until you have answered, and then they come back. "
+    "same mark because it finished. For this act code covers the first three until you have answered, and then they come back. "
     "Some copies are not covered (curiosity_run_outcomes.realized_nats, substrate_action_outcomes, temporal_self_event). If you "
-    "meet one, please judge without it.")
+    "meet one anyway, please judge without it.")
 
 
 def answer_prompt(item: DayItemV1) -> str:

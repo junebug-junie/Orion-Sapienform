@@ -115,7 +115,7 @@ def test_a_first_answer_without_tools_then_a_turn_with_them_for_each_act(tmp_pat
     out = asyncio.run(w.start(saver))
     assert out["status"] == "completed" and w.log == ["first", "answer:1", "first", "answer:2"] and w.releases == ["completed"]
     verb, _, route, kw = w.asks[0]
-    assert (verb, route) == (FIRST_VERB, "agent") and kw["options"] is FIRST_OPTIONS and kw["gpu_lease"].lease_id == "hold-lb"
+    assert (verb, route) == (FIRST_VERB, "agent") and kw["options"] == {**FIRST_OPTIONS, "gateway_read_timeout_sec": kw["timeout_sec"]} and kw["gpu_lease"].lease_id == "hold-lb"
     assert "nothing to look up in this turn" in kw["user_text"] and SECRET not in kw["user_text"]
     assert SECRET in w.turns[0].prompt and "nothing to look up in this turn" not in w.turns[0].prompt
     assert {t.session_id for t in w.turns} == {LOOK_BACK_SESSION_ID} and len({t.correlation_id for t in w.turns}) == 2

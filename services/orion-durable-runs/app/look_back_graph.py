@@ -169,7 +169,7 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
         async def first(held: dict[str, Any]) -> dict[str, Any]:
             lease = GpuLeaseRefV1.model_validate({k: held["lease"][k] for k in ("lease_id", "generation", "role", "holder")})
             got = await ask(FIRST_VERB, {"purpose": "look_back_first"}, brief.llm_route, gpu_lease=lease, timeout_sec=turn_timeout,
-                            user_text=first_prompt(item.sheet), options=FIRST_OPTIONS)
+                            user_text=first_prompt(item.sheet), options={**FIRST_OPTIONS, "gateway_read_timeout_sec": turn_timeout})
             await asyncio.to_thread(store.save_first, brief.day, n, text=got["text"], model=got["model"])
             if declines_all(got["text"]):
                 return await declined({"step_key": step_key, "model": got["model"]})

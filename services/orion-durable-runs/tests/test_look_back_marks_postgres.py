@@ -64,7 +64,7 @@ def db():
     with psycopg.connect(DSN, autocommit=True, row_factory=dict_row, options="-c search_path=public") as conn:
         clean = ("DROP VIEW IF EXISTS orion_scope.act_downstream_use; DROP VIEW IF EXISTS orion_scope.grammar_acts CASCADE;"
                  "DROP TABLE IF EXISTS public.look_back_open, public.act_downstream_use, public.grammar_acts CASCADE")
-        for role in ("orion_readonly", "orion_durable_runs"):
+        for role in ("orion_readonly", "orion_durable_runs", "orion_hub"):
             conn.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
         conn.execute(clean)
         conn.execute(f"CREATE TABLE public.grammar_acts ({ACTS}); CREATE TABLE public.act_downstream_use ({USE});"

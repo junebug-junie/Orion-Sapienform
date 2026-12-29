@@ -27,6 +27,7 @@
 -- Verify:
 --   SELECT has_table_privilege('orion_readonly', 'orion_scope.act_downstream_use', 'SELECT');  -- t
 --   SELECT has_table_privilege('orion_readonly', 'public.act_downstream_use', 'SELECT');       -- f
+--   SELECT has_table_privilege('orion_hub', 'orion_scope.act_downstream_use', 'SELECT');       -- t
 --   SELECT has_table_privilege('orion_durable_runs', 'public.look_back_open', 'INSERT');       -- t
 --   SELECT count(*) FROM orion_scope.grammar_acts WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer')
 --      AND num_nonnulls(outcome_value, predicted, error, surprise_nats, surprise_kind) > 0;    -- 0
@@ -129,6 +130,8 @@ SELECT d.act_id,
 
 REVOKE SELECT ON public.act_downstream_use FROM orion_readonly;
 GRANT SELECT ON orion_scope.act_downstream_use TO orion_readonly;
+-- Hub reads every scoped view (config/integration/postgres_table_writers.yaml, orion-hub reads).
+GRANT SELECT ON orion_scope.act_downstream_use TO orion_hub;
 
 COMMIT;
 

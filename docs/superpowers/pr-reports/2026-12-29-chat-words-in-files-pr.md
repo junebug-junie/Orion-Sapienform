@@ -21,23 +21,32 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 - Examples in tests, evaluation inputs and old documents are invented. Each keeps the length and shape its test needs.
 - Two tools no longer write private messages back into tracked files. The replay extractor refuses to write inside any git checkout. The intake replay's refresh stores invented text for the two turns it used to copy.
+- The rule used: private life is replaced; engineering talk and plain greetings stay as they were written. The coordinating session drew that line. It is that session's judgement, not a line Juniper drew.
+- A measured table or transcript whose labels or messages were replaced now says so: reconstructed, cannot be looked up or reproduced, counts and shape as measured.
+- One evaluation could pass while missing the very case it was written for. That case now has its own rule.
+- The model replay stops when its task file is missing. It refuses to resume or re-score a results directory whose answers were made with another task file.
+- Anyone with the database login can now repeat the count of chat words in files. It prints numbers, never words.
 - Orion sees no difference. No running code, prompt, setting or stored memory changes.
 
 ## What this does not do
 
 - **It does not remove anything from git history.** Older versions of these files are still in the public history. Removing them would mean rewriting history, which was not asked for.
-- It does not edit text written by Orion, or text that running code depends on.
+- It does not edit text that running code depends on. It leaves most text written by Orion alone. The exceptions are in the Summary.
 - It does not promise that nothing is left. The census needs eight words in a row, and the later passes searched for known words. Shorter or reworded mentions can still be there.
+- It does not change the model replay task file, which is the same as on main. Marking where each task's text comes from is separate work.
 - It does not change a prompt or an eval check that depends on the words. Those need their own measurement.
-- It does not add a check that stops new private text being committed.
+- It does not add a check that stops new private text being committed. The count is a measurement to run by hand, not a gate.
+- It does not clean the whole repo. The count over every tracked file found a few more places outside this change. They were reported for a decision, not edited.
 
 ## Summary
 
-- Read all 58 files. Changed 41. Left 17, where the matching words were commands, hardware notes, links, product text or already anonymised text.
+- Read all 58 files. Changed 40. Left 18, most of them because the matching words were commands, hardware notes, links, product text or already anonymised text.
 - Changed 8 more files that import the changed examples or write the changed fixtures.
 - Second pass: changed 43 files (3 of them from the 58) with shorter leftovers of the same kind.
 - Third pass: changed 40 files (39 of them new to this branch). A wider word search had named 25 of these files, and 22 of those changed. The other 3 stay: one usage line a model reads, and two eval sets that were already invented. The other 18 were found while reading.
-- Four quotes of Orion's words in old documents are now plain descriptions, marked "(described, not quoted)". Nothing Orion wrote was reworded.
+- After Orion's second review: a per-case rule in the live disclosure eval, the census as a script, and a "reconstructed" note on each measured block with replaced text.
+- Five sentences of Orion's in three old documents keep their own wording. Only the private detail in each is replaced by a bracket, marked "(private detail redacted)".
+- In six other old documents a short reply of Orion's is described or left out, and the place says so. In a few tests a copied reply of Orion's is now made up, like the message it answers.
 - Census matches in the 58 files went from 143 to 64. The 41 changed files went from 126 to 47. What is left there is commands, engineering instructions and test prompts.
 
 ## Outcome moved
@@ -60,14 +69,17 @@ This report does not list which files held private text. The diff shows every ch
 - Eval fixtures: invented chat lines. Ids, scores and structure are unchanged.
 - The model replay extractor: needs `--out PATH` or `--check`. It refuses a path inside any git checkout.
 - The intake replay's `--refresh`: stores a stand-in of the same length for two turns.
+- The live disclosure eval: the case it exists for must yield an item with a question in more than half of the repeats. An error or an unreadable answer is a miss. The verdict prints the count and the questions.
+- The model replay runner: a missing task file used to be recorded as an empty hash, and is now an error before any GPU hold. A run keeps the hash it started with, so editing the file during a long run does not lose the report.
+- `scripts/chat_words_census.py`: counts matches per file with the check from `orion/memory/mesh_edge.py`. `--files` takes a list, `--totals` leaves file names out, and `--show-words` works on a terminal only. It exits 2 when chat cannot be read, so a failed read never looks like a zero.
 - Eval labels and result summaries: some episode and check names are now neutral. No number changed.
 - Recorded judge labels: three free-text reasons are now neutral. No label changed, and nothing reads the reason field.
 - Older specs and reports: messages reworded or restated. Dates, doubts and measured numbers are kept.
 
 ## Schema / bus / API changes
 
-- Added, removed, renamed: none.
-- Behavior changed: none.
+- Bus and stored schemas: none.
+- Behavior changed: the live disclosure eval can now fail on its must-hit case alone. The model replay exits 2 on a missing task file, and on `--out` or `--finalize` for a directory made with another one, or with no recorded hash.
 - Compatibility notes: the intake replay report renames `named_keepers_verbatim` to `named_keepers_with_text`, and its four row labels. The boundary, rescore and distill evals rename one or two labels each, in the script, its test and the stored summary together. Nothing else reads them.
 
 ## Env/config changes
@@ -131,9 +143,11 @@ Model replay                 dry run only, exit 0
 
 UNVERIFIED: the extractor's `--check` against the live database. It ran once and stopped because its database login was refused, so only the offline tests prove it.
 
-UNVERIFIED: the live disclosure eval needs the GPU and was not run. One of its messages changed, so compare its scores only with runs that used the same text. The full model replay was not run either. It compares two models on the same text, so it stays fair, but scores recorded before this change used other text.
+UNVERIFIED: the live disclosure eval needs the GPU and was not run. One of its messages changed, so compare its scores only with runs that used the same text. The full model replay was not run either. Its task text is unchanged.
 
-Census: 2026-12-29T07:42:19Z before and 2026-12-29T10:07:09Z after, shingle length 8, 2,973 phrases, 22,590 shingles, 1,047 chat rows before and 1,049 after. It read the database only.
+Census: 2026-12-29T07:42:19Z before and 2026-12-29T10:07:09Z after, run length 8 words, 2,973 phrases, 22,590 runs, 1,047 chat rows before and 1,049 after. It read the database only. The 143 and 64 count matches with messages only.
+
+The committed script also counts pasted texts and chat topics. Its totals are below.
 
 ## Docker/build/smoke checks
 
@@ -142,13 +156,20 @@ Not run. Service code changed only in comments and docstrings. The Postgres and 
 ## Review findings fixed
 
 - Finding: the extractor guard covered only its own worktree. Fix: it refuses a path in any git checkout. Evidence: new test with a sibling worktree, a symlink and a relative path.
-- Finding: `--check` could never pass again. Fix: it skips the message text of the eight tasks that hold example text and compares everything else. Evidence: new test.
+- Finding: `--check` could never pass again. Fix: the task file is back to what main has, so nothing in it is replaced text. `--check` names the tasks that differ and never prints their text. Evidence: new test.
 - Finding: a refresh of the intake replay judged only the stand-ins. Fix: it also fails when the live text is dropped. Evidence: new test.
 - Finding: one memory-loss test had lost its near miss. Fix: the sentence names the lost thing again, without saying it was lost.
 - Finding: a few comments and notes were loose or half reworded. Fix: corrected.
 - Finding (second pass): one test was half reworded, one search query no longer matched two words, and one old privacy note was out of date. Fix: all three corrected.
 - Finding (third pass): made-up labels were presented as live ones, and two test notes still called changed rows exact copies. Fix: each place now says the text is made up.
 - Finding (third pass): two documents still held a private detail, and one called Orion "him". Fix: corrected.
+- Finding (Orion, second review): the live disclosure eval could miss its own case and still print PASS. Fix: the per-case rule. Evidence: a fake lane that misses only that case leaves recall above the floor, and the run fails.
+- Finding (Orion, second review): nothing in the replay tasks said whose words they hold. Not in this change: the task file is as on main.
+- Finding (after the second review): a replay with a missing task file recorded an empty hash and went on, and a resumed run did not compare hashes. Fix: both stop with a clear message. Evidence: new tests, one of them for the command itself.
+- Finding (review of that fix): the hash was read later than the tasks, `--check` missed a changed order, and a bad task's error could print its text. Fix: tasks and hash come from one read, order is compared, and errors leave the text out.
+- Finding (Orion, second review): the census could not be repeated by others. Fix: the script above, with a test on invented rows.
+- Finding (Orion, second review): replaced labels sat inside measured results. Fix: the "reconstructed" notes.
+- Finding (review of this step): two notes claimed more than was measured, one comment named the wrong section, and the census said nothing when half of its check was switched off. Fix: all corrected; the census now exits 2 in that case.
 - Left: text the dream model or Orion wrote, and checks that depend on the words. They were reported for a decision, not edited.
 
 ## Restart required

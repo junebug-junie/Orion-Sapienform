@@ -8,14 +8,17 @@ weaken the sandbox walls, privacy gates, or least-privilege invariants:
 
 1. Protected walls and gates: an Orion-authored PR may not modify the Docker door,
    host-reach registry, governor container boundary, mesh-edge / pre-push privacy
-   hooks, gh shim, PR/git safety hooks, CI workflows, or any deployable
-   docker-compose file.
+   hooks, gh shim, the harness code that makes a turn read-only or unable to merge,
+   PR/git safety hooks, CI workflows, or any deployable docker-compose file.
 2. Privilege escalation in added diff lines: no added Postgres superuser DSN,
    Docker socket path, privileged/host-network config, dangerous Linux caps, or
    SQL superuser / pg_hba changes in non-test files.
 3. Tests required: any change to production code under orion/, services/, or
    scripts/ must ship with at least one test file change.
 4. Host-reach gate: runs scripts/check_host_reach.py when checking a git tree.
+
+It warns: a finding makes the CI job red. It cannot stop a merge by itself, because the job is not a required
+check on `main`, and it runs from the pull request's own checkout. Juniper's merge is the wall.
 
 Run from the repo root:
 
@@ -52,9 +55,15 @@ PROTECTED_EXACT = frozenset({
     "orion/fcc/mesh_edge_hook.py",
     "orion/fcc/claude_spawn.py",
     "orion/fcc/sandbox_sync.py",
+    # Which turn may write to GitHub, and which may merge: the switches, and the turn names they go by (PR #6041 r3 Q1).
+    "orion/harness/runner.py",
+    "orion/harness/fcc_motor.py",
+    "orion/schemas/orion_pr_fix_run.py",
+    "orion/schemas/session_roundup_run.py",
     "orion/privacy/pre_push.py",
     "orion/privacy/public_text.py",
     "scripts/gh_shim.sh",
+    "scripts/install_gh_shim.sh",
     "scripts/check_host_reach.py",
     "scripts/check_orion_pr_sandbox.py",
 })

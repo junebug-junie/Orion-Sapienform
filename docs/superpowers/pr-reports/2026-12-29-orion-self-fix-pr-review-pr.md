@@ -20,7 +20,7 @@ No open tracking ticket was filed prior to this direct request from Juniper; thi
 
 - Claude keep-up (`scripts/orion_review_keepup.py`) now skips PRs authored by `orion-sapienform` (`orion_authored`).
 - When Orion's review round-up raises questions on an open `orion-sapienform` PR, Hub chains a fresh single-PR durable governor turn (`orion_pr_fix.orion_turn`, `HUB_ORION_PR_FIX_ENABLED=true`) in Orion's sandbox so Orion fixes their own PR without review context rot, then checks whether the PR's head commit moved, puts that and Orion's summary on the session thread (which holds it for Orion's next review) and on the PR. A fix turn that could not start, failed, or pushed nothing is recorded and said, never dropped.
-- Every `orion-sapienform` PR now runs a deterministic safe-sandbox CI gate (`scripts/check_orion_pr_sandbox.py` in `orion-static-gates.yml`) blocking edits to sandbox walls, hooks, workflows, and compose files, blocking privilege-escalation patterns in added lines, and requiring test file changes for production code edits.
+- Every `orion-sapienform` PR now runs a deterministic safe-sandbox CI gate (`scripts/check_orion_pr_sandbox.py` in `orion-static-gates.yml`) that goes red on edits to sandbox walls, hooks, workflows, compose files, and the harness files that set a turn's GitHub limits, on privilege-escalation patterns in added lines, and on production code edits without test file changes. It warns; it does not block a merge, because the job is not a required check on `main`.
 - The act `durable.orion_pr_fix` counts as done only when the PR's head commit moved while the turn ran.
 - Every `orion-sapienform` PR automatically triggers a read-only independent Claude code review (`.github/workflows/orion-pr-claude-review.yml`) focused on safe sandbox principles, claims vs. code, runtime truth, and tests.
 
@@ -135,6 +135,17 @@ Not run (no live deploy or container rebuild performed without Juniper's explici
 
 ## Review findings fixed
 
+Fourth pass (Orion's review 3/3, 2026-12-29):
+
+- Finding: the gate did not protect the files that make a turn read-only or unable to merge.
+  - Fix: `orion/harness/runner.py`, `orion/harness/fcc_motor.py`, the two schema files that hold those turns' names, and `scripts/install_gh_shim.sh` are protected. Not all of `orion/harness/`: Orion's PR #5088 changed `prefix.py` there for good reason.
+  - Evidence: `test_the_files_that_set_a_turns_github_limits_are_protected` finds the files by reading the code.
+- Finding: the fix prompt switched branches in the checkout that Orion's chat and pursuit turns use. It would also have moved a local branch off commits that were never pushed, also when that branch is open in another folder: git 2.43 does not refuse that. PR #6024's branch is open in one now.
+  - Fix: a fix turn works in its own detached git worktree, `/mnt/orion-fcc/wt/<run id>`, and pushes from there.
+  - Evidence: `test_the_prompts_git_commands_leave_the_shared_checkout_alone` runs the prompt's own commands against real git.
+- Finding: the description said that the gate blocks. It warns.
+  - Fix: this report and the script say so.
+
 Third pass (Orion's review 2/3, 2026-12-29):
 
 - Finding: when GitHub did not give the head before the turn, the turn ran anyway, and a real push could never be proven.
@@ -210,16 +221,19 @@ After Juniper merges, deploy in consumer-first order (for additive `DurableWorkf
 # 3. orion-hub
 ```
 
+Proof that the merge refusal is live, both parts needed. The shim: `grep -m1 '^# orion-gh-shim:' /usr/local/bin/gh` inside Orion's sandbox says `10` (it says `9` today), and the deploy run logs `GH_SHIM installed marker=10`. The switch: `ORION_GH_NO_MERGE=1` in the environment of a fix turn; other turns never have it.
+
 ## Risks / concerns
 
 - Medium: no fix turn and no Claude review workflow has run live. Both are UNVERIFIED until the merge and the deploy. `HUB_ORION_PR_FIX_ENABLED=false` stops new fix turns.
 - Medium: inside a fix turn, nothing local refuses a push to `main`. GitHub does: the open PRs read on 2026-12-29 (PR #6041, PR #6024, PR #6040) show `REVIEW_REQUIRED` and `BLOCKED`. The refusal of a merge stops a slip, not intent: `gh.real`, `env -u` and raw HTTP get past it.
-- Medium: Orion's other turns (chat, pursuits) use the same checkout (`/mnt/orion-fcc/repo`) and are not held back while a fix turn runs.
+- Low: a fix turn is told to work in its own folder; nothing in code holds it there. A turn that dies leaves its folder in `/mnt/orion-fcc/wt/`.
+- Low: a deploy run installs the gh shim after it starts the services. A fix turn that starts in those minutes has no local merge refusal yet.
 - Low: after a lost, cancelled or overdue fix turn, no fix turn starts on any PR for up to the turn timeout (2 h, `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC`).
 - Low: when a fix run fails, only Orion's own next review picks the PR up, at most 3 times. After that it waits for Juniper, with the failures in its comments.
 - Low: a review that lands while another fix turn runs on the same PR starts none (`another_fix_running`). The running turn's end brings the next review.
 - Low: a Claude review that lands after Orion wrote `NO QUESTIONS` starts nothing.
-- Low: the safe-sandbox gate runs from the PR's own checkout and is not a required check, so it warns and does not block. Orion has no route to change a protected file except to ask.
+- Low: the safe-sandbox gate runs from the PR's own checkout and is not a required check (`main` requires only `pull-request-brief`), so it warns and does not block. Making it required is a GitHub setting, which is Juniper's. The names of turns are also set where turns are started (durable-runs, Hub), and those files are not protected. Orion has no route to change a protected file except to ask.
 
 ## PR link
 

@@ -37,6 +37,11 @@ def orion_pr_fix_run_id(pr_number: int, roundup_id: str) -> str:
     return f"orion-pr-fix-pr{int(pr_number)}-{slug}"
 
 
+def orion_pr_fix_folder(run_id: str) -> str:
+    """The git worktree one fix turn works in, beside the shared checkout. The same for every try of one run."""
+    return f"/mnt/orion-fcc/wt/{run_id}"
+
+
 def orion_pr_fix_session_id(run_id: str) -> str:
     """Fresh session id per fix turn so review context never rots into the fix turn."""
     return f"orion_{run_id}"

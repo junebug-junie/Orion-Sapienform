@@ -113,6 +113,58 @@ def test_core_marks_orion_authored_pr_and_builds_fix_prompt():
     assert "1. Claim is unsupported." in prompt
 
 
+def test_the_prompts_git_commands_leave_the_shared_checkout_alone(tmp_path):
+    """The commands the prompt gives, run against real git. Orion's own branch is checked out in another folder with a
+    commit nobody pushed, and the shared checkout has uncommitted work (Orion, PR #6041 r3 Q4)."""
+    import re
+    import subprocess
+
+    branch = "feat/town"
+    origin, fcc = tmp_path / "origin.git", tmp_path / "fcc"
+    repo, held = fcc / "repo", fcc / "wt" / "held"
+
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(where, name):
+        (where / name).write_text(name)
+        git(where, "add", name)
+        git(where, "commit", "-qm", name)
+
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    fcc.mkdir()
+    git(tmp_path, "clone", "-q", str(origin), str(repo))
+    git(repo, "checkout", "-qB", "main")
+    commit(repo, "a.txt")
+    git(repo, "push", "-q", "origin", "main", f"main:{branch}")
+    git(repo, "worktree", "add", "-q", "-b", branch, str(held), f"origin/{branch}")
+    commit(held, "never_pushed.txt")
+    (repo / "a.txt").write_text("uncommitted")
+    before = (git(repo, "status", "--porcelain"), git(repo, "branch", "--show-current"), git(repo, "rev-parse", "HEAD", branch))
+
+    prompt = core.orion_pr_fix_prompt(thread={"thread_id": "t", "pr_number": 6024, "branch": branch, "title": "x"},
+                                      review_text="1. x", roundup_id="session-roundup-20261229T0400")
+    assert "checkout -B" not in prompt
+    # The real sandbox path is replaced, so that this test can never touch it.
+    commands = [c.replace("/mnt/orion-fcc", str(fcc)) for c in re.findall(r"`(git [^`]+|cd [^`]+)`", prompt)]
+    make, enter, push, remove = commands
+    folder = Path(enter.removeprefix("cd "))
+
+    def sh(command, cwd):
+        subprocess.run(["sh", "-ec", command], cwd=cwd, check=True, capture_output=True, text=True)
+
+    sh(make, tmp_path)
+    commit(folder, "fix.txt")
+    fixed = git(folder, "rev-parse", "HEAD")
+    sh(push, folder)
+    sh(remove, folder)
+
+    assert git(origin, "rev-parse", branch) == fixed and not folder.exists()
+    assert before == (git(repo, "status", "--porcelain"), git(repo, "branch", "--show-current"), git(repo, "rev-parse", "HEAD", branch))
+    assert (repo / "a.txt").read_text() == "uncommitted" and (held / "never_pushed.txt").exists()
+
+
 def test_the_brief_is_registered():
     from orion.schemas.registry import resolve
 

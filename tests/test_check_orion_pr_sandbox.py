@@ -51,6 +51,11 @@ def test_non_code_file_under_tests_does_not_satisfy_tests_required():
     "orion/fcc/mesh_edge_hook.py",
     "orion/privacy/pre_push.py",
     "scripts/gh_shim.sh",
+    "scripts/install_gh_shim.sh",
+    "orion/harness/runner.py",
+    "orion/harness/fcc_motor.py",
+    "orion/schemas/orion_pr_fix_run.py",
+    "orion/schemas/session_roundup_run.py",
     "scripts/check_host_reach.py",
     "scripts/check_orion_pr_sandbox.py",
     "scripts/hooks/pr_draft_gate.py",
@@ -62,6 +67,15 @@ def test_non_code_file_under_tests_does_not_satisfy_tests_required():
 def test_protected_sandbox_paths_are_rejected(path):
     violations = gate.check_diff([path, "tests/test_dummy.py"], "")
     assert any(v.rule == "protected_sandbox_path" and v.path == path for v in violations)
+
+
+def test_the_files_that_set_a_turns_github_limits_are_protected():
+    """Read from the code, so a limit that moves to another file is noticed (Orion, PR #6041 r3 Q1)."""
+    code = [p for p in (ROOT / "orion" / "harness").rglob("*.py") if "tests" not in p.parts]
+    setters = [p for p in code if any(
+        s in p.read_text() for s in ('"ORION_GH_READ_ONLY"', '"ORION_GH_NO_MERGE"', "def is_gh_read_only_request", "def is_gh_no_merge_request"))]
+    assert len(setters) >= 2
+    assert [str(p) for p in setters if not gate.is_protected_path(str(p.relative_to(ROOT)))] == []
 
 
 def test_compose_test_fixture_is_not_treated_as_deployable_compose():

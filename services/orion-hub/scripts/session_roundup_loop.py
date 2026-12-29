@@ -818,7 +818,7 @@ async def open_pr_fixes(pool) -> List[Dict[str, Any]]:
 
 
 async def pr_fix_writer_until(pool, now: datetime) -> Optional[datetime]:
-    """Until when a fix turn whose end nobody read may still be writing the shared checkout, or None when none can be."""
+    """Until when a fix turn whose end nobody read may still be writing in the sandbox, or None when none can be."""
     return await pool.fetchval(
         "SELECT max((meta->'orion_pr_fix'->>'writer_until')::timestamptz) FROM orion_session_turn "
         "WHERE speaker = 'orion' AND meta->'orion_pr_fix'->>'state' = 'ended' "
@@ -3116,8 +3116,9 @@ class SessionRoundupLoop:
                    if o["fix"].get("state") == "running" and o["fix"].get("run_id") != run_id]
         if any(o["pr_number"] == pr_number for o in running):   # never two writers on one branch; its end brings a review
             return await not_started("another_fix_running")
-        # Every fix turn works in the same checkout, so one runs at a time, and none starts while a lost one may still be
-        # writing there (Orion, PR #6041 r2 Q3). A wait, not a failed start: it costs no try.
+        # Every fix turn has its own folder, but all share one git clone and nothing in code holds a turn to its folder. So
+        # one runs at a time, and none starts while a lost one may still be writing (Orion, PR #6041 r2 Q3). A wait, not a
+        # failed start: it costs no try.
         writer_until = await pr_fix_writer_until(pool, self._clock())
         if running or writer_until:
             await self._keep_pr_fix(pool, turn_id, {

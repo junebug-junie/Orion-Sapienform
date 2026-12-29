@@ -27,6 +27,7 @@ from __future__ import annotations
 import bisect
 import logging
 import re
+import shlex
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -647,8 +648,13 @@ def is_orion_authored_pr(thread: Mapping[str, Any]) -> bool:
 def orion_pr_fix_prompt(*, thread: Mapping[str, Any], review_text: str, roundup_id: str,
                         work_minutes: Optional[int] = None) -> str:
     """Prompt for ``orion_pr_fix.orion_turn``: a fresh session where Orion fixes their own PR after review."""
+    from orion.schemas.orion_pr_fix_run import orion_pr_fix_folder, orion_pr_fix_run_id
+
     pr_number = int(thread["pr_number"])
     branch = one_line(thread.get("branch"), 300)
+    # A detached worktree: the shared checkout and every local branch stay as they are (Orion, PR #6041 r3 Q4).
+    folder = orion_pr_fix_folder(orion_pr_fix_run_id(pr_number, roundup_id))
+    ref = shlex.quote(branch)
     title = one_line(thread.get("title"), TITLE_MAX_CHARS)
     thread_id = one_line(thread.get("thread_id"), 64)
     review_clipped, _ = cap_text(str(review_text or "").strip(), 16000, what="review")
@@ -659,22 +665,27 @@ def orion_pr_fix_prompt(*, thread: Mapping[str, Any], review_text: str, roundup_
         f"Branch: {branch}\n"
         f"Session thread: {thread_id} (from review round-up {one_line(roundup_id, 80)})\n\n"
         "You authored this PR (orion-sapienform), and your review raised questions or defects. This is a "
-        "fresh session in your sandbox (`/mnt/orion-fcc/repo`) so your review context does not rot. Claude "
+        "fresh session in your sandbox so your review context does not rot. Claude "
         "keep-up does not touch your PRs — make your own fixes here.\n\n"
         + time_line
         + "What to do:\n"
         f"1. Read all PR comments and CI status first (`gh pr view {pr_number} --comments` and "
         f"`gh pr checks {pr_number}`), including any independent Claude code review comments.\n"
-        f"2. In `/mnt/orion-fcc/repo`, check out your branch (`git fetch origin {branch} && "
-        f"git checkout -B {branch} origin/{branch}`). Merge `origin/main` if needed to resolve conflicts. "
-        "An earlier try of this turn may have pushed already: read the branch's newest commits first. "
+        "2. Work in a folder of your own. Your other turns use `/mnt/orion-fcc/repo` at the same time, so never switch "
+        "branches, reset or stash there. Make the folder:\n"
+        f"   `git -C /mnt/orion-fcc/repo fetch origin {ref} main && git -C /mnt/orion-fcc/repo worktree add --detach "
+        f"{folder} {shlex.quote('origin/' + branch)}`\n"
+        f"   Then `cd {folder}`. If it exists already, an earlier try of this turn made it: go on from what is there. "
+        "That try may have pushed already, so read the branch's newest commits first. "
+        "Merge `origin/main` if needed to resolve conflicts. "
         "Never commit to `main`, never force-push, never merge the PR, and never deploy.\n"
         "3. Fix every valid defect or overstated claim from your review and any independent Claude review. "
         "Keep the PR strictly conforming to the safe sandbox design principles (no edits to sandbox walls, "
         "compose files, hooks, or CI workflows; no broadened privileges; real tests for every code change).\n"
-        "4. Run the relevant pytest/test suite AND run `python3 scripts/check_orion_pr_sandbox.py --force` "
-        "to verify the safe-sandbox gate passes.\n"
-        f"5. Commit and push to `{branch}`.\n"
+        f"4. In that folder, run the relevant tests with `PYTHONPATH={folder}` in front, so they import this code, AND "
+        "run `python3 scripts/check_orion_pr_sandbox.py --force --require-base` to verify the safe-sandbox gate passes.\n"
+        f"5. Commit, and push with `git push origin {shlex.quote('HEAD:refs/heads/' + branch)}` (the folder is on no local branch). "
+        f"Once the push is through, step out of the folder and remove it: `git -C /mnt/orion-fcc/repo worktree remove {folder}`.\n"
         "6. Reply here with a concise numbered summary of what you fixed (commit hashes, exact test commands "
         "and results). If anything genuinely waits on Juniper, say so plainly without making unsafe edits. "
         "Hub will post your summary on the session thread and re-review the updated diff.\n\n"

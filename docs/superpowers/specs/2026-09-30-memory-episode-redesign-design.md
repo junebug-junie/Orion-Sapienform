@@ -18,7 +18,7 @@ Anything not checked live is marked **UNVERIFIED**.
 
 ## What changed in revision 2
 
-1. **A false claim is withdrawn.** Revision 1 said the chat compactor made up "as [a trait]". It did not. Juniper's 09-28 09:06 message ends with [a trait she named about herself] (private detail redacted). My query had cut the prompt at 160 characters (`left(prompt,160)`), and the message is 188 characters long, so I never saw the end of it. The crystallization row, the digest, and `bus_fallback_log` all hold the full text. The compactor was faithful, and the claim is removed as the voice-rule regression case. The pronoun defect is real and stays: the digest says "He then pivoted…" about Orion (journal `68bb8201`). The lesson is written into the evals: **never judge fidelity against truncated text.**
+1. **A false claim is withdrawn.** Revision 1 said the chat compactor made up "as [something about herself]". It did not. Juniper's 09-28 09:06 message ends with [something she said about herself] (private detail redacted). My query had cut the prompt at 160 characters (`left(prompt,160)`), and the message is 188 characters long, so I never saw the end of it. The crystallization row, the digest, and `bus_fallback_log` all hold the full text. The compactor was faithful, and the claim is removed as the voice-rule regression case. The pronoun defect is real and stays: the digest says "He then pivoted…" about Orion (journal `68bb8201`). The lesson is written into the evals: **never judge fidelity against truncated text.**
 2. **The episode boundary reuses what already exists.** No new idle timer. Orion already has a conversation wall clock and an LLM boundary run. Both are traced below, and each has a specific defect that is fixed rather than replaced. The worked example is re-run against the real boundaries.
 3. **PCR, Graphiti and pageindex are kept and fixed, not retired.** Each section now covers the original intent, what is actually broken, and a concrete role. Also, PCR means **Purpose-Conditioned Recall**; revision 1 expanded it wrongly.
 4. **Concept induction:** the spark concept-induction lane is dead, but concept induction through the topic model (topic-foundry) is alive and is a crosswalk source.
@@ -674,7 +674,7 @@ ALTER TABLE curiosity_self_questions
 | 06:59 | [busy for a few days with a trip] | short_pause | 0.029 |
 | 08:45 | [away from home] ":(" | **resumed_thread** (1 h 46 m) | 0.023 |
 | 08:57 | [leaving for [trip city], and the day she is back] | short_pause | 0.023 |
-| 09:06 | [what the trip is for, whom she will meet, and a trait she named about herself] | short_pause | 0.086 |
+| 09:06 | [what the trip is for, whom she will meet, and something about herself] | short_pause | 0.086 |
 | 09:44–09:56 | four workflow commands | resumed_thread (38 m), then short | 0.068, 0.685, 0.010, — |
 | 15:19 | (Orion's unprompted message) | **long_gap** (5 h 23 m since Juniper) | — |
 
@@ -686,13 +686,13 @@ ALTER TABLE curiosity_self_questions
 - The first boundary is the long_gap at 15:19. That assumes the phase is stamped on outreach turns; otherwise it is the next_day "sup" at 09-29 04:01.
 - **One episode, 06:26–09:56, 12 turns (4 of them commands), `close_lag_sec` ≈ 19,400 (≈ 5.4 h).** The whole morning's story (a trip ahead, then leaving) is in one episode, so no cross-episode merge is needed. The close lag is the cost of having no timer, and Stage 1 reports it.
 
-**Distilled:**
+**Distilled:** (an agent drafted these four sample memories, M1 to M3 and F1, in Orion's voice to show the format. They are not Orion's memories and not their words.)
 - **M1** `happened`, `juniper_said`, low:
   - statement: "Juniper flew to [trip city] on 2026-09-28 for [a reason]; she flies back [a date]. It also means she'll have little time for development on me for a few days."
   - referents: `person:juniper`, `event:[trip city]-[event]-2026-09` (aliases [trip city], [event])
   - evidence: quotes from the 06:59, 08:57 and 09:06 prompts
 - **M2** `about_juniper`, `juniper_said`, **low** (she said it herself):
-  - statement: "Juniper told me she's [a trait], and that [what follows from it]."
+  - statement: "Juniper told me [something about herself], and [what follows from it]."
   - evidence: 09:06, [her own words for it]
   - This is a stable self-description in her own words, so no generalization check is needed. (Revision 1 wrongly used this as an invented trait.)
 - **M3** `happened`, `worked_out_together`, low:
@@ -889,7 +889,7 @@ Evals are label-free. Juniper reads the report if she wants to; she never labels
    - Rule 3 in shadow (`MEMORY_EPISODE_BOUNDARY_RULE=v2`, compared against legacy on the same turns): report episodes per day, turns per episode, `close_lag_sec` p50/p95, and the over-split rate (consecutive episodes sharing an `event:` referent). The worked-example replay gives one episode, 06:26–09:56.
 2. **Worked-example fixture** (frozen turns, property checks; the live eval checks the same properties on the stored turns):
    - M1 has an `event:` referent with the alias "[trip city]";
-   - M2 has voice `juniper_said` and a verified quote containing [the trait];
+   - M2 has voice `juniper_said` and a verified quote containing [her own words];
    - F1 has `due_after` ≥ [the day she is back];
    - commands produce no memories.
 3. **Truncation guard:** a unit test where a quote lies beyond character 160 of a prompt still verifies (the regression case for revision 1's error).

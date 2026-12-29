@@ -25,6 +25,7 @@ from orion.schemas.memory_episode import EpisodeDistillationV1
 
 T0 = datetime(2026, 10, 5, 3, 51, tzinfo=timezone.utc)
 
+# Example text: made up. The home town, the trip and every quote in this file are invented.
 HOME_TURNS = [
     EpisodeTurn(
         "t1", "c-millbrook",

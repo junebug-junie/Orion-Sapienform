@@ -140,6 +140,14 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "One read in ten is shown in random order (issue #5155). The view shows the mark once its window has closed.",
     ),
     Experiment(
+        "juniper_guess_stranger",
+        ("services/orion-hub/scripts/juniper_guess.py:draw_side",),
+        {},
+        {"juniper_guess": ("stranger_guess", "stranger_missing_reason", "left_is")},
+        "Orion's guess of Juniper's answer against a stranger's (design of 2026-12-29). She picks the closer one without "
+        "names. The view shows Orion the stranger's guess once she has picked, and never which side it was on.",
+    ),
+    Experiment(
         "exploration_mode",
         ("services/orion-explorer/app/coordinator.py:Coordinator.__init__",
          "services/orion-prediction/app/scouts/schedule.py:Scouts.__init__"),

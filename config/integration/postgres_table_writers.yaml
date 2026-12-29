@@ -1040,7 +1040,7 @@ services:
     current_role: orion_readonly
     read_ref: orion/memory/mesh_edge.py
     reads: [public.self_concept_history, public.episode_memory, public.memory_crystallizations, public.person_fact,
-      public.person]
+      public.person, orion_scope.juniper_card_words]
     dsn_env_keys: [ORION_MESH_EDGE_PG_DSN]
     superuser_dsn: false
   orion-hub:
@@ -1056,7 +1056,7 @@ services:
     # - orion/grammar/query.py (via services/orion-hub/scripts/grammar_atlas_routes.py): grammar_atoms,
     #   grammar_compactions, grammar_edges, grammar_projections, grammar_temporal_hops, grammar_traces
     # - orion/sky_trail/relations.py SCOPED_VIEWS (inner_sky_routes.py and curiosity_investigation.py
-    #   SELF_INQUIRY_GRANTS_SQL): all 28 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
+    #   SELF_INQUIRY_GRANTS_SQL): all orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
     # - orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES (_read_self_ledger): chat_stance_belief_log,
     #   self_knowledge_items, substrate_reverie_chain, substrate_reverie_thought
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
@@ -1077,6 +1077,8 @@ services:
     - orion_scope.gpu_pool_leases
     - orion_scope.grammar_acts
     - orion_scope.harness_turn_trace
+    - orion_scope.juniper_card_words
+    - orion_scope.juniper_guess
     - orion_scope.memory_concept_relation_decisions
     - orion_scope.memory_crystallizations
     - orion_scope.mind_run_phase
@@ -1535,6 +1537,10 @@ services:
     - name: public.self_now_sitting
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/self_now_sitting_run.py
+    # Orion's guess of Juniper's answer, the stranger's, her tap, and what Orion took (design of 2026-12-29).
+    - name: public.juniper_guess
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/juniper_guess.py
     - name: public.wonder_thread
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/curiosity/wonder_sitting.py

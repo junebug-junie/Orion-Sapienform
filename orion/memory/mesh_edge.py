@@ -16,6 +16,9 @@ What is guarded (loaded from Postgres, read-only):
 - every sentence of every lived memory recall can inject into the chat prompt, and of the ones it
   no longer may (superseded, rejected, expired, removed): episode_memory, stance crystallizations,
   person facts. Retired text is still private.
+- every answer Juniper typed on one of Orion's own question cards (kinds ``curiosity_question`` and
+  ``wonder_question``), and every correction she made to what Orion took from one, through the view
+  ``orion_scope.juniper_card_words``. A role that cannot read it loads no guard at all.
 - every scratch-wiki page and every saved version under ``$ORION_DIG_HOME/wiki/``, metadata line
   stripped. Source ids are ``wiki:<slug>`` and ``wiki:<slug>:vN``.
 
@@ -82,6 +85,11 @@ GUARD_MEMORY_SQL = (
     "replace(f.category, '_', ' ') || ': ' || f.value_text "
     "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id"
 )
+
+# Her answers on Orion's own question cards and her corrections (2026-12-29). Schema named on purpose: orion_ask is closed to
+# orion_readonly, so the governor and Hub read the same view (scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql).
+CARD_WORDS_SQL = ("SELECT 'juniper_card:' || ask_id || ':' || kind AS source, words AS text "
+                  "FROM orion_scope.juniper_card_words")
 
 # Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
 # ``PUBLIC_NAMES`` (orion/privacy/public_text.py) is the one place that says which names are public, so a second row with
@@ -440,6 +448,8 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
             items = [(str(r["concept_id"]), str(r["content"] or "")) for r in cur.fetchall()]
             cur.execute(GUARD_MEMORY_SQL)
             items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
+            cur.execute(CARD_WORDS_SQL)
+            items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
             cur.execute(PERSON_NAMES_SQL)
             labels = [str(r["text"] or "") for r in cur.fetchall()]
             chat, chat_unread = None, ""
@@ -684,7 +694,7 @@ def check_outbound(text: str, *, surface: str, guard: Optional[MeshEdgeGuard] = 
 
 
 __all__ = [
-    "CORE_PAGES_SQL", "LeakHit", "MIN_WORDS", "MeshEdgeGuard", "MeshEdgeLeak", "MeshEdgeUnavailable",
+    "CARD_WORDS_SQL", "CORE_PAGES_SQL", "LeakHit", "MIN_WORDS", "MeshEdgeGuard", "MeshEdgeLeak", "MeshEdgeUnavailable",
     "REDACTION_MARKER", "SHINGLE_WORDS", "SHINGLE_WORDS_ENV_KEY", "check_outbound", "fold_words",
     "guard_texts_from_rows", "load_guard", "normalize", "prose_segments", "resolve_dsn", "sentences",
     "shingle_words",

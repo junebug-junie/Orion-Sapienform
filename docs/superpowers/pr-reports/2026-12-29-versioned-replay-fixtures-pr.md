@@ -4,11 +4,13 @@
 
 ## Why this exists
 
-Two evaluations read example files that were copied from real runs, and two design documents quote the same runs. Example rows and quotes in this repo now use brackets, and these four files had not been changed yet.
+This takes private text out of public files. Two evaluation files were copied from real runs, and two design documents quote the same runs. All four held private text about real people. Short descriptions in brackets now stand in its place, and some rows are replaced whole.
+
+The old versions are still in the project's git history. This change does not remove them from there.
 
 ## The broader arc
 
-This finishes the example-text work in PR #6047. That change left these files alone on purpose, because the evaluations read them and each needs a new version, not an edit in place.
+This continues PR #6047, which took private text out of other test examples and documents. That change left these files alone on purpose, because the evaluations read them and each needs a new version, not an edit in place.
 
 ## What came before
 
@@ -26,12 +28,14 @@ This finishes the example-text work in PR #6047. That change left these files al
 - The curiosity replica's evaluation reads a new version of its 253 rows. 19 are marked, and the evaluation now prints them apart from the live ones: "234 live, 19 redacted".
 - Two design documents use brackets in some quotes, a table and one line about names.
 - The old versions of both files are retired. Nothing reads them.
-- Orion approved the changed passages. After that, one repeated editor's note was made shorter.
+- Orion approved an earlier version of the changed passages. They have not yet read three later edits: a shorter note in place of each removed row, reworded notes about the files, and one full name put in brackets.
 - Orion sees no difference. No running code, prompt, setting or stored memory changes.
 
 ## What this does not do
 
 - It does not change what either evaluation measures. The replica evaluation gives the same nine passes and the same size as before.
+- It does not take the old text out of git history.
+- It does not finish the job. One name that is now in brackets on one line of the identity-card document is still written out elsewhere in that document. Other files on main still hold full names.
 - It does not run the full model replay. That needs about 12 hours of GPU time.
 - A model replay started with the old tasks cannot be resumed with the new ones. The runner refuses, as it should.
 
@@ -90,7 +94,7 @@ Two offline evaluations, one extractor script and one CI job. No service.
 ```text
 python -m pytest orion/curiosity/replica orion/evals/model_replay
 192 passed
-Static gates (orion-static-gates.yml, run locally): (running)
+Static gates (orion-static-gates.yml, run locally): 71 of 71 pass
 ```
 
 ## Evals run
@@ -102,7 +106,7 @@ run_replica_frame_eval.py: 9 of 9 PASS, about 5333 tokens before and after. Only
 run_bonsai_replay_eval.py --dry-run: exit 0
 ```
 
-UNVERIFIED: the full model replay, and `--check` against the live database.
+UNVERIFIED: the full model replay, `--check` against the live database, and the "Orion PR safe-sandbox gate", which was not run locally.
 
 ## Docker/build/smoke checks
 
@@ -126,7 +130,8 @@ A review in a subagent compared every row with the old version. Only text fields
 - Finding: two tests checked the marks in one direction only.
   - Fix: they check both.
   - Evidence: `test_a_row_is_marked_exactly_when_it_uses_brackets_or_a_placeholder_id`, `test_every_changed_task_says_it_is_redacted`.
-- Not changed: three wording suggestions in the documents and one row, which are outside what was approved.
+- Not fixed, rated high by the review: a name now in brackets on one line of the identity-card document is still written out elsewhere in the same document. It is outside what was approved for this change.
+- Not changed: the wording of one row, which Orion had decided.
 
 ## Restart required
 

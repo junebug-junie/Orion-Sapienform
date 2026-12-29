@@ -185,10 +185,12 @@ def test_nested_folder_routes_list_page_versions_and_reject_reserved_or_symlinks
 
 
 def test_wiki_router_has_no_write_methods_and_hub_wires_it():
-    methods = {m for r in wiki_routes.router.routes for m in (getattr(r, "methods", None) or set())}
-    assert methods == {"GET"}
-    paths = {getattr(r, "path", None) for r in wiki_routes.router.routes}
-    assert paths == {"/api/wiki", "/api/wiki/{slug:path}", "/api/wiki/{slug:path}/versions/{version}"}
+    by_path = {getattr(r, "path", None): (getattr(r, "methods", None) or set()) for r in wiki_routes.router.routes}
+    assert set(by_path) == {"/api/wiki", "/api/wiki/{slug:path}", "/api/wiki/{slug:path}/versions/{version}", "/api/wiki/{slug:path}/clear"}
+    assert by_path["/api/wiki"] == {"GET"}
+    assert by_path["/api/wiki/{slug:path}"] == {"GET"}
+    assert by_path["/api/wiki/{slug:path}/versions/{version}"] == {"GET"}
+    assert by_path["/api/wiki/{slug:path}/clear"] == {"POST"}
 
     main_src = (HUB / "scripts" / "main.py").read_text(encoding="utf-8")
     assert "from scripts.wiki_routes import router as wiki_router" in main_src

@@ -33,6 +33,7 @@ LIVE_TIMEOUT_SEC = 15.0
 LIVE_KEYS = ("skills", "shadow_verdict", "world_model_shadow")
 
 _SETTLED = "result IN ('success', 'failure')"
+_PLAY_BODY = "body <> 'mind'"
 _NEWEST = "ORDER BY settled_at DESC NULLS LAST, bet_id DESC"
 _HAS_SHADOW = "jsonb_typeof(shadow->'p') = 'number'"
 
@@ -41,20 +42,20 @@ SKILLS_SQL = (
     "count(*) FILTER (WHERE result = 'success') AS successes, "
     "count(*) FILTER (WHERE result = 'failure') AS failures, "
     f"(array_agg(bet_id {_NEWEST}))[1] AS newest_bet_id "
-    f"FROM prediction_action_bet WHERE {_SETTLED} "
+    f"FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} "
     "GROUP BY skill ORDER BY skill"
 )
 MISSES_SQL = (
     "SELECT bet_id, skill, place, p, shadow->>'p' AS shadow_p, settled_at, session_id "
-    "FROM prediction_action_bet WHERE result = 'failure' "
+    f"FROM prediction_action_bet WHERE result = 'failure' AND {_PLAY_BODY} "
     f"{_NEWEST} LIMIT {MISS_LIMIT}"
 )
 # Is the shadow still being written? The grade alone cannot say: it would stay on old rows if the shadow went dark.
 SHADOW_SQL = (
-    f"WITH recent AS (SELECT {_HAS_SHADOW} AS carries FROM prediction_action_bet WHERE {_SETTLED} "
+    f"WITH recent AS (SELECT {_HAS_SHADOW} AS carries FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} "
     f"AND skill IN ({', '.join(repr(s) for s in SHADOW_SKILLS)}) {_NEWEST} LIMIT {RECENT}), "
     "newest AS (SELECT bet_id, settled_at, shadow->>'tag' AS tag FROM prediction_action_bet "
-    f"WHERE {_SETTLED} AND {_HAS_SHADOW} {_NEWEST} LIMIT 1) "
+    f"WHERE {_SETTLED} AND {_PLAY_BODY} AND {_HAS_SHADOW} {_NEWEST} LIMIT 1) "
     "SELECT (SELECT count(*) FROM recent) AS recent, (SELECT count(*) FROM recent WHERE carries) AS recent_with, "
     "(SELECT bet_id FROM newest) AS newest_bet_id, (SELECT settled_at FROM newest) AS newest_at, "
     "(SELECT tag FROM newest) AS newest_tag"
@@ -66,7 +67,7 @@ STATUS_SQL = (
     "count(*) FILTER (WHERE result = 'void') AS void, "
     f"count(*) FILTER (WHERE {_SETTLED}) AS settled, "
     "max(placed_at) AS last_placed "
-    "FROM prediction_action_bet"
+    f"FROM prediction_action_bet WHERE {_PLAY_BODY}"
 )
 ONE_ROW = ("counts", "shadow rows")  # these always answer with one row, so no row means the read failed
 READS = {"counts": STATUS_SQL, "skills": SKILLS_SQL, "misses": MISSES_SQL, "shadow rows": SHADOW_SQL}
@@ -97,7 +98,7 @@ def _page_problem(page: Any) -> str:
 
 def fetch_live(get: Callable[[str], Any] | None = None) -> dict[str, Any]:
     """The graded numbers from the live page. Raises RuntimeError with a plain reason."""
-    url = f"{prediction_url()}/action-bets/live?expire=false"
+    url = f"{prediction_url()}/action-bets/live?body=retro&expire=false"
     try:
         page = (get or _get_json)(url)
         if problem := _page_problem(page):

@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from orion.harness.working_notes import outside_reason, outside_result, result_text
+from orion.harness.working_notes import _HELPER_TOOLS, _marked_words, outside_reason, outside_result, result_text
 
 SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 MAX_TURNS = 5
@@ -27,7 +27,8 @@ CONTENT_SQL = """
           'is_error', b->'is_error',
           'input', CASE WHEN length(((b->'input') - 'content' - 'new_string' - 'old_string')::text) > 2000
                         THEN jsonb_build_object('truncated',
-                               left(((b->'input') - 'content' - 'new_string' - 'old_string')::text, 600))
+                               left(((b->'input') - 'content' - 'new_string' - 'old_string')::text, 600),
+                               'run_in_background', (b->'input')->'run_in_background')
                         ELSE (b->'input') - 'content' - 'new_string' - 'old_string' END,
           'content', left(CASE jsonb_typeof(b->'content')
                             WHEN 'string' THEN b->>'content'
@@ -54,6 +55,8 @@ WITH turns AS (
    LIMIT {n}
 )
 SELECT s.correlation_id, s.seq, t.created_at AS turn_at, s.ts,
+       COALESCE(s.raw->'step'->'raw'->>'parent_tool_use_id', '') AS parent_tool_use_id,
+       COALESCE((s.raw->'step'->'raw'->'tool_use_result')::text, '') AS tool_use_result,
        {content} AS content
   FROM cockpit_turn_sighting s JOIN turns t USING (correlation_id)
  WHERE s.stage = 'motor_hop'
@@ -93,9 +96,28 @@ def action_of(name: str, inp: dict[str, Any]) -> str:
 
 
 def parse_rows(rows: Iterable[dict[str, str]]) -> list[Step]:
-    """tool_use blocks in order, each joined to its tool_result by id."""
+    """tool_use blocks in order, each joined to its tool_result by id.
+
+    A helper's (Agent/Task) report is hidden whenever any of its child calls took in
+    outside content, or when the helper itself ran in the background, was nested, or failed.
+    """
     steps: list[Step] = []
     by_id: dict[str, Step] = {}
+    parent_of: dict[str, str] = {}  # child tool_use_id -> parent helper tool_use_id
+    seen_children: dict[str, int] = {}  # helper tool_use_id -> count of child tool_use calls
+
+    def _taint_ancestors(tid: str) -> None:
+        seen: set[str] = set()
+        cur = parent_of.get(tid)
+        while cur and cur not in seen:
+            seen.add(cur)
+            pstep = by_id.get(cur)
+            if pstep is not None:
+                pstep.outside = True
+                if pstep.result:
+                    pstep.result = "(outside content; not shown here)"
+            cur = parent_of.get(cur)
+
     for row in rows:
         try:
             content = json.loads(row.get("content") or "null")
@@ -103,28 +125,80 @@ def parse_rows(rows: Iterable[dict[str, str]]) -> list[Step]:
             continue
         if not isinstance(content, list):
             continue
+        parent_id = str(row.get("parent_tool_use_id") or "").strip() or None
+        tur_raw = row.get("tool_use_result")
+        tur: dict[str, Any] | None = None
+        if isinstance(tur_raw, str) and tur_raw.strip():
+            try:
+                parsed_tur = json.loads(tur_raw)
+                if isinstance(parsed_tur, dict):
+                    tur = parsed_tur
+            except ValueError:
+                tur = None
+        has_tur_col = "tool_use_result" in row
         for block in content:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "tool_use":
                 inp = block.get("input") if isinstance(block.get("input"), dict) else {}
                 name = str(block.get("name") or "")
+                if parent_id:
+                    seen_children[parent_id] = seen_children.get(parent_id, 0) + 1
+                is_helper = name in _HELPER_TOOLS
+                is_outside = (
+                    (bool(inp.get("run_in_background")) or parent_id is not None)
+                    if is_helper
+                    else outside_reason(name, inp) is not None
+                )
                 step = Step(row.get("correlation_id", ""), row.get("turn_at", ""), row.get("ts", ""),
-                            name or "?", action_of(name, inp), outside=outside_reason(name, inp) is not None)
+                            name or "?", action_of(name, inp), outside=is_outside)
                 steps.append(step)
-                if block.get("id"):
-                    by_id[str(block["id"])] = step
+                bid = str(block.get("id") or "")
+                if bid:
+                    by_id[bid] = step
+                    if parent_id:
+                        parent_of[bid] = parent_id
+                if is_outside and parent_id:
+                    if bid:
+                        _taint_ancestors(bid)
+                    elif (pstep := by_id.get(parent_id)) is not None:
+                        pstep.outside = True
+                        if pstep.result:
+                            pstep.result = "(outside content; not shown here)"
             elif block.get("type") == "tool_result":
-                step = by_id.get(str(block.get("tool_use_id") or ""))
+                tuid = str(block.get("tool_use_id") or "")
+                step = by_id.get(tuid)
                 if step is None:
                     continue
                 step.status = "failed" if block.get("is_error") else "ok"
                 # Never replay outside text: a later clean turn could copy it into its notes.
                 # CONTENT_SQL cuts results to 400 chars, so a reading receipt fails to parse
                 # here and is hidden (fails closed).
-                step.outside = step.outside or outside_result(step.tool, block.get("content"))
-                step.result = ("(outside content; not shown here)" if step.outside
-                               else result_text(block.get("content")))
+                if step.tool in _HELPER_TOOLS:
+                    if block.get("is_error"):
+                        step.outside = True
+                    elif tur is not None:
+                        cnt = tur.get("totalToolUseCount")
+                        if (
+                            tur.get("isAsync")
+                            or tur.get("status") == "async_launched"
+                            or str(tur.get("status") or "").lower() in ("failed", "error", "killed", "timeout", "cancelled")
+                            or not (isinstance(cnt, int) and not isinstance(cnt, bool))
+                            or cnt > seen_children.get(tuid, 0)
+                        ):
+                            step.outside = True
+                    elif has_tur_col:
+                        # Helper finished without a tool_use_result count -> fail closed.
+                        step.outside = True
+                res_txt = result_text(block.get("content"))
+                step.outside = (
+                    step.outside
+                    or outside_result(step.tool, block.get("content"))
+                    or bool(_marked_words(res_txt))
+                )
+                if step.outside and tuid in parent_of:
+                    _taint_ancestors(tuid)
+                step.result = "(outside content; not shown here)" if step.outside else res_txt
     return steps
 
 

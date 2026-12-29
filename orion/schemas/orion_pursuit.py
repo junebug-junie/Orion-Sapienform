@@ -177,6 +177,8 @@ class PursuitStepRequestV1(_Strict):
     because: str = Field(min_length=1, max_length=BECAUSE_CHARS)
     expected: Optional[str] = Field(default=None, max_length=STEP_CHARS)
     result: Optional[str] = Field(default=None, max_length=STEP_CHARS)
+    way_ref: Optional[str] = Field(default=None, max_length=128)
+    outcome: Optional[Literal["worked", "did_not", "cannot_tell"]] = None
     refs: list[str] = Field(default_factory=list, max_length=MAX_REFS)
     act_id: Optional[str] = Field(default=None, pattern=r"^act_[0-9a-f]{8,64}$")
     closes_step_id: Optional[str] = Field(default=None, pattern=STEP_ID_RE.pattern + "$")
@@ -196,8 +198,8 @@ class PursuitStepRequestV1(_Strict):
     def _whole(self) -> "PursuitStepRequestV1":
         if self.kind == "try" and not (self.expected and self.result):
             raise ValueError("a try says what you expected and what happened")
-        if self.kind != "try" and (self.expected or self.result):
-            raise ValueError("expected and result belong to a try")
+        if self.kind != "try" and (self.expected or self.result or self.way_ref or self.outcome):
+            raise ValueError("expected, result, way_ref and outcome belong to a try")
         if (self.closes_step_id is None) != (self.closed_as is None):
             raise ValueError("closes_step_id and closed_as go together")
         return self
@@ -205,10 +207,12 @@ class PursuitStepRequestV1(_Strict):
 
 class PursuitTurnEndV1(_Strict):
     """What code saw when a turn ended (POST /pursuits/turns/ended). ``outside_sources``: [] is "none"; None is "nobody knows",
-    and that counts as marked. ``ran`` False: the turn never got its seat."""
+    and that counts as marked. ``second_hand``: ordinary pages or trails carrying a second-hand mark (omitted when empty).
+    ``ran`` False: the turn never got its seat."""
 
     turn_id: str = Field(min_length=1, max_length=300)
     outside_sources: Optional[list[str]] = None
+    second_hand: Optional[list[str]] = None
     ran: Optional[bool] = None
     note: Optional[str] = Field(default=None, max_length=600)
 
@@ -287,6 +291,7 @@ class PursuitAnswerV1(_Strict):
     moment_id: Optional[str] = None
     step_id: Optional[str] = None
     act_id: Optional[str] = None
+    way_ref: Optional[str] = None
     summary: str
     trail: Optional[str] = None         # on pick_up: the trail, quoted
 
@@ -346,6 +351,7 @@ class OrionPursuitMomentV1(_Strict):
     held_sec: Optional[float] = None
     ran: Optional[bool] = None
     outside_sources: Optional[list[str]] = None
+    second_hand: Optional[list[str]] = None
     left_refs: list[PursuitLeftRefV1] = Field(default_factory=list)
     act_id: Optional[str] = None
     at: datetime
@@ -361,6 +367,8 @@ class OrionPursuitStepV1(_Strict):
     because: str
     expected: Optional[str] = None
     result: Optional[str] = None
+    way_ref: Optional[str] = None
+    outcome: Optional[Literal["worked", "did_not", "cannot_tell"]] = None
     refs: list[str] = Field(default_factory=list)
     act_id: Optional[str] = None
     closes_step_id: Optional[str] = None
@@ -391,6 +399,7 @@ class PursuitTrailV1(_Strict):
     moments: list[OrionPursuitMomentV1]
     steps: list[OrionPursuitStepV1]
     marked_turns: list[int]
+    second_hand_turns: list[int] = Field(default_factory=list)
     left_now: list[PursuitLeftRefV1] = Field(default_factory=list)
     promises: Optional[PursuitPromisesV1] = None    # the same as the text says. None: an orion-durable-runs that does not send them yet
     text: str

@@ -106,7 +106,7 @@ def _first_line(kept: Kept, open_threads: int, now: datetime) -> tuple[str, Heal
     return f"{BLOCK_HEAD} ({said})", health
 
 
-CUT_WORDS = "in words that say a cause you cut"      # stands for a quote. The dig still prints the words themselves
+CUT_WORDS = "in words that may say a cause you cut (recollect open shows them)"      # stands for a quote. No code can tell which cause a "because" means
 
 
 def _owed(o: Owed, cuts: Cuts, now: datetime) -> str:

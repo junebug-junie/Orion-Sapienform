@@ -3,7 +3,7 @@
 
     PYTHONPATH=. venv/bin/python scripts/chat_threads_night_check.py 2027-01-05
 
-The day is the Denver day the night looked back over. Exit 0: every check held. 1: one did not, and ``failed`` names it. 2: it could not be read.
+Run it on athena in the primary checkout: a worktree has no venv. The day is the Denver day the night looked back over. Exit 0: every check held. 1: one did not, and ``failed`` names it. 2: it could not be read.
 3: nothing failed, but ``look_at`` names a telling of another thread that says both parts of a cut cause, and only a reader can tell if that is wrong.
 
     night        the day's row: outcome and counts, and why things were refused
@@ -54,7 +54,6 @@ ORDER BY created_at
 """
 
 
-BEFORE_THE_NIGHT = timedelta(hours=2)      # a cut saved while the night ran can be missed by it. The next night tells that thread again
 A_TURN = timedelta(seconds=30)             # recall reads the threads, and its own row is written a little later
 POOL_KEEPS = timedelta(days=7)
 
@@ -108,12 +107,13 @@ def cut_figures(tables: Tables, now: datetime) -> dict[str, Any]:
 
 
 def night_figures(tables: Tables, run_ids: set[str]) -> list[str]:
-    """Tellings this night wrote that say a cause cut before it began. The night has to refuse them, so one that is only hidden is wrong too."""
+    """Tellings this night wrote that say a cause cut before it began. The night has to refuse them, so one that is only hidden is wrong too.
+    A telling is dated when the night read the tables, so a cut saved while it ran is later, and the next night's."""
     wrote = [t for told in tables.tellings.values() for t in told if t.run_id in run_ids]
     bad = []
     for when in {t.created_at for t in wrote}:
         states = fold(tables.at(when).moves, when, tables.at(when).threads)
-        before = [m for m in tables.moves if m.created_at < when - BEFORE_THE_NIGHT]
+        before = [m for m in tables.moves if m.created_at < when]
         pairs, by_id = cut_pairs(before), {m.move_id: m for m in before}
         bad += [f"{t.thread_id}:v{t.version}" for t in wrote if t.created_at == when for s in states.values() if t.thread_id in family(s) and says_a_cut_cause(t, s, pairs, by_id)]
     return bad

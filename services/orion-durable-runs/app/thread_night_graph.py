@@ -14,7 +14,7 @@ Design: docs/superpowers/specs/2026-12-24-conversation-threads-design.md, sectio
 * An answer that nobody can read is not asked for again: the same words would be sent.
 * A night that made no call by ``start_by`` stops, and its row says ``not_run``.
 * While a chat turn of Juniper's is open the night makes no new call. It gives its seat back, and asks again when the turn is over. The judge of
-  a turn uses the same seat, so without this it could wait for a call of the night. The time given away is not taken from the night's own.
+  a turn uses the same seat, so without this it could wait for a call of the night. The time until it has the seat again is not taken from the night's own.
 """
 
 from __future__ import annotations
@@ -364,11 +364,16 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
 
         if admission.now() < datetime.fromisoformat(state["retry_at"]):
             interrupt({"reason": "retrying", "until": state["retry_at"]})
-        now, since = admission.now(), state.get("gave_way_since")
+        now = admission.now()
         if time_is_up(state, now) is None and await chat_is_open(dict(state)):      # after a failed call too: no seat is asked for while a turn goes on
-            return {"status": "retrying", "gave_way_since": since or now.isoformat(), "retry_at": (now + GIVE_WAY).isoformat()}
-        away = (now - datetime.fromisoformat(since)).total_seconds() if since and state.get("work_started_at") else 0.0
-        return {"status": "waiting_resource", "gave_way_since": None, "gave_way_sec": float(state.get("gave_way_sec") or 0) + away}
+            return {"status": "retrying", "gave_way_since": state.get("gave_way_since") or now.isoformat(), "retry_at": (now + GIVE_WAY).isoformat()}
+        return {"status": "waiting_resource"}
+
+    def back(state: dict) -> dict:
+        """It has a seat again, or it ends. The wait to get the seat back is part of what was given away."""
+        since = state.get("gave_way_since")
+        away = (admission.now() - datetime.fromisoformat(since)).total_seconds() if since and state.get("work_started_at") else 0.0
+        return {"gave_way_since": None, "gave_way_sec": float(state.get("gave_way_sec") or 0) + away}
 
     def out_of_time(state: dict) -> bool:
         return bool(state.get("work_started_at")) and time_is_up(state, admission.now()) is not None
@@ -392,7 +397,7 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
         saved = await deps.save(
             night=night, threads=threads, moves=moves, tellings=[ThreadTellingV1.model_validate(t["telling"]) for t in state["told"] if t.get("telling")],
             owed=[ThreadMoveV1.model_validate(t["owed"]) for t in state["told"] if t.get("owed")], seen_through_seq=state["seen_through_seq"])
-        return {**released, "saved": saved}
+        return {**released, **back(state), "saved": saved}
 
     async def finish(state: ThreadNightState) -> dict:
         outcome = (state.get("saved") or {}).get("outcome")
@@ -410,7 +415,7 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
                        "tell": step(tell_op, tell_given_up), "retry_wait": retry_wait, "save": save, "finish": finish, "failed": failed}.items():
         g.add_node(name, node)
     # "ready" holds no work: from a seat just granted, the state says what is next.
-    g.add_node("ready", lambda state: {"status": "running"})
+    g.add_node("ready", lambda state: {"status": "running", **back(state)})
     steps = {n: n for n in ("look", "choose", "tell", "save", "resource_request", "retry_wait")}
     g.add_edge(START, "load")
     g.add_conditional_edges("load", lambda s: "save" if s["chosen"] else "resource_request", {"save": "save", "resource_request": "resource_request"})

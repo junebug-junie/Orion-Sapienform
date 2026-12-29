@@ -170,4 +170,4 @@ def test_a_question_or_a_doubt_that_says_a_cut_cause_is_shown_without_its_words(
     before = _block([hot, late, asks, doubt]).text
     assert before.count("because the oven") == 2
     after = _block([hot, late, asks, fix("cut_cause", "bread", at(0.25), "c", responds_to=hot.move_id, other_move=late.move_id, seq=4), doubt]).text
-    assert "because the oven" not in after and "You owe Juniper an answer" in after and after.count("in words that say a cause you cut") == 2
+    assert "because the oven" not in after and "You owe Juniper an answer" in after and after.count("in words that may say a cause you cut") == 2

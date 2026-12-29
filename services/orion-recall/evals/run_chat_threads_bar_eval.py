@@ -3,7 +3,7 @@
     PYTHONPATH=. venv/bin/python services/orion-recall/evals/run_chat_threads_bar_eval.py --days 14 --embed-url http://127.0.0.1:8320/embedding --rerank-url http://127.0.0.1:8320/rerank
     PYTHONPATH=. venv/bin/python services/orion-recall/evals/run_chat_threads_bar_eval.py --from-telemetry
 
-The first way needs no switch: each message goes through the real search (app/lived_threads.py), with the threads and tellings as they were
+Run it on athena in the primary checkout: a worktree has no venv. The first way needs no switch: each message goes through the real search (app/lived_threads.py), with the threads and tellings as they were
 when it was said, the local embedder and the local reranker. It reads the database read only. It searches with
 the message alone, and live recall adds its own rewrites of it, so a live score can differ a little. The second way reads what recall wrote down
 (recall_telemetry.lived_trace.threads), and needs recall by thread to be on.

@@ -286,6 +286,26 @@ def test_the_time_given_away_is_counted_once_and_also_when_the_night_ends_in_it(
     assert finish_detail(state)["gave_way_sec"] > 1500 and state["gave_way_since"] is None
 
 
+def test_waiting_to_get_the_seat_back_after_a_chat_is_not_the_nights_own_time():
+    """A chat of a few minutes, and then something else holds the seat for longer than the night may work."""
+    async def run():
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        pool, model, mem, saver = World(), Model(NOTHING, BREAD, DOG), Memory(chat=[False, True, False]), InMemorySaver()
+        pool.now = NIGHT
+        pool.grant()
+        g = graph(pool, saver, mem, model)
+        await g.ainvoke(initial(work_sec=600), CFG)
+        for minutes in (5, 25, 5):
+            pool.now += timedelta(minutes=minutes)
+            if minutes == 5 and pool.now > NIGHT + timedelta(minutes=20):
+                pool.grant()
+            state = await g.ainvoke(Command(resume={}), CFG)
+        return mem, state
+    mem, state = asyncio.run(run())
+    assert (mem.saved[0]["night"].outcome, mem.saved[0]["night"].told, finish_detail(state)["gave_way_sec"]) == ("done", 2, 2100)
+
+
 def test_after_a_failed_call_no_seat_is_asked_for_while_a_chat_is_open():
     pool, mem, _, state = go(RuntimeError("away"), NOTHING, BREAD, DOG, memory=Memory(chat=[False, True, True, False]))
     assert pool.releases == ["attempt_failed", "save"] and len(pool.requests) == 2

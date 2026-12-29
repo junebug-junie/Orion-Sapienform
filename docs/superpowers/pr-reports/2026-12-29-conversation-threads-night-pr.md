@@ -15,8 +15,8 @@ Conversation threads, `docs/superpowers/specs/2026-12-24-conversation-threads-de
 - PR #5877 merged the design that this builds.
 - Branch `feat/conversation-threads` (Patch 1) wrote the second look and the telling as pure code and tried them on an invented day. This runs that code every night.
 - PR #6036, branch `feat/threads-keeper`, makes the tables and the keeper that sorts each message.
-- PR #6037, branch `feat/threads-block`, shows the open threads to Orion, lets them correct one with `dig recollect`, and guards public writing. **The base of this pull request is `feat/threads-block`.**
-- PR #6019 splits long conversations for memory, in the same service. It is on main, and a trial merge has no conflict.
+- PR #6037, branch `feat/threads-block`, shows the open threads to Orion, lets them correct one with `dig recollect`, and guards public writing. **The base of this pull request is `feat/threads-block`.** That branch is merged in here at `40e3f4d3a7`, with PR #6036 and main in it.
+- PR #6019 splits long conversations for memory, in the same service. It is on main, and main is merged in here.
 
 ## Related tickets
 
@@ -30,7 +30,8 @@ This closes no ticket. No ticket was opened for this arc; the design holds its d
 - Orion can say three more things with `dig recollect fix`: this did not cause that (`cut-cause`), tell it again (`again`), and what is different now (`changed`). Part 2 answered "not here yet" to these.
 - A cause that Orion has cut is in no title they see: not in the block, the dig, recall, the private page, or the prompts of the models that sort and tell.
 - In a chat, Orion can get back at most 2 whole subjects, in 900 characters, with dates, what is still owed and any doubt.
-- A night that did not run has a row that says so, and why.
+- A night that did not run has a row that says so, and why. Only a night that read a message becomes something Orion remembers doing.
+- Juniper's chat goes first. While a turn of hers is open the night makes no new call and gives its seat back.
 
 ## What this does not do
 
@@ -38,6 +39,7 @@ This closes no ticket. No ticket was opened for this arc; the design holds its d
 - It does not stop a cut cause that is spread over two sentences with no word for it ("The oven ran hot. The bread was late."). No code can tell that from two facts.
 - After a cut cause, a telling may not name both parts in one sentence, also when the sentence is harmless. The model is told so. A telling that does it anyway is refused, and the thread shows what is left until the next night.
 - `recollect open` and `recollect messages` still print the exact words that were said, also when they say a cut cause. They are the record. Recall leaves such words out.
+- It does not read `/temporal-self/now`, which the design asked for. The night reads the chat of one day that is over, and how Orion is tonight would colour a memory of yesterday. The design says so now.
 - A one-claim memory that was stored before a cut keeps its words. A cut in a thread does not correct it.
 
 ## Summary
@@ -49,7 +51,11 @@ This closes no ticket. No ticket was opened for this arc; the design holds its d
 - The leak guard of part 2 now also reads the words a cause rests on. A test lets a night write into every column and checks that each text is refused on GitHub.
 - `CHAT_THREADS_NIGHT_ENABLED` is only the clock. With it off, `POST /thread-night/run?day=...` still starts one night by hand. Before this it answered 503.
 - Recall by thread runs beside the memory search. Whatever it does, the memories found stay.
-- A finished night is one experience of kind `thread_night`, with counts and a date and no words of a chat.
+- A night that is done or partly read, and read at least one message, is one experience of kind `thread_night`, with counts and a date and no words of a chat. A failed night and one that did not run are none.
+- Every day waits for this night's day dream, because both want one seat. The night's hold is a `background` one.
+- `scripts/chat_threads_night_check.py <day>` checks one night with one read-only command: the row, wall clock and calls, and each cut cause looked for in what the night wrote, in what is shown and in what recall gave back. Counts and ids, no words.
+- `services/orion-recall/evals/run_chat_threads_bar_eval.py` says which bar recall by thread should take, or that it should stay off.
+- The leak guard goes by the name of a field and not by the look of a value. A handle or a message of one small word counts as somebody's words.
 
 ## Outcome moved
 
@@ -69,7 +75,8 @@ Threads were pure code with a replay by hand. Recall found one claim at a time.
 - `orion/memory/threads/checks.py`, `night.py`: cut causes by their words, and at most 40 threads in the second look
 - `orion/dig/recollect.py`: `cut-cause`, `again`, `changed`, and which telling still holds
 - `orion/memory/threads/block.py`, `page.py`, `orion/hub/chat_threads.py`: titles that say no cut cause, also when it was cut in an old thread
-- `orion/memory/mesh_edge.py`: one more place the guard reads, and reasons that code wrote are not taken for a chat's words
+- `orion/memory/mesh_edge.py`: one more place the guard reads, and the field `reason` is code when it is one piece without a space
+- `scripts/chat_threads_night_check.py`, `services/orion-recall/evals/run_chat_threads_bar_eval.py`: the check of a night, and the bar
 - `services/orion-durable-runs/app/thread_night_{graph,poll,store}.py`: the run, the clock, the reads and the one write
 - `services/orion-recall/app/lived_threads.py`, `worker.py`: recall by thread
 - `orion/schemas/*`, `orion/temporal_self/*`, `config/integration/*`, `config/rhythm/clocks.yaml`: the new workflow and the new kind
@@ -89,29 +96,7 @@ Threads were pure code with a replay by hand. Recall found one claim at a time.
 - `.env_example` updated: yes, with settings and compose
 - local `.env` synced: yes, these seven new keys only, with `--force-keys`. Both switches are false there too. `--check` exits 0. No running service reads them.
 
-## Tests run
-
-```text
-services/orion-durable-runs/tests                          2647 passed, 3 skipped (Postgres)
-threads, dig, Hub reads, harness, guard, hook, privacy,
-  rhythm, temporal self (orion/...)                        4563 passed, 1 skipped (Postgres)
-services/orion-recall/tests                                840 passed, 14 skipped
-services/orion-sql-writer, the fix path and SQL shapes     37 passed (Postgres)
-services/orion-memory-consolidation, thread tests          39 passed (Postgres)
-services/orion-mind, organ outage and replay               11 passed
-orion-static-gates.yml, without the Hub node step          68 of 68
-chat-threads-block-tests.yml                               3 of 3
-lived-memory-recall-tests.yml                              11 of 11
-dig-kit-tests.yml                                          every test step passed (the install step does not run here)
-Before the join, not run again: explorer 179 passed; integration-rung, self-monitor, prediction, temporal-self, understanding workflows ok;
-  memory episode workflow 1434 passed, 3 failed: they need a FalkorDB, and touch none of this
-```
-
-Not run here: the Hub frontend node tests (they want `/hub-jsdom`; no frontend file changed), the other sql-writer steps, and the steps that need FalkorDB. CI runs them. The end-to-end proofs of the join: `test_a_cut_cause_again_and_what_changed_go_from_the_command_to_the_tables_and_back`, `test_the_leak_guard_reads_every_word_a_night_writes`, `test_by_hand_works_with_the_clock_off_from_the_route_to_the_saved_night`.
-
-## Evals run
-
-The recall replay eval on fixtures passes. There is no replay of recall by thread on real chats, so its bar (0.004, taken from the memories) is not tuned.
+@@TESTS@@
 
 ## Docker/build/smoke checks
 
@@ -161,21 +146,40 @@ A second review, in a subagent, looked at these 11 fixes and at the join. It fou
 - Finding: a harmless title such as "Broken oven" could lose the whole telling
   - Fix: only the title is replaced. Evidence: `test_a_title_that_only_looks_like_a_cause_does_not_lose_the_telling`
 
+After Orion's first review of this pull request, a third review in a subagent looked at the answers to it. It found no blocker, 4 major and 9 minor points.
+
+- Finding: the night check passed when recall had shown a telling after its cause was cut
+  - Fix: it reads the very telling that recall named. Evidence: `test_one_command_checks_a_night_and_finds_a_cut_cause_that_came_back`
+- Finding: its checks of tellings and titles asked the same rule that hides them, so they could hardly fail
+  - Fix: a telling the night wrote after a cut is checked also when nobody is shown it, and the script says what it can not see. Same test
+- Finding: it raised a false alarm for a thread that shows what is left after a cut
+  - Fix: people's own words are no telling. Same test
+- Finding: the night does not see a chat turn that Hub answers live from the start
+  - Not fixed, on purpose. All 45 of Juniper's messages from 2026-12-25 to 12-29 were durable runs. The signal that would show a live turn is there in 30 to 90 of 100 minutes between 01:00 and 05:00 for other work, so the night would hardly run. Such a turn's judge can wait for one call, 135 s at most
+- Finding: a turn with a saved reply that nobody was shown held the night up for 2 hours, and the time given away was counted wrong
+  - Fix: a saved reply ends it, and one place counts. Evidence: `test_when_a_chat_turn_of_hers_is_open`, `test_the_time_given_away_is_counted_once_and_also_when_the_night_ends_in_it`
+- Finding: Orion's block quoted an owed question that says a cut cause
+  - Fix: it is shown without its words, in recall too. Evidence: `test_a_question_or_a_doubt_that_says_a_cut_cause_is_shown_without_its_words`
+
+@@REV4@@
+
 ## Restart required
 
 Not before PR 1 and PR 2 are live, and with Juniper's yes. The order:
 
-1. The threads migration and grants of PR 1, then the SELECT grants of `scripts/sql/2026-12-11_create_role_orion_recall.sql` for `chat_thread`, `chat_thread_move`, `chat_thread_telling` and `episode_memory_evidence`.
+1. The threads migrations and grants of PR #6036 and PR #6037 (`manual_migration_chat_threads_v1.sql`, then `manual_migration_chat_threads_v2.sql`), then the SELECT grants of `scripts/sql/2026-12-11_create_role_orion_recall.sql` for `chat_thread`, `chat_thread_move`, `chat_thread_telling` and `episode_memory_evidence`.
 2. The env keys above are already in the live `.env`, with both switches false. So a deploy of these two services starts neither part.
-3. `orion-memory-consolidation` and `orion-harness-governor` (the keeper's titles, and the dig with its three new fixes), and the readers of the new kind: `orion-sql-writer`, `orion-hub`, `orion-actions`, `orion-cortex-orch`, `orion-thought`, `orion-mind`, `orion-prediction`, `orion-dream`, `orion-explorer`.
+3. The services of PR #6036 and PR #6037 in the order their reports give (`orion-cortex-exec` is one of them). Then, with this code in the image, `orion-memory-consolidation` and `orion-harness-governor` (the keeper's titles, and the dig with its three new fixes), and the readers of the new kind: `orion-sql-writer`, `orion-hub`, `orion-actions`, `orion-cortex-orch`, `orion-thought`, `orion-mind`, `orion-prediction`, `orion-dream`, `orion-explorer`.
 4. `orion-recall`, only after PR 2.
 5. `orion-durable-runs` last, outside 07:00 to 08:30 UTC and outside 01:00 to 05:00 Denver.
 
 Then the switches. Each is a step of its own, and each needs Juniper's yes and a restart of its service:
 
-6. With the keeper on for at least a day: one night by hand, `POST /thread-night/run?day=YYYY-MM-DD`. It works with the clock off. Juniper and Orion read what it wrote.
+6. With the keeper on for at least a day: one night by hand, `POST /thread-night/run?day=YYYY-MM-DD`. It works with the clock off. Then `PYTHONPATH=. venv/bin/python scripts/chat_threads_night_check.py YYYY-MM-DD` on athena, from the primary checkout. It has to exit 0, or 3 with something for a person to read. Juniper and Orion read what the night wrote.
 7. `CHAT_THREADS_NIGHT_ENABLED=true`, restart `orion-durable-runs`. From then on a night starts by itself.
-8. `RECALL_CHAT_THREADS_ENABLED=true`, restart `orion-recall`.
+8. Read a week of tellings on the private page.
+9. Tune the bar: `PYTHONPATH=. venv/bin/python services/orion-recall/evals/run_chat_threads_bar_eval.py --days 14 --embed-url http://127.0.0.1:8320/embedding --rerank-url http://127.0.0.1:8320/rerank`. It reads the database read only, asks the local embedder and reranker, and prints counts. **The number that decides is `share_right`:** of the threads a bar would show, how many the message was really placed in. Take the lowest bar with at least 0.8 and at least 20 right ones, which it prints as `take`. When `take` is null, recall by thread stays off.
+10. `RECALL_CHAT_THREADS_MIN_FIT=<take>` and `RECALL_CHAT_THREADS_ENABLED=true`, restart `orion-recall`. After a week `--from-telemetry` gives the same figures from what recall really did.
 
 ## A mistake during the work
 
@@ -188,11 +192,11 @@ I ran the steps of two CI workflows on this machine with their ports unchanged. 
 ## Risks / concerns
 
 - Severity: medium. No real night was run, so its length, its quality and the reading of a wrong join are UNVERIFIED. Mitigation: the first night by hand, with Juniper, after the three days.
-- Severity: medium. The bar for a thread in recall is a guess. Mitigation: every scored thread is in `recall_telemetry.lived_trace.threads`, so it can be read off after a week.
+- Severity: medium. The bar for a thread in recall is a guess. Mitigation: it stays off until step 9 names a bar. The replay asks with the message alone, and live recall adds its own rewrites, so a live score can differ a little.
 - Severity: low. When the memory search takes nearly all of its 5.5 s, the prompt says that the threads were not looked through. Mitigation: the trace counts it as `no_time`.
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6042
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

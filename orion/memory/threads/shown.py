@@ -93,7 +93,7 @@ def _doubt(one: Known) -> str:
 
 def _owed(state: ThreadState, cuts: Cuts, most: int = 2) -> str:
     name = {"juniper": "Juniper owes", "orion": "You owe", "other": "Waiting for"}
-    said = [f'{name[o.by]}: "{_short(o.quote, 70)}"' if not cuts.in_words(o.quote) else f"{name[o.by]} an answer, asked in words that say a cause you cut"
+    said = [f'{name[o.by]}: "{_short(o.quote, 70)}"' if not cuts.in_words(o.quote) else f"{name[o.by]} an answer, asked in words that may say a cause you cut (recollect open shows them)"
             for o in state.owed if o.quote and not o.about_a_telling]
     return f"Still open: {'; '.join(said[:most])}{f' and {len(said) - most} more' if len(said) > most else ''}." if said else ""
 

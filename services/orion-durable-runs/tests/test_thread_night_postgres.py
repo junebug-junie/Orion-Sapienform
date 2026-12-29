@@ -440,7 +440,8 @@ def test_the_threads_refused_last_night_go_last():
     ({"claimed_at": -20, "shown_at": -3}, None, False),
     ({"claimed_at": -20, "closed_at": -3}, None, False),
     ({"claimed_at": -20, "unanswered_at": -3}, None, False),
-    ({"claimed_at": -20, "saved": 0}, None, False),                       # she closed the page: the reply is saved, and nobody was shown it
+    ({"claimed_at": -20, "saved": -3}, None, False),                      # she closed the page: the reply is saved, and nobody was shown it
+    ({"claimed_at": -20, "saved": -1}, None, True),                       # answered by live chat a moment ago: the turn's judge may still come
     ({"claimed_at": -121}, None, False),                                  # stuck: it must not stop every night
     (None, ("chat.orion_turn", None, -5), True),
     (None, ("chat.orion_turn", "completed", -5), False),
@@ -453,11 +454,12 @@ def test_when_a_chat_turn_of_hers_is_open(path, run, live):
     from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW
 
     async def body(pool):
+        nonlocal path
         assert not await store.chat_live(pool, NIGHT)
         async with pool.connection() as conn:
             if path and "saved" in path:
-                path.pop("saved")
-                await conn.execute("INSERT INTO chat_history_log VALUES ('t', 't', 'hub_ws', 's', NULL, '{}', 'invented', 'invented', %s)", (NIGHT.replace(tzinfo=None),))
+                path, saved = {k: v for k, v in path.items() if k != "saved"}, path["saved"]
+                await conn.execute("INSERT INTO chat_history_log VALUES ('t', 't', 'hub_ws', 's', NULL, '{}', 'invented', 'invented', %s)", ((NIGHT + timedelta(minutes=saved)).replace(tzinfo=None),))
             if path:
                 await conn.execute(f"INSERT INTO chat_turn_path (chat_correlation_id, {', '.join(path)}) VALUES ('t', {', '.join(['%s'] * len(path))})",
                                    [NIGHT + timedelta(minutes=m) for m in path.values()])
@@ -521,6 +523,12 @@ def test_one_command_checks_a_night_and_finds_a_cut_cause_that_came_back():
                 await conn.execute("INSERT INTO gpu_pool_leases VALUES (%s, 'x', 'request', 'h', %s, %s)", (f"c{n}", NIGHT, NIGHT + timedelta(seconds=10 * (n + 1))))
             shown = json.dumps({"threads": {"shown": [{"id": f"chat_thread:{tid('bread')}:v1", "form": "story"}]}})
             await conn.execute("INSERT INTO recall_telemetry VALUES ('turn', %s, %s)", (NIGHT + timedelta(minutes=20), shown))
+        for made, back, wrong in ((1, None, 1), (5, 1, 0)):      # cut an hour before the night, and cut long before and taken back an hour before
+            told = await rows(pool, "SELECT * FROM chat_thread_telling WHERE thread_id = %s", (tid("bread"),))
+            bad = tool.ThreadTellingV1.model_validate({**told[0], "gist": "The bread was late because the oven ran hot.", "created_at": NIGHT})
+            some = [*MOVES, late, fix("cut_cause", "bread", NIGHT - timedelta(hours=made), "b", responds_to=MOVES[0].move_id, other_move=late.move_id, seq=4)]
+            some += [fix("cut", "bread", NIGHT - timedelta(hours=back), "b", n=1, responds_to=some[-1].move_id, right_place="none", seq=5)] if back else []
+            assert len(tool.night_figures(tool.Tables(THREADS, some, [bad]), {bad.run_id})) == wrong
         good = await checked()
         assert good["failed"] == [] and good["night"]["outcome"] == "done" and good["night"]["told"] == 2
         assert good["run"] == {"runs": [{"run_id": "thread-night-2026-03-02", "ended": "completed", "wall_clock_sec": 720}], "gpu_holds": 1, "gpu_held_sec": 660, "calls": 3,

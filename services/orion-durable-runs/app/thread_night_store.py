@@ -39,7 +39,8 @@ CHAT_LIVE_SQL = """
 SELECT 1 AS yes FROM durable_admission_runs WHERE terminal IS NULL AND request->>'workflow' = %(workflow)s AND created_at > %(since)s
 UNION ALL
 SELECT 1 FROM chat_turn_path p WHERE claimed_at > %(since)s AND (shown_at > %(quiet)s OR shown_at IS NULL AND closed_at IS NULL AND unanswered_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.correlation_id = p.chat_correlation_id AND coalesce(btrim(h.response), '') <> ''))
+  AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.correlation_id = p.chat_correlation_id AND coalesce(btrim(h.response), '') <> ''
+                  AND h.created_at < %(quiet)s AT TIME ZONE 'UTC'))
 LIMIT 1
 """
 STUCK_AFTER, QUIET = timedelta(hours=2), timedelta(minutes=2)

@@ -639,9 +639,9 @@ Each night Orion looks back over one day of chat with Juniper, and tells the thr
 - **Model.** Route `memory_distill`, the agent seat only (Qwen3.8-Flash-Next). One GPU hold for the whole run.
 - **Juniper's chat goes first.** Her replies run on another card. What a turn does ask of this seat (its judge) goes between two calls of the
   night, because the hold is a `background` one. While a turn of hers is open the night also makes no new call: it gives the seat back, looks
-  again each minute, and does not count that time as its own. A call that has begun is finished (135 s at most).
+  again each minute, and does not count the time until it has the seat again as its own. A call that has begun is finished (135 s at most).
   A turn that Hub answers live from the start, with no durable run, is not seen.
-- **Checked with one command.** `PYTHONPATH=. venv/bin/python scripts/chat_threads_night_check.py YYYY-MM-DD`: the row, wall clock and
+- **Checked with one command.** `PYTHONPATH=. venv/bin/python scripts/chat_threads_night_check.py YYYY-MM-DD` in the primary checkout: the row, wall clock and
   calls, and every cut cause looked for in what the night wrote, in the tellings and titles that are shown, and in what recall gave back since.
   Counts and ids, no words. Exit 1 when something is wrong, 3 when a person has to look.
 - **What Orion remembers of it.** One experience of kind `thread_night`, only for a `done` or `partly_read` night that read a message.

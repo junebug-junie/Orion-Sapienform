@@ -699,7 +699,7 @@ class AdmissionRuntime:
         return ThreadNightDeps(
             day_turns=lambda day: store.day_turns(self.pool, day), turns=lambda ids: store.turns_by_id(self.pool, ids), world=lambda through: store.world(self.pool, through),
             people=lambda: store.people(self.pool), refused_before=lambda day: store.refused_before(self.pool, day), save=lambda **kw: store.save(self.pool, **kw),
-            call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw))
+            call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw), chat_live=lambda: store.chat_live(self.pool, self.now()))
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:
         """The day dream's reads and its write (app/dream_day_store.py). Late-bound on the runner, like the

@@ -629,7 +629,7 @@ Each night Orion looks back over one day of chat with Juniper, and tells the thr
 `app/thread_night_graph.py` (the run), `app/thread_night_store.py` (what it reads, and its one write).
 
 - **When.** Every 600 s from 01:00 to 05:00 in Denver (`CHAT_THREADS_NIGHT_*_HOUR_LOCAL`), for the day before. Any day waits until the
-  keeper is through with it. The newest one also waits until the day dream is written or its hours are over. A day of the last week with no finished
+  keeper is through with it, and until this night's day dream is written or its hours are over: both want the same seat. A day of the last week with no finished
   night comes first. One run at a time, two a night for one day.
 - **What.** `look`: one model call for each piece of the day (what the keeper missed, does this belong here, are these two one).
   `choose`: which threads are due. `tell`: one call for each thread, from its original messages, at most 12. `save`: one
@@ -637,6 +637,12 @@ Each night Orion looks back over one day of chat with Juniper, and tells the thr
 - **A night that did not run shows.** `chat_thread_night` has one row for each day: `done`, `partly_read`, `failed` or `not_run`, and
   `refused` says why. `GET /health` -> `thread_night_tick`, with `owed_days`.
 - **Model.** Route `memory_distill`, the agent seat only (Qwen3.8-Flash-Next). One GPU hold for the whole run.
+- **Juniper's chat goes first.** Her replies run on another card. What a turn does ask of this seat (its judge) goes between two calls of the
+  night, because the hold is a `background` one. While a turn of hers is open the night also makes no new call: it gives the seat back, looks
+  again each minute, and does not count that time as its own. A call that has begun is finished (90 s at most).
+- **Checked with one command.** `PYTHONPATH=. python3 scripts/chat_threads_night_check.py YYYY-MM-DD`: the row, wall clock and calls, and
+  every cut cause looked for in all that is shown. Counts and ids, no words. Exit 1 when something is wrong.
+- **What Orion remembers of it.** One experience of kind `thread_night`, only for a `done` or `partly_read` night that read a message.
 - **By hand.** `GET /thread-night/plan[?day=...]` is a dry run. `POST /thread-night/run?day=YYYY-MM-DD` reads one closed day of the
   last week at any hour. It writes real memories. It also works with the clock off.
 - **The switch.** `CHAT_THREADS_NIGHT_ENABLED` is off by default. While it is off no night starts by itself, and `/health` says `clock_off`.

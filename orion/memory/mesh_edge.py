@@ -428,25 +428,25 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
     return items
 
 
-_CODE_WORD = re.compile(r"[a-z0-9_:]+")      # a reason that code wrote ("bad_shape"), not something anybody said
 _JSON_STRING = re.compile(r'"((?:[^"\\]|\\.)*)(?:"|$)', re.S)
 
 
 # Fields of a saved model answer that hold a name made by code. "models/some-model-9b.gguf" folds to six words, and Orion writes such names on
 # GitHub: 19 of 3,843 of their comments were refused for that alone (orion/memory/evals/thread_words_refusal_eval.py).
-_CODE_FIELD = re.compile(r"^(?:(?:\w+_)?model|route|prompt_version|(?:\w+_)?ids?)$")
+# ``reason``: why code refused something ("a_cause_in_the_gist_after_a_cut"). It is the field that is left out, never a word for its looks: a
+# handle or a message of one word looks the same.
+_CODE_FIELD = re.compile(r"^(?:(?:\w+_)?model|route|prompt_version|reason|(?:\w+_)?ids?)$")
 
 
 def spoken_parts(text: str) -> List[str]:
     """The pieces of a saved model answer that can hold chat words, each on its own. Compared as one string, the field names
     between them would break up a short quote. An answer that is not whole JSON gives its quoted strings and itself. A name made by code
-    is left out: a field of ``_CODE_FIELD`` whose text has no space, and a reason in one word of code ("bad_shape"). Any other text counts, also a link that she pasted."""
+    is left out: a field of ``_CODE_FIELD`` whose text has no space. Any other text counts, also a link that she pasted."""
     out: List[str] = []
 
     def walk(value: Any, field: str = "") -> None:
         if isinstance(value, str):
-            code = _CODE_FIELD.match(field) or field == "reason" and _CODE_WORD.fullmatch(value)
-            if len(value.split()) > 1 or not code:
+            if len(value.split()) > 1 or not _CODE_FIELD.match(field):
                 out.append(value)
         elif isinstance(value, tuple):      # an object as pairs, so that a field given twice is read twice, and its name is read too
             for k, v in value:

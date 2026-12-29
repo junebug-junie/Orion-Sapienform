@@ -13,6 +13,8 @@ Design: docs/superpowers/specs/2026-12-24-conversation-threads-design.md, sectio
 * A call that fails is tried again. After the last try that piece is ``not read``, or that thread waits, and the night goes on.
 * An answer that nobody can read is not asked for again: the same words would be sent.
 * A night that made no call by ``start_by`` stops, and its row says ``not_run``.
+* While a chat turn of Juniper's is open the night makes no new call. It gives its seat back, and asks again when the turn is over. The judge of
+  a turn uses the same seat, so without this it could wait for a call of the night. The time given away is not taken from the night's own.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ logger = logging.getLogger("orion-durable-runs.thread_night")
 TRIES = 4                      # of one call, as the episode memories
 CALL_MARGIN_SEC = 45.0         # the gateway call waits 30 s past the model's own time
 LOOK_PURPOSE, TELL_PURPOSE = "chat_thread_second_look", "chat_thread_tell"
+GIVE_WAY = timedelta(seconds=60)      # how often it looks whether the chat turn is over
 NOT_TOLD = "not_told"          # refused rows of a night: which threads were asked for and not told, by id
 
 
@@ -62,6 +65,7 @@ class ThreadNightDeps:
     refused_before: Callable[[date], Awaitable[list[UUID]]]             # threads the night before asked for and did not tell
     save: Callable[..., Awaitable[dict[str, Any]]]
     call_llm: Callable[..., Awaitable[dict[str, Any]]]
+    chat_live: Callable[[], Awaitable[bool]]                            # a chat turn of Juniper's is open, or ended a moment ago
 
 
 class ThreadNightState(TypedDict, total=False):
@@ -96,6 +100,8 @@ class ThreadNightState(TypedDict, total=False):
     tries: int                          # of the call that is now being made
     calls: int                          # answered, over the whole night
     work_started_at: str | None
+    gave_way_since: str | None          # it holds no seat, because a chat turn is open
+    gave_way_sec: float                 # given away over the whole night
     late: bool
     saved: dict[str, Any] | None
 
@@ -180,7 +186,8 @@ def time_is_up(state: dict[str, Any], now: datetime) -> Optional[str]:
     """Why the night must end now, or nothing. It is asked before each step and while the run waits for a seat, and the driver
     asks it too (admission_runtime._carry_past_deadline), so a night that lost its seat still saves what it has."""
     brief, started = ThreadNightBriefV1.model_validate(state["brief"]), state.get("work_started_at")
-    if started and (now - datetime.fromisoformat(started)).total_seconds() >= brief.work_sec:
+    worked_until = datetime.fromisoformat(state["gave_way_since"]) if state.get("gave_way_since") else now
+    if started and (worked_until - datetime.fromisoformat(started)).total_seconds() - float(state.get("gave_way_sec") or 0) >= brief.work_sec:
         return "the_night_ran_out_of_time"
     if not started and brief.start_by is not None and now > brief.start_by:
         return f"not_started_by:{brief.start_by.isoformat()}"
@@ -193,7 +200,7 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     saved = state.get("saved") or {}
     return {"line": "thread_night", "day": (state.get("brief") or {}).get("day"), "outcome": saved.get("outcome"), "saved": saved.get("saved"),
             **{k: saved.get(k) for k in ("turns_read", "turns_skipped", "moves_added", "joins", "joins_doubted", "told", "waiting", "untold")},
-            "calls": int(state.get("calls") or 0), "takebacks": int(state.get("hold_takebacks") or 0)}
+            "calls": int(state.get("calls") or 0), "takebacks": int(state.get("hold_takebacks") or 0), "gave_way_sec": round(float(state.get("gave_way_sec") or 0))}
 
 
 def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, checkpointer: Any):
@@ -213,7 +220,7 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
         start, end = day_bounds(brief.day)
         work = parts or due(fold(world.moves, at, world.threads), world.moves, world.tellings, start, end)
         return {"at": at.isoformat(), "seen_through_seq": max((m.seq or 0 for m in world.moves), default=0), "turn_ids": [t.turn_id for t in turns], "pieces": len(parts),
-                "too_long": len(too_long), "looks": [], "queue": [], "told": [], "waiting": 0, "tries": 0, "calls": 0, "work_started_at": None, "late": False,
+                "too_long": len(too_long), "looks": [], "queue": [], "told": [], "waiting": 0, "tries": 0, "calls": 0, "work_started_at": None, "gave_way_since": None, "gave_way_sec": 0.0, "late": False,
                 "chosen": not work, "status": "running"}
 
     async def call(state: dict, prompt: str, options: dict, purpose: str) -> Reply:
@@ -306,13 +313,24 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
         """What is due is counted before the row is written, so a night that stopped early never reads as "nothing waiting"."""
         return "save" if state.get("chosen") else "choose"
 
+    async def chat_is_open(state: dict) -> bool:
+        try:
+            return await deps.chat_live()
+        except Exception as exc:  # noqa: BLE001 -- not known: the night goes on, as it did before it looked
+            logger.warning("thread_night_chat_unread run=%s error=%s", state["run_id"], type(exc).__name__)
+            return False
+
     def step(op: Callable[[dict], Awaitable[dict]], give_up: Callable[[dict, str], Awaitable[dict]]):
         async def node(state: ThreadNightState) -> dict:
             state = dict(state)
             brief, now = brief_of(state), admission.now()
             if not state.get("work_started_at") and (why := time_is_up(state, now)):
                 return ended(why)
-            begun = {"work_started_at": state.get("work_started_at") or now.isoformat()}
+            if await chat_is_open(state):
+                released = await admission.release(state, "gave_way_to_chat")
+                return {**released, "status": "retrying", "retry_node": None, "gave_way_since": state.get("gave_way_since") or now.isoformat(), "retry_at": (now + GIVE_WAY).isoformat()}
+            away = (now - datetime.fromisoformat(state["gave_way_since"])).total_seconds() if state.get("gave_way_since") and state.get("work_started_at") else 0.0
+            begun = {"work_started_at": state.get("work_started_at") or now.isoformat(), "gave_way_since": None, "gave_way_sec": float(state.get("gave_way_sec") or 0) + away}
             try:
                 result = await admission.execute({**state, "node_timeout_sec": brief.timeout_sec + CALL_MARGIN_SEC}, op)
                 return {**result, **begun, "calls": int(state.get("calls") or 0) + 1, "tries": 0, "status": "running", "last_error": None}
@@ -347,7 +365,9 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
 
         if admission.now() < datetime.fromisoformat(state["retry_at"]):
             interrupt({"reason": "retrying", "until": state["retry_at"]})
-        return {"status": "retrying"}
+        if state.get("gave_way_since") and time_is_up(state, admission.now()) is None and await chat_is_open(dict(state)):
+            return {"status": "retrying", "retry_at": (admission.now() + GIVE_WAY).isoformat()}      # no seat is asked for while the turn goes on
+        return {"status": "waiting_resource"}
 
     def out_of_time(state: dict) -> bool:
         return bool(state.get("work_started_at")) and time_is_up(state, admission.now()) is not None
@@ -398,7 +418,7 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
     g.add_conditional_edges("resource_wait", after_seat, {**ends, "granted": "ready", "request": "resource_request"})
     for name in ("ready", "look", "choose", "tell"):
         g.add_conditional_edges(name, next_step, steps)
-    g.add_edge("retry_wait", "resource_request")
+    g.add_conditional_edges("retry_wait", lambda s: "retry_wait" if s.get("status") == "retrying" else "resource_request", {"retry_wait": "retry_wait", "resource_request": "resource_request"})
     g.add_edge("save", "finish")
     g.add_conditional_edges("finish", lambda s: "failed" if s.get("status") == "failed" else END, {"failed": "failed", END: END})
     g.add_edge("failed", END)

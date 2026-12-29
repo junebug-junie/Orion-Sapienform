@@ -28,7 +28,7 @@ from orion.schemas.chat_thread_night import THREAD_NIGHT_WORKFLOW
 from orion.schemas.durable_run import DurableRunRequestV1
 
 
-def go(*answers, memory=None, minutes=0, granted=True, **brief):
+def go(*answers, memory=None, minutes=0, granted=True, deadline=None, **brief):
     """One whole night. Gives the pool, the memory, the model and the last state."""
     async def run():
         pool, model, mem, saver = World(), Model(*answers), memory or Memory(), InMemorySaver()
@@ -36,7 +36,10 @@ def go(*answers, memory=None, minutes=0, granted=True, **brief):
         if granted:
             pool.grant()
         g = graph(pool, saver, mem, model)
-        state = await g.ainvoke(initial(**brief), CFG)
+        first = initial(**brief)
+        if deadline:
+            first["admission"]["deadline_at"] = deadline.isoformat()
+        state = await g.ainvoke(first, CFG)
         for _ in range(12):
             if not (await g.aget_state(CFG)).next:
                 break
@@ -251,3 +254,33 @@ def test_the_contract():
     for bad in ({**good, "admission": None}, {**good, "workflow": "dream.day"}):
         with pytest.raises(ValueError):
             DurableRunRequestV1.model_validate(bad)
+
+
+def test_the_night_gives_its_seat_to_a_chat_turn_and_goes_on_after_it():
+    pool, mem, model, state = go(NOTHING, BREAD, DOG, memory=Memory(chat=[False, True, True, True, False]))
+    assert pool.releases == ["gave_way_to_chat", "save"] and len(pool.requests) == 2      # nothing is asked for while the turn is open
+    assert state["status"] == "completed" and [p for p, _, _ in model.asked] == ["chat_thread_second_look", "chat_thread_tell", "chat_thread_tell"]
+    assert mem.saved[0]["night"].outcome == "done" and mem.saved[0]["night"].told == 2
+    assert finish_detail(state)["gave_way_sec"] == 900 and finish_detail(state)["calls"] == 3      # three waits of five minutes in this test
+
+
+def test_time_given_to_a_chat_turn_is_not_the_nights_own():
+    _, mem, _, state = go(NOTHING, BREAD, DOG, memory=Memory(chat=[False] + [True] * 4 + [False]), work_sec=600)
+    assert (mem.saved[0]["night"].outcome, mem.saved[0]["night"].told, finish_detail(state)["gave_way_sec"]) == ("done", 2, 1200)
+
+
+def test_a_chat_that_goes_on_past_the_nights_end_leaves_a_row_with_what_was_read():
+    pool, mem, model, state = go(NOTHING, memory=Memory(chat=[False] + [True] * 40), minutes=0, deadline=NIGHT + timedelta(minutes=30))
+    night = mem.saved[0]["night"]
+    assert (night.outcome, night.turns_read, night.told, night.waiting) == ("partly_read", 2, 0, 2) and len(model.asked) == 1
+    assert any(d.reason == "workflow_deadline" for d in night.refused)
+
+
+def test_a_chat_from_before_the_first_call_to_the_end_of_the_hours_is_not_run():
+    _, mem, model, _ = go(memory=Memory(chat=[True] * 60), start_by=(NIGHT + timedelta(minutes=30)).isoformat())
+    assert (mem.saved[0]["night"].outcome, model.asked) == ("not_run", []) and "not_started_by" in mem.saved[0]["night"].refused[0].reason
+
+
+def test_when_it_cannot_see_whether_a_chat_is_open_the_night_goes_on():
+    _, mem, _, _ = go(NOTHING, BREAD, DOG, memory=Memory(chat=[RuntimeError("away")] * 3))
+    assert mem.saved[0]["night"].outcome == "done"

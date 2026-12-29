@@ -906,7 +906,7 @@ WHERE s.finished_at IS NOT NULL AND s.outcome IS NOT NULL
     # The night of the conversation threads: counts and the day. `refused` holds chat words, and is not read here.
     SourceQuery("thread_night", """
 SELECT day, outcome, turns_read, turns_skipped, told, waiting, untold, finished_at FROM chat_thread_night
-WHERE outcome IN ('done', 'partly_read') AND finished_at >= %(lo)s AND finished_at < %(hi)s
+WHERE outcome IN ('done', 'partly_read') AND turns_read > 0 AND finished_at >= %(lo)s AND finished_at < %(hi)s
 """, optional_table="chat_thread_night"),
 )
 

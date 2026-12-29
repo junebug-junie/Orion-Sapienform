@@ -6,6 +6,7 @@ Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one). Each te
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -37,7 +38,11 @@ CREATE TABLE chat_history_log (id varchar PRIMARY KEY, correlation_id varchar, s
 CREATE TABLE person (person_id text PRIMARY KEY, display_name text, merged_into text, status text);
 CREATE TABLE person_fact (person_id text, category text, value_text text, removed_at timestamptz, created_at timestamptz);
 CREATE TABLE dream_day (day date PRIMARY KEY);
-CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, terminal text, created_at timestamptz, updated_at timestamptz);
+CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, terminal text, created_at timestamptz, updated_at timestamptz, request jsonb);
+CREATE TABLE chat_turn_path (chat_correlation_id text PRIMARY KEY, claimed_at timestamptz, shown_at timestamptz, closed_at timestamptz, unanswered_at timestamptz);
+CREATE TABLE gpu_pool_leases (lease_id text PRIMARY KEY, holder text, kind text, hold_lease_id text, granted_at timestamptz, updated_at timestamptz);
+CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text, source_ref text);
+CREATE TABLE recall_telemetry (corr_id text, created_at timestamptz, lived_trace jsonb);
 """
 LATER = date(2026, 3, 3)
 
@@ -81,7 +86,7 @@ async def seed(pool, moves=MOVES, turns=TURNS, day=DAY):
 
 def deps(pool, model):
     return ThreadNightDeps(lambda day: store.day_turns(pool, day), lambda ids: store.turns_by_id(pool, ids), lambda through: store.world(pool, through), lambda: store.people(pool),
-                           lambda day: store.refused_before(pool, day), lambda **kw: store.save(pool, **kw), model)
+                           lambda day: store.refused_before(pool, day), lambda **kw: store.save(pool, **kw), model, lambda: store.chat_live(pool, NIGHT))
 
 
 async def night(pool, model):
@@ -172,7 +177,7 @@ def clock(pool, now, submitted, **settings):
     async def submit(request):
         submitted.append(request)
         async with pool.connection() as conn:
-            await conn.execute("INSERT INTO durable_admission_runs VALUES (%s, NULL, %s, %s)", (request.run_id, now, now))
+            await conn.execute("INSERT INTO durable_admission_runs VALUES (%s, NULL, %s, %s, '{}')", (request.run_id, now, now))
 
     values = {"chat_threads_night_start_hour_local": 1, "chat_threads_night_end_hour_local": 5, "chat_threads_night_route": "memory_distill", "chat_threads_night_work_sec": 1800.0,
               "chat_threads_night_enabled": True, "dream_day_enabled": True, "dream_day_start_hour_local": 1, "dream_day_end_hour_local": 3, **settings}
@@ -230,6 +235,9 @@ def test_a_missed_day_is_read_first_the_next_night():
         await clock(pool, NIGHT + timedelta(hours=8), sent).tick_once()
         [row] = await rows(pool, "SELECT day, outcome, refused FROM chat_thread_night")
         assert (row["day"], row["outcome"], row["refused"][0]["reason"]) == (DAY, "not_run", "no run was started in its hours")
+        early = await clock(pool, NIGHT + timedelta(days=1), sent).tick_once()
+        assert "day dream" in early.why and sent == []      # an old day waits for this night's dream too: they want the same seat
+        await rows(pool, "INSERT INTO dream_day VALUES (%s) RETURNING 1", (LATER,))
         got = await clock(pool, NIGHT + timedelta(days=1), sent).tick_once()
         assert (got.day, got.owed_days) == ("2026-03-02", ["2026-03-02", "2026-03-03"]) and sent[0].brief.day == DAY
         await end_run(pool, sent[0].run_id, "completed")
@@ -420,4 +428,110 @@ def test_the_threads_refused_last_night_go_last():
                                                        refused=[DroppedV1(reason="not_told:no_story", offered={"thread_id": str(tid(name))}), DroppedV1(reason="unknown_thread", offered={"x": 1})]))
         await store.save(pool, night=ThreadNightV1(day=date(2026, 3, 4), outcome="not_run", prompt_version="p", latency_ms=0, finished_at=NIGHT + timedelta(days=2)))
         assert await store.refused_before(pool, date(2026, 3, 5)) == [tid("bread")]      # a night that did not run forgets nothing
+    with_tables(body)
+
+
+# --- Juniper's chat, and Orion's timeline ------------------------------------------------------
+
+
+@pytest.mark.parametrize(("path", "run", "live"), [
+    ({"claimed_at": -5}, None, True),                                     # no reply has reached her yet
+    ({"claimed_at": -20, "shown_at": -1}, None, True),                    # it did a moment ago: the turn's judge may still come
+    ({"claimed_at": -20, "shown_at": -3}, None, False),
+    ({"claimed_at": -20, "closed_at": -3}, None, False),
+    ({"claimed_at": -20, "unanswered_at": -3}, None, False),
+    ({"claimed_at": -121}, None, False),                                  # stuck: it must not stop every night
+    (None, ("chat.orion_turn", None, -5), True),
+    (None, ("chat.orion_turn", "completed", -5), False),
+    (None, ("chat.orion_turn", None, -121), False),
+    (None, ("curiosity", None, -5), False),
+])
+def test_when_a_chat_turn_of_hers_is_open(path, run, live):
+    from psycopg.types.json import Jsonb
+
+    from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW
+
+    async def body(pool):
+        assert not await store.chat_live(pool, NIGHT)
+        async with pool.connection() as conn:
+            if path:
+                await conn.execute(f"INSERT INTO chat_turn_path (chat_correlation_id, {', '.join(path)}) VALUES ('t', {', '.join(['%s'] * len(path))})",
+                                   [NIGHT + timedelta(minutes=m) for m in path.values()])
+            if run:
+                workflow, terminal, minutes = CHAT_ORION_TURN_WORKFLOW if run[0].startswith("chat") else run[0], *run[1:]
+                when = NIGHT + timedelta(minutes=minutes)
+                await conn.execute("INSERT INTO durable_admission_runs VALUES ('r', %s, %s, %s, %s)", (terminal, when, when, Jsonb({"workflow": workflow})))
+        assert await store.chat_live(pool, NIGHT) is live
+    with_tables(body)
+
+
+@pytest.mark.parametrize(("outcome", "read", "told", "holds"), [
+    ("done", 2, 1, True), ("partly_read", 1, 0, True), ("done", 0, 0, False), ("done", 0, 3, False), ("partly_read", 0, 2, False), ("failed", 2, 1, False),
+    ("failed", 0, 0, False), ("not_run", 0, 0, False)])
+def test_orion_remembers_a_night_only_when_a_message_of_the_day_was_read(outcome, read, told, holds):
+    """Both doors: the read of the timeline, and the function that makes the event."""
+    from app.temporal_self_sources import QUERIES
+    from orion.temporal_self.sources import thread_night
+
+    async def body(pool):
+        await store.save(pool, night=ThreadNightV1(day=DAY, outcome=outcome, turns_read=read, told=told, prompt_version="p", latency_ms=0, finished_at=NIGHT))
+        [source] = [s for s in QUERIES if s.kind == "thread_night"]
+        found = await rows(pool, source.sql, {"lo": NIGHT - timedelta(hours=1), "hi": NIGHT + timedelta(hours=1)})
+        assert bool(found) is holds
+        [row] = await rows(pool, "SELECT * FROM chat_thread_night")
+        event = thread_night(row)
+        assert (event is not None) is holds and (event is None or event.payload["turns_read"] == read)
+    with_tables(body)
+
+
+def test_one_command_checks_a_night_and_finds_a_cut_cause_that_came_back():
+    """scripts/chat_threads_night_check.py over the real tables. It prints ids and counts, and no word."""
+    import importlib.util
+
+    import psycopg
+
+    spec = importlib.util.spec_from_file_location("chat_threads_night_check", ROOT / "scripts/chat_threads_night_check.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    late = move("adds", "bread", MORNING + timedelta(hours=1), "b", "The bread was late.", seq=3)
+    cut = fix("cut_cause", "bread", MORNING + timedelta(hours=2), "b", responds_to=MOVES[0].move_id, other_move=late.move_id, seq=4)
+
+    async def body(pool):
+        [schema] = [r["s"] for r in await rows(pool, "SELECT current_schema() AS s")]
+
+        def fetch(sql):
+            with psycopg.connect(DSN, options=f"-c search_path={schema}") as conn:
+                text = conn.execute(f"SELECT coalesce(json_agg(q), '[]'::json)::text FROM ({sql.strip()}) q").fetchone()[0]
+            return json.loads(text)
+
+        async def checked(**kw):
+            return await asyncio.to_thread(tool.check, fetch, DAY, NIGHT + timedelta(minutes=30), **kw)
+
+        assert (await checked())["failed"] == ["no_row_for_the_day"]
+        await seed(pool, moves=[*MOVES, late, cut])
+        await night(pool, Model(NOTHING, BREAD, DOG))
+        async with pool.connection() as conn:
+            await conn.execute("INSERT INTO durable_admission_runs VALUES ('thread-night-2026-03-02', 'completed', %s, %s, '{}')", (NIGHT, NIGHT + timedelta(minutes=12)))
+            await conn.execute("INSERT INTO gpu_pool_leases VALUES ('h', 'durable-runs:thread-night-2026-03-02', 'hold', NULL, %s, %s)", (NIGHT, NIGHT + timedelta(minutes=11)))
+            for n in range(3):
+                await conn.execute("INSERT INTO gpu_pool_leases VALUES (%s, 'x', 'request', 'h', %s, %s)", (f"c{n}", NIGHT, NIGHT + timedelta(seconds=10 * (n + 1))))
+            shown = json.dumps({"threads": {"shown": [{"id": f"chat_thread:{tid('bread')}:v1", "form": "story"}]}})
+            await conn.execute("INSERT INTO recall_telemetry VALUES ('turn', %s, %s)", (NIGHT + timedelta(minutes=20), shown))
+        good = await checked()
+        assert good["failed"] == [] and good["night"]["outcome"] == "done" and good["night"]["told"] == 2
+        assert good["run"] == {"runs": [{"run_id": "thread-night-2026-03-02", "ended": "completed", "wall_clock_sec": 720}], "gpu_holds": 1, "gpu_held_sec": 660, "calls": 3,
+                               "call_sec": 60, "longest_call_sec": 30.0}
+        assert (good["cuts"]["cut_causes"], good["cuts"]["tellings_shown_now"], good["recall"]["threads_shown"], good["recall"]["could_not_be_made_again"]) == (1, 2, 1, [])
+        printed = json.dumps(good)
+        assert not any(w in printed.lower() for w in ("oven", "limps", "bread was"))
+
+        # An answer that slipped past the check of the night: the command has to see it by itself.
+        await rows(pool, """UPDATE chat_thread_telling SET story = jsonb_set(story, '{0,text}', '"The oven ran hot and the bread was late."') WHERE thread_id = %s RETURNING 1""", (tid("bread"),))
+        bad = await checked()
+        assert bad["cuts"]["older_tellings_that_say_one_and_are_not_shown"] == 1 and bad["cuts"]["shown_tellings_that_say_a_cut_cause"] == []      # and nobody is shown it
+        tool.current = lambda state, tellings, *a, **kw: type("C", (), {"telling": (tellings.get(state.thread_id) or [None])[-1]})      # were it shown
+        assert (await checked())["failed"] == ["shown_tellings_that_say_a_cut_cause"]
+        await rows(pool, "INSERT INTO temporal_self_event VALUES ('e', 'thread_night', '2026-03-02') RETURNING 1")
+        await rows(pool, "UPDATE chat_thread_night SET turns_read = 0 RETURNING 1")
+        assert "an_experience_of_a_night_that_read_nothing" in (await checked())["failed"]
     with_tables(body)

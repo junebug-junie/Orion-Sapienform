@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 from uuid import UUID
 
@@ -14,6 +14,7 @@ from orion.memory.threads.fold import fold
 from orion.memory.threads.retell import family, threads_of
 from orion.memory.threads.source import _META, PEOPLE_SQL, day_bounds, is_juniper_chat, local_day, people_from_rows, turn_from_row
 from orion.memory.threads.store import LOCK_SQL, SELECT_MOVES_SQL, SELECT_THREADS_SQL, columns, from_row, insert_sql, params
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW
 from orion.schemas.chat_thread import ChatThreadV1, DroppedV1, ThreadMoveV1, ThreadNightV1, ThreadTellingV1
 
 NIGHT_DONE = ("done", "partly_read")
@@ -30,6 +31,15 @@ WHERE outcome IN ('kept', 'nothing', 'missed') OR (outcome = 'failed' AND attemp
 # The same turns as DAY_SQL, with no word of them.
 DAY_IDS_SQL = f"""SELECT {_META}, coalesce(btrim(prompt), '') <> '' AS has_prompt, coalesce(btrim(response), '') <> '' AS has_reply
 FROM chat_history_log WHERE created_at >= %s AND created_at < %s"""
+# A chat turn of Juniper's that is open, on either path, or whose reply reached her a moment ago: the turn's own judge can come after it. Older than
+# ``since`` is stuck, and must not stop the night for ever.
+CHAT_LIVE_SQL = """
+SELECT 1 AS yes FROM durable_admission_runs WHERE terminal IS NULL AND request->>'workflow' = %(workflow)s AND created_at > %(since)s
+UNION ALL
+SELECT 1 FROM chat_turn_path WHERE claimed_at > %(since)s AND (shown_at > %(quiet)s OR shown_at IS NULL AND closed_at IS NULL AND unanswered_at IS NULL)
+LIMIT 1
+"""
+STUCK_AFTER, QUIET = timedelta(hours=2), timedelta(minutes=2)
 _NIGHT_SETS = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns(ThreadNightV1) if c != "day")
 _NIGHT_END = f"ON CONFLICT (day) DO UPDATE SET {_NIGHT_SETS} WHERE chat_thread_night.outcome IN ('failed', 'not_run') RETURNING 1 AS new"
 
@@ -108,6 +118,11 @@ async def not_kept_yet(pool: Any, day: date, since: datetime, now: datetime) -> 
         return len(ids - {r["turn_id"] for r in await _all(conn, KEPT_SQL, (sorted(ids),))})
 
 
+async def chat_live(pool: Any, now: datetime) -> bool:
+    async with pool.connection() as conn:
+        return bool(await _all(conn, CHAT_LIVE_SQL, {"workflow": CHAT_ORION_TURN_WORKFLOW, "since": now - STUCK_AFTER, "quiet": now - QUIET}))
+
+
 async def nights(pool: Any, since: date) -> dict[date, str]:
     async with pool.connection() as conn:
         return {r["day"]: r["outcome"] for r in await _all(conn, "SELECT day, outcome FROM chat_thread_night WHERE day >= %s", (since,))}
@@ -146,4 +161,4 @@ async def save(pool: Any, *, night: ThreadNightV1, threads: Sequence[ChatThreadV
     return {"saved": True, **night.model_dump(include={"outcome", "turns_read", "turns_skipped", "moves_added", "joins", "joins_doubted", "told", "waiting", "untold"})}
 
 
-__all__ = ["NIGHT_DONE", "began", "day_turns", "local_day", "nights", "not_kept_yet", "people", "refused_before", "save", "turns_by_id", "world"]
+__all__ = ["NIGHT_DONE", "began", "chat_live", "day_turns", "local_day", "nights", "not_kept_yet", "people", "refused_before", "save", "turns_by_id", "world"]

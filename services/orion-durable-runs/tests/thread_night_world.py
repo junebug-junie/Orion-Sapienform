@@ -44,7 +44,8 @@ class Model:
 
 
 class Memory:
-    def __init__(self, turns=TURNS, threads=THREADS, moves=MOVES, tellings=None, refused=()):
+    def __init__(self, turns=TURNS, threads=THREADS, moves=MOVES, tellings=None, refused=(), chat=()):
+        self.chat, self.looked = list(chat), 0      # what each look at "is a chat turn open" says. After the last: no
         self.day, self.threads, self.moves, self.tellings, self.refused, self.saved = list(turns), list(threads), list(moves), tellings or {}, list(refused), []
 
     def deps(self, model):
@@ -67,7 +68,14 @@ class Memory:
             self.saved.append(kw)
             return {"saved": True, **kw["night"].model_dump(include={"outcome", "told", "waiting", "untold", "moves_added", "turns_read", "turns_skipped", "joins", "joins_doubted"})}
 
-        return ThreadNightDeps(day_turns, turns, world, people, refused_before, save, model)
+        async def chat_live():
+            self.looked += 1
+            answer = self.chat.pop(0) if self.chat else False
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return ThreadNightDeps(day_turns, turns, world, people, refused_before, save, model, chat_live)
 
 
 def graph(pool, saver, memory, model, deps=None):

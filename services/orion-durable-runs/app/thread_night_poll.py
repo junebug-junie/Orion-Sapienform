@@ -3,8 +3,8 @@
 Every POLL_SEC, between CHAT_THREADS_NIGHT_START_HOUR_LOCAL and CHAT_THREADS_NIGHT_END_HOUR_LOCAL (01:00-05:00):
 
 1. The oldest day of the last week that has no finished night comes first. An older day was missed, and is read now.
-2. A day waits until the keeper is through with it: a night that ran first would keep the same words under other threads. The day
-   just over also waits until the day dream has had its turn.
+2. A day waits until the keeper is through with it: a night that ran first would keep the same words under other threads. Every day
+   also waits until this night's day dream has had its turn: both want the same seat, and the dream has fewer hours.
 3. One run at a time, and two a night for one day.
 
 After the end of the hours, each day with no row gets one that says ``not_run``, and why. So a night that did not happen shows in the
@@ -123,7 +123,7 @@ class ThreadNightTicker:
             if tonight and now - max(r["updated_at"] for r in tonight) < RETRY_AFTER:
                 result.decision, result.why = "waiting", self._keep(day, "the last run failed a short time ago")
                 continue
-            why = await self._not_ready(day, now, began, dream=day == newest)
+            why = await self._not_ready(day, now, began, dream=newest)
             if why:
                 result.decision, result.why = "waiting", self._keep(day, why)
                 continue
@@ -145,14 +145,14 @@ class ThreadNightTicker:
         async with self.pool.connection() as conn:
             return [dict(r) for r in await (await conn.execute(RUNS_SQL, (prefix + "%",))).fetchall()]
 
-    async def _not_ready(self, day: date, now: datetime, began: datetime, *, dream: bool = True) -> Optional[str]:
+    async def _not_ready(self, day: date, now: datetime, began: datetime, *, dream: date) -> Optional[str]:
         behind = await store.not_kept_yet(self.pool, day, began, now)
         if behind:
             return f"the keeper had not read {behind} of the day's turns"
-        if not dream or not getattr(self.settings, "dream_day_enabled", True):
+        if not getattr(self.settings, "dream_day_enabled", True):
             return None
         async with self.pool.connection() as conn:
-            row = dict(await (await conn.execute(DREAM_SQL, (day, f"dream-day-{day.isoformat()}%"))).fetchone())
+            row = dict(await (await conn.execute(DREAM_SQL, (dream, f"dream-day-{dream.isoformat()}%"))).fetchone())
         _, dream_end = night_window(now.astimezone(ZONE).date(), int(self.settings.dream_day_start_hour_local), int(self.settings.dream_day_end_hour_local))
         return None if row["dreamt"] or (now >= dream_end and not row["dreaming"]) else "the day dream had not had its turn"
 

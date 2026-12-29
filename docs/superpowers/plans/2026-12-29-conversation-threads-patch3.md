@@ -138,6 +138,14 @@ The memory search is not touched. It runs after the memories are chosen, in the 
 - [x] One night by hand with the clock off.
 - [x] After the second review: a cut cause stays cut when one part leaves the thread, and two parts that were taken apart share no sentence.
 
+### Task 8c: after Orion's first review of PR #6042 (added on 2026-12-29)
+
+- [x] Every day waits for this night's day dream, because both want one seat.
+- [x] The night makes no new call while a chat turn of Juniper's is open, and gives its seat back.
+- [x] Only a night that read a message is an experience.
+- [x] `scripts/chat_threads_night_check.py`: one read-only command that checks a night.
+- [x] `services/orion-recall/evals/run_chat_threads_bar_eval.py`: which bar to take, or none.
+
 ### Task 9: checks, review, report
 
 - [x] Tests for all that was touched, the static gates in `.github/workflows`, a trial merge with PR #6019, code review in a subagent, the report file.
@@ -163,11 +171,11 @@ The memory search is not touched. It runs after the memories are chosen, in the 
 5. `orion-recall`.
 6. `orion-durable-runs` last, outside 07:00 to 08:30 UTC and outside 01:00 to 05:00 Denver, when the night runs.
 
-Both switches ship off, so none of these steps starts anything (changed after Orion's review of PR #6036 and PR #6037). Then, each with Juniper's yes: one night by hand, `CHAT_THREADS_NIGHT_ENABLED=true`, and `RECALL_CHAT_THREADS_ENABLED=true`.
+Both switches ship off, so none of these steps starts anything (changed after Orion's review of PR #6036 and PR #6037). Then, each with Juniper's yes: one night by hand, checked with `chat_threads_night_check.py`; `CHAT_THREADS_NIGHT_ENABLED=true`; a week of tellings read on the private page; the bar tuned; `RECALL_CHAT_THREADS_ENABLED=true`.
 
 Back out: `CHAT_THREADS_NIGHT_ENABLED=false` stops the night, `RECALL_CHAT_THREADS_ENABLED=false` stops recall by thread. The rows stay.
 
 ## Not known
 
 - How long a real night takes. The ceiling is 30 minutes of work.
-- Whether the fit bar tuned for one-claim memories is right for a telling. The trace keeps every thread that was scored, so it can be read off after a week.
+- Whether the fit bar tuned for one-claim memories is right for a telling. `run_chat_threads_bar_eval.py` answers it once there is a week of tellings.

@@ -90,6 +90,18 @@ def test_the_thread_that_fits_comes_back_with_its_story():
     assert got.items()[0]["id"] == f"chat_thread:{tid('dog')}:v1"
 
 
+def test_an_open_question_that_says_a_cut_cause_is_owed_without_its_words():
+    pool = Pool(["dog"])
+    fell = move("adds", "dog", WHEN + timedelta(minutes=1), "fell", "he fell off the old wall", seq=2)
+    asks = move("asks", "dog", WHEN + timedelta(minutes=2), "ask", "Does the leg hurt because he fell off the wall?", "juniper", owed_by="orion", seq=3)
+    pool.moves += [fell, asks]
+    assert "because he fell" in find(reader(pool)).rendered
+    pool.moves.append(fix("cut_cause", "dog", WHEN + timedelta(minutes=3), "ask", responds_to=pool.moves[0].move_id, other_move=fell.move_id, seq=4))
+    pool.tellings = [telling("dog", "Juniper said the dog limps on the back left leg.", 2, NOW - timedelta(hours=1))]
+    after = find(reader(pool)).rendered
+    assert "because" not in after and "You owe an answer" in after
+
+
 def test_at_most_two_and_nothing_when_nothing_fits():
     async def all_fit(query, docs, timeout):
         return [3.0] * len(docs)

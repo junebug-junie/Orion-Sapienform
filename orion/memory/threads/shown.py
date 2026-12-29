@@ -91,9 +91,10 @@ def _doubt(one: Known) -> str:
     return f"In doubt: {'; '.join(why)}." if why else ""
 
 
-def _owed(state: ThreadState, most: int = 2) -> str:
+def _owed(state: ThreadState, cuts: Cuts, most: int = 2) -> str:
     name = {"juniper": "Juniper owes", "orion": "You owe", "other": "Waiting for"}
-    said = [f'{name[o.by]}: "{_short(o.quote, 70)}"' for o in state.owed if o.quote and not o.about_a_telling]
+    said = [f'{name[o.by]}: "{_short(o.quote, 70)}"' if not cuts.in_words(o.quote) else f"{name[o.by]} an answer, asked in words that say a cause you cut"
+            for o in state.owed if o.quote and not o.about_a_telling]
     return f"Still open: {'; '.join(said[:most])}{f' and {len(said) - most} more' if len(said) > most else ''}." if said else ""
 
 
@@ -105,7 +106,7 @@ def card(one: Known, now: datetime, limit: int = MAX_CHARS) -> tuple[str, str]:
     head = f'- "{_short(one.title, 60)}" ({dates}{settled}).'
     head = " ".join(x for x in (head, _doubt(one)) if x)      # before the memory itself, so no reader that clips the text can lose it
     for most in (2, 1):      # a second open question gives way before the words of the memory do
-        tail = _owed(s, most)
+        tail = _owed(s, one.cuts, most)
         room = limit - len(head) - len(tail) - 2
         if room >= LEAST_BODY:
             break

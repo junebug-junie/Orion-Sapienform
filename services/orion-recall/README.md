@@ -228,7 +228,11 @@ are still recognized settings, not because vector retrieval is live.
 - A memory that quotes a message of a thread found here is shown under it, once. Which memories are found does not change.
 - Trace: `recall_telemetry.lived_trace.threads` (every thread scored, which were shown and how; ids, never a title).
 - `RECALL_CHAT_THREADS_ENABLED` is off by default. Turn it on only when Juniper has read the three real days and said yes, the keeper and
-  the leak guard are live, and one night was started by hand and read. `RECALL_CHAT_THREADS_MIN_FIT` is the bar; no replay has tuned it for threads yet.
+  the leak guard are live, and one night was started by hand and read. Then read a week of tellings on the private page, and tune the bar.
+- `RECALL_CHAT_THREADS_MIN_FIT` is the bar, and it is not tuned for threads yet. `evals/run_chat_threads_bar_eval.py` replays Juniper's
+  messages through this search, read only and with the local reranker, and prints counts. `share_right` decides: of the threads shown, how many
+  the message was really placed in. Take the lowest bar with at least 0.8 and at least 20 right ones (`take`). With no such bar this stays off.
+  It does not replay the rewrite of a message. Later, `--from-telemetry` gives the same figures from the trace.
 
 ### Bounded retrieval (query intake, capped expansion, deadline)
 

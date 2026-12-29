@@ -154,3 +154,10 @@ def test_a_title_does_not_say_a_cause_that_was_cut():
     there = [move("opens", "other", at(0), "a", "The oven ran hot"), move("adds", "other", at(1), "b", "The bread was late")]
     cut = fix("cut_cause", "other", at(2), "b", responds_to=there[0].move_id, other_move=there[1].move_id)
     assert "because" not in _block([heat, late, *there, cut], [*title, thread("other")]).text
+
+
+def test_a_message_that_nobody_ever_read_is_a_loss_and_not_a_quiet_day():
+    lost = _block([], kept=Kept(at(2.9), never_read=2))
+    assert lost.health == "behind" and "2 older messages were never read, or only half of it" in lost.text
+    assert _block(LIMP, kept=Kept(at(2.9), never_read=1)).health == "behind"
+    assert _block([], kept=kept_from_rows([_row(2, "missed", 0)], NOW)).health != "behind"      # its own rows do not count it a second time as "not read yet"

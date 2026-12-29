@@ -8,7 +8,10 @@ from uuid import uuid5
 import pytest
 from pydantic import ValidationError
 
+from orion.memory.threads.checks import check_moves
 from orion.memory.threads.fold import fold, move_id_for
+from orion.memory.threads.keeper import ask_labels, ask_view
+from orion.memory.threads.source import Turn
 from orion.memory.threads.tests.helpers import NS, at, fix, move, thread, tid
 from orion.schemas.chat_thread import ThreadMoveV1
 
@@ -211,3 +214,31 @@ def test_the_records_are_registered():
 
     for name in ("ChatThreadV1", "ThreadMoveV1", "ThreadTellingV1", "ThreadKeepV1", "ThreadNightV1"):
         assert resolve(name).__name__ == name
+
+
+@pytest.mark.parametrize("when, turn", [(at(14), "t10"), (at(12.9), "t9")])      # later, or in the reply of the turn in which they stood by it
+def test_what_orion_owes_after_standing_by_a_memory_is_paid_when_the_keeper_sees_them_tell_her(when, turn):
+    """Nothing could close it: the keeper lists only what has words (Orion's review of PR #6037, question 6)."""
+    doubt = move("doubts", "dog", at(12), "t8", "No, it was the other leg")
+    stands = fix("stands", "dog", at(13), "t0", made_in_turn="t9")
+    owed = one([OPEN, doubt, stands], at(13.5))
+    [(label, ask)] = ask_labels([owed]).items()
+    assert (ask.move_id, ask.by, ask.quote) == (stands.move_id, "orion", "No, it was the other leg")
+    [view] = ask_view({label: ask}, {tid("dog"): "t1"})
+    assert view["who"] == "Juniper" and view["owed"] == ", Orion owes the answer"
+    talk = move("adds", "dog", when, turn, "Did you book the vet?", "orion")
+    assert [o.kind for o in one([OPEN, doubt, stands, talk], at(15)).owed] == ["stands"]      # other talk is not telling her
+    got = check_moves([{"about": "which leg", "half": "orion", "quote": "it was the back left one", "thread": "t1", "kind": "answers", "answers": label}],
+                      Turn(turn, "hm", "I looked, and it was the back left one.", when), {"t1": tid("dog")}, {label: ask})
+    state = one([OPEN, doubt, stands, *got.kept], at(15))
+    assert state.owed == () and (state.stood, state.doubted) == (1, 1)      # that they stood is still counted
+
+
+@pytest.mark.parametrize("kind, words", [("decides", "okay then"), ("answers", "okay then"), ("asks", "Which leg is it then?")])
+def test_nothing_that_juniper_says_pays_or_swallows_what_orion_has_to_tell_her(kind, words):
+    doubt, stands = move("doubts", "dog", at(12), "t8", "No, it was the other leg"), fix("stands", "dog", at(13), "t0")
+    asks = ask_labels([one([OPEN, doubt, stands], at(13.5))])
+    item = {"about": "x", "half": "juniper", "quote": words, "thread": "t1", "kind": kind, "answers": "q1", **({"owed_by": "orion"} if kind == "asks" else {})}
+    got = check_moves([item], Turn("t10", words, "Hm.", at(14)), {"t1": tid("dog")}, asks)
+    state = one([OPEN, doubt, stands, *got.kept], at(15))
+    assert [o.kind for o in state.owed] == (["stands", "asks"] if kind == "asks" else ["stands"]) and got.kept

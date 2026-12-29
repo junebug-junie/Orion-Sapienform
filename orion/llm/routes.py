@@ -60,7 +60,7 @@ correct behaviour for a rejected override. Absent is not a guess.
 """
 from __future__ import annotations
 
-from typing import FrozenSet, Optional
+from typing import FrozenSet, Mapping, Optional
 
 #: Route names the executor will actually dispatch on. Anything else is not an override.
 #: Keep in sync with `LLM_GATEWAY_ROUTE_TABLE_JSON` in `services/orion-llm-gateway/.env_example`.
@@ -317,11 +317,23 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_
 # cortex-exec as this override. Dropped, the hop would fall through to `quick`.
 # `quick_turn` (2026-12-27): the thin turn (orion/hub/thin_turn.py) names it for its stance and its reply. Dropped here,
 # that stance would run on `chat`, the slow lane the thin turn exists to leave.
-# `memory_distill` (2026-12-29): the thread keeper (verb chat_thread_keep) names it. It is the route that only ever reaches gpu1,
-# where the model that passed the keeper's trial runs. Dropped here, the call would go to another model.
 CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
-    {"quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn", "memory_distill"}
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn"}
 )
+
+#: A system-only route that cortex-exec accepts from one verb and from no other. `memory_distill` (2026-12-29): the thread keeper
+#: names it, because it only ever reaches gpu1, where the model that passed the keeper's trial runs. It asks for that card at system
+#: priority, so it is not opened to every caller: durable-runs' living memory names it for memory_use_reading_v1 too, has always been
+#: refused here and run on the default route, and moving that work to another model is its own decision.
+VERB_OVERRIDE_ROUTES: Mapping[str, FrozenSet[str]] = {"chat_thread_keep": frozenset({"memory_distill"})}
+
+
+def override_routes_for(verb: object) -> FrozenSet[str]:
+    """The system-only routes a caller of this verb may name at cortex-exec."""
+    return CORTEX_OVERRIDE_SYSTEM_ROUTES | VERB_OVERRIDE_ROUTES.get(str(verb or ""), frozenset())
+
+if not frozenset().union(*VERB_OVERRIDE_ROUTES.values()) <= SYSTEM_LLM_ROUTES:
+    raise RuntimeError("VERB_OVERRIDE_ROUTES must be system-only routes")
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:
     raise RuntimeError(

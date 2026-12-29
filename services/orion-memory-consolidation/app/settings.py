@@ -163,8 +163,9 @@ class Settings(BaseSettings):
 
     # Conversation threads (docs/superpowers/specs/2026-12-24-conversation-threads-design.md): one model call for each saved turn of
     # Juniper's chat. Works with MEMORY_CONSOLIDATION_ENABLED off. Needs manual_migration_chat_threads_v1.sql.
-    CHAT_THREADS_KEEP_ENABLED: bool = Field(default=True, alias="CHAT_THREADS_KEEP_ENABLED")
-    # Only a route that always reaches the model that passed the trial is accepted (app/chat_threads.py ROUTES).
+    # Off until Juniper has read the three real days and says yes, the tables and grants are there, and the leak guard is live.
+    CHAT_THREADS_KEEP_ENABLED: bool = Field(default=False, alias="CHAT_THREADS_KEEP_ENABLED")
+    # Only a route that always reaches the model that did best in the trial is accepted (app/chat_threads.py ROUTES).
     CHAT_THREADS_KEEP_ROUTE: str = Field(default="memory_distill", alias="CHAT_THREADS_KEEP_ROUTE")
     # How long one call may wait for its GPU seat. No seat in that time is "waiting", not a try.
     CHAT_THREADS_SEAT_WAIT_SEC: float = Field(default=900.0, gt=0, le=900, alias="CHAT_THREADS_SEAT_WAIT_SEC")

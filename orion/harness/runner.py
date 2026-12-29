@@ -197,14 +197,15 @@ class HarnessMotorResult:
 
 def threads_receipt(request: Any, prompt: str) -> dict[str, Any] | None:
     """Proof, from the finished prompt, that Orion was shown the conversation threads. A block that is missing or was changed on the
-    way leaves no receipt: a hash of what was asked for would only prove that it was asked for."""
-    block = getattr(request, "chat_threads_block", None)
+    way leaves no receipt: a hash of what was asked for would only prove that it was asked for. What the Hub said it did is kept beside it."""
+    block, hub = getattr(request, "chat_threads_block", None), getattr(request, "chat_threads_hub", None)
+    said = {"chat_threads_hub": hub} if hub else None
     if not block:
-        return None
+        return said
     if block not in prompt:
         logger.error("chat_threads_not_in_prompt corr=%s chars=%d", request.correlation_id, len(block))
-        return None
-    return {"chat_thread_ids": list(getattr(request, "chat_thread_ids", None) or []),
+        return said
+    return {**(said or {}), "chat_thread_ids": list(getattr(request, "chat_thread_ids", None) or []),
             "chat_threads_sha256": hashlib.sha256(block.encode("utf-8")).hexdigest(),
             "chat_threads_health": getattr(request, "chat_threads_health", None)}
 

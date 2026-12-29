@@ -56,13 +56,43 @@ def test_the_loader_reads_threads_and_holds_github_when_it_can_not(monkeypatch):
     rows = {mesh_edge.PERSON_NAMES_SQL: ["Quillon"], mesh_edge.CHAT_MESSAGES_SQL: [MESSAGE]}
     none_yet = _database(monkeypatch, rows)
     assert not none_yet.chat_unread and not none_yet.public_hits(POST)      # no thread yet is a fair answer
+    rows[mesh_edge.THREAD_TABLES_SQL] = list(mesh_edge.THREAD_TABLES)
+    assert not _database(monkeypatch, rows).public_hits(POST)      # the tables are there and empty
     kept = _database(monkeypatch, {**rows, mesh_edge.THREAD_WORDS_SQL: [ANSWER]})
     assert kept.public_hits(POST)
-    missing = _database(monkeypatch, {**rows, mesh_edge.THREAD_WORDS_SQL: LookupError("no such table")})
+    unread = _database(monkeypatch, {**rows, mesh_edge.THREAD_WORDS_SQL: LookupError("permission denied")})
     with pytest.raises(MeshEdgeUnavailable):
-        missing.public_hits("anything at all")
+        unread.public_hits("anything at all")
 
 
-def test_without_the_tables_for_tellings_nothing_goes_out(monkeypatch):
-    with pytest.raises(MeshEdgeUnavailable):
-        _database(monkeypatch, {mesh_edge.GUARD_MEMORY_SQL: LookupError("no such table")})
+def test_a_table_that_is_not_there_stops_nothing_and_one_that_can_not_be_read_stops_all(monkeypatch, caplog):
+    """As real roles, on a real Postgres: orion/memory/threads/tests/test_reads_pg.py."""
+    people = {mesh_edge.PERSON_NAMES_SQL: ["Quillon"], mesh_edge.CHAT_MESSAGES_SQL: [MESSAGE]}
+    closed = {mesh_edge.THREAD_MEMORY_SQL: LookupError("permission denied"), mesh_edge.THREAD_WORDS_SQL: LookupError("permission denied")}
+    with caplog.at_level("INFO"):
+        assert not _database(monkeypatch, {**people, **closed}).public_hits("anything at all")      # not asked: there is no such table
+    assert "mesh_edge_threads tables=0" in caplog.text
+    for there in (list(mesh_edge.THREAD_TABLES), ["chat_thread"]):
+        with pytest.raises(MeshEdgeUnavailable):
+            _database(monkeypatch, {**people, **closed, mesh_edge.THREAD_TABLES_SQL: there})
+    with pytest.raises(MeshEdgeUnavailable):      # and when the catalog can not be asked, nobody knows
+        _database(monkeypatch, {**people, mesh_edge.THREAD_TABLES_SQL: LookupError("no")})
+
+
+def test_the_name_of_a_model_beside_a_refused_telling_is_not_her_words():
+    refused = json.dumps([{"reason": "unknown_name", "offered": {"gist": "They never found the old boat", "by_model": "models/some-model-3-5-9b-ud.gguf", "thread_id": "1b2c-3d4e-5f6a-7b8c-9d0e-1f2a"}}])
+    g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, [refused]))
+    assert not g.public_hits("I ran it on models/some-model-3-5-9b-ud.gguf again. See 1b2c-3d4e-5f6a-7b8c-9d0e-1f2a.")
+    assert g.public_hits("they never found the old boat")
+
+
+def test_a_link_that_she_pasted_is_her_words():
+    link = "https://share.example.com/quillon/private-cabin-booking-near-old-quill-lake"
+    for kept in (link, json.dumps({"moves": [{"quote": link}]})):
+        g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, [kept]))
+        assert g.public_hits(f"See {link} for more.")
+
+
+def test_a_field_name_and_a_field_that_is_given_twice_count_too():
+    g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, ['{"my cousin is moving to quillville soon": 1, "quote": "the boat keys fell into the lake", "quote": "x"}']))
+    assert g.public_hits("my cousin is moving to Quillville soon") and g.public_hits("the boat keys fell into the lake")

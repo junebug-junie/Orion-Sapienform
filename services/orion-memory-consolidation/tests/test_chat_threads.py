@@ -178,12 +178,13 @@ def test_the_event_wakes_it_with_consolidation_off(monkeypatch):
     assert woken == ["t9"]
 
 
-def test_the_switch_is_on_in_every_place_that_sets_it():
+def test_the_switch_is_off_in_every_place_that_sets_it():
+    """It goes on in a step of its own, after Juniper has read the three real days and said yes."""
     settings = _app("app.settings").Settings(_env_file=None)
-    assert settings.CHAT_THREADS_KEEP_ENABLED is True and settings.CHAT_THREADS_KEEP_ROUTE == "memory_distill" and settings.CHAT_THREADS_SEAT_WAIT_SEC == 900
+    assert settings.CHAT_THREADS_KEEP_ENABLED is False and settings.CHAT_THREADS_KEEP_ROUTE == "memory_distill" and settings.CHAT_THREADS_SEAT_WAIT_SEC == 900
     example = (SERVICE_ROOT / ".env_example").read_text(encoding="utf-8")
     compose = (SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    for key, value in (("CHAT_THREADS_KEEP_ENABLED", "true"), ("CHAT_THREADS_KEEP_ROUTE", "memory_distill"), ("CHAT_THREADS_SEAT_WAIT_SEC", "900")):
+    for key, value in (("CHAT_THREADS_KEEP_ENABLED", "false"), ("CHAT_THREADS_KEEP_ROUTE", "memory_distill"), ("CHAT_THREADS_SEAT_WAIT_SEC", "900")):
         assert f"\n{key}={value}\n" in example and f"- {key}=${{{key}:-{value}}}" in compose
     assert "jinja2" in (SERVICE_ROOT / "requirements.txt").read_text(encoding="utf-8")      # the keeper's prompt is a template
 

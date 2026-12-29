@@ -2738,7 +2738,7 @@ After a first deploy it works through the last `LIVING_MEMORY_LOOKBACK_DAYS` (28
 
 | Reason | When |
 |---|---|
-| `no_receipt` | None of Juniper's last 6 answered messages has `chat_threads_sha256` in its stored run |
+| `no_receipt` | None of Juniper's last 6 answered messages has `chat_threads_sha256` in its stored run, and the Hub said in each that it sent the block (`chat_threads_hub`: `sent`). A run that says `off` or nothing breaks the six, one that says `not_hers` is passed over |
 | `block_unread` | The same 6 have it, and each says `chat_threads_health = unread` |
 | `not_kept` | A message of the last 72 hours has gone 2 hours without a finished `chat_thread_keep` row, and the GPU pool refused none in the last 30 minutes |
 | `too_hot` | The pool is refusing, and a message has waited 12 hours |
@@ -2749,7 +2749,7 @@ After a first deploy it works through the last `LIVING_MEMORY_LOOKBACK_DAYS` (28
 - **Orion** gets one Prime concern: orion-mind reads `GET /chat-threads/outage` (`open`, and `recently_closed` for 48 hours). When the last look failed or is over 35 minutes old, the answer is 503, never "no outage".
 - **Not seen here:** a turn that failed three times counts as finished, so a model that answers badly for days shows only in the block's first line. When this service is down, nobody checks.
 
-`CHAT_THREADS_KEEP_ENABLED` and `CHAT_THREADS_BLOCK_ENABLED` must say what they say in orion-memory-consolidation and the Hub. **While the keeper is off there, set `CHAT_THREADS_KEEP_ENABLED=false` here too,** or Juniper and Prime are told two hours after her next message that the sorting stopped. Deploy this service after the governor and the Hub: a new governor behind an old Hub writes empty receipts, and six of those are `no_receipt`. Needs `manual_migration_chat_threads_v1.sql`. State: `/health` → `chat_threads_watch`.
+**Both switches are off until Juniper says yes to that part,** and then go on in the same step as the part itself: `CHAT_THREADS_KEEP_ENABLED` with orion-memory-consolidation, `CHAT_THREADS_BLOCK_ENABLED` with the Hub. KEEP on here while the keeper is off there tells Juniper and Prime, two hours after her next message, that the sorting stopped. The block needs no such care: runs from a Hub or a governor that predates the threads, was rolled back, or has them off raise no outage, and end an open one as "not offered". `/health` → `chat_threads_watch.hub_offers` is then `false`, `hub_said` counts what the Hub said of her last 20 answered messages, and nobody is told. A `missed` row (72 hours, never read) is a loss: it proves nothing good, and the notice at the end of the outage says how many there were. Needs `manual_migration_chat_threads_v1.sql`. State: `/health` → `chat_threads_watch`.
 
 ## Understanding shadow (Step 1a)
 

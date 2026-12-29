@@ -11,6 +11,8 @@ Design: docs/superpowers/specs/2026-12-24-conversation-threads-design.md, sectio
 * Juniper gets one notice for each outage. It is sent again on later looks until orion-notify takes it, and when it is over she gets one line.
 * ``GET /chat-threads/outage`` is how orion-mind hears of it: only that service changes Prime's state. A look that failed is a 503, never "no
   outage".
+* A lost block is one that the Hub said it sent (``chat_threads_hub``: sent) in each of the last six runs. So the order of a deploy, a Hub or
+  governor that was rolled back, and a switch that is off in the Hub alone raise no alarm, and end one. /health says so (``hub_offers``: false).
 * A message counts only when it was said after the first look with that part switched on (Redis, ``WATCH_KEY``). So the days before the first
   deploy raise no alarm, and a keeper that was never woken is found 2 hours after the first message. If the key is lost, the count starts again.
 
@@ -21,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional
 from uuid import UUID, uuid4, uuid5
@@ -29,7 +32,7 @@ from fastapi import APIRouter, HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from orion.memory.threads.outage import KeepRow, MessageProof, Outage, Receipt, Watch, judge, works_again
+from orion.memory.threads.outage import KeepRow, MessageProof, Outage, Receipt, Watch, judge, lost_for_good, works_again
 from orion.memory.threads.source import SOURCES_SQL, TZ, is_juniper_chat
 from orion.schemas.chat_thread import ThreadOutageV1
 from orion.schemas.notify import NotificationRequest
@@ -41,6 +44,7 @@ RETRY_SEC = 60.0                      # after a look that failed
 STALE = timedelta(seconds=2 * LOOK_SEC + 300)
 LOOK_BACK = timedelta(days=14)        # longer than the keeper's 72 hours, so a quiet weekend does not hide the last six answers
 RECEIPTS_OF = 60                      # the newest answered messages whose runs are read: six that count are among them
+HUB_SAID_OF = 20                      # the newest of them, for /health
 TRIES = 3                             # the keeper's: after that a turn stays failed, and is finished
 GOOD_LOOKS = 2
 RECENT = timedelta(hours=48)
@@ -60,7 +64,7 @@ WHERE p.claimed_at >= %(since)s AND coalesce(btrim(p.message), '') <> ''
 """
 # A record made when a saved reply is handed back (orion/hub/durable_chat_reply.py) comes from no governor, so it proves nothing.
 RECEIPTS_SQL = """
-SELECT coalesce(chat_correlation_id, correlation_id) AS turn_id, run_artifact ? 'chat_threads_sha256' AS knows,
+SELECT coalesce(chat_correlation_id, correlation_id) AS turn_id, run_artifact ->> 'chat_threads_hub' AS hub,
        run_artifact ->> 'chat_threads_sha256' AS sha256, run_artifact ->> 'chat_threads_health' AS health
 FROM harness_turn_trace
 WHERE (chat_correlation_id = ANY(%(ids)s) OR (chat_correlation_id IS NULL AND correlation_id = ANY(%(ids)s))) AND run_artifact IS NOT NULL
@@ -68,7 +72,8 @@ WHERE (chat_correlation_id = ANY(%(ids)s) OR (chat_correlation_id IS NULL AND co
   AND coalesce(run_artifact ->> 'grounding_status', '') <> 'attempt_record_missing'
 """
 KEEP_SQL = f"""
-SELECT turn_id, max(finished_at) FILTER (WHERE outcome <> 'failed' OR attempts >= {TRIES}) AS finished_at,
+SELECT turn_id, max(finished_at) FILTER (WHERE outcome IN ('kept', 'nothing') OR (outcome = 'failed' AND attempts >= {TRIES})) AS finished_at,
+       (array_agg(outcome ORDER BY read_no DESC))[1] = 'missed' AS missed,
        max(asked_at) FILTER (WHERE outcome = 'waiting') AS refused_at
 FROM chat_thread_keep WHERE turn_id = ANY(%(ids)s) GROUP BY turn_id
 """
@@ -107,6 +112,7 @@ _DO = {
 _OVER = {
     "works_again": "Conversation threads work again",
     "switched_off": "Conversation threads were switched off, so the check has stopped looking",
+    "not_offered": "The Hub no longer gives Orion the list: it is switched off there, or the Hub was rolled back. So nobody knows whether it works",
     "became_other": "That problem with conversation threads is over, and another one has taken its place. It has a message of its own",
     "not_seen": "The check finds nothing wrong with conversation threads now, but it has seen nothing go right yet either",
 }
@@ -128,9 +134,11 @@ def notice(outage: ThreadOutageV1, *, source: str) -> NotificationRequest:
 
 
 def over_notice(outage: ThreadOutageV1, *, source: str) -> NotificationRequest:
+    lost = int(outage.detail.get("never_read") or 0)
+    gone = f" {lost} message{' was' if lost == 1 else 's were'} never read, or only half of it." if lost else ""
     return NotificationRequest(
         notification_id=uuid5(outage.outage_id, "over"), source_service=source, event_kind=EVENT_KIND, severity="info", title="Conversation threads: the outage is over",
-        body_text=f"{_OVER.get(str(outage.detail.get('ended')), _OVER['not_seen'])}. It began {outage.started_at.astimezone(TZ):%Y-%m-%d %H:%M} Denver time.",
+        body_text=f"{_OVER.get(str(outage.detail.get('ended')), _OVER['not_seen'])}. It began {outage.started_at.astimezone(TZ):%Y-%m-%d %H:%M} Denver time.{gone}",
         tags=["memory", "chat_threads"], channels_requested=["in_app"], dedupe_key=f"{EVENT_KIND}:{outage.outage_id}:over", dedupe_window_seconds=86400)
 
 
@@ -154,6 +162,8 @@ class ChatThreadsWatch:
         self.pool, self.redis_getter, self.send, self.now, self.source = pool, redis_getter, send, now, source
         self.on = {"keep": keep_on, "block": block_on}
         self.checked_at: Optional[datetime] = None
+        self.hub_offers: Optional[bool] = None
+        self.hub_said: dict[str, int] = {}
         self.last_error: Optional[str] = None      # of the last look. The type only: a database error can quote a row
 
     async def _rows(self, conn: Any, sql: str, args: Optional[Mapping[str, Any]] = None) -> list[dict[str, Any]]:
@@ -177,11 +187,16 @@ class ChatThreadsWatch:
             *await self._rows(conn, UNSAVED_SQL, {"since": since}), *await self._rows(conn, MESSAGES_SQL, {"since": since.astimezone(timezone.utc).replace(tzinfo=None)})]}
         hers = {i: r for i, r in rows.items() if (r["has_prompt"] or r["has_reply"]) and is_juniper_chat(r)}
         said = {i: _utc(r["created_at"]) for i, r in hers.items()}
-        keeps = {r["turn_id"]: KeepRow(r["finished_at"], r["refused_at"]) for r in await self._rows(conn, KEEP_SQL, {"ids": list(hers)})}
+        keeps = {r["turn_id"]: KeepRow(finished_at=r["finished_at"], refused_at=r["refused_at"], missed=bool(r["missed"])) for r in await self._rows(conn, KEEP_SQL, {"ids": list(hers)})}
         answered = sorted((i for i, r in hers.items() if r["has_prompt"] and r["has_reply"]), key=said.__getitem__)[-RECEIPTS_OF:]
         receipts: dict[str, list[Receipt]] = {}
         for r in await self._rows(conn, RECEIPTS_SQL, {"ids": answered}):
-            receipts.setdefault(r["turn_id"], []).append(Receipt(r["sha256"], r["health"], bool(r["knows"])))
+            receipts.setdefault(r["turn_id"], []).append(Receipt(r["sha256"], r["health"], r["hub"]))
+        # What the Hub said of the newest that it did not take for somebody else's. False: the Hub or the governor predates the threads, was
+        # rolled back, or has them off. All of these are hers by the saved row, so many "not_hers" are a fault that raises no outage: /health has them.
+        said_of = [next((h for h in ("sent", "off", "not_hers") if h in {r.hub for r in receipts[i]}), "nothing") for i in reversed(answered) if i in receipts]
+        self.hub_offers = next((h == "sent" for h in said_of if h != "not_hers"), None)
+        self.hub_said = dict(Counter(said_of[:HUB_SAID_OF]))
         return [MessageProof(i, said[i], bool(r["has_reply"]), receipts.get(i, ()), keeps.get(i), bool(r["has_prompt"])) for i, r in hers.items()]
 
     async def look(self) -> Optional[Outage]:
@@ -229,7 +244,10 @@ class ChatThreadsWatch:
                 closed_at = now
                 part = "keep" if outage.reason in ("not_kept", "too_hot") else "block"
                 detail["ended"] = ("switched_off" if not self.on[part] else
-                                   "works_again" if works_again(outage.reason, messages, outage.started_at) else "not_seen")
+                                   "works_again" if works_again(outage.reason, messages, outage.started_at) else
+                                   "not_offered" if part == "block" and self.hub_offers is False else "not_seen")
+        if closed_at is not None and outage.reason in ("not_kept", "too_hot"):
+            detail["never_read"] = lost_for_good(messages, datetime.fromisoformat(detail["first_said_at"]) if detail.get("first_said_at") else outage.started_at)
         await self._rows(conn, DETAIL_SQL, {"id": outage.outage_id, "detail": Jsonb(detail), "closed_at": closed_at})
         if closed_at is not None:
             logger.info("chat_threads_outage_closed id=%s reason=%s ended=%s", outage.outage_id, outage.reason, detail["ended"])
@@ -288,7 +306,8 @@ class ChatThreadsWatch:
                 pass
 
     def health(self) -> dict[str, Any]:
-        return {"checked_at": self.checked_at.isoformat() if self.checked_at else None, "last_error": self.last_error, "on": self.on}
+        return {"checked_at": self.checked_at.isoformat() if self.checked_at else None, "last_error": self.last_error, "on": self.on, "hub_offers": self.hub_offers,
+                "hub_said": self.hub_said}
 
 
 def build_chat_threads_router(watch_of: Callable[[], Optional[ChatThreadsWatch]]) -> APIRouter:

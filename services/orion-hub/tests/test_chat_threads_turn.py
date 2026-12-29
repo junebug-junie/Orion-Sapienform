@@ -97,10 +97,10 @@ async def test_switched_off_nothing_is_read_and_the_prompt_has_no_block():
     chat_threads.use_pool(no_pool)
     try:
         req, boot = await _hub_turn("hello", payload={"surface_context": DESK}, enabled=False)
-        assert (req.chat_threads_block, req.chat_threads_health) == (None, None) and "THREADS WITH JUNIPER" not in boot
+        assert (req.chat_threads_block, req.chat_threads_health, req.chat_threads_hub) == (None, None, "off") and "THREADS WITH JUNIPER" not in boot
         # On, but not from a page of hers: the same.
         req, boot = await _hub_turn("hello", payload={})
-        assert req.chat_threads_block is None and "THREADS WITH JUNIPER" not in boot
+        assert req.chat_threads_block is None and req.chat_threads_hub == "not_hers" and "THREADS WITH JUNIPER" not in boot
     finally:
         chat_threads.use_pool(lambda: None)
 
@@ -137,7 +137,8 @@ async def test_the_limp_is_open_five_hours_later_and_the_answer_pays_it():
     try:
         async with pool.acquire() as conn:
             await conn.execute(TABLES)
-            await conn.execute((REPO / "services/orion-sql-db/manual_migration_chat_threads_v1.sql").read_text())
+            for part in ("v1", "v2"):
+                await conn.execute((REPO / f"services/orion-sql-db/manual_migration_chat_threads_{part}.sql").read_text())
         opened = await keep(morning, [], [
             {"half": "juniper", "quote": "The dog has been limping since last night", "thread": "new1", "title": "The dog's limp", "kind": "opens"},
             {"half": "orion", "quote": "Which leg?", "thread": "new1", "kind": "asks", "owed_by": "juniper"}])
@@ -150,7 +151,7 @@ async def test_the_limp_is_open_five_hours_later_and_the_answer_pays_it():
             req, boot = await _hub_turn(evening.juniper, payload=payload)
             assert req.chat_thread_ids == [limp] and '"Which leg?"' in req.chat_threads_block
             receipt, prompt = await _motor(req)
-            assert receipt["chat_thread_ids"] == [limp] and receipt["chat_threads_health"] == "ok"
+            assert receipt["chat_thread_ids"] == [limp] and receipt["chat_threads_health"] == "ok" and receipt["chat_threads_hub"] == "sent"
             assert prompt.count(req.chat_threads_block) == 1 and boot.count(req.chat_threads_block) == 1      # the page she can open shows the same
 
         # The reply was saved and the answer to the run was lost: the next attempt hands back that reply, with the record of the turn that made it.

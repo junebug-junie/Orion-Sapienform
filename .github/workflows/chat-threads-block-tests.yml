@@ -17,7 +17,10 @@ on:
       - "orion/harness/prefix.py"
       - "orion/harness/prompt_build.py"
       - "orion/harness/runner.py"
+      - "orion/harness/thread_claims.py"
       - "orion/harness/tests/test_chat_threads_block.py"
+      - "orion/harness/tests/test_thread_claims.py"
+      - "orion/memory/evals/*thread_words_refusal_eval.py"
       - "orion/harness/evals/*thread_notes_eval.py"
       - "orion/cognition/prompts/chat_thread_keep.j2"
       - "orion/cognition/prompts/harness_finalize_reflect.j2"
@@ -44,7 +47,10 @@ on:
       - "orion/harness/prefix.py"
       - "orion/harness/prompt_build.py"
       - "orion/harness/runner.py"
+      - "orion/harness/thread_claims.py"
       - "orion/harness/tests/test_chat_threads_block.py"
+      - "orion/harness/tests/test_thread_claims.py"
+      - "orion/memory/evals/*thread_words_refusal_eval.py"
       - "orion/harness/evals/*thread_notes_eval.py"
       - "orion/cognition/prompts/chat_thread_keep.j2"
       - "orion/cognition/prompts/harness_finalize_reflect.j2"
@@ -112,6 +118,8 @@ jobs:
             orion/memory/threads/tests/test_reads_pg.py \
             orion/hub/tests/test_chat_threads.py \
             orion/harness/tests/test_chat_threads_block.py \
+            orion/harness/tests/test_thread_claims.py \
+            orion/memory/evals/test_thread_words_refusal_eval.py \
             orion/harness/evals/test_thread_notes_eval.py \
             orion/privacy/tests/test_thread_words.py | tee /tmp/threads.out
           if grep -qi "skipped" /tmp/threads.out; then echo "a threads test skipped" >&2; exit 1; fi

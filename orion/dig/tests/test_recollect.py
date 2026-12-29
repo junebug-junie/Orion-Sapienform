@@ -232,6 +232,18 @@ def test_a_cut_may_leave_open_where_it_belongs(tables, to):
     assert CHAIN.move_id not in {m.move_id for m in tables.states()[DOG].moves}
 
 
+def test_orion_can_say_themself_that_they_told_her():
+    doubt = said("doubts", DOG, "m2", 5, "juniper", "back left")
+    stood = Tables([LIMP, doubt])
+    stood.add([said("stands", DOG, "m2", 6, None, None, made_by="orion", because="I read it again", made_in_turn="another-turn", fix_id=UUID(int=7))])
+    stands = short(stood.moves[-1])
+    assert [o.kind for o in stood.states()[DOG].owed] == ["stands"] and "telling Juniper that you stand by it" in go(stood, "open", short(DOG))
+    refused(stood, *place("back left", kind="answers", message="m2", thread=short(DOG), more=("--answers", stands)), why="yours to tell")
+    refused(stood, *place("Poor thing", "orion", "answers", "m2", short(DOG), ("--answers", stands)), why="after those words were said")
+    go(stood, "fix", *place("Understood.", "orion", "answers", "m3", short(DOG), ("--answers", stands)))
+    assert stood.states()[DOG].owed == () and stood.states()[DOG].stood == 1
+
+
 def test_an_answer_that_is_moved_keeps_its_link_only_to_what_it_answers_there(tables):
     go(tables, "fix", short(DOG), "cut", short(BACK_LEFT), "--to", short(BIKE), *GO_BY)
     assert (tables.sent[0].moves[1].kind, tables.sent[0].moves[1].responds_to) == ("adds", None)

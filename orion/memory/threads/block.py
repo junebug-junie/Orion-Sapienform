@@ -6,6 +6,7 @@ because a keeper that died must not look like a quiet day. The reads and the clo
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
@@ -38,6 +39,7 @@ class Kept:
     not_read: int = 0
     waiting: int = 0                           # of those, refused by the GPU pool a moment ago
     failed_today: int = 0
+    never_read: int = 0                        # found lost in the last 72 hours: they waited 72 hours and nobody read them
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,8 @@ def kept_from_rows(rows: Iterable[Mapping[str, Any]], now: datetime) -> Kept:
         lost = outcome == "failed" and (r["attempts"] or 0) >= REAL_TRIES
         if done:
             last = max(last, said_at) if last else said_at
+        elif outcome == "missed":
+            pass      # lost, and older than these rows go: ``never_read`` counts it
         elif lost:
             failed += local_day(said_at) == local_day(now)
         else:
@@ -76,7 +80,8 @@ def _at(at: datetime, now: datetime) -> str:
 
 
 def _cut(text: Optional[str], limit: int) -> str:
-    text = " ".join((text or "").split())
+    # Only this renderer prints a double quote mark, so no title and nobody's words can look like one of its lines (orion/harness/thread_claims.py).
+    text = " ".join(re.sub('["“”„‟＂]', "'", text or "").split())
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
@@ -95,6 +100,9 @@ def _first_line(kept: Kept, open_threads: int, now: datetime) -> tuple[str, Heal
         said, health = (f"{upto}, nothing waiting", "ok") if open_threads else (f"no open threads, {upto}", "quiet")
     if kept.failed_today:
         said += f"; {_some(kept.failed_today, 'message')} could not be read today"
+    if kept.never_read:      # a loss, so this is not "ok"
+        said += f"; {_some(kept.never_read, 'older message was', 'older messages were')} never read, or only half of it"
+        health = health if health == "waiting" else "behind"
     return f"{BLOCK_HEAD} ({said})", health
 
 
@@ -149,9 +157,10 @@ def unread_block() -> ThreadsBlock:
                         (), "unread")
 
 
-def render_block(states: Iterable[ThreadState], cuts: Sequence[CutPair], kept: Kept, now: datetime) -> ThreadsBlock:
+def render_block(states: Iterable[ThreadState], cuts: Sequence[CutPair], kept: Kept, now: datetime, *, not_read: int = 0) -> ThreadsBlock:
     """At most 6 threads and 1,200 characters: a doubt first, then what Orion owes, then what is owed to them, then the newest.
-    What does not fit is counted on the last line. ``cuts`` is every cause Orion has cut, in any thread: no title may still say one."""
+    What does not fit is counted on the last line, and so is ``not_read``: older threads that were not looked at for this turn.
+    ``cuts`` is every cause Orion has cut, in any thread: no title may still say one."""
     states = list(states)
     # One question about a telling at a time, the newest. It may sit on a thread that rests.
     asked = sorted(((o.since, str(s.thread_id)) for s in states for o in s.owed if o.about_a_telling and s.standing != "not_kept"), reverse=True)
@@ -169,7 +178,7 @@ def render_block(states: Iterable[ThreadState], cuts: Sequence[CutPair], kept: K
     def last_line(left: int) -> list[str]:
         said = [f"{left} more open" if left else "",
                 f"{len(resting)} resting" + (f" ({n} with something you owe)" if (n := sum(any(o.by == "orion" for o in s.owed) for s in resting)) else "")
-                if resting else "", f"{_some(len(asked) - 1, 'more telling')} you have not described" if len(asked) > 1 else ""]
+                if resting else "", f"{not_read} older" if not_read else "", f"{_some(len(asked) - 1, 'more telling')} you have not described" if len(asked) > 1 else ""]
         said = [x for x in said if x]
         return [f"Not shown: {', '.join(said)}. See them with: recollect list"] if said else []
 

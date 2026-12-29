@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
+import logging
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -253,3 +257,79 @@ def test_end_to_end_contract_orch_to_exec_to_gateway_parsers():
     assert parsed_hold == hold
     assert parsed_wait == pytest.approx(420.0)
     assert sent_timeout >= 55.0 + 420.0 + 15.0
+
+
+@contextlib.contextmanager
+def _service(name: str):
+    """Each service names its package `app`. Inside, `app` is this one's."""
+    root = str(REPO_ROOT / "services" / name)
+    mine = lambda: [k for k in sys.modules if k == "app" or k.startswith("app.")]  # noqa: E731
+    saved = {k: sys.modules.pop(k) for k in mine()}
+    sys.path.insert(0, root)
+    try:
+        yield
+    finally:
+        sys.path.remove(root)
+        for k in mine():
+            sys.modules.pop(k)
+        sys.modules.update(saved)
+
+
+def _thread_keeper_call(answer: str):
+    """The keeper's own request, through orch's plan and cortex-exec's step, to what the gateway is sent."""
+    from app.orchestrator import build_plan_request
+
+    from orion.memory.threads.checks import Turn
+    from orion.memory.threads.keeper import KEEP_OPTIONS, keep_turn
+
+    asked = []
+
+    def ask(prompt, options):
+        asked.append(prompt)
+        raise RuntimeError("asked")
+
+    with pytest.raises(RuntimeError, match="asked"):      # the real prompt: orch logs the first words of what it is sent
+        keep_turn(Turn("t1", "PROMPTWORDS from Juniper", "PROMPTWORDS from Orion", datetime(2026, 3, 2, tzinfo=timezone.utc)), [], {}, [], ask)
+    with _service("orion-memory-consolidation"):
+        from app.chat_threads import keep_request
+
+        req = keep_request(asked[0], dict(KEEP_OPTIONS), route="memory_distill", seat_wait_sec=900.0, trace_id="c1")
+    wire = build_plan_request(CortexClientRequest.model_validate(req.model_dump(mode="json")), "c1").model_dump(mode="json")
+    payload = CortexExecRequestPayload.model_validate(wire)
+    with _service("orion-cortex-exec"):
+        from app.exec_ctx import build_exec_ctx
+        from app.executor import call_step_services
+
+        ctx = build_exec_ctx(payload_context=payload.context, req=payload, trace_id="t", parent_event_id=None, corr_id="c1")
+        [step] = payload.plan.steps
+        with patch("app.executor.LLMGatewayClient.chat", new=AsyncMock(return_value=ChatResponsePayload(content=answer))) as chat:
+            asyncio.run(call_step_services(bus=MagicMock(), source=ServiceRef(name="orion-cortex-exec"), step=step, ctx=ctx, correlation_id="c1"))
+    return chat.await_args.kwargs["req"]
+
+
+@pytest.mark.parametrize("answers", [
+    ("ANSWERWORDS and no json", "ANSWERWORDS again"),
+    ('{"ANSWERWORDS": 1, "ANSWERWORDS": 2}', '{"ANSWERWORDS": 1, "ANSWERWORDS": 2}'),      # the parser quotes the key it fell over
+    ("{'ANSWERWORDS': 1}",),                                                                 # repaired, and the keys are logged
+])
+def test_no_word_of_a_threads_call_is_logged_from_the_keeper_to_the_gateway(answers, monkeypatch, caplog):
+    """Orion's review of PR #6036, question 5: does the gateway really know that this answer is private? On what the keeper sends, not on a
+    field that the test sets."""
+    import httpx
+
+    with caplog.at_level(logging.DEBUG):
+        sent = _thread_keeper_call(answers[0])
+        assert sent.options["purpose"] == "chat_threads" and sent.route == "memory_distill" and sent.options["llm_lane"] == "agent"
+        assert "PROMPTWORDS" in sent.messages[0].content
+        with _service("orion-llm-gateway"):
+            from app import upstream_cancel
+            from app.llm_backend import _execute_openai_chat
+            from app.models import ChatBody
+
+            left = list(answers)
+            monkeypatch.setattr(upstream_cancel, "cancellable_transport", lambda: httpx.MockTransport(lambda r: httpx.Response(
+                200, json={"model": "m", "choices": [{"message": {"content": left.pop(0)}, "finish_reason": "stop"}]})))
+            body = ChatBody(messages=[m.model_dump() for m in sent.messages], options=sent.options, route=sent.route, trace_id="c1")
+            _execute_openai_chat(body, "m", "http://circe:8015", "strata", route=sent.route, served_by="x")
+    assert ("strata_json_rejected" if len(answers) == 2 else "strata_json_recovered") in caplog.text
+    assert "ANSWERWORDS" not in caplog.text and "PROMPTWORDS" not in caplog.text

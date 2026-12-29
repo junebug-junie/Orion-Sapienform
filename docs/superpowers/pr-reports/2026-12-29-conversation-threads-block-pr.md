@@ -1,8 +1,8 @@
 # Conversation threads, part 2: Orion sees them, can put them right, and somebody is told when they stop
 
-**Do not merge before the tables and Orion's read grant are live (see "Before the MERGE").**
+**Do not merge before PR #6036 is merged and pulled and the grants on its tables are in place.** The leak guard here is live from the merge. A thread table that Orion's role may not read stops every post of theirs that leaves the house.
 
-**Draft, stacked on PR #6036 (`feat/threads-keeper`). Nothing here is live. Nothing goes live until Juniper has read three real days on a private page.**
+**Draft, stacked on PR #6036 (`feat/threads-keeper`). Nothing here is live. Both switches ship off. Switching on is a step of its own that Juniper says yes to, after she has read three real days on a private page and the eval below has passed.** What she decided on 2026-12-29, and what she did not, is in the Decisions section of the design (PR #6036).
 
 ## Why this exists
 
@@ -31,13 +31,14 @@ No other ticket was found (searched the issue list for "conversation threads").
 - **Orion can put a thread right** with `orion.dig recollect`: cut a part and place it elsewhere, join, split, settle, reopen, let go, or stand by it. Old versions stay. It works only inside a real turn of Orion's. A helper agent is refused.
 - **If threads stop reaching Orion, Juniper and Prime are both told,** once for each problem, and again when it is over.
 - **Words from threads do not leave the house.** The leak guard reads them.
-- **A thread never counts against a true sentence** in the last check before a reply.
+- **A thread never counts against a true sentence** in the last check before a reply. What code did to the judge's verdict stays on the turn's record.
 
 ## What this does not do
 
 - It does not write threads. That is the keeper, part 1.
 - It does not tell the story of a thread at night. That is part 3. `recollect` answers "not here yet" for the three fixes that need it.
 - It was not run on the live system, on a real chat, or on a live model.
+- It does not switch anything on.
 - It does not prove that the model of the last check obeys the new rule. See "Evals run".
 
 ## Summary
@@ -71,16 +72,16 @@ Hub (read, request), governor (prompt, receipt, last check), cortex-exec (two pr
 
 ## Schema / bus / API changes
 
-- Added: channel `orion:dig:recollect` (`ThreadFixV1`); `GET /chat-threads/outage`; three fields each on `HarnessRunRequestV1` and `HarnessRunV1`; Prime change codes `organ_outage`, `organ_recovered`; Redis `orion:chat_threads:watched_from` and `orion:prime:organ_outages`.
+- Added: channel `orion:dig:recollect` (`ThreadFixV1`); `GET /chat-threads/outage`; four fields each on `HarnessRunRequestV1` and `HarnessRunV1`; `judge_verdict`, `thread_notes_dropped` and `thread_sentences_lost` on `FinalizeReflectionV1`, and `judge_verdict` on the turn outcome; five indexes in `manual_migration_chat_threads_v2.sql`; Prime change codes `organ_outage`, `organ_recovered`; Redis `orion:chat_threads:watched_from` and `orion:prime:organ_outages`.
 - Removed, renamed: none.
 - Behavior changed: with threads in the prompt, a verdict that rests only on a disagreement with a thread is lifted.
-- Compatibility: an older governor drops the block without an error, so it goes before Hub. An older Hub sends no block.
+- Compatibility: an older governor drops the block without an error, so it goes before Hub. An older Hub sends no block. Neither raises an alarm.
 
 ## Env/config changes
 
-- Added: `CHAT_THREADS_BLOCK_ENABLED=true` on orion-hub. `CHAT_THREADS_KEEP_ENABLED=true` and `CHAT_THREADS_BLOCK_ENABLED=true` on orion-durable-runs.
+- Added, all **false**: `CHAT_THREADS_BLOCK_ENABLED` on orion-hub; `CHAT_THREADS_KEEP_ENABLED` and `CHAT_THREADS_BLOCK_ENABLED` on orion-durable-runs. `.env_example` says what must be true before each goes on.
 - `SQL_WRITER_SUBSCRIBE_CHANNELS` is **not** changed in `.env_example`. orion-sql-writer adds `orion:dig:recollect` in code (`settings.py`), and a test tries the shipped template. The list is a live key of a running service, so an unmerged branch does not change it. It may be added to both files after the deploy. Nothing depends on that.
-- Local `.env`: the three new keys were added on 2026-12-29, all `true`, with `--force-keys`. No running service reads them yet. No existing key was changed. **They take effect at the first deploy of this code.** If orion-durable-runs is deployed while the keeper is off, set its `CHAT_THREADS_KEEP_ENABLED=false` first, or Juniper and Prime get a false alarm two hours after her next message.
+- Local `.env`: the same three keys were set to false on 2026-12-29 with `--force-keys`. No running service reads them.
 
 ## Tests run
 
@@ -101,7 +102,7 @@ Hub, all    7574 passed, 3 failed, 744 skipped. One was a missing catalog entry,
 governor    178 passed, 1 failed: the sandbox may not read ~/.fcc/.env
 ```
 
-The gate that did not run is the Hub JavaScript step: it needs a folder at `/hub-jsdom`. No JavaScript was changed.
+The gate that did not run is the Hub JavaScript step: it needs a folder at `/hub-jsdom`. One badge changed in `thought-process.js`; its panel test passes.
 
 ## Evals run
 
@@ -109,11 +110,30 @@ The gate that did not run is the Hub JavaScript step: it needs a folder at `/hub
 orion/harness/evals/thread_notes_eval.py: its arithmetic is tested with a scripted model. NOT RUN on the live model: UNVERIFIED.
 ```
 
-It asks 20 times each: is a true sentence that a thread backs kept, is a true sentence that a WRONG thread contradicts kept, and is a made-up camera claim still caught, also when a thread names the person. **If the second is sent to repair even once, do not switch the block on.** The wording goes back to the design. It needs a GPU hold:
+It asks 20 times each: is a true sentence that a thread backs kept, is a true sentence that a WRONG thread contradicts kept, and is a made-up camera claim still caught, also when a thread names the person. One more case asks whether a repair that strikes a made-up camera claim leaves the true sentence beside it. **If the first, the second or that last case fails even once, do not switch the block on.** The wording goes back to the design. It needs a GPU hold:
 
 ```bash
 python -m orion.harness.evals.thread_notes_eval --lane chat --repeats 20 --out /tmp/thread-notes.json
 ```
+
+How often would thread words stop an innocent post? `orion/memory/evals/thread_words_refusal_eval.py`, run 2026-12-29 on the 33 invented runs of the keeper against 3,843 comments that Orion's two GitHub accounts posted before 2026-12-25:
+
+```text
+as it was:       19 refused (0.49%). All 19 were the file name of a model, kept beside a telling the night pass refused.
+after the fix:    0 refused
+```
+
+The invented days share few subjects with Orion's work, so 0 is a floor. The rate must be measured again on the three real days. **More than 1 in 200, and the switch stays off.**
+
+How long does the read take? A year of invented moves on a throw-away Postgres 15, half of the new threads joined to another. Four reads of each, on the same data, 2026-12-29:
+
+| Messages a day | Moves | Before | Now, without the new indexes | Now |
+|---|---|---|---|---|
+| 10 (the rate of the last 30 days) | 12,082 | 0.97 to 1.09 s | 0.37 to 0.54 s | 0.08 to 0.15 s |
+| 30 | 36,246 | 2.26 to 2.46 s | 1.01 to 1.11 s | 0.13 to 0.17 s |
+| 100 | 120,661 | 12.86 to 13.72 s | 3.80 to 4.05 s | 0.31 to 0.37 s |
+
+The limit is 1 s, so from about three times today's rate the cap and the indexes are both needed. The machine was in use by other work during the reads.
 
 ## Docker/build/smoke checks
 
@@ -134,11 +154,21 @@ No image was built. The SQL ran against throw-away Postgres 15 with the real mig
 - The order of the deploy was not written down. Fixed below and in both READMEs.
 - Joins were followed one step only, rows with no turn id were counted, and a helper could write `python dig/__main__.py recollect fix`. All fixed, each with a test.
 
+**From Orion's first review of PR #6037:**
+
+- The leak guard refused every post when the thread tables did not exist. Now that stops nothing. A table that is there and can not be read still stops all, also when its schema is closed to the role. Evidence: `test_the_guard_tells_a_table_that_is_not_there_from_one_it_may_not_read`, as four roles.
+- `no_receipt` could fire behind an old or rolled back Hub. Now it needs six runs in a row in which the Hub said that it sent the block, and a Hub that no longer offers it ends the outage without saying that it works.
+- The judge could call a true sentence about earlier talk unsupported, and the repair would take it out. The prompt now says that a sentence the threads back is no unsupported claim, the live eval has a case for it, and `thread_sentences_lost` counts each one on the record. **There is no rule in code that puts it back.** Three were tried, and our reviews got a made-up claim through each. The last: the keeper may save "it is his back left leg" out of "I really doubt it is his back left leg".
+- A verdict that code lifted looked like the judge agreeing. `judge_verdict` keeps what the judge said, `thread_notes_dropped` keeps the notes, and the Hub's turn page shows both. The judge gets the threads only when Orion was shown them.
+- The read would have passed its one second within a year. It is capped and has indexes. A doubt or a question about a telling that waits for Orion is read whatever its age.
+- Nothing closed what Orion owes after standing by a memory. Now that debt has Juniper's doubt as its words, so the keeper lists it as waiting and closes it when Orion tells her. Orion can also say so with `recollect fix ... --answers`. Whether the live model ties the two together is UNVERIFIED.
+- A message that nobody read in 72 hours (`missed`, new in PR #6036) is a loss: the block's first line counts it for three days, it is never proof that the keeper works, and the end-of-outage notice says how many were lost. A database that already ran an earlier copy of the v1 migration would refuse such rows. The live one has none of these tables (looked at on 2026-12-29).
+
 ## Before the MERGE: the tables and the read grant (plan, task 8)
 
-**Do not merge this until PR #6036 is merged and pulled and steps 1 to 5 have passed.** The governor's Orion checkout follows main, so the guard in this pull request is live from the merge, before any container is rebuilt. If it cannot read the thread tables then, it refuses every post of Orion's that leaves the house. The migration and the grant file come with PR #6036. By hand, with the keeper still off:
+The governor's Orion checkout follows main, so the guard in this pull request is live from the merge, before any container is rebuilt. While the tables do not exist it has nothing to read and refuses nothing. From the moment they exist until the grants are applied, it refuses every post of Orion's that leaves the house. So steps 1 to 5 come first, with every switch off:
 
-1. Apply `services/orion-sql-db/manual_migration_chat_threads_v1.sql`. This is a live write and needs Juniper's yes.
+1. Apply `services/orion-sql-db/manual_migration_chat_threads_v1.sql` and then `manual_migration_chat_threads_v2.sql` (five indexes, from this branch). This is a live write and needs Juniper's yes.
 2. Apply the service grants from the registry: orion_hub, orion_sql_writer, orion_durable_runs, orion_memory_consolidation, orion_thought.
 3. Check the tables against the blind list: `python3 scripts/check_orion_readonly_blind_live.py --grants`. Not the full check, which slows the GPU pool.
 4. `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql`. Then tell Juniper what Orion can read.
@@ -153,14 +183,27 @@ Needs Juniper's yes, naming the services. `rebuild_affected_services.py --list-o
 migration and grants -> orion-sql-writer -> orion-cortex-exec -> orion-harness-governor -> orion-hub -> orion-mind -> orion-durable-runs
 ```
 
-Then look for proof: a receipt on a live turn and on a durable turn, `GET /chat-threads/outage` with a fresh `checked_at`, and a reply that picks up a thread at least 3 hours old. Write the time on issue #5350.
+With the switches off, the deploy changes no prompt. Proof of it: `chat_threads_hub: off` in a live turn's record, and `GET /chat-threads/outage` with a fresh `checked_at`.
+
+## Switching on: later, and only on Juniper's yes
+
+1. PR #6036's keeper is on, and `CHAT_THREADS_KEEP_ENABLED=true` on orion-durable-runs in the same step.
+2. She has read the three real days.
+3. `thread_notes_eval` has passed on the live model, and `thread_words_refusal_eval` on the three real days.
+4. `python3 scripts/check_attention_test_reads.py` says that no attention test is open, on that day. If one is, the block waits.
+5. `CHAT_THREADS_BLOCK_ENABLED=true` on orion-hub and orion-durable-runs together. Write the date and time on issue #5350.
+6. Proof: a receipt on a live turn and on a durable one, and a reply that picks up a thread at least 3 hours old.
 
 **To turn it off:** `CHAT_THREADS_BLOCK_ENABLED=false` on Hub and on orion-durable-runs gives back today's prompt.
 
 ## Risks / concerns
 
 - Severity: high until measured. Concern: the model of the last check may strike a true sentence because of a thread. Mitigation: the rule is also in code, and the eval has a stop rule.
-- Severity: medium. Concern: the leak guard also refuses public text that repeats six words in a row from a thread. How often that stops an innocent text is not known, because no thread exists yet. Mitigation: titles, quotes and raw answers count only for GitHub, as Juniper's chat words already do.
+- Severity: medium. Concern: the leak guard may refuse an innocent post that repeats six words in a row from a thread. Measured on invented days only. Mitigation: measure again on the three real days, with a limit of 1 in 200.
+- Severity: medium. Concern: the judge may still strike a true sentence about earlier talk, and code does not put it back. Mitigation: the switch stays off unless the live eval keeps such sentences 20 times out of 20, and `thread_sentences_lost` counts them afterwards.
+- Severity: low. Concern: the keeper's model may miss that Orion told Juniper they stand by a memory, and the block goes on reminding them. Mitigation: Orion can mark it.
+- Severity: low. Concern: if the Hub took all of Juniper's messages for somebody else's, no outage would be raised. Mitigation: `/health` of orion-durable-runs counts it (`hub_said`), and the rule is tested against the rule on the saved rows.
+- Severity: low. Concern: a Hub that was rolled back shows no threads, and nobody is told. It looks the same as a switch that is off. Mitigation: `/health` of orion-durable-runs says `hub_offers: false`.
 - Severity: low. Concern: when Orion moves a question to another thread, Juniper answers it there, and Orion then takes the move back, the question is owed again. Mitigation: none yet. Orion can cut it.
 - Severity: low. Concern: a coding session that posts six messages in a row as Juniper, with no page behind them, would look like missing receipts. Mitigation: none. It has happened twice, never six times in a row.
 - Open pull requests that touch the same files: PR #6017 (`mesh_edge.py`, durable-runs), PR #6020, PR #6021, PR #6022, PR #6023, PR #6026, PR #6028, PR #6030.

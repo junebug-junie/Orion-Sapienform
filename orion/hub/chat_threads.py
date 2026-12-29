@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 
 from orion.memory.threads.block import READ_BACK, ThreadsBlock, kept_from_rows, render_block, unread_block
 from orion.memory.threads.checks import cut_pairs
-from orion.memory.threads.fold import fold
+from orion.memory.threads.fold import TELLING_REF, fold
 from orion.memory.threads.source import NOT_HERS, OTHER_SESSIONS
 from orion.memory.threads.store import columns, from_row
 from orion.regulation.juniper_turns import is_browser_surface_turn
@@ -25,19 +26,59 @@ logger = logging.getLogger("orion.hub.chat_threads")
 READ_TIMEOUT_SEC = 1.0
 # A thread that nobody touched for this long can only be resting or settled, and the dig still lists it. The table only grows.
 TOUCHED_WITHIN = timedelta(days=90)
+# Of those, the newest. Beside them, whatever their age: doubts that nothing has answered, and questions about a telling that nothing has
+# answered. The others are counted on the block's last line.
+NEWEST, DOUBTED, TELLINGS = 120, 30, 10
+# All moves of what was picked and joined. More than this is one tangle of joins: the block then says it could not be read, and is not worked
+# out from half a thread. Measured with a year of invented moves (tests/test_reads_pg.py): some 700 are read.
+MOST_MOVES = 6000
 UNSAVED_AFTER = timedelta(minutes=30)      # a durable message with no saved row by then lost its reply. Its words are still kept
 
-# Threads touched lately, those joined to them, and every move of all of them: a state is always folded from the whole thread.
-_LATELY = """
-WITH RECURSIVE pairs AS (SELECT thread_id AS a, other_thread AS b FROM chat_thread_move WHERE thread_id IS NOT NULL AND other_thread IS NOT NULL),
-     joined AS (SELECT thread_id FROM chat_thread_move WHERE thread_id IS NOT NULL AND (said_at >= $1 OR created_at >= $1)
-                UNION SELECT CASE WHEN p.a = j.thread_id THEN p.b ELSE p.a END FROM joined j JOIN pairs p ON j.thread_id IN (p.a, p.b))
+# Which threads are read: those, then every thread joined to one of them, to the end. A state is always folded from whole threads. A row is
+# saved after it was said, so created_at finds all that was said lately, and said_at says which was last. Whether something was answered is told
+# here on the side of reading one too many, because only the fold knows: words that Orion placed answer no doubt, and neither does a fix that
+# they took back (``undone``), also when they did so from the other thread it touched. ``not_read`` leaves out what Orion let go, and one of every two threads that were joined.
+PICK_SQL = f"""
+WITH RECURSIVE undone AS MATERIALIZED (
+         SELECT DISTINCT t.fix_id FROM chat_thread_move c JOIN chat_thread_move t ON t.move_id = c.responds_to WHERE c.kind = 'cut' AND t.fix_id IS NOT NULL),
+     picked AS (
+         (SELECT thread_id FROM chat_thread_move WHERE created_at >= $1 AND thread_id IS NOT NULL
+          GROUP BY thread_id ORDER BY max(said_at) DESC, thread_id LIMIT {NEWEST})
+         UNION (SELECT d.thread_id FROM chat_thread_move d WHERE d.kind = 'doubts' AND d.thread_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM chat_thread_move a WHERE a.thread_id = d.thread_id AND a.seq > d.seq AND a.made_by = 'orion'
+                    AND a.fix_id NOT IN (SELECT fix_id FROM undone)
+                    AND (a.kind IN ('cut', 'cut_cause', 'join', 'split', 'settle', 'reopen', 'let_go')
+                         OR (a.kind = 'stands' AND (a.responds_to IS NULL OR a.responds_to IS NOT DISTINCT FROM d.responds_to))))
+                GROUP BY d.thread_id ORDER BY max(d.said_at) DESC LIMIT {DOUBTED})
+         UNION (SELECT q.thread_id FROM chat_thread_move q WHERE q.source_ref LIKE '{TELLING_REF}%' AND q.kind = 'asks' AND q.thread_id IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM chat_thread_move a WHERE a.thread_id = q.thread_id AND a.seq > q.seq
+                                AND a.kind IN ('changed', 'settle', 'let_go') AND a.fix_id NOT IN (SELECT fix_id FROM undone))
+                GROUP BY q.thread_id ORDER BY max(q.said_at) DESC LIMIT {TELLINGS})),
+     joined AS (SELECT thread_id FROM picked
+                UNION SELECT x.thread_id FROM joined j CROSS JOIN LATERAL (
+                    SELECT other_thread AS thread_id FROM chat_thread_move WHERE thread_id = j.thread_id AND other_thread IS NOT NULL
+                    UNION ALL SELECT thread_id FROM chat_thread_move WHERE other_thread = j.thread_id AND thread_id IS NOT NULL) x),
+     gone AS (SELECT CASE WHEN o.created_at > t.created_at THEN o.thread_id ELSE t.thread_id END AS thread_id
+              FROM chat_thread_move m JOIN chat_thread t ON t.thread_id = m.thread_id JOIN chat_thread o ON o.thread_id = m.other_thread
+              WHERE m.kind = 'join' AND (m.fix_id IS NULL OR m.fix_id NOT IN (SELECT fix_id FROM undone))
+              AND m.move_id NOT IN (SELECT responds_to FROM chat_thread_move WHERE kind = 'cut' AND responds_to IS NOT NULL)
+              UNION SELECT thread_id FROM chat_thread_move WHERE kind IN ('let_go', 'reopen') AND thread_id IS NOT NULL AND fix_id NOT IN (SELECT fix_id FROM undone)
+                    GROUP BY thread_id HAVING max(seq) FILTER (WHERE kind = 'let_go') > coalesce(max(seq) FILTER (WHERE kind = 'reopen'), 0))
+SELECT array_agg(j.thread_id) AS ids,
+       (SELECT count(*) FROM chat_thread) - (SELECT count(*) FROM (SELECT thread_id FROM joined UNION SELECT thread_id FROM gone) x) AS not_read
+FROM joined j
 """
-THREADS_SQL = _LATELY + "SELECT t.thread_id, t.title, t.opened_turn, t.created_at FROM chat_thread t JOIN joined USING (thread_id)"
-MOVES_SQL = _LATELY + """
-SELECT m.move_id, m.seq, m.thread_id, m.kind, m.turn_id, m.side, m.quote, m.owed_by, m.closes, m.responds_to, m.other_move, m.other_turn, m.other_thread,
-       m.source_ref, m.because, m.made_by, m.made_in_turn, m.fix_id, m.right_place, m.said_at, m.created_at
-FROM chat_thread_move m JOIN joined USING (thread_id) ORDER BY m.seq
+# Lost for good: the keeper gave a row to a message, or to a reply that was saved late, that nobody read in 72 hours. HEALTH_SQL does not go back
+# that far. The newest read of a message says it.
+MISSED_SQL = """
+SELECT count(*) AS n FROM (SELECT turn_id FROM chat_thread_keep GROUP BY turn_id
+                           HAVING max(finished_at) FILTER (WHERE outcome = 'missed') >= $1 AND (array_agg(outcome ORDER BY read_no DESC))[1] = 'missed') x
+"""
+THREADS_SQL = "SELECT thread_id, title, opened_turn, created_at FROM chat_thread WHERE thread_id = ANY($1::uuid[])"
+MOVES_SQL = f"""
+SELECT move_id, seq, thread_id, kind, turn_id, side, quote, owed_by, closes, responds_to, other_move, other_turn, other_thread,
+       source_ref, because, made_by, made_in_turn, fix_id, right_place, said_at, created_at
+FROM chat_thread_move WHERE thread_id = ANY($1::uuid[]) LIMIT {MOST_MOVES + 1}
 """
 # Every fix of Orion's and the two ends of each cut cause, however old. A cause can be cut in a thread nobody touched since, while another
 # thread that rests on the same two messages still says it in its title.
@@ -84,16 +125,29 @@ def wants_threads(payload: Mapping[str, Any] | None, *, utterance_origin: str | 
             and not any(payload.get(k) for k in NOT_HERS) and not str(session_id or "").startswith(OTHER_SESSIONS))
 
 
+class TooManyMoves(RuntimeError):
+    """What was picked and joined holds more moves than a turn may wait for."""
+
+
 async def _read(pool: Any, now: datetime) -> ThreadsBlock:
     async with pool.acquire() as conn:
-        threads = await conn.fetch(THREADS_SQL, now - TOUCHED_WITHIN)
-        moves = await conn.fetch(MOVES_SQL, now - TOUCHED_WITHIN)
+        # Compiling this query took 0.8 s once a year of moves was in, and running it takes 0.05. The pool resets this when it takes the connection back.
+        await conn.fetch("SELECT set_config('jit', 'off', false)")
+        picked = (await conn.fetch(PICK_SQL, now - TOUCHED_WITHIN))[0]
+        ids = picked["ids"] or []
+        threads = await conn.fetch(THREADS_SQL, ids)
+        moves = await conn.fetch(MOVES_SQL, ids)
         fixes = await conn.fetch(FIXES_SQL)
         saved = await conn.fetch(HEALTH_SQL, now - READ_BACK, now - UNSAVED_AFTER)
+        missed = (await conn.fetch(MISSED_SQL, now - READ_BACK))[0]["n"]
+
+    if len(moves) > MOST_MOVES:
+        raise TooManyMoves
 
     def build() -> ThreadsBlock:
         states = fold([from_row(ThreadMoveV1, r) for r in moves], now, [from_row(ChatThreadV1, r) for r in threads])
-        return render_block(states.values(), cut_pairs(from_row(ThreadMoveV1, r) for r in fixes), kept_from_rows([dict(r) for r in saved], now), now)
+        return render_block(states.values(), cut_pairs(from_row(ThreadMoveV1, r) for r in fixes), replace(kept_from_rows([dict(r) for r in saved], now), never_read=missed), now,
+                            not_read=picked["not_read"])
 
     return await asyncio.to_thread(build)
 
@@ -138,13 +192,24 @@ async def load_block(correlation_id: str, now: datetime | None = None, *, pool: 
     return block
 
 
+def _is_on(settings: Any) -> bool:
+    return bool(getattr(settings, "CHAT_THREADS_BLOCK_ENABLED", False))
+
+
+def request_fields(block: Optional[ThreadsBlock], *, settings: Any) -> dict[str, Any]:
+    """What goes to the governor. ``chat_threads_hub`` says what the Hub did, so that no block is not taken for a lost one."""
+    if block is None:
+        return {"chat_threads_hub": "not_hers" if _is_on(settings) else "off"}
+    return {"chat_threads_hub": "sent", "chat_threads_block": block.text, "chat_thread_ids": list(block.thread_ids), "chat_threads_health": block.health}
+
+
 async def threads_for_turn(payload: Mapping[str, Any] | None, *, settings: Any, correlation_id: str, utterance_origin: str | None,
                            turn_origin: str | None = None, session_id: str | None = None) -> Optional[ThreadsBlock]:
-    if not bool(getattr(settings, "CHAT_THREADS_BLOCK_ENABLED", True)):
+    if not _is_on(settings):
         return None
     if not wants_threads(payload, utterance_origin=utterance_origin, turn_origin=turn_origin, session_id=session_id):
         return None
     return await load_block(correlation_id)
 
 
-__all__ = ["load_block", "threads_for_turn", "use_pool", "wants_threads"]
+__all__ = ["load_block", "request_fields", "threads_for_turn", "use_pool", "wants_threads"]

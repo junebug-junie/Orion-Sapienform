@@ -456,10 +456,10 @@ class Settings(BaseSettings):
     # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
     living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")
     living_memory_lookback_days: float = Field(28.0, gt=0.0, le=60.0, alias="LIVING_MEMORY_LOOKBACK_DAYS")
-    # Conversation threads (app/chat_threads_watch.py). The same two switches as in orion-memory-consolidation and the Hub: a part that is
-    # off there must be off here too, or the check reports an outage. The check itself always runs.
-    chat_threads_keep_enabled: bool = Field(True, alias="CHAT_THREADS_KEEP_ENABLED")
-    chat_threads_block_enabled: bool = Field(True, alias="CHAT_THREADS_BLOCK_ENABLED")
+    # Conversation threads (app/chat_threads_watch.py): which parts are watched. Off until the part itself is on, in the same step: KEEP with
+    # orion-memory-consolidation (or the check reports an outage), BLOCK with the Hub. The check itself always runs.
+    chat_threads_keep_enabled: bool = Field(False, alias="CHAT_THREADS_KEEP_ENABLED")
+    chat_threads_block_enabled: bool = Field(False, alias="CHAT_THREADS_BLOCK_ENABLED")
     # Step 9b (orion/understanding/self_context.py): the picture's model is also shown Orion's own words about who they are, what
     # they want and who Juniper is to them. Context only: nothing can cite them, and a claim that copies them is refused. Off until
     # Juniper and Orion have accepted the first "Who am I now?" story, because the older answers are audits. false + restart undoes it.

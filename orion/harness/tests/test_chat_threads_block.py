@@ -22,6 +22,7 @@ from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.schemas.harness_finalize import FinalizeReflectionV1, HarnessRepairOverlayV1, HarnessRunRequestV1, HarnessRunV1
 
 BLOCK = 'THREADS WITH JUNIPER (kept up to 11:55, nothing waiting)\n- The dog\'s limp [aaaaaaaa]. Juniper owes you an answer since 11:40: "Which leg?"'
+KEYS = ("chat_thread_ids", "chat_threads_sha256", "chat_threads_health", "chat_threads_hub")
 IDS = ["aaaaaaaa-0000-4000-8000-000000000001"]
 PROMPTS = Path(finalize.__file__).resolve().parents[1] / "cognition" / "prompts"
 
@@ -73,17 +74,23 @@ def test_a_block_that_was_changed_on_the_way_leaves_no_receipt(caplog) -> None:
     assert "chat_threads_not_in_prompt corr=c-threads" in caplog.text and "Which leg" not in caplog.text
 
 
+def test_what_the_hub_said_it_did_is_kept_also_without_a_block() -> None:
+    assert threads_receipt(_request(chat_threads_hub="off"), "p") == {"chat_threads_hub": "off"}
+    assert threads_receipt(_with_block(chat_threads_hub="sent"), "p") == {"chat_threads_hub": "sent"}      # sent, and lost on the way
+    whole = threads_receipt(_with_block(chat_threads_hub="sent"), f"p {BLOCK}")
+    assert whole["chat_threads_hub"] == "sent" and whole["chat_threads_sha256"]
+
+
 def test_a_record_says_that_it_knows_the_fields_also_when_they_are_empty() -> None:
-    """The outage check tells "no receipt" from "a governor that never heard of receipts" by the key."""
+    """And that it holds nothing in ``chat_threads_hub``, which is how the outage check knows a run that was never offered a block."""
     run = HarnessRunV1(correlation_id="c", final_text="x", finalize_ran=True, step_count=1, compliance_verdict="completed", grounding_status="grounded")
     stored = json.loads(json.dumps(run.model_dump(mode="json")))
-    assert {k: stored[k] for k in ("chat_thread_ids", "chat_threads_sha256", "chat_threads_health")} == dict.fromkeys(
-        ("chat_thread_ids", "chat_threads_sha256", "chat_threads_health"))
+    assert {k: stored[k] for k in KEYS} == dict.fromkeys(KEYS)
 
 
 def test_an_older_hub_sends_no_block() -> None:
     wire = _request().model_dump(mode="json")
-    for key in ("chat_threads_block", "chat_thread_ids", "chat_threads_health"):
+    for key in ("chat_threads_block", "chat_thread_ids", "chat_threads_health", "chat_threads_hub"):
         wire.pop(key)
     assert HarnessRunRequestV1.model_validate(wire).chat_threads_block is None
 
@@ -143,6 +150,8 @@ def test_a_thread_can_not_count_against_a_sentence(notes, verdict, left, caplog)
     with caplog.at_level(logging.INFO):
         got = finalize.without_thread_objections(_reflection("misaligned", notes), correlation_id="c-1")
     assert (got.alignment_verdict, got.alignment_notes) == (verdict, left)
+    # What code did is on the record, so a lift is never counted as the judge agreeing.
+    assert got.judge_verdict == ("misaligned" if verdict == "aligned" else None) and got.thread_notes_dropped == [n for n in notes if n not in left]
     assert ("finalize_thread_notes corr=c-1" in caplog.text) == any(n.lower().startswith("thread:") for n in notes)
     assert "front right" not in caplog.text
 
@@ -177,3 +186,69 @@ async def test_the_whole_check_keeps_the_reply_when_only_a_thread_disagrees() ->
     kept = await check(BLOCK)
     assert seen["ctx"]["thread_notes"] == BLOCK and not needs_response_repair(kept)
     assert needs_response_repair(await check(None))      # the same answer on a turn with no threads is a real objection
+
+
+TOLD = "You told me it's his back left leg."
+SHOWN = 'THREADS WITH JUNIPER (kept up to 11:55, nothing waiting)\n- The dog\'s limp [aaaaaaaa]. IN DOUBT: Juniper said "it is his back left leg" Open since 11:40, last touched 11:50.'
+CAMERA = "unsupported claim: the camera saw him run at noon; notes say: nothing"
+
+
+async def _chain(draft: str, notes: list[str], repaired: str, threads: str | None) -> tuple[Any, list[str], list[Any]]:
+    """The whole last check, with the judge's and the repair's answers written here."""
+    from orion.harness.finalize import run_harness_finalize_chain
+    from orion.harness.runner import build_coalition_snapshot, build_draft_molecule
+
+    asked: list[str] = []
+    outcomes: list[Any] = []
+
+    async def cortex(request: Any) -> dict[str, Any]:
+        asked.append(request.plan.verb_name)
+        if "repair" in request.plan.verb_name:
+            return {"status": "success", "final_text": repaired}
+        first = len([a for a in asked if "repair" not in a]) == 1
+        # The judge may not write what code writes.
+        answer = {"imperative": "i", "tone": "t", "strain_refs": [], "alignment_notes": notes if first else [], "alignment_verdict": "misaligned" if first else "aligned",
+                  "strain_unresolved": False, "judge_verdict": "aligned", "thread_notes_dropped": ["x"], "thread_sentences_lost": 9}
+        return {"status": "success", "final_text": json.dumps(answer)}
+
+    async def substrate(_: Any) -> Any:
+        return make_appraisal(surprise_level=0.25)
+
+    async def outcome(molecule: Any, **_: Any) -> None:
+        outcomes.append(molecule)
+
+    thought = make_thought()
+    chain = await run_harness_finalize_chain(
+        correlation_id="c", draft_text=draft, thought=thought, grammar_receipts=[], repair_overlay=make_repair_overlay(), user_message="how is he?",
+        draft_molecule=build_draft_molecule(correlation_id="c", thought=thought, draft_text=draft, grammar_receipts=[], coalition_snapshot=build_coalition_snapshot(thought),
+                                            repair_overlay=make_repair_overlay()),
+        voice_contract=None, cortex_client=cortex, substrate_client=substrate, situation_notes="Situation: midday.", thread_notes=threads, outcome_publish_fn=outcome)
+    return chain, asked, outcomes
+
+
+@pytest.mark.asyncio
+async def test_a_lifted_verdict_is_on_the_record_and_the_judge_can_not_write_it() -> None:
+    chain, asked, outcomes = await _chain(TOLD, ["thread: the notes say front right"], "Is he resting?", SHOWN)
+    assert chain.final_text == TOLD and not any("repair" in a for a in asked)
+    got = chain.reflection
+    assert (got.alignment_verdict, got.judge_verdict, got.thread_notes_dropped) == ("aligned", "misaligned", ["thread: the notes say front right"])
+    assert [o.judge_verdict for o in outcomes] == ["misaligned"]
+    plain, _, _ = await _chain(TOLD, [CAMERA], "Is he resting?", None)
+    assert plain.reflection.judge_verdict is None and plain.reflection.thread_notes_dropped == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("draft", ["You said it is his back left leg.", "You said it is his back left leg and the camera agrees.", "I asked the camera and it is his back left leg."])
+async def test_the_words_of_a_thread_never_lift_an_unsupported_claim(draft) -> None:
+    """The first may be false too: she may have said "I doubt it is his back left leg", and the keeper kept a piece."""
+    chain, asked, _ = await _chain(draft, [f"unsupported claim: {draft}; notes say: nothing"], "Is he resting?", SHOWN)
+    assert any("repair" in a for a in asked) and chain.final_text == "Is he resting?" and chain.reflection.judge_verdict is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("repaired", "lost"), [("Is he resting?", 1), ("You told me it's his back left leg. Is he resting?", 0)])
+async def test_a_repair_that_takes_out_the_past_with_something_else_leaves_a_mark(repaired, lost, caplog) -> None:
+    with caplog.at_level(logging.INFO):
+        chain, asked, _ = await _chain(f"{TOLD} The camera saw him run at noon.", [CAMERA], repaired, SHOWN)
+    assert any("repair" in a for a in asked) and chain.final_text == repaired
+    assert chain.reflection.thread_sentences_lost == lost and f"repair_thread_sentences corr=c lost={lost}" in caplog.text and "back left" not in caplog.text

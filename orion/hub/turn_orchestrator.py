@@ -11,7 +11,7 @@ from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.hub.association import build_hub_association_bundle
 from orion.hub.chat_route import CHAT_ROUTE_UNIFIED_TURN_HARNESS
-from orion.hub.chat_threads import threads_for_turn
+from orion.hub.chat_threads import request_fields as threads_request_fields, threads_for_turn
 from orion.hub.chat_turn_path import refused_for_no_gpu
 from orion.cockpit.builders import extract_mind_quality_fields
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
@@ -2063,8 +2063,7 @@ async def _execute_unified_turn_body(
         situation_prompt_fragment=situation_prompt_fragment,
         prime_block=prime_block.text if prime_block is not None else None,
         **_prime_block_counts(prime_block),
-        **({"chat_threads_block": threads_block.text, "chat_thread_ids": list(threads_block.thread_ids), "chat_threads_health": threads_block.health}
-           if threads_block is not None else {}),
+        **threads_request_fields(threads_block, settings=cfg),
         draft_preview=bool(draft_preview),
         open_promises=list(promise_view.open_promises) if promise_view is not None else [],
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],

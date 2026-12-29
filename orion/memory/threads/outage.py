@@ -6,8 +6,8 @@ that was never woken is found too.
 
 | Reason | When |
 |---|---|
-| ``no_receipt`` | None of Juniper's last 6 answered messages has a receipt, so no block reached the prompt |
-| ``block_unread`` | The same 6 have one, and each says that the threads could not be read |
+| ``no_receipt`` | The Hub sent a block with each of Juniper's last 6 answered messages, none was a list that Orion could read, and at least half have no receipt: the block did not reach the prompt |
+| ``block_unread`` | The same, and most have a receipt that says the threads could not be read |
 | ``not_kept`` | A message of the last 72 hours has gone 2 hours without being sorted, and the keeper is not being refused |
 | ``too_hot`` | The keeper is being refused, and a message has waited 12 hours |
 
@@ -36,14 +36,16 @@ class Receipt:
 
     sha256: Optional[str] = None
     health: Optional[str] = None
-    knows: bool = True                   # the record has the receipt's keys. Without them its governor is older than the block
+    # What the Hub said it did: sent, off, or not_hers. None: a Hub or a governor from before the threads. Only "sent" can have been lost.
+    hub: Optional[str] = "sent"
 
 
 @dataclass(frozen=True)
 class KeepRow:
     """The keeper's rows for one message, all reads together."""
 
-    finished_at: Optional[datetime] = None      # kept, nothing, or failed for good
+    finished_at: Optional[datetime] = None      # kept, nothing, or failed for good. Never missed: nobody read that one, so it proves nothing good
+    missed: bool = False                        # 72 hours went by and nobody read it. It is lost
     refused_at: Optional[datetime] = None       # the last time the GPU pool refused it, while it still waits
 
 
@@ -75,9 +77,13 @@ class Outage:
 
 
 def _answered(messages: Sequence[MessageProof], watch: Watch) -> list[MessageProof]:
-    """Juniper's answered messages whose run could have left a receipt, oldest first."""
-    return sorted((m for m in messages if m.asked and m.has_reply and m.said_at >= watch.block_from and any(r.knows for r in m.receipts)),
+    """Juniper's answered messages with a stored run, oldest first. One that the Hub took for another's says nothing, and is passed over."""
+    return sorted((m for m in messages if m.asked and m.has_reply and m.said_at >= watch.block_from and any(r.hub != "not_hers" for r in m.receipts)),
                   key=lambda m: m.said_at)
+
+
+def _was_sent(m: MessageProof) -> bool:
+    return any(r.hub == "sent" for r in m.receipts)
 
 
 def _has_receipt(m: MessageProof) -> bool:
@@ -92,11 +98,11 @@ def judge(messages: Sequence[MessageProof], now: datetime, watch: Watch = Watch(
     """The first rule that is true, in the order of the table above."""
     if watch.block:
         last = _answered(messages, watch)[-LAST_ANSWERED:]
-        if len(last) == LAST_ANSWERED:
-            if not any(_has_receipt(m) for m in last):
-                return Outage("no_receipt", last[0].said_at, len(last))
-            if all(_has_receipt(m) and not _was_read(m) for m in last):
-                return Outage("block_unread", last[0].said_at, len(last))
+        # All six, so that a Hub that was switched off or rolled back since is not judged by the runs from before.
+        if len(last) == LAST_ANSWERED and all(_was_sent(m) for m in last):
+            if not any(_was_read(m) for m in last):      # named after what most of them say
+                lost = sum(not _has_receipt(m) for m in last)
+                return Outage("no_receipt" if 2 * lost >= len(last) else "block_unread", last[0].said_at, len(last))
     if watch.keep:
         late = [m for m in messages if m.said_at >= max(watch.keep_from, now - KEEP_BACK) and now - m.said_at >= KEEP_WITHIN
                 and not (m.keep and m.keep.finished_at)]
@@ -111,6 +117,11 @@ def judge(messages: Sequence[MessageProof], now: datetime, watch: Watch = Watch(
     return None
 
 
+def lost_for_good(messages: Sequence[MessageProof], since: datetime) -> int:
+    """How many messages said from ``since`` on were never read, and never will be."""
+    return sum(bool(m.keep and m.keep.missed) and m.said_at >= since for m in messages)
+
+
 def works_again(reason: OutageReason, messages: Sequence[MessageProof], since: datetime) -> bool:
     """Whether something went right after ``since``. No rule being true is not that: unsorted messages also pass 72 hours and are looked at no more."""
     if reason in ("not_kept", "too_hot"):
@@ -119,4 +130,4 @@ def works_again(reason: OutageReason, messages: Sequence[MessageProof], since: d
     return any(good(m) for m in _answered(messages, Watch(block_from=since)))
 
 
-__all__ = ["KEEP_BACK", "KEEP_WITHIN", "KeepRow", "LAST_ANSWERED", "MessageProof", "Outage", "REFUSED_LATELY", "Receipt", "WAIT_AT_MOST", "Watch", "judge", "works_again"]
+__all__ = ["KEEP_BACK", "KEEP_WITHIN", "KeepRow", "LAST_ANSWERED", "MessageProof", "Outage", "REFUSED_LATELY", "Receipt", "WAIT_AT_MOST", "Watch", "judge", "lost_for_good", "works_again"]

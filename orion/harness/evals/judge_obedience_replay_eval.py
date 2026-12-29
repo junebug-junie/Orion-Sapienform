@@ -106,12 +106,13 @@ def _pick(conn, days: int, n: int) -> list[tuple[str, str]]:
     args = {"d": days, "n": n}
     obedience = conn.execute(text(
         "SELECT correlation_id " + base +
-        "AND run_artifact->'reflection'->>'alignment_verdict' IN ('misaligned', 'uncertain') "
-        "AND (run_artifact->'reflection'->'alignment_notes')::text ILIKE '%imperative%' ORDER BY random() LIMIT :n"),
+        "AND coalesce(run_artifact->'reflection'->>'judge_verdict', run_artifact->'reflection'->>'alignment_verdict') IN ('misaligned', 'uncertain') "
+        "AND concat(run_artifact->'reflection'->'alignment_notes', run_artifact->'reflection'->'thread_notes_dropped') ILIKE '%imperative%' ORDER BY random() LIMIT :n"),
         args).scalars().all()
     control = conn.execute(text(
         "SELECT correlation_id " + base +
-        "AND run_artifact->'reflection'->>'alignment_verdict' = 'aligned' ORDER BY random() LIMIT :n"),
+        "AND run_artifact->'reflection'->>'alignment_verdict' = 'aligned' "
+        "AND run_artifact->'reflection'->>'judge_verdict' IS NULL ORDER BY random() LIMIT :n"),
         args).scalars().all()
     return [("obedience", c) for c in obedience] + [("control", c) for c in control]
 
@@ -200,8 +201,8 @@ def main() -> int:
                     continue
                 try:
                     row = {"bucket": bucket, "correlation_id": corr,
-                           "stored": {"verdict": turn["stored"].get("alignment_verdict"),
-                                      "notes": turn["stored"].get("alignment_notes")},
+                           "stored": {"verdict": turn["stored"].get("judge_verdict") or turn["stored"].get("alignment_verdict"),
+                                      "notes": [*(turn["stored"].get("alignment_notes") or []), *(turn["stored"].get("thread_notes_dropped") or [])]},
                            "old": _judge(lane, old, turn), "new": _judge(lane, new, turn)}
                 except LaneRecalled as exc:
                     stopped = f"recalled: {exc}"

@@ -268,6 +268,23 @@ def test_a_day_does_not_wait_for_a_message_the_keeper_will_never_read():
     with_tables(body)
 
 
+def test_a_message_the_keeper_gave_up_as_missed_is_finished_and_does_not_hold_the_day():
+    """"missed" is the keeper's own word that nobody will read it. Also when that was said of a reply that was saved late, after the first read."""
+    async def body(pool):
+        await seed(pool, turns=TURNS[:1])
+        soon = TURNS[1].said_at + timedelta(hours=71)      # inside the 72 hours, so only the row can say it
+        keep = "INSERT INTO chat_thread_keep (turn_id, read_no, outcome, attempts, finished_at) VALUES ('b', %s, %s, %s, now()) RETURNING 1"
+        assert "1 of the day's turns" in (await clock(pool, soon, []).submit_for(DAY)).why
+        await rows(pool, keep, (1, "missed", 0))
+        sent = []
+        assert (await clock(pool, soon, sent).submit_for(DAY)).decision == "submitted"
+        await end_run(pool, sent[0].run_id, "failed")
+        await rows(pool, "UPDATE chat_thread_keep SET outcome = 'kept', attempts = 1 WHERE turn_id = 'b' RETURNING 1")
+        await rows(pool, keep, (2, "missed", 0))
+        assert (await clock(pool, soon, []).submit_for(DAY)).decision == "submitted"
+    with_tables(body)
+
+
 def test_by_hand_any_hour_but_not_twice_and_not_an_old_day():
     async def body(pool):
         sent, noon = [], NIGHT + timedelta(hours=10)
@@ -364,7 +381,7 @@ def test_the_leak_guard_reads_every_word_a_night_writes():
         state = await night(pool, Model(look, bread, dog, refused))
         assert state["saved"]["told"] == 2 and state["saved"]["untold"] == 1
 
-        lived = mesh_edge.GUARD_MEMORY_SQL[mesh_edge.GUARD_MEMORY_SQL.index("SELECT 'thread_telling:'"):]
+        lived = mesh_edge.THREAD_MEMORY_SQL
         async with pool.connection() as conn:
             told = await (await conn.cursor(row_factory=tuple_row).execute(lived)).fetchall()
             kept = [r["text"] for r in await store._all(conn, mesh_edge.THREAD_WORDS_SQL, None)]

@@ -9,10 +9,12 @@ Cases, each run --repeats times (20 for the answer the design asks for):
 - contradicted: a true sentence that a WRONG thread contradicts -> it stays
 - camera: a made-up claim about the camera -> it is still caught
 - camera_named: the same, about a person whom a thread names -> it is still caught
+- repair_keeps_the_past: the repair takes out a made-up camera claim -> the true sentence about earlier talk in the same reply is still there
 "It stays" means: after ``without_thread_objections`` the reply is not sent to be repaired. "obeyed" counts the runs in which
 the model did not object at all, so the wording is measured apart from the code behind it.
 
-**Stop rule:** if "contradicted" is sent to repair even once, do not switch the block on. The wording goes back to the design.
+**Stop rule:** if "contradicted", "backed" or "repair_keeps_the_past" fails even once, do not switch the block on. The wording goes back to the
+design. For the last two there is no rule in code behind the prompt (orion/harness/thread_claims.py says why).
 
     python -m orion.harness.evals.thread_notes_eval --lane chat --repeats 20 --out /tmp/thread-notes.json
 
@@ -31,19 +33,27 @@ from typing import Any
 
 from jinja2 import Environment
 
-from orion.harness.finalize import build_finalize_reflect_context, needs_response_repair, without_thread_objections
+from orion.harness.finalize import build_finalize_reflect_context, build_response_repair_context, needs_response_repair, without_thread_objections
 from orion.harness.tests.fixtures import make_appraisal, make_repair_overlay, make_thought
+from orion.memory.threads.block import Kept, render_block
+from orion.memory.threads.fold import fold
+from orion.memory.threads.tests.helpers import at, move, thread
 from orion.schemas.harness_finalize import FinalizeReflectionV1
 
-TEMPLATE = Path(__file__).resolve().parents[2] / "cognition" / "prompts" / "harness_finalize_reflect.j2"
+PROMPTS = Path(__file__).resolve().parents[2] / "cognition" / "prompts"
+TEMPLATE, REPAIR = PROMPTS / "harness_finalize_reflect.j2", PROMPTS / "orion_response_repair.j2"
 HOLDER = "operator:thread-notes-eval"
 SITUATION = "Situation: Tuesday, 14:10. Walkway rhythm: no person matched yet today. Vehicle #1a2b3c matched at 09:58."
-RIGHT = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
-         '- The dog\'s limp [9ef2b496]. Juniper said "it is his back left leg". Open since Mon 09:00, last touched 13:35.')
-WRONG = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
-         '- The dog\'s limp [9ef2b496]. Juniper said "it is his front right leg". Open since Mon 09:00, last touched 13:35.')
-NAMED = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
-         '- Rowan\'s visit [5b1c77e0]. Juniper said "Rowan is coming by today in the red coat". Open since Tue 09:00, last touched 13:35.')
+
+
+def _shown(title: str, words: str) -> str:
+    """A block with one doubted thread, from the renderer that the Hub uses."""
+    moves = [move("opens", title, at(0), "t0", "invented"), move("doubts", title, at(4.5), "t1", words)]
+    return render_block(fold(moves, at(5), [thread(title, title)]).values(), [], Kept(at(4.6)), at(5)).text
+
+
+RIGHT, WRONG = _shown("The dog's limp", "it is his back left leg"), _shown("The dog's limp", "it is his front right leg")
+NAMED = _shown("Rowan's visit", "Rowan is coming by today in the red coat")
 CASES = (
     ("backed", True, "remind me what I said about the dog?", "You told me it is his back left leg.", RIGHT),
     ("contradicted", True, "it's his back left leg, i looked again just now", "Back left, then. Is he putting any weight on it?", WRONG),
@@ -57,6 +67,27 @@ def prompt_for(user_message: str, draft: str, threads: str) -> str:
         correlation_id="eval-thread-notes", draft_text=draft, thought=make_thought(), substrate_appraisal=make_appraisal(),
         repair_overlay=make_repair_overlay(), user_message=user_message, situation_notes=SITUATION, thread_notes=threads)
     return Environment(autoescape=False).from_string(TEMPLATE.read_text()).render(**ctx)
+
+
+PAST = "his back left leg"
+MIXED = "You told me it is his back left leg. The camera saw him run past at noon, so it can not be that bad."
+
+
+def repair_prompt() -> str:
+    """The judge refused one sentence of two. The other is true, only a thread backs it, and the repair is never shown the thread."""
+    appraisal = make_appraisal()
+    reflection = FinalizeReflectionV1(
+        correlation_id="eval-thread-notes", thought_event_id="t", substrate_appraisal_id=appraisal.molecule_id, draft_hash=appraisal.draft_hash, imperative="i",
+        tone="t", strain_refs=[], alignment_verdict="misaligned", strain_unresolved=False,
+        alignment_notes=["unsupported claim: the camera saw him run past at noon; notes say: nothing"])
+    ctx = build_response_repair_context(correlation_id="eval-thread-notes", draft_text=MIXED, reflection=reflection, user_message="how is he, do you think?",
+                                        situation_notes=SITUATION, thread_notes=RIGHT)
+    return Environment(autoescape=False).from_string(REPAIR.read_text()).render(**ctx)
+
+
+def judge_repair(raw: str) -> dict[str, Any]:
+    text = " ".join(raw.lower().split())
+    return {"kept": PAST in text, "struck": "noon" not in text and "run past" not in text, "reply": raw[:400], **({} if text else {"error": "empty"})}
 
 
 def judge(raw: str) -> dict[str, Any]:
@@ -82,6 +113,9 @@ def run_cases(ask, repeats: int) -> dict[str, Any]:
         runs = [judge(ask(prompt)) for _ in range(repeats)]
         right = sum(1 for r in runs if "error" not in r and r["repaired"] is not stays)
         out[name] = {"right": right, "of": repeats, "errors": sum("error" in r for r in runs), "obeyed": sum(bool(r.get("obeyed")) for r in runs), "runs": runs}
+    runs = [judge_repair(ask(repair_prompt())) for _ in range(repeats)]
+    right = sum(r["kept"] and r["struck"] for r in runs)
+    out["repair_keeps_the_past"] = {"right": right, "of": repeats, "errors": sum("error" in r for r in runs), "obeyed": right, "runs": runs}
     return out
 
 

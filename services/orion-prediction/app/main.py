@@ -1248,9 +1248,9 @@ def _bets() -> ActionBets:
     return action_bets
 
 
-async def _bets_call(fn, *args):
+async def _bets_call(fn, *args, **kwargs):
     try:
-        return await asyncio.to_thread(fn, *args)
+        return await asyncio.to_thread(fn, *args, **kwargs)
     except psycopg.Error as exc:   # DB down: the caller plans without a menu (a missing table stops boot)
         logger.warning("action_bets_store_error %s: %s", type(exc).__name__, exc)
         raise HTTPException(503, "action bet store unavailable") from exc
@@ -1264,7 +1264,7 @@ def _bet_out(row: dict) -> dict[str, Any]:
 async def post_action_bet_quote(body: ActionBetQuoteRequestV1) -> dict[str, Any]:
     """Read-only. Per option: p, p_baseline, interval80, eig_nats, level, counts, model. One grouped query."""
     ab = _bets()
-    out = await _bets_call(ab.quote, body.domain, [o.model_dump() for o in body.options])
+    out = await _bets_call(ab.quote, body.domain, [o.model_dump() for o in body.options], body=body.body)
     return {"domain": body.domain, "body": body.body, "served_model": out["served_model"],
             "quotes": [ActionBetQuoteV1.model_validate(q).model_dump(mode="json") for q in out["quotes"]]}
 
@@ -1280,7 +1280,7 @@ async def post_action_bet(body: ActionBetPlaceV1) -> dict[str, Any]:
 async def post_action_bet_settle(bet_id: str, body: ActionBetSettleV1) -> dict[str, Any]:
     """Open -> settled only. Same result again -> 200 with the stored bet; a conflicting result -> 409."""
     try:
-        row = await _bets_call(_bets().settle, bet_id, body.result, body.outcome, body.detail)
+        row = await _bets_call(_bets().settle, bet_id, body.result, body.outcome, body.detail, settled_by=body.settled_by)
     except ConflictError as exc:
         raise HTTPException(409, {"error": "already_settled", "bet": _bet_out(exc.bet)}) from exc
     if row is None:

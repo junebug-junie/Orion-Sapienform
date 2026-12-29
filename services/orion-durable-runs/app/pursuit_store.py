@@ -87,8 +87,14 @@ MOMENT_COLS = ("moment_id, pursuit_id, turn_no, verdict, said_by, because, turn_
                "next_kind, wake_at, wait_ref, held_by, held_sec, ran, outside_sources, second_hand, left_refs, act_id, at")
 MOMENT_COLS_BASE_M = ", ".join(f"m.{c.strip()}" for c in MOMENT_COLS_BASE.split(","))
 MOMENT_COLS_M = ", ".join(f"m.{c.strip()}" for c in MOMENT_COLS.split(","))
-STEP_COLS = ("step_id, pursuit_id, turn_no, turn_id, kind, words, because, expected, result, refs, "
+STEP_COLS_BASE = ("step_id, pursuit_id, turn_no, turn_id, kind, words, because, expected, result, refs, "
+                  "act_id, closes_step_id, closed_as, at")
+STEP_COLS = ("step_id, pursuit_id, turn_no, turn_id, kind, words, because, expected, result, way_ref, outcome, refs, "
              "act_id, closes_step_id, closed_as, at")
+STEP_WAYS_COLS_SQL = """
+SELECT count(*) AS n FROM information_schema.columns
+WHERE table_name = 'orion_pursuit_step' AND column_name IN ('way_ref', 'outcome')
+"""
 MISSING_ACTS_SQL_BASE = f"""
 SELECT {MOMENT_COLS_BASE_M}, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
 WHERE m.act_id IS NOT NULL AND m.at < %(before)s AND m.at > %(after)s
@@ -158,6 +164,7 @@ class Pursuits:
         self.last_error: Optional[str] = None
         self.last_sweep_at: Optional[datetime] = None
         self._has_second_hand: bool = False
+        self._has_step_ways: bool = False
 
     async def _supports_second_hand(self, conn: Any) -> bool:
         """True once manual_migration_orion_pursuit_second_hand_v1 has added both columns (cached once True)."""
@@ -167,6 +174,15 @@ class Pursuits:
         if rows and int(rows[0].get("n") or 0) >= 2:
             self._has_second_hand = True
         return self._has_second_hand
+
+    async def _supports_step_ways(self, conn: Any) -> bool:
+        """True once manual_migration_orion_pursuit_step_ways_v1 has added way_ref and outcome (cached once True)."""
+        if self._has_step_ways:
+            return True
+        rows = await _rows(conn, STEP_WAYS_COLS_SQL)
+        if rows and int(rows[0].get("n") or 0) >= 2:
+            self._has_step_ways = True
+        return self._has_step_ways
 
     # --- choices -----------------------------------------------------------------------------------------------------
 
@@ -307,7 +323,7 @@ class Pursuits:
         for s in steps:
             if (s.turn_no, s.kind, s.words, s.because, s.expected, s.result, s.refs, s.act_id, s.closes_step_id) == (
                     p.turn_no, req.kind, req.words, req.because, req.expected, req.result, req.refs, req.act_id, req.closes_step_id):
-                return self._stored(p, "That step is already on the trail.", step_id=s.step_id)
+                return self._stored(p, "That step is already on the trail.", step_id=s.step_id, way_ref=s.way_ref)
         if req.kind == "ask" and (asked := open_question(steps)):
             raise Refused(f"your question {asked.step_id} to Juniper is not answered yet. A silence is not followed up")
         await self._check_close(conn, req, steps)
@@ -317,12 +333,19 @@ class Pursuits:
             status, why = await (self._look_promise(conn, ref) if ref.startswith(f"{PROMISE_KIND}:") else self._look(conn, ref, pursuit_id=p.pursuit_id))
             if status == "gone":
                 raise Refused(f"not on record: {why}. A record can take a few seconds to land")
+        has_step_ways = await self._supports_step_ways(conn)
+        if not has_step_ways and (req.way_ref is not None or req.outcome is not None):
+            raise Refused("orion_pursuit_step does not have way_ref/outcome yet. Nothing was stored")
         if req.kind == "broke_my_rule":
             p = await self._set(conn, p, **self._own_number(p, turn, now), broke_my_rule=True)
         s = OrionPursuitStepV1(step_id=f"pstep_{uuid.uuid4().hex[:12]}", pursuit_id=p.pursuit_id, turn_no=p.turn_no, at=now,
                                **req.model_dump(exclude={"pursuit_id"}))
-        await conn.execute(_insert("orion_pursuit_step", row := s.model_dump(mode="python")), row)
-        return self._stored(p, f"On the trail: {s.kind} {s.step_id}.", step_id=s.step_id)
+        row = s.model_dump(mode="python")
+        if not has_step_ways:
+            row.pop("way_ref", None)
+            row.pop("outcome", None)
+        await conn.execute(_insert("orion_pursuit_step", row), row)
+        return self._stored(p, f"On the trail: {s.kind} {s.step_id}.", step_id=s.step_id, way_ref=s.way_ref)
 
     async def _check_close(self, conn: Any, req: PursuitStepRequestV1, steps: Sequence[OrionPursuitStepV1]) -> None:
         if not req.closes_step_id:
@@ -541,8 +564,9 @@ class Pursuits:
             conn, f"SELECT {cols} FROM orion_pursuit_moment WHERE pursuit_id = %(p)s ORDER BY at, moment_id", p=pursuit_id)]
 
     async def _steps(self, conn: Any, pursuit_id: str) -> list[OrionPursuitStepV1]:
+        cols = STEP_COLS if await self._supports_step_ways(conn) else STEP_COLS_BASE
         return [OrionPursuitStepV1.model_validate(r) for r in await _rows(
-            conn, f"SELECT {STEP_COLS} FROM orion_pursuit_step WHERE pursuit_id = %(p)s ORDER BY at, step_id", p=pursuit_id)]
+            conn, f"SELECT {cols} FROM orion_pursuit_step WHERE pursuit_id = %(p)s ORDER BY at, step_id", p=pursuit_id)]
 
     @staticmethod
     def _refuse_ended(p: OrionPursuitV1) -> None:

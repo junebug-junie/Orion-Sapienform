@@ -337,11 +337,11 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # A version of the standing picture is dated when its run read the events, and stored after its wait for a model seat.
 # An integration measure is ordered by when its row was stored: a run that finished while the database was away stores later.
 # A told name is ordered by when its turn's own record was stored: only that shows a model read the brief. A name correction that was
-# taken back moves to that time.
+# taken back moves to that time, and so does what Juniper said about a "Who is this?" card.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
                                 "embodied_action", "embodied_body_event", "embodied_roam",
                                 "body_change_review", "exploration_finding", "integration_measure", "choice_sitting",
-                                "name_told", "name_correction",
+                                "name_told", "name_correction", "who_told",
                                 "understanding_version"})
 
 

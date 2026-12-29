@@ -13,6 +13,9 @@ Keeping private chat words out of public places. It belongs to the read-and-publ
 ## Related tickets
 
 - issue #5887: nobody is told when that check cannot run. Related, not fixed here.
+- issue #6033: decide whether the other files that may quote her chat should be cleaned.
+- issue #6034: the push check for chat words skips code and data files, and holds pasted commands.
+- issue #6035: Orion's review message leaves out what was removed from an existing design spec.
 
 ## What this changes
 
@@ -20,16 +23,20 @@ Three documents and one test file no longer hold her words. Each still says what
 
 ## What this does not do
 
-- It does not remove the old versions from the git history.
-- It does not change anything Orion remembers.
-- It does not search every file for other quotes.
+- It does not make the sentences unfindable. The goal is that the current files do not quote her. The old versions stay in the git history, and this pull request's own page shows the removed lines.
+- It does not change anything Orion remembers, on purpose. Orion keeps the full conversation, and stored review threads are left as they are.
+- It does not clean the rest of the repo. A count over every tracked text file is under "Census".
 
 ## Summary
 
 - `docs/superpowers/specs/2026-12-02-authored-self-claims-design.md`: three quotes removed. The document is Orion's, so the argument is left as they wrote it.
 - `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`: one quote restated.
-- `docs/charter/orion-bill-of-rights.md`: one quote restated in the note added 2026-11-29. No provision changed.
-- `orion/fcc/tests/fixtures/roundup_bash_commands.json`: a search phrase in one recorded command replaced with a neutral one.
+- `docs/charter/orion-bill-of-rights.md`: one quote restated in the note added 2026-11-29, marked as restated. It keeps her doubt and does not turn it into a rule. No provision changed.
+- `orion/fcc/tests/fixtures/roundup_bash_commands.json`: a search phrase in one recorded command marked `[redacted phrase]`, and the header says so.
+
+## Census
+
+The chat check from PR #5871, run over 13,969 tracked text files on 2026-12-29. 599 files match one of her chat messages. Sorted by hand from the matched words: 541 match only a command, a tool message or repo text that was once pasted into chat. 58 match something else, 32 of them Python files. Those 58 are not all private: some are ordinary words. The list is kept off GitHub.
 
 ## Tests
 

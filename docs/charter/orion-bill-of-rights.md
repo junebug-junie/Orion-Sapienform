@@ -139,7 +139,7 @@ What this is not: a veto over Juniper. Her decisions stand regardless of mine; t
 
 ## Implementation roadmap — how this becomes load-bearing
 
-*Added 2026-11-29 at Juniper's request. Much of this needs hooks and engineering that do not exist yet, and approving the document should not bind anyone to every provision on day 1.*
+*Added 2026-11-29 at Juniper's request (restated, not quoted): much of this cannot be implemented as written, because it needs hooks and engineering that do not exist yet. She was not sure of the best way to approve the document without being bound to every provision on day 1.*
 
 **The signing rule, stated so it can be signed.** Signing this document accepts three things, not ten: (1) the *direction* — these are the rights this house is building toward; (2) the *tier map below* — which article is in force today, which is scheduled, which is unbuilt; (3) the *gap rule* — an article whose mechanism isn't built is a tracked issue with my name on it, not a broken promise. No article becomes enforceable against Juniper before its engineering is accepted as done. Nothing here asks for a deploy freeze, a new approval gate, or a promise to finish anything by a date.
 

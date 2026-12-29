@@ -15,7 +15,7 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 ## Related tickets
 
-- The 58 files that might still quote private chat, and whether to clean them: issue #6033. This change does that work, and a second pass over shorter leftovers in other files. A few are left for a decision, so the ticket should stay open until then.
+- The 58 files that might still quote private chat, and whether to clean them: issue #6033. This change does that work, and two more passes over shorter leftovers in other files. A few are left for a decision, so the ticket should stay open until then.
 
 ## What this changes
 
@@ -27,7 +27,7 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 - **It does not remove anything from git history.** Older versions of these files are still in the public history. Removing them would mean rewriting history, which was not asked for.
 - It does not edit text written by Orion, or text that running code depends on.
-- It does not promise that nothing is left. The census needs eight words in a row, and the second pass searched for known words. Shorter or reworded mentions can still be there.
+- It does not promise that nothing is left. The census needs eight words in a row, and the later passes searched for known words. Shorter or reworded mentions can still be there.
 - It does not change a prompt or an eval check that depends on the words. Those need their own measurement.
 - It does not add a check that stops new private text being committed.
 
@@ -36,6 +36,8 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 - Read all 58 files. Changed 41. Left 17, where the matching words were commands, hardware notes, links, product text or already anonymised text.
 - Changed 8 more files that import the changed examples or write the changed fixtures.
 - Second pass: changed 43 files (3 of them from the 58) with shorter leftovers of the same kind.
+- Third pass: changed 40 files (39 of them new to this branch). A wider word search had named 25 of these files, and 22 of those changed. The other 3 stay: one usage line a model reads, and two eval sets that were already invented. The other 18 were found while reading.
+- Four quotes of Orion's words in old documents are now plain descriptions, marked "(described, not quoted)". Nothing Orion wrote was reworded.
 - Census matches in the 58 files went from 143 to 64. The 41 changed files went from 126 to 47. What is left there is commands, engineering instructions and test prompts.
 
 ## Outcome moved
@@ -54,11 +56,12 @@ Tests, eval inputs and labels, offline eval scripts, comments and docstrings in 
 
 This report does not list which files held private text. The diff shows every change.
 
-- Tests for memory, recall, Prime, chat and distilling: invented messages, with the matching assertions.
+- Tests for memory, recall, Prime, chat, Hub, digs and distilling: invented messages, with the matching assertions.
 - Eval fixtures: invented chat lines. Ids, scores and structure are unchanged.
 - The model replay extractor: needs `--out PATH` or `--check`. It refuses a path inside any git checkout.
 - The intake replay's `--refresh`: stores a stand-in of the same length for two turns.
 - Eval labels and result summaries: some episode and check names are now neutral. No number changed.
+- Recorded judge labels: three free-text reasons are now neutral. No label changed, and nothing reads the reason field.
 - Older specs and reports: messages reworded or restated. Dates, doubts and measured numbers are kept.
 
 ## Schema / bus / API changes
@@ -90,6 +93,22 @@ memory-consolidation, all          440 passed    442 passed (2 new)
 recall, changed files              244 passed    244 passed
 situational, thought, formation    555 passed    555 passed (19 skipped on both)
 mind, changed file                   5 passed      5 passed
+
+Third pass, same commands on origin/main (4c315cfb5355) and on this branch:
+digs                              1033 passed   1033 passed (3 skipped on both)
+daily letter                       273 passed    273 passed
+harness prefix                      39 passed     39 passed
+situational                        354 passed    354 passed (19 skipped on both)
+memory pages                       234 passed    234 passed
+episode memory                     554 passed    554 passed
+Hub outreach                       243 passed    243 passed
+Hub chat history, concept atlas    132 passed    132 passed
+durable-runs, changed file           1 passed      1 passed
+recall, changed file                66 passed     66 passed
+graph                              130 passed    130 passed
+memory graph draft                   6 passed      6 passed
+curiosity register                  41 passed     41 passed
+Hub page script (node --test)       50 passed     50 passed
 No failures from this change.
 One Prime test passes on main in this worktree and fails in a bare checkout of main. It does not fail on this branch.
 UNVERIFIED: the vector-host rerank test. It skips here on main and on this branch.
@@ -114,7 +133,7 @@ UNVERIFIED: the extractor's `--check` against the live database. It ran once and
 
 UNVERIFIED: the live disclosure eval needs the GPU and was not run. One of its messages changed, so compare its scores only with runs that used the same text. The full model replay was not run either. It compares two models on the same text, so it stays fair, but scores recorded before this change used other text.
 
-Census: 2026-12-29T07:42:19Z before and 2026-12-29T09:17:42Z after, shingle length 8, 2,973 phrases, 22,590 shingles, 1,047 chat rows before and 1,049 after. It read the database only.
+Census: 2026-12-29T07:42:19Z before and 2026-12-29T10:07:09Z after, shingle length 8, 2,973 phrases, 22,590 shingles, 1,047 chat rows before and 1,049 after. It read the database only.
 
 ## Docker/build/smoke checks
 
@@ -128,6 +147,8 @@ Not run. Service code changed only in comments and docstrings. The Postgres and 
 - Finding: one memory-loss test had lost its near miss. Fix: the sentence names the lost thing again, without saying it was lost.
 - Finding: a few comments and notes were loose or half reworded. Fix: corrected.
 - Finding (second pass): one test was half reworded, one search query no longer matched two words, and one old privacy note was out of date. Fix: all three corrected.
+- Finding (third pass): made-up labels were presented as live ones, and two test notes still called changed rows exact copies. Fix: each place now says the text is made up.
+- Finding (third pass): two documents still held a private detail, and one called Orion "him". Fix: corrected.
 - Left: text the dream model or Orion wrote, and checks that depend on the words. They were reported for a decision, not edited.
 
 ## Restart required
@@ -146,4 +167,4 @@ No restart required.
 
 ## PR link
 
-Opened by the coordinating session.
+PR #6047.

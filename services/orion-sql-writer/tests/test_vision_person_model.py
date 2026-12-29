@@ -1973,3 +1973,142 @@ def test_load_crop_clues_counts_a_kind_only_on_cameras_that_box_it(pg) -> None:
     assert got["w-p"][1] == {"stroller"} and got["w-p"][2] == {"stroller"}
     assert got["w-far"][1] == frozenset() and got["w-far"][2] == {"stroller"}
     assert got["d-p"][1] == {"dog"} and got["d-p"][2] == {"dog"}          # dog yes; stroller not eligible
+
+
+# --- pictures she answered by themselves, and "Who is this?" cards --------------------------------------------------------
+
+
+@pytest.fixture()
+def sitting(pg):
+    """Pictures m-0..m-3, all in a group she once named Zelda, three people in the list, and the real tables of the sitting."""
+    from sqlalchemy import text
+
+    wipe = text("TRUNCATE vision_belief_check, vision_name_correction, vision_who_card, vision_picture_answer, person CASCADE")
+    with pg.begin() as conn:
+        conn.exec_driver_sql((REPO / "services/orion-sql-db/manual_migration_sitting_pictures_v1.sql").read_text())
+        conn.execute(wipe)
+        _add_cluster(conn, "m", "Zelda", [_vec(1.0)] * 4, day=1)
+        conn.execute(text("INSERT INTO person (person_id, display_name) VALUES ('a', 'Marlow'), ('b', 'Quillon'), ('c', 'Zelda')"))
+    yield pg
+    with pg.begin() as conn:
+        conn.execute(wipe)
+
+
+def _sitting_card(conn, verdict, crops, *, card="k", said="Marlow") -> None:
+    from sqlalchemy import text
+
+    conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, crop_ids, seen_at, "
+                      "picked_at, verdict, answered_at) VALUES (:k, 's', 'belief', 'walkway', 'face', :s, false, :c, now(), now(), :v, now())"),
+                 {"k": card, "s": said, "c": crops, "v": verdict})
+
+
+def _picture_answer(conn, crop, answer, true=None, *, card="k", at=0) -> None:
+    from sqlalchemy import text
+
+    conn.execute(text("INSERT INTO vision_picture_answer (card_id, crop_id, answer, true_label, answered_at) VALUES (:k, :c, :a, :t, :at)"),
+                 {"k": card, "c": crop, "a": answer, "t": true, "at": NOW + timedelta(seconds=at)})
+
+
+def _taught(engine) -> dict:
+    """picture -> {(person, yes or no)}, from her answers in the sitting."""
+    out: dict = {}
+    with engine.begin() as conn:
+        for r in pm._visit_answer_rows(conn, {}):
+            out.setdefault(r["crop_id"], set()).add((r["person"], r["polarity"]))
+    return out
+
+
+@needs_pg
+def test_two_people_on_one_card_each_teach_their_own_pictures(sitting) -> None:
+    with sitting.begin() as conn:
+        _sitting_card(conn, "unsure", ["m-0", "m-1", "m-2", "m-3"])      # Marlow is on it, so the gate counts it neither way
+        _picture_answer(conn, "m-0", "named", "Marlow")
+        _picture_answer(conn, "m-1", "named", "Quillon")
+        _picture_answer(conn, "m-2", "stranger")
+        _picture_answer(conn, "m-3", "unsure")
+    assert _taught(sitting) == {
+        "m-0": {("Marlow", 1), ("Zelda", -1)},                           # the group's name loses too
+        "m-1": {("Quillon", 1), ("Marlow", -1), ("Zelda", -1)},
+        "m-2": {("Marlow", -1), ("Zelda", -1)}}
+    with sitting.begin() as conn:                                        # and the older album holds that, not the group's name
+        rows, _stats = pm.desired_exemplars(conn, ZONE)
+        pm.reconcile_exemplars(conn, rows, NOW)
+        album, _ = pm.load_album(conn, ZONE)
+    assert {p: sorted(c.crop_id for c in pols.get(1, [])) for p, pols in album.items()} == {
+        "Marlow": ["m-0"], "Quillon": ["m-1"], "Zelda": ["m-3"]}
+
+
+@needs_pg
+def test_a_picture_answer_beats_the_cards_verdict_only_for_that_picture(sitting) -> None:
+    from sqlalchemy import text
+
+    with sitting.begin() as conn:
+        _sitting_card(conn, "wrong", ["m-0", "m-1", "m-2"])
+        _picture_answer(conn, "m-0", "named", "Quillon")
+        _picture_answer(conn, "m-1", "unsure")
+        _sitting_card(conn, "right", ["m-0"], card="other")              # another card says all of it is Marlow
+    assert _taught(sitting) == {"m-0": {("Quillon", 1), ("Marlow", -1), ("Zelda", -1)}, "m-2": {("Marlow", -1)}}
+    with sitting.begin() as conn:                                        # her newest answer about one picture
+        _picture_answer(conn, "m-0", "named", "Marlow", card="other", at=5)
+    assert _taught(sitting)["m-0"] == {("Marlow", 1), ("Zelda", -1)}
+    with sitting.begin() as conn:                                        # taken back: a picture row left behind says nothing
+        conn.execute(text("UPDATE vision_belief_check SET verdict = NULL"))
+    assert _taught(sitting) == {}
+
+
+@needs_pg
+def test_a_typed_name_that_is_nobody_in_the_list_teaches_only_the_not(sitting) -> None:
+    from sqlalchemy import text
+
+    with sitting.begin() as conn:
+        _sitting_card(conn, "wrong", ["m-0", "m-1", "m-2"])
+        _picture_answer(conn, "m-0", "named", "mail carrier")
+        _picture_answer(conn, "m-1", "named", "Quillon (Zelda)")
+        _picture_answer(conn, "m-2", "named", "Tamsin")
+    no = {("Marlow", -1), ("Zelda", -1)}
+    assert _taught(sitting) == {"m-0": no, "m-1": no, "m-2": no}
+    with sitting.begin() as conn:
+        conn.execute(text("INSERT INTO person (person_id, display_name) VALUES ('t', 'Tamsin'), ('u', 'mail carrier')"))
+    assert _taught(sitting) == {"m-0": no, "m-1": no, "m-2": no | {("Tamsin", 1)}}, "a description is no name, person row or not"
+
+
+@needs_pg
+def test_two_names_of_one_person_are_never_a_no_for_each_other(sitting) -> None:
+    from sqlalchemy import text
+
+    with sitting.begin() as conn:
+        conn.execute(text("UPDATE person SET merged_into = 'b' WHERE person_id = 'c'"))      # Zelda is Quillon
+        _sitting_card(conn, "wrong", ["m-0"])
+        _picture_answer(conn, "m-0", "named", "Quillon")
+    assert _taught(sitting) == {"m-0": {("Quillon", 1), ("Marlow", -1)}}
+
+
+@needs_pg
+def test_a_who_card_names_its_pictures_and_no_name_was_said(sitting) -> None:
+    from sqlalchemy import text
+
+    put = text("INSERT INTO vision_who_card (card_id, sitting_id, belief_id, stream_id, why, nearest_label, crop_ids, seen_at, picked_at, answer, "
+               "true_label, answered_at) VALUES (:i, 's', :i, 'walkway', 'near_miss', 'Marlow', :c, now(), now(), :a, :t, now())")
+    with sitting.begin() as conn:
+        conn.execute(put, {"i": "w1", "c": ["m-0"], "a": "named", "t": "Quillon"})
+        conn.execute(put, {"i": "w2", "c": ["m-1"], "a": "stranger", "t": None})
+        conn.execute(put, {"i": "w3", "c": ["m-2", "m-3"], "a": "mixed", "t": None})
+        _picture_answer(conn, "m-2", "named", "Quillon", card="w3")
+    group = ("Zelda", -1)
+    assert _taught(sitting) == {"m-0": {("Quillon", 1), group}, "m-1": {group}, "m-2": {("Quillon", 1), group}}, "nearest_label was never said"
+    with sitting.begin() as conn:
+        conn.execute(text("UPDATE vision_who_card SET answer = NULL, true_label = NULL"))
+    assert _taught(sitting) == {}
+
+
+@needs_pg
+def test_the_sittings_answers_are_read_before_the_picture_tables_exist(sitting) -> None:
+    from sqlalchemy import text
+
+    with sitting.begin() as conn:
+        _sitting_card(conn, "right", ["m-0"])
+        undo = conn.begin_nested()
+        conn.execute(text("DROP TABLE vision_picture_answer, vision_who_card"))
+        got = [(r["person"], r["crop_id"], r["polarity"]) for r in pm._visit_answer_rows(conn, {})]
+        undo.rollback()
+    assert got == [("Marlow", "m-0", 1)]

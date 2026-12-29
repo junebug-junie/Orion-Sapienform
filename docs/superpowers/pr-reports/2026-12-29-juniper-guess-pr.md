@@ -147,8 +147,8 @@ Hub, full suite: 2 failed, 7926 passed, 532 skipped (the same two as on origin/m
 orion/curiosity memory privacy fcc sky_trail living_memory dig notify session_threads, and the role, registry and notify tests: 6840 passed, 10 skipped
 orion-durable-runs, full suite with its Postgres tests on: 2603 passed, 3 skipped
 Page in Firefox and WebKit (Playwright container): 10 passed
-Ready-to-pull, role gate and read-grant tests: @@RTP@@
-orion-static-gates: @@GATES@@
+Ready-to-pull, role gate and read-grant tests: 113 passed
+orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
 ```
 
 The CI job `notify-durable-messages` failed on 78ca5421f9 because its git fetch hung for ten minutes. No test ran in it.

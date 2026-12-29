@@ -1,5 +1,7 @@
 # Conversation threads, part 2: Orion sees them, can put them right, and somebody is told when they stop
 
+**Do not merge before the tables and Orion's read grant are live (see "Before the MERGE").**
+
 **Draft, stacked on PR #6036 (`feat/threads-keeper`). Nothing here is live. Nothing goes live until Juniper has read three real days on a private page.**
 
 ## Why this exists
@@ -132,9 +134,9 @@ No image was built. The SQL ran against throw-away Postgres 15 with the real mig
 - The order of the deploy was not written down. Fixed below and in both READMEs.
 - Joins were followed one step only, rows with no turn id were counted, and a helper could write `python dig/__main__.py recollect fix`. All fixed, each with a test.
 
-## Before the deploy: the read grant (plan, task 8)
+## Before the MERGE: the tables and the read grant (plan, task 8)
 
-By hand, after the merge, with the keeper still off:
+**Do not merge this until PR #6036 is merged and pulled and steps 1 to 5 have passed.** The governor's Orion checkout follows main, so the guard in this pull request is live from the merge, before any container is rebuilt. If it cannot read the thread tables then, it refuses every post of Orion's that leaves the house. The migration and the grant file come with PR #6036. By hand, with the keeper still off:
 
 1. Apply `services/orion-sql-db/manual_migration_chat_threads_v1.sql`. This is a live write and needs Juniper's yes.
 2. Apply the service grants from the registry: orion_hub, orion_sql_writer, orion_durable_runs, orion_memory_consolidation, orion_thought.
@@ -165,4 +167,4 @@ Then look for proof: a receipt on a live turn and on a durable turn, `GET /chat-
 
 ## PR link
 
-Not opened. The main session opens it as a draft.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6037

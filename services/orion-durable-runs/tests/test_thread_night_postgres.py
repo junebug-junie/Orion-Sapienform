@@ -440,6 +440,7 @@ def test_the_threads_refused_last_night_go_last():
     ({"claimed_at": -20, "shown_at": -3}, None, False),
     ({"claimed_at": -20, "closed_at": -3}, None, False),
     ({"claimed_at": -20, "unanswered_at": -3}, None, False),
+    ({"claimed_at": -20, "saved": 0}, None, False),                       # she closed the page: the reply is saved, and nobody was shown it
     ({"claimed_at": -121}, None, False),                                  # stuck: it must not stop every night
     (None, ("chat.orion_turn", None, -5), True),
     (None, ("chat.orion_turn", "completed", -5), False),
@@ -454,6 +455,9 @@ def test_when_a_chat_turn_of_hers_is_open(path, run, live):
     async def body(pool):
         assert not await store.chat_live(pool, NIGHT)
         async with pool.connection() as conn:
+            if path and "saved" in path:
+                path.pop("saved")
+                await conn.execute("INSERT INTO chat_history_log VALUES ('t', 't', 'hub_ws', 's', NULL, '{}', 'invented', 'invented', %s)", (NIGHT.replace(tzinfo=None),))
             if path:
                 await conn.execute(f"INSERT INTO chat_turn_path (chat_correlation_id, {', '.join(path)}) VALUES ('t', {', '.join(['%s'] * len(path))})",
                                    [NIGHT + timedelta(minutes=m) for m in path.values()])
@@ -521,17 +525,28 @@ def test_one_command_checks_a_night_and_finds_a_cut_cause_that_came_back():
         assert good["failed"] == [] and good["night"]["outcome"] == "done" and good["night"]["told"] == 2
         assert good["run"] == {"runs": [{"run_id": "thread-night-2026-03-02", "ended": "completed", "wall_clock_sec": 720}], "gpu_holds": 1, "gpu_held_sec": 660, "calls": 3,
                                "call_sec": 60, "longest_call_sec": 30.0}
-        assert (good["cuts"]["cut_causes"], good["cuts"]["tellings_shown_now"], good["recall"]["threads_shown"], good["recall"]["could_not_be_made_again"]) == (1, 2, 1, [])
+        assert (good["cuts"]["cut_causes"], good["cuts"]["tellings_shown_now"], good["recall"]["threads_shown"], good["look_at"]) == (1, 2, 1, [])
         printed = json.dumps(good)
         assert not any(w in printed.lower() for w in ("oven", "limps", "bread was"))
 
-        # An answer that slipped past the check of the night: the command has to see it by itself.
+        # An answer that slipped past the check of the night. Nobody would be shown it now, and it is wrong all the same. Recall did show it.
         await rows(pool, """UPDATE chat_thread_telling SET story = jsonb_set(story, '{0,text}', '"The oven ran hot and the bread was late."') WHERE thread_id = %s RETURNING 1""", (tid("bread"),))
         bad = await checked()
-        assert bad["cuts"]["older_tellings_that_say_one_and_are_not_shown"] == 1 and bad["cuts"]["shown_tellings_that_say_a_cut_cause"] == []      # and nobody is shown it
-        tool.current = lambda state, tellings, *a, **kw: type("C", (), {"telling": (tellings.get(state.thread_id) or [None])[-1]})      # were it shown
-        assert (await checked())["failed"] == ["shown_tellings_that_say_a_cut_cause"]
+        assert bad["failed"] == ["tellings_of_this_night_that_say_a_cut_cause", "recall_showed_a_cut_cause"]
+        assert bad["cuts"]["older_tellings_that_say_one_and_are_not_shown"] == 1 and bad["recall"]["shown_that_say_a_cut_cause"] == [f"turn:chat_thread:{tid('bread')}:v1"]
+        await rows(pool, "UPDATE recall_telemetry SET lived_trace = replace(lived_trace::text, ':v1', ':v7')::jsonb RETURNING 1")
+        assert "what_recall_showed_could_not_be_found_again" in (await checked())["failed"]
+        await rows(pool, "UPDATE recall_telemetry SET lived_trace = replace(lived_trace::text, ':v7', '')::jsonb RETURNING 1")      # what is left after a fix: people's own words
+        assert (await checked())["failed"] == ["tellings_of_this_night_that_say_a_cut_cause"]
         await rows(pool, "INSERT INTO temporal_self_event VALUES ('e', 'thread_night', '2026-03-02') RETURNING 1")
         await rows(pool, "UPDATE chat_thread_night SET turns_read = 0 RETURNING 1")
         assert "an_experience_of_a_night_that_read_nothing" in (await checked())["failed"]
+        week = await asyncio.to_thread(tool.check, fetch, DAY, NIGHT + timedelta(days=9))
+        assert week["run"]["calls"] == 3      # still in the table here. When the pool has forgotten them it says so, and not 0:
+        await rows(pool, "DELETE FROM gpu_pool_leases RETURNING 1")
+        assert "not kept any more" in (await asyncio.to_thread(tool.check, fetch, DAY, NIGHT + timedelta(days=9)))["run"]["calls"]
+
+        # Another thread that names both parts: only a reader can tell.
+        await rows(pool, """UPDATE chat_thread_telling SET gist = 'The oven ran hot and the bread was late.' WHERE thread_id = %s RETURNING 1""", (tid("dog"),))
+        assert (await checked())["look_at"] == [f"{tid('dog')}:v1"]
     with_tables(body)

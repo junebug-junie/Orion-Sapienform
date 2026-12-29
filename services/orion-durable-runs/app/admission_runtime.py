@@ -1967,9 +1967,10 @@ class AdmissionRuntime:
                             and self.now() < datetime.fromisoformat(state["retry_at"]):
                         return
                     resume = Command(resume=True)
-                    if snap.next != ("image_wait",) and not _economy_held(state):
+                    if snap.next != ("image_wait",) and not _economy_held(state) and not state.get("gave_way_since"):
                         # A child poll is not a lifecycle fact; neither is an economy re-bid (its
-                        # run.economy_held / run.economy_admitted events are the record).
+                        # run.economy_held / run.economy_admitted events are the record), nor the look each
+                        # minute whether the chat turn that a thread night gave way to is over.
                         await self.event(state, "run.resumed", {"node": snap.next[0]})
                 # Record a durable resume trace (issue #5335) whenever an admitted run resumes from a
                 # saved checkpoint after a restart/crash (killed mid-step with a lease, killed between

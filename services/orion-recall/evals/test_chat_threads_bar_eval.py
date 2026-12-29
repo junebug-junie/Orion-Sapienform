@@ -78,3 +78,9 @@ def test_the_trace_gives_the_same_figures_and_a_joined_thread_counts_as_the_one_
     trace = [{"corr_id": "back", "scored": [{"id": f"chat_thread:{tid('bread')}:v1", "fit": 0.9}]}]
     got = bar.run(_tables([], moves, trace), 14, START + timedelta(days=3), from_telemetry=True)
     assert got["bars"][0]["right"] == 1 and got["from"] == "telemetry"
+
+
+def test_two_threads_that_were_joined_later_count_once():
+    placed = {f"t{n}": {"a"} for n in range(12)}
+    got = bar.figures([(t, [("a", 0.6), ("b", 0.5)]) for t in placed], placed, {"b": "a"})
+    assert (got["bars"][0]["right"], got["take"]) == (12, None)

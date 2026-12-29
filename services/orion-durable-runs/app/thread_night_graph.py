@@ -101,7 +101,7 @@ class ThreadNightState(TypedDict, total=False):
     calls: int                          # answered, over the whole night
     work_started_at: str | None
     gave_way_since: str | None          # it holds no seat, because a chat turn is open
-    gave_way_sec: float                 # given away over the whole night
+    gave_way_sec: float                 # given away since its first call
     late: bool
     saved: dict[str, Any] | None
 
@@ -328,9 +328,8 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
                 return ended(why)
             if await chat_is_open(state):
                 released = await admission.release(state, "gave_way_to_chat")
-                return {**released, "status": "retrying", "retry_node": None, "gave_way_since": state.get("gave_way_since") or now.isoformat(), "retry_at": (now + GIVE_WAY).isoformat()}
-            away = (now - datetime.fromisoformat(state["gave_way_since"])).total_seconds() if state.get("gave_way_since") and state.get("work_started_at") else 0.0
-            begun = {"work_started_at": state.get("work_started_at") or now.isoformat(), "gave_way_since": None, "gave_way_sec": float(state.get("gave_way_sec") or 0) + away}
+                return {**released, "status": "retrying", "retry_node": None, "gave_way_since": now.isoformat(), "retry_at": (now + GIVE_WAY).isoformat()}
+            begun = {"work_started_at": state.get("work_started_at") or now.isoformat()}
             try:
                 result = await admission.execute({**state, "node_timeout_sec": brief.timeout_sec + CALL_MARGIN_SEC}, op)
                 return {**result, **begun, "calls": int(state.get("calls") or 0) + 1, "tries": 0, "status": "running", "last_error": None}
@@ -365,9 +364,11 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
 
         if admission.now() < datetime.fromisoformat(state["retry_at"]):
             interrupt({"reason": "retrying", "until": state["retry_at"]})
-        if state.get("gave_way_since") and time_is_up(state, admission.now()) is None and await chat_is_open(dict(state)):
-            return {"status": "retrying", "retry_at": (admission.now() + GIVE_WAY).isoformat()}      # no seat is asked for while the turn goes on
-        return {"status": "waiting_resource"}
+        now, since = admission.now(), state.get("gave_way_since")
+        if time_is_up(state, now) is None and await chat_is_open(dict(state)):      # after a failed call too: no seat is asked for while a turn goes on
+            return {"status": "retrying", "gave_way_since": since or now.isoformat(), "retry_at": (now + GIVE_WAY).isoformat()}
+        away = (now - datetime.fromisoformat(since)).total_seconds() if since and state.get("work_started_at") else 0.0
+        return {"status": "waiting_resource", "gave_way_since": None, "gave_way_sec": float(state.get("gave_way_sec") or 0) + away}
 
     def out_of_time(state: dict) -> bool:
         return bool(state.get("work_started_at")) and time_is_up(state, admission.now()) is not None

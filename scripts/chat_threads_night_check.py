@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Check one night of the conversation threads with one command. Reads the database read only, asks no model, prints counts and ids and never a word.
 
-    PYTHONPATH=. python3 scripts/chat_threads_night_check.py 2027-01-05
+    PYTHONPATH=. venv/bin/python scripts/chat_threads_night_check.py 2027-01-05
 
 The day is the Denver day the night looked back over. Exit 0: every check held. 1: one did not, and ``failed`` names it. 2: it could not be read.
+3: nothing failed, but ``look_at`` names a telling of another thread that says both parts of a cut cause, and only a reader can tell if that is wrong.
 
     night        the day's row: outcome and counts, and why things were refused
     run          wall clock, calls and seconds of the GPU, from the pool's own record
-    cuts         every cause Orion cut, looked for in every telling that is shown, sentence by sentence, and in the title of every thread, also
-                 of the threads the night did not touch
-    recall       each thread recall showed since the night, made again as it stood at that turn, and looked through for a cut cause
+    cuts         every cause Orion cut, looked for sentence by sentence in each telling this night wrote, in every telling that is shown, and in the
+                 title of every thread, also of the threads the night did not touch
+    recall       the very telling recall showed at each turn since the night, looked through for the causes that were cut by then
     experience   whether Orion's timeline holds this night. It must not when no message was read
+
+What it can not see: a cause said in a way that code does not know, such as over two sentences. What is shown went through the same rule before, so
+those two checks prove that the rule ran everywhere. That a cut cause is gone in meaning, a person has to read.
 """
 
 from __future__ import annotations
@@ -27,8 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.memory.threads.checks import cut_pairs, says_both, sentences
 from orion.memory.threads.fold import fold
-from orion.memory.threads.retell import current, cuts_of, says_a_cut_cause, tellings_of, title_of
-from orion.memory.threads.shown import HEADER, MAX_CHARS, card, known
+from orion.memory.threads.retell import current, cuts_of, family, says_a_cut_cause, tellings_of, title_of
 from orion.memory.threads.source import Fetch, host_fetch
 from orion.schemas.chat_thread import ChatThreadV1, ThreadMoveV1, ThreadTellingV1
 
@@ -49,6 +52,11 @@ SELECT corr_id, created_at, lived_trace->'threads'->'shown' AS shown FROM recall
 WHERE created_at > '{since}' AND jsonb_typeof(lived_trace->'threads'->'shown') = 'array' AND jsonb_array_length(lived_trace->'threads'->'shown') > 0
 ORDER BY created_at
 """
+
+
+BEFORE_THE_NIGHT = timedelta(hours=2)      # a cut saved while the night ran can be missed by it. The next night tells that thread again
+A_TURN = timedelta(seconds=30)             # recall reads the threads, and its own row is written a little later
+POOL_KEEPS = timedelta(days=7)
 
 
 def _at(value: Any) -> datetime:
@@ -85,12 +93,12 @@ def cut_figures(tables: Tables, now: datetime) -> dict[str, Any]:
         for t in tellings_of(state, tables.tellings):
             told += 1
             parts = [t.title, *sentences(t.gist), *(x.text for x in t.story)]
-            both = any(says_both(p, c) for p in parts for c in mine.here)
-            if shown is None or t.version != shown.version or t.thread_id != shown.thread_id:
+            both = says_a_cut_cause(t, state, pairs, by_id)
+            if shown is None or t is not shown:
                 older += both      # told before the cut. The rows stay, and nobody is shown them as what holds
                 continue
             checked += 1
-            if both or says_a_cut_cause(t, state, pairs, by_id):
+            if both:
                 bad_tellings.append(f"{t.thread_id}:v{t.version}")
             elif any(says_both(p, c) for p in parts for c in pairs):
                 near.append(f"{t.thread_id}:v{t.version}")
@@ -99,31 +107,44 @@ def cut_figures(tables: Tables, now: datetime) -> dict[str, Any]:
             "shown_tellings_of_other_threads_that_name_both_parts": near}
 
 
+def night_figures(tables: Tables, run_ids: set[str]) -> list[str]:
+    """Tellings this night wrote that say a cause cut before it began. The night has to refuse them, so one that is only hidden is wrong too."""
+    wrote = [t for told in tables.tellings.values() for t in told if t.run_id in run_ids]
+    bad = []
+    for when in {t.created_at for t in wrote}:
+        states = fold(tables.at(when).moves, when, tables.at(when).threads)
+        before = [m for m in tables.moves if m.created_at < when - BEFORE_THE_NIGHT]
+        pairs, by_id = cut_pairs(before), {m.move_id: m for m in before}
+        bad += [f"{t.thread_id}:v{t.version}" for t in wrote if t.created_at == when for s in states.values() if t.thread_id in family(s) and says_a_cut_cause(t, s, pairs, by_id)]
+    return bad
+
+
 def recall_figures(tables: Tables, rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     shown, bad, gone, by_form = 0, [], [], Counter()
     for row in rows:
         when = _at(row["created_at"])
-        then = tables.at(when)
-        every = {one.ref: one for one in known(then.threads, then.moves, then.tellings, when)}
+        then, now = tables.at(when - A_TURN), tables.at(when)
+        states, pairs, by_id = fold(now.moves, when, now.threads), cut_pairs(then.moves), {m.move_id: m for m in then.moves}
         for item in row["shown"]:
             shown += 1
             by_form[str(item.get("form"))] += 1
-            one = every.get(str(item.get("id")))
-            if one is None:      # a fix was saved in the seconds between the reading and this row, or the rows changed
+            _, thread_id, *version = str(item.get("id")).split(":")
+            state = next((s for s in states.values() if thread_id in {str(i) for i in family(s)}), None)
+            # No version: what is left of a thread after a fix. That is people's own words, and no telling.
+            told = [t for t in tellings_of(state, now.tellings) if f"v{t.version}" in version] if state else []
+            if state is None or (version and not told):
                 gone.append(f"{row['corr_id']}:{item.get('id')}")
-                continue
-            text, _ = card(one, when, MAX_CHARS - len(HEADER) - 1)
-            if one.cuts.in_words(text):
-                bad.append(f"{row['corr_id']}:{one.ref}")
-    return {"turns_with_a_thread": len(rows), "threads_shown": shown, "by_form": dict(by_form), "shown_that_say_a_cut_cause": bad, "could_not_be_made_again": gone}
+            elif (told and says_a_cut_cause(told[-1], state, pairs, by_id)) or (not told and cuts_of(state, pairs).in_words(title_of(state, cut_pairs(now.moves)))):
+                bad.append(f"{row['corr_id']}:{item.get('id')}")
+    return {"turns_with_a_thread": len(rows), "threads_shown": shown, "by_form": dict(by_form), "shown_that_say_a_cut_cause": bad, "could_not_be_found_again": gone}
 
 
-def run_figures(runs: Sequence[dict[str, Any]], calls: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def run_figures(runs: Sequence[dict[str, Any]], calls: Sequence[dict[str, Any]], now: datetime) -> dict[str, Any]:
     seconds = sorted(float(c["seconds"]) for c in calls if c["seconds"] is not None)
     holds = {(c["holder"], str(c["held_from"])): _at(c["held_to"]) - _at(c["held_from"]) for c in calls}
-    return {"runs": [{"run_id": r["run_id"], "ended": r["terminal"], "wall_clock_sec": round((_at(r["updated_at"]) - _at(r["created_at"])).total_seconds())} for r in runs],
+    return {"runs": [{"run_id": r["run_id"], "ended": r["terminal"], "wall_clock_sec": round((_at(r["updated_at"]) - _at(r["created_at"])).total_seconds())} for r in runs]} | ({"calls": "not kept any more: the pool forgets a call after 7 days"} if not calls and runs and now - _at(runs[0]["created_at"]) > POOL_KEEPS else {
             "gpu_holds": len(holds), "gpu_held_sec": round(sum(holds.values(), timedelta()).total_seconds()), "calls": len(seconds),
-            "call_sec": round(sum(seconds)), "longest_call_sec": round(seconds[-1], 1) if seconds else None}
+            "call_sec": round(sum(seconds)), "longest_call_sec": round(seconds[-1], 1) if seconds else None})
 
 
 def check(fetch: Fetch, day: date, now: Optional[datetime] = None) -> dict[str, Any]:
@@ -136,19 +157,21 @@ def check(fetch: Fetch, day: date, now: Optional[datetime] = None) -> dict[str, 
     if night:
         out["night"] = {k: night[k] for k in ("outcome", "turns_read", "turns_skipped", "moves_added", "joins", "joins_doubted", "told", "waiting", "untold", "model")}
         out["night"] |= {"finished_at": str(night["finished_at"]), "refused": dict(Counter(_code(d["reason"]) for d in night["refused"]))}
-    out["run"] = run_figures(fetch(RUNS_SQL.format(day=day)), fetch(CALLS_SQL.format(day=day)))
-    out["cuts"] = cut_figures(tables, now)
+    runs = fetch(RUNS_SQL.format(day=day))
+    out["run"] = run_figures(runs, fetch(CALLS_SQL.format(day=day)), now)
+    out["cuts"] = {"tellings_of_this_night_that_say_a_cut_cause": night_figures(tables, {r["run_id"] for r in runs}), **cut_figures(tables, now)}
     out["recall"] = recall_figures(tables, fetch(RECALL_SQL.format(since=_at(night["finished_at"]).isoformat())) if night else [])
     events, read = len(fetch(EXPERIENCE_SQL.format(day=day))), bool(night and night["outcome"] in ("done", "partly_read") and night["turns_read"])
     out["experience"] = {"rows": events, "a_message_was_read": read}
     failed = ["no_row_for_the_day"] if not night else []
     failed += ["the_night_did_not_finish"] if night and night["outcome"] in ("failed", "not_run") else []
-    failed += [k for k in ("shown_tellings_that_say_a_cut_cause", "titles_that_say_a_cut_cause") if out["cuts"][k]]
+    failed += [k for k in ("tellings_of_this_night_that_say_a_cut_cause", "shown_tellings_that_say_a_cut_cause", "titles_that_say_a_cut_cause") if out["cuts"][k]]
     failed += ["recall_showed_a_cut_cause"] if out["recall"]["shown_that_say_a_cut_cause"] else []
+    failed += ["what_recall_showed_could_not_be_found_again"] if out["recall"]["could_not_be_found_again"] else []
     failed += ["an_experience_of_a_night_that_read_nothing"] if events and not read else []
     # The timeline is read every few minutes, so a night that ended just now has none yet.
     failed += ["no_experience_an_hour_after_the_night"] if read and not events and now - _at(night["finished_at"]) > timedelta(hours=1) else []
-    return out | {"failed": failed}
+    return out | {"failed": failed, "look_at": out["cuts"]["shown_tellings_of_other_threads_that_name_both_parts"]}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"could not be read: {type(exc).__name__}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=1))
-    return 1 if result["failed"] else 0
+    return 1 if result["failed"] else 3 if result["look_at"] else 0
 
 
 if __name__ == "__main__":

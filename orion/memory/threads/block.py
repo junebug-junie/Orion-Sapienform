@@ -11,10 +11,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
-from orion.memory.threads.checks import CutPair
+from orion.memory.threads.checks import CutPair, Cuts
 from orion.memory.threads.fold import Owed, ThreadState
 from orion.memory.threads.keeper import by_need
-from orion.memory.threads.retell import title_of
+from orion.memory.threads.retell import cuts_of, title_of
 from orion.memory.threads.source import OTHER_SESSIONS, TZ, is_juniper_chat, local_day
 
 BLOCK_THREADS = 6
@@ -106,7 +106,10 @@ def _first_line(kept: Kept, open_threads: int, now: datetime) -> tuple[str, Heal
     return f"{BLOCK_HEAD} ({said})", health
 
 
-def _owed(o: Owed, now: datetime) -> str:
+CUT_WORDS = "in words that say a cause you cut"      # stands for a quote. The dig still prints the words themselves
+
+
+def _owed(o: Owed, cuts: Cuts, now: datetime) -> str:
     if o.kind == "stands":
         return "You kept your memory of it after a doubt. You have not told Juniper that yet."
     if o.about_a_telling:
@@ -114,10 +117,10 @@ def _owed(o: Owed, now: datetime) -> str:
     who = {"juniper": "Juniper owes you", "orion": "You owe Juniper"}.get(o.by, "Somebody else owes")
     what = "an answer" if o.kind == "asks" else "a yes or no"
     again = f", asked again {_some(o.asked_again, 'time')}" if o.asked_again else ""
-    return f'{who} {what} since {_at(o.since, now)}{again}: "{_cut(o.quote, QUOTE_CHARS)}"'
+    return f"{who} {what} since {_at(o.since, now)}{again}" + (f", asked {CUT_WORDS}." if cuts.in_words(str(o.quote)) else f': "{_cut(o.quote, QUOTE_CHARS)}"')
 
 
-def _doubt(state: ThreadState, now: datetime) -> str:
+def _doubt(state: ThreadState, cuts: Cuts, now: datetime) -> str:
     open_ones = {d for d, _ in state.doubts}
     last = next((m for m in reversed(state.moves) if m.move_id in open_ones), None)
     if last is None:
@@ -125,13 +128,13 @@ def _doubt(state: ThreadState, now: datetime) -> str:
     who = {"juniper": "Juniper said", "orion": "you said"}.get(last.side or "", "")
     if last.made_by == "night" or not who:
         return "IN DOUBT: your look back at night found a part that may not belong here."
-    return f'IN DOUBT: {who} "{_cut(last.quote, QUOTE_CHARS)}"'
+    return f"IN DOUBT: {who} so, {CUT_WORDS}." if cuts.in_words(str(last.quote)) else f'IN DOUBT: {who} "{_cut(last.quote, QUOTE_CHARS)}"'
 
 
 def _line(state: ThreadState, owed: Sequence[Owed], cuts: Sequence[CutPair], now: datetime) -> str:
-    parts = [f"- {_cut(title_of(state, cuts), TITLE_CHARS)} [{str(state.thread_id)[:8]}]."]
+    parts, mine = [f"- {_cut(title_of(state, cuts), TITLE_CHARS)} [{str(state.thread_id)[:8]}]."], cuts_of(state, cuts)
     if state.in_doubt:
-        parts.append(_doubt(state, now))
+        parts.append(_doubt(state, mine, now))
     # What Orion owes comes first, then the oldest. A line that would run long says how many more there are.
     ordered = sorted(owed, key=lambda o: (o.by != "orion", o.since))
     tail = f"Open since {_at(state.opened_at, now)}, last touched {_at(state.last_touched, now)}."
@@ -142,7 +145,7 @@ def _line(state: ThreadState, owed: Sequence[Owed], cuts: Sequence[CutPair], now
         tail += f" {said[0].upper()}{said[1:]}."
     left = len(ordered)
     for o in ordered:
-        said = _owed(o, now)
+        said = _owed(o, mine, now)
         if len(" ".join([*parts, said, tail])) > LINE_CHARS - 20:
             break
         parts.append(said)
@@ -160,7 +163,7 @@ def unread_block() -> ThreadsBlock:
 def render_block(states: Iterable[ThreadState], cuts: Sequence[CutPair], kept: Kept, now: datetime, *, not_read: int = 0) -> ThreadsBlock:
     """At most 6 threads and 1,200 characters: a doubt first, then what Orion owes, then what is owed to them, then the newest.
     What does not fit is counted on the last line, and so is ``not_read``: older threads that were not looked at for this turn.
-    ``cuts`` is every cause Orion has cut, in any thread: no title may still say one."""
+    ``cuts`` is every cause Orion has cut, in any thread: no title may still say one, and a quote that does is shown without its words."""
     states = list(states)
     # One question about a telling at a time, the newest. It may sit on a thread that rests.
     asked = sorted(((o.since, str(s.thread_id)) for s in states for o in s.owed if o.about_a_telling and s.standing != "not_kept"), reverse=True)

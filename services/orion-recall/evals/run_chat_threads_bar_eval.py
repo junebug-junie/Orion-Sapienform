@@ -1,10 +1,11 @@
 """Which bar recall by thread needs (RECALL_CHAT_THREADS_MIN_FIT), read off Juniper's own chats. Prints counts, never a word.
 
-    PYTHONPATH=. python3 services/orion-recall/evals/run_chat_threads_bar_eval.py --days 14 --embed-url http://127.0.0.1:8320/embedding --rerank-url http://127.0.0.1:8320/rerank
-    PYTHONPATH=. python3 services/orion-recall/evals/run_chat_threads_bar_eval.py --from-telemetry
+    PYTHONPATH=. venv/bin/python services/orion-recall/evals/run_chat_threads_bar_eval.py --days 14 --embed-url http://127.0.0.1:8320/embedding --rerank-url http://127.0.0.1:8320/rerank
+    PYTHONPATH=. venv/bin/python services/orion-recall/evals/run_chat_threads_bar_eval.py --from-telemetry
 
 The first way needs no switch: each message goes through the real search (app/lived_threads.py), with the threads and tellings as they were
-when it was said, the local embedder and the local reranker. It reads the database read only. The second way reads what recall wrote down
+when it was said, the local embedder and the local reranker. It reads the database read only. It searches with
+the message alone, and live recall adds its own rewrites of it, so a live score can differ a little. The second way reads what recall wrote down
 (recall_telemetry.lived_trace.threads), and needs recall by thread to be on.
 
 **What counts as right.** The keeper, the night or Orion put this very message in that thread later. A thread that fits and got no move from
@@ -66,7 +67,13 @@ def right_threads(moves: Sequence[ThreadMoveV1], threads: Sequence[ChatThreadV1]
 
 
 def figures(scored: Iterable[Scored], placed: Mapping[str, set[str]], part_of: Mapping[str, str], bars: Sequence[float] = BARS) -> dict[str, Any]:
-    scored = [(turn, sorted(((part_of.get(i, i), fit) for i, fit in found), key=lambda x: -x[1])) for turn, found in scored]
+    def as_now(found: Sequence[tuple[str, float]]) -> list[tuple[str, float]]:
+        best: dict[str, float] = {}      # two threads that were joined later are one, with the better score
+        for i, fit in found:
+            best[part_of.get(i, i)] = max(fit, best.get(part_of.get(i, i), 0.0))
+        return sorted(best.items(), key=lambda x: -x[1])
+
+    scored = [(turn, as_now(found)) for turn, found in scored]
     could = sum(bool(placed.get(turn, set()) & {i for i, _ in found}) for turn, found in scored)
     rows = []
     for bar in bars:
@@ -132,7 +139,7 @@ def run(fetch: Fetch, days: int, now: datetime, *, from_telemetry: bool = False,
         tellings = [ThreadTellingV1.model_validate(r) for r in fetch("SELECT * FROM chat_thread_telling ORDER BY thread_id, version")]
         turns = [turn_from_row(r) for r in fetch(TURNS_SQL.format(meta=_META, days=days)) if is_juniper_chat(r)]
         scored, failed = asyncio.run(replay(turns, AsItWas(threads, moves, tellings, **kw)))
-    return {"from": "telemetry" if from_telemetry else "replay", "days": days, "not_scored": failed, **figures(scored, placed, part_of)}
+    return {"from": "telemetry" if from_telemetry else "replay of the messages alone, without the rewrites live recall adds", "days": days, "not_scored": failed, **figures(scored, placed, part_of)}
 
 
 def main(argv: list[str] | None = None) -> int:

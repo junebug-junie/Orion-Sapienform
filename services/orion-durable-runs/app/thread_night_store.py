@@ -31,12 +31,15 @@ WHERE outcome IN ('kept', 'nothing', 'missed') OR (outcome = 'failed' AND attemp
 # The same turns as DAY_SQL, with no word of them.
 DAY_IDS_SQL = f"""SELECT {_META}, coalesce(btrim(prompt), '') <> '' AS has_prompt, coalesce(btrim(response), '') <> '' AS has_reply
 FROM chat_history_log WHERE created_at >= %s AND created_at < %s"""
-# A chat turn of Juniper's that is open, on either path, or whose reply reached her a moment ago: the turn's own judge can come after it. Older than
-# ``since`` is stuck, and must not stop the night for ever.
+# A chat turn of Juniper's that is open as a durable run, or that a run gave to live chat and has no saved reply yet, or whose reply reached her a
+# moment ago: the turn's own judge can come after it. Older than ``since`` is stuck, and must not stop the night for ever. A turn that was live
+# from the start is not seen (none since 2026-12-25). Any interactive lease of the pool would show it (TURN_ACTIVE_SQL in understanding_grade.py), but
+# from 01:00 to 05:00 other work holds one in 30 to 90 of 100 minutes, so the night would hardly run.
 CHAT_LIVE_SQL = """
 SELECT 1 AS yes FROM durable_admission_runs WHERE terminal IS NULL AND request->>'workflow' = %(workflow)s AND created_at > %(since)s
 UNION ALL
-SELECT 1 FROM chat_turn_path WHERE claimed_at > %(since)s AND (shown_at > %(quiet)s OR shown_at IS NULL AND closed_at IS NULL AND unanswered_at IS NULL)
+SELECT 1 FROM chat_turn_path p WHERE claimed_at > %(since)s AND (shown_at > %(quiet)s OR shown_at IS NULL AND closed_at IS NULL AND unanswered_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.correlation_id = p.chat_correlation_id AND coalesce(btrim(h.response), '') <> ''))
 LIMIT 1
 """
 STUCK_AFTER, QUIET = timedelta(hours=2), timedelta(minutes=2)

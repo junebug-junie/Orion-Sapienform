@@ -281,6 +281,17 @@ def test_a_chat_from_before_the_first_call_to_the_end_of_the_hours_is_not_run():
     assert (mem.saved[0]["night"].outcome, model.asked) == ("not_run", []) and "not_started_by" in mem.saved[0]["night"].refused[0].reason
 
 
+def test_the_time_given_away_is_counted_once_and_also_when_the_night_ends_in_it():
+    _, mem, _, state = go(NOTHING, memory=Memory(chat=[False] + [True] * 40), minutes=0, deadline=NIGHT + timedelta(minutes=30))
+    assert finish_detail(state)["gave_way_sec"] > 1500 and state["gave_way_since"] is None
+
+
+def test_after_a_failed_call_no_seat_is_asked_for_while_a_chat_is_open():
+    pool, mem, _, state = go(RuntimeError("away"), NOTHING, BREAD, DOG, memory=Memory(chat=[False, True, True, False]))
+    assert pool.releases == ["attempt_failed", "save"] and len(pool.requests) == 2
+    assert mem.saved[0]["night"].outcome == "done" and finish_detail(state)["gave_way_sec"] > 0
+
+
 def test_when_it_cannot_see_whether_a_chat_is_open_the_night_goes_on():
     _, mem, _, _ = go(NOTHING, BREAD, DOG, memory=Memory(chat=[RuntimeError("away")] * 3))
     assert mem.saved[0]["night"].outcome == "done"

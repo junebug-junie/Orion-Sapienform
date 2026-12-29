@@ -1042,7 +1042,7 @@ def test_a_run_with_no_stored_brief_does_not_borrow_todays_question_count() -> N
     assert story.run.self_sense["questions_expected"] is None
     assert story.run.self_sense["questions_recorded"] == 4 and story.run.status == "unknown"
     assert story.about["detail"] == [q for _, q in recorded]
-    assert story.about["text"] == "4 self-sense questions on record; how many were asked was not stored"
+    assert story.about["text"] == "4 self-sense questions on record; no brief found, so how many were asked is unknown"
 
 
 def test_about_ignores_self_sense_placeholder_prompt_on_investigate_misroute() -> None:

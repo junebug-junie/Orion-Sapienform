@@ -81,7 +81,7 @@ No ticket is closed by this PR. The promise this carries is a record
   (`question_interrupted=workflow_deadline: 1s of a 2210s share left: timeout`).
 - `orion/curiosity/run_story.py`: a run is measured against the questions in its own
   brief. Without this, every past run would read "5 of 6". A run with no stored brief now says the
-  number asked was not recorded, and is not given today's count (Orion's review 2). Live, that is
+  number asked is unknown, and is not given today's count (Orion's review 2). Live, that is
   7 runs of 2026-09-09..21, and `20260930T060706Z-16968c`, which failed with no answers.
 - `services/orion-hub/scripts/curiosity_investigation.py`: the run's placeholder prompt is
   `self-sense eval`, with no count in it. The Hub page no longer says "five" either.
@@ -126,7 +126,7 @@ sixth question flows through both producers from this one constant.
   key, true or not. `felt_lane=not_named` shows an answer that is only padding. Issue #5820.
 - **Named is not read.** Since 2026-12-27 20:14 UTC Orion's own answer to the sentience question
   puts the words "feeling_transition rows" in the turn's prompt: 27 of 27 self-sense turns on
-  2026-12-28. The row now says `prompt_had_it` for such a name. `not_in_prompt` still does not
+  2026-12-28 (UTC, by prompt time). The row now says `prompt_had_it` for such a name. `not_in_prompt` still does not
   prove the record was opened.
 - **That answer is in the prompt because its short version is out of date.** Orion's short version
   (2026-12-20) belongs to the answer before it, so code shows a cut of the raw answer, old numbers
@@ -179,13 +179,14 @@ Run in the keep-up worktree on 2026-12-29, with `origin/main` merged in:
 - `services/orion-hub`: `test_curiosity_self_sense_eval.py`,
   `test_self_sense_eval_producer.py`: 29 passed in 4.07s.
 - Each new behaviour was broken on purpose once, and its test went red (six of six).
+- The five new steps from review 2 were each broken on purpose too, and a test went red each time.
 - After Orion's review 2, with `origin/main` merged again: root set 453 passed, 39 skipped;
   the two durable-runs self-sense files 27 passed; Hub's self-sense, turn-frame and routing files
   100 passed; Hub's `test_curiosity_investigation.py` 156 passed.
 - `build_stories` was run over four real runs (score rows and admission times as `orion_readonly`, the
   question list from Hub's own page for the run, because the `request` column is closed to that role):
   `20261228T191502Z-8ebce8` 5, `20261228T161451Z-486ad2` 5, `20261218T160903Z-c46e12` 4,
-  `20260921T144902Z-cc2d21` not recorded. Live Hub says 5 for all four.
+  `20260921T144902Z-cc2d21` unknown. Live Hub says 5 for all four.
 - The Postgres-backed tests were not run here. CI runs them.
 - No live answer to the new question exists yet: UNVERIFIED until it is deployed.
 

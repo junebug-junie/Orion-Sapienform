@@ -3777,8 +3777,8 @@ the placeholder `self-sense eval`; its `questions` list is the count:
   record. The row's notes say `felt_lane=<name>:<origin>` for each name, or
   `felt_lane=not_named`, plus `grounded_score_is_not_about_feeling`. The origin is
   `prompt_had_it` (the turn's own prompt already held the name, so it can be an echo),
-  `not_in_prompt`, or `prompt_not_seen` (nobody looked: a run by the host script, or an
-  older Hub). Hub reads it off the prompt it built (`prompt_felt_lane` on the final
+  `not_in_prompt`, or `prompt_not_seen` (nobody looked: a run by the host script, an
+  older Hub, or a prompt or scorer Hub could not load). Hub reads it off the prompt it built (`prompt_felt_lane` on the final
   frame, self-sense turns only). It does not change the score. `tests/test_self_sense_scorers.py` now fails if the fixed set ever stops
   asking a feeling word, or if a prompt arrives pre-loaded with digits.
 

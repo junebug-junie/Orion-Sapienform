@@ -56,6 +56,7 @@ from orion.schemas.harness_finalize import (
     HarnessRunV1,
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
+from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
     PreTurnAppraisalOptionsV1,
     PreTurnAppraisalRequestV1,
@@ -711,13 +712,16 @@ def _success_frames(
 def _prompt_felt_lane(session_id: str | None, prompt: str) -> list[str] | None:
     """The felt-lane records a self-sense turn's own prompt already names, so the eval row can tell
     a looked-up name from an echo (PR #6023, Orion's review 2). None for any other turn, and when
-    the prompt could not be built: nobody looked."""
-    from orion.evals.self_sense import felt_lane_records
-    from orion.evals.self_sense_runner import SESSION_ID
-
-    if session_id != SESSION_ID or not prompt:
+    the prompt could not be built or the scorer could not be loaded: nobody looked. Never raises."""
+    if session_id != SELF_SENSE_SESSION_ID or not prompt:
         return None
-    return list(felt_lane_records(prompt))
+    try:
+        from orion.evals.self_sense import felt_lane_records
+
+        return list(felt_lane_records(prompt))
+    except Exception:  # noqa: BLE001 -- a note on an eval row never costs the turn
+        logger.warning("prompt_felt_lane_unread", exc_info=True)
+        return None
 
 
 async def _run_pre_turn_appraisal(

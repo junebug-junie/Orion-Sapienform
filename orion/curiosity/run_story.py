@@ -1006,9 +1006,9 @@ def _about_for(
             detail = [d for d in detail if d]
         text = f"{len(detail)} fixed self-sense questions"
         if not detail:
-            # No brief stored: list what the rows recorded, never today's set (it has grown twice).
+            # No brief found: list what the rows recorded, never today's set (it has grown twice).
             detail = [q for q in (_text(r.get("question")) for r in slot["self_sense"]) if q]
-            text = f"{len(detail)} self-sense questions on record; how many were asked was not stored"
+            text = f"{len(detail)} self-sense questions on record; no brief found, so how many were asked is unknown"
         return {
             "text": text,
             "detail": detail,
@@ -1284,7 +1284,8 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
         # The run's own brief says how many questions it was asked: the fixed set has grown twice, and
         # a run from before a new question was never asked it. With no brief (a hand run, or one from
         # before 2026-09-23) the count is known only when every question of today's set left a row;
-        # otherwise it is None, "not recorded" -- never today's count.
+        # otherwise it is None, unknown -- never today's count. A paged-back list can also miss the
+        # brief of a run accepted just before its window; the run's own page finds it.
         asked = _obj(_obj((slot.get("admission") or {}).get("request")).get("brief")).get("questions")
         questions_expected: Optional[int] = None
         if isinstance(asked, list) and asked:

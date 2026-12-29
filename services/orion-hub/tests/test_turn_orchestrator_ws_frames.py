@@ -677,6 +677,11 @@ async def test_only_a_self_sense_turn_reports_the_felt_lane_names_its_prompt_hel
     assert held["prompt_felt_lane"] == ["feeling_transition"]
     assert (await final_frame("self-sense-eval", "what are you?"))["prompt_felt_lane"] == []
     assert "prompt_felt_lane" not in await final_frame("sess-1", "49 feeling_transition rows in 30 days")
+    # A scorer that cannot be loaded costs the note, never the turn, and an ordinary turn never loads it.
+    with patch.dict(sys.modules, {"orion.evals.self_sense": None}):
+        assert "prompt_felt_lane" not in await final_frame("sess-1", "hello")
+        lost = await final_frame("self-sense-eval", "49 feeling_transition rows in 30 days")
+    assert lost["type"] == "final" and "prompt_felt_lane" not in lost
 
 
 @pytest.mark.asyncio

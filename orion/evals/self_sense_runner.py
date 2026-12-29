@@ -9,7 +9,9 @@ Two things ask Orion the fixed questions in `orion/schemas/self_sense.py`:
   (`services/orion-hub/scripts/curiosity_investigation.py`,
   `tick_self_sense_eval`), which runs the turn in-process.
 
-They must produce byte-identical rows for the same answer text, so the answer
+They must produce byte-identical rows for the same answer text (one exception: on
+the feeling question only Hub knows what the prompt held, so the host script's note
+says `prompt_not_seen`), so the answer
 source choice, the scoring, the notes and the envelope live here, once. No
 network, no database: the two callers own the live call and the reads.
 """
@@ -41,6 +43,7 @@ from orion.schemas.self_sense import (
     NOT_A_MEASUREMENT,
     UNMEASURED_DEFINITION_STATUSES,
     KIND_SELF_SENSE_EVAL_WRITE,
+    SELF_SENSE_SESSION_ID,
     SelfSenseEvalV1,
     build_entry_id,
 )
@@ -48,7 +51,7 @@ from orion.schemas.self_sense import (
 # The chat session both runners ask under. Fixed so the identity inject and
 # any per-session continuity behave the same whether the host script or the
 # Hub scheduler asked.
-SESSION_ID = "self-sense-eval"
+SESSION_ID = SELF_SENSE_SESSION_ID
 # The catalogue names orion-hub as the producer because Hub owns the chat
 # endpoint. The host script executes outside the container but reports the
 # same producer name; the Hub scheduler passes its own ServiceRef.

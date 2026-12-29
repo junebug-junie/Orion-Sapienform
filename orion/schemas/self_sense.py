@@ -19,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 CHANNEL_SELF_SENSE_EVAL_WRITE = "orion:self_sense:eval:write"
 KIND_SELF_SENSE_EVAL_WRITE = "self_sense.eval.write.v1"
+# The chat session every fixed question is asked under. Here, not in the runner, so a chat turn can
+# check it without importing the scorer.
+SELF_SENSE_SESSION_ID = "self-sense-eval"
 
 # Where the answer text came from. `harness_trace` is the reliable source
 # (Postgres `harness_turn_trace.run_artifact->>'final_text'`); `http` is the

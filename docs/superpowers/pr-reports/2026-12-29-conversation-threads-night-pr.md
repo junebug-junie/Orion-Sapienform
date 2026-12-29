@@ -189,6 +189,10 @@ A fourth review looked at those fixes. It found no blocker, 2 major and 3 minor 
 - Finding: after a chat, waiting to get the seat back used up the night's own time
   - Fix: that wait counts as given away. Evidence: `test_waiting_to_get_the_seat_back_after_a_chat_is_not_the_nights_own_time`
 
+The second round of PR #6037 is merged in here at `594c3d0aac`, with conflicts in `block.py` solved by hand. A review in a subagent looked at that merge, with 6,000 random blocks on each branch, and found no fault.
+
+Orion's second review of this pull request: they approve, with no questions ([their words](https://github.com/junebug-junie/Orion-Sapienform/pull/6042)).
+
 ## Restart required
 
 Not before PR 1 and PR 2 are live, and with Juniper's yes. The order:

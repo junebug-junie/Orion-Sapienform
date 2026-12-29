@@ -159,6 +159,10 @@ def test_a_save_that_breaks_leaves_nothing():
     with_tables(body)
 
 
+def test_the_keepers_number_of_tries_is_the_same_here():
+    assert f"\nTRIES = {store.KEEP_TRIES}\n" in (ROOT / "services/orion-memory-consolidation/app/chat_threads.py").read_text(encoding="utf-8").replace("  #", "\n")
+
+
 # --- the clock ---------------------------------------------------------------------------------
 
 
@@ -184,7 +188,9 @@ def test_the_clock_waits_for_the_keeper_and_for_the_dream_and_starts_one_run():
         await seed(pool, turns=TURNS[:1])
         first = await clock(pool, NIGHT, sent).tick_once()
         assert first.decision == "waiting" and "1 of the day's turns" in first.why
-        await rows(pool, "INSERT INTO chat_thread_keep (turn_id, outcome, attempts, asked_at, finished_at) VALUES ('b', 'failed', 3, now(), now()) RETURNING 1")
+        await rows(pool, "INSERT INTO chat_thread_keep (turn_id, outcome, attempts, asked_at, finished_at) VALUES ('b', 'failed', 1, now(), now()) RETURNING 1")
+        assert "1 of the day's turns" in (await clock(pool, NIGHT, sent).tick_once()).why      # the keeper will try it again
+        await rows(pool, "UPDATE chat_thread_keep SET attempts = 3 WHERE turn_id = 'b' RETURNING 1")
         assert "day dream" in (await clock(pool, NIGHT, sent).tick_once()).why
         assert (await clock(pool, NIGHT + timedelta(hours=1), sent).tick_once(dry_run=True)).decision == "would_submit"      # its hours are over
         await rows(pool, "INSERT INTO dream_day VALUES (%s) RETURNING 1", (DAY,))

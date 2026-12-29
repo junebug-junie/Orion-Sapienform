@@ -19,6 +19,15 @@ drive. A speed whose shift_per_s is no higher than that did not move the car.
 The fit is stored as one JSON row in body_roam_motion_model. With no segments
 it prints "no segments yet", writes nothing, and exits 0. It never invents a row.
 
+Per bin it also stores the p50 and p95 of the per-sample shift rate. The p95 of the motors-off bin is
+the camera's noise with its spread attached, and a stillness threshold has to clear the spread, not
+the mean: that is what policy.stall_shift_px reads. Rows fitted before that column existed carry no
+percentiles, and policy falls back to the mean for them.
+
+What the fit implies for the body is printed under the table, and the service logs that whole block
+after every roam ("roam_learned"). policy.py derives the implication; pace_policy.py holds the
+numbers the body actually runs on. Printing the diff is what makes an aging snapshot visible.
+
 The numbers are camera shift, not metres. See trace.py for the units.
 """
 
@@ -33,6 +42,8 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from orion.embodiment.roam import pace_policy, policy
+from orion.embodiment.roam.policy import iter_rate_percentiles
 from orion.embodiment.roam.trace import TraceSample, segment_samples
 
 SPEED_BIN_WIDTH = 32
@@ -57,22 +68,37 @@ def speed_bin(speed: float) -> tuple[int, int]:
     return (lo, min(lo + SPEED_BIN_WIDTH - 1, SPEED_MAX))
 
 
-def fit_samples(samples: Iterable[TraceSample]) -> list[dict[str, Any]]:
+def fit_samples(samples: Iterable[TraceSample], *, exclude_coasting: bool = True) -> list[dict[str, Any]]:
     """One dict per speed bin that has data, slowest first. samples counts every sample. seconds counts only
-    the ones whose camera shift was measured: it is what shift_per_s is divided by."""
-    acc: dict[tuple[int, int], dict[str, float]] = {}
+    the ones whose camera shift was measured: it is what shift_per_s is divided by. shift_p50_per_s and
+    shift_p95_per_s rank the same measured samples by their own rate, so the spread survives the average.
+
+    When `exclude_coasting=True`, a stopped sample immediately following a non-zero motor command is
+    excluded from the stopped bin because it measures deceleration/coasting rather than camera stillness.
+    """
+    acc: dict[tuple[int, int], dict[str, Any]] = {}
+    prev_speed = 0.0
     for s in samples:
-        b = acc.setdefault(speed_bin(s.speed), {"samples": 0, "seconds": 0.0, "shift": 0.0, "stuck": 0})
+        sb = speed_bin(s.speed)
+        is_coasting = exclude_coasting and (sb == (0, 0) and prev_speed > 0)
+        prev_speed = s.speed
+        if is_coasting:
+            continue
+        b = acc.setdefault(sb, {"samples": 0, "seconds": 0.0, "shift": 0.0, "stuck": 0,
+                                "rates": []})
         b["samples"] += 1
         if s.shift_px is not None:
             b["seconds"] += s.dt_s
             b["shift"] += s.shift_px
+            b["rates"].append(s.shift_px / s.dt_s)
         b["stuck"] += 1 if s.stuck_within_2s else 0
     out = []
     for (lo, hi), b in sorted(acc.items()):
+        p50, p95 = iter_rate_percentiles(b["rates"])
         out.append({
             "speed_lo": lo, "speed_hi": hi, "samples": int(b["samples"]), "seconds": round(b["seconds"], 3),
             "shift_per_s": round(b["shift"] / b["seconds"], 4) if b["seconds"] > 0 else None,
+            "shift_p50_per_s": p50, "shift_p95_per_s": p95,
             "stuck_share": round(b["stuck"] / b["samples"], 4),
         })
     return out
@@ -80,25 +106,72 @@ def fit_samples(samples: Iterable[TraceSample]) -> list[dict[str, Any]]:
 
 def fit(segments: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
     """The motion model of these segments, or None when they hold no sample."""
-    samples: list[TraceSample] = []
+    acc_samples: list[TraceSample] = []
     used = 0
     for seg in segments:
         got = segment_samples(seg)
         if got:
             used += 1
-            samples.extend(got)
-    if not samples:
+            # Track coasting strictly within each segment so segment boundaries never bleed.
+            prev_speed = 0.0
+            for s in got:
+                if speed_bin(s.speed) == (0, 0) and prev_speed > 0:
+                    prev_speed = s.speed
+                    continue
+                prev_speed = s.speed
+                acc_samples.append(s)
+    if not acc_samples:
         return None
-    return {"segments": used, "samples": len(samples), "bins": fit_samples(samples)}
+    return {"segments": used, "samples": len(acc_samples), "bins": fit_samples(acc_samples, exclude_coasting=False)}
 
 
 def format_table(model: Mapping[str, Any]) -> str:
     lines = [f"{model['segments']} segments, {model['samples']} samples",
-             f"{'speed':>9}  {'samples':>7}  {'seconds':>8}  {'shift/s':>8}  {'stuck<2s':>8}"]
+             f"{'speed':>9}  {'samples':>7}  {'seconds':>8}  {'shift/s':>8}  {'p95/s':>8}  {'stuck<2s':>8}"]
     for b in model["bins"]:
         name = "stopped" if b["speed_hi"] == 0 else f"{b['speed_lo']}-{b['speed_hi']}"
         rate = "-" if b["shift_per_s"] is None else f"{b['shift_per_s']:.2f}"
-        lines.append(f"{name:>9}  {b['samples']:>7}  {b['seconds']:>8.1f}  {rate:>8}  {b['stuck_share'] * 100:>7.1f}%")
+        p95 = b.get("shift_p95_per_s")
+        p95_s = "-" if p95 is None else f"{p95:.2f}"
+        lines.append(f"{name:>9}  {b['samples']:>7}  {b['seconds']:>8.1f}  {rate:>8}  {p95_s:>8}  "
+                     f"{b['stuck_share'] * 100:>7.1f}%")
+    return "\n".join(lines)
+
+
+def implied_text(model: Mapping[str, Any]) -> str:
+    """What this fit says the pace table and the stillness threshold should be, and how far that is from
+    the numbers the body runs on now (pace_policy.py). Reads only the fit: it stores nothing and sends
+    nothing. The roam service logs this after every roam, so a fit that has outgrown the checked-in
+    numbers is visible in the record instead of only here."""
+    pol = policy.policy_from_fit(model, table=pace_policy.PACE_SPEEDS)
+    diff = pol.diff_against(pace_policy.PACE_SPEEDS, pace_policy.STALL_SHIFT_PX)
+    if pol.fallback:
+        # The fallback number is not the fit's opinion, so it is not drift either.
+        diff = tuple(d for d in diff if not d.startswith("stall_shift_px"))
+    lines = ["the fit implies:"]
+    lines.append("  pace " + " ".join(f"{w}={pol.pace_speeds[w]}" for w in policy.PACE_ORDER)
+                 + f"   (the body runs {', '.join(f'{w}={pace_policy.PACE_SPEEDS[w]}' for w in policy.PACE_ORDER)})")
+    lines.append(f"  stall_shift_px={pol.stall_shift_px}"
+                 + ("  <- this fit derives nothing, that is the hand-picked fallback, not a finding"
+                    if pol.fallback else "")
+                 + f"   (the body runs {pace_policy.STALL_SHIFT_PX})")
+    if diff:
+        lines.append(f"  drift from pace_policy.py ({pace_policy.FIT_ID}):")
+        lines.extend(f"    {d}" for d in diff)
+    elif not pol.endorsed:
+        lines.append(
+            f"  NOT KNOWN: this fit endorses no bins; pace_policy.py ({pace_policy.FIT_ID}) "
+            "stands on the checked-in values, not on this fit"
+        )
+    elif pol.fallback:
+        lines.append(
+            f"  pace matches pace_policy.py ({pace_policy.FIT_ID}); "
+            "stall_shift_px stands on fallback (fit sets no threshold)"
+        )
+    else:
+        lines.append(f"  matches pace_policy.py ({pace_policy.FIT_ID})")
+    for name in pol.refused:
+        lines.append(f"  refused: {name}")
     return "\n".join(lines)
 
 
@@ -140,7 +213,7 @@ def learn_once(conn: Any, *, store: bool = True, fitted_by: str = FITTED_BY_CLI,
         return None, None, NO_SEGMENTS
     model_id = store_model(conn, model, fitted_by=fitted_by, now=now) if store else None
     tail = f"\nstored as {model_id} in body_roam_motion_model" if model_id else "\nnot stored (--no-store)"
-    return model, model_id, format_table(model) + tail
+    return model, model_id, format_table(model) + tail + "\n" + implied_text(model)
 
 
 @lru_cache(maxsize=1)

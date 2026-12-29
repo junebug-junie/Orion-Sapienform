@@ -311,7 +311,7 @@ def test_project_step_is_produced_or_not_from_the_step_row():
            "produced": 1, "artifact": "bbb222ccc333", "note": None, "closed_at": T}
     e = S.project_step(row)
     assert e.source_kind == "project_step" and e.event_id == "project_step:step_abc"
-    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref is None
+    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref == "project:proj_aaaaaaaaaaaa"
     assert e.occurred_at == T and e.label == "commit bbb222ccc333"
     assert e.related_refs == ["project:proj_aaaaaaaaaaaa", "correlation:corr-1", "commit:bbb222ccc333"]
     assert e.payload["produced"] == 1 and e.payload["artifact"] == "bbb222ccc333"
@@ -335,7 +335,7 @@ def test_project_step_is_produced_or_not_from_the_step_row():
     assert "p.title AS project_title" in chronicle and "p.why AS project_why" in chronicle
     assert S.project_step({**row, "closed_at": None}) is None
     assert S.project_step({**row, "step_id": ""}) is None
-    assert "project_step" in S.EXPERIENCE_ONLY_KINDS and "orion_project_step" in S.EXPERIENCE_ONLY_TABLES
+    assert "project_step" not in S.EXPERIENCE_ONLY_KINDS and "orion_project_step" not in S.EXPERIENCE_ONLY_TABLES
     organs = load_organs()
     assert organs.organ_of["project_step"] == "projects"
     assert "project_step" not in organs.magnitude_rule

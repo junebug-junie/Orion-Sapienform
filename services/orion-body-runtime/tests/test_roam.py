@@ -96,7 +96,9 @@ def test_open_window_mints_a_live_lease_with_no_rc_proof(rig):
     PhysicalBodyOperatorReplyV1.model_validate(rep)
     assert rep["ok"] and rep["lease_id"].startswith("window:juniper:")
     assert rep["detail"]["speed_ceiling"] == 180 and rep["detail"]["speed_cap"] == 255
-    assert rep["detail"]["paces"] == {"slow": 110, "cruise": 150, "fast": 180}
+    # The fitted fast (160) is under this window's ceiling, so nothing is cut; the ceiling still bites
+    # slow and cruise if a window opens below them.
+    assert rep["detail"]["paces"] == {"slow": 110, "cruise": 150, "fast": 160}
     ls = rig.rt.lease
     assert ls.status == "live" and ls.is_window and ls.speed_ceiling == 180 and ls.last_rc_mono is None
     rig.run(0.3)
@@ -692,7 +694,7 @@ def test_steer_leans_the_car_and_the_newest_wins(rig):
     st = rig.statuses()[-1]
     assert st["steer"]["bias"] == 1.0 and st["steer"]["pace"] == "fast" and st["steer"]["decision_id"] == "d-new"
     left, right = speeds(rig)[-1]
-    assert left > right > 0 and left == 200, "hard right at the fast pace, capped at the window ceiling"
+    assert left > right > 0 and left == 160, "hard right at the fast pace: the fitted fast (160) is under the 200 ceiling, so the pace is what caps the outer wheel"
     answered = [s for s in rig.statuses() if s["accepted"] is not None and s["steer"]]
     assert len(answered) == 1 and answered[0]["accepted"] is True, "the replaced steer was never answered"
     assert rig.rt.roam.run.seg.decision_ids == ["d-new"]
@@ -1189,7 +1191,9 @@ def test_the_pi_learns_the_speed_that_moves_the_car_and_keeps_it(sim_exe):
         again = RoamDriver(r.rt)
         assert again.floors == {"slow": 140, "cruise": 180}
         p = again.paces(200)
-        assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (140, 180, 200)
+        # fast has no learned floor of its own, and a pace is never slower than the one before it: the
+        # fitted fast (160) follows the learned cruise up to 180 rather than running past it.
+        assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (140, 180, 180)
         assert r.rt.roam.control({"do": "forget", "pace": "warp"}) == {"status": "rejected", "reason": "unknown_pace"}
         assert r.rt.roam.control({"do": "forget", "pace": "cruise"}) == {"status": "ok", "cleared": 1}
         assert store.roam_floors() == {"slow": 140} and r.rt.roam.floors == {"slow": 140}, "one pace, not the others"
@@ -1226,7 +1230,7 @@ def test_a_car_held_off_the_floor_teaches_nothing(sim_exe):
             "two steps above the stored 150, not the window ceiling of 200: a wedged car is not driven flat out"
         assert r.rt.roam.floors == {} and store.roam_floors() == {}
         p = r.rt.roam.paces(200)
-        assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (110, 150, 200)
+        assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (110, 150, 160)
         assert RoamDriver(r.rt).floors == {}
     finally:
         r.kill()
@@ -1479,7 +1483,8 @@ def test_control_socket_roam_ops(rig):
     rig.run(1.0)
     st = ctl({"do": "status"})
     assert st["roam"]["phase"] == "cruising" and st["speed_cap"] == 255 and st["roam_enabled"] is True
-    assert st["paces"] == {"slow": 110, "cruise": 150, "fast": 190} and st["nav"]["free"] == [1.0] * 9
+    # This window's 190 ceiling no longer bites: the fitted fast is 160.
+    assert st["paces"] == {"slow": 110, "cruise": 150, "fast": 160} and st["nav"]["free"] == [1.0] * 9
     assert ctl({"do": "stop"})["status"] == "ok" and rig.rt.roam.ended.reason == "stopped_by_juniper"
     assert ctl({"do": "window_close"})["status"] == "ok"
     assert ctl({"do": "window_open", "minutes": 999})["reason"] == "minutes_out_of_range"

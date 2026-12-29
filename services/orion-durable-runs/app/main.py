@@ -853,7 +853,8 @@ def _build_chronicle():
         tz_name=s.orion_situation_timezone, arc_min_ticks=s.temporal_self_arc_min_ticks,
         return_window_sec=60.0 * s.temporal_self_return_window_min,
         conversation_return_window_sec=60.0 * s.temporal_self_conversation_return_window_min,
-        street_arcs_per_day=s.temporal_self_street_episodes_per_day)
+        street_arcs_per_day=s.temporal_self_street_episodes_per_day,
+        expanded_arcs_enabled=s.temporal_self_expanded_arcs_enabled)
     cfg = ChronicleConfig(
         reducer=reducer, read_lag_sec=s.temporal_self_read_lag_sec, backfill_days=s.temporal_self_backfill_days,
         event_retention_days=s.temporal_self_event_retention_days,
@@ -2884,6 +2885,22 @@ async def body_map_preview(pr_number: int):
 async def submit(request: DurableRunRequestV1):
     try:
         return await _admission().submit(request)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/memory/episodes/{episode_id}/distill-again", status_code=202)
+async def distill_episode_again(episode_id: str):
+    """By hand, for a conversation whose automatic runs are used up. Refused while MEMORY_EPISODE_WRITER_ENABLED is off."""
+    from app.episode_distill_reconcile import distill_again
+
+    runtime = _admission()
+    if not _settings.memory_episode_writer_enabled:
+        raise HTTPException(409, "MEMORY_EPISODE_WRITER_ENABLED is off")
+    try:
+        return {"run_id": await distill_again(runtime.pool, runtime.submit, _settings, episode_id)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

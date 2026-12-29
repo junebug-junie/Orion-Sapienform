@@ -41,9 +41,14 @@ def test_no_speed_above_medium() -> None:
 
 
 def test_roam_pace_words_have_starting_speeds() -> None:
+    """Fitted, not hand-picked, since 2026-12-28. slow 110 and cruise 150 are speeds the
+    motion fit watched the car move at; fast is 160 because no stored segment has ever
+    recorded a speed above 160, so 200 had no receipt. The receipts are in
+    orion/embodiment/roam/pace_policy.py; test_roam_pace_policy.py re-derives these numbers
+    from the fit row they came from, and fails if the two ever disagree."""
     from orion.embodiment.body_motion_table import ROAM_DEFAULT_CEILING, ROAM_PACE_ORDER, ROAM_PACE_SPEEDS
 
-    assert ROAM_PACE_SPEEDS == {"slow": 110, "cruise": 150, "fast": 200}
+    assert ROAM_PACE_SPEEDS == {"slow": 110, "cruise": 150, "fast": 160}
     assert [ROAM_PACE_SPEEDS[p] for p in ROAM_PACE_ORDER] == sorted(ROAM_PACE_SPEEDS.values())
     assert max(ROAM_PACE_SPEEDS.values()) <= ROAM_DEFAULT_CEILING <= 255
 

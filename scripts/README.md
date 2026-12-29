@@ -264,6 +264,7 @@ all, so when it is above 64 some names are missing. Every kind in the table belo
 | `migration:` | a merged SQL migration is not applied |
 | `alarm_pe_absence` | alarms are in the prediction-error table again |
 | `organ_acts:` | an act and the organ list do not match |
+| `chronology_liveness:` | a declared chronology arc or folded kind went silent, a retired kind wrote rows, or a linked deferral issue closed |
 | `visit_writer:` | a camera visit has no record |
 | `sight_unread` | in two hours the cameras sent windows and no scene read was served, or at least half of the known asks got none |
 

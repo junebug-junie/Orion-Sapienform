@@ -74,6 +74,8 @@ CORE_PAGES_SQL = (
 # Bare table names on purpose (issue #3567): the governor reads as orion_readonly, whose search_path
 # is (orion_scope, public), so memory_crystallizations resolves to the AI-Town-filtered view
 # (scripts/sql/scope_orion_readonly_off_aitown.sql). AI Town stances are therefore not guarded there.
+# Stance rows go through ``strip_carried_text`` when they are indexed (``MeshEdgeGuard.from_texts``):
+# a summary that pastes in another author's report carries that report's titles, which are not speech.
 GUARD_MEMORY_SQL = (
     "SELECT 'episode_memory:' || memory_id::text AS source, statement AS text FROM episode_memory "
     "UNION ALL SELECT 'stance:' || crystallization_id::text, summary FROM memory_crystallizations "
@@ -203,6 +205,36 @@ _SENTENCE_END = re.compile(r"[.!?][\"')\]*_`’”]*$")
 # Ordinary prose like "she/her", "and/or" or "24/7" is NOT a pointer (one slash, no extension).
 _POINTER_TOKEN = re.compile(r"://|^www\.|/[^/\s]*/|\\|`|\w_\w|[A-Za-z0-9]\.[A-Za-z]{2,}")
 
+# A ``stance`` summary is Orion's own sentence about an episode, and it can CARRY somebody else's text
+# inside it: Juniper's message, then the report she asked another model to write — headings and quoted
+# titles and all. Carried text is second-hand: a document's title, not anyone's private speech. On
+# 2026-12-28 one such summary put the eight folded words of a report heading -- a title no one in that
+# row ever spoke -- into the verbatim set, and that single shingle withheld three of Orion's own reviews
+# of PR #6013 — each of them citing a wiki page whose path names the same episode. So a stance row
+# loses its markdown headings and its unattributed double-quoted spans; the unquoted prose, which is
+# how her words are stored, keeps every sentence it has. A quote introduced by a person in the same
+# line stays guarded: when the row is not clear about whose words they are, the row keeps protecting them.
+_CARRIED_QUOTE = re.compile(r"[“\"]([^“”\n]{3,})[”\"]")
+_MARKDOWN_HEADING = re.compile(r"^[ \t]*#{1,6}[^\n]*", re.MULTILINE)
+# A person is "shown speaking" in the lead either by a pronoun or by a proper noun next to a speech verb.
+# Names are NOT enumerated: the denylist gate refuses family first names in source, and a generic rule
+# protects every attributed speaker (any name, not a list) rather than the few whose names are written out.
+_PERSON_IN_LEAD = re.compile(
+    r"(?i:\b(?:i|we|me|my|she|her|he|him|they|them)\b)"
+    r"|\b[A-Z][A-Za-z’']+\b[^\n]{0,24}?\b(?:said|says|say|told|tell|asks?|asked|wrote|writes|replied|wants?|wanted)\b")
+
+
+def strip_carried_text(text: str) -> str:
+    """A ``stance`` row's text with carried second-hand text taken out: markdown heading lines, and
+    double-quoted spans no person in that line is shown speaking. Everything else is unchanged."""
+    out = _MARKDOWN_HEADING.sub(" ", str(text or ""))
+
+    def _drop(match: "re.Match[str]") -> str:
+        lead = out[:match.start()].split("\n")[-1][-40:]
+        return match.group(0) if _PERSON_IN_LEAD.search(lead) else " "
+
+    return _CARRIED_QUOTE.sub(_drop, out)
+
 
 def prose_segments(sentence: str) -> List[List[str]]:
     """Folded word runs of one guarded sentence, split at pointer tokens (URLs, paths, code)."""
@@ -245,6 +277,8 @@ class MeshEdgeGuard:
         rows = raw = 0
         for source, text in items:
             rows += 1
+            if source.startswith("stance:"):
+                text = strip_carried_text(text)
             for sent in sentences(text):
                 norm = normalize(sent)
                 words = norm.split()
@@ -687,5 +721,5 @@ __all__ = [
     "CORE_PAGES_SQL", "LeakHit", "MIN_WORDS", "MeshEdgeGuard", "MeshEdgeLeak", "MeshEdgeUnavailable",
     "REDACTION_MARKER", "SHINGLE_WORDS", "SHINGLE_WORDS_ENV_KEY", "check_outbound", "fold_words",
     "guard_texts_from_rows", "load_guard", "normalize", "prose_segments", "resolve_dsn", "sentences",
-    "shingle_words",
+    "shingle_words", "strip_carried_text",
 ]

@@ -323,3 +323,26 @@ def test_the_time_frame_refuses_a_day_from_another_id_space_whichever_side_it_is
     assert hashed["id_space"] == "member_hash" and hashed["frames"][7]["join_at"].startswith("2026-12-24")
     only_mixed = build_voyage(_atlas(), snapshots=days[1:], id_space="member_hash")["frames"][7]
     assert "2026-12-25T06:00:00+00:00 is carried" in only_mixed["note"] and only_mixed["gone"] == []
+
+
+def test_patch4_words_wire_labels_names_and_stale_without_changing_ids():
+    from orion.body_atlas.cache_read import CachedStaleV1, CachedWordsV1
+
+    words = CachedWordsV1(
+        organ_names={"organ:aaaaaaaaaa": "turn spine"},
+        capacity_sentences={"cap:s1": "openai handles operations."},
+        portrait_lines={"whole": "I am a wired body.", "host:athena": "athena is home."},
+        stale=[CachedStaleV1(id="host:athena", failed="part:old gone")],
+        ledgers_status="read",
+    )
+    org_lens = build_lens(_atlas(), LensSpecV1(rung="organs", projection="structure"), words=words)
+    assert org_lens.patch_level == 4
+    assert org_lens.wired["labels"] and org_lens.wired["names"] and org_lens.wired["stale"]
+    org_node = next(n for n in org_lens.nodes if n.id == "organ:aaaaaaaaaa")
+    assert org_node.label == "turn spine"
+    assert org_lens.stale == [{"id": "host:athena", "failed": "part:old gone"}]
+
+    port_lens = build_lens(_atlas(), LensSpecV1(rung="portrait", projection="structure"), words=words)
+    whole = next(n for n in port_lens.nodes if n.id == "whole")
+    athena = next(n for n in port_lens.nodes if n.id == "host:athena")
+    assert whole.label == "I am a wired body." and athena.label == "athena is home."

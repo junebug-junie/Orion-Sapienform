@@ -241,3 +241,16 @@ def test_frame5_picks_connected_members_on_an_88_member_organ_and_frame8_reports
     assert len(f5["edges"]) >= 5
     f8_counts = {c["what"]: c for c in voyage["frames"][7]["counts"]}
     assert f8_counts["days"]["shown"] == 1 and f8_counts["days"]["total"] == 72
+
+
+def test_frame4_draws_declared_hosts_when_no_host_is_live():
+    """When docker ps is UNREAD so no host reads as live, Frame 4 still draws declared hosts instead of 0 of N."""
+    atlas = _atlas()
+    dim_parts = [p.model_copy(update={"status": "declared_only"}) if p.kind == "host" else p for p in atlas.parts]
+    voyage = build_voyage(atlas.model_copy(update={"parts": dim_parts}))
+    f4 = voyage["frames"][3]
+    host_nodes = [n for n in f4["nodes"] if n["kind"] == "host"]
+    assert len(host_nodes) == 3
+    assert all(n["status"] == "declared_only" for n in host_nodes)
+    counts = {c["what"]: c for c in f4["counts"]}
+    assert counts["hosts"]["shown"] == 3 and "declared hosts" in counts["hosts"]["picked_by"]

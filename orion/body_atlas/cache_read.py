@@ -8,9 +8,11 @@ claim's reason, so a caller that passes a full ``CapacityReadingV1`` cannot put 
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
+import re
 import threading
 import typing
 from datetime import datetime, timezone
@@ -25,6 +27,9 @@ from orion.body_atlas.model import BodyAtlasV1
 CACHE_SUBDIR = "body_lens"
 CACHE_FILENAME = "atlas_latest.json"
 PUBLISH_LOG_FILENAME = "publishes.jsonl"
+ARCHIVE_SUBDIR = "daily"
+ARCHIVE_KEEP_DAYS = 120
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 STALE_HOURS = 36.0
 
 
@@ -67,6 +72,32 @@ class CachedCapacitiesV1(BaseModel):
     gaps: list[CachedGapV1] = Field(default_factory=list)
 
 
+class CachedStaleV1(BaseModel):
+    """One written ledger line that no longer holds on this atlas."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    failed: str
+
+
+class CachedWordsV1(BaseModel):
+    """Patch 4 (PR #5952): Orion's already-checked words for the Body tab — organ names, capacity sentences,
+    portrait lines, and STALE checks. Never holds hop text, field notes, review briefs, or ``because`` reasons."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    organ_names: dict[str, str] = Field(default_factory=dict)
+    organ_named_by: dict[str, str] = Field(default_factory=dict)
+    capacity_sentences: dict[str, str] = Field(default_factory=dict)
+    capacity_status: dict[str, Literal["written", "stale", "not written", "gap"]] = Field(default_factory=dict)
+    portrait_lines: dict[str, str] = Field(default_factory=dict)
+    portrait_status: dict[str, Literal["holds", "stale", "not written", "cannot be checked"]] = Field(default_factory=dict)
+    stale: list[CachedStaleV1] = Field(default_factory=list)
+    ledgers_status: Literal["read", "partial", "unread"] = "unread"
+    ledgers_detail: str = ""
+
+
 class BodyLensCacheV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -79,6 +110,7 @@ class BodyLensCacheV1(BaseModel):
     id_space: Literal["carried", "member_hash"] = "carried"
     atlas: BodyAtlasV1 | None = None
     capacities: CachedCapacitiesV1 | None = None
+    words: CachedWordsV1 | None = None
     snapshots: list[CachedSnapshotV1] = Field(default_factory=list)
     snapshots_total: int = 0  # total days in the ledger before SNAPSHOT_LIMIT capping
     # Apart from ``status``: the live body can be good while the ledgers behind the Time frame could not be read.
@@ -212,3 +244,48 @@ def read_cache(
     """``read_cache_why`` without the reason."""
     got = read_cache_why(path, now=now, stale_hours=stale_hours)
     return got.cache, got.age_hours, got.is_stale
+
+
+# --- the daily full-atlas archive (spec 2026-12-25, Patch 6) -------------------------------------
+# One structure-only copy of the carried live atlas per UTC day, ``daily/<day>.json.gz``: what the flows and
+# capacities rungs need to say what changed across days. A snapshot in the reminiscence ledger has no flows.
+
+_day_lock = threading.Lock()
+_day_memo: dict[tuple, tuple[BodyLensCacheV1 | None, str]] = {}
+
+
+def archive_dir(cache_path: Path) -> Path:
+    return cache_path.parent / ARCHIVE_SUBDIR
+
+
+def archive_days(cache_path: Path) -> list[str]:
+    """Days that have an archive file, oldest first. An unreadable directory is no days, not an error."""
+    try:
+        names = [p.name[: -len(".json.gz")] for p in archive_dir(cache_path).iterdir() if p.name.endswith(".json.gz")]
+    except OSError:
+        return []
+    return sorted(d for d in names if _DAY_RE.fullmatch(d))
+
+
+def read_archive_day(cache_path: Path, day: str) -> tuple[BodyLensCacheV1 | None, str]:
+    """One archived day, or why not. ``day`` is ``YYYY-MM-DD`` (a longer timestamp is cut to its date)."""
+    day = str(day or "")[:10]
+    if not _DAY_RE.fullmatch(day):
+        return None, f"{day!r} is not a day"
+    path = archive_dir(cache_path) / f"{day}.json.gz"
+    try:
+        st = path.stat()
+        key = (str(path), st.st_ino, st.st_mtime_ns, st.st_size)
+        with _day_lock:
+            if key in _day_memo:
+                return _day_memo[key]
+        got = _validate(gzip.decompress(path.read_bytes()))
+    except FileNotFoundError:
+        return None, f"no archived atlas for {day}"
+    except (OSError, EOFError, ValueError) as exc:
+        return None, f"the archive for {day} could not be read ({type(exc).__name__})"
+    with _day_lock:  # a few days at most: a page clicks through one or two
+        _day_memo[key] = got
+        while len(_day_memo) > 3:
+            _day_memo.pop(next(iter(_day_memo)))
+    return got

@@ -353,3 +353,56 @@ def test_source_read_detail_is_single_line_and_capped(tmp_path: Path):
     assert written.atlas is not None
     detail = written.atlas.sources.reads[0].detail
     assert "\n" not in detail and len(detail) <= C.SOURCE_DETAIL_CAP
+
+
+def test_patch4_include_words_reads_checked_ledgers_without_because_or_hops(tmp_path: Path):
+    """Patch 4 (PR #5952): include_words=True puts checked organ names, capacity sentences, portrait lines,
+    and STALE checks in cache.words — never ``because`` reasons, reminiscence hops, or daily archive words."""
+    self_dir = _ledgers(tmp_path)
+    (self_dir / "organ_names.jsonl").write_text(json.dumps({
+        "organ_id": "organ:1111111111",
+        "members": ["part:svc-a", "part:svc-b"],
+        "name": "turn spine",
+        "because": "secret-because-organ-svc-a-and-svc-b-wire-together",
+        "cites": ["svc-a"],
+        "named_at": "2026-12-20T00:00:00+00:00",
+        "dig": "2026-12-20",
+    }) + "\n", encoding="utf-8")
+    (self_dir / "capacities.jsonl").write_text(json.dumps({
+        "cap_id": "cap:s1",
+        "sentence": "svc-a carries operational work cleanly on athena.",
+        "because": "secret-because-capacity-text-must-never-appear",
+        "cites": ["svc-a"],
+        "at": "2026-12-20T00:00:00+00:00",
+        "dig": "2026-12-20",
+    }) + "\n", encoding="utf-8")
+    (self_dir / "portrait.jsonl").write_text(json.dumps({
+        "subject": "host:athena",
+        "sentence": "athena runs svc-a and keeps the main bus loop alive.",
+        "because": "secret-because-portrait-text-must-never-appear",
+        "cites": ["svc-a"],
+        "at": "2026-12-20T00:00:00+00:00",
+        "dig": "2026-12-20",
+    }) + "\n", encoding="utf-8")
+    (self_dir / "reminiscence.jsonl").write_text(json.dumps({
+        "note": "secret-reminiscence-hop-must-never-appear",
+    }) + "\n", encoding="utf-8")
+
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    written = C.write_cache(_atlas(), target, self_dir=self_dir, include_words=True, now_root=tmp_path, writer="test")
+    assert written.words is not None
+    assert written.words.ledgers_status == "read"
+    assert written.words.organ_names == {"organ:1111111111": "turn spine"}
+    assert written.words.portrait_lines["host:athena"].startswith("athena runs svc-a")
+    assert written.words.capacity_sentences["cap:s1"].startswith("svc-a carries")
+
+    raw = target.read_text(encoding="utf-8")
+    assert "turn spine" in raw
+    assert "secret-because-organ" not in raw
+    assert "secret-because-capacity" not in raw
+    assert "secret-because-portrait" not in raw
+    assert "secret-reminiscence-hop" not in raw
+
+    # Daily archive stays structure-only (words=None)
+    day_cache, why = CR.read_archive_day(target, "2026-12-26")
+    assert why == "" and day_cache is not None and day_cache.words is None

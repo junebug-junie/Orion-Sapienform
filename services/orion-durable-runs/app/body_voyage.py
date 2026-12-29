@@ -38,6 +38,8 @@ def refresh_body_lens_cache(
     cache_dir: str | Path,
     *,
     self_dir: str | Path | None = None,
+    include_words: bool = False,
+    now_root: str | Path | None = None,
 ) -> BodyLensCacheV1:
     """Rebuild-or-reuse the live carried atlas and write ``atlas_latest.json`` atomically."""
     target = Path(cache_dir) / CACHE_FILENAME
@@ -48,7 +50,14 @@ def refresh_body_lens_cache(
         return write_unread_receipt(f"live atlas error: {type(exc).__name__}", target, writer=WRITER)
     if atlas is None:
         return write_unread_receipt("live atlas unavailable", target, writer=WRITER)
-    return write_cache(atlas, target, self_dir=Path(self_dir) if self_dir else None, writer=WRITER)
+    return write_cache(
+        atlas,
+        target,
+        self_dir=Path(self_dir) if self_dir else None,
+        writer=WRITER,
+        include_words=include_words,
+        now_root=Path(now_root) if now_root else None,
+    )
 
 
 class BodyLensCacheTicker:
@@ -94,11 +103,17 @@ class BodyLensCacheTicker:
         from app.body_map_pool import for_hub
         from app.pr_review_brief_preview import publish_atlas_env
 
-        publish_atlas_env(self._settings.falkordb_uri, self._settings.falkordb_bus_graph)
+        publish_atlas_env(
+            self._settings.falkordb_uri,
+            self._settings.falkordb_bus_graph,
+            getattr(self._settings, "orion_mesh_edge_pg_dsn", ""),
+        )
         receipt = await for_hub(
             refresh_body_lens_cache,
             self._settings.body_lens_cache_dir,
             self_dir=self._settings.reminiscence_ledger_dir,
+            include_words=bool(getattr(self._settings, "body_lens_include_words", True)),
+            now_root=getattr(self._settings, "review_brief_now_root", "/mnt/scripts/Orion-Sapienform"),
         )
         self.last_status = receipt.status
         self.last_as_of = receipt.atlas_as_of

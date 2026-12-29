@@ -22,6 +22,8 @@ from orion.body_atlas.cache_read import (
     STALE_HOURS,
     BodyLensCacheV1,
     CachedSnapshotV1,
+    archive_days,
+    read_archive_day,
     read_cache_why,
 )
 from orion.body_atlas.lenses import (
@@ -30,6 +32,7 @@ from orion.body_atlas.lenses import (
     LensError,
     LensSpecV1,
     build_lens,
+    build_past_lens,
 )
 from orion.body_atlas.voyage import build_voyage
 
@@ -78,6 +81,11 @@ def _moments_summary(cache: BodyLensCacheV1) -> list[dict[str, Any]]:
         }
         for s in cache.snapshots
     ]
+
+
+def _archive_summary() -> list[str]:
+    """Days the flows and capacities rungs can be joined across (the daily archive, Patch 6)."""
+    return archive_days(_cache_path())
 
 
 def _past_of(entry: CachedSnapshotV1) -> dict[str, Any]:
@@ -156,8 +164,10 @@ def body_voyage() -> JSONResponse:
         snapshots=snaps,
         snapshots_total=max(len(cache.snapshots), cache.snapshots_total),
         id_space=cache.id_space,
+        words=cache.words,
     )
     payload["source"] = "cache"
+    payload["archive_days"] = _archive_summary()
     payload["cache_as_of"] = cache.atlas_as_of
     payload["cache_written_at"] = cache.written_at
     payload["cache_age_hours"] = age_h
@@ -199,24 +209,32 @@ def body_lens(
             headers=_NO_CACHE,
         )
 
-    if at and at != "now":
-        return JSONResponse(
-            status_code=400,
-            content={
-                "detail": f"single-moment historical at={at!r} is not supported yet; use at=now with projection=time and join_at={at}",
-                "rung": rung,
-                "projection": projection or DEFAULT_PROJECTION.get(rung, "structure"),
-            },
-            headers=_NO_CACHE,
-        )
-
     eff_projection = projection or DEFAULT_PROJECTION.get(rung, "structure")
+    if at and at != "now":
+        return _one_past_day(cache, rung, eff_projection, focus_id, at, age_h, is_stale, detail)
     past_snap = None
     past_space = None
     eff_join_at = join_at
 
-    if eff_projection == "time":
-        if rung in ("flows", "capacities", "portrait") and not eff_join_at:
+    past_atlas = None
+    past_capacities = None
+    if eff_projection == "time" and rung in ("flows", "capacities"):
+        # Patch 6: these two rungs join across days through the daily archive, not the reminiscence snapshots.
+        days = archive_days(_cache_path())
+        today = (cache.atlas_as_of or "")[:10]
+        asked = (eff_join_at or "")[:10] if eff_join_at and eff_join_at != "none" else ""
+        day = asked or next((d for d in reversed(days) if d < today), "")
+        if day:
+            got, why = read_archive_day(_cache_path(), day)
+            if got is None or got.atlas is None:
+                return JSONResponse(status_code=400, content={"detail": why or f"no archived atlas for {day}",
+                                                              "rung": rung, "projection": eff_projection},
+                                    headers=_NO_CACHE)
+            past_atlas, past_capacities, past_space, eff_join_at = got.atlas, got.capacities, got.id_space, day
+        else:
+            eff_join_at = "none"
+    elif eff_projection == "time":
+        if rung == "portrait" and not eff_join_at:
             eff_join_at = "none"
         elif eff_join_at:
             matched = next(
@@ -252,6 +270,9 @@ def body_lens(
             past=past_snap,
             id_space=cache.id_space,
             past_id_space=past_space,
+            past_atlas=past_atlas,
+            past_capacities=past_capacities,
+            words=cache.words,
         )
     except (LensError, ValueError) as exc:
         return JSONResponse(
@@ -260,6 +281,12 @@ def body_lens(
             headers=_NO_CACHE,
         )
 
+    return JSONResponse(content=_decorate(lens, cache, age_h, is_stale, detail, eff_projection, rung),
+                        headers=_NO_CACHE)
+
+
+def _decorate(lens: Any, cache: BodyLensCacheV1, age_h: float | None, is_stale: bool, detail: str,
+              eff_projection: str, rung: str) -> dict[str, Any]:
     body = lens.model_dump(mode="json")
     body["source"] = "cache"
     body["cache_as_of"] = cache.atlas_as_of
@@ -271,6 +298,7 @@ def body_lens(
     body["cache_detail"] = detail
     body["cutover_date"] = CARRIED_CUTOVER_DATE
     body["available_moments"] = _moments_summary(cache)
+    body["archive_days"] = _archive_summary()
     body["unread"] = list(body.get("unread") or []) + _extra_unread(cache, detail)
     if eff_projection == "time" and rung in ("parts", "organs"):
         days_total = max(len(cache.snapshots), cache.snapshots_total)
@@ -283,4 +311,31 @@ def body_lens(
             }]
         if cache.history_status == "unread":
             body["note"] = f"UNREAD: the earlier days could not be read ({cache.history_detail})."
-    return JSONResponse(content=body, headers=_NO_CACHE)
+    return body
+
+
+def _one_past_day(cache: BodyLensCacheV1, rung: str, projection: str, focus_id: str | None, at: str,
+                  age_h: float | None, is_stale: bool, detail: str) -> JSONResponse:
+    """``at=<day>``: one earlier day on its own. The daily archive draws every rung; a reminiscence snapshot alone
+    draws parts and organs. A day neither holds is a 400 that says so."""
+    day = str(at)[:10]
+    bad = lambda msg: JSONResponse(status_code=400, content={"detail": msg, "rung": rung, "projection": projection},  # noqa: E731
+                                   headers=_NO_CACHE)
+    if projection == "time":
+        return bad("at=<day> is one earlier day on its own; for a change across days use projection=time with join_at")
+    spec = LensSpecV1.model_construct(rung=rung, projection=projection, focus_id=focus_id or None, at=day,
+                                      join_at=None)
+    try:
+        if day in archive_days(_cache_path()):
+            got, why = read_archive_day(_cache_path(), day)
+            if got is None or got.atlas is None:
+                return bad(why or f"no archived atlas for {day}")
+            lens = build_lens(got.atlas, spec, capacities=got.capacities, id_space=got.id_space)
+        else:
+            snap = next((s for s in reversed(cache.snapshots) if s.taken_at.startswith(day) or s.episode == day), None)
+            if snap is None:
+                return bad(f"no archived atlas or snapshot for {day}")
+            lens = build_past_lens(_past_of(snap), spec, id_space=snap.id_space)
+    except (LensError, ValueError) as exc:
+        return bad(str(exc))
+    return JSONResponse(content=_decorate(lens, cache, age_h, is_stale, detail, projection, rung), headers=_NO_CACHE)

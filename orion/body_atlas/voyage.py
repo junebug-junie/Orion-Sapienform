@@ -198,6 +198,7 @@ def build_voyage(
     snapshots: list[dict[str, Any]] | None = None,
     snapshots_total: int | None = None,
     id_space: str = "carried",
+    words: Any = None,
 ) -> dict[str, Any]:
     """Project one live atlas into the eight voyage frames.
 
@@ -306,9 +307,12 @@ def build_voyage(
             if m not in ordered:
                 ordered.append(m)
         shown = ordered[:6]
+        live_hosts = [h for h in hosts if h.status == "live"]
+        shown_hosts = live_hosts if live_hosts else hosts
+        hosts_rule = "live ones" if live_hosts else "declared hosts (no host read live)"
         named = ", then the S2 holder" if holder in shown and holder != organ.hub else ""
         mem_counts = [_count("members", len(shown), len(organ.members), f"hub{named}, then strongest first"),
-                      _count("hosts", sum(1 for h in hosts if h.status == "live"), len(hosts), "live ones")]
+                      _count("hosts", len(shown_hosts), len(hosts), hosts_rule)]
         mem_nodes.append(_node(organ.organ_id, kind="organ", rung="organs", cites=list(organ.members),
                                facts={"member_count": len(organ.members), "hub": organ.hub,
                                       "member_hash": organ.member_hash, "holder": holder}))
@@ -317,10 +321,9 @@ def build_voyage(
             mem_nodes.append(_node(mid, kind=p.kind, status=p.status, rung="organs",
                                    facts={"is_hub": mid == organ.hub}))
             mem_edges.append(_edge(organ.organ_id, mid, "member"))
-        for host in hosts:
-            if host.status == "live":
-                mem_nodes.append(_node(portrait_id(host), kind="host", status=host.status,
-                                       rung="organs", facts={"not_a_member": True}))
+        for host in shown_hosts:
+            mem_nodes.append(_node(portrait_id(host), kind="host", status=host.status,
+                                   rung="organs", facts={"not_a_member": True}))
     frames.append(_frame(
         4, "Organ", "organs", "structure", focus_id=organ.organ_id if organ else None,
         nodes=mem_nodes, edges=mem_edges,
@@ -593,10 +596,37 @@ def build_voyage(
         extra=time_extra,
     ))
 
+    if words is not None and getattr(words, "ledgers_status", "unread") in ("read", "partial"):
+        organ_names = getattr(words, "organ_names", None) or {}
+        cap_sentences = getattr(words, "capacity_sentences", None) or {}
+        portrait_lines = getattr(words, "portrait_lines", None) or {}
+        stale_all = [
+            {"id": s.id if hasattr(s, "id") else s.get("id", ""),
+             "failed": s.failed if hasattr(s, "failed") else s.get("failed", "")}
+            for s in (getattr(words, "stale", None) or [])
+        ]
+        for frame in frames:
+            frame_ids = {n["id"] for n in frame["nodes"]}
+            for n in frame["nodes"]:
+                if n["kind"] == "organ" and n["id"] in organ_names:
+                    n["label"] = organ_names[n["id"]]
+                elif n["kind"] == "capacity" and n["id"] in cap_sentences:
+                    n["label"] = cap_sentences[n["id"]]
+                elif n["kind"] in ("whole", "host") and n["id"] in portrait_lines:
+                    n["label"] = portrait_lines[n["id"]]
+            frame["stale"] = [s for s in stale_all if s["id"] in frame_ids]
+            frame["wired_words"] = True
+
     return {
         "schema_version": "body_voyage.v1",
         "atlas_as_of": atlas.as_of,
         "id_space": id_space,
+        "words_status": getattr(words, "ledgers_status", "off") if words is not None else "off",
+        "stale": [
+            {"id": s.id if hasattr(s, "id") else s.get("id", ""),
+             "failed": s.failed if hasattr(s, "failed") else s.get("failed", "")}
+            for s in (getattr(words, "stale", None) or [])
+        ] if words is not None else [],
         "focus": {
             "capacity": "cap:s2",
             "holder": holder,

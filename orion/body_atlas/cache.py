@@ -16,6 +16,7 @@ and the durable-runs ticker may import it. Hub reads with ``cache_read.py``.
 from __future__ import annotations
 
 import fcntl
+import gzip
 import json
 import logging
 import os
@@ -26,22 +27,37 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from orion.body_atlas.cache_read import (
+    ARCHIVE_KEEP_DAYS,
     PUBLISH_LOG_FILENAME,
+    _DAY_RE,
+    archive_days,
+    archive_dir,
     BodyLensCacheV1,
     CachedCapacitiesV1,
     CachedGapV1,
     CachedRoleV1,
     CachedSnapshotV1,
+    CachedStaleV1,
+    CachedWordsV1,
     default_cache_path,
     models_stamp,
     read_cache,
     read_cache_why,
 )
-from orion.body_atlas.capacities import CapacityReadingV1, read_capacities
+from orion.body_atlas.capacities import (
+    CapacityClaimV1,
+    CapacityReadingV1,
+    CapacityV1,
+    attach_ledgers,
+    read_capacities,
+)
+from orion.body_atlas.claims import ClaimError, load_confirmed, load_ledger, recheck
 from orion.body_atlas.lenses import moment_id_space, strip_snapshot_names
 from orion.body_atlas.model import BodyAtlasV1
+from orion.body_atlas.names import apply_names, load as load_organ_names
 from orion.body_atlas.organ_ids import LEDGER_FILE as ORGAN_IDS_FILE
 from orion.body_atlas.organ_ids import OrganIdV1, load as load_organ_ids
+from orion.body_atlas.portrait import PortraitLineV1, read_portrait
 from orion.body_atlas.reminiscence import BODY_FILE as REMINISCENCE_BODY_FILE
 from orion.body_atlas.reminiscence import BodySnapshotV1, load_bodies
 
@@ -117,12 +133,130 @@ def _strip_atlas_names(atlas: BodyAtlasV1) -> BodyAtlasV1:
 
 
 def strip_capacities(reading: CapacityReadingV1) -> CachedCapacitiesV1:
+    roles: list[CachedRoleV1] = []
+    seen: set[tuple[str, str]] = set()
+    for r in (*reading.roles, *reading.confirmed, *reading.claimed):
+        key = (r.part_id, r.role)
+        if key not in seen:
+            seen.add(key)
+            roles.append(CachedRoleV1(part_id=r.part_id, role=r.role, strength=r.strength))
     return CachedCapacitiesV1(
         atlas_as_of=reading.atlas_as_of,
         rules_version=reading.rules_version,
-        roles=[CachedRoleV1(part_id=r.part_id, role=r.role, strength=r.strength) for r in reading.roles],
+        roles=roles,
         gaps=[CachedGapV1(gap_id=g.gap_id, job=g.job) for g in reading.gaps],
     )
+
+
+def read_words(
+    atlas: BodyAtlasV1,
+    self_dir: Path | None,
+    *,
+    now_root: Path | None = None,
+) -> tuple[CachedWordsV1, CapacityReadingV1 | None]:
+    """Patch 4: read Orion's organ names, capacity sentences, portrait lines, and STALE checks from ``self_dir``.
+
+    Never copies ``because``, ``notes``, reminiscence hops, field notes, or review briefs.
+    """
+    if self_dir is None or not self_dir.is_dir():
+        return CachedWordsV1(ledgers_status="unread", ledgers_detail="ledger directory missing"), None
+
+    root = now_root or Path(os.environ.get("ORION_DIG_NOW_ROOT") or "/mnt/scripts/Orion-Sapienform")
+    names_file = self_dir / "organ_names.jsonl"
+    claims_file = self_dir / "capacity_claims.jsonl"
+    caps_file = self_dir / "capacities.jsonl"
+    portrait_file = self_dir / "portrait.jsonl"
+
+    present = [p for p in (names_file, claims_file, caps_file, portrait_file) if p.is_file()]
+    if not present:
+        return CachedWordsV1(ledgers_status="unread", ledgers_detail="no word ledger present in self_dir"), None
+
+    bad_total = 0
+    errors: list[str] = []
+    name_recs = []
+    if names_file.is_file():
+        try:
+            name_recs, bad_n = load_organ_names(names_file)
+            bad_total += bad_n
+        except OSError as exc:
+            errors.append(f"organ_names.jsonl ({type(exc).__name__})")
+
+    named_atlas = apply_names(atlas, name_recs) if name_recs else atlas
+    organ_names = {o.organ_id: o.name for o in named_atlas.organs if len(o.members) > 1 and o.name}
+    organ_named_by = {o.organ_id: o.named_by for o in named_atlas.organs if len(o.members) > 1 and o.name and o.named_by}
+
+    try:
+        vsm = load_confirmed(root) if root.is_dir() else None
+    except ClaimError:
+        vsm = None
+    reading = read_capacities(named_atlas, vsm=vsm)
+
+    claim_recs: list[CapacityClaimV1] = []
+    written_caps: list[CapacityV1] = []
+    portrait_recs: list[PortraitLineV1] = []
+    for path, model, dest in (
+        (claims_file, CapacityClaimV1, claim_recs),
+        (caps_file, CapacityV1, written_caps),
+        (portrait_file, PortraitLineV1, portrait_recs),
+    ):
+        if not path.is_file():
+            continue
+        try:
+            recs, bad_n = load_ledger(path, model)
+            dest.extend(recs)
+            bad_total += bad_n
+        except OSError as exc:
+            errors.append(f"{path.name} ({type(exc).__name__})")
+
+    full_reading = attach_ledgers(
+        reading, named_atlas, vsm, claim_recs, written_caps,
+        recheck=recheck(reading, named_atlas, root),
+    )
+
+    cap_sentences: dict[str, str] = {}
+    cap_status: dict[str, Literal["written", "stale", "not written", "gap"]] = {}
+    stale: list[CachedStaleV1] = []
+    for cv in full_reading.capacities:
+        cap_status[cv.cap_id] = cv.status
+        if cv.sentence:
+            cap_sentences[cv.cap_id] = cv.sentence
+        if cv.status == "stale":
+            stale.append(CachedStaleV1(id=cv.cap_id, failed=cv.text[:200]))
+
+    portrait_lines: dict[str, str] = {}
+    portrait_status: dict[str, Literal["holds", "stale", "not written", "cannot be checked"]] = {}
+    if portrait_recs:
+        pv = read_portrait(named_atlas, full_reading, portrait_recs, root=root, watts="body_lens cache skips watts")
+        portrait_status["whole"] = pv.whole.line
+        if pv.whole.sentence:
+            portrait_lines["whole"] = pv.whole.sentence
+        if pv.whole.line == "stale":
+            stale.append(CachedStaleV1(id="whole", failed="; ".join(pv.whole.failed[:3])[:200] or "stale"))
+        for mv in pv.machines:
+            hid = f"host:{mv.name}"
+            portrait_status[hid] = mv.line
+            if mv.sentence:
+                portrait_lines[hid] = mv.sentence
+            if mv.line == "stale":
+                stale.append(CachedStaleV1(id=hid, failed="; ".join(mv.failed[:3])[:200] or "stale"))
+
+    status: Literal["read", "partial", "unread"] = "partial" if (bad_total or errors) else "read"
+    detail_parts = []
+    if bad_total:
+        detail_parts.append(f"{bad_total} unreadable line(s) skipped")
+    if errors:
+        detail_parts.append("could not open: " + ", ".join(errors))
+    return CachedWordsV1(
+        organ_names=organ_names,
+        organ_named_by=organ_named_by,
+        capacity_sentences=cap_sentences,
+        capacity_status=cap_status,
+        portrait_lines=portrait_lines,
+        portrait_status=portrait_status,
+        stale=stale,
+        ledgers_status=status,
+        ledgers_detail="; ".join(detail_parts),
+    ), full_reading
 
 
 def _clean_snapshots(snaps: list[BodySnapshotV1], records: list[OrganIdV1]) -> list[CachedSnapshotV1]:
@@ -177,6 +311,7 @@ def _append_publish_log(
     *,
     byte_count: int,
     kept_existing: bool = False,
+    archived_day: str = "",
 ) -> None:
     line = {
         "written_at": cache.written_at,
@@ -191,9 +326,11 @@ def _append_publish_log(
         "snapshots_total": max(len(cache.snapshots), cache.snapshots_total),
         "history_status": cache.history_status,
         "history_detail": cache.history_detail,
+        "words_status": cache.words.ledgers_status if cache.words else "off",
         "bytes": byte_count,
         "writer_models": cache.writer_models,
         "kept_existing": kept_existing,
+        "archived_day": archived_day,
     }
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -203,11 +340,50 @@ def _append_publish_log(
         log.warning("body_lens_publish_not_logged status=%s err=%s", cache.status, exc)
 
 
+def _archive_day(target: Path, cache: BodyLensCacheV1) -> str:
+    """Keep the carried live atlas of this atlas's UTC day (the last good one of that day wins), and drop days past
+    ``ARCHIVE_KEEP_DAYS``. Returns the day kept, or "" when nothing was (a failed refresh, or a write error).
+    Call with the lock held. A failure here never fails the publish."""
+    if cache.status != "ok" or cache.atlas is None or not cache.atlas_as_of:
+        return ""
+    day = cache.atlas_as_of[:10]
+    if not _DAY_RE.fullmatch(day):
+        return ""
+    folder = archive_dir(target)
+    tmp_name: str | None = None
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        # The reminiscence snapshots already live in the ledger; the archive keeps only structure + flows (no words).
+        payload = gzip.compress(cache.model_copy(update={"snapshots": [], "snapshots_total": 0, "words": None})
+                                .model_dump_json().encode("utf-8"), compresslevel=6)
+        fd, tmp_name = tempfile.mkstemp(prefix=".day.", suffix=".tmp", dir=str(folder))
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, folder / f"{day}.json.gz")
+        tmp_name = None
+        for old in archive_days(target)[:-ARCHIVE_KEEP_DAYS]:
+            (folder / f"{old}.json.gz").unlink(missing_ok=True)
+    except OSError as exc:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        log.warning("body_lens_archive_failed day=%s err=%s", day, exc)
+        return ""
+    return day
+
+
 def _publish(target: Path, cache: BodyLensCacheV1, writer: str) -> None:
     """Swap the file in, then record it. Call with the lock held."""
     payload = cache.model_dump_json()
     _atomic_write_json(target, payload)
-    _append_publish_log(target, cache, writer, byte_count=len(payload.encode("utf-8")), kept_existing=False)
+    kept = _archive_day(target, cache)
+    _append_publish_log(target, cache, writer, byte_count=len(payload.encode("utf-8")), kept_existing=False,
+                        archived_day=kept)
 
 
 def last_publish(cache_dir: Path) -> dict | None:
@@ -230,21 +406,35 @@ def write_cache(
     organ_id_records: list[OrganIdV1] | None = None,
     now: datetime | None = None,
     writer: str = "unnamed",
+    include_words: bool = False,
+    now_root: Path | None = None,
 ) -> BodyLensCacheV1:
-    """Atomically write the structure-only carried atlas cache (names stripped)."""
+    """Atomically write the carried atlas cache.
+
+    ``atlas`` and ``capacities`` always stay structure-only (no names, no sentences). When ``include_words=True``
+    (Patch 4), Orion's checked organ names, capacity sentences, portrait lines, and STALE checks are read from
+    ``self_dir`` into ``cache.words`` (guarded by ``tests/test_organ_names_partition.py``).
+    """
     target = path or default_cache_path()
     clean_atlas = _strip_atlas_names(atlas)
-    reading = capacities or read_capacities(clean_atlas)
     ts = (now or datetime.now(timezone.utc)).isoformat()
+
+    resolved_self = self_dir
+    if resolved_self is None and snapshots is None:
+        env_self = os.environ.get("REMINISCENCE_LEDGER_DIR")
+        resolved_self = Path(env_self) if env_self else Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
+
+    words: CachedWordsV1 | None = None
+    full_reading: CapacityReadingV1 | None = None
+    if include_words:
+        words, full_reading = read_words(clean_atlas, resolved_self, now_root=now_root)
+    reading = capacities or full_reading or read_capacities(clean_atlas)
 
     if snapshots is not None:
         history = HistoryRead(snapshots, list(organ_id_records or []), "read", "")
     else:
-        if self_dir is None:
-            env_self = os.environ.get("REMINISCENCE_LEDGER_DIR")
-            self_dir = Path(env_self) if env_self else Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
         has_multi_organs = any(len(o.members) > 1 for o in clean_atlas.organs)
-        history = read_history(self_dir, expect_organs=has_multi_organs)
+        history = read_history(resolved_self, expect_organs=has_multi_organs)
     if history.status == "unread":
         log.warning("body_lens_history_unread detail=%s", history.detail)
 
@@ -258,6 +448,7 @@ def write_cache(
         id_space=live_id_space(clean_atlas, history.organ_ids) if history.organ_ids else "carried",
         atlas=clean_atlas,
         capacities=strip_capacities(reading),
+        words=words,
         snapshots=clean_snaps,
         snapshots_total=len(history.snapshots),
         history_status=history.status,

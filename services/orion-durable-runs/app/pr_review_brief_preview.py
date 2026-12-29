@@ -65,11 +65,12 @@ def _organ_ids(body: list[dict]) -> list[str]:
     return out
 
 
-def publish_atlas_env(uri: str | None = None, graph: str | None = None) -> None:
-    """Copy Falkor settings into the process environment when they are not already set.
+def publish_atlas_env(uri: str | None = None, graph: str | None = None, pg_dsn: str | None = None) -> None:
+    """Copy Falkor and read-only Postgres settings into the process environment when not already set.
 
     The live atlas reads ``os.environ``. Compose sets these keys. A process that only
-    loaded Settings from ``.env`` would otherwise map every service path as unavailable.
+    loaded Settings from ``.env`` would otherwise map every service path as unavailable
+    or fall back to ``docker exec`` for Postgres.
     """
     import os
 
@@ -77,6 +78,8 @@ def publish_atlas_env(uri: str | None = None, graph: str | None = None) -> None:
         os.environ["FALKORDB_URI"] = str(uri).strip()
     if graph and str(graph).strip() and not os.environ.get("FALKORDB_BUS_GRAPH"):
         os.environ["FALKORDB_BUS_GRAPH"] = str(graph).strip()
+    if pg_dsn and str(pg_dsn).strip() and not os.environ.get("ORION_MESH_EDGE_PG_DSN"):
+        os.environ["ORION_MESH_EDGE_PG_DSN"] = str(pg_dsn).strip()
 
 
 def _empty(error: str) -> dict:

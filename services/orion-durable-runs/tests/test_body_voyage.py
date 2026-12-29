@@ -150,3 +150,12 @@ def test_killed_atlas_over_skewed_cache_leaves_file_untouched_and_backs_off(worl
     assert bad.status == "unread"
     assert path.read_text() == skewed  # prior file stays intact on disk
     assert ticker._needs_refresh() is False  # honors unread backoff via publishes.jsonl
+
+
+def test_tick_once_publishes_pg_dsn_env(world, tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.delenv("ORION_MESH_EDGE_PG_DSN", raising=False)
+    ticker = _ticker(tmp_path, orion_mesh_edge_pg_dsn="postgresql://orion_readonly@db:5432/conjourney")
+    asyncio.run(ticker.tick_once())
+    assert os.environ.get("ORION_MESH_EDGE_PG_DSN") == "postgresql://orion_readonly@db:5432/conjourney"

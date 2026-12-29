@@ -185,6 +185,11 @@ one is gone afterwards. After changing a login by hand, save it, or a crash brin
 `docker exec orion-athena-falkordb sh -c 'redis-cli ACL SAVE && chmod 600 /var/lib/falkordb/data/users.acl'`.
 Hub still sets `orion_curiosity` again before each curiosity run, so a changed password takes effect there by itself.
 
+Nothing sets `orion_explorer` again. Its password in FalkorDB must match `EXPLORER_FALKORDB_PASSWORD` in
+`services/orion-explorer/.env`. If it does not, every graph look fails until someone sets it, and a saved wrong password
+survives every restart. No card is raised for that yet: the checks look at names, not passwords (issue #6029). To change it,
+follow all four steps in `config/falkordb/orion_explorer.acl.md`.
+
 If FalkorDB does not start and its log says "Aborting Redis startup because of ACL errors", `users.acl` is damaged. The
 graphs are not. Move that file away and start FalkorDB: it makes a new one with only `default`. Hub sets
 `orion_curiosity` again by itself. Set `orion_explorer` with `config/falkordb/orion_explorer.acl.md`. Or put

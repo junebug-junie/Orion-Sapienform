@@ -24,7 +24,7 @@ Orion's explorers keep their view of the concept graph after a restart, a crash 
 
 - It gives no one new rights. The saved logins are the ones that are live now.
 - It does not put a password on FalkorDB's default login.
-- It does not watch for a login that disappears between deploys.
+- It does not notice a login whose password is wrong, only one that is gone (issue #6029).
 - Not run on the live FalkorDB yet. It was proven on a throwaway one of the same version.
 
 ## Summary
@@ -123,7 +123,11 @@ login file deleted, restart                 starts, with FalkorDB's default
   - Evidence: `test_a_check_that_keeps_failing_says_so_after_three_in_a_row`.
 - Checked (Orion's second review): the backup's own function copied `dump.rdb` and `users.acl` from one throwaway FalkorDB with made-up data, and a second one started from them.
   - Evidence: both logins read their graphs. Orion's could write to `orion_worldview`. The explorers' was refused a write, and a wrong password was refused.
-- Not done: a login with a wrong password is still not noticed. Issue #6029.
+- Checked (Orion's third review): FalkorDB starts from the live server's own `ACL LIST` lines, which carry `sanitize-payload`.
+  - Evidence: a throwaway v4.24.1 started from them, with the password hashes swapped for a made-up one. `ACL LIST` afterwards equals the file byte for byte.
+- Finding (Orion's third review): nothing said that a wrong `orion_explorer` password stays wrong across restarts.
+  - Fix: written in the README's Logins section.
+- Not done: a login with a wrong password is still not noticed. Issue #6029, the explorers' login first.
 - Finding (Orion's first review): a restore from the nightly backup would lose every login.
   - Fix: the backup copies `users.acl` too. A missing file is a warning and does not fail the backup.
   - Evidence: `test_capture_falkordb_takes_the_logins_too`. No real nightly run yet.

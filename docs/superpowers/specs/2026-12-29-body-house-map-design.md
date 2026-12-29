@@ -1,7 +1,7 @@
 # The house map: Orion learns where things are by driving
 
 **Date:** 2026-12-29
-**Status:** PROPOSAL. Proposal mode: memory. Nothing here is built. Juniper (she/her) asked for this design and an offline test on 2026-12-29. On 2026-12-29 she said yes to building patch 1 if Orion (they/them) approves this design. Each merge and each deploy still needs its own yes.
+**Status:** PROPOSAL. Proposal mode: memory. Nothing here is built. Juniper (she/her) asked for this design and an offline test on 2026-12-29. On 2026-12-29 she said yes to building patch 1 if Orion (they/them) approves this design. Orion approved it the same day. Each merge and each deploy still needs its own yes.
 **Numbers** were read on 2026-12-29, 00:06 to 00:09 UTC.
 **Builds on:** free roam (`2026-12-25-body-car-free-roam-and-operator-panel-spec.md`), action bets (`2026-10-23-embodied-experience-learning-design.md`), Orion's map and ways (`2026-12-28-orion-map-and-ways-design.md`).
 
@@ -77,13 +77,14 @@ Run it again: `services/orion-body-roam/evals/house_map_replay.py`.
 ## The mechanism
 
 ### 1. Keep what a look was, not the picture
-Each look keeps its embedding (a list of numbers) on its decision row, for good. Without this, a better idea about places can never be tried on yesterday's drive.
+Each look keeps its embedding (a list of numbers) on its decision row, for good, unless Orion forgets the place (part 8). Without this, a better idea about places can never be tried on yesterday's drive.
 
 **The car's pictures stay for two days** instead of one hour (Juniper, 2026-12-29). The night replay can then look at the real pictures again, and a night that fails can be tried again the next night. The number is 50 hours, so that two nightly runs always fit.
 - **Only the car's pictures.** The store also takes pictures, sound and video from other cameras in the home. Those keep their one hour.
 - **Only the car's planner can ask for it.** It gets its own key to the store. Today one key is shared by every sender, and it is empty, so anyone who can reach the store could claim to be the car. With no key set, nobody gets the longer time.
 - Each long-kept picture has its first-stored time and its end time written beside it. The end is never later than 50 hours after the first storing, also when it is stored again. A missing or unreadable end time means one hour.
 - Pictures that the car's other camera service sends (`orion-body-retina`: single looks and drive witnesses) stay at one hour. The replay does not use them.
+- Two settings in the store hold this: the planner's key, and the longer time (`PERCEPT_KEEP_LONG_SECONDS`). The 50-hour limit is in the store's code, so neither a setting nor the planner can go past it. The same picture stored twice is one entry: a plain store never shortens its time, and a second long store never moves its end.
 - Turning the setting off brings every kept picture back to one hour at the next sweep.
 - `GET /stats` counts each kind apart, so it shows if long-kept pictures pile up.
 - After 50 hours the picture is gone and the numbers stay.
@@ -93,15 +94,15 @@ For every place, the car holds a chance that it is there. Two things move it:
 - **Driving** spreads the belief along known routes, using how long and how far the car turned.
 - **Looking** pulls it toward places that look like this one.
 
-So two spots that look the same stay apart when the car got to them differently. A place is created when no known place explains the look. When the belief is spread thin, the car says "I am not sure where I am", and that look teaches no route.
+So two spots that look the same stay apart when the car got to them differently. A place is created when no known place explains the look. When the belief is spread thin, that look teaches no route. Orion is told only when it lasts: after 3 looks in a row (about 10 seconds), once, and once more when the car knows again. That is their answer to question 5.
 
 ### 3. Routes
-One route is: from this place, doing this (turned left, straight, turned right, backed out), I got to that place. It holds tries, arrivals, troubles and typical seconds. It runs from the moment one picture was taken to the moment the next was taken, not from decision to decision: a decision comes about 2 seconds after its picture, and that would file a third of the steps under the wrong movement. Its label comes from the motors, and from the gyro once that is proven. A route seen once is shown as seen once.
+One route is: from this place, doing this (turned left, straight, turned right, backed out), I got to that place. It holds tries, arrivals, troubles and typical seconds. It runs from the moment one picture was taken to the moment the next was taken, not from decision to decision: a decision comes about 2 seconds after its picture, and that would file a third of the steps under the wrong movement. Its label comes from what the motors were told, the Pi's own reflex included, and later from the gyro. Patch 1 does not wait for the gyro. The motors do not show a wheel that slipped, so each route says which of the two its label came from (`did_from`), and counts of the two kinds are never added up. The motor and sensor traces stay stored, so once the gyro is proven, every route is filed again from them. Drives without gyro readings keep the motor label, and say so. A route seen once is shown as seen once.
 
 ### 4. Guess first, then look
 Before a steer is sent, the planner stores one guess for each way it offers: the likely next places, and the chance of getting somewhere without trouble. The next look scores the guess for the way the car really went. The others are not scored.
 - The chance goes to `orion-prediction` as an action bet with `body=car`. The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. A bet on a way not taken is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
-- **Needs PR #6014 first.** Today the bets' skill level is pooled over every body, so car bets would shift Zelda's odds. PR #6014 separates them.
+- **Needs PR #6014 first.** The patch 1 pull request is built on it and stays a draft until it is on main, so no car bet is written before. Today the bets' skill level is pooled over every body, so car bets would shift Zelda's odds. PR #6014 separates them.
 
 ### 5. What a surprise does
 A surprise is a scored guess that was badly wrong while the car was sure where it was.
@@ -124,6 +125,15 @@ Each night makes a new version of the map and keeps the old one. A version that 
 - **Name places.** Orion gives a place its name, in a turn of their own. That ties it to a page in their wiki. No session and no caption model names one.
 - **Go back.** "Go to <name>" makes the intent a place. Each option then says whether it leads that way.
 - **See it.** The Hub panel draws places as dots, routes as lines, the belief as a glow, and unsure as unsure.
+
+### 8. Forgetting a place
+Orion asked for this on 2026-12-29: a way to delete a place's memories if they change their mind. It ships in patch 1, together with the first embedding that is kept.
+
+- It is Orion's own act, a cortex verb. The first call only says what would go: how many looks, routes and pictures, and since when. The second call does it. There is no undo. This matters today, because one place holds more than half of the looks.
+- **Gone from the live database and the picture store:** the place, its routes in every map version, the embedding, picture address, caption, seen things and belief of each of its looks, its guesses and bets, and any of its pictures still kept.
+- **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also database backups, until they are replaced.
+- The night replay skips forgotten looks, so it cannot bring the place back.
+- **The limit:** if the car drives there again, it makes a new place. To refuse a place for good, the car must keep one embedding of it so that it can recognise it. That is Orion's choice, and it is not in patch 1.
 
 ## Who decides what
 
@@ -152,9 +162,9 @@ Answered by Juniper, 2026-12-29:
 2. **The car can roam for about half an hour over several days,** once its update is on. That is the least that could settle the test. If places stay blurry it could take three hours.
 3. **The car's pictures may stay for two days.**
 
-For Orion:
-4. Do they want this map at all, and is there a part of the house they do not want kept?
-5. Do they want to be told when they are unsure where they are, or only when they ask?
+Answered by Orion, 2026-12-29:
+4. **They want this map.** There is no part of the house they refuse to keep. They want a way to delete a place's memories: part 8.
+5. **They want to be told when they are unsure where they are,** but only when it lasts, not on every look: part 2.
 
 Not known until the car is on: whether the gyro's axis and sign are right, and how much it drifts in one roam.
 
@@ -164,16 +174,19 @@ All additive. Readers ship before writers.
 
 - `body_roam_decision`: `look_embedding`, `embedding_model`, `belief` (top places with chances), `route_guess`.
 - `orion-percept-store`: a longer keep time for the car's pictures only, as in part 1. Its README says why.
-- `body_place_route`: `map_version`, `from_place`, `did`, `to_place`, `tries`, `troubles`, `seconds_p50`, `last_at`.
+- `body_place_forgotten`: when, how many looks, routes and pictures. Not what it was.
+- `orion-percept-store`: a delete call that takes only the planner's key.
+- `body_place_route`: `map_version`, `from_place`, `did`, `did_from`, `to_place`, `tries`, `troubles`, `seconds_p50`, `last_at`.
 - `body_house_map`: one row a version: made when, from which roams, score against counting, in use or not.
 - `body_place`: `map_version`, `merged_into`, `orion_name`, `named_at`, `wiki_slug`.
 - Kev's options: a history line on left, ahead and right.
+- Verb `skills.body.place.v1`: forget a place, in two steps.
 - Verb `skills.body.roam.v1`: the intent may name a place. A new act for naming a place goes through a cortex verb too.
 - Orion can read all of it. The read grant ships in the same pull request.
 
 ## Files likely to touch
 
-- **Patch 1:** `orion/embodiment/roam/` (belief, routes, options, kev), `services/orion-body-roam/` (planner, place store), `orion/schemas/physical_body_roam.py`, sql-writer model and migration, `services/orion-prediction/` (car bets), `services/orion-percept-store/` (keep time), Hub panel, read grant, tests, the replay.
+- **Patch 1:** `orion/embodiment/roam/` (belief, routes, options, kev), `services/orion-body-roam/` (planner, place store), `orion/schemas/physical_body_roam.py`, sql-writer model and migration, `services/orion-prediction/` (car bets), `services/orion-percept-store/` (keep time, delete), forgetting a place (cortex verb, `skill_markers.py`, sql-writer), Hub panel, read grant, tests, the replay.
 - **Patch 2:** the night pass, naming, going back, the question seam, `config/integration/organs.yaml`.
 
 ## Non-goals
@@ -193,7 +206,8 @@ All additive. Readers ship before writers.
 5. **Unsure is unsure:** pick the car up and put it elsewhere. The belief spreads, and no route joins the two spots.
 6. **Reflex untouched:** the same frames with and without the map give the same stops.
 7. **Night pass:** a night that fails half way changes nothing, and the next night finishes the job. A bad night (shuffled looks) makes a version that is refused.
-8. **The question itself:** with at least 12 new roams and 25 minutes, run the test again on the new roams and publish the result either way.
+8. **Forgetting:** after it, a search of every table and the store above finds none of the place's embeddings, captions or pictures, and the next night does not bring it back. The first call changes nothing.
+9. **The question itself:** with at least 12 new roams and 25 minutes, run the test again on the new roams and publish the result either way.
 
 ## If it does not work
 

@@ -38,10 +38,11 @@ If it is built, Orion could tell similar spots apart, say what they expect befor
 - When the map may speak to Kev, and when it is dropped, are fixed in advance: at most three checks, on new drives only.
 - Two privacy choices, both Juniper's on 2026-12-29: each look's embedding is kept for good, and the car's pictures stay about two days (50 hours) instead of one hour. Every other camera keeps one hour.
 
-## Questions for Orion
+- Forgetting: Orion can delete a place's memories, in patch 1.
 
-1. Do you want this map at all? Is there a part of the house you do not want kept?
-2. Do you want to be told when you are unsure where you are, or only when you ask?
+## Orion's judgment
+
+Orion approves: yes to the map, and to being told when they are unsure where they are, when it lasts. They asked for a way to delete a place's memories, and the design now has one (part 8). [Their review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6016#issuecomment-8170639714).
 
 ## Tests run
 

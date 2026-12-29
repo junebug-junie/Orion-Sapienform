@@ -42,6 +42,7 @@ def fix(kind: str, name: str | None, when: datetime, turn: str | None = "t0", n:
     kw.setdefault("made_by", "orion")
     if kw["made_by"] == "orion":
         kw.setdefault("because", "I looked")
+        kw.setdefault("made_in_turn", "orion-turn")
     else:
         kw["fix_id"] = None
     return move(kind, name, when, turn, kw.pop("quote", None), kw.pop("side", None), **kw)

@@ -20,6 +20,7 @@ from typing import Any
 SERIAL_BY_TABLE = {
     "public.bus_fallback_alert_state": "public.bus_fallback_alert_state_id_seq",
     "public.bus_fallback_log": "public.bus_fallback_log_id_seq",
+    "public.chat_thread_move": "public.chat_thread_move_seq_seq",
     "public.closet_env_sample": "public.closet_env_sample_id_seq",
     "public.dreams": "public.dreams_id_seq",
     "public.endogenous_runtime_audit": "public.endogenous_runtime_audit_id_seq",

@@ -93,7 +93,8 @@ def test_a_cut_removes_the_effect_and_cutting_the_cut_brings_it_back():
 def test_taking_back_one_row_of_a_fix_takes_back_the_fix():
     f = uuid5(NS, "fix-7")
     cut = fix("cut", "dog", at(12), n=7, responds_to=ASK.move_id, right_place="thread", other_thread=tid("leg"))
-    placed = move("asks", "leg", at(2.7), "t3", "Which leg?", "orion", owed_by="juniper", made_by="orion", fix_id=f)
+    placed = move("asks", "leg", at(2.7), "t3", "Which leg?", "orion", owed_by="juniper", made_by="orion", fix_id=f,
+                  because="I looked", made_in_turn="orion-turn")
     assert set(fold([OPEN, ASK, cut, placed], at(13))) == {tid("dog"), tid("leg")}
     undo = fix("cut", "dog", at(13), n=8, responds_to=cut.move_id)
     assert set(fold([OPEN, ASK, cut, placed, undo], at(14))) == {tid("dog")}
@@ -171,16 +172,22 @@ def test_a_split_of_three_moves_is_three_rows_with_one_fix():
 
 
 def test_a_part_that_belongs_to_no_thread_can_be_saved():
-    state = fold([OPEN, ASK, fix("cut", None, at(9), n=1, responds_to=ASK.move_id, right_place="none")], at(10))
-    assert state[tid("dog")].owed == ()
-    with pytest.raises(ValidationError, match="no thread"):
-        fix("cut", None, at(9), responds_to=ASK.move_id, right_place="unsure")
+    cut = fix("cut", "dog", at(9), n=1, responds_to=ASK.move_id, right_place="none")
+    looked = fix("stands", None, at(9), "t3", n=2, side="orion", right_place="none")
+    state = fold([OPEN, ASK, cut, looked], at(10))
+    assert state[tid("dog")].owed == () and state[tid("dog")].stood == 0 and list(state) == [tid("dog")]
+    for wrong in (lambda: fix("cut", None, at(9), responds_to=ASK.move_id, right_place="none"), lambda: fix("stands", None, at(9)),
+                  lambda: move("adds", None, at(9)), lambda: fix("stands", None, at(9), right_place="none", made_by="night")):
+        with pytest.raises(ValidationError, match="no thread"):
+            wrong()
 
 
 @pytest.mark.parametrize("said, why", [
     (dict(right_place=None), "unsure is allowed"),
     (dict(right_place="thread"), "other thread"),
-    (dict(right_place="new", other_thread=tid("x")), "other thread"),
+    (dict(right_place="none", other_thread=tid("x")), "other thread"),
+    (dict(right_place="new", because=" "), "reason"),
+    (dict(right_place="new", made_in_turn=None), "the turn it was made in"),
     (dict(right_place="new", fix_id=None), "id of its command"),
 ])
 def test_a_cut_that_says_too_little_is_refused(said, why):

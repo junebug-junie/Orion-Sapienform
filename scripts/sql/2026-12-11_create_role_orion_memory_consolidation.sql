@@ -74,6 +74,11 @@ GRANT USAGE ON SCHEMA public TO orion_memory_consolidation;
 
 GRANT SELECT ON public.attention_loop_outcome TO orion_memory_consolidation;
 GRANT SELECT ON public.chat_history_log TO orion_memory_consolidation;
+GRANT SELECT, INSERT ON public.chat_thread TO orion_memory_consolidation;
+GRANT SELECT, INSERT, UPDATE ON public.chat_thread_keep TO orion_memory_consolidation;
+GRANT SELECT, INSERT ON public.chat_thread_move TO orion_memory_consolidation;
+GRANT SELECT ON public.chat_thread_telling TO orion_memory_consolidation;
+GRANT SELECT ON public.chat_turn_path TO orion_memory_consolidation;
 GRANT SELECT ON public.episode_distill_run TO orion_memory_consolidation;
 GRANT SELECT, INSERT, UPDATE ON public.episode_memory TO orion_memory_consolidation;
 GRANT SELECT, INSERT ON public.episode_memory_event TO orion_memory_consolidation;
@@ -96,11 +101,12 @@ GRANT SELECT, INSERT, UPDATE ON public.orion_ask TO orion_memory_consolidation;
 GRANT SELECT ON public.referent_alias TO orion_memory_consolidation;
 GRANT SELECT, INSERT, UPDATE, TRUNCATE ON public.referent_projection TO orion_memory_consolidation;
 GRANT SELECT, INSERT ON public.substrate_graph_journal TO orion_memory_consolidation;
-
+GRANT USAGE, SELECT ON SEQUENCE public.chat_thread_move_seq_seq TO orion_memory_consolidation;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.attention_loop_outcome, public.chat_history_log, public.episode_distill_run, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.episode_memory_referent, public.grammar_events, public.memory_card_history, public.memory_cards, public.memory_concept_relation_decisions, public.memory_consolidation_windows, public.memory_crystallization_claims, public.memory_crystallization_history, public.memory_crystallization_links, public.memory_crystallization_sources, public.memory_crystallizations, public.memory_episode_shadow, public.memory_graph_suggest_drafts, public.memory_tension_shadow, public.orion_ask, public.referent_alias, public.referent_projection, public.substrate_graph_journal FROM orion_memory_consolidation;
+--   REVOKE ALL ON public.attention_loop_outcome, public.chat_history_log, public.chat_thread, public.chat_thread_keep, public.chat_thread_move, public.chat_thread_telling, public.chat_turn_path, public.episode_distill_run, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.episode_memory_referent, public.grammar_events, public.memory_card_history, public.memory_cards, public.memory_concept_relation_decisions, public.memory_consolidation_windows, public.memory_crystallization_claims, public.memory_crystallization_history, public.memory_crystallization_links, public.memory_crystallization_sources, public.memory_crystallizations, public.memory_episode_shadow, public.memory_graph_suggest_drafts, public.memory_tension_shadow, public.orion_ask, public.referent_alias, public.referent_projection, public.substrate_graph_journal FROM orion_memory_consolidation;
+--   REVOKE ALL ON SEQUENCE public.chat_thread_move_seq_seq FROM orion_memory_consolidation;
 --   REVOKE USAGE ON SCHEMA public FROM orion_memory_consolidation;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_memory_consolidation;
 --   DROP ROLE orion_memory_consolidation;

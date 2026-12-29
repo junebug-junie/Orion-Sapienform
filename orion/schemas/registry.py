@@ -102,7 +102,7 @@ from orion.schemas.memory_consolidation import (
     MemoryTurnPersistedV1,
 )
 from orion.schemas.memory_crystallization import ActiveMemoryPacketV1, MemoryCrystallizationV1
-from orion.schemas.chat_thread import ChatThreadV1, ThreadKeepV1, ThreadMoveV1, ThreadNightV1, ThreadTellingV1
+from orion.schemas.chat_thread import ChatThreadV1, ThreadFixV1, ThreadKeepV1, ThreadMoveV1, ThreadNightV1, ThreadOutageV1, ThreadTellingV1
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND, MemoryEpisodeClosedV1
 from orion.schemas.situation_state import SITUATION_STATE_KIND, SituationStateV1
 from orion.schemas.drive_reading import DriveReadingV1
@@ -1876,6 +1876,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "ThreadTellingV1": ThreadTellingV1,
     "ThreadKeepV1": ThreadKeepV1,
     "ThreadNightV1": ThreadNightV1,
+    "ThreadFixV1": ThreadFixV1,
+    "ThreadOutageV1": ThreadOutageV1,
     "SituationStateV1": SituationStateV1,
     # Rest drive (Temporal Self rev 4, 2026-10-10). Redis-only (orion:drive:rest:latest),
     # not a bus payload: no bus subscriber exists, and an unconsumed channel is an orphan.

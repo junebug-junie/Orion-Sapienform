@@ -3,7 +3,11 @@
 The state of a thread is worked out from its moves, every time, by ``fold``. The rules that are easy to miss:
 
 - What was said is placed by when it was said. What was fixed holds from the start, so a cut move never counted.
-- Cutting one row of a fix takes back the whole fix (every row with its ``fix_id``).
+- Cutting one row of a fix takes back the whole fix (every row with its ``fix_id``). The one exception: words that a fix
+  placed somewhere, cut again with a place for them (``thread``, ``new`` or ``none``), move on and the first fix stays.
+- What was cut and placed elsewhere, or split off, takes its answers with it. The question stays paid.
+- A fix is said when it is made (``said_at``), so her doubt and Orion's fix of it are in the right order also when the
+  keeper saves her doubt after the fix.
 - Being doubted, and Orion standing by it, are counted, and never count as the thread coming back.
 - A note about a telling (``source_ref`` starts with ``telling:``) is owed, but it does not touch or reopen a thread.
 """
@@ -64,6 +68,7 @@ class ThreadState:
     moves: tuple[ThreadMoveV1, ...]              # what still counts, in the order it was said
     joined: tuple[UUID, ...] = ()                # threads that are now part of this one
     cut_causes: tuple[frozenset[UUID], ...] = ()
+    doubts: tuple[tuple[UUID, Optional[UUID]], ...] = ()     # not answered yet, oldest first: (the doubt, the move it is about)
 
 
 @dataclass
@@ -100,7 +105,9 @@ def counting(moves: Iterable[ThreadMoveV1]) -> list[ThreadMoveV1]:
     for m in ordered:
         target = by_id.get(m.responds_to) if m.kind == "cut" else None
         if target is not None:
-            for x in [x for x in ordered if target.fix_id and x.fix_id == target.fix_id] or [target]:
+            # Words that a fix placed can be placed again. That moves them once more, and does not take the first fix back.
+            again = target.kind not in FIX_KINDS and m.right_place != "unsure"
+            for x in [x for x in ordered if target.fix_id and x.fix_id == target.fix_id and not again] or [target]:
                 cuts_on.setdefault(x.move_id, []).append(m)
     known: dict[UUID, bool] = {}
 
@@ -114,8 +121,24 @@ def counting(moves: Iterable[ThreadMoveV1]) -> list[ThreadMoveV1]:
     return [m for m in ordered if counts(m, frozenset())]
 
 
-def fold(moves: Sequence[ThreadMoveV1], now: datetime, threads: Iterable[ChatThreadV1] = ()) -> dict[UUID, ThreadState]:
-    """Every thread that still has something in it, as it stands at ``now``. A joined thread is under the older one's id."""
+def _copies(counted: Sequence[ThreadMoveV1], by_id: dict[UUID, ThreadMoveV1]) -> dict[UUID, ThreadMoveV1]:
+    """A move that was cut and placed elsewhere -> the same words in their new place, written by the same fix."""
+    placed = {(m.fix_id, m.turn_id, m.side, m.quote): m for m in by_id.values() if m.fix_id and m.kind not in FIX_KINDS}      # also one that was cut again
+    out = {}
+    for m in counted:
+        gone = by_id.get(m.responds_to) if m.kind == "cut" and m.fix_id else None
+        copy = placed.get((m.fix_id, gone.turn_id, gone.side, gone.quote)) if gone is not None else None
+        if copy is not None and copy.move_id != gone.move_id:
+            out[gone.move_id] = copy
+    return out
+
+
+def fold(moves: Sequence[ThreadMoveV1], now: datetime, threads: Iterable[ChatThreadV1] = (), *, through_seq: Optional[int] = None
+         ) -> dict[UUID, ThreadState]:
+    """Every thread that still has something in it, as it stands at ``now``. A joined thread is under the older one's id.
+    ``through_seq`` gives the state as it was when that move was the newest one saved."""
+    if through_seq is not None:
+        moves = [m for m in moves if m.seq is not None and m.seq <= through_seq]
     counted = counting(moves)
     by_id, counts = {m.move_id: m for m in moves}, {m.move_id for m in counted}
     # A doubt about a move that was cut is over, also when the cut said it belongs to no thread.
@@ -124,10 +147,23 @@ def fold(moves: Sequence[ThreadMoveV1], now: datetime, threads: Iterable[ChatThr
     apart = {frozenset((x.thread_id, x.other_thread)) for m in counted if m.kind == "cut" and m.made_by == "orion"
              and (x := by_id.get(m.responds_to)) is not None and x.kind == "join"}
     titles = {t.thread_id: t.title for t in threads}
+    copies = _copies(counted, by_id)
+
+    def now_at(i: Optional[UUID]) -> Optional[UUID]:
+        seen = set()
+        while i in copies and i not in seen:
+            seen.add(i)
+            i = copies[i].move_id
+        return i
+
+    live = [m if m.kind in FIX_KINDS or now_at(m.responds_to) == m.responds_to else m.model_copy(update={"responds_to": now_at(m.responds_to)}) for m in live]
     placed = {m.move_id: m.thread_id for m in live}
-    for m in live:
-        if m.kind == "split" and m.responds_to in placed:
-            placed[m.responds_to] = m.other_thread
+    split_off = {m.responds_to: m.other_thread for m in live if m.kind == "split" and m.responds_to in placed}
+    placed.update(split_off)
+    moved = set(split_off) | {c.move_id for c in copies.values()}
+    for m in live:      # an answer goes where its question went, unless it was itself put somewhere
+        if m.kind in ("asks", "answers", "decides") and m.responds_to in moved and m.responds_to in placed and m.move_id not in moved:
+            placed[m.move_id] = placed[m.responds_to]
     opened: dict[UUID, datetime] = {}
     for m in live:
         if m.kind in RETURNS:
@@ -150,21 +186,41 @@ def fold(moves: Sequence[ThreadMoveV1], now: datetime, threads: Iterable[ChatThr
     grouped: dict[UUID, list[ThreadMoveV1]] = {}
     for m in live:
         grouped.setdefault(home(placed[m.move_id]), []).append(m)
-    return {t: _state(t, titles.get(t, ""), ms, now, tuple(sorted((x for x in parent if home(x) == t), key=str)))
+    paid = frozenset(m.responds_to for m in live if m.kind in ("answers", "decides") and m.responds_to)
+    # A cut that places its words elsewhere is a fix of the thread they came from, not of the one they went to.
+    came_with_a_cut = frozenset(m.fix_id for m in counted if m.kind == "cut" and m.fix_id)
+    return {t: _state(t, titles.get(t, ""), ms, now, tuple(sorted((x for x in parent if home(x) == t), key=str)), paid, came_with_a_cut)
             for t, ms in grouped.items() if t in opened}
 
 
-def _state(thread_id: UUID, title: str, moves: list[ThreadMoveV1], now: datetime, joined: tuple[UUID, ...]) -> ThreadState:
+def latest_doubt(moves: Sequence[ThreadMoveV1], thread_id: UUID, move_id: Optional[UUID] = None) -> Optional[UUID]:
+    """The newest doubt that nothing has answered yet: about that move when one is given, or else about the thread."""
+    if not moves:
+        return None
+    for state in fold(moves, max(m.said_at for m in moves)).values():
+        if thread_id in (state.thread_id, *state.joined):
+            about = [d for d, target in state.doubts if move_id is None or target == move_id] or [d for d, target in state.doubts if target is None]
+            return about[-1] if about else None
+    return None
+
+
+def _state(thread_id: UUID, title: str, moves: list[ThreadMoveV1], now: datetime, joined: tuple[UUID, ...], paid: frozenset, came_with_a_cut: frozenset) -> ThreadState:
     first = next(m for m in moves if m.kind in RETURNS)
     b = _Building(opened_at=first.said_at, last_touched=first.said_at)
+    here = {m.move_id for m in moves}
     for m in moves:
         _apply(b, m)
+        if m.made_by == "orion" and m.kind not in FIX_KINDS and m.fix_id not in came_with_a_cut:
+            b.doubts.clear()      # Orion added what was missing: that is a fix
+    answered_here = {m.responds_to for m in moves if m.kind in ("answers", "decides")}
+    for i in (paid & here) - answered_here:      # paid by an answer that was put in another thread
+        b.owed.pop(i, None)
     standing: Standing = ("not_kept" if b.not_kept else "settled" if b.settled()
                           else "resting" if now - b.last_touched >= REST_AFTER else "open")
     return ThreadState(thread_id=thread_id, title=title or (first.quote or "")[:80], standing=standing, owed=tuple(b.owed.values()),
                        in_doubt=bool(b.doubts), opened_at=b.opened_at, last_touched=b.last_touched, came_back=b.came_back,
                        doubted=b.doubted, stood=b.stood, moves=tuple(m for m in moves if m.kind != "cut"), joined=joined,
-                       cut_causes=tuple(b.cut_causes))
+                       cut_causes=tuple(b.cut_causes), doubts=tuple(b.doubts.items()))
 
 
 def _apply(b: _Building, m: ThreadMoveV1) -> None:

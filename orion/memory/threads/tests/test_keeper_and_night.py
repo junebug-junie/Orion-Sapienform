@@ -48,7 +48,7 @@ def test_a_turn_is_kept_with_what_it_was_shown():
     assert got.keep.shown.recent_turns == ["t3"] and got.keep.shown.open_threads == [tid("dog")] and got.keep.shown.seen_through_seq == 2
     assert (got.keep.juniper_sha256, got.keep.orion_sha256, got.keep.input_sha256) == (sha(NEW.juniper), sha(NEW.orion), sha(ask.prompts[0]))
     assert json.loads(got.keep.raw_answer)["moves"][1]["quote"] == "made up" and got.keep.dropped[0].offered["quote"] == "made up"
-    assert got.keep.prompt_version.startswith("chat_thread_keep.") and len(got.keep.prompt_version.split("@")[1]) == 12
+    assert got.keep.prompt_version.startswith("chat_thread_keep.") and len(got.keep.prompt_version.split("@")[1]) == 40
     assert 'Orion asked: "Which leg?", Juniper owes the answer' in ask.prompts[0] and ask.options[0]["timeout_sec"] == 20
 
 

@@ -98,9 +98,13 @@ _REQUEST_KEYS = frozenset({
     "request_id", "url", "requested_by", "invocation_context", "why_now", "title",
     "parent_run_id", "parent_trace_id", "requested_at", "root_request_id", "parent_request_id",
 })
-# A subagent's own tool calls never reach this turn's step stream, so the harness
-# cannot tell what it read: treat it as outside content.
-_OPAQUE_TOOLS = frozenset({"Task", "Agent"})
+# Helpers (subagents): their own tool calls arrive in the turn's step stream with parent_tool_use_id,
+# so OutsideContent judges them by their calls + completion/count/background/nested rules (section 9).
+_HELPER_TOOLS = frozenset({"Task", "Agent"})
+# Context-mode shell tools: judged by their shell command(s) like Bash; fail closed on non-shell or malformed inputs.
+_CTX_EXECUTE_TOOL = "mcp__plugin_context-mode_context-mode__ctx_execute"
+_CTX_BATCH_EXECUTE_TOOL = "mcp__plugin_context-mode_context-mode__ctx_batch_execute"
+_SHELL_LANGUAGES = frozenset({"shell", "bash", "sh"})
 # Bash fetches. Known-incomplete (a shell can fetch many ways): a floor, not a wall.
 _BASH_FETCH = re.compile(
     r"(?:^|[\s;&|(`$/])(?:curl|wget)\b"
@@ -112,11 +116,30 @@ _BASH_FETCH = re.compile(
 # (orion/pursuit/trail.py MARKED_TRAIL). Any tool can bring it in: the command, Read, cat.
 _MARKED_TRAIL = re.compile(r"MARKED TRAIL (pursuit_[0-9a-f]{12})")
 from orion.dig.wiki import SLUG_PATTERN as _WIKI_SLUG
-# The same for a skill page (orion/dig/wiki.py MARKED_PAGE).
+# The same for a skill or way page (orion/dig/wiki.py MARKED_PAGE).
 _MARKED_PAGE = re.compile(rf"MARKED PAGE ({_WIKI_SLUG}@\d+)")
 # A page nobody could judge, which Orion asked to read all the same (UNCHECKED_PAGE there). It counts too, under a name of its own: a reader of
 # the turn's record can tell "nobody knew" from "it was outside content".
 _UNCHECKED_PAGE = re.compile(rf"UNCHECKED PAGE ({_WIKI_SLUG}@\d+)")
+
+# Second-hand marks (section 9 of docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md):
+# hold no notes back and mark no letter, but travel with notes and trails so pages/ways written in this turn wait for review.
+_SECOND_HAND_TRAIL = re.compile(r"SECOND-HAND TRAIL (pursuit_[0-9a-f]{12})")
+_SECOND_HAND_PAGE = re.compile(rf"SECOND-HAND PAGE ({_WIKI_SLUG}@\d+)")
+_UNCHECKED_ORDINARY_PAGE = re.compile(rf"UNCHECKED ORDINARY PAGE ({_WIKI_SLUG}@\d+)")
+
+# Direct file reads of a wiki page (Read, Bash, or context-mode shell).
+# Excludes repo docs under .agents/wiki/ by matching only paths inside the scratch wiki dir or explicit $ORION_DIG_HOME/wiki.
+_WIKI_REL_MD = r"(?:[a-z0-9][a-z0-9-]{0,62}/){0,3}[a-z0-9][a-z0-9-]{0,62}(?:\.v\d+)?\.md"
+_WIKI_MD_IN_CMD = re.compile(
+    rf"(?:(?:/mnt/orion-fcc|\$\{{?ORION_DIG_HOME\}}?)/wiki/|(?<![A-Za-z0-9_./-])wiki/)({_WIKI_REL_MD})\b"
+)
+_WIKI_DIR_IN_CMD = re.compile(
+    r"(?:(?:/mnt/orion-fcc|\$\{?ORION_DIG_HOME\}?)/wiki(?:\b|/)|(?<![A-Za-z0-9_./-])wiki/)"
+)
+_WIKI_GLOB_IN_CMD = re.compile(
+    r"(?:(?:/mnt/orion-fcc|\$\{?ORION_DIG_HOME\}?)/wiki/|(?<![A-Za-z0-9_./-])wiki/)[^\s;|&'\"]*[*?\[]"
+)
 
 
 def _marked_words(text: str) -> set[str]:
@@ -124,8 +147,16 @@ def _marked_words(text: str) -> set[str]:
         f"unchecked_page:{x}" for x in _UNCHECKED_PAGE.findall(text)}
 
 
+def _second_hand_words(text: str) -> set[str]:
+    return (
+        {f"trail:{x}" for x in _SECOND_HAND_TRAIL.findall(text)}
+        | {f"page:{x}" for x in _SECOND_HAND_PAGE.findall(text)}
+        | {f"unchecked_page:{x}" for x in _UNCHECKED_ORDINARY_PAGE.findall(text)}
+    )
+
+
 # A dig says here that it printed a mark. The result a turn sees can be cut (`dig ... | tail`), and then the mark in it is gone.
-_SHOWN_MARK = re.compile(rf"trail:pursuit_[0-9a-f]{{12}}|(?:unchecked_)?page:{_WIKI_SLUG}@\d+")
+_SHOWN_MARK = re.compile(rf"(?:sh:)?(?:trail:pursuit_[0-9a-f]{{12}}|(?:unchecked_)?page:{_WIKI_SLUG}@\d+)")
 
 
 SHOWN_MARKS_KEEP_SEC = 7 * 86400.0
@@ -150,13 +181,16 @@ def _shown_path(correlation_id: str) -> Path | None:
 
 def keep_shown_marks(text: str, correlation_id: str) -> bool:
     """Called by dig with what it is about to print. False: a mark could not be kept, so dig must not print the text."""
-    path, words = _shown_path(correlation_id), _marked_words(text)
-    if path is None or not words:
+    path = _shown_path(correlation_id)
+    first = _marked_words(text)
+    second = _second_hand_words(text)
+    if path is None or not (first or second):
         return True
+    entries = sorted(first) + [f"sh:{w}" for w in sorted(second)]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
-            fh.write("".join(f"{w}\n" for w in sorted(words)))
+            fh.write("".join(f"{w}\n" for w in entries))
         _drop_old_marks(path.parent)
     except OSError:
         logger.warning("dig_shown_mark_not_kept corr=%s", correlation_id, exc_info=True)
@@ -164,23 +198,40 @@ def keep_shown_marks(text: str, correlation_id: str) -> bool:
     return True
 
 
-def take_shown_marks(correlation_id: str) -> set[str]:
-    """What digs of this turn printed under a mark. The file goes away. One that cannot be read counts as a mark."""
+def take_shown_marks_split(correlation_id: str) -> tuple[set[str], set[str]]:
+    """(first_hand, second_hand) marks digs of this turn printed. The file goes away. One that cannot be read counts as a first-hand mark."""
     path = _shown_path(correlation_id)
     if path is None:
-        return set()
+        return set(), set()
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     except FileNotFoundError:
-        return set()
+        return set(), set()
     except OSError:
         logger.warning("dig_shown_marks_unread corr=%s", correlation_id, exc_info=True)
-        return {"dig_marks_unread"}
+        return {"dig_marks_unread"}, set()
     try:
         path.unlink(missing_ok=True)
     except OSError:
         logger.warning("dig_shown_marks_not_removed corr=%s", correlation_id, exc_info=True)
-    return {line if _SHOWN_MARK.fullmatch(line) else "dig_marks_unread" for line in lines if line}
+    first: set[str] = set()
+    second: set[str] = set()
+    for line in lines:
+        if not line:
+            continue
+        if not _SHOWN_MARK.fullmatch(line):
+            first.add("dig_marks_unread")
+        elif line.startswith("sh:"):
+            second.add(line[3:])
+        else:
+            first.add(line)
+    return first, second
+
+
+def take_shown_marks(correlation_id: str) -> set[str]:
+    """What digs of this turn printed under a first-hand mark. The file goes away. One that cannot be read counts as a mark."""
+    first, _second = take_shown_marks_split(correlation_id)
+    return first
 
 
 _SUSPICIOUS = (
@@ -241,11 +292,39 @@ def result_text(content: Any) -> str:
     return "" if content is None else str(content)
 
 
+def _ctx_outside_reason(name: str, inp: dict[str, Any]) -> str | None:
+    """Judge context-mode shell tools by their command(s) like Bash; fail closed on non-shell, background, or malformed input."""
+    if name == _CTX_EXECUTE_TOOL:
+        if inp.get("background"):
+            return name
+        lang = str(inp.get("language") or "").strip().lower()
+        code = inp.get("code")
+        if lang in _SHELL_LANGUAGES and isinstance(code, str):
+            return f"{name}:{_first_word_of_fetch(code)}" if _BASH_FETCH.search(code) else None
+        return name
+    if name == _CTX_BATCH_EXECUTE_TOOL:
+        if inp.get("background"):
+            return name
+        cmds = inp.get("commands")
+        if isinstance(cmds, list) and cmds and all(isinstance(c, dict) and isinstance(c.get("command"), str) for c in cmds):
+            for c in cmds:
+                if _BASH_FETCH.search(c["command"]):
+                    return f"{name}:{_first_word_of_fetch(c['command'])}"
+            return None
+        return name
+    return name
+
+
 def outside_reason(name: str, inp: dict[str, Any]) -> str | None:
     """Why one tool call took in outside content, or None when it did not (or when its
-    result decides: see outside_result)."""
-    if name in _OUTSIDE_TOOLS or name in _OPAQUE_TOOLS:
+    result decides: see outside_result). Helpers (Agent/Task) are judged by OutsideContent
+    from their own calls in the step stream."""
+    if name in _OUTSIDE_TOOLS:
         return name
+    if name in _HELPER_TOOLS:
+        return None
+    if name in (_CTX_EXECUTE_TOOL, _CTX_BATCH_EXECUTE_TOOL):
+        return _ctx_outside_reason(name, inp)
     if _result_checked(name):
         return None
     if name.startswith("mcp__") and not name.startswith(_INSIDE_MCP_PREFIXES):
@@ -303,29 +382,222 @@ def _clean_receipt(payload: Any) -> bool:
             and not request.get("root_request_id"))
 
 
-class OutsideContent:
-    """Running taint for one turn: call-time reasons, plus result-checked tools by result."""
+@dataclass
+class _HelperState:
+    name: str
+    is_helper: bool = False
+    in_background: bool = False
+    nested: bool = False
+    seen_calls: int = 0
+    completed: bool = False
+    failed: bool = False
+    reported_calls: int | None = None
 
-    def __init__(self) -> None:
+
+def _wiki_paths_in_shell(cmd: str, wiki_dir: Path) -> tuple[list[str], bool]:
+    """Return (concrete_paths, unparsed_wiki_dir_touch) for a shell command.
+
+    If the command references the scratch wiki directory with a glob (e.g. ``wiki/*.md``) or
+    without naming a concrete ``.md`` file directly under the wiki path (e.g. ``cd .../wiki && cat foo.md``),
+    ``unparsed_wiki_dir_touch`` is True so the caller fails closed with a second-hand mark.
+    """
+    dir_str = str(wiki_dir).rstrip("/")
+    dir_prefix = dir_str + "/"
+    touches_custom = bool(re.search(re.escape(dir_str) + r"(?:\b|/)", cmd))
+    touches_default = bool(_WIKI_DIR_IN_CMD.search(cmd))
+    if not (touches_custom or touches_default):
+        return [], False
+    found: list[str] = []
+    if dir_prefix in cmd:
+        custom_re = re.compile(re.escape(dir_prefix) + rf"({_WIKI_REL_MD})\b")
+        for fname in custom_re.findall(cmd):
+            found.append(str(wiki_dir / fname))
+    for fname in _WIKI_MD_IN_CMD.findall(cmd):
+        full = str(wiki_dir / fname)
+        if full not in found:
+            found.append(full)
+    has_glob = bool(_WIKI_GLOB_IN_CMD.search(cmd)) or (
+        dir_prefix in cmd and bool(re.search(re.escape(dir_prefix) + r"[^\s;|&'\"]*[*?\[]", cmd))
+    )
+    return found, (has_glob or not found)
+
+
+def _wiki_paths_from_call(name: str, inp: dict[str, Any]) -> tuple[list[str], bool]:
+    """(concrete_paths, unparsed_wiki_dir_touch) for Read, Bash, or context-mode shell tools."""
+    wiki_dir = (Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki").resolve()
+    if name == "Read":
+        fp = str(inp.get("file_path") or inp.get("path") or "")
+        if not fp.endswith(".md"):
+            return [], False
+        try:
+            resolved = Path(fp).resolve()
+            if resolved.is_relative_to(wiki_dir):
+                return [str(resolved)], False
+        except OSError:
+            pass
+        return [], False
+    if name == "Bash":
+        return _wiki_paths_in_shell(str(inp.get("command") or ""), wiki_dir)
+    if name == _CTX_EXECUTE_TOOL:
+        lang = str(inp.get("language") or "").strip().lower()
+        code = inp.get("code")
+        if lang in _SHELL_LANGUAGES and isinstance(code, str):
+            return _wiki_paths_in_shell(code, wiki_dir)
+        return [], False
+    if name == _CTX_BATCH_EXECUTE_TOOL:
+        cmds = inp.get("commands")
+        if not isinstance(cmds, list):
+            return [], False
+        out: list[str] = []
+        unparsed = False
+        for c in cmds:
+            if isinstance(c, dict) and isinstance(c.get("command"), str):
+                paths, u = _wiki_paths_in_shell(c["command"], wiki_dir)
+                unparsed = unparsed or u
+                for p in paths:
+                    if p not in out:
+                        out.append(p)
+        return out, unparsed
+    return [], False
+
+
+def _default_wiki_file_mark(path_str: str, current_turn_id: str | None) -> tuple[str, str]:
+    """Lazy wrapper around orion.dig.wiki.check_wiki_file_mark."""
+    try:
+        from orion.dig.wiki import check_wiki_file_mark
+        return check_wiki_file_mark(path_str, current_turn_id=current_turn_id)
+    except Exception:  # noqa: BLE001 -- fail closed as second-hand unchecked if lookup errors
+        logger.warning("wiki_file_mark_check_failed path=%s", path_str, exc_info=True)
+        return ("second_hand", f"unchecked_page:{Path(path_str).stem}@0")
+
+
+class OutsideContent:
+    """Running taint for one turn: first-hand reasons, second-hand marks, helpers, and result-checked tools."""
+
+    def __init__(self, *, turn_id: str | None = None,
+                 wiki_lookup: Any = None) -> None:
         self._reasons: set[str] = set()
+        self._second_hand: set[str] = set()
         self._pending: dict[str, str] = {}  # tool_use_id -> result-checked tool name
+        self._helpers: dict[str, _HelperState] = {}  # helper tool_use_id -> state
+        self._non_helper_tuids: set[str] = set()  # non-helper tool_use_ids (e.g. Bash local_bash tasks)
+        self._turn_id = turn_id
+        self._wiki_lookup = wiki_lookup
 
     def add(self, reason: str) -> None:
         self._reasons.add(reason)
 
+    def add_second_hand(self, mark: str) -> None:
+        self._second_hand.add(mark)
+
     def observe_prompt(self, prompt: str) -> None:
         """A turn that starts with a marked trail in its prompt read it, and no tool result shows that."""
         self._reasons |= _marked_words(prompt)
+        self._second_hand |= _second_hand_words(prompt)
+
+    def observe_carry(self, carry: dict[str, Any] | None, *, now: datetime | None = None) -> None:
+        """Second-hand marks carried in live working-notes batches travel to this turn (not from held_back batches)."""
+        now = now or _now()
+        for batch in (carry or {}).get("batches", []):
+            if not isinstance(batch, dict) or not batch.get("lines"):
+                continue
+            at = _parse_at(batch.get("at"))
+            if at is None or now - at >= CARRY_TTL:
+                continue
+            for item in batch.get("second_hand") or ():
+                if isinstance(item, str) and item:
+                    self._second_hand.add(item)
 
     def observe_digs(self, correlation_id: str) -> None:
         """At the turn's end: marks its digs printed, also when only a part of the output reached the turn."""
-        self._reasons |= take_shown_marks(correlation_id)
+        first, second = take_shown_marks_split(correlation_id)
+        self._reasons |= first
+        self._second_hand |= second
+
+    def _observe_wiki_read(self, name: str, inp: dict[str, Any]) -> None:
+        paths, unparsed = _wiki_paths_from_call(name, inp)
+        if unparsed:
+            self._second_hand.add("unchecked_page:wiki_dir@0")
+        if not paths:
+            return
+        lookup = self._wiki_lookup or _default_wiki_file_mark
+        for path_str in paths:
+            strength, token = lookup(path_str, self._turn_id)
+            if strength == "first_hand" and token:
+                self._reasons.add(token)
+            elif strength == "second_hand" and token:
+                self._second_hand.add(token)
 
     def observe(self, step: dict[str, Any]) -> None:
+        raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
+        parent_raw = raw.get("parent_tool_use_id")
+        parent_id = str(parent_raw) if isinstance(parent_raw, str) and parent_raw else None
+
+        if raw.get("type") == "system":
+            subtype = raw.get("subtype")
+            tuid = str(raw.get("tool_use_id") or "")
+            task_type = str(raw.get("task_type") or "").lower()
+            is_bg = bool(raw.get("is_backgrounded") or raw.get("is_background") or task_type == "background")
+            if subtype == "task_started" and tuid:
+                # Claude Code emits task_started(task_type="local_bash") for long-running Bash commands, not just Agent helpers.
+                if task_type == "local_bash" or tuid in self._non_helper_tuids:
+                    self._non_helper_tuids.add(tuid)
+                    self._helpers.pop(tuid, None)
+                    return
+                # Every foreground Agent emits task_started too (and may arrive before tool_use);
+                # only mark background if explicitly flagged.
+                h = self._helpers.setdefault(tuid, _HelperState(name="Agent"))
+                if task_type in ("local_agent", "in_process_teammate", "background") or is_bg:
+                    h.is_helper = True
+                if is_bg:
+                    h.in_background = True
+            elif subtype == "task_notification" and tuid:
+                if tuid in self._non_helper_tuids:
+                    return
+                if tuid not in self._helpers:
+                    self._helpers[tuid] = _HelperState(name="Agent", is_helper=True, in_background=True)
+                h = self._helpers[tuid]
+                if is_bg:
+                    h.in_background = True
+                h.completed = True
+                if str(raw.get("status") or "").lower() in ("failed", "error", "killed", "timeout", "cancelled"):
+                    h.failed = True
+                usage = raw.get("usage")
+                if isinstance(usage, dict):
+                    cnt = usage.get("tool_uses")
+                    if isinstance(cnt, int) and not isinstance(cnt, bool):
+                        h.reported_calls = cnt
+            return
+
         for block in _blocks(step):
             if block.get("type") == "tool_use":
                 name = str(block.get("name") or "")
                 inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                bid = str(block.get("id") or "")
+                if parent_id is not None and parent_id not in self._non_helper_tuids:
+                    ph = self._helpers.setdefault(parent_id, _HelperState(name="Agent", is_helper=True))
+                    ph.is_helper = True
+                    ph.seen_calls += 1
+                if name in _HELPER_TOOLS:
+                    if not bid:
+                        self._reasons.add(name)
+                    else:
+                        self._non_helper_tuids.discard(bid)
+                        h = self._helpers.get(bid)
+                        if h is None:
+                            h = _HelperState(name=name, is_helper=True)
+                            self._helpers[bid] = h
+                        else:
+                            h.name = name
+                            h.is_helper = True
+                        if inp.get("run_in_background"):
+                            h.in_background = True
+                        if parent_id is not None:
+                            h.nested = True
+                    continue
+                if bid:
+                    self._non_helper_tuids.add(bid)
+                    self._helpers.pop(bid, None)
                 if (reason := outside_reason(name, inp)) is not None:
                     self._reasons.add(reason)
                 elif _result_checked(name):
@@ -333,14 +605,46 @@ class OutsideContent:
                         self._pending[str(block["id"])] = name
                     else:  # its result cannot be paired, so it cannot be checked
                         self._reasons.add(name)
+                self._observe_wiki_read(name, inp)
             elif block.get("type") == "tool_result":
-                name = self._pending.pop(str(block.get("tool_use_id") or ""), None)
-                if name is not None and outside_result(name, block.get("content")):
-                    self._reasons.add(name)
-                self._reasons |= _marked_words(result_text(block.get("content")))
+                tuid = str(block.get("tool_use_id") or "")
+                if tuid in self._helpers:
+                    h = self._helpers[tuid]
+                    h.completed = True
+                    if block.get("is_error"):
+                        h.failed = True
+                    tur = raw.get("tool_use_result")
+                    if isinstance(tur, dict):
+                        cnt = tur.get("totalToolUseCount")
+                        if isinstance(cnt, int) and not isinstance(cnt, bool):
+                            h.reported_calls = cnt
+                        if tur.get("isAsync") or tur.get("status") == "async_launched":
+                            h.in_background = True
+                        if str(tur.get("status") or "").lower() in ("failed", "error", "killed", "timeout", "cancelled"):
+                            h.failed = True
+                else:
+                    name = self._pending.pop(tuid, None)
+                    if name is not None and outside_result(name, block.get("content")):
+                        self._reasons.add(name)
+                text = result_text(block.get("content"))
+                self._reasons |= _marked_words(text)
+                self._second_hand |= _second_hand_words(text)
 
     def reasons(self) -> list[str]:
-        return sorted(self._reasons)
+        out = set(self._reasons)
+        for h in self._helpers.values():
+            if not h.is_helper:
+                continue
+            if h.nested or h.in_background or h.failed:
+                out.add(h.name)
+            elif h.completed:
+                if h.reported_calls is None or h.reported_calls > h.seen_calls:
+                    out.add(h.name)
+            # Foreground helper cut off with the turn: judged by the calls seen up to the cut.
+        return sorted(out)
+
+    def second_hand(self) -> list[str]:
+        return sorted(self._second_hand)
 
 
 def outside_content_reasons(steps: Iterable[dict[str, Any]]) -> list[str]:
@@ -434,18 +738,24 @@ def _parse_at(text: Any) -> datetime | None:
 
 
 def fold_batch(carry: dict[str, Any] | None, notes: TurnNotes, *, correlation_id: str,
+               second_hand: list[str] | None = None,
                now: datetime | None = None) -> dict[str, Any] | None:
     """Next carry: older live batches plus this turn's (kept lines, or a held-back notice).
 
     None when there is nothing to carry. A turn that wrote nothing adds nothing.
+    Second-hand marks travel on the batch without holding notes back.
     """
     now = now or _now()
     batches = [b for b in (carry or {}).get("batches", [])
                if isinstance(b, dict) and (at := _parse_at(b.get("at"))) and now - at < CARRY_TTL]
+    sh = sorted(set(second_hand or ()))
     if notes.tainted_by and notes.raw_text.strip():
         batches.append({"at": now.isoformat(), "correlation_id": correlation_id, "held_back": notes.tainted_by})
     elif notes.kept:
-        batches.append({"at": now.isoformat(), "correlation_id": correlation_id, "lines": notes.kept})
+        batch: dict[str, Any] = {"at": now.isoformat(), "correlation_id": correlation_id, "lines": notes.kept}
+        if sh:
+            batch["second_hand"] = sh
+        batches.append(batch)
     # Store no more than the prompt can show: drop the oldest lines past the budget.
     budget = CARRY_MAX_CHARS
     for batch in reversed(batches):

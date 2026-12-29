@@ -246,6 +246,14 @@ ActionBetResult = Literal["success", "failure", "void"]
 ActionBetLevel = Literal["place", "situation", "skill", "prior"]
 
 
+class ActionBetPriorV1(BaseModel):
+    """Starting belief (pseudo-counts) for a way from Juniper, e.g. 3/3 = successes=3, failures=0."""
+    model_config = ConfigDict(extra="forbid")
+
+    successes: float = Field(..., ge=0.0, le=100.0)
+    failures: float = Field(..., ge=0.0, le=100.0)
+
+
 class ActionBetOptionV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -253,6 +261,7 @@ class ActionBetOptionV1(BaseModel):
     skill: str = Field(..., min_length=1, max_length=32)
     context: dict[str, str] = Field(default_factory=dict, max_length=8)
     place: str | None = Field(None, max_length=128)
+    prior: ActionBetPriorV1 | None = None
 
 
 class ActionBetQuoteRequestV1(BaseModel):
@@ -302,6 +311,9 @@ class ActionBetPlaceV1(BaseModel):
     # shadow; the service scores them only when feature_version matches its loaded weights.
     features: list[float] | None = Field(None, max_length=64)
     feature_version: str | None = Field(None, max_length=64)
+    prior: ActionBetPriorV1 | None = None
+    ttl_sec: float | None = Field(None, gt=0.0, le=90 * 86400.0)
+    prompted: bool | None = None
 
 
 class ActionBetSettleV1(BaseModel):
@@ -310,6 +322,7 @@ class ActionBetSettleV1(BaseModel):
     result: ActionBetResult
     outcome: str = Field(..., min_length=1, max_length=64)   # the body's own words
     detail: dict = Field(default_factory=dict)
+    settled_by: Literal["code", "orion"] | None = None
 
 
 class ActionBetV1(BaseModel):
@@ -331,8 +344,12 @@ class ActionBetV1(BaseModel):
     chosen_rank: int | None = None
     session_id: str | None = None
     placed_at: AwareDatetime
+    expires_at: AwareDatetime | None = None
     settled_at: AwareDatetime | None = None
     result: ActionBetResult | None = None
     shadow: dict | None = None       # world-model shadow at placing: {model, tag, p, heads}; never served
+    prior: ActionBetPriorV1 | None = None
+    settled_by: Literal["code", "orion"] | None = None
+    prompted: bool | None = None
     outcome: str | None = None
     detail: dict = Field(default_factory=dict)

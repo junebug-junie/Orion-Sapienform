@@ -24,6 +24,9 @@ RULE_LINE = "Your rule: never after a person, and never after a silence."
 # On a trail with words from outside, and first in its saved file. The harness looks for it in every tool result (orion/harness/working_notes.py),
 # so a turn that reads the trail is marked however it got there.
 MARKED_TRAIL = "MARKED TRAIL {}"
+# Distinct from MARKED_TRAIL: the harness treats MARKED TRAIL as a first-hand mark that holds notes back.
+# SECOND-HAND TRAIL carries only a second-hand mark (pages/ways written in a reading turn wait for review, notes stay).
+SECOND_HAND_TRAIL = "SECOND-HAND TRAIL {}"
 HELPER_TOOLS = frozenset({"Agent", "Task"})
 OWN_ACCOUNT = "your own account, nothing on record backs it"
 
@@ -50,6 +53,11 @@ def is_marked(end: Optional[OrionPursuitMomentV1]) -> bool:
     return end is None or end.outside_sources is None or bool(end.outside_sources)
 
 
+def is_second_hand(end: Optional[OrionPursuitMomentV1]) -> bool:
+    """Opened a marked ordinary page or carried a second-hand mark, without a first-hand mark."""
+    return end is not None and not is_marked(end) and bool(end.second_hand)
+
+
 def marked_turns(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1], steps: Sequence[OrionPursuitStepV1]) -> list[int]:
     """The turns whose words were written after outside content. The turn that holds it now has no end yet and is not judged here."""
     ends = {m.turn_no: m for m in moments if m.verdict == "turn_ended"}
@@ -57,6 +65,15 @@ def marked_turns(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1
     if pursuit.active_turn_id is not None:
         wrote.discard(pursuit.turn_no)
     return sorted(n for n in wrote if is_marked(ends.get(n)))
+
+
+def second_hand_turns(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1], steps: Sequence[OrionPursuitStepV1]) -> list[int]:
+    """Turns that carried a second-hand mark (without a first-hand mark). Travels with the trail without holding notes back."""
+    ends = {m.turn_no: m for m in moments if m.verdict == "turn_ended"}
+    wrote = {s.turn_no for s in steps} | {m.turn_no for m in moments if m.said_by == "orion"}
+    if pursuit.active_turn_id is not None:
+        wrote.discard(pursuit.turn_no)
+    return sorted(n for n in wrote if is_second_hand(ends.get(n)))
 
 
 def open_next_steps(steps: Iterable[OrionPursuitStepV1]) -> list[OrionPursuitStepV1]:
@@ -93,7 +110,13 @@ def step_lines(step: OrionPursuitStepV1, mark: bool) -> list[str]:
     head = f"[{step.step_id}] turn {step.turn_no}, {step.kind}" + (f", {step.closed_as}: {step.closes_step_id}" if step.closes_step_id else "")
     lines = [head + (", written after outside content" if mark else "") + ":", quote(step.words), f"  because {quote(step.because)}"]
     if step.kind == "try":
-        lines += [f"  expected {quote(step.expected)}", f"  what happened {quote(step.result)}", f"  ({backing(step)})"]
+        extra = [f"  expected {quote(step.expected)}", f"  what happened {quote(step.result)}"]
+        if step.outcome:
+            extra.append(f"  outcome: {step.outcome}")
+        if step.way_ref:
+            extra.append(f"  way: {fold(step.way_ref)}")
+        extra.append(f"  ({backing(step)})")
+        lines += extra
     elif step.kind == "skill" and not any(r.startswith("page:") for r in step.refs):
         lines.append("  (no skill page is named)" + (f" ({backing(step)})" if step.refs or step.act_id else ""))
     elif step.refs or step.act_id:
@@ -131,6 +154,7 @@ def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1],
     moments = sorted(moments, key=lambda m: (m.at, m.moment_id))
     steps = sorted(steps, key=lambda s: (s.at, s.step_id))
     marked = set(marked_turns(pursuit, moments, steps))
+    second_hand = set(second_hand_turns(pursuit, moments, steps))
     choices = [m for m in moments if m.said_by == "orion" and m.verdict in ("opened", "picked_up", "waiting", "finished", "let_go")]
     last = choices[-1] if choices else None
     done = [s for s in steps if s.kind not in ("next_step", "broke_my_rule")]
@@ -140,8 +164,11 @@ def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1],
     if marked:
         out.append(MARKED_TRAIL.format(pursuit.pursuit_id) + f": turn {', '.join(map(str, sorted(marked)))} followed outside content, or nobody saw how it ended. "
                    "A turn that reads this is marked too.")
+    elif second_hand:
+        out.append(SECOND_HAND_TRAIL.format(pursuit.pursuit_id) + f": turn {', '.join(map(str, sorted(second_hand)))} read a marked ordinary page. "
+                   "Your notes still carry forward, and any page or way written from this turn waits for review.")
     if any(m.turn_no == 1 and m.verdict == "turn_ended" and HELPER_TOOLS & set(m.outside_sources or ()) for m in moments):
-        out.append("Helpers ran in the turn that opened this. A helper's call is refused when it can be seen, so if in doubt look at that turn's steps in orion_turn_step: a helper's step has a parent_tool_use_id that is not empty, and is not a tool_progress step.")
+        out.append("Helpers ran in the turn that opened this whose calls could not all be verified. If in doubt look at that turn's steps in orion_turn_step: a helper's step has a parent_tool_use_id that is not empty, and is not a tool_progress step.")
     out += [QUOTE_RULE, "",
            "Why, as you last said it:", quote(last.because if last else pursuit.why),
            "The last thing you did:", quote(done[-1].words) if done else "nothing is on the trail yet",
@@ -211,5 +238,5 @@ def _fit(lines: list[str], pursuit_id: str, limit: int) -> str:
     return "\n".join(kept)
 
 
-__all__ = ["HELPER_TOOLS", "MARKED_TRAIL", "QUOTE_RULE", "RULE_LINE", "TEXT_CHARS", "choice_words", "fold", "is_marked", "left_line", "marked_turns", "open_next_steps",
-           "open_question", "promise_lines", "quote", "stamp", "trail_text"]
+__all__ = ["HELPER_TOOLS", "MARKED_TRAIL", "QUOTE_RULE", "RULE_LINE", "SECOND_HAND_TRAIL", "TEXT_CHARS", "choice_words", "fold", "is_marked", "is_second_hand",
+           "left_line", "marked_turns", "open_next_steps", "open_question", "promise_lines", "quote", "second_hand_turns", "stamp", "trail_text"]

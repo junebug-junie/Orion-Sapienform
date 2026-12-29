@@ -41,9 +41,11 @@ def _ended(during=lambda: None, raises=None):
 
 def test_a_turn_that_saw_nothing_outside_says_none_and_one_that_did_says_what():
     assert _ended(lambda: live_turns.saw_run("turn-1", _run())).model_dump() == {
-        "turn_id": "turn-1", "outside_sources": [], "ran": True, "note": None}
+        "turn_id": "turn-1", "outside_sources": [], "second_hand": None, "ran": True, "note": None}
     live_turns._reset_for_tests()
     assert _ended(lambda: live_turns.saw_run("turn-1", _run(outside_content=["Task", "WebFetch"]))).outside_sources == ["Task", "WebFetch"]
+    live_turns._reset_for_tests()
+    assert _ended(lambda: live_turns.saw_run("turn-1", _run(second_hand=["page:note@1"]))).second_hand == ["page:note@1"]
 
 
 @pytest.mark.parametrize("during, raises", [

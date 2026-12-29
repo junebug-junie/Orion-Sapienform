@@ -72,10 +72,10 @@ async def experiences(pool, *, exclude=()):
     return (await reader.read(t - HOUR, t + HOUR, ticks=False, kinds={"understanding_version"}))[1]
 
 
-def test_both_switches_ship_off_and_the_open_test_holds_the_picture_back():
-    assert Settings.model_fields["understanding_reaches_prime_enabled"].default is False
+def test_switch_ships_on_and_the_open_test_holds_the_picture_back():
+    assert Settings.model_fields["understanding_reaches_prime_enabled"].default is True
     env = (ROOT / "services/orion-durable-runs/.env_example").read_text()
-    assert "UNDERSTANDING_REACHES_PRIME_ENABLED=false" in env
+    assert "UNDERSTANDING_REACHES_PRIME_ENABLED=true" in env
     said = json.loads((ROOT / "config/attention_win_test.json").read_text())["open"]
     assert attention_test_open() is said
     assert reaches_prime(ON) is (not said) and reaches_prime(OFF) is False

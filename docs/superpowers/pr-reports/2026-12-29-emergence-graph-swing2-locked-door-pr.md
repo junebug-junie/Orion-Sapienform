@@ -143,7 +143,7 @@ Live Swing 2 migration apply and orion-hub / orion-durable-runs rebuild: UNVERIF
 - Finding (Orion Review 3/3): an unlock at 2 hops also returns other episodes that read the same table, and did not say so; the 25-item cap and the seed query's own cap were silent; the newest-rows scan would lose reach as the table grows; two statements in this report were wrong.
   - Fix: Expansion through shared `table:` refs is kept and named. Each sighting carries `hop`, the snapshot carries `direct_count` and `matched_before_cap`, and the note says "N direct / M further out". Nearest hop comes first, so the item cap cuts the far ones first. The approve route now reads hop by hop from the seed instead of scanning the newest rows, so the table's size no longer limits reach. Each hop reads one row over its cap; `seed_scan_truncated` tells a cut of the direct matches from a cut further out.
   - Fix (found on the way): blind rows were counted against the item cap and could act as a bridge to a sighting with no visible link to the seed. Both could show that a blind row was there. They are now left out before any cap, count or hop, in the SQL read as well as in the builder.
-  - Fix (from the code review of this change): the per-hop read cap counted blind rows too, so a cut flag could show them; it now pages until it has enough visible rows. Rows are read newest first by `observed_at`, which is what the note says; `last_seen_at` is the same for a whole projector run. Added a GIN index on `emergence_sighting.path_refs` in `manual_migration_emergence_unlock_v1.sql`.
+  - Fix (from the code review of this change): the per-hop read cap counted blind rows too, so a cut flag could show them; it now pages until it has enough visible rows. Rows are read newest first by `observed_at`, which is what the note says; `last_seen_at` is the same for a whole projector run. Added a GIN index on `emergence_sighting.path_refs` in its own file, `manual_migration_emergence_sighting_path_refs_index.sql`, built CONCURRENTLY so the live projector is not blocked and the pull can apply it by itself.
   - Evidence: `test_item_cap_is_told_and_keeps_the_nearest_first`, `test_blind_rows_never_show_through_a_count_or_a_bridge`, `test_a_cut_of_the_direct_matches_is_not_called_complete`, and the real-Postgres test, run on a throwaway local Postgres 16. Five deliberate breaks of the code each turned a test red.
 
 ## Orion's review
@@ -159,6 +159,7 @@ After merge and Juniper's yes, apply the migration and grants (handled by post-p
 ```bash
 # Migration (applied before orion-hub restart):
 # services/orion-sql-db/manual_migration_emergence_unlock_v1.sql
+# services/orion-sql-db/manual_migration_emergence_sighting_path_refs_index.sql
 # scripts/apply_service_grants.py
 # Service rebuild:
 scripts/rebuild_services_from_git_diff.sh --services orion-hub orion-durable-runs

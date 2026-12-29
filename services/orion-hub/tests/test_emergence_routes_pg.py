@@ -2,8 +2,8 @@
 
 Verifies against a real PostgreSQL instance (throwaway schema, dropped on teardown) using the
 REAL route guards (_from_docker, live_turns.opened, turn_origin, _her_page_only, _require_hub_csrf):
-  1. Both migrations (manual_migration_emergence_v1.sql and manual_migration_emergence_unlock_v1.sql)
-     apply cleanly and idempotently (applied twice).
+  1. The three migrations (emergence_v1, emergence_unlock_v1 and the path_refs index) apply cleanly and
+     idempotently (applied twice).
   2. Real ALLOW path: Docker IP (172.18.0.5) with live Hub chat turn & live Orion self-run can knock
      and read; host IP (127.0.0.1) with Hub CSRF header can approve, decline, and revoke; Docker IP
      is refused on Juniper routes and host IP is refused on Orion routes.
@@ -49,6 +49,7 @@ pytestmark = [
 MIGRATIONS = [
     REPO / "services/orion-sql-db/manual_migration_emergence_v1.sql",
     REPO / "services/orion-sql-db/manual_migration_emergence_unlock_v1.sql",
+    REPO / "services/orion-sql-db/manual_migration_emergence_sighting_path_refs_index.sql",
 ]
 
 

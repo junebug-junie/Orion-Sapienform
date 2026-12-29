@@ -177,10 +177,10 @@ The faster read reaches a stance through `orion-cortex-exec`. `orion-cortex-orch
 **Prove the speedup.** Run this before the deploy and again after some turns:
 
 ```bash
-()=>''
+docker logs --since 24h orion-athena-cortex-exec 2>&1 | python3 -c 'import re,sys,statistics as s; t=sys.stdin.read(); [print(k,"n",len(v),"median_s",round(s.median(v)/1000,1),"max_s",round(max(v)/1000,1)) if v else print(k,"n 0") for k in ("snapshot_ms","build_ms") for v in [[float(x) for x in re.findall(r"\b"+k+r"=([0-9.]+)",t)]]]'
 ```
 
-Before the deploy (2026-12-29, last 24 h) it says `snapshot_ms n 79 median_s 10.3` and `build_ms n 72 median_s 11.7 max_s 78.0`. After it, `snapshot_ms` should be under 1 s. `docker logs` starts again with a new container, so the second run counts only new turns. If `falkor_anchor_snapshot_failed` shows up in the same logs, the read is failing.
+Before the deploy (2026-12-29 19:51 UTC, last 24 h) it says `snapshot_ms n 87 median_s 10.3 max_s 12.5` and `build_ms n 133 median_s 11.4 max_s 78.0`. After it, `snapshot_ms` should be under 1 s. `docker logs` starts again with a new container, so the second run counts only new turns. If `falkor_anchor_snapshot_failed` shows up in the same logs, the read is failing.
 
 **Rollback.** There is no switch for the read. Revert the merge, pull, and let the plan rebuild. No stored data changes in either direction.
 

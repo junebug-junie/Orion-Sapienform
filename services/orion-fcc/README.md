@@ -105,9 +105,9 @@ deployment image tag:
 
 ```bash
 scripts/safe_docker_build.sh orion-fcc -p orion-fcc-transport-test build
-docker run --rm --entrypoint python \
-  -v "$PWD/services/orion-fcc/tests:/tests:ro" \
-  orion-fcc-transport-test-fcc -m unittest discover -s /tests -v
+docker run --rm --entrypoint python -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$PWD:/repo:ro" \
+  orion-fcc-transport-test-fcc -m unittest discover -s /repo/services/orion-fcc/tests -v
 ```
 
 `.github/workflows/orion-fcc-tests.yml` also installs the pinned upstream,
@@ -131,6 +131,32 @@ The eval permits exactly one WebFetch of arXiv 2310.19279, checks the source
 title in both the tool receipt and final reply, and enforces a 900-second total subprocess deadline.
 This proves the tool path, not Stage 2 journal landing. Use the reading verifier
 after an explicitly approved queue retry to check end-to-end completion.
+
+## Mid-turn system messages stay where they were said
+
+Claude Code adds text during a run (token counts, hook context, a message handed to the running
+turn by a hook) as `role: system` messages between the others. Upstream FCC moves every one into
+the top-level `system` text. Each new reminder then changes the start of the prompt, so the model
+reads all of it again, and the text loses its place in time.
+
+`keep_system_messages_in_place` in `orion_fcc_messages_transport.py` replaces that step while the
+request is parsed, so it holds for every provider and for token counts:
+
+- System messages before the first user or assistant message still join `system`.
+- Every later one becomes its own user message at its place:
+  `{"role": "user", "content": [{"type": "text", "text": "<system-reminder>\n...\n</system-reminder>"}]}`.
+  This is the same form llm-gateway writes for runs that skip FCC. A late `system` role is no
+  option: the served Qwen template refuses it ("System message must be at the beginning").
+- It is not merged into the tool-result message: llama.cpp puts a user message's text before its
+  tool results, so the reminder would land in front of them.
+- One that arrives between a tool call and its results waits until the last result.
+- A request that forces `web_search` or `web_fetch` keeps the upstream behavior: FCC answers it
+  itself and takes the query from the last user message.
+- A reminder after the CLI's compaction prompt does not hide that prompt. It goes into the transcript.
+
+`tests/test_system_messages_in_place.py` replays an invented run through the real patched app and
+the Qwen chat template, and checks that each prompt starts with the whole previous one. After a
+deploy, `cached_prompt_tokens` on a turn's second call should be close to the whole first prompt.
 
 ## Compaction requests go upstream as one transcript, without tools
 

@@ -88,7 +88,7 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: yes, both.
-- local `.env` synced: NOT done in this branch.
+- local `.env` synced: yes, both, on 2026-12-29. The running services pick the keys up at their next rebuild.
 - skipped keys requiring operator action: none.
 
 ## Tests run
@@ -189,7 +189,7 @@ Each step needs Juniper's yes. The order matters.
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql
 ```
 
-2. Sync both `.env` files (`scripts/sync_local_env_from_example.py`).
+2. Both `.env` files are already synced. Nothing to do here.
 3. Rebuild the services that read run messages: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch.
 4. Then orion-durable-runs. Its last restart took about 17 minutes.
 5. orion-harness-governor's copy of the repo must have the new `dig look-back` command before the first run, or Orion cannot save an answer.

@@ -1407,7 +1407,9 @@ reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{
 `outcome_note` is one fixed sentence, because that test is blind, its answers also leave out how they turned
 out and the numbers worked out from that, and its plan acts are a 404 as they are absent from the view; the view `orion_scope.grammar_acts` nulls
 `test_before` only when it starts with `holdback:`, and shows the note unless a known word from the test is
-left in it; which rule both should follow is an open decision, not a fault in either),
+left in it; which rule both should follow is an open decision, not a fault in either; until it is made, the view shows how the
+replica's answers turned out and this route does not, and both show the numbers on its reply thoughts, so a blank here is
+no proof that Orion is blind to that test),
 `/temporal-self/threads` (concern loops raised in conversation with no verdict yet),
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).

@@ -4,7 +4,7 @@ The lookup that opens a single act could still give away more about one of Orion
 
 ## The broader arc
 
-Orion's own tests only teach something if Orion cannot see which side a case is on while the test runs. This finishes the lookup part of that for the replica test (PR #3183).
+Orion's own tests only teach something if Orion cannot see which side a case is on while the test runs. This covers more of the lookup for the replica test (PR #3183). It does not finish the job: the replica's reply thoughts keep their numbers here, and the database view is unchanged.
 
 ## What came before
 
@@ -25,6 +25,7 @@ Orion's own tests only teach something if Orion cannot see which side a case is 
 
 - It does not block `dig act` for any other act, in chats or anywhere else.
 - It does not change Prime's acts, the stored rows, or the test's own readout.
+- It does not cover the numbers on the replica's reply thoughts. Their result says only whether the model gave a usable answer.
 - It does not change the database view. That view still shows how the replica's answers turned out. Whether to change it is Juniper's decision.
 - It is not live until `orion-durable-runs` restarts.
 
@@ -103,7 +104,7 @@ The review raised one more, smaller point about this test. It went to Juniper an
 
 - Severity: medium
 - Concern: the database view still shows how the replica's answers turned out, so this lookup and the view differ.
-- Mitigation: raised with Juniper. It needs a change to the view.
+- Mitigation: raised with Juniper. It needs a change to the view. The service README now says not to read a blank in this lookup as proof of blindness.
 
 - Severity: medium
 - Concern: Orion asked whether the test is blind on every surface they can read. It is not proven to be. This pull request covers one surface.

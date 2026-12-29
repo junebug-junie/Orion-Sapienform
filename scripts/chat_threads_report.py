@@ -2,7 +2,7 @@
 """How the thread keeper does, from its own tables (Patch 2). Reads the database read only, asks no model.
 
     page        10 messages of the last 14 days where the keeper kept nothing, on a private page. Prints where it is, and nothing from it
-    figures     counts: rows by outcome, refusals, why moves were refused, seconds, prompts that can not be made again, and with
+    figures     counts: rows by outcome, saved turns that have no row at all, refusals, why moves were refused, seconds, prompts that can not be made again, and with
                 --since the median time to a reply for 7 days before and after it
 
 The page goes to ~/.orion/chat-threads/ (0700, file 0600). Run it from the repo: PYTHONPATH=. python scripts/chat_threads_report.py figures
@@ -26,7 +26,7 @@ from orion.memory.threads.fold import counting
 from orion.memory.threads.keeper import prompt_again, sha
 from orion.memory.threads.page import nothing_page
 from orion.memory.threads.private import write_private
-from orion.memory.threads.source import Fetch, host_fetch, turn_from_row
+from orion.memory.threads.source import _META, Fetch, host_fetch, is_juniper_chat, turn_from_row
 from orion.schemas.chat_thread import ChatThreadV1, ThreadKeepV1, ThreadMoveV1
 
 FOLDER = Path.home() / ".orion" / "chat-threads"
@@ -53,6 +53,15 @@ SELECT p.chat_correlation_id, p.message, '', p.claimed_at AT TIME ZONE 'UTC' FRO
 WHERE p.chat_correlation_id IN (SELECT turn_id FROM chat_thread_keep) AND p.message IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id)
 """
+# "Nothing to keep" is a row, written after a model read the turn. A turn the keeper never came to has none. The two are told apart here, from the saved
+# chat and not from the keeper's own rows. The keeper's first look goes 72 hours back, and a turn can
+# take over an hour to get its row: 30 minutes for a reply, 15 to the next look, 15 for a seat.
+ROWS_SQL = "SELECT min(coalesce(asked_at, finished_at)) AS first, max(coalesce(finished_at, asked_at)) AS newest FROM chat_thread_keep"
+SAVED_SQL = f"""
+SELECT {_META}, coalesce(btrim(prompt), '') <> '' AS has_prompt, EXISTS (SELECT 1 FROM chat_thread_keep k WHERE k.turn_id = c.correlation_id) AS has_row
+FROM chat_history_log c WHERE correlation_id IS NOT NULL AND coalesce(btrim(prompt), '') || coalesce(btrim(response), '') <> ''
+  AND created_at >= '{{start}}' AND created_at < (now() AT TIME ZONE 'UTC') - interval '75 minutes'
+"""
 # From when the Hub took her message to when the reply reached her page.
 REPLIES_SQL = """
 SELECT claimed_at, extract(epoch FROM shown_at - claimed_at) AS seconds FROM chat_turn_path
@@ -74,6 +83,17 @@ def can_be_made_again(keep: ThreadKeepV1, turns: Mapping[str, Turn], moves: Iter
         return False
 
 
+def saved_turns(fetch: Fetch) -> dict[str, Any]:
+    """How many of her saved turns the keeper never came to. With no row anywhere it never ran, and then that is all of them."""
+    [rows] = fetch(ROWS_SQL)
+    start = datetime.now(timezone.utc) - timedelta(days=DAYS)
+    if rows["first"]:
+        start = max(start, _at(rows["first"]) - timedelta(hours=72))
+    hers = [r for r in fetch(SAVED_SQL.format(start=start.astimezone(timezone.utc).replace(tzinfo=None).isoformat())) if is_juniper_chat(r)]
+    return {"counted_from": start.isoformat(timespec="minutes"), "turns": len(hers), "with_no_row": sum(not r["has_row"] for r in hers),
+            "newest_row": _at(rows["newest"]).isoformat(timespec="minutes") if rows["newest"] else None}
+
+
 def figures(fetch: Fetch, since: datetime | None = None) -> dict[str, Any]:
     keeps = [ThreadKeepV1.model_validate(r) for r in fetch(KEEPS_SQL)]
     asked = [k for k in keeps if k.finished_at and k.outcome != "missed"]
@@ -85,7 +105,7 @@ def figures(fetch: Fetch, since: datetime | None = None) -> dict[str, Any]:
     again = Counter(can_be_made_again(k, turns, moves, threads) for k in asked)
     seconds = sorted(k.latency_ms / 1000 for k in asked)
     out: dict[str, Any] = {
-        "days": DAYS, "rows": len(keeps), "by_outcome": dict(Counter(k.outcome for k in keeps)), "read_twice": sum(k.read_no == 2 for k in asked),
+        "days": DAYS, "rows": len(keeps), "by_outcome": dict(Counter(k.outcome for k in keeps)), "saved_turns": saved_turns(fetch), "read_twice": sum(k.read_no == 2 for k in asked),
         "turns_that_waited_for_a_seat": sum(k.refused > 0 for k in keeps), "last_refusals": dict(Counter(k.last_refusal for k in keeps if k.last_refusal)),
         "since_the_start": {"threads": len(threads), "moves": len(moves), "keeper_moves": len(mine), "of_them_orion_took_out": len(mine & taken_out),
                             "of_them_orion_stood_by": len(mine & stood_by)},

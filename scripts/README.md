@@ -415,7 +415,7 @@ PYTHONPATH=. python scripts/chat_threads_report.py page      # 10 messages where
 PYTHONPATH=. python scripts/chat_threads_report.py figures --since 2027-01-04T18:00
 ```
 
-`figures` prints counts of the last 14 days only: rows by outcome (`missed` = nobody read it in 72 hours), turns that had to wait for a seat, why moves were refused, seconds a call, how many prompts can still be
+`figures` prints counts of the last 14 days only: rows by outcome (`missed` = nobody read it in 72 hours, `nothing` = a model read it and found no subject), her saved turns and how many of them have no row at all (`saved_turns.with_no_row` = the keeper never came to them), turns that had to wait for a seat, why moves were refused, seconds a call, how many prompts can still be
 made again from what was saved, and the median time to a reply for 7 days before and after `--since`. `since_the_start` counts how many
 of the keeper's moves Orion took out or stood by. A mistake nobody noticed is not in there, so few corrections is not the same as right. **The stop rule:** 7 days
 after the keeper is live, if `slower_by_percent` is over 5, switch it off (`CHAT_THREADS_KEEP_ENABLED=false`) and tell Juniper.

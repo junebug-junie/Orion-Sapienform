@@ -5055,7 +5055,8 @@ class CuriosityInvestigation:
         level = self._arousal_level(self.arousal_self_inquiry_enabled, now)
         if level in ("strained", "engaged"):
             return False
-        # Juniper is talking right now: the same clock Orion's unasked messages wait on. None: no message was read.
+        # Juniper is talking right now: the same clock Orion's unasked messages wait on. None is "no database" or "no
+        # message found", which that read does not tell apart, so it is unknown, and unknown is not idle.
         from scripts.endogenous_outreach import _seconds_since_juniper_spoke
 
         try:
@@ -5063,7 +5064,10 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001 -- unknown is not idle, and a failed read must not end curiosity's tick
             logger.warning("wonder_idle_unread err=%s", exc)
             return False
-        return spoke_ago is None or spoke_ago >= WONDER_JUNIPER_QUIET_SEC
+        if spoke_ago is None:
+            logger.warning("wonder_idle_unread err=no_clock")
+            return False
+        return spoke_ago >= WONDER_JUNIPER_QUIET_SEC
 
     async def tick_wonder(self, *, now: Optional[datetime] = None) -> Optional[str]:
         """One wonder decision. Returns a block reason, None if it ran, or 'dispatched'."""

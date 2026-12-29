@@ -38,7 +38,10 @@ This is the Orion wonders track under issue #5159, designed in `docs/superpowers
 - Reads of `episode_memory` use `memory_id`. The table has no `id`.
 - A source that cannot be read is logged as `wonder_source_unread`. It was swallowed before.
 - `offers_already_shown` keeps the list from a saved turn 1.
-- `_wonder_is_idle` uses the clock that outreach uses. It called a method that does not exist. A clock that cannot be read counts as not idle.
+- `_wonder_is_idle` uses the clock that outreach uses. It called a method that does not exist. A clock that cannot be read, or that finds no message, counts as not idle.
+- `remember` finds the memory that shares the most words, in any order. With no match it says so, and the hand log says `episode_memory:none`.
+- Old memories, letters and dreams are drawn from everything over 14 days old. Before, the same oldest rows came at every sitting.
+- The sitting's `surprise_ref` names the surprise that turn 2 showed, also after a retry.
 
 ## Outcome moved
 
@@ -51,8 +54,8 @@ UNVERIFIED on the running system until Hub and the governor are rebuilt. Before:
 ## Tests run
 
 ```text
-services/orion-hub: pytest tests -k "curiosity or wonder"  -> 917 passed, 34 skipped
-orion/curiosity/tests/test_wonder*.py (3 files)            -> 28 passed
+services/orion-hub: pytest tests -k "curiosity or wonder"  -> 919 passed, 34 skipped
+orion/curiosity/tests/test_wonder*.py (3 files)            -> 29 passed
 scripts/check_settings_defaults.py orion-hub --example-drift -> OK
 ```
 
@@ -85,6 +88,20 @@ One review in a subagent, on the first commit (addresses only). The second commi
   - Fix: the shared clock.
   - Evidence: `test_no_wonder_turn_starts_while_juniper_is_talking`.
 
+## Orion's first review
+
+- Finding: an unknown clock opened the gate, and this report said it did not.
+  - Fix: unknown is not idle.
+  - Evidence: `test_no_wonder_turn_starts_while_juniper_is_talking`.
+- Finding: `remember` handed over the newest memory when nothing matched.
+  - Fix: it says that nothing matched.
+  - Evidence: `test_remember_says_so_when_no_memory_matches`.
+- Finding: "old memories" was one fixed list from five days in July.
+  - Fix: a draw.
+  - Evidence: `test_old_memories_are_drawn_and_not_the_same_oldest_rows`, and the queries read live.
+- Finding: the whole retry was not tested.
+  - Fix: `test_a_resumed_sitting_keeps_its_thread_and_names_the_surprise_it_showed`. Writing it found that a retry could record one surprise and show another. Fixed.
+
 ## Restart required
 
 `orion-hub` and `orion-harness-governor`, with Juniper's yes. No migration.
@@ -94,3 +111,6 @@ One review in a subagent, on the first commit (addresses only). The second commi
 - Severity: Medium
   - Concern: no sitting has run end to end, so later steps may hold faults nobody has seen.
   - Mitigation: watch the first sitting's row and its `hands` column, and run `scripts/check_wonder_traces.py` on the first closing sitting.
+- Severity: Low
+  - Concern: 134 active memories have no date, so they are never drawn as old ones.
+  - Mitigation: `remember` can still find them by their words.

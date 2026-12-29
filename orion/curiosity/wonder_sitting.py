@@ -880,7 +880,9 @@ class WonderSittings:
             challenge = wa.pick_challenge(self.anchors, move=move, recent_challenge_ids=recent_cids)
             challenge_id = str(challenge["id"])
 
-        surprise_ref = existing.get("surprise_ref") or (surprise or {}).get("ref")
+        # The ref names what turn 2 showed. A retry before turn 2 shows a new draw, so it records the new one.
+        shown = await self.store.get_turn(sitting_id, 2)
+        surprise_ref = existing.get("surprise_ref") if shown else (surprise or {}).get("ref")
         surprise_words = str((surprise or {}).get("words") or "Nothing extra today.")
         surprise_day = str((surprise or {}).get("day") or now.astimezone(DENVER).date().isoformat())
 

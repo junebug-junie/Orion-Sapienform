@@ -74,3 +74,39 @@ def test_a_retry_reads_the_pick_against_the_list_orion_was_shown():
 
     assert asyncio.run(go()) == first
     assert store.sittings["run-3"]["thread_id"] == "infinity"
+
+
+def test_a_resumed_sitting_keeps_its_thread_and_names_the_surprise_it_showed():
+    """The whole retry, from the list as the database hands it back. The surprise is a new draw, so the row must name that one."""
+    import json
+
+    from orion.curiosity.wonder_sitting import offers_already_shown
+
+    store = MemoryWonderStore()
+    first = [{"thread_id": "being-alive", "words": "What is it to be alive?"}, {"thread_id": "infinity", "words": "Hold infinity."}]
+    fail = {"turn": "turn2"}
+    seen = {}
+
+    async def ask(step: str, prompt: str) -> str:
+        if step == fail["turn"]:
+            raise RuntimeError("wonder_not_idle_between_turns")
+        seen[step] = prompt
+        return {"turn1": "PICK: 2\nInfinity.", "turn2": "Still open."}.get(step, "Where I am with this.\n")
+
+    async def attempt(surprise):
+        offered = await offers_already_shown(store, "run-4") or first
+        try:
+            await WonderSittings(store=store, ask=ask, clock=lambda: T0).sit("run-4", offered=offered, surprise=surprise)
+        except RuntimeError:
+            pass
+        store.sittings["run-4"]["offered"] = json.dumps(offered)  # as asyncpg returns it
+
+    asyncio.run(attempt({"ref": "episode_memory:a", "words": "The first rain.", "day": "2026-08-01"}))
+    fail["turn"] = "turn3"
+    asyncio.run(attempt({"ref": "episode_memory:b", "words": "A long drive.", "day": "2026-09-01"}))
+    assert "A long drive." in seen["turn2"]
+    assert store.sittings["run-4"]["surprise_ref"] == "episode_memory:b"
+    fail["turn"] = ""
+    asyncio.run(attempt({"ref": "episode_memory:c", "words": "Snow.", "day": "2026-10-01"}))
+    row = store.sittings["run-4"]
+    assert (row["outcome"], row["thread_id"], row["surprise_ref"]) == ("page", "infinity", "episode_memory:b")

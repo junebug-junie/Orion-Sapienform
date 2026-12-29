@@ -342,7 +342,8 @@ async def gather_live_tensions(pool: Any, *, now: datetime) -> list[wt.TensionIt
         rows = await pool.fetch(
             "SELECT memory_id AS doc_id, occurred_at, statement FROM episode_memory "
             "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
-            "AND occurred_at < now() - interval '14 days' ORDER BY occurred_at ASC LIMIT 4"
+            # A draw, not the oldest four: those are the same four rows at every sitting, forever.
+            "AND occurred_at < now() - interval '14 days' ORDER BY random() LIMIT 4"
         )
         memories = [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
@@ -373,14 +374,16 @@ def _tfidf_vectors(docs: Sequence[LivedDoc]) -> dict[str, list[float]]:
 
 
 async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Optional[dict[str, str]]:
-    """Gather candidate old letters, dreams, and memories for Turn 2 surprise (centered cosine ranks 5..25)."""
+    """Gather candidate old letters, dreams, and memories for Turn 2 surprise (centered cosine ranks 5..25).
+
+    Each source is a draw from everything over 14 days old. The oldest rows only would be one fixed list."""
     docs: list[LivedDoc] = []
     marks: dict[str, str] = {}
     try:
         rows = await pool.fetch(
             f"SELECT 'day_letter:' || letter_date::text AS doc_id, note_md AS text, created_at, {MARKED_SQL} "
             "FROM orion_day_letter WHERE note_md IS NOT NULL AND note_md <> '' "
-            "ORDER BY letter_date ASC LIMIT 20"
+            "AND letter_date < (now() - interval '14 days')::date ORDER BY random() LIMIT 20"
         )
         for r in rows:
             docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["created_at"], r["created_at"]))
@@ -391,7 +394,7 @@ async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Opt
         rows = await pool.fetch(
             "SELECT 'dream_day:' || day::text AS doc_id, coalesce(nullif(note, ''), day_text) AS text, created_at "
             "FROM dream_day WHERE coalesce(nullif(note, ''), day_text) IS NOT NULL "
-            "ORDER BY day ASC LIMIT 20"
+            "AND day < (now() - interval '14 days')::date ORDER BY random() LIMIT 20"
         )
         for r in rows:
             if r["text"]:
@@ -402,7 +405,7 @@ async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Opt
         rows = await pool.fetch(
             "SELECT 'episode_memory:' || memory_id::text AS doc_id, statement AS text, occurred_at, created_at "
             "FROM episode_memory WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
-            "ORDER BY occurred_at ASC NULLS LAST LIMIT 40"
+            "AND occurred_at < now() - interval '14 days' ORDER BY random() LIMIT 40"
         )
         for r in rows:
             docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["occurred_at"], r["created_at"]))

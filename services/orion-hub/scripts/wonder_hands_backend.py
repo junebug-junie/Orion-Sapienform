@@ -12,6 +12,7 @@ import base64
 import hmac
 import json
 import logging
+import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
@@ -135,6 +136,21 @@ def _read_camera_frame_bytes(
     return frame_path.read_bytes(), frame_path.name, stream, age
 
 
+REMEMBER_ABOUT_SQL = (
+    "SELECT memory_id AS id, occurred_at, statement FROM ("
+    "  SELECT memory_id, occurred_at, statement, "
+    "    (SELECT count(*) FROM unnest($1::text[]) AS p(pat) WHERE statement ILIKE p.pat) AS shared "
+    "  FROM episode_memory WHERE status = 'active' AND statement IS NOT NULL AND statement <> ''"
+    ") m WHERE shared >= $2 ORDER BY shared DESC, occurred_at DESC NULLS LAST LIMIT 1"
+)
+
+
+def _word_patterns(about: str) -> list[str]:
+    """One ILIKE pattern per word of four letters or more, at most eight, each once."""
+    words = dict.fromkeys(w for w in re.findall(r"\w+", about.lower()) if len(w) >= 4)
+    return [f"%{w}%" for w in list(words)[:8]]
+
+
 def _tokenize_pattern(raw: str) -> str:
     tokens = [t for t in (raw or "").split() if len(t) >= 3][:4]
     return ("%" + "%".join(tokens) + "%") if tokens else "%"
@@ -221,18 +237,15 @@ async def execute_wonder_hand(
 
     if req.hand == "remember":
         about = str(req.args.get("about") or "").strip()
-        row = None
         if about:
-            tokens = [t for t in about.split() if len(t) >= 3][:4]
-            if tokens:
-                pattern = "%" + "%".join(tokens) + "%"
-                row = await pool.fetchrow(
-                    "SELECT memory_id AS id, occurred_at, statement FROM episode_memory "
-                    "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
-                    "AND statement ILIKE $1 ORDER BY occurred_at DESC NULLS LAST LIMIT 1",
-                    pattern,
-                )
-        if row is None:
+            # The memory that shares the most of the words, in any order. No match is said as no match: the newest
+            # memory handed over in its place would read as a recollection of something it is not about.
+            patterns = _word_patterns(about)
+            row = await pool.fetchrow(REMEMBER_ABOUT_SQL, patterns, min(2, len(patterns))) if patterns else None
+            if row is None:
+                words = "No memory with those words came back. Other words may find one."
+                source = "episode_memory:none"
+        else:
             row = await pool.fetchrow(
                 "SELECT memory_id AS id, occurred_at, statement FROM episode_memory "
                 "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "

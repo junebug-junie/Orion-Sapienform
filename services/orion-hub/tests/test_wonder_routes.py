@@ -389,3 +389,50 @@ def test_no_wonder_turn_starts_while_juniper_is_talking(monkeypatch):
     assert idle_when(lambda: 20.0) is False
     assert idle_when(lambda: 900.0) is True
     assert idle_when(down) is False
+    assert idle_when(lambda: None) is False, "no database and no message read the same: unknown is not idle"
+
+
+def test_remember_says_so_when_no_memory_matches():
+    """An unrelated newest memory in place of a match would read as a recollection, and the hand log could not tell them apart."""
+    import asyncio
+    import json
+
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_hands_backend as hands
+
+    class _Pool:
+        log = "[]"
+        match = None
+
+        async def fetchval(self, sql, *args):
+            return self.log
+
+        async def execute(self, sql, *args):
+            self.log = args[1]
+
+        async def fetchrow(self, sql, *args):
+            if sql == hands.REMEMBER_ABOUT_SQL:
+                self.asked = args
+                return self.match
+            return {"id": "newest", "occurred_at": T0, "statement": "Something else entirely."}
+
+    def reach(pool, about):
+        req = WonderHandRequestV1(sitting_id="s1", turn_id="t1", token="tok", hand="remember", args={"about": about})
+        out = asyncio.run(hands.execute_wonder_hand(req, pool=pool, now=T0))
+        return out.words, json.loads(pool.log)[-1]["source"]
+
+    pool = _Pool()
+    words, source = reach(pool, "the storage failure")
+    assert pool.asked == (["%storage%", "%failure%"], 2)
+    assert "No memory with those words" in words and source == "episode_memory:none"
+    pool.match = {"id": "m1", "occurred_at": T0, "statement": "The storage died."}
+    assert reach(pool, "the storage failure") == ("The storage died.", "episode_memory:m1")
+    assert reach(pool, "")[1] == "episode_memory:newest"
+
+
+def test_old_memories_are_drawn_and_not_the_same_oldest_rows():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "scripts/wonder_run.py").read_text()
+    assert "occurred_at ASC" not in source and "letter_date ASC" not in source and "BY day ASC" not in source
+    assert source.count("ORDER BY random()") == 4

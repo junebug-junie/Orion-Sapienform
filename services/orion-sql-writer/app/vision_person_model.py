@@ -1074,18 +1074,19 @@ def _visit_answer_rows(conn, names: Dict[str, str]) -> List[dict]:
     """Her answers in the sitting: "right" says every picture of that visit is the person; "wrong" says none is, and all are
     whoever she picked from the list. Taken back or changed, the rows are no longer implied and the reconcile revokes them.
     A typed name with no person row teaches only the "not": it is on vision_belief_check alone, and an album name is told to Orion.
-    A picture she answered by itself, on either kind of card, is ``_picture_answer_rows``: that beats what a card or a group says of it."""
+    A card answered picture by picture is read in ``_picture_answer_rows``, never as a whole. A picture's own answer beats what another
+    card or its group says of it."""
     from sqlalchemy import text
 
     if not conn.execute(text("SELECT to_regclass('vision_belief_check') IS NOT NULL")).scalar():
         return []
-    rows, on_card, settled = _picture_answer_rows(conn, names)
+    rows, by_picture, settled = _picture_answer_rows(conn, names)
     for check_id, verdict, said, true, crop_id in conn.execute(text(
             "SELECT k.check_id, k.verdict, btrim(k.said_label), btrim(n.true_label), c.crop_id FROM vision_belief_check k "
             "JOIN vision_crop_observation c ON c.crop_id = ANY(k.crop_ids) "
             "LEFT JOIN vision_name_correction n ON n.check_id = k.check_id AND n.withdrawn_at IS NULL "
             "WHERE k.verdict IN ('right', 'wrong') ORDER BY k.answered_at, k.check_id, c.crop_id")).fetchall():
-        if crop_id in settled or (check_id, crop_id) in on_card:
+        if crop_id in settled or check_id in by_picture:
             continue
         is_person = said if verdict == "right" else true
         for person, polarity, source in ((is_person, 1, VISIT_RIGHT_SOURCE), (said if verdict == "wrong" else None, -1, VISIT_WRONG_SOURCE)):
@@ -1116,9 +1117,10 @@ ORDER BY a.alone, a.answered_at, a.card_id, a.crop_id
 """
 
 
-def _picture_answer_rows(conn, names: Dict[str, str]) -> Tuple[List[dict], AbstractSet[Tuple[str, str]], AbstractSet[str]]:
-    """(album rows, (card, picture) pairs with an answer of their own, pictures whose answer says who it is or that it is a stranger).
-    One picture has one answer: her newest. "Can't tell" says nothing, and keeps the card's own verdict off that picture."""
+def _picture_answer_rows(conn, names: Dict[str, str]) -> Tuple[List[dict], AbstractSet[str], AbstractSet[str]]:
+    """(album rows, cards she answered picture by picture, pictures whose answer says who it is or that it is a stranger).
+    One picture has one answer: her newest. "Can't tell" says nothing. The verdict of a card answered picture by picture is for the
+    gate only: a long visit has pictures the card did not show her, and those learn nothing from it."""
     from sqlalchemy import text
 
     from app.vision_belief import kept_names, person_names
@@ -1143,7 +1145,7 @@ def _picture_answer_rows(conn, names: Dict[str, str]) -> Tuple[List[dict], Abstr
             if answer == "stranger" or who(other) != who(true):
                 rows.append({"person": names.get(other.casefold(), other), "crop_id": crop_id, "polarity": -1, "source": VISIT_WRONG_SOURCE,
                              "ask_id": card_id})
-    return rows, {(r[0], r[1]) for r in answers}, frozenset(newest)
+    return rows, frozenset(r[0] for r in answers), frozenset(newest)
 
 
 def picture_same_exemplars(verdicts: Iterable[Tuple[Optional[str], ...]],

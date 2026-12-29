@@ -2039,15 +2039,15 @@ def test_two_people_on_one_card_each_teach_their_own_pictures(sitting) -> None:
 
 
 @needs_pg
-def test_a_picture_answer_beats_the_cards_verdict_only_for_that_picture(sitting) -> None:
+def test_a_picture_answer_beats_every_card_and_a_picture_she_was_not_shown_learns_nothing(sitting) -> None:
     from sqlalchemy import text
 
     with sitting.begin() as conn:
-        _sitting_card(conn, "wrong", ["m-0", "m-1", "m-2"])
+        _sitting_card(conn, "wrong", ["m-0", "m-1", "m-2"])              # m-2 is one picture too many for the card
         _picture_answer(conn, "m-0", "named", "Quillon")
         _picture_answer(conn, "m-1", "unsure")
         _sitting_card(conn, "right", ["m-0"], card="other")              # another card says all of it is Marlow
-    assert _taught(sitting) == {"m-0": {("Quillon", 1), ("Marlow", -1), ("Zelda", -1)}, "m-2": {("Marlow", -1)}}
+    assert _taught(sitting) == {"m-0": {("Quillon", 1), ("Marlow", -1), ("Zelda", -1)}}
     with sitting.begin() as conn:                                        # her newest answer about one picture
         _picture_answer(conn, "m-0", "named", "Marlow", card="other", at=5)
     assert _taught(sitting)["m-0"] == {("Marlow", 1), ("Zelda", -1)}

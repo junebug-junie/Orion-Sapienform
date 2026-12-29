@@ -82,7 +82,9 @@ def test_a_missing_id_is_unresolved_never_fine(kind, capsys, monkeypatch, tmp_pa
         raise urllib.error.HTTPError(url, 404, "nf", {}, None)
 
     res = refs.resolve(refs.RefV1(kind=kind, id=ref_id), base_url="http://dr", get_json=not_found)
-    assert not res.ok and res.error == f"{kind} {ref_id}: not found"
+    # An act may also be left out on purpose (services/orion-durable-runs act_by_id). Every missing act says so alike.
+    why = "not on the act ledger, or not shown while a blind test is open: not found" if kind == "act" else "not found"
+    assert not res.ok and res.error == f"{kind} {ref_id}: {why}"
 
     def down(url):
         raise OSError("refused")

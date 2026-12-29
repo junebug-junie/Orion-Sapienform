@@ -577,8 +577,6 @@ chronology:
     vision_percept: context
     visual_deferral: constraint
   unproven_arcs:
-    carry: {since: 2026-12-28, until: 2027-01-15, why: "newly promoted in PR #6015; waiting for first post-deploy intention_close, project_step, chore, or letter_chore arc"}
-    review: {since: 2026-12-28, until: 2027-01-15, why: "newly promoted in PR #6015; waiting for first post-deploy body_change_review arc"}
     roam: {since: 2026-12-28, until: 2027-01-31, why: "newly promoted in PR #6015; waiting for first post-deploy embodied_roam or Orion embodied_action arc (aligned with unproven_acts.body.roam)"}
   experience_only:
     camera_answer: {category: point_receipt, why: "single still-frame answer to a Prime camera question, not a stretch"}

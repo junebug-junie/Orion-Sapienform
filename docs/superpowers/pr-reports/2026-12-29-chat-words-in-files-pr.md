@@ -40,14 +40,14 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 ## Summary
 
-- Read all 58 files. Changed 40. Left 18, most of them because the matching words were commands, hardware notes, links, product text or already anonymised text.
+- Read all 58 files. Changed 41. Left 17, most of them because the matching words were commands, hardware notes, links, product text or already anonymised text.
 - Changed 8 more files that import the changed examples or write the changed fixtures.
 - Second pass: changed 43 files (3 of them from the 58) with shorter leftovers of the same kind.
 - Third pass: changed 40 files (39 of them new to this branch). A wider word search had named 25 of these files, and 22 of those changed. The other 3 stay: one usage line a model reads, and two eval sets that were already invented. The other 18 were found while reading.
 - After Orion's second review: a per-case rule in the live disclosure eval, the census as a script, and a "reconstructed" note on each measured block with replaced text.
 - Five sentences of Orion's in three old documents keep their own wording. Only the private detail in each is replaced by a bracket, marked "(private detail redacted)".
 - In six other old documents a short reply of Orion's is described or left out, and the place says so. In a few tests a copied reply of Orion's is now made up, like the message it answers.
-- Census matches in the 58 files went from 143 to 64. The 41 changed files went from 126 to 47. What is left there is commands, engineering instructions and test prompts.
+- Census matches in the 58 files went from 143 to 96. The 41 changed files went from 56 to 9. What is left in those is commands, engineering instructions and test prompts.
 
 ## Outcome moved
 
@@ -125,6 +125,16 @@ No failures from this change.
 One Prime test passes on main in this worktree and fails in a bare checkout of main. It does not fail on this branch.
 UNVERIFIED: the vector-host rerank test. It skips here on main and on this branch.
 
+After the second review, same commands on origin/main (4c315cfb5355) and on this branch:
+model replay                       124 passed    134 passed (10 new)
+privacy, with the census script    256 passed    263 passed (7 new)
+Prime                             1386 passed   1387 passed (the one above, on a bare checkout of main)
+graph                              130 passed    130 passed
+cortex-exec disclosure              61 passed     69 passed (8 new)
+Hub chat history, concept atlas    132 passed    132 passed
+memory-consolidation, all          440 passed    442 passed (2 new)
+Hub page script (node --test)       50 passed     50 passed
+
 Static gates, every runnable step of orion-static-gates.yml, on the final code: 71 of 71 passed.
 ```
 
@@ -145,9 +155,21 @@ UNVERIFIED: the extractor's `--check` against the live database. It ran once and
 
 UNVERIFIED: the live disclosure eval needs the GPU and was not run. One of its messages changed, so compare its scores only with runs that used the same text. The full model replay was not run either. Its task text is unchanged.
 
-Census: 2026-12-29T07:42:19Z before and 2026-12-29T10:07:09Z after, run length 8 words, 2,973 phrases, 22,590 runs, 1,047 chat rows before and 1,049 after. It read the database only. The 143 and 64 count matches with messages only.
+Census: 2026-12-29T07:42:19Z before and 2026-12-29T13:33:42Z after, run length 8 words, 2,973 phrases, 22,590 runs, 1,047 chat rows before and 1,049 after. It read the database only. The 143 and 96 count matches with messages only.
 
 The committed script also counts pasted texts and chat topics. Its totals are below.
+
+```text
+commit a53e7235fe, 2026-12-29T13:33Z, 1,049 chat rows, 2,973 phrases, 22,590 runs, run length 8 words
+                        the 58 files      every tracked file
+files read              58                14,432 (22 not read: 20 binary, 2 too big)
+files with a match      29                627
+messages                96 in 26 files    656 in 574 files
+pasted texts            0                 20 in 6 files
+chat topics             19 in 6 files     65 in 51 files
+```
+
+514 of the 627 files match only on one database login command (counted on an earlier commit of this branch).
 
 ## Docker/build/smoke checks
 

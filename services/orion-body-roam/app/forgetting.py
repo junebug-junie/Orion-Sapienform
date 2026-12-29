@@ -63,6 +63,7 @@ class _Gone:
     bets: int = 0                                   # bets known to be gone
     bets_before: Optional[int] = None               # how many there were when a deletion was sent that nobody confirmed
     noted: int = 0                                  # of the pictures: already in a stored receipt
+    receipt: Optional[tuple[str, int]] = None       # its id and what noted becomes, while nobody confirmed that it is stored
     tried: bool = False                             # the deletion of the rows was sent
 
     @property
@@ -218,10 +219,16 @@ class Forgetting:
             if offer.went or (offer.tried and not refuses):
                 return done
             return {"ok": False, "reason": "unknown_place"}
+        gone = self._gone.setdefault(place, _Gone())
+        if gone.receipt is not None:
+            if await asyncio.to_thread(self.store.has_receipt, gone.receipt[0]):
+                # The deletion happened and only its answer was lost. What is there now came after it.
+                gone.noted = gone.receipt[1]
+                offer.went = offer.went or (offer.tried and not refuses)
+            gone.receipt = None
         if refuses and not offer.went and holds.embedding is None:
             return {"ok": False, "reason": "unknown_place"}
         kept = await self._kept(place, holds.pictures)
-        gone = self._gone.setdefault(place, _Gone())
         gone.dropped |= gone.asked - set(kept)  # an earlier try deleted it, and only the answer was lost
 
         async def drop(sha: str) -> None:
@@ -249,15 +256,18 @@ class Forgetting:
                 gone.bets_before = before
                 gone.bets += await self._bets(place, False)
                 gone.bets_before = None
+                offer.said.update(pictures=len(gone.dropped), bets=gone.bets)
                 if not offer.went:
-                    offer.said.update(pictures=len(gone.dropped), bets=gone.bets, since=holds.since)
-                    done.update(offer.said)
+                    offer.said.update(since=holds.since)
+                done.update(offer.said)
                 refuse = (holds.embedding, holds.embedding_model) if refuses and not offer.went else None
+                receipt = f"forgot-{uuid.uuid4().hex[:12]}"
+                gone.receipt = (receipt, len(gone.dropped))
                 self._closed, offer.tried, gone.tried = _Closed(place), True, True
                 looks, routes, _ = await asyncio.to_thread(
                     lambda: self.store.forget(place, pictures=len(gone.dropped) - gone.noted, refuse=refuse,
-                                              refusal_id=offer.refusal_id))
-                gone.noted = len(gone.dropped)
+                                              refusal_id=offer.refusal_id, forgotten_id=receipt))
+                gone.noted, gone.receipt = len(gone.dropped), None
             if not offer.went:
                 offer.went = True
                 offer.said.update(looks=looks, routes=routes)

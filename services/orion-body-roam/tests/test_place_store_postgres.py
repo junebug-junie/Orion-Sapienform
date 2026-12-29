@@ -189,7 +189,8 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
     assert (reach.places_inside, reach.places_total, reach.places_inside_looks) == (0, 1, 0)
     assert reach.unlike_max < 1e-6 and reach.cut_off == 0.25 and reach.cut_off_measured is False
     looks, routes, refusal = maps.forget("place-a", pictures=1, refuse=(holds.embedding, holds.embedding_model),
-                                         refusal_id="refusal-asked-for")
+                                         refusal_id="refusal-asked-for", forgotten_id="forgot-chosen")
+    assert maps.has_receipt("forgot-chosen") and not maps.has_receipt("forgot-other")
     assert refusal == "refusal-asked-for" and (looks, routes) == (2, 2) and maps.has_refusal(refusal)
     assert maps.holds("place-a") is None and maps.holds("place-b").looks == 2
     with admin.connect() as conn:

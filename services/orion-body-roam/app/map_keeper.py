@@ -279,7 +279,7 @@ class MapKeeper:
             return None
         trip = self.trip
         if trip is None or trip.roam_id != roam_id or not trip.decided or self.rows_lost >= ROWS_LOST_MAX:
-            return "unknown"
+            return "unknown" if self.minutes > 0 else None
         return trip.state
 
     def row_landed(self) -> None:

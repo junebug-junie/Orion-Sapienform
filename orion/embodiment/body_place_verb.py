@@ -164,8 +164,9 @@ def _after_forgetting(reach: Optional[Mapping[str, Any]]) -> str:
     """What becomes of a place that is forgotten because it cannot be refused yet, when the car sees it again."""
     near = reach.get("places_inside") if reach else None
     if near == 0:
-        return ("If you forget it and the car sees it again on a mapped drive, it becomes a new place, as far as is known now: "
-                "no other place it knows looks near enough. That new one you can refuse.")
+        return ("The middle of no other place the car knows is near enough to this one. So if you forget it and the car sees it again "
+                "on a mapped drive, it probably becomes a new place, which you could then refuse. That is not certain: a view "
+                "away from the middle of this place can still be taken for a neighbour.")
     others = "Other places" if near is None else _n(near, "other place", "other places")
     return (f"{others} the car knows may look near enough to this one. If you forget it and the car sees it again, it may take it for "
             "one of those. Then it is no place of its own that you could refuse, and those may have looks from before the map too.")

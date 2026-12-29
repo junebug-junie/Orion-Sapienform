@@ -28,7 +28,7 @@ class Store:
         self.store = type("S", (), {"available": True})()
         self.place_id, self.refusals, self.fail, self.log = place_id, {}, None, []
         self.lose_answer = self.read_fails = False
-        self.old_looks, self.measured = 0, False
+        self.old_looks, self.measured, self.receipts = 0, False, {}
 
     def holds(self, pid):
         return PlaceHolds(5, 3, T0, ("aa" * 32, "bb" * 32), (1.0, 0.0), "m", self.old_looks) if pid == self.place_id else None
@@ -36,9 +36,13 @@ class Store:
     def reach(self, *_):
         return REACH.model_copy(update={"cut_off_measured": self.measured})
 
-    def forget(self, pid, *, pictures, refuse=None, refusal_id=None):
+    def has_receipt(self, fid):
+        return fid in self.receipts
+
+    def forget(self, pid, *, pictures, refuse=None, refusal_id=None, forgotten_id=None):
         if self.fail:
             raise self.fail
+        self.receipts[forgotten_id] = pictures
         self.log.append(("forget", pictures, refuse))
         self.place_id = None
         if refuse:
@@ -279,6 +283,30 @@ def test_a_deletion_whose_answer_was_lost_is_counted_when_the_next_try_finds_it_
         c.f._bets = bets
         done = await c.ask("forget", code=code)
         assert done.done and (done.pictures, done.bets) == (1, 4) and c.store.log[0] == ("forget", 1, None)
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("op", ["forget", "refuse"])
+def test_a_lost_answer_and_a_late_look_do_not_count_a_picture_twice(op):
+    async def go():
+        c = Case()
+        code, real, late = (await c.ask(op)).code, c.store.forget, [True]
+
+        def forget(pid, **kw):
+            out = real(pid, **kw)
+            if late:
+                late.pop()
+                c.store.place_id = pid  # a look with a picture was stored just now
+                c.there.add("bb" * 32)
+                raise OSError("the connection closed at COMMIT")
+            return 1, 0, None
+
+        c.store.forget = forget
+        assert (await c.ask(op, code=code)).reason == "not_finished"
+        done = await c.ask(op, code=code)
+        assert done.done and (done.looks, done.pictures, done.bets) == (5, 2, 4)
+        assert list(c.store.receipts.values()) == [1, 1] and len(c.store.refusals) == (op == "refuse")
 
     asyncio.run(go())
 

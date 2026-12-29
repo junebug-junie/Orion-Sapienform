@@ -90,10 +90,10 @@ class MapRig(Rig):
         return [m.payload for ch, m in self.sent if ch == DECISION_CHANNEL]
 
 
-def test_with_the_map_off_a_look_names_no_map_field_so_an_older_reader_still_takes_it():
+@pytest.mark.parametrize("use", [MapUse(0.0, None), OSError("blip")])
+def test_with_the_map_off_a_look_names_no_map_field_so_an_older_reader_still_takes_it(use):
     async def go():
-        rig = MapRig()
-        rig.keeper._read_use = None
+        rig = MapRig(use=use, minutes=0)
         await rig.look(A)
         return rig.rows()[-1]
 

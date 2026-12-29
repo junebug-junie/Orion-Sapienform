@@ -215,10 +215,10 @@ class MapStore:
             cut_off=threshold, cut_off_measured=PLACE_DISTANCE_THRESHOLD_MEASURED)
 
     def forget(self, place_id: str, *, pictures: int, refuse: Optional[tuple[Sequence[float], str]] = None,
-               refusal_id: Optional[str] = None) -> tuple[int, int, Optional[str]]:
+               refusal_id: Optional[str] = None, forgotten_id: Optional[str] = None) -> tuple[int, int, Optional[str]]:
         """Everything about a place goes, in one transaction, and one row says that it happened. refuse: also keep this
-        (embedding, model) so that the car can recognise the place and keep nothing. refusal_id: its id, chosen by the
-        caller, who can then ask for it when the commit was not confirmed. Returns looks, routes, refusal id."""
+        (embedding, model) so that the car can recognise the place and keep nothing. refusal_id and forgotten_id: the ids
+        of the two rows, chosen by the caller, who can then ask for them when the commit was not confirmed. Returns looks, routes, refusal id."""
         from sqlalchemy import text
 
         refusal_id = (refusal_id or f"refusal-{uuid.uuid4().hex[:12]}") if refuse is not None else None
@@ -228,7 +228,7 @@ class MapStore:
             belief, guess, route, place = (conn.execute(text(q), {"id": place_id}).rowcount for q in FORGET_SQL)
             conn.execute(text("INSERT INTO body_place_forgotten (forgotten_id, looks, routes, pictures, refused) "
                               "VALUES (:i, :l, :r, :p, :f)"),
-                         {"i": f"forgot-{uuid.uuid4().hex[:12]}", "l": looks, "r": route, "p": pictures,
+                         {"i": forgotten_id or f"forgot-{uuid.uuid4().hex[:12]}", "l": looks, "r": route, "p": pictures,
                           "f": refuse is not None})
             if refuse is not None:
                 conn.execute(text("INSERT INTO body_place_refused (refusal_id, embedding, embedding_model) "
@@ -245,6 +245,14 @@ class MapStore:
             self._read(conn)
             return conn.execute(text("SELECT 1 FROM body_place_refused WHERE refusal_id = :i"),
                                 {"i": refusal_id}).first() is not None
+
+    def has_receipt(self, forgotten_id: str) -> bool:
+        from sqlalchemy import text
+
+        with self._engine().begin() as conn:
+            self._read(conn)
+            return conn.execute(text("SELECT 1 FROM body_place_forgotten WHERE forgotten_id = :i"),
+                                {"i": forgotten_id}).first() is not None
 
     def unrefuse(self, refusal_id: str) -> bool:
         from sqlalchemy import text

@@ -139,11 +139,11 @@ def test_a_place_from_before_the_map_is_not_refused_yet_and_the_answer_says_why_
     for words in ("Nothing changed, and there is no code", "You can forget it now", "would catch 136 of all 157 stored looks",
                   "7 other places the car knows may look near enough", "it may take it for one of those"):
         assert words in text(got), words
-    # The promise of a new place that can be refused is made only when no other place is near.
-    assert "That new one you can refuse" not in text(got)
+    # A new place that can be refused is spoken of only when no other place is near, and never promised.
+    assert "becomes a new place" not in text(got)
     alone = {**old, "places_inside": 0, "places_inside_looks": 0}
     got = run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, ok=False, reason="cut_off_not_measured", looks=82, reach=alone)]))
-    assert "it becomes a new place" in text(got) and "That new one you can refuse" in text(got)
+    assert "it probably becomes a new place" in text(got) and "That is not certain" in text(got)
     got = run({**ASK, "code": "c1"}, Bus(lambda r: [reply_to(r, ok=False, reason="picture_key")]))
     assert got["status"] == "refused" and "removed nothing" in text(got) and "BODY_ROAM_PERCEPT_KEEP_TOKEN" in text(got)
 

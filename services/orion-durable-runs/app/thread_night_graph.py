@@ -339,9 +339,14 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
             return {"status": "failed", "last_error": state.get("last_error") or f"night_{outcome}"}
         return {"status": "completed"}
 
+    async def failed(state: ThreadNightState) -> dict:
+        """The end of a night that failed. The runtime writes here too, when it has to end a run itself; the clock then leaves the day's row."""
+        released = await admission.release(dict(state), "failed") if state.get("lease") is not None or state.get("hold") is not None else {}
+        return {**released, "status": "failed"}
+
     g = StateGraph(ThreadNightState)
     for name, node in {"load": load, "resource_request": resource_request, "resource_wait": resource_wait, "look": step(look_op, look_given_up), "choose": choose,
-                       "tell": step(tell_op, tell_given_up), "retry_wait": retry_wait, "save": save, "finish": finish}.items():
+                       "tell": step(tell_op, tell_given_up), "retry_wait": retry_wait, "save": save, "finish": finish, "failed": failed}.items():
         g.add_node(name, node)
     # "ready" holds no work: from a seat just granted, the state says what is next.
     g.add_node("ready", lambda state: {"status": "running"})
@@ -354,5 +359,6 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
         g.add_conditional_edges(name, next_step, steps)
     g.add_edge("retry_wait", "resource_request")
     g.add_edge("save", "finish")
-    g.add_edge("finish", END)
+    g.add_conditional_edges("finish", lambda s: "failed" if s.get("status") == "failed" else END, {"failed": "failed", END: END})
+    g.add_edge("failed", END)
     return g.compile(checkpointer=checkpointer)

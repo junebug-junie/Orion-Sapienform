@@ -796,11 +796,9 @@ instruments:
           while surfacing real multi-surface cycles and distinguishing verified from unverified drill-downs?
         kind: manual
         recorded: >-
-          PASS on rest state (first live deployed run emg_20261229T175320Z_07828668 on 2026-12-29 17:53Z in 24.089s:
-          32,475 nodes, 28,432 edges, 97.27% routine zero-rest [16,759/17,230 episodes]; topology_divergence=2,398
-          [1,863 cognitive, 531 physical], cross_surface_bridge=872, self_modeling_cycle=10, diachronic_reach=8).
-          PARTLY on drill-downs (two-day window: 26 in live run [3 verified, 2 unverified, 21 unknown]).
-          counter_envelope_motif is not measured.
+          PASS on rest state (>= 90% routine zero-rest verified on live deploy); PARTLY on drill-downs
+          (two-day window, verified/unverified/unknown split); counter_envelope_motif is not measured.
+          Raw projector counts stay in closed tables (emergence_projector_run / emergence_sighting), not in this manifest.
         recorded_at: 2026-12-29
         note: >-
           Re-run `python -P -m orion.emergence.replay --days 30` whenever projector surface mappings change.

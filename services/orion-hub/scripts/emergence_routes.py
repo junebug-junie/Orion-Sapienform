@@ -54,6 +54,7 @@ router = APIRouter(tags=["emergence"])
 UnlockId = Path(pattern=UNLOCK_ID_RE.pattern + "$")
 InvitationId = Path(pattern=INVITATION_ID_RE.pattern + "$")
 DEFAULT_ASK_TTL_DAYS = 7
+SIGHTING_SCAN_LIMIT = 5000
 
 
 class EmergenceDeclineBody(BaseModel):
@@ -126,22 +127,22 @@ def _json_obj(raw: Any) -> dict[str, Any]:
 async def _expire_stale_rows(conn: Any, now: datetime) -> None:
     """Lazily close unlocks that passed TTL or whose linked pursuit ended, plus expired invitations."""
     await conn.execute(
-        "UPDATE public.emergence_unlock "
+        "UPDATE emergence_unlock "
         "SET status = 'expired', closed_at = COALESCE(closed_at, $1), closed_reason = COALESCE(closed_reason, 'ttl_elapsed') "
         "WHERE status = 'open' AND expires_at <= $1",
         now,
     )
     await conn.execute(
-        "UPDATE public.emergence_unlock u "
+        "UPDATE emergence_unlock u "
         "SET status = 'closed', closed_at = COALESCE(u.closed_at, $1), closed_reason = COALESCE(u.closed_reason, 'pursuit_ended') "
-        "FROM public.orion_pursuit p "
+        "FROM orion_pursuit p "
         "WHERE u.status = 'open' AND u.pursuit_id IS NOT NULL "
         "  AND p.pursuit_id = u.pursuit_id AND p.state = ANY($2::text[])",
         now,
         list(ENDED_STATES),
     )
     await conn.execute(
-        "UPDATE public.emergence_invitation "
+        "UPDATE emergence_invitation "
         "SET status = 'expired', closed_at = COALESCE(closed_at, $1) "
         "WHERE status = 'open' AND expires_at <= $1",
         now,
@@ -176,7 +177,7 @@ async def orion_knock(req: EmergenceUnlockAskRequestV1, request: Request) -> dic
             async with conn.transaction():
                 # Idempotent: reuse an existing open ask for the same seed_ref rather than spamming Juniper.
                 existing = await conn.fetchrow(
-                    "SELECT ask_id, answer_detail FROM public.orion_ask "
+                    "SELECT ask_id, answer_detail FROM orion_ask "
                     "WHERE source_kind = $1 AND source_ref = $2 AND status = 'open' "
                     "  AND (expires_at IS NULL OR expires_at > $3) "
                     "ORDER BY created_at DESC LIMIT 1",
@@ -213,7 +214,7 @@ async def orion_knock(req: EmergenceUnlockAskRequestV1, request: Request) -> dic
                     "invitation_id": req.invitation_id,
                 }
                 await conn.execute(
-                    "INSERT INTO public.orion_ask "
+                    "INSERT INTO orion_ask "
                     "(ask_id, asked_of, question, evidence_refs, image_refs, status, created_at, expires_at, "
                     " source_kind, source_ref, answer_detail) "
                     "VALUES ($1, 'juniper', $2, $3::jsonb, '[]'::jsonb, 'open', $4, $5, $6, $7, $8::jsonb)",
@@ -228,7 +229,7 @@ async def orion_knock(req: EmergenceUnlockAskRequestV1, request: Request) -> dic
                 )
                 if req.invitation_id:
                     await conn.execute(
-                        "UPDATE public.emergence_invitation "
+                        "UPDATE emergence_invitation "
                         "SET status = 'knocked', ask_id = $2, closed_at = $3 "
                         "WHERE invitation_id = $1 AND status = 'open'",
                         req.invitation_id,
@@ -275,21 +276,21 @@ async def orion_list_unlocks(
             unlock_rows = await conn.fetch(
                 "SELECT unlock_id, ask_id, seed_ref, max_hops, because, pursuit_id, status, "
                 "       sighting_count, approved_at, expires_at "
-                "FROM public.emergence_unlock "
+                "FROM emergence_unlock "
                 "WHERE status = 'open' AND expires_at > $1 "
                 "ORDER BY approved_at DESC LIMIT 20",
                 now,
             )
             inv_rows = await conn.fetch(
                 "SELECT invitation_id, seed_ref, note, created_at, expires_at "
-                "FROM public.emergence_invitation "
+                "FROM emergence_invitation "
                 "WHERE status = 'open' AND expires_at > $1 "
                 "ORDER BY created_at DESC LIMIT 20",
                 now,
             )
             pending_asks = await conn.fetch(
                 "SELECT ask_id, source_ref, answer_detail, created_at, expires_at "
-                "FROM public.orion_ask "
+                "FROM orion_ask "
                 "WHERE source_kind = $1 AND status = 'open' AND (expires_at IS NULL OR expires_at > $2) "
                 "ORDER BY created_at DESC LIMIT 20",
                 EMERGENCE_UNLOCK_ASK_KIND,
@@ -357,7 +358,7 @@ async def orion_read_unlock(
                 "SELECT unlock_id, ask_id, seed_ref, max_hops, because, pursuit_id, status, "
                 "       sighting_count, sanitized_snapshot, approved_by, approved_at, expires_at, "
                 "       closed_at, closed_reason "
-                "FROM public.emergence_unlock WHERE unlock_id = $1",
+                "FROM emergence_unlock WHERE unlock_id = $1",
                 unlock_id,
             )
     except HTTPException:
@@ -371,9 +372,9 @@ async def orion_read_unlock(
         raise HTTPException(410, f"unlock_{row['status']}")
 
     snap = dict(_json_obj(row["sanitized_snapshot"]))
-    # Never tell Orion whether a blind-experiment row was dropped around this seed.
+    # Never leak per-seed dropped blind-row counts (row-existence experiments like cooling_act would leak arm);
+    # redacted_sentence_count stays visible because inline [redacted] markers are already in the returned text.
     snap.pop("dropped_blind_count", None)
-    snap.pop("redacted_sentence_count", None)
 
     return {
         "ok": True,
@@ -407,7 +408,7 @@ async def orion_decline_invitation(
     try:
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
-                "UPDATE public.emergence_invitation "
+                "UPDATE emergence_invitation "
                 "SET status = 'declined', closed_at = $2 "
                 "WHERE invitation_id = $1 AND status = 'open' "
                 "RETURNING invitation_id, seed_ref, status",
@@ -450,7 +451,7 @@ async def juniper_approve_unlock(
             async with conn.transaction():
                 ask = await conn.fetchrow(
                     "SELECT ask_id, status, expires_at, source_kind, source_ref, answer_detail "
-                    "FROM public.orion_ask WHERE ask_id = $1 FOR UPDATE",
+                    "FROM orion_ask WHERE ask_id = $1 FOR UPDATE",
                     ask_id,
                 )
                 if ask is None:
@@ -475,23 +476,39 @@ async def juniper_approve_unlock(
                 if not UNLOCK_ID_RE.fullmatch(unlock_id):
                     unlock_id = new_unlock_id()
 
-                # Read current sightings (bounded) and build the blind-stripped scoped snapshot.
+                latest_run = await conn.fetchrow(
+                    "SELECT run_id, status, window_days, turn_window_days, read_back_to "
+                    "FROM emergence_projector_run ORDER BY stored_at DESC LIMIT 1"
+                )
+                # Read current sightings (bounded + 1 sentinel row to detect scan truncation).
                 sighting_rows = await conn.fetch(
                     "SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
                     "       observed_at, scaffolding_account, surplus_summary, epistemic_verified, metrics "
-                    "FROM public.emergence_sighting "
-                    "ORDER BY last_seen_at DESC LIMIT 5000"
+                    "FROM emergence_sighting "
+                    "ORDER BY last_seen_at DESC LIMIT $1",
+                    SIGHTING_SCAN_LIMIT + 1,
                 )
+                scan_truncated = len(sighting_rows) > SIGHTING_SCAN_LIMIT
+                if scan_truncated:
+                    sighting_rows = sighting_rows[:SIGHTING_SCAN_LIMIT]
+
                 snapshot = build_unlock_snapshot(
                     seed_ref,
                     [dict(r) for r in sighting_rows],
                     max_hops=max_hops,
                     now=now,
+                    projector_run_id=latest_run["run_id"] if latest_run is not None else None,
+                    projector_status=latest_run["status"] if latest_run is not None else None,
+                    window_days=int(latest_run["window_days"]) if latest_run is not None else None,
+                    turn_window_days=int(latest_run["turn_window_days"]) if latest_run is not None else None,
+                    read_back_to=_json_obj(latest_run["read_back_to"]) if latest_run is not None else {},
+                    sighting_scan_truncated=scan_truncated,
+                    sighting_scan_limit=SIGHTING_SCAN_LIMIT,
                 )
                 snapshot_dict = snapshot.model_dump(mode="json")
 
                 await conn.execute(
-                    "INSERT INTO public.emergence_unlock "
+                    "INSERT INTO emergence_unlock "
                     "(unlock_id, ask_id, seed_ref, max_hops, because, pursuit_id, status, "
                     " sighting_count, sanitized_snapshot, approved_by, approved_at, expires_at) "
                     "VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8::jsonb, 'juniper', $9, $10)",
@@ -516,7 +533,7 @@ async def juniper_approve_unlock(
                     }
                 )
                 closed_row = await conn.fetchrow(
-                    "UPDATE public.orion_ask "
+                    "UPDATE orion_ask "
                     "SET status = 'answered', answer = 'approved', answered_at = $2, answer_detail = $3::jsonb "
                     "WHERE ask_id = $1 AND status = 'open' "
                     "RETURNING ask_id, status, answer, answered_at, source_kind, source_ref",
@@ -541,6 +558,7 @@ async def juniper_approve_unlock(
         "seed_ref": seed_ref,
         "sighting_count": len(snapshot.matched_sightings),
         "dropped_blind_count": snapshot.dropped_blind_count,
+        "sighting_scan_truncated": snapshot.sighting_scan_truncated,
         "pursuit_id": pursuit_id,
         "expires_at": expires_at.isoformat(),
         "published": published,
@@ -566,7 +584,7 @@ async def juniper_decline_unlock(
             async with conn.transaction():
                 ask = await conn.fetchrow(
                     "SELECT ask_id, status, source_kind, answer_detail "
-                    "FROM public.orion_ask WHERE ask_id = $1 FOR UPDATE",
+                    "FROM orion_ask WHERE ask_id = $1 FOR UPDATE",
                     ask_id,
                 )
                 if ask is None:
@@ -579,7 +597,7 @@ async def juniper_decline_unlock(
                 if reason:
                     detail["declined_reason"] = reason
                 closed_row = await conn.fetchrow(
-                    "UPDATE public.orion_ask "
+                    "UPDATE orion_ask "
                     "SET status = 'dismissed', answer = NULL, answered_at = $2, answer_detail = $3::jsonb "
                     "WHERE ask_id = $1 AND status = 'open' "
                     "RETURNING ask_id, status, answer, answered_at, source_kind, source_ref",
@@ -641,24 +659,24 @@ async def juniper_telescope(
                 "       designed_edge_count, observed_edge_count, total_episodes, "
                 "       routine_zero_episodes, routine_zero_ratio, sightings_by_invariant, "
                 "       elapsed_sec, status, error, read_back_to, stored_at "
-                "FROM public.emergence_projector_run ORDER BY stored_at DESC LIMIT 1"
+                "FROM emergence_projector_run ORDER BY stored_at DESC LIMIT 1"
             )
             sighting_rows = await conn.fetch(
                 f"SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
                 f"       observed_at, scaffolding_account, surplus_summary, epistemic_verified, "
                 f"       metrics, first_seen_at, last_seen_at "
-                f"FROM public.emergence_sighting {where} "
+                f"FROM emergence_sighting {where} "
                 f"ORDER BY last_seen_at DESC, observed_at DESC NULLS LAST LIMIT {limit_param}",
                 *params,
             )
             unlock_rows = await conn.fetch(
                 "SELECT unlock_id, ask_id, seed_ref, max_hops, because, pursuit_id, status, "
                 "       sighting_count, approved_by, approved_at, expires_at, closed_at, closed_reason "
-                "FROM public.emergence_unlock ORDER BY approved_at DESC LIMIT 50"
+                "FROM emergence_unlock ORDER BY approved_at DESC LIMIT 50"
             )
             inv_rows = await conn.fetch(
                 "SELECT invitation_id, seed_ref, sighting_id, note, status, ask_id, created_at, expires_at, closed_at "
-                "FROM public.emergence_invitation ORDER BY created_at DESC LIMIT 50"
+                "FROM emergence_invitation ORDER BY created_at DESC LIMIT 50"
             )
     except HTTPException:
         raise
@@ -769,7 +787,7 @@ async def juniper_create_invitation(
     try:
         async with pool.acquire() as conn:
             await conn.execute(
-                "INSERT INTO public.emergence_invitation "
+                "INSERT INTO emergence_invitation "
                 "(invitation_id, seed_ref, sighting_id, note, status, created_at, expires_at) "
                 "VALUES ($1, $2, $3, $4, 'open', $5, $6)",
                 inv_id,
@@ -809,7 +827,7 @@ async def juniper_revoke_unlock(
     try:
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
-                "UPDATE public.emergence_unlock "
+                "UPDATE emergence_unlock "
                 "SET status = 'revoked', closed_at = $2, closed_reason = $3 "
                 "WHERE unlock_id = $1 AND status = 'open' "
                 "RETURNING unlock_id, status",

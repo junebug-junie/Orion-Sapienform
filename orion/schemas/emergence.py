@@ -162,8 +162,15 @@ class EmergenceUnlockSnapshotV1(BaseModel):
     matched_sightings: list[EmergenceSanitizedSightingV1] = Field(default_factory=list)
     dropped_blind_count: int = Field(default=0, ge=0)
     redacted_sentence_count: int = Field(default=0, ge=0)
+    projector_run_id: str | None = Field(default=None, max_length=80)
+    projector_status: str | None = Field(default=None, max_length=32)
+    window_days: int | None = Field(default=None, ge=1, le=365)
+    turn_window_days: int | None = Field(default=None, ge=1, le=365)
+    read_back_to: dict[str, str | None] = Field(default_factory=dict)
+    sighting_scan_truncated: bool = False
+    sighting_scan_limit: int | None = Field(default=None, ge=1)
     generated_at: datetime | None = None
-    note: str = Field(default="", max_length=1000)
+    note: str = Field(default="", max_length=1200)
 
 
 class EmergenceUnlockV1(BaseModel):

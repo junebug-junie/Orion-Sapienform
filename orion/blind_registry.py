@@ -218,11 +218,12 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         },
         {},
         "Emergence graph backbone locked door (2026-12-28-emergence-graph-and-locked-door-design.md): "
-        "all four tables stay closed to orion_readonly, so no running score about Orion is put in front of them "
-        "and expired/revoked unlocks stop immediately. Approved, blind-stripped unlocks are read by Orion only "
-        "through Hub's live-turn API (/api/orion/emergence/unlocks) after Juniper approves an Orion's Asking card. "
-        "This is not a secret: Orion can read the underlying rows and may run the replay themselves. No FalkorDB "
-        "graph is stored while issue #5268 is open.",
+        "all four tables stay closed to orion_readonly. The boundary is 'no passive running score handed to Orion' "
+        "(in prompt context, logs, /health, or repo manifests), not 'no score reachable by Orion': Orion can read the "
+        "underlying non-blind source tables and run python -P -m orion.emergence.replay themselves if they choose. "
+        "Closing emergence_unlock / emergence_invitation to orion_readonly also ensures expiry and revocation hold "
+        "immediately via Hub's live-turn API (/api/orion/emergence/unlocks). No FalkorDB graph is stored while "
+        "issue #5268 is open.",
     ),
 )
 

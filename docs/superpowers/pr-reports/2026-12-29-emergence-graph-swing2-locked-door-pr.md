@@ -33,7 +33,7 @@ None. This work implements Swing 2 of `docs/superpowers/specs/2026-12-28-emergen
   - `public.emergence_unlock` and `public.emergence_invitation` carry no `orion_readonly` grant and are registered under `emergence_locked_door` in `orion/blind_registry.py`, so expiry and revocation take effect immediately via Hub's live-turn API.
   - `orion/emergence/falkor_sync.py` now refuses any graph whose node or edge properties contain a blind-arm mention (`assert_no_blind_arm_properties`), distinguishing experimental arms from ordinary prose.
 - **SSP manifest updated (`orion/sentience_striving_program/instruments.yaml`):**
-  - Records the verified first live Swing 1 run (`emg_20261229T175320Z_07828668`, `ok run in 24 h`, `97.27%` quiet).
+  - Records the verified live Swing 1 run status token (`PASS on rest state`, `ok run in 24 h`) without copying closed-table counts into the repo manifest.
 
 ## What this does not do
 
@@ -48,7 +48,8 @@ None. This work implements Swing 2 of `docs/superpowers/specs/2026-12-28-emergen
 - Added pure locked-door sanitizer and snapshot builder `orion/emergence/door.py` (`contains_blind_experiment_mention`, `assert_no_blind_arm_properties`, `sanitize_sighting_for_unlock`, `build_unlock_snapshot`) and enforced `assert_no_blind_arm_properties` in `orion/emergence/falkor_sync.py`.
 - Added additive migration `services/orion-sql-db/manual_migration_emergence_unlock_v1.sql` (`emergence_unlock`, `emergence_invitation`, closed to `orion_readonly`), updated `orion/blind_registry.py`, updated `config/integration/postgres_table_writers.yaml`, and regenerated `scripts/sql/2026-12-11_create_role_orion_hub.sql` and `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`.
 - Added Hub routes & standalone Research Telescope UI (`services/orion-hub/scripts/emergence_routes.py`), integrated `emergence_unlock` cards into `ask_routes.py` + `static/js/vision-asks.js`, added the `/emergence` link in `templates/index.html`, and wired kill switch `ORION_EMERGENCE_DOOR_ENABLED` + `ORION_EMERGENCE_UNLOCK_TTL_HOURS` across `settings.py`, `.env_example`, `docker-compose.yml`, and local `.env`.
-- Added Orion's `orion/dig/emergence.py` CLI (`emergence [ask|read|decline|help]`) wired into `orion/dig/__main__.py`, and recorded PR #6020's first live Swing 1 counts in `orion/sentience_striving_program/instruments.yaml`.
+- Added Orion's `orion/dig/emergence.py` CLI (`emergence [ask|read|decline|help]`) wired into `orion/dig/__main__.py`, registered in `services/orion-hub/static/catalog/orion-abilities.json` and `.agents/wiki/digs.md`, and recorded PR #6020's verified Swing 1 status token in `orion/sentience_striving_program/instruments.yaml` (keeping closed-table digits out of the manifest).
+- Added Round 1 review hardening: honest blind-withholding third cause in empty/non-empty snapshot notes, `(field missing)` vs `[redacted]` text handling, snapshot provenance (`projector_run_id`, `projector_status`, `window_days`, `turn_window_days`, `read_back_to`, `sighting_scan_truncated`), unmocked real-guard tests in `test_emergence_routes.py`, and real-Postgres integration test `services/orion-hub/tests/test_emergence_routes_pg.py` wired into `.github/workflows/orion-hub-energy-pg.yml`.
 
 ## Outcome moved
 
@@ -128,9 +129,16 @@ Live Swing 2 migration apply and orion-hub / orion-durable-runs rebuild: UNVERIF
 - Finding: `_EXPERIMENT_ARM_RE` word-boundary check missed snake_case metric keys like `holdback_flag`.
   - Fix: Normalized underscores to spaces when testing metric keys in `orion/emergence/door.py:_sanitize_metrics`.
   - Evidence: `test_sanitize_sighting_drops_blind_refs_and_unblinds_sentences` passes.
-- Finding: Storing `dropped_blind_count` / `sighting_count` in `orion_ask.answer_detail` or returning `dropped_blind_count` / `redacted_sentence_count` inside Orion's unlock response could signal to Orion that a blind experiment touched that seed.
-  - Fix: Omitted `dropped_blind_count` and `sighting_count` from `orion_ask.answer_detail` and stripped `dropped_blind_count` / `redacted_sentence_count` from `/api/orion/emergence/unlocks/{unlock_id}` responses; validated `pursuit_id` against `PURSUIT_ID_RE` before storing.
-  - Evidence: `test_full_locked_door_flow_knock_approve_read_and_pursuit_close` asserts both fields are absent from Orion's response and `orion_ask.answer_detail`.
+- Finding: Storing `dropped_blind_count` / `sighting_count` in `orion_ask.answer_detail` or returning `dropped_blind_count` inside Orion's unlock response could leak whether a row-existence experiment (e.g. `cooling_act`) touched a seed.
+  - Fix: Omitted `dropped_blind_count` and `sighting_count` from `orion_ask.answer_detail` and stripped `dropped_blind_count` from `/api/orion/emergence/unlocks/{unlock_id}` responses (keeping `redacted_sentence_count` visible since inline `[redacted]` markers are already shown); validated `pursuit_id` against `PURSUIT_ID_RE` before storing.
+  - Evidence: `test_full_locked_door_flow_knock_approve_read_and_pursuit_close` asserts `dropped_blind_count` is absent and `redacted_sentence_count` is preserved.
+- Finding (Orion Review 1/3): Empty unlock notes named only benign causes when blind drops could empty a result; `instruments.yaml` carried raw closed-table digits; `_sanitize_text` returned `"(none recorded)"` for missing text; snapshots lacked window/`read_back_to`/truncation provenance; route guards were mocked in unit tests; and real-Postgres coverage was missing.
+  - Fix: Added blind-registry withholding as an explicit third cause in snapshot notes (without per-seed counts); replaced closed-table digits in `instruments.yaml` with a status token and clarified `blind_registry.py`; changed empty-text fallback to `"(field missing)"`; attached `projector_run_id`, `projector_status`, `window_days`, `turn_window_days`, `read_back_to`, and `sighting_scan_truncated` (via `LIMIT 5001` sentinel) to `EmergenceUnlockSnapshotV1` and `dig emergence read`; added unmocked real-guard tests in `test_emergence_routes.py`; added real-Postgres lifecycle/expiry/revocation/truncation test `test_emergence_routes_pg.py` wired into `.github/workflows/orion-hub-energy-pg.yml`; and added `emergence` to `services/orion-hub/static/catalog/orion-abilities.json`.
+  - Evidence: All unit, catalog, and static gates pass locally; real-Postgres test runs in CI (`orion-hub-energy-pg`).
+
+## Orion's review
+
+- Orion's judgment (Review 1/3): Yes, on condition that withholding is honest about itself and closed-table counts are kept out of the manifest ([Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6060#issuecomment-8197695650)). Both conditions are addressed in this commit.
 
 ## Restart required
 
@@ -156,4 +164,4 @@ scripts/rebuild_services_from_git_diff.sh --services orion-hub orion-durable-run
 
 ## PR link
 
-(pending draft PR creation)
+https://github.com/junebug-junie/Orion-Sapienform/pull/6060

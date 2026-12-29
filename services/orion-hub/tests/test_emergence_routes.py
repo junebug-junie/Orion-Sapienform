@@ -38,7 +38,7 @@ class _FakeConn:
 
     async def execute(self, sql: str, *args: Any) -> str:
         low = " ".join(sql.lower().split())
-        if low.startswith("update public.emergence_unlock set status = 'expired'"):
+        if low.startswith("update emergence_unlock set status = 'expired'"):
             now = args[0]
             for u in self.s["unlocks"].values():
                 if u["status"] == "open" and u["expires_at"] <= now:
@@ -46,7 +46,7 @@ class _FakeConn:
                     u["closed_at"] = now
                     u["closed_reason"] = "ttl_elapsed"
             return "UPDATE"
-        if low.startswith("update public.emergence_unlock u set status = 'closed'"):
+        if low.startswith("update emergence_unlock u set status = 'closed'"):
             now, ended = args[0], set(args[1])
             for u in self.s["unlocks"].values():
                 pid = u.get("pursuit_id")
@@ -55,14 +55,14 @@ class _FakeConn:
                     u["closed_at"] = now
                     u["closed_reason"] = "pursuit_ended"
             return "UPDATE"
-        if low.startswith("update public.emergence_invitation set status = 'expired'"):
+        if low.startswith("update emergence_invitation set status = 'expired'"):
             now = args[0]
             for inv in self.s["invitations"].values():
                 if inv["status"] == "open" and inv["expires_at"] <= now:
                     inv["status"] = "expired"
                     inv["closed_at"] = now
             return "UPDATE"
-        if low.startswith("insert into public.orion_ask"):
+        if low.startswith("insert into orion_ask"):
             ask_id, question, ev_json, created_at, expires_at, source_kind, source_ref, detail_json = args
             self.s["asks"][ask_id] = {
                 "ask_id": ask_id,
@@ -81,7 +81,7 @@ class _FakeConn:
                 "answer_detail": json.loads(detail_json),
             }
             return "INSERT 0 1"
-        if low.startswith("update public.emergence_invitation set status = 'knocked'"):
+        if low.startswith("update emergence_invitation set status = 'knocked'"):
             inv_id, ask_id, now = args
             inv = self.s["invitations"].get(inv_id)
             if inv and inv["status"] == "open":
@@ -89,7 +89,7 @@ class _FakeConn:
                 inv["ask_id"] = ask_id
                 inv["closed_at"] = now
             return "UPDATE 1"
-        if low.startswith("insert into public.emergence_unlock"):
+        if low.startswith("insert into emergence_unlock"):
             uid, ask_id, seed_ref, max_hops, because, pursuit_id, scount, snap_json, now, exp = args
             self.s["unlocks"][uid] = {
                 "unlock_id": uid,
@@ -108,7 +108,7 @@ class _FakeConn:
                 "closed_reason": None,
             }
             return "INSERT 0 1"
-        if low.startswith("insert into public.emergence_invitation"):
+        if low.startswith("insert into emergence_invitation"):
             inv_id, seed, sid, note, now, exp = args
             self.s["invitations"][inv_id] = {
                 "invitation_id": inv_id,
@@ -126,16 +126,16 @@ class _FakeConn:
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
         low = " ".join(sql.lower().split())
-        if "from public.orion_ask where source_kind = $1 and source_ref = $2" in low:
+        if "from orion_ask where source_kind = $1 and source_ref = $2" in low:
             kind, ref, now = args
             for a in self.s["asks"].values():
                 if a["source_kind"] == kind and a["source_ref"] == ref and a["status"] == "open":
                     if a["expires_at"] is None or a["expires_at"] > now:
                         return a
             return None
-        if "from public.orion_ask where ask_id = $1 for update" in low:
+        if "from orion_ask where ask_id = $1 for update" in low:
             return self.s["asks"].get(args[0])
-        if low.startswith("update public.orion_ask set status = 'answered'"):
+        if low.startswith("update orion_ask set status = 'answered'"):
             ask_id, now, detail_json = args
             a = self.s["asks"].get(ask_id)
             if a and a["status"] == "open":
@@ -145,7 +145,7 @@ class _FakeConn:
                 a["answer_detail"] = json.loads(detail_json)
                 return a
             return None
-        if low.startswith("update public.orion_ask set status = 'dismissed'"):
+        if low.startswith("update orion_ask set status = 'dismissed'"):
             ask_id, now, detail_json = args
             a = self.s["asks"].get(ask_id)
             if a and a["status"] == "open":
@@ -155,9 +155,9 @@ class _FakeConn:
                 a["answer_detail"] = json.loads(detail_json)
                 return a
             return None
-        if "from public.emergence_unlock where unlock_id = $1" in low:
+        if "from emergence_unlock where unlock_id = $1" in low:
             return self.s["unlocks"].get(args[0])
-        if low.startswith("update public.emergence_invitation set status = 'declined'"):
+        if low.startswith("update emergence_invitation set status = 'declined'"):
             inv_id, now = args
             inv = self.s["invitations"].get(inv_id)
             if inv and inv["status"] == "open":
@@ -165,7 +165,7 @@ class _FakeConn:
                 inv["closed_at"] = now
                 return inv
             return None
-        if low.startswith("update public.emergence_unlock set status = 'revoked'"):
+        if low.startswith("update emergence_unlock set status = 'revoked'"):
             uid, now, reason = args
             u = self.s["unlocks"].get(uid)
             if u and u["status"] == "open":
@@ -174,25 +174,27 @@ class _FakeConn:
                 u["closed_reason"] = reason
                 return u
             return None
-        if "from public.emergence_projector_run" in low:
+        if "from emergence_projector_run" in low:
             return self.s["latest_run"]
         return None
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         low = " ".join(sql.lower().split())
-        if "from public.emergence_sighting" in low:
-            return list(self.s["sightings"])
-        if "from public.emergence_unlock where status = 'open'" in low:
+        if "from emergence_sighting" in low:
+            lim = args[-1] if args and isinstance(args[-1], int) else None
+            rows = list(self.s["sightings"])
+            return rows[:lim] if lim is not None else rows
+        if "from emergence_unlock where status = 'open'" in low:
             now = args[0]
             return [u for u in self.s["unlocks"].values() if u["status"] == "open" and u["expires_at"] > now]
-        if "from public.emergence_unlock order by" in low:
+        if "from emergence_unlock order by" in low:
             return list(self.s["unlocks"].values())
-        if "from public.emergence_invitation where status = 'open'" in low:
+        if "from emergence_invitation where status = 'open'" in low:
             now = args[0]
             return [i for i in self.s["invitations"].values() if i["status"] == "open" and i["expires_at"] > now]
-        if "from public.emergence_invitation order by" in low:
+        if "from emergence_invitation order by" in low:
             return list(self.s["invitations"].values())
-        if "from public.orion_ask where source_kind = $1 and status = 'open'" in low:
+        if "from orion_ask where source_kind = $1 and status = 'open'" in low:
             kind, now = args
             return [a for a in self.s["asks"].values() if a["source_kind"] == kind and a["status"] == "open" and (a["expires_at"] is None or a["expires_at"] > now)]
         if "from orion_ask where status = $1" in low:
@@ -349,12 +351,16 @@ def test_full_locked_door_flow_knock_approve_read_and_pursuit_close(monkeypatch:
     assert adata["sighting_count"] == 1
     assert adata["dropped_blind_count"] == 1
 
-    # 4. Orion reads the approved unlock: blind sighting dropped, blind sentence unblinded, no raw counts.
+    # 4. Orion reads the approved unlock: blind sighting dropped, blind sentence unblinded, provenance attached.
     read_res = client.get(f"/api/orion/emergence/unlocks/{unlock_id}?turn_id=turn-live-1")
     assert read_res.status_code == 200
     snap = read_res.json()["unlock"]["sanitized_snapshot"]
     assert "dropped_blind_count" not in snap
-    assert "redacted_sentence_count" not in snap
+    assert snap["redacted_sentence_count"] == 1
+    assert snap["projector_run_id"] == "emg_20261229T175320Z_07828668"
+    assert snap["window_days"] == 30 and snap["turn_window_days"] == 2
+    assert snap["read_back_to"] == {"turns": "2026-12-27T18:26:55Z"}
+    assert snap["sighting_scan_truncated"] is False
     assert "dropped_blind_count" not in store["asks"][ask_id]["answer_detail"]
     assert "sighting_count" not in store["asks"][ask_id]["answer_detail"]
     assert len(snap["matched_sightings"]) == 1
@@ -404,6 +410,71 @@ def test_door_kill_switch_decline_invitation_and_docker_isolation(monkeypatch: p
         json={"turn_id": "turn-live-1", "seed_ref": "turn:77b632d8", "because": "test"},
     )
     assert blocked.status_code == 503 and blocked.json()["detail"] == "emergence_door_disabled"
+
+
+def _with_client_ip(app: FastAPI, host: str) -> Any:
+    async def _asgi(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            scope = dict(scope)
+            scope["client"] = (host, 54321)
+        await app(scope, receive, send)
+
+    return _asgi
+
+
+def test_real_guards_enforce_docker_isolation_live_turn_and_hub_csrf() -> None:
+    """Exercise the REAL _her_page_only, _turn_mark, _live_reader, and _require_hub_csrf guards (zero monkeypatching)."""
+    store = _seed_store()
+    app = _make_app(store)
+
+    docker_client = TestClient(_with_client_ip(app, "172.18.0.5"))
+    host_client = TestClient(_with_client_ip(app, "127.0.0.1"))
+
+    # 1. Docker caller (Orion's sandbox) is refused (403) on EVERY Juniper route, even WITH the Hub CSRF header.
+    csrf = {"X-Requested-With": CSRF_HEADER_VALUE}
+    assert docker_client.get("/api/emergence/telescope").status_code == 403
+    assert docker_client.get("/emergence").status_code == 403
+    assert docker_client.post("/api/asks/emgask_1/emergence-approve", headers=csrf, json={}).status_code == 403
+    assert docker_client.post("/api/asks/emgask_1/emergence-decline", headers=csrf, json={}).status_code == 403
+    assert docker_client.post(
+        "/api/emergence/invitations",
+        headers=csrf,
+        json={"seed_ref": "turn:77b632d8", "note": "hi"},
+    ).status_code == 403
+    assert docker_client.post(
+        "/api/emergence/unlocks/eun_abcdef123456/revoke",
+        headers=csrf,
+        json={"reason": "x"},
+    ).status_code == 403
+
+    # 2. Non-Docker caller (host browser) is refused (403) on EVERY Orion route.
+    assert host_client.post(
+        "/api/orion/emergence/ask",
+        json={"turn_id": "turn-live-1", "seed_ref": "turn:77b632d8", "because": "test"},
+    ).status_code == 403
+    assert host_client.get("/api/orion/emergence/unlocks?turn_id=turn-live-1").status_code == 403
+    assert host_client.get("/api/orion/emergence/unlocks/eun_abcdef123456?turn_id=turn-live-1").status_code == 403
+    assert host_client.post(
+        "/api/orion/emergence/invitations/eiv_abcdef123456/decline",
+        json={"turn_id": "turn-live-1"},
+    ).status_code == 403
+
+    # 3. Docker caller with a non-live turn_id is refused (403) on Orion routes by real _turn_mark / _live_reader.
+    r_not_live = docker_client.get("/api/orion/emergence/unlocks?turn_id=not-a-live-turn")
+    assert r_not_live.status_code == 403
+    assert "not running" in r_not_live.json()["detail"]
+
+    # 4. Host caller WITHOUT X-Requested-With: orion-hub is refused (403) on EVERY mutating Juniper POST.
+    assert host_client.post("/api/asks/emgask_1/emergence-approve", json={}).status_code == 403
+    assert host_client.post("/api/asks/emgask_1/emergence-decline", json={}).status_code == 403
+    assert host_client.post(
+        "/api/emergence/invitations",
+        json={"seed_ref": "turn:77b632d8", "note": "hi"},
+    ).status_code == 403
+    assert host_client.post(
+        "/api/emergence/unlocks/eun_abcdef123456/revoke",
+        json={"reason": "x"},
+    ).status_code == 403
 
 
 def test_vision_asks_js_renders_emergence_unlock_card_with_approve_and_decline() -> None:

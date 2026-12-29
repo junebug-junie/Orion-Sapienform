@@ -103,18 +103,23 @@ def _is_blind_ref(ref: str) -> bool:
     )
 
 
-def _sanitize_text(text: str) -> tuple[str, bool]:
+def _sanitize_text(text: str | None) -> tuple[str, bool]:
     """Run ``unblinded()`` and scrub any remaining blind-arm/closed-table tokens."""
-    raw = str(text or "").strip()
+    if text is None:
+        return "(field missing)", False
+    raw = str(text).strip()
     if not raw:
-        return "(none recorded)", False
+        return "(field missing)", False
     cleaned = unblinded(raw)
     redacted = ARM_MARK in cleaned
     if _EXPERIMENT_ARM_RE.search(cleaned) or _CLOSED_TABLE_RE.search(cleaned):
         cleaned = _EXPERIMENT_ARM_RE.sub("[redacted]", cleaned)
         cleaned = _CLOSED_TABLE_RE.sub("[redacted]", cleaned)
         redacted = True
-    return cleaned[:1000] or "(none recorded)", redacted
+    cleaned = cleaned[:1000].strip()
+    if not cleaned:
+        return ("[redacted]" if redacted else "(field missing)"), redacted
+    return cleaned, redacted
 
 
 def _sanitize_metrics(metrics: Any) -> dict[str, Any]:
@@ -148,8 +153,8 @@ def sanitize_sighting_for_unlock(
     if _is_blind_ref(seed_ref) or any(_is_blind_ref(r) for r in path_refs):
         return None, False
 
-    scaffolding, red_a = _sanitize_text(str(row.get("scaffolding_account") or ""))
-    surplus, red_b = _sanitize_text(str(row.get("surplus_summary") or ""))
+    scaffolding, red_a = _sanitize_text(row.get("scaffolding_account"))
+    surplus, red_b = _sanitize_text(row.get("surplus_summary"))
 
     obs = row.get("observed_at")
     if isinstance(obs, datetime):
@@ -245,6 +250,13 @@ def build_unlock_snapshot(
     max_hops: int = 2,
     max_items: int = MAX_SNAPSHOT_SIGHTINGS,
     now: datetime | None = None,
+    projector_run_id: str | None = None,
+    projector_status: str | None = None,
+    window_days: int | None = None,
+    turn_window_days: int | None = None,
+    read_back_to: Mapping[str, str | None] | None = None,
+    sighting_scan_truncated: bool = False,
+    sighting_scan_limit: int | None = None,
 ) -> EmergenceUnlockSnapshotV1:
     """Build a scoped, sanitized, blind-stripped snapshot for one approved ``emergence_unlock``."""
     ts = now or datetime.now(timezone.utc)
@@ -262,16 +274,28 @@ def build_unlock_snapshot(
             redacted_count += 1
         kept.append(model)
 
-    note = (
-        f"Scoped unlock around {seed_ref} (max_hops={max_hops}): {len(kept)} sighting(s). "
-        "Each sighting carries both its deterministic scaffolding account and its observed surplus; "
-        "this measures structural divergence, not sentience."
-    )
-    if not kept:
-        note = (
-            f"No stored emergence sightings matched {seed_ref} within {max_hops} hop(s) at approval time "
-            "(either quiet rest state or outside the current rolling window)."
+    if kept:
+        parts = [
+            f"Scoped unlock around {seed_ref} (max_hops={max_hops}): {len(kept)} sighting(s) returned "
+            "(sightings touching blind-registry experiments are withheld without counts). "
+            "Each sighting is a structural measurement over a bounded rolling window, not a fact about sentience."
+        ]
+    else:
+        parts = [
+            f"No stored emergence sightings were returned for {seed_ref} within {max_hops} hop(s) at approval time "
+            "(possible causes: quiet rest state, outside the current rolling window, or matched sightings were "
+            "withheld under the blind registry)."
+        ]
+    if window_days is not None or turn_window_days is not None:
+        parts.append(f"Window: {window_days}d general / {turn_window_days}d turns.")
+    if projector_status == "partial":
+        parts.append("Projector run status was partial (one or more source reads hit their row cap; see read_back_to).")
+    if sighting_scan_truncated:
+        cap = sighting_scan_limit or 5000
+        parts.append(
+            f"Warning: approval scan hit the {cap}-row sighting cap, so multi-hop reach may be incomplete."
         )
+    note = " ".join(parts)[:1200]
 
     return EmergenceUnlockSnapshotV1(
         seed_ref=seed_ref,
@@ -279,6 +303,13 @@ def build_unlock_snapshot(
         matched_sightings=kept,
         dropped_blind_count=dropped_blind,
         redacted_sentence_count=redacted_count,
+        projector_run_id=projector_run_id,
+        projector_status=projector_status,
+        window_days=window_days,
+        turn_window_days=turn_window_days,
+        read_back_to=dict(read_back_to or {}),
+        sighting_scan_truncated=bool(sighting_scan_truncated),
+        sighting_scan_limit=sighting_scan_limit,
         generated_at=ts,
         note=note,
     )

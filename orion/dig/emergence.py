@@ -179,6 +179,13 @@ def run(
             f"Unlock {u.get('unlock_id')} · seed={u.get('seed_ref')} · hops={u.get('max_hops')} · expires={u.get('expires_at')}",
             str(snap.get("note") or ""),
         ]
+        if snap.get("projector_run_id") or snap.get("window_days") is not None:
+            lines.append(
+                f"Provenance: run={snap.get('projector_run_id') or '?'} ({snap.get('projector_status') or '?'}) "
+                f"window={snap.get('window_days')}d turns={snap.get('turn_window_days')}d "
+                f"scan_truncated={bool(snap.get('sighting_scan_truncated'))} "
+                f"read_back_to={json.dumps(snap.get('read_back_to') or {}, sort_keys=True)}"
+            )
         for s in sightings:
             ver = s.get("epistemic_verified")
             ver_s = "verified" if ver is True else ("unverified" if ver is False else "unknown")

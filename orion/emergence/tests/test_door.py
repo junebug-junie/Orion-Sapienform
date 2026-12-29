@@ -172,7 +172,60 @@ def test_build_unlock_snapshot_respects_max_hops_and_drops_blind() -> None:
 
     empty = build_unlock_snapshot("turn:quiet", sightings, max_hops=2)
     assert empty.matched_sightings == []
-    assert "No stored emergence sightings matched" in empty.note
+    assert "No stored emergence sightings were returned" in empty.note
+    assert "withheld under the blind registry" in empty.note
+
+    # Blind-only match: empty result still names blind-registry withholding rather than benign causes alone.
+    blind_only = build_unlock_snapshot(
+        "turn:blind",
+        [
+            {
+                "sighting_id": "ems_blind_only_1",
+                "invariant": "topology_divergence",
+                "domain_kind": "cognitive",
+                "seed_ref": "turn:blind",
+                "surfaces": ["chat", "replicant"],
+                "path_refs": ["turn:blind", "curiosity_replica_plan:secret"],
+                "scaffolding_account": "none",
+                "surplus_summary": "blind",
+            }
+        ],
+        max_hops=1,
+        projector_run_id="emg_run_1",
+        projector_status="partial",
+        window_days=30,
+        turn_window_days=2,
+        read_back_to={"turns": "2026-12-27T00:00:00Z"},
+        sighting_scan_truncated=True,
+        sighting_scan_limit=5000,
+    )
+    assert blind_only.matched_sightings == []
+    assert blind_only.dropped_blind_count == 1
+    assert "withheld under the blind registry" in blind_only.note
+    assert "Window: 30d general / 2d turns." in blind_only.note
+    assert "partial" in blind_only.note
+    assert "5000-row sighting cap" in blind_only.note
+    assert blind_only.projector_run_id == "emg_run_1"
+    assert blind_only.read_back_to == {"turns": "2026-12-27T00:00:00Z"}
+    assert blind_only.sighting_scan_truncated is True
+
+
+def test_sanitize_empty_vs_redacted_text() -> None:
+    missing_row = {
+        "sighting_id": "ems_missing_1",
+        "invariant": "topology_divergence",
+        "domain_kind": "cognitive",
+        "seed_ref": "turn:t2",
+        "surfaces": ["chat", "want"],
+        "path_refs": ["turn:t2", "want:w2"],
+        "scaffolding_account": "",
+        "surplus_summary": None,
+    }
+    clean, redacted = sanitize_sighting_for_unlock(missing_row)
+    assert clean is not None
+    assert redacted is False
+    assert clean.scaffolding_account == "(field missing)"
+    assert clean.surplus_summary == "(field missing)"
 
 
 def test_swing2_schemas_are_dual_registered() -> None:

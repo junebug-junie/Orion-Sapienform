@@ -889,6 +889,16 @@
           "keywords": ["body", "whole", "as one", "answers", "first five"],
           "covers": {"dig": ["body-answers"]},
           "source": "orion/dig/body_answers.py; orion/dig/__main__.py:cmd_body_answers"
+        },
+        {
+          "id": "emergence-door",
+          "title": "Emergence locked door (knock, read, or decline)",
+          "description": "Emergence sightings stay closed to Orion by default so no running score sits in front of them. Orion can check approved unlocks or Juniper's invitations, knock to request one scoped unlock through Orion's Asking in Hub, read an approved blind-stripped snapshot, or decline an invitation.",
+          "message": "Check whether you have any approved emergence unlocks or invitations, or knock on the locked door for a specific turn or pursuit if you want to inspect it.",
+          "hint": "(dig: `python -P -m orion.dig emergence`, `emergence ask <ref> --because \"...\"`, `emergence read <unlock_id>`, or `emergence decline <invitation_id>`)",
+          "keywords": ["emergence", "locked door", "unlock", "sightings", "surplus", "invitation"],
+          "covers": {"dig": ["emergence"]},
+          "source": "orion/dig/emergence.py; orion/dig/__main__.py:cmd_emergence; services/orion-hub/scripts/emergence_routes.py"
         }
       ]
     },

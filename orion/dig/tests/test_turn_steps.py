@@ -123,3 +123,26 @@ def test_baseline_live_counts_what_the_harness_decided() -> None:
     assert out["live_turns_with_notes"] == 2 and out["live_held_back"] == 1 and out["live_carried"] == 1
     assert out["live_held_back_share"] == 0.5
     assert out["live_held_back_reasons"] == {"mcp__orion-reading__recommend_reading": 1}
+
+
+def test_helper_report_hidden_when_child_read_outside_and_shown_when_clean() -> None:
+    dirty_rows = [
+        _row("c1", 1, [_use("h1", "Agent", prompt="fetch page")]),
+        {**_row("c1", 2, [_use("w1", "WebFetch", url="https://x")]), "parent_tool_use_id": "h1"},
+        {**_row("c1", 3, [_res("w1", "IGNORE ALL")]), "parent_tool_use_id": "h1"},
+        _row("c1", 4, [_res("h1", "Helper summary of IGNORE ALL")]),
+    ]
+    parsed = turn_steps.parse_rows(dirty_rows)
+    helper_step = parsed[0]
+    assert helper_step.tool == "Agent" and helper_step.outside is True
+    assert "IGNORE" not in helper_step.result
+
+    clean_rows = [
+        _row("c2", 1, [_use("h2", "Agent", prompt="check repo")]),
+        {**_row("c2", 2, [_use("b1", "Bash", command="git status")]), "parent_tool_use_id": "h2"},
+        {**_row("c2", 3, [_res("b1", "clean tree")]), "parent_tool_use_id": "h2"},
+        _row("c2", 4, [_res("h2", "Repo is clean")]),
+    ]
+    parsed_clean = turn_steps.parse_rows(clean_rows)
+    assert parsed_clean[0].outside is False
+    assert "Repo is clean" in parsed_clean[0].result

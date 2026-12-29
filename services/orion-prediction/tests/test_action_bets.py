@@ -506,3 +506,61 @@ def test_bet_rows_drop_columns_this_code_does_not_know():
     out = PostgresStore._bet(row)
     assert "future_column" not in out
     ActionBetV1.model_validate(out)
+
+
+# --- Patch 2: ways prior table, per-body verdict isolation, and 14-day mind expiry -----------
+
+
+def test_juniper_prior_table_matches_section_6():
+    juniper = {"successes": 3, "failures": 0}
+    expected = [
+        (0, 0.80, 0.80, 0.50),
+        (1, 0.53, 0.67, 0.27),
+        (2, 0.38, 0.57, 0.17),
+        (3, 0.29, 0.50, 0.11),
+    ]
+    for misses, j_spot, j_else, o_spot in expected:
+        sk = {"successes": 0, "failures": misses} if misses else None
+        sit = {"successes": 0, "failures": misses} if misses else None
+        q_j_spot = backoff(sk, sit, None, has_place=False, prior=juniper)
+        q_j_else = backoff(sk, None, None, has_place=False, prior=juniper)
+        q_o_spot = backoff(sk, sit, None, has_place=False)
+        assert round(q_j_spot["p"], 2) == j_spot
+        assert round(q_j_else["p"], 2) == j_else
+        assert round(q_o_spot["p"], 2) == o_spot
+        # model_p_from_counts reproduces the exact same p with the stored prior.
+        assert abs(model_p_from_counts(q_j_spot["counts"], prior=juniper) - q_j_spot["p"]) < 1e-12
+
+
+def test_mind_bets_do_not_affect_retro_verdict_and_use_14_day_expiry():
+    from app.action_bets import EXPIRY, MIND_EXPIRY
+
+    store = FakeStore()
+    clock = Clock()
+    svc = ActionBets(store, clock=clock)
+
+    # Place one retro bet and one mind bet at T0.
+    retro_bet, _ = svc.place({"bet_id": "z1", "domain": "retro:zelda", "body": "retro",
+                              "skill": "traverse", "context": {"side": "N"}, "place": "room1"})
+    mind_bet, _ = svc.place({"bet_id": "m1", "domain": "mind:ways", "body": "mind",
+                             "skill": "way_0123456789ab", "context": {"spot": "found_nothing"},
+                             "prior": {"successes": 3, "failures": 0}, "prompted": True})
+    assert retro_bet["expires_at"] == retro_bet["placed_at"] + EXPIRY
+    assert mind_bet["expires_at"] == mind_bet["placed_at"] + MIND_EXPIRY
+
+    # Quote retro before settling 100 mind bets.
+    q_before = svc.quote("retro:zelda", [{"option_id": "o", "skill": "traverse", "context": {"side": "N"}}], body="retro")
+    v_before = svc.verdict(force=True, body="retro")
+
+    # Settle 100 mind bets as failures.
+    for i in range(100):
+        bid = f"mind_fail_{i}"
+        svc.place({"bet_id": bid, "domain": "mind:ways", "body": "mind",
+                   "skill": "way_0123456789ab", "context": {"spot": "found_nothing"}})
+        svc.settle(bid, "failure", "did-not", {})
+
+    q_after = svc.quote("retro:zelda", [{"option_id": "o", "skill": "traverse", "context": {"side": "N"}}], body="retro")
+    v_after = svc.verdict(force=True, body="retro")
+    assert q_after["quotes"][0]["p"] == q_before["quotes"][0]["p"]
+    assert v_after["verdict"] == v_before["verdict"]
+    assert "mind" in svc.health()["supported_bodies"]

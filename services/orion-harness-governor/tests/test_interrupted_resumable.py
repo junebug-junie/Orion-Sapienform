@@ -130,9 +130,10 @@ async def test_the_turn_record_carries_what_outside_content_the_motor_saw(monkey
 
     def motor_with(*tools, plan=None):
         async def motor(**_kw):
-            for name in tools:
+            for item in tools:
+                name, inp = item if isinstance(item, tuple) else (item, {})
                 yield {"type": "step", "step": {"type": "assistant", "raw": {"type": "assistant", "message": {
-                    "content": [{"type": "tool_use", "id": f"t-{name}", "name": name, "input": {}}]}}}}
+                    "content": [{"type": "tool_use", "id": f"t-{name}", "name": name, "input": inp}]}}}}
             yield {"type": "final", "llm_response": "done", "metadata": {"exit_code": 0, **({"session_resume": plan} if plan else {})}}
         return motor
 
@@ -142,7 +143,7 @@ async def test_the_turn_record_carries_what_outside_content_the_motor_saw(monkey
 
     assert await seen("Read") == []
     assert await seen("Read", "WebFetch") == ["WebFetch"]
-    assert await seen("Task") == ["Task"]       # a helper may have read anything
+    assert await seen(("Task", {"run_in_background": True})) == ["Task"]       # a background helper stays marked
     # A durable run has a resume key on its first attempt too. Only a session that was really picked up may hold unseen text.
     assert await seen("Read", key="run-1", plan={"resumed": False, "resumes": 0}) == []
     assert await seen("Read", key="run-1", plan={"resumed": True, "resumes": 1}) == ["resume"]

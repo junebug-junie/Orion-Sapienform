@@ -61,10 +61,11 @@ Orion asked for this in their second review of PR #6036. It was written while th
 
 **What she is asked,** for each day, before the key is opened: "Which one is more like the day you had?" She answers A, B or neither.
 
-**Threads pass when both are true:**
+**Threads pass when all three are true:**
 
 1. She picks the threads side on at least 2 of the 3 days. "Neither", "the same" and no answer count against threads.
 2. On each day that counts for threads, the keeper read the day: in `chat_threads_replay.py report`, at most 1 turn in 10 has the outcome `failed`. A pick on a day above that does not count.
+3. On each day that counts for threads, the other side had its stories too: `one_chat_one_thread.tellings_refused` is empty in the same report. If it is not, that side alone is asked again once, before the page is shown. If a story is still missing, a pick for threads on that day does not count, because it would win against an empty page.
 
 She can also stop it with a pass in hand: if she says a threads side tells her day wrongly in a way that would do harm, that is a no.
 
@@ -75,7 +76,9 @@ She can also stop it with a pass in hand: if she says a threads side tells her d
 - the run ended before both files of that day were written, or
 - more than 1 call in 10 of that day ended in `timeout` or `http_*`, or more than one model answered (`<day>.model.json`).
 
-Then the whole day is run again, both sides, with the same code and the same model. The broken files are moved to `real/interrupted/` and kept, and the report says that it happened. It is done before the page is made. A day is replaced once. If it breaks again, that goes to Juniper. A bad answer from a working model is never a reason. Waiting for a seat, or giving it back and getting it again, is not a break.
+Then the whole day is run again, both sides, with the same code (commit `8cabbcbc39`, branch `feat/conversation-threads`) and the same model. The broken files are moved to `real/interrupted/` and kept, and the report says that it happened. A day is replaced once. If it breaks again, that goes to Juniper. A bad answer from a working model is never a reason. Waiting for a seat, or giving it back and getting it again, is not a break. Neither is an embedding server that is away: older threads are then found by words only, which can only hurt threads. The report says how often (`meaning_server.not_answered`).
+
+**When she gets the page.** The run makes a page by itself at the end. It is not given to her until the counts above are checked. If anything was run again the page is made anew first. Once she has opened it, it is never made again, because each making draws A and B anew and her picks would no longer fit the key.
 
 **What this can not show.** Three days are few: someone who picked by coin would pass half the time. The page does not say which side is which, but a side with many threads looks different from a side with one or two, so she may well guess. The result is her judgment of three days, not a measurement.
 

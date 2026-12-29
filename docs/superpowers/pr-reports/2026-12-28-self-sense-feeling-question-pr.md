@@ -109,7 +109,8 @@ sixth question flows through both producers from this one constant.
   (`services/orion-durable-runs/app/run_acts.py:105`). That extra turn is a real cost
   against a busy agent lane; it is not hidden here.
 - Not deployed. The deploy after the merge rebuilds `orion-bus-mirror`,
-  `orion-sql-writer`, `orion-durable-runs`, `orion-harness-governor` and `orion-hub`
+  `orion-sql-writer`, `orion-durable-runs`, `orion-harness-governor`, `orion-hub`,
+  `orion-explorer` and `orion-mind`
   (`python3 scripts/rebuild_affected_services.py --plan --base origin/main`). It needs
   Juniper's yes. `start_before` starts sql-writer, then durable-runs, then Hub, and holds
   the later ones back if an earlier one fails.

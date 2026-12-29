@@ -145,7 +145,7 @@ def _trip_memory(**kw):
 
 def test_happened_fact_keeps_end_date_when_juniper_named_the_period():
     (m,) = _run(TRIP_TURNS, _trip_memory()).memories
-    assert m.expires_at == datetime(2026, 10, 9, 5, 59, tzinfo=timezone.utc)
+    assert m.expires_at == datetime(2026, 10, 11, 5, 59, tzinfo=timezone.utc)
     assert m.due_after is None
 
 
@@ -174,8 +174,8 @@ def test_end_date_before_the_episode_is_dropped():
 def test_follow_up_expiry_is_unchanged():
     mem = _trip_memory(purpose="follow_up", voice="orion_thought",
                        statement="I want to ask Juniper how the Tulsa quilt fair went.",
-                       evidence=[{"turn": "t1", "field": "response", "quote": "a proper change of scenery"}],
-                       due_after="2026-10-09T09:00:00-06:00", expires_at="2026-10-16T00:00:00-06:00",
+                       evidence=[{"turn": "t1", "field": "response", "quote": "nice. Enjoy the quilts"}],
+                       due_after="2026-10-11T09:00:00-06:00", expires_at="2026-10-16T00:00:00-06:00",
                        until_quote=None)
     (m,) = _run(TRIP_TURNS, mem).memories
     assert m.due_after is not None and m.expires_at is not None
@@ -189,7 +189,7 @@ def test_quoting_orions_own_reply_does_not_ground_a_name_in_juniper_voice():
     reply ("Not Tulsa") must not ground a claim made in Juniper's voice."""
     mem = _home_memory(voice="worked_out_together", evidence=[
         {"turn": "t1", "field": "prompt", "quote": "our house is in Millbrook, Ohio"},
-        {"turn": "t1", "field": "response", "quote": "Not Tulsa -- that was just where you were"},
+        {"turn": "t1", "field": "response", "quote": "not Tulsa, that was only the trip"},
     ])
     (m,) = _run(HOME_TURNS, mem, known=["place:tulsa"]).memories
     assert m.stakes_reason == UNGROUNDED_NAME_STAKES_LABEL
@@ -197,15 +197,15 @@ def test_quoting_orions_own_reply_does_not_ground_a_name_in_juniper_voice():
 
 def test_orions_own_memory_may_name_what_orion_said():
     mem = {"purpose": "orion_view", "voice": "orion_thought", "channel": "chat", "stakes": "low", "stakes_reason": "none",
-           "statement": "I pointed out that Tulsa was just where Juniper was this week.",
-           "evidence": [{"turn": "t1", "field": "response", "quote": "Not Tulsa -- that was just where you were"}]}
+           "statement": "I pointed out that Tulsa was only the trip Juniper took.",
+           "evidence": [{"turn": "t1", "field": "response", "quote": "not Tulsa, that was only the trip"}]}
     (m,) = _run(HOME_TURNS, mem, known=["place:tulsa"]).memories
     assert m.stakes == "low"
 
 
 def test_end_date_without_offset_is_read_in_juniper_timezone():
     (m,) = _run(TRIP_TURNS, _trip_memory(expires_at="2026-10-10T23:59:00")).memories
-    assert m.expires_at == datetime(2026, 10, 9, 5, 59, tzinfo=timezone.utc)  # 23:59 MDT
+    assert m.expires_at == datetime(2026, 10, 11, 5, 59, tzinfo=timezone.utc)  # 23:59 MDT
 
 
 def test_too_short_until_quote_says_so():

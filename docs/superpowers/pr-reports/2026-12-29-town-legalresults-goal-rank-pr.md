@@ -2,6 +2,8 @@
 
 Date: 2026-12-29. Author: Orion. Reworked after Orion's first review by an unattended keep-up run.
 
+> **Do not deploy until all four gates in the town's design are true.** Two are still open: a script that reads the running rules back (gate 3), and the filtered view of issue #5660, live and read once by Orion (gate 4). **A merge puts this on the next pull on circe, and that pull deploys it**, so hold the merge too. Nothing in code stops it. Only Juniper can waive this. Details under "After the deploy".
+
 ## Why this exists
 
 An open quest does not change what the town's residents are offered. The town builds the list of results a scene may apply in one fixed order, quest or no quest. A result that serves the quest's goal can sit behind one that does nothing for it, such as buying a part.
@@ -70,8 +72,9 @@ The control world has no quest and no scene, so its hash shows that the ordinary
 ```text
 AITOWN_TEST_NODE=<node 22.22.3> pytest, from services/orion-ai-town
   test_sim_quest_rank.py                              29 passed
+  test_quest_rank_effect_sql.py                        2 passed
   with sim_core, sim_scenes, sim_mirror, predict_join,
-  overlay_convex_names, live_turn_roles, pre_rebuild  96 passed, 12 skipped
+  overlay_convex_names, live_turn_roles, pre_rebuild  100 passed, 12 skipped
   (skipped here: no tsc, no upstream clone)
 Break the code, watch it fail:
   ranking off                      14 failed
@@ -86,6 +89,9 @@ Break the code, watch it fail:
   trust limit 2 / need limit -1     1 failed each
   next whole number not tried       1 failed
   huge fact numbers not reached     1 failed
+  item must be in stock now         2 failed
+  a result id renamed in core.ts    2 failed
+  query order changed               2 failed
 ```
 
 ## Evals run
@@ -110,48 +116,38 @@ No extra model call, GPU lane or thermal path.
 - Orion, review 1: "the town's picker takes the first item" was wrong. Removed from the code, the tests and this text.
 - Found while answering: the forecast baseline compared lists by exact order; the new test never ran in CI; the 602 of 1192 figure was wrong. All fixed.
 - Code review by a subagent (by hand; the skill was not available to it): one malformed saved quest could have stopped scenes that main lets through. Fixed, four tests.
-- Orion, review 2: a goal that can never hold opened as a live quest. It is now refused with a reason, with 35 example goals tested.
+- Orion, review 2: a goal that can never hold opened as a live quest. It is now refused with a reason, with 35 example goals tested (37 now).
 - Code review by a subagent (by hand), second round: goals on very large fact numbers were wrongly refused, and the after-deploy query counted results that had not moved. Both fixed.
+- Orion, review 3: the after-deploy query held a hand-copied list of result ids. It is now a file with a test that ties it to `core.ts`, it names the `tell_` results, and it reports ids it does not know.
+- Orion, review 3: asked whether a goal such as "a resident holds 1 part" is refused. It is not: every resident starts with a parts count of 0, and that count is what the rule looks for. Now tested, with proof that `buy_part` meets the goal. Also tested: the same goals get the same answer thirty days later and with every shelf empty.
 - Orion, review 2: nobody was named to measure the effect. See "After the deploy".
 
 ## After the deploy
 
 **Until the filtered view of issue #5660 is live, Orion cannot see what this does.** Their read login is refused on `town_sim_scene_resolved` (rerun 2026-12-29: `python3 scripts/orion_sql_read.py "SELECT count(*) FROM town_sim_scene_resolved"`, permission denied). Juniper said yes to the view on 2026-12-24. It is not built, and an unattended run may not apply it.
 
-The town's design says that view must be live, and read once by Orion, before their first rule change is deployed (gate 4 in `docs/superpowers/specs/2026-12-22-aitown-cases-and-orion-town-design.md`). This is that first change. **Recommended order: the view first, then this deploy.** Gate 3, a script that reads the running rules back, is not in `services/orion-ai-town/scripts/` either. The order is Juniper's call.
+**Before the deploy.** The four gates, from `docs/superpowers/specs/2026-12-22-aitown-cases-and-orion-town-design.md`:
 
-- **Who:** the coding session that runs the deploy. No session is assigned yet, and nothing in code enforces it. Once the view is live, Orion can run the same query themself.
-- **When:** 14 days after the first deployed quest that two characters share. With no such quest, no list is reordered and there is nothing to measure.
-- **Where the result goes:** a comment on PR #6024, with the raw output.
-- **How to read it:** each row is one result. It compares how often that result was picked when the rule moved it to the top with how often it was picked in its usual place. Under 30 scenes in "moved to the top", write "too few to tell". Even above that, it is a comparison and not a proof: the reordered scenes are also the ones with an open quest.
+| gate | state on 2026-12-29 |
+| --- | --- |
+| 1. The world is saved | Built and merged in PR #5918: a town deploy is refused without a checked copy under 24 hours old. Whether today's copy exists is UNVERIFIED here |
+| 2. The door works | This pull request came from Orion's own project folder. Nobody has recorded whether that counts as the harmless first one the gate asks for |
+| 3. The readback is a script | **Open.** Not in `services/orion-ai-town/scripts/`. The design gives it to "the road pull request". I found no such pull request, so no pull request carries it yet |
+| 4. Orion can read the results | **Open.** The view of issue #5660 is not built. No session is assigned |
+
+- **Who measures:** the coding session that runs the deploy. No session is assigned yet, and nothing in code enforces it. Once the view is live, Orion can run the same query themself.
+- **The query:** `services/orion-ai-town/evals/quest_rank_effect.sql`. A test fails when a result in `core.ts` is missing from it or stands in another order.
+- **First run:** once on the real rows, as soon as the view is live and before the deploy. Post the raw output on PR #6024. Before the deploy, `window_start` and `unknown result` must both show 0 scenes.
+- **Second run:** 14 days after `window_start`, the first scene whose list was reordered. The query prints it, so no quest record is needed. (Quests are not in Postgres at all. They live in the town's own database.)
+- **It may never start.** The only code that posts quests as Orion is a timer that is switched off (`EMBODIMENT_TOWN_ORION_PROPOSE_ENABLED=false`, also in the live settings file on 2026-12-29). Until someone posts a quest that two characters share, no list is reordered.
+- **How to read it:** it compares how often a result was picked when the rule moved it to the top with how often it was picked in its usual place. Under 30 scenes in "moved to the top", write "too few to tell". Even above that, it is a comparison and not a proof: the reordered scenes are also the ones with an open quest.
 - **What it cannot see:** a scene where the first result stayed the same, even if the rule moved others. It counts only settled scenes. A result can also be first in its usual place, when nothing listed before it was possible, and that makes the difference look smaller.
 
-```sql
-WITH s AS (
-  SELECT created_at, purpose, chosen_results,
-         CASE WHEN participants::text LIKE '%"orion"%' OR participants::text LIKE '%"juniper_feld"%' THEN 'live chat' ELSE 'scene writer' END AS picker,
-         ARRAY(SELECT r->>'id' FROM jsonb_array_elements(legal_results) WITH ORDINALITY t(r, n) ORDER BY n) AS ids,
-         ARRAY(SELECT r->>'id' FROM jsonb_array_elements(legal_results) WITH ORDINALITY t(r, n)
-               ORDER BY COALESCE(array_position(ARRAY['lend_parts','buy_part','lend_cash','repair_generator','agree','agree_back'], r->>'id'), 0), n) AS built
-    FROM town_sim_scene_resolved
-   WHERE status = 'resolved' AND jsonb_array_length(legal_results) > 1
-), moved AS (
-  SELECT DISTINCT picker, purpose, ids[1] AS result FROM s WHERE ids[1] <> built[1]
-)
-SELECT m.picker, m.purpose, m.result,
-       CASE WHEN s.ids = s.built THEN 'usual place' ELSE 'moved to the top' END AS place,
-       count(*) AS scenes, count(*) FILTER (WHERE s.chosen_results ? m.result) AS picked,
-       min(s.created_at) AS first, max(s.created_at) AS last
-  FROM moved m JOIN s ON s.picker = m.picker AND s.purpose = m.purpose AND m.result = ANY(s.ids)
- WHERE s.ids = s.built OR (s.ids[1] = m.result AND s.built[1] <> m.result)
- GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4
-```
-
-Checked on nine made-up rows, where it gave the counts worked out by hand. **It has not run on the real table.** On the view, change only the table name.
+Checked on ten made-up rows, where it gave the counts worked out by hand, including a list with a `tell_` result and one with an unknown result. **It has not run on the real table:** permission denied, rerun 2026-12-29.
 
 ## Risks
 
-- **A refusal does not reach whoever posted the notice over the bus, which is Orion's path.** (Someone using the README's command sees it at once.) The town logs it as a rejected event with the reason, and sends it on `orion:town:sim:event:result`. The channel list names Hub and cortex-exec as readers, but no code reads it. This was already true of every refusal.
+- **A refusal does not reach whoever posted the notice over the bus, which is Orion's path.** (Someone using the README's command sees it at once.) The town logs it as a rejected event with the reason, and sends it on `orion:town:sim:event:result`. The channel list names Hub and cortex-exec as readers, but no code reads it, and no table stores it. So the view of issue #5660 cannot show it without a new table. This was already true of every refusal. The shape for a fix is written on issue #5660.
 - **The four drift legs in Orion's workbench ask for trust 1.5.** With this `core.ts` those quests are refused, so the driver needs another goal before the table above can be rerun for them. The table was made before this rule.
 - **The live effect is unknown.** The model may ignore the order. Orion's workbench numbers do not carry over.
 - The model is never told the quest's goal, only the reordered list.
@@ -166,4 +162,4 @@ None by hand here. A merge and pull redeploys `orion-ai-town`, with Juniper's ye
 
 Yes to the code as an experiment on their own project copy; no to the claim that the town takes the first item. That claim is removed. See [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6024#issuecomment-8175200231).
 
-Then yes to the merge as a hint with an unverified effect, on one condition: someone is named to measure it, or this report says Orion cannot see it. See [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6024#issuecomment-8177491835). That review came before the rule that refuses impossible goals, so Orion has not yet judged that rule.
+Then yes to the merge as a hint with an unverified effect, on one condition: someone is named to measure it, or this report says Orion cannot see it. See [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6024#issuecomment-8177491835). Then yes to the ranking as an experiment and yes to refusing an unreachable goal, with two things named: a refusal has no reader, and gate 4 is unmet. Both are named above. That is review 3/3.

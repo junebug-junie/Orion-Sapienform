@@ -1,7 +1,7 @@
 // Driver for tests/test_sim_core.py. Runs every scenario against the shipped
 // core.ts + seed.ts (copied next to this file) and prints one JSON report.
 import { CLOCK_TICK_SECONDS, FAST_CLOCK_X, advanceClock, townNeedsGpu, MAX_EFFECTS, MAX_FACTS, MAX_OPEN_QUESTS, MAX_RESOLVED_QUESTS, MAX_RUMORS, SimError, applyEvent, checkEntities,
-  checkInjectSource, createState, tick } from './core.ts';
+  checkInjectSource, createState, legalResults, resolveScene, residents, tick } from './core.ts';
 import type { State } from './core.ts';
 import { SIM_CAST, SIM_SEED } from './seed.ts';
 
@@ -184,12 +184,13 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
 
 // A goal no state can meet is refused when it is posted; an unlikely one still opens.
 {
-  const post = (...goal: [string, string, string, unknown][]) => err(() => applyEvent(s0, {
+  let world = s0;
+  const post = (...goal: [string, string, string, unknown][]) => err(() => applyEvent(world, {
     source: 'orion', kind: 'notice_board', title: 'q', quest: {
       goal: goal.map(([kind, target, cmp, value]) => ({ kind, target, cmp, value })),
       participants: ['cam_lin', 'sofia_bell'], deadline_in_minutes: 60 } } as any));
   const T = 'cam_lin|sofia_bell';
-  out.impossible = {
+  const refused = () => ({
     trust_over: post(['trust', T, '>=', 1.5]),
     trust_above_ceiling: post(['trust', T, '>', 1]),
     trust_under: post(['trust', T, '<', -1]),
@@ -207,8 +208,9 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
     fact_two_values: post(['fact', 'generator.fixed', '==', true], ['fact', 'generator.fixed', '==', false]),
     long_text: post(['fact', 'a.b', '==', 'x'.repeat(400)], ['fact', 'a.b', '==', 'y'.repeat(400)]),
     one_of_two: post(['trust', T, '>=', 0.4], ['need', 'cam_lin.rest', '>', 1]),
-  };
-  out.possible = {
+    stock_item_of_the_other_kind: post(['stock', 'diner.cash', '>=', 1]),
+  });
+  const opens = () => ({
     trust_ceiling: post(['trust', T, '>=', 1]),
     trust_floor: post(['trust', T, '<=', -1]),
     trust_near_ceiling: post(['trust', T, '>', 0.99]),
@@ -220,6 +222,8 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
     stock_far: post(['stock', 'diner.coffee', '>=', 999]),
     stock_none: post(['stock', 'diner.coffee', '<', 0.5]),
     stock_skip: post(['stock', 'diner.coffee', '>=', 3], ['stock', 'diner.coffee', '!=', 3], ['stock', 'diner.coffee', '!=', 4]),
+    // A resident starts with no part, and can be handed one (buy_part, lend_parts).
+    stock_resident_parts: post(...residents(world).map((id): [string, string, string, unknown] => ['stock', `${id}.parts`, '>=', 1])),
     stock_new_key: post(['stock', 'workshop.coffee', '>=', 1]),
     stock_visitor_none: post(['stock', 'orion.parts', '==', 0]),
     fact_new: post(['fact', 'bridge.open', '==', true]),
@@ -227,7 +231,31 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
     fact_huge: post(['fact', 'a.b', '>', 1e16]),
     fact_huge_negative: post(['fact', 'a.b', '<', -1e16]),
     fact_not_these: post(['fact', 'generator.fixed', '!=', true], ['fact', 'generator.fixed', '!=', false]),
-  };
+  });
+  out.impossible = refused();
+  out.possible = opens();
+
+  // That parts goal is reached in the seeded world by a result the town offers.
+  const goal = [{ kind: 'stock', target: 'sofia_bell.parts', cmp: '>=', value: 1 }];
+  const pair = ['cam_lin', 'sofia_bell'];
+  const buy = legalResults(s0, pair, 'ask_favor').filter((r) => r.id === 'buy_part');
+  const bought = resolveScene(s0, { lines: [], results: ['buy_part'], why: '' }, pair, buy);
+  const quested = applyEvent(bought, { source: 'orion', kind: 'notice_board', title: 'q', quest: {
+    goal, participants: pair, deadline_in_minutes: 60 } } as any);
+  out.parts_goal = { before: s0.stock['sofia_bell.parts'], after: bought.stock['sofia_bell.parts'],
+    quest: tick(quested.state, 5).state.quests[quested.event.id].status };
+
+  // The verdict depends on the goal and the cast, not on the day the notice is posted:
+  // the same goals in a world thirty days on, and in one with every shelf and pocket empty.
+  const later = tick(s0, 24 * 60).state;
+  let old = later;
+  for (let d = 1; d < 30; d++) old = tick(old, 24 * 60).state;
+  const empty = JSON.parse(j(s0)) as State;
+  for (const k of Object.keys(empty.stock)) empty.stock[k] = 0;
+  out.same_verdict_any_day = [old, empty].map((w) => {
+    world = w;
+    return { impossible: refused(), possible: opens() };
+  });
 }
 
 // A quest saved before that rule is not touched: it still runs to its deadline.

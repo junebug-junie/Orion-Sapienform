@@ -1,6 +1,6 @@
 // Driver for tests/test_sim_quest_rank.py — the goal ranking inside legalResults.
 // Prints lists only; the test works out the expected order by hand.
-import { applyEvent, createState, legalResults, sameLegalSet, tick } from './core.ts';
+import { PURPOSES, applyEvent, createState, legalResults, sameLegalSet, tick } from './core.ts';
 import type { Condition, State } from './core.ts';
 import { SIM_CAST, SIM_SEED } from './seed.ts';
 
@@ -22,6 +22,13 @@ const saved = (s: State, goal: Condition[]): State => {
   for (const q of Object.values(r.quests)) q.goal = goal;
   return r;
 };
+// Every id legalResults can emit, by purpose, in a world where all of them are possible.
+const rich = createState(SIM_SEED, SIM_CAST);
+for (const k of Object.keys(rich.stock)) rich.stock[k] = 50;
+rich.facts['generator.fixed'] = false;
+const TRUST: Condition[] = [{ kind: 'trust', target: REV, cmp: '>=', value: 0.9 }];
+const byPurpose = (s: State) => Object.fromEntries(
+  PURPOSES.map((p) => [p, legalResults(s, [CAM, SOF], p).map((r) => r.id)]));
 const list = (s: State) => legalResults(s, [CAM, SOF], 'quest_step');
 const ids = (s: State) => list(s).map((r) => r.id);
 
@@ -87,6 +94,9 @@ const after = list(quested);
 console.log(JSON.stringify({
   cases,
   goalKey: REV,
+  // A quest on an already-met goal opens repair_generator without moving anything.
+  emitted: byPurpose(open(rich, [{ kind: 'trust', target: REV, cmp: '>=', value: -1 }])),
+  emittedRanked: byPurpose(open(rich, TRUST)),
   ticked: { before: list(s), after, again: list(copy(quested)), stateUntouched: JSON.stringify(quested) === frozen },
   sameLegalSet: {
     reordered: sameLegalSet(['a', 'b'], ['b', 'a']),

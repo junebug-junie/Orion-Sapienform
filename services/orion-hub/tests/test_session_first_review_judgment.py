@@ -200,8 +200,11 @@ def test_the_bounce_carries_the_withheld_words_so_the_revision_is_not_written_fr
 
 
 def test_a_bounce_for_hubs_own_trouble_does_not_restate_the_words():
-    note = core.unposted_review_note([_posted(1), _gated(2, why=core.HEAD_MOVED)])
-    assert "Review 2/3 was not posted" in note and "The pull request changed after you wrote it" in note
+    """Only a refusal about the words gets its own text back; a moved head does not need new words."""
+    moved = {"speaker": "orion", "pr_comment_url": None, "body": WITHHELD,
+             "meta": {"review_number": 1, "has_judgment": True, "public_receipt": {"not_posted": core.HEAD_MOVED}}}
+    note = core.unposted_review_note([moved])
+    assert "Review 1/3 was not posted" in note and "The pull request changed after you wrote it" in note
     assert "Here is what you wrote then" not in note
 
 
@@ -226,6 +229,24 @@ def test_a_withheld_chat_words_refusal_is_refunded_too():
 def test_a_posted_review_is_never_refunded():
     turns = [_posted(1), {**_gated(2), "pr_comment_url": "https://x/2"}]
     assert core.reviews_recorded(turns) == 2
+
+
+def test_a_closing_note_is_never_accused_of_being_a_withheld_review():
+    """Live shape, thread 5c1ca6bdcec5 (PR #6013): the newest unposted numbered turn there is a closing note,
+    which Hub never posts. The bounce has to name the gated review behind it, not the closing note."""
+    closing = {"speaker": "orion", "pr_comment_url": None,
+               "meta": {"review_number": 5, "closing_note": True}}
+    turns = [_posted(1), _gated(2), _gated(3), closing]
+    note = core.unposted_review_note(turns)
+    assert "Review 3/3 was not posted" in note and "Review 5" not in note
+    assert core.reviews_recorded(turns) == 1
+
+
+def test_a_later_review_stopped_for_another_cause_keeps_todays_silence():
+    """Only a refusal about the words bounces at a later number; Hub's own trouble stays 1/3-only."""
+    moved = {"speaker": "orion", "pr_comment_url": None,
+             "meta": {"review_number": 2, "has_judgment": True, "public_receipt": {"not_posted": core.HEAD_MOVED}}}
+    assert core.unposted_review_note([_posted(1), moved]) == ""
 
 
 def test_no_questions_plus_a_closing_sentence_is_posted():

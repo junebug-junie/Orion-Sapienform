@@ -1444,22 +1444,36 @@ def unposted_review_note(turns: Sequence[Dict[str, Any]]) -> str:
     """What the next prompt says when one of Orion's numbered reviews has no comment on the pull request, or ''.
     It names the cause and prints both headings each on its own line, so the judgment can be given again.
 
-    Any review number gets the bounce, not only 1/3 (PR #6026): when the privacy check withheld a 2/3 or a 3/3
-    for its words, the prompt carries the withheld words themselves — the way ``judgment_retry_note`` carries a
-    missing-heading try — so the revision is written with eyes open instead of from memory. Silent once anything
-    of Orion's was posted after that review (Orion, PR #5984 r2 Q1), and silent once a revision at that number
-    was withheld too: the second refusal gets the gap line on the next posted comment, not another bounce."""
-    mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION and not (t.get("meta") or {}).get("requeued")]
+    A refusal about the words bounces at any review number, not only 1/3 (PR #6026): when the privacy check
+    withheld a 2/3 or later for its words, the prompt carries the withheld words themselves — the way
+    ``judgment_retry_note`` carries a missing-heading try — so the revision is written with eyes open instead of
+    from memory. It goes silent once anything of Orion's was posted after that review (Orion, PR #5984 r2 Q1), and
+    once a revision at that number was withheld too: the second refusal gets the gap line on the next posted
+    comment, not another bounce. Every other cause keeps today's rule and names only 1/3. A closing note is never
+    named at all — Hub never posts one, so its missing comment URL is not a withheld review (live thread
+    5c1ca6bdcec5 on PR #6013: the newest unposted numbered turn there is a closing note)."""
+    mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION
+            and not (t.get("meta") or {}).get("requeued") and not (t.get("meta") or {}).get("closing_note")]
     unposted = [(i, t) for i, t in enumerate(mine)
                 if not t.get("pr_comment_url") and (t.get("meta") or {}).get(REVIEW_NUMBER_META)]
     if not unposted:
         return ""
-    at, last = unposted[-1]
-    if any(t.get("pr_comment_url") for t in mine[at + 1:]):
-        return ""
-    number = (last.get("meta") or {}).get(REVIEW_NUMBER_META)
-    if sum(1 for _, t in unposted if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == number) > 1:
-        return ""   # the one revision round this number got was withheld as well
+    gated = [(i, t) for i, t in unposted if withheld_draft(t)]
+    if gated:
+        at, last = gated[-1]
+        if any(t.get("pr_comment_url") for t in mine[at + 1:]):
+            return ""
+        number = (last.get("meta") or {}).get(REVIEW_NUMBER_META)
+        if sum(1 for _, t in gated if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == number) > 1:
+            return ""   # the one revision round this number got was withheld as well
+    else:
+        at, last = next(((i, t) for i, t in unposted
+                         if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == 1), (None, None))
+        if last is None:
+            return ""
+        if any((t.get("meta") or {}).get("has_judgment") and t.get("pr_comment_url") for t in mine):
+            return ""   # today's rule for the other causes (Orion, PR #5984 r2 Q1)
+        number = (last.get("meta") or {}).get(REVIEW_NUMBER_META)
     receipt = (last.get("meta") or {}).get("public_receipt") or {}
     why = str(receipt.get("not_posted") or receipt.get("maybe_posted") or "")
     # A review accepted without its judgment has none to give again.

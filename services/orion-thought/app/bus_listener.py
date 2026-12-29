@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.cognition.recall_query import cap_retrieval_query
-from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, hold, keep
+from orion.cognition.thin_turn_hold import THIN_STANCE_WAIT_SEC, THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, hold, keep
 from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSubWatchdog
 
 from .rpc_health import fold_bus
@@ -290,6 +290,10 @@ def build_stance_react_context(
         # _default_llm_route_for_step's hardcoded "chat" default for this
         # verb.
         context["llm_route"] = request.llm_route
+        if is_thin_turn_route(request.llm_route):
+            # Hub stops waiting and asks for the full turn's stance on the same one-slot card. Without a limit of its own the
+            # thin call would still be in the queue then, older and so first (cortex-exec: _gateway_read_timeout_sec).
+            context["gateway_read_timeout_sec"] = THIN_STANCE_WAIT_SEC
     return context
 
 

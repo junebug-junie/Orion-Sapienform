@@ -108,6 +108,8 @@ GATEWAY_CALLERS: dict[str, str] = {
     ),
     "services/orion-hub/evals/run_reading_message_rewrite_eval.py": "--llm-url is orion-llm-gateway (:8210/v1) by route",
     "orion/thought/evals/stance_task_boundary.py": "posts to --gateway-url (orion-llm-gateway) by route",
+    "scripts/analysis/answer_first_test.py": "posts to orion-llm-gateway (:8210) by route, one call at a time while the card is free",
+    "scripts/analysis/fluid_main_model_test.py": "posts to orion-llm-gateway (:8210) by route, one call at a time while the card is free",
     "scripts/analysis/eval_personality_naming_grounding.py": "posts to orion-llm-gateway (:8210) by route",
     "scripts/core_page_dry_run.py": "posts to orion-llm-gateway (--gateway, :8210) by route",
     "scripts/memory_supersede_eval.py": "posts to orion-llm-gateway (--gateway, :8210) by route",

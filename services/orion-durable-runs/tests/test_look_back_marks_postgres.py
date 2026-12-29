@@ -32,6 +32,20 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 SQL_DIR = ROOT / "scripts" / "sql"
 NEW = (SQL_DIR / "2026-12-29_orion_scope_marks_covered_while_looking_back.sql").read_text()
 OLD = (SQL_DIR / "2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql").read_text()
+_COOLING = (SQL_DIR / "2026-12-24_hide_cooling_arm_markers.sql").read_text()
+#: The two views of that file that the new one replaces.
+HIDE = _COOLING[_COOLING.index("CREATE OR REPLACE VIEW orion_scope.substrate"):_COOLING.index("CREATE OR REPLACE VIEW orion_scope.attention_loop")]
+RUNS = """run_id text PRIMARY KEY, completed_at timestamptz, turn_ok boolean, realized_nats double precision, unknown_reason text, n_tested integer,
+ n_moved integer, n_formed integer, n_moved_untested integer, n_unattributed integer, n_invalid_confidence integer, per_prior jsonb,
+ revision_agreement double precision"""
+OUTCOMES = """id bigint PRIMARY KEY, dispatch_id text, dispatch_frame_id text, feedback_frame_id text, dispatch_kind text, target_id text, signal_id text,
+ direction text, observed_at timestamptz, created_at timestamptz, baseline double precision, observed_after double precision,
+ observed_delta double precision, predicted_delta double precision, prediction_error double precision, surprise_nats double precision,
+ posterior_mean double precision, posterior_variance double precision, posterior_n integer, co_predictors integer, latency_ms double precision,
+ claim_upheld boolean, arm text, baseline_bin smallint, frame_dispatch_count integer, surprise_kind text"""
+SELF_EVENT = """event_id text PRIMARY KEY, day_id text, occurred_at timestamptz, source_kind text, source_table text, source_ref text,
+ correlation_id text, subject_ref text, related_refs text[], label text, verdict text, payload_json jsonb, ingested_at timestamptz,
+ late_unfolded boolean, salience double precision, surprise_nats double precision"""
 # The live columns, their order and types (pg_dump --schema-only, 2026-12-29). CREATE OR REPLACE VIEW checks both.
 ACTS = """act_id varchar PRIMARY KEY, parent_act_id varchar, trace_id varchar, level varchar, actor varchar, verb varchar, object_ref text,
  test_before text, signal_id varchar, direction varchar, horizon_sec double precision, expect_basis text, predicted double precision,
@@ -62,18 +76,32 @@ ROWS = [row(A_NOTE), row(A_MARK, "thought.painting", source="resolver", note=MAR
 @pytest.fixture
 def db():
     with psycopg.connect(DSN, autocommit=True, row_factory=dict_row, options="-c search_path=public") as conn:
-        clean = ("DROP VIEW IF EXISTS orion_scope.act_downstream_use; DROP VIEW IF EXISTS orion_scope.grammar_acts CASCADE;"
-                 "DROP TABLE IF EXISTS public.look_back_open, public.act_downstream_use, public.grammar_acts CASCADE")
+        clean = "DROP TABLE IF EXISTS " + ", ".join(f"public.{t}" for t in (
+            "look_back_open", "act_downstream_use", "grammar_acts", "curiosity_run_outcomes", "substrate_action_outcomes", "temporal_self_event")) + " CASCADE"
         for role in ("orion_readonly", "orion_durable_runs", "orion_hub"):
             conn.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
         conn.execute(clean)
         conn.execute(f"CREATE TABLE public.grammar_acts ({ACTS}); CREATE TABLE public.act_downstream_use ({USE});"
-                     "GRANT SELECT ON public.grammar_acts, public.act_downstream_use TO orion_readonly")
+                     f"CREATE TABLE public.curiosity_run_outcomes ({RUNS}); CREATE TABLE public.substrate_action_outcomes ({OUTCOMES});"
+                     f"CREATE TABLE public.temporal_self_event ({SELF_EVENT});"
+                     "GRANT SELECT ON public.grammar_acts, public.act_downstream_use, public.curiosity_run_outcomes TO orion_readonly;"
+                     "GRANT SELECT ON public.grammar_acts TO orion_durable_runs")
         for r in ROWS:
             conn.execute(f"INSERT INTO public.grammar_acts ({', '.join(r)}) VALUES ({', '.join('%s' for _ in r)})", list(r.values()))
             conn.execute("INSERT INTO public.act_downstream_use (act_id, link_status, link_path, output_ref, used, first_use_at, site, evidence_ref,"
                          " window_closed) VALUES (%s, 'linked', 'p', 'o', true, %s, 'orion-hub', 'e', true)", (r["act_id"], AT))
-        conn.execute(OLD)
+        for i, (act, kind) in enumerate(((A_NOTE, "act:predict"), ("other", "act:predict"), (A_MARK, "self_regulate")), 1):
+            conn.execute("INSERT INTO public.substrate_action_outcomes VALUES (%s,%s,'f','g',%s,'t','s','increase',%s,%s,1,2,3,4,5,6,7,8,9,10,11,true,'x',1,2,"
+                         "'surprisal')", (i, act, kind, AT, AT))
+            conn.execute("INSERT INTO public.temporal_self_event VALUES (%s,'d',%s,'action_outcome','substrate_action_outcomes',%s,'c','s','{}','l',"
+                         "'claim_upheld=false',jsonb_build_object('act_id',%s::text,'dispatch_kind',%s::text,'surprise_nats',1,'prediction_error',2,"
+                         "'surprise_kind','k','posterior_n',3,'base_rate',.5,'ended_at','e','arm','x'),%s,false,.5,1)", (f"ao:{i}", AT, str(i), act, kind, AT))
+        conn.execute("INSERT INTO public.temporal_self_event (event_id, source_kind, verdict, payload_json, surprise_nats) VALUES"
+                     " ('chat:1', 'chat', 'ok', jsonb_build_object('act_id', %s::text), 1)", (A_NOTE,))
+        for run in ("r1", "r2"):
+            conn.execute("INSERT INTO public.curiosity_run_outcomes VALUES (%s,%s,true,.31,null,2,1,1,0,0,0,"
+                         """'[{"id": "p1", "before": 0.4, "after": 0.7, "nats": 0.31}, "odd"]', .5)""", (run, AT))
+        conn.execute(OLD), conn.execute(HIDE)
         yield conn
         conn.execute("RESET ROLE")
         conn.execute(clean)
@@ -115,14 +143,50 @@ def test_an_open_act_is_covered_and_no_other_one(db):
     db.execute(NEW)
     open_(db, A_NOTE, 30), open_(db, A_MARK, 30)
     after, used = acts(db), use(db)
-    assert after[A_NOTE] == {**before[A_NOTE], **dict.fromkeys(NUMBERS)}         # Orion's own closing words stay
+    # Orion's own closing words stay, and every covered act says that it is covered
+    assert after[A_NOTE] == {**before[A_NOTE], **dict.fromkeys(NUMBERS), "outcome_source": marks.SOURCE_COVERED}
     covered = after[A_MARK]
-    assert covered == {**before[A_MARK], **dict.fromkeys(NUMBERS), "outcome_source": None, "outcome_note": marks.NOTE_COVERED}
+    assert covered == {**before[A_MARK], **dict.fromkeys(NUMBERS), "outcome_source": marks.SOURCE_COVERED, "outcome_note": marks.NOTE_COVERED}
     assert after["other"] == before["other"] and after["late"] == before["late"] and "plan" not in after
     for i in (A_NOTE, A_MARK):
         assert used[i]["used"] is used[i]["first_use_at"] is used[i]["site"] is used[i]["evidence_ref"] is None
         assert used[i]["link_status"] == "covered_while_looking_back"
     assert used["other"]["used"] is True and used["other"]["link_status"] == "linked"
+
+
+def copies(db):
+    with db.transaction():
+        db.execute("SET LOCAL ROLE orion_readonly")
+        db.execute("SET LOCAL search_path = orion_scope, public")
+        return {t: {r[k]: r for r in db.execute(f"SELECT * FROM {t}").fetchall()} for t, k in (
+            ("curiosity_run_outcomes", "run_id"), ("substrate_action_outcomes", "id"), ("temporal_self_event", "event_id"))}
+
+
+def test_the_other_copies_of_the_marks_are_covered_for_the_open_act_only_and_come_back(db):
+    run = "act_" + "c" * 24
+    db.execute("GRANT SELECT ON orion_scope.temporal_self_event TO orion_readonly")
+    db.execute("INSERT INTO public.grammar_acts (act_id, actor, verb, object_ref) VALUES (%s, 'durable.curiosity_investigate', 'infer', 'durable_run:r1')", (run,))
+    before = copies(db)
+    db.execute(NEW)
+    assert copies(db) == before                                    # nothing open: the three read as they did
+    # an act that is not on the ledger is covered too
+    db.execute(marks.OPEN_SQL, {"ids": [A_NOTE, run, "not on the ledger"], "until": datetime.now(timezone.utc) + timedelta(hours=1)})
+    assert {r["act_id"]: r["run_id"] for r in db.execute("SELECT * FROM public.look_back_open").fetchall()} == {
+        A_NOTE: None, run: "r1", "not on the ledger": None}
+    after = copies(db)
+    runs, was = after["curiosity_run_outcomes"], before["curiosity_run_outcomes"]
+    assert runs["r1"] == {**was["r1"], "realized_nats": None, "unknown_reason": marks.SOURCE_COVERED,
+                          "per_prior": [{"id": "p1", "before": 0.4, "after": 0.7}, "odd"]}
+    seen, stored = after["substrate_action_outcomes"], before["substrate_action_outcomes"]
+    assert seen[1] == {**stored[1], "surprise_kind": marks.SOURCE_COVERED, **dict.fromkeys((
+        "observed_after", "observed_delta", "predicted_delta", "prediction_error", "surprise_nats", "posterior_mean", "posterior_variance", "claim_upheld"))}
+    events, told = after["temporal_self_event"], before["temporal_self_event"]
+    ev = events["ao:1"]
+    assert (ev["verdict"], ev["surprise_nats"], sorted(ev["payload_json"])) == (marks.SOURCE_COVERED, None, ["act_id", "dispatch_kind", "ended_at", "hidden"])
+    assert runs["r2"] == was["r2"] and seen[2] == stored[2] and seen[3] == stored[3]
+    assert {k: v for k, v in events.items() if k != "ao:1"} == {k: v for k, v in told.items() if k != "ao:1"}
+    db.execute(marks.CLOSE_SQL, {"ids": [A_NOTE, run]})
+    assert copies(db) == before
 
 
 def test_the_marks_come_back_after_the_answer_and_after_the_time_is_up(db):
@@ -137,7 +201,8 @@ def test_the_marks_come_back_after_the_answer_and_after_the_time_is_up(db):
 
 def test_orion_cannot_read_round_the_views_and_the_service_can_write_the_table(db):
     db.execute(NEW)
-    for sql in ("SELECT * FROM public.grammar_acts", "SELECT * FROM public.act_downstream_use", "SELECT * FROM public.look_back_open"):
+    for sql in ("SELECT * FROM public.grammar_acts", "SELECT * FROM public.act_downstream_use", "SELECT * FROM public.look_back_open",
+                "SELECT * FROM public.curiosity_run_outcomes"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             as_orion(db, sql)
     with db.transaction():
@@ -173,6 +238,10 @@ def test_the_service_covers_and_uncovers_and_the_lookup_says_what_the_view_says(
             for k in (*NUMBERS, "outcome_source", "outcome_note"):
                 assert shown[k] == seen[k] != stored[k], k
             assert (await app_main.act_by_id(A_NOTE))["outcome_value"] == 1.0
+            assert await marks.cover(pool, [A_NOTE], datetime.now(timezone.utc) + timedelta(hours=1))
+            own = await app_main.act_by_id(A_NOTE)
+            assert (own["outcome_source"], own["outcome_note"]) == (marks.SOURCE_COVERED, "settled: it held")
+            await marks.uncover(pool, [A_NOTE])
             await marks.uncover(pool, [A_MARK])
             assert await app_main.act_by_id(A_MARK) == stored
             db.execute("DROP TABLE public.look_back_open CASCADE")      # the SQL not applied: says so, covers nothing, breaks nothing
@@ -185,5 +254,5 @@ def test_the_service_covers_and_uncovers_and_the_lookup_says_what_the_view_says(
 def test_the_view_and_the_lookup_name_the_same_fields_notes_and_words():
     body = "\n".join(line for line in NEW.splitlines() if not line.lstrip().startswith("--"))
     assert tuple(sorted(marks.COVERED)) == tuple(sorted(NUMBERS))
-    assert body.count(f"'{marks.NOTE_COVERED}'") == 1
+    assert body.count(f"'{marks.NOTE_COVERED}'") == 1 and f"THEN '{marks.SOURCE_COVERED}' ELSE a.outcome_source" in body
     assert set(re.findall(r"outcome_source IN \(([^)]*)\)", body)) == {", ".join(f"'{s}'" for s in marks.AUTOMATIC_SOURCES)}

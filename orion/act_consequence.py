@@ -324,7 +324,9 @@ def goodhart_roundup_line(rows: Sequence[Mapping[str, Any]], *,
     cite = ("output_used cite rate unread" if not cite_read else
             "output_used cite rate rose" if cite_rose else "output_used cite rate did not rise")
     alarm = " ALARM" if cite_rose and any("fell" in b for b in bits) else ""
-    return f"Goodhart watch ({cite}{alarm}): " + "; ".join(bits)
+    covered = max(int(r.get("covered_n") or 0) for r in rows)
+    left_out = f"; {covered} acts are in neither number, their outcome is covered while Orion looks back at them" if covered else ""
+    return f"Goodhart watch ({cite}{alarm}): " + "; ".join(bits) + left_out
 
 
 def hold_output_used(*, live: Optional[bool] = None,

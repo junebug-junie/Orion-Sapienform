@@ -170,7 +170,8 @@ SELECT severity, title, count(*) AS n FROM notify_requests
     from orion.act_consequence import USE_CLOSE_SQL, readers_live
     if readers_live():
         # Patch 4 Goodhart watch: 14 days ending at this Denver day's close, vs the 14 days before.
-        # outcome_value IS NOT NULL: while Orion looks back at an act its value is covered (orion_scope.grammar_acts). That is not a miss.
+        # outcome_value IS NOT NULL: while Orion looks back at an act its value is covered (orion_scope.grammar_acts). That is
+        # not a miss: it is in neither number of a rate, and covered_n says how many acts were left out.
         out["goodhart"] = f"""
 WITH bounds AS (SELECT '{a}'::timestamptz AS lo, '{b}'::timestamptz AS hi),
 pairs AS (
@@ -192,7 +193,10 @@ SELECT p.pair,
        (SELECT avg(CASE WHEN u.outcome_value >= 0.5 THEN 1.0 ELSE 0.0 END) FROM graded u
          WHERE u.closed_at >= b.hi - interval '14 days' AND u.closed_at < b.hi) AS cite_recent,
        (SELECT avg(CASE WHEN u.outcome_value >= 0.5 THEN 1.0 ELSE 0.0 END) FROM graded u
-         WHERE u.closed_at >= b.hi - interval '28 days' AND u.closed_at < b.hi - interval '14 days') AS cite_prior
+         WHERE u.closed_at >= b.hi - interval '28 days' AND u.closed_at < b.hi - interval '14 days') AS cite_prior,
+       (SELECT count(*) FROM grammar_acts c
+         WHERE c.outcome_source = 'covered_while_looking_back' AND c.signal_id IN ('output_used', 'juniper_replied', 'juniper_answered')
+           AND c.closed_at >= b.hi - interval '28 days' AND c.closed_at < b.hi) AS covered_n
   FROM pairs p
   CROSS JOIN bounds b
   LEFT JOIN grammar_acts a ON a.verb = p.verb AND a.signal_id = p.signal_id AND a.closed_at IS NOT NULL

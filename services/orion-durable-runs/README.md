@@ -1084,7 +1084,11 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
 - **LLM:** one gateway call on `CORE_PAGE_FOLD_ROUTE` (`memory_distill`: the agent seat on gpu1; the gateway
   takes its own pool lease). Thinking off. The fast and metacog lanes are refused in settings.
 - **Check** (`check_page`, deterministic): every sentence carries `[S..]` cites, every cite names a record,
-  every quote of 3+ words is in a cited record, at most 350 words, at least 3 sentences, and no sentence
+  every quote of 3+ words is in a cited record, optional `[[slug]]` wiki links (at most 5 per page, gated by
+  `CORE_PAGE_WIKI_LINKS_ENABLED=true`, rollback `false`) obey the scratch-wiki slug grammar, pass
+  `config/privacy/personal_terms.sha256` (preferring the live read-only `ORION_DIG_NOW_ROOT` copy), stay
+  outside quotation marks, and keep numbers/dates checked against cited records (never a substitute for `[S..]`,
+  and headings/lists stay refused), at most 350 words, at least 3 sentences, and no sentence
   calls Juniper he/him/his (a sentence that starts with "Juniper", or the one right after it). A failed check
   publishes nothing (`rejected`, errors in `/health`); the next tick in the window tries again.
 - **Write:** a passing page is published as `SelfConceptHistoryV1` (`concept_id='page:juniper'`,
@@ -1407,9 +1411,12 @@ Routes (all read Postgres): `GET /temporal-self/frame` (current-day `TemporalSel
 `/temporal-self/arcs/{arc_id}` (one arc by id from any retained day, or 404; the resolver for
 reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{act_id}` (one
 `grammar_acts` row, or 404; reference kind `act`; on a curiosity-replica act `test_before` is null and
-`outcome_note` is one fixed sentence, because that test is blind; the view `orion_scope.grammar_acts` nulls
+`outcome_note` is one fixed sentence, because that test is blind, how it turned out and the numbers worked out
+from that are null too, and its plan acts are a 404 as they are absent from the view; the view `orion_scope.grammar_acts` nulls
 `test_before` only when it starts with `holdback:`, and shows the note unless a known word from the test is
-left in it; which rule both should follow is an open decision, not a fault in either),
+left in it; which rule both should follow is an open decision, not a fault in either; until it is made, the view shows how the
+replica's answers and reply thoughts turned out, with those numbers, and this route does not, so a blank here is
+no proof that Orion is blind to that test),
 `/temporal-self/threads` (concern loops raised in conversation with no verdict yet),
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).

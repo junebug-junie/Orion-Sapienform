@@ -778,9 +778,8 @@ async def startup_event():
                 ),
                 # Orion's own graph. Hub reads it back read-only and asserts
                 # the FalkorDB ACL that lets Orion write it -- see
-                # orion/curiosity/acl.py for why that assert is required rather
-                # than belt-and-braces (aclfile is unset AND immutable here, so
-                # the grant does not survive a FalkorDB restart).
+                # orion/curiosity/acl.py for why that assert is still needed now
+                # that FalkorDB keeps its logins on disk.
                 graph_host=settings.HUB_CURIOSITY_GRAPH_HOST,
                 graph_port=settings.HUB_CURIOSITY_GRAPH_PORT,
                 graph_own=settings.HUB_CURIOSITY_GRAPH_OWN,

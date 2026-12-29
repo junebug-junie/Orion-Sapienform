@@ -59,6 +59,9 @@ on:
       - "services/orion-hub/static/js/people.js"
       - "services/orion-hub/static/js/saved-pictures.js"
       - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-hub/scripts/sitting_routes.py"
+      - "services/orion-hub/tests/test_sitting_routes.py"
+      - "orion/vision/belief_gate.py"
       - "services/orion-hub/tests/test_saved_pictures_routes.py"
       - "services/orion-sql-db/manual_migration_person_*.sql"
       - "orion/person_model/**"
@@ -116,6 +119,9 @@ on:
       - "services/orion-hub/static/js/people.js"
       - "services/orion-hub/static/js/saved-pictures.js"
       - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-hub/scripts/sitting_routes.py"
+      - "services/orion-hub/tests/test_sitting_routes.py"
+      - "orion/vision/belief_gate.py"
       - "services/orion-hub/tests/test_saved_pictures_routes.py"
       - "services/orion-sql-db/manual_migration_person_*.sql"
       - "orion/person_model/**"
@@ -227,6 +233,7 @@ jobs:
             services/orion-hub/tests/test_motion_story_routes.py \
             services/orion-hub/tests/test_walkway_stories_js.py \
             services/orion-hub/tests/test_people_routes.py \
+            services/orion-hub/tests/test_sitting_routes.py \
             services/orion-hub/tests/test_saved_pictures_routes.py \
             | tee -a pytest.out
           if grep -q "SKIPPED" pytest.out; then

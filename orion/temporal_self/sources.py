@@ -1891,6 +1891,34 @@ def name_correction(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
                  "available_at": (back or at).isoformat()})
 
 
+def who_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """Juniper said who somebody was that no camera could name (vision_who_told, a "Who is this?" card). Time: when she said it.
+
+    She said it: nothing here claims that Orion saw or knew that person. A name Orion may not read is not in the row, only that somebody
+    without a name was there (other_people). Taken back, the same row is offered again with withdrawn_at, and the store rewrites its words
+    (_REVISED)."""
+    from orion.situational.camera_words import PLACES
+
+    answer, seen, at = row.get("answer"), as_utc(row.get("seen_at")), as_utc(row.get("told_at"))
+    if not row.get("told_id") or answer not in ("named", "stranger", "mixed") or seen is None or at is None:
+        return None
+    names, other, back = [n for n in row.get("names") or [] if n], row.get("other_people") is True, as_utc(row.get("withdrawn_at"))
+    who = names + ["somebody else"] * other
+    # One name and nobody else, and still not "named": she could not tell on another picture.
+    where = "in some of the pictures " if answer == "mixed" and len(who) == 1 and names else ""
+    when = f"at {_name_moment(seen, tz_name)} {PLACES.get(row.get('stream_id'), 'at another camera')}"
+    label = (f"Juniper took back who somebody was: {when}" if back
+             else f"Juniper said she does not know somebody the cameras could not name: {when}" if answer == "stranger"
+             else f"Juniper answered about somebody the cameras could not name, and there is no name to give here: {when}" if not names
+             else f"Juniper said who somebody was: {when} {where}it was {', '.join(who[:-1])}{' and ' if who[1:] else ''}{who[-1]}")
+    return _event(
+        kind="who_told", table="vision_who_told", ref=row["told_id"], at=at, tz_name=tz_name, subject_ref=None,
+        related_refs=[f"vision_visit_belief:{row['belief_id']}"] if row.get("belief_id") else [], label=clip(label), privacy_class="juniper_chat",
+        payload={"told_id": row["told_id"], "belief_id": row.get("belief_id"), "answer": answer, "names": names, "other_people": other,
+                 "stream_id": row.get("stream_id"), "seen_at": seen.isoformat(), "withdrawn_at": back.isoformat() if back else None,
+                 "available_at": (back or at).isoformat()})
+
+
 GOAL_VERDICT_WORDS = {"completed": "an act of mine landed", "failed": "none of my acts landed",
                       "void": "no verdict, Juniper is rarely there at that hour"}
 
@@ -2957,6 +2985,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "expectation_result": expectation_result,
     "name_told": name_told,
     "name_correction": name_correction,
+    "who_told": who_told,
     "understanding_version": understanding_version,
     "wonder_sitting": wonder_sitting,
     "look_back_day": look_back_day,
@@ -2977,7 +3006,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "replica_thought", "rest_transition",
                                    "exploration_finding", "feeling_transition",
                                    "camera_switch", "integration_measure", "choice_sitting",
-                                   "name_told", "name_correction",
+                                   "name_told", "name_correction", "who_told",
                                    "camera_answer", "understanding_version", "wonder_sitting", "look_back_day"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
@@ -2985,7 +3014,7 @@ EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_
                                     "prediction_turn_self_bet", "orion_want_event",
                                     "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice",
-                                    "cockpit_turn_sighting", "vision_name_correction",
+                                    "cockpit_turn_sighting", "vision_name_correction", "vision_who_told",
                                     "prime_look", "understanding_version", "wonder_sitting", "look_back"})
 
 

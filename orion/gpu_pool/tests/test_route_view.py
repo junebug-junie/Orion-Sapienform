@@ -72,6 +72,7 @@ ROUTES_ADDED_AFTER_GOLDEN = {"deep.thinker.v1", "agent-deep",          # hecate,
                              "prime_starved",       # Prime after a try that got no seat, 2026-11-03 (pinned below)
                              "judge",               # finalize 5b judge off a gpu2 hold, 2026-11-12 (pinned below)
                              "prime_consent",       # Orion's consent to a Claude tool, 2026-11-13 (pinned below)
+                             "thin_turn",           # Orion's short answer, 2026-12-29 (pinned below)
                              "retro_watch",         # Orion's look at a game screen, 2026-11-18 (pinned below)
                              "understanding_judge",  # the check of Orion's standing picture, 2026-12-23
                              "commission",           # work Prime commissions, 2026-12-25
@@ -241,6 +242,23 @@ def test_prime_consent_route_is_the_chat_worker_at_interactive():
     assert r["priority"] == "system"   # definitional: hidden from the picker
     assert "prime_consent" in SYSTEM_LLM_ROUTES and "prime_consent" not in BACKGROUND_LLM_ROUTES
     assert "prime_consent" not in METACOG_LLM_ROUTES
+
+
+def test_thin_turn_route_is_the_chat_worker_under_a_name_of_its_own():
+    """Fluid and the car's clock (2026-12-29): Orion's main model, as `chat`. The name is the marker by which workers hold a
+    stance back (orion/cognition/thin_turn_hold.py), so `chat` itself must never match it."""
+    from orion.llm.routes import (
+        BACKGROUND_LLM_ROUTES, METACOG_LLM_ROUTES, SYSTEM_LLM_ROUTES, THIN_STANCE_ROUTE, is_thin_turn_route)
+    view = build_route_view(None, CFG)
+    [chat] = [e for e in view["routes"] if e["id"] == "chat"]
+    [r] = [e for e in view["routes"] if e["id"] == "thin_turn"]
+    same = lambda e: {k: v for k, v in e.items() if k not in ("id", "priority")}  # noqa: E731
+    assert same(r) == same(chat)
+    assert (CFG.routes["thin_turn"].work_class, CFG.routes["thin_turn"].priority) == ("chat", "interactive")
+    assert r["priority"] == "system"   # definitional: hidden from the picker
+    assert "thin_turn" in SYSTEM_LLM_ROUTES and "thin_turn" not in BACKGROUND_LLM_ROUTES | METACOG_LLM_ROUTES
+    assert THIN_STANCE_ROUTE == "thin_turn" and is_thin_turn_route("thin_turn")
+    assert not any(is_thin_turn_route(name) for name in ("chat", "harness", "quick_turn", "prime", None))
 
 
 def test_retro_watch_route_is_the_sighted_chat_worker_at_system():

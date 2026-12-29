@@ -83,7 +83,7 @@ async def test_the_deeper_turn_knows_what_was_already_said():
     out = await _run_deep(revises=False)
     assert out.harness.await_args.args[0].first_reply == "The short answer."
     assert out.react.await_args.args[0].stance_inputs["first_reply"] == "The short answer."
-    assert out.react.await_args.args[0].llm_route != "quick_turn"
+    assert out.react.await_args.args[0].llm_route != "thin_turn"
 
 
 @pytest.mark.asyncio

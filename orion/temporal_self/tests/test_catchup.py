@@ -94,3 +94,9 @@ def test_review_rounds_collapse_over_read_and_unread_together():
     assert build([r1, {**r2, "closed": True}]).episodes == []
     # A later round after the earlier was read is a new beat.
     assert [e.episode_id for e in build([{**r1, "closed": True}, r2]).episodes] == ["rb:2"]
+
+
+def test_a_reader_gets_only_the_newer_kinds_it_says_it_knows():
+    assert C.ASKED_FOR_KINDS <= C.EPISODE_KINDS
+    assert C.kinds_for(None) == C.kinds_for("") == C.kinds_for("nonsense") == C.EPISODE_KINDS - C.ASKED_FOR_KINDS
+    assert C.kinds_for(",".join(C.ASKED_FOR_KINDS)) == C.EPISODE_KINDS

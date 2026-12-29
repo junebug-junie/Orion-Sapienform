@@ -30,6 +30,7 @@ from orion.curiosity.focus import (
     was_carried,
 )
 from orion.curiosity.run_story import _line_for, _obj
+from orion.curiosity.self_question_pool import RETIRED_QUESTION_IDS
 from orion.introspect.redact import safe_exception_detail
 from orion.introspect.semantic_index import (
     HTTP_TIMEOUT_SEC,
@@ -77,7 +78,10 @@ SELF_QUESTIONS_SQL = (
     "count(*) OVER () AS total FROM curiosity_self_questions "
     # The self-question door: an Orion question not admitted (held, routed, demoted, unjudged) is not an open
     # self-question a sitting may answer (scripts/self_question_door.py); a pre-door row (door NULL) still is.
-    "WHERE status = 'open' AND (minted_by <> 'orion' OR door IS NULL OR door = 'admitted') "
+    "WHERE status = 'open' "
+    # A replaced question keeps its open row for its old answers; it is not one that can be asked.
+    + "".join(f"AND question_id <> '{qid}' " for qid in sorted(RETIRED_QUESTION_IDS)) +
+    "AND (minted_by <> 'orion' OR door IS NULL OR door = 'admitted') "
     "AND ($1::timestamptz IS NULL OR created_at >= $1) "
     "ORDER BY created_at DESC, question_id DESC LIMIT $2"
 )

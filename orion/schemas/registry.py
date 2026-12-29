@@ -990,6 +990,12 @@ from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
 from orion.schemas.reminiscence_run import ReminiscenceRunBriefV1
 from orion.schemas.dream_day import DreamDayAnswerV1, DreamDayBriefV1, DreamDayV1
 from orion.schemas.integration_measure import IntegrationMeasureRunBriefV1, IntegrationMeasureV1
+from orion.schemas.emergence import (
+    EMERGENCE_PROJECTOR_RUN_KIND,
+    EMERGENCE_SIGHTING_KIND,
+    EmergenceProjectorRunV1,
+    EmergenceSightingV1,
+)
 from orion.schemas.reverie_visual_run import ReverieVisualStepRequestV1, ReverieVisualStepResultV1
 from orion.schemas.orion_day import (
     MissedLetterV1, OrionDayLetterOrderResultV1, OrionDayLetterOrderV1, OrionDayLetterStatusV1,
@@ -1305,6 +1311,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # The weekly integration measure (issue #3296): the run brief nested in DurableRunRequestV1, and its row.
     "IntegrationMeasureRunBriefV1": IntegrationMeasureRunBriefV1,
     "IntegrationMeasureV1": IntegrationMeasureV1,
+    # Emergence graph backbone Swing 1 (2026-12-28): Postgres receipts; no bus channel.
+    "EmergenceSightingV1": EmergenceSightingV1,
+    "EmergenceProjectorRunV1": EmergenceProjectorRunV1,
     "DurableRunReceiptV1": DurableRunReceiptV1,
     "CompactorDigestRunBriefV1": CompactorDigestRunBriefV1,
     "CompactorDigestResultV1": CompactorDigestResultV1,
@@ -2809,6 +2818,9 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DreamDayV1": SchemaRegistration(model=DreamDayV1, kind="dream.day.v1"),
     "IntegrationMeasureRunBriefV1": SchemaRegistration(model=IntegrationMeasureRunBriefV1, kind="integration.measure.brief.v1"),
     "IntegrationMeasureV1": SchemaRegistration(model=IntegrationMeasureV1, kind="integration.measure.v1"),
+    # Emergence graph backbone Swing 1 (2026-12-28). Direct Postgres + FalkorDB; no bus channel.
+    "EmergenceSightingV1": SchemaRegistration(model=EmergenceSightingV1, kind=EMERGENCE_SIGHTING_KIND),
+    "EmergenceProjectorRunV1": SchemaRegistration(model=EmergenceProjectorRunV1, kind=EMERGENCE_PROJECTOR_RUN_KIND),
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
     "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),

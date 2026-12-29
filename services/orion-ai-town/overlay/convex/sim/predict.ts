@@ -1,7 +1,7 @@
 // Prediction open / submit / score (living-world design §6).
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from '../_generated/server';
-import { brierScore, frequencyBaseline } from './core';
+import { brierScore, frequencyBaseline, sameLegalSet } from './core';
 import { defaultWorldId } from './store';
 
 /** Shared opener — used by the mutation and by scenes.begin (mutations cannot runMutation). */
@@ -104,7 +104,7 @@ export async function scoreSubmittedPrediction(
     .take(200);
   const same = prior.filter(
     (x: any) => x.request?.purpose === row.request?.purpose
-      && JSON.stringify(x.request?.legal) === JSON.stringify(ids),
+      && sameLegalSet(x.request?.legal, ids),
   );
   const baseCounts: Record<string, number> = Object.fromEntries([...ids, 'none'].map((k) => [k, 0]));
   for (const x of same) {

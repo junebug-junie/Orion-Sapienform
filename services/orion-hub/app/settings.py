@@ -1411,7 +1411,7 @@ class Settings(BaseSettings):
         default=120.0, gt=0.0, alias="HUB_CURIOSITY_URGENT_GRANT_WAIT_SEC"
     )
     # The self-inquiry LINE of the same loop (orion/curiosity/self_inquiry.py):
-    # a standing question -- "what am I, and what am I made of?" -- with its
+    # a standing question -- "How does my body live as one?" -- with its
     # OWN budget, separate from the investigation cap above. Same window,
     # same lock, same credentials, same graph. Needs
     # scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql applied,
@@ -1439,7 +1439,7 @@ class Settings(BaseSettings):
     )
     # Evolving self Patch 1 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md):
     # enables the self.now ("Who am I now, and how have I been showing up?") sitting, writing
-    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.made_of
+    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.as_one
     # writes self:body. Off parks self.now, leaves a waiting draft unread and the last self:definition current.
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
@@ -1456,7 +1456,7 @@ class Settings(BaseSettings):
         default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
     )
     HARNESS_GOVERNOR_HEALTH_URL: str = Field(
-        default="http://orion-athena-harness-governor:7156",
+        default="http://127.0.0.1:7156",  # Hub is on the host network: container names do not resolve here
         alias="HARNESS_GOVERNOR_HEALTH_URL",
     )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):

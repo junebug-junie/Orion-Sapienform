@@ -64,7 +64,8 @@ TAKE_WONDER_SQL = (
     "WHERE a.ask_id IN (SELECT ask_id FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
     "AND (status <> 'open' OR expires_at <= now()) "
     "AND (answer_detail ->> 'claimed_at' IS NULL "
-    "OR (answer_detail ->> 'claimed_at')::timestamptz < now() - make_interval(hours => $3)) "
+    "OR (answer_detail ->> 'claimed_at')::timestamptz < now() - make_interval(hours => $3) "
+    "OR answer_detail ->> 'shown_to_run' = $2::text) "  # its own claim, left by an attempt that died before Orion saw it
     "ORDER BY created_at LIMIT 5 FOR UPDATE SKIP LOCKED) "
     "RETURNING a.ask_id, a.question, a.status, a.answer, a.answer_detail, a.created_at, a.source_ref, "
     "(SELECT s.thread_id FROM wonder_sitting s WHERE s.asked_id = a.ask_id LIMIT 1) AS thread_id"

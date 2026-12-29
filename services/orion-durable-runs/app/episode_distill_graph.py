@@ -108,7 +108,7 @@ class EpisodeDistillState(TypedDict, total=False):
     # While an answer is being gathered: {"version", "parts": [{"start", "end", "text"?, "usage"?, ...}]}, turn
     # indexes in order, without gaps. None once answer_text holds the whole answer.
     distill_parts: dict[str, Any] | None
-    distill_part_count: int | None
+    distill_split_at: list[str] | None  # the turn label each later part begins with; empty when it was asked whole
     distill_cut_answers: int | None  # their tokens are in no total: the gateway reports none for a refused answer
     # The version of the template the answer was generated from (stamped at render time). Absent on
     # checkpoints written before this field existed: those were rendered from the unmarked v2 template.
@@ -134,8 +134,9 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
         "downgrades": persisted.get("downgrades"),
         **({"superseded": persisted["superseded"]} if "superseded" in persisted else {}),
         "attempts": int(state.get("attempt") or 0),
-        **({"parts": state["distill_part_count"], "cut_answers": state.get("distill_cut_answers")}
-           if int(state.get("distill_part_count") or 1) > 1 else {}),
+        # Orion reads this row (substrate_durable_run_state.detail): it is where a split memory can be told from a whole one.
+        **({"parts": len(state["distill_split_at"]) + 1, "split_at": state["distill_split_at"],
+            "cut_answers": state.get("distill_cut_answers")} if state.get("distill_split_at") else {}),
     }
 
 
@@ -242,7 +243,7 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         return {"answer_text": merge_answers([p["text"] for p in parts]), "rendered_prompt_version": rendered_version,
                 "usage": {k: _total(p["usage"].get(k) for p in parts) for k in {k for p in parts for k in p["usage"]}},
                 "model": parts[-1]["model"], "llm_latency_ms": _total(p["latency_ms"] for p in parts),
-                "distill_started_at": started, "distill_parts": None, "distill_part_count": len(parts),
+                "distill_started_at": started, "distill_parts": None, "distill_split_at": [turns[p["start"]].label for p in parts[1:]],
                 "distill_cut_answers": progress.get("cut_answers", 0),
                 "attempt": int(state.get("attempt") or 0) + 1}
 

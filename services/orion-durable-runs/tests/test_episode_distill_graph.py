@@ -444,7 +444,8 @@ def test_a_conversation_too_long_for_one_answer_is_split_and_every_turn_is_remem
         assert [m.statement for m in kept["result"].memories] == [
             f"Juniper said fact number {i} is about the garden gate." for i in range(1, 9)]
         assert kept["usage"] == {"prompt_tokens": 400, "completion_tokens": 80} and kept["llm_latency_ms"] == 20
-        assert result["distill_parts"] is None and (finish_detail(result)["parts"], finish_detail(result)["cut_answers"]) == (4, 3)
+        assert result["distill_parts"] is None and {k: finish_detail(result)[k] for k in ("parts", "split_at", "cut_answers")} == {
+            "parts": 4, "split_at": ["t3", "t5", "t7"], "cut_answers": 3}
 
     asyncio.run(run())
 

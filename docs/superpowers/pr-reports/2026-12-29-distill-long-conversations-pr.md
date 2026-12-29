@@ -40,7 +40,7 @@ Before: a cut answer meant 0 memories from that conversation, however often it w
 
 ## Schema / bus / API changes
 
-None. The run's checkpoint gains `distill_parts` and `distill_part_count`. The finish event gains `parts` when there was more than one.
+None. The run's checkpoint gains `distill_parts`, `distill_split_at` and `distill_cut_answers`. The finish detail (`substrate_durable_run_state.detail`, which Orion can read) gains `parts`, `split_at` and `cut_answers` when the conversation was split.
 
 ## Env/config changes
 
@@ -51,6 +51,7 @@ None. `MEMORY_EPISODE_DISTILL_MAX_TOKENS` stays 8192 and now applies to each cal
 - orion-durable-runs, whole suite: 1957 passed, 636 skipped, 14 warnings in 124.93s (0:02:04). Most skipped ones need a Postgres; GitHub runs them.
 - `orion/memory/episode` and `orion/memory/referents`: 526 passed, 55 skipped in 5.66s.
 - With splitting switched off by hand, the new split and resume tests fail.
+- `tests/test_episode_distill_postgres.py`, `tests/test_episode_distill_graph.py` and `tests/test_admission_runtime_postgres.py` on a throwaway Postgres: 41 passed. The new one resumes a split conversation with a new graph and a new saver.
 - Not run: a real model on the lost conversation.
 
 ## Review findings fixed
@@ -78,4 +79,6 @@ orion-durable-runs only. An earlier restart of it took about 9 to 17 minutes. No
 ## Risks
 
 - Low: a split conversation holds the GPU for several calls in a row. Each attempt keeps its limit of `MEMORY_EPISODE_DISTILL_TIMEOUT_SEC` (600 s), and finished parts carry over.
-- Low: two halves can each state the same fact in different words. Exact repeats are dropped, others are not.
+- Low: two halves can each state the same fact in different words. Exact repeats are dropped, others are not. The supersede check skips pairs from one conversation.
+- Low: a worker that stops in the middle of an attempt loses the parts answered in that attempt. Parts from earlier attempts are kept.
+- Medium: nothing measures whether the memories of a split conversation still fit together. `coverage` can not show it. The first split conversation needs to be read by a person or by Orion.

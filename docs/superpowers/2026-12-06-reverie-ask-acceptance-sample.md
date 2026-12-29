@@ -25,8 +25,8 @@ Please read these and say **lame or not**, and what to change. Leave the issue o
 **What curiosity found.** Operational. Continue: which code reads episode_memory.due_after for follow_up rows? 129 of 131 sit past due and nothing closes them.
 
 ### 5. Far memory — 2026-12-03 — dug, operational
-**Question.** Whether Juniper reported any follow-up tasks or support needs on a personal matter after Orion's check-in on December 2nd (described, not quoted).
-**What curiosity found.** Operational. Continue: still owed to ask how it went (follow_up row came due and nothing flagged it).
+**Question.** Did Juniper report any specific follow-up tasks or support needs regarding [a private matter] after my check-in on December 2nd? (private detail redacted)
+**What curiosity found.** Operational. Continue: still owed to ask how [a private matter] went (follow_up row came due and nothing flagged it). (private detail redacted)
 
 ### 6. Absence — 2026-12-03 — dug, operational
 **Question.** Which specific visual features from the 10 detected frames on 2026-12-02 differ most from [walkway regular]'s standard baseline, suggesting a likely identity or an unknown person?

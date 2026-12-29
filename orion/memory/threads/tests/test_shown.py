@@ -36,6 +36,12 @@ def test_doubt_is_shown_whoever_had_it_and_a_reading_of_ones_own_says_so():
     assert "(your reading)" in mine and "only your own reading" in mine
 
 
+def test_a_doubt_that_orion_stood_by_is_still_told():
+    hers = move("doubts", "bread", at(3), "c", "I am not sure it was", seq=4)
+    stood = fix("stands", "bread", at(4), "c")
+    assert "Juniper doubted this, and you stood by it" in card(one([HEAT, LATE, hers, stood])[0], at(5))[0]
+
+
 def test_coming_back_never_makes_it_sound_surer():
     again = [move("adds", "bread", at(days=9 * n), f"r{n}", f"more bread {n}", seq=10 + n) for n in range(1, 6)]
     text = card(one([HEAT, LATE, *again], now=at(days=50))[0], at(days=50))[0]

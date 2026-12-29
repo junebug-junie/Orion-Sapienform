@@ -625,8 +625,8 @@ Each night Orion looks back over one day of chat with Juniper, and tells the thr
 `orion/memory/threads/` (`night.py`, `retell.py`, `checks.py`). Here: `app/thread_night_poll.py` (the clock),
 `app/thread_night_graph.py` (the run), `app/thread_night_store.py` (what it reads, and its one write).
 
-- **When.** Every 600 s from 01:00 to 05:00 in Denver (`CHAT_THREADS_NIGHT_*_HOUR_LOCAL`), for the day before. It waits until the
-  keeper is through with the day, and until the day dream is written or its hours are over. A day of the last week with no finished
+- **When.** Every 600 s from 01:00 to 05:00 in Denver (`CHAT_THREADS_NIGHT_*_HOUR_LOCAL`), for the day before. Any day waits until the
+  keeper is through with it. The newest one also waits until the day dream is written or its hours are over. A day of the last week with no finished
   night comes first. One run at a time, two a night for one day.
 - **What.** `look`: one model call for each piece of the day (what the keeper missed, does this belong here, are these two one).
   `choose`: which threads are due. `tell`: one call for each thread, from its original messages, at most 12. `save`: one

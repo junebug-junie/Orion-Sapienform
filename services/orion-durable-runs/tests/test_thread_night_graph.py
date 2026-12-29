@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,8 +19,9 @@ from langgraph.types import Command
 
 from test_admitted_graph import CFG, World
 from thread_night_world import BREAD, DAY, DOG, END, MISSED, MORNING, MOVES, NIGHT, NOTHING, TURNS, Memory, Model, graph, initial
-from app.admission_runtime import WORK_NODES
-from app.thread_night_graph import finish_detail
+from app.admission_runtime import WORK_NODES, AdmissionRuntime
+from app.admitted_graph import HoldLost
+from app.thread_night_graph import finish_detail, time_is_up
 from orion.memory.threads.checks import Turn
 from orion.memory.threads.tests.helpers import move, thread, tid
 from orion.schemas.chat_thread_night import THREAD_NIGHT_WORKFLOW
@@ -113,7 +116,7 @@ def test_a_night_with_no_call_by_its_end_says_not_run_and_one_by_hand_has_no_end
     late = int((END - NIGHT).total_seconds() // 60) + 1
     pool, mem, model, state = go(minutes=late)
     assert (mem.saved[0]["night"].outcome, state["status"], model.asked) == ("not_run", "failed", []) and "not_started_by" in mem.saved[0]["night"].refused[0].reason
-    assert pool.releases == ["save"]
+    assert pool.releases == ["out_of_time"]
     _, mem, _, state = go(NOTHING, BREAD, DOG, minutes=late, start_by=None)
     assert (mem.saved[0]["night"].outcome, state["status"]) == ("done", "completed")
 
@@ -151,6 +154,65 @@ def test_no_more_work_than_the_night_has_time_for():
         return mem.saved[0]["night"]
     night = asyncio.run(run())
     assert (night.told, night.waiting, night.untold) == (1, 1, 0)
+
+
+def test_a_night_that_loses_its_seat_saves_what_it_has_when_its_time_is_over():
+    async def run():
+        pool, mem = World(), Memory()
+        pool.now = NIGHT
+        pool.grant()
+
+        class Taken(Model):
+            async def __call__(self, *a, **kw):
+                got = await super().__call__(*a, **kw)
+                if len(self.asked) == 2:
+                    pool.pool_status = "queued"      # after the first telling the seat is gone, and none is given again
+                return got
+
+        async def execute(state, node):
+            if pool.pool_status != "granted":
+                raise HoldLost("gpu_hold_requeued:urgent")
+            return await node(state)
+
+        pool.execute = execute
+        g = graph(pool, InMemorySaver(), mem, Taken(NOTHING, BREAD, DOG))
+        await g.ainvoke(initial(), CFG)
+        assert (await g.aget_state(CFG)).next == ("resource_wait",) and mem.saved == []
+        values = (await g.aget_state(CFG)).values
+        assert time_is_up(values, NIGHT + timedelta(minutes=29)) is None and time_is_up(values, NIGHT + timedelta(minutes=31))
+        driver = SimpleNamespace(now=lambda: pool.now, settings=SimpleNamespace(retry_max_sec=900), _guessing=lambda *a: False)
+        pool.now += timedelta(minutes=31)
+        assert AdmissionRuntime._carry_past_deadline(driver, THREAD_NIGHT_WORKFLOW, values)
+        deadline = {**values, "admission": {"deadline_at": pool.now.isoformat()}}
+        assert AdmissionRuntime._driver_deadline(driver, THREAD_NIGHT_WORKFLOW, deadline) > pool.now
+        state = await g.ainvoke(Command(resume={}), CFG)
+        return mem.saved[0], state, (await g.aget_state(CFG)).next
+
+    saved, state, left = asyncio.run(run())
+    assert (saved["night"].told, saved["night"].waiting, state["status"], left) == (1, 1, "completed", ()) and [t.thread_id for t in saved["tellings"]] == [tid("bread")]
+
+
+def test_a_night_that_stops_early_still_counts_what_waits():
+    late = int((END - NIGHT).total_seconds() // 60) + 1
+    _, mem, _, _ = go(minutes=late)
+    assert mem.saved[0]["night"].waiting == 2
+
+
+def test_messages_that_are_too_long_or_gone_are_said_and_not_called_a_failure():
+    _, mem, model, state = go(memory=Memory([Turn("a", "word " * 5000, "", MORNING)], [], []))
+    assert (mem.saved[0]["night"].outcome, mem.saved[0]["night"].turns_skipped, state["status"], model.asked) == ("partly_read", 1, "completed", [])
+
+    class Vanishing(Memory):
+        def deps(self, model):
+            made = super().deps(model)
+
+            async def gone(ids):
+                return []
+
+            return replace(made, turns=gone)
+
+    _, mem, model, _ = go(memory=Vanishing())
+    assert mem.saved[0]["night"].outcome in ("failed", "partly_read") and "its messages are gone" in str(mem.saved[0]["night"].refused) and model.asked == []
 
 
 def test_twelve_a_night_and_the_rest_wait():

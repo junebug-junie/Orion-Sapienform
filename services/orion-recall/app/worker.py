@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+import weakref
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import uuid4
@@ -184,13 +185,38 @@ def set_lived_threads(reader: Any) -> None:
     _lived_threads = reader
 
 
-async def _recall_both(reader: Any, query_text: str, budget: float, **kw: Any) -> Any:
-    """The memories, and then the threads in the time that is left. The memories are found first, so threads change none of them."""
+# The thread search that goes with a memory search. A task of its own: whatever it does, the memories found are kept.
+_threads_beside: "weakref.WeakKeyDictionary[asyncio.Future, asyncio.Future]" = weakref.WeakKeyDictionary()
+
+
+def _start_threads_after(lived_task: "asyncio.Future", query_text: str, budget: float) -> None:
+    """The threads, on the searches the memory search wrote and in the time it left."""
     started = time.perf_counter()
-    lived = await reader.recall(query_text, timeout_sec=budget, **kw)
-    if _lived_threads is not None:
-        lived.threads = await _lived_threads.find(query_text, lived, budget - (time.perf_counter() - started))
-    return lived
+
+    async def run() -> Any:
+        lived = await asyncio.shield(lived_task)
+        return await _lived_threads.find(query_text, lived, budget - (time.perf_counter() - started))
+
+    task = asyncio.ensure_future(run())
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())      # read here too: a turn that shows nothing never asks for it
+    _threads_beside[lived_task] = task
+
+
+async def _threads_of(lived_task: "asyncio.Future", outer: str, left: float) -> Any:
+    """What the thread search found, or that it could not look. None when recall by thread is off."""
+    task = _threads_beside.pop(lived_task, None)
+    if task is None:
+        return None
+    from .lived_threads import FoundThreads
+
+    try:
+        if outer:
+            raise asyncio.TimeoutError(outer)
+        return await asyncio.wait_for(task, timeout=max(left, 0.001))
+    except Exception as exc:  # noqa: BLE001 -- the memories go on, and the prompt says the threads were not looked through
+        task.cancel()
+        outcome = "no_time" if isinstance(exc, asyncio.TimeoutError) else "failed"
+        return FoundThreads(outcome, debug={"outcome": outcome})
 
 
 LIVED_TIMEOUT_GRACE_SEC = 0.5
@@ -220,12 +246,25 @@ def _start_lived_recall(
     budget = float(settings.RECALL_LIVED_MEMORY_TIMEOUT_SEC)
     if budget_s is not None:
         budget = max(LIVED_MIN_BUDGET_SEC, min(budget, budget_s))
-    return asyncio.ensure_future(
+    task = asyncio.ensure_future(
         asyncio.wait_for(
-            _recall_both(reader, query_text, budget, session_id=session_id, exclude_ids=list(exclude_ids or [])),
+            reader.recall(query_text, session_id=session_id, exclude_ids=list(exclude_ids or []),
+                          timeout_sec=budget),
             timeout=budget + LIVED_TIMEOUT_GRACE_SEC,
         )
     )
+    if _lived_threads is not None:
+        _start_threads_after(task, query_text, budget)
+    return task
+
+
+async def _lived_result(lived_task: "asyncio.Future", timeout: float) -> Any:
+    try:
+        return await asyncio.wait_for(asyncio.shield(lived_task), timeout=timeout)
+    except asyncio.TimeoutError:      # memories that were found just as the clock ran out are not thrown away
+        if lived_task.done() and not lived_task.cancelled() and lived_task.exception() is None:
+            return lived_task.result()
+        raise
 
 
 async def _add_lived_memories(
@@ -249,10 +288,11 @@ async def _add_lived_memories(
     budget = float(settings.RECALL_LIVED_MEMORY_TIMEOUT_SEC) + LIVED_TIMEOUT_GRACE_SEC
     if remaining_s is not None:
         budget = min(budget, max(0.0, remaining_s))
+    asked_at = time.perf_counter()
     try:
         if budget <= 0 and not lived_task.done():
             raise asyncio.TimeoutError
-        lived = await asyncio.wait_for(asyncio.shield(lived_task), timeout=max(budget, 0.001))
+        lived = await _lived_result(lived_task, max(budget, 0.001))
     except asyncio.TimeoutError:
         lived_task.cancel()
         logger.warning("lived_memory_timeout corr_id=%s budget_s=%.2f", corr_id, budget)
@@ -283,15 +323,12 @@ async def _add_lived_memories(
         for c in lived.chosen
     ]
     # The threads that fit, below the memories. A memory of a thread found here is shown under it, once.
-    threads, threads_rendered, memories = getattr(lived, "threads", None), "", lived
+    threads, threads_rendered, memories = await _threads_of(lived_task, outer, budget - (time.perf_counter() - asked_at)), "", lived
     if threads is not None:
         debug["threads"], threads_rendered = threads.debug, threads.rendered
         below = {line for lines in threads.under.values() for line in lines}
         if below:
             memories = replace(lived, lines=[x for x in lived.lines if x not in below], quiet_empty=True)
-    elif outer and _lived_threads is not None:
-        from .lived_threads import NOT_LOOKED as threads_rendered
-        debug["threads"] = {"outcome": "no_time"}
     rendered = "\n\n".join(x for x in (memories.rendered, threads_rendered) if x)  # a degraded search that found nothing still says so (#3573)
     if rendered:
         bundle.rendered = (bundle.rendered + "\n\n" + rendered).strip() if bundle.rendered else rendered

@@ -337,6 +337,20 @@ def cut_pairs(moves: Iterable[ThreadMoveV1]) -> list[CutPair]:
     return out
 
 
+def says_both(text: str, pair: CutPair) -> bool:
+    """Whether the words name something of each of the two parts that Orion took apart."""
+    from orion.memory.threads.keeper import _words      # here, because the keeper reads this module
+
+    here, a, b = _words(text), _words(pair[0].quote), _words(pair[1].quote)
+    return bool(here & (a - b)) and bool(here & (b - a))
+
+
+def _says_a_part(text: str, pair: CutPair) -> bool:
+    from orion.memory.threads.keeper import _words
+
+    return bool(_words(text) & (_words(pair[0].quote) | _words(pair[1].quote)))
+
+
 def cut_cause_in(story: Sequence[StorySentenceV1], prose: Sequence[str], cuts: Iterable[CutPair], by_id: Mapping[UUID, ThreadMoveV1], turn_ids: Iterable[str]
                  ) -> Optional[str]:
     """Why this telling still says a cause that Orion cut, or nothing. ``prose`` is the title and the gist: they name no message, so
@@ -349,7 +363,12 @@ def cut_cause_in(story: Sequence[StorySentenceV1], prose: Sequence[str], cuts: I
         for a, b in cuts:
             if ends and (a.is_in(ends[0]) and b.is_in(ends[1]) or b.is_in(ends[0]) and a.is_in(ends[1])):
                 return "a_cut_cause_came_back"
-            if not ends and cause_words(sentence.text) and {(a.turn_id, a.side), (b.turn_id, b.side)} <= cited:
+            if not cause_words(sentence.text):
+                continue
+            # Another pair can be named for the same words, or only one of the two messages. So the words are read too.
+            rests_on = {(p.turn_id, p.side) for p in (a, b)} & cited
+            another = all(e is not None for e in ends) and bool(ends) and sentence.cause.quote is not None
+            if says_both(sentence.text, (a, b)) or not another and (len(rests_on) == len({(p.turn_id, p.side) for p in (a, b)}) or rests_on and _says_a_part(sentence.text, (a, b))):
                 return "a_cut_cause_came_back"
     return "a_cause_in_the_gist_after_a_cut" if cuts and any(cause_words(t) for t in prose) else None
 

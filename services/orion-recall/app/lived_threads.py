@@ -36,10 +36,12 @@ MAX_THREADS = 2
 RERANK_AT_MOST = 8
 STILL_TALKING = timedelta(hours=3)      # the conversation itself holds these
 LEAST_SEC = 0.4
+READ_SEC = 15.0
+EMBED_AGAIN_SEC = 60.0
 SHARED_WORDS = 2                        # with no reranker, a thread needs this many of the message's words
 MARK_SQL = "SELECT (SELECT max(seq) FROM chat_thread_move) AS seq, (SELECT count(*) FROM chat_thread_telling) AS told"
 TELLINGS_SQL = f"SELECT {', '.join(columns(ThreadTellingV1))} FROM chat_thread_telling ORDER BY thread_id, version"
-EVIDENCE_SQL = "SELECT memory_id::text AS memory_id, source_id FROM episode_memory_evidence WHERE memory_id::text = ANY($1::text[])"
+EVIDENCE_SQL = "SELECT memory_id::text AS memory_id, source_id FROM episode_memory_evidence WHERE memory_id = ANY($1::uuid[])"
 NOT_LOOKED = "[The subjects you followed with Juniper before could not be looked through this turn. That is not proof there is none.]"
 BY_WORDS = "[Found by exact words only this turn, so these may fit loosely]"
 
@@ -69,7 +71,7 @@ class FoundThreads:
 
     def items(self) -> list[dict[str, Any]]:
         return [{"id": one.ref, "source": SOURCE, "source_ref": form, "score": round(self.fits.get(one.state.thread_id, 0.0), 4), "ts": one.state.last_touched.timestamp(),
-                 "title": one.title, "snippet": text[:320], "tags": [SOURCE, form] + (["degraded"] if self.by_words else [])} for one, text, form in self.cards]
+                 "title": one.title, "snippet": text[:320], "tags": [SOURCE, form] + (["in_doubt"] if one.in_doubt else []) + (["degraded"] if self.by_words else [])} for one, text, form in self.cards]
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
@@ -84,47 +86,75 @@ class LivedThreads:
         self.embed_url, self.rerank_url = embed_url, rerank_url
         self._embed, self._rerank = embed or self._embed_http, rerank or self._rerank_http
         self._mark: Optional[tuple] = None
-        self._all: list[Known] = []
-        self._bm25 = BM25([])
+        self._view: tuple[list[Known], BM25] = ([], BM25([]))      # changed whole, so a turn never mixes two readings
         self._vectors: dict[str, Sequence[float]] = {}
-        self._first: Optional[asyncio.Future] = None
-        self._warm: Optional[asyncio.Future] = None
+        self._embed_again_at = 0.0
+        self._embedding: Optional[asyncio.Future] = None
         self._lock = asyncio.Lock()
+        self._next: Optional[asyncio.Future] = None        # a reading that has not begun
+        self._tasks: set[asyncio.Future] = set()
+
+    def _run(self, work: Awaitable[Any]) -> asyncio.Future:
+        task = asyncio.ensure_future(work)
+        self._tasks.add(task)
+        task.add_done_callback(lambda t: (self._tasks.discard(t), t.cancelled() or t.exception()))
+        return task
 
     # --- reading -------------------------------------------------------------------------------
 
-    async def _load(self) -> None:
-        async with self._lock:
-            async with self.pool.acquire() as conn:
-                row = await conn.fetchrow(MARK_SQL)
-                mark = (row["seq"], row["told"])
-                if mark == self._mark:
-                    return
-                moves = [from_row(ThreadMoveV1, r) for r in await conn.fetch(SELECT_MOVES_SQL)]
-                threads = [from_row(ChatThreadV1, r) for r in await conn.fetch(SELECT_THREADS_SQL)]
-                tellings: dict[UUID, list[ThreadTellingV1]] = {}
-                for r in await conn.fetch(TELLINGS_SQL):
-                    tellings.setdefault(r["thread_id"], []).append(from_row(ThreadTellingV1, r))
-            now = self._clock()
-            every, bm25 = await asyncio.to_thread(lambda: (k := known(threads, moves, tellings, now), BM25([x.words for x in k])))
-            self._all, self._bm25, self._mark = every, bm25, mark
-        if self._warm is None or self._warm.done():
-            self._warm = asyncio.ensure_future(self._embed_all(list(every)))
+    async def _load(self) -> tuple[list[Known], BM25]:
+        """The threads as they are now. The reading goes on when the turn that asked for it has no more time, so the next one has it.
+        A reading that already began may have missed a fix, so this turn waits for one that begins after it came."""
+        if self._next is None:
+            self._next = self._run(self._read())
+        await asyncio.shield(self._next)
+        self._embed_missing()
+        return self._view
 
-    async def _embed_all(self, every: list[Known]) -> None:
-        """Off the turn: the vectors that are missing. Until one is there, that thread is found by its words."""
-        keys = {_key(k.words): k.words for k in every}
+    async def _read(self) -> None:
+        async with self._lock:
+            self._next = None
+            await asyncio.wait_for(self._read_now(), timeout=READ_SEC)
+
+    async def _read_now(self) -> None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(MARK_SQL)
+            mark = (row["seq"], row["told"])
+            if mark == self._mark:
+                return
+            moves, threads, told = [await conn.fetch(q) for q in (SELECT_MOVES_SQL, SELECT_THREADS_SQL, TELLINGS_SQL)]
+        now = self._clock()
+
+        def build() -> tuple[list[Known], BM25]:
+            tellings: dict[UUID, list[ThreadTellingV1]] = {}
+            for r in told:
+                tellings.setdefault(r["thread_id"], []).append(from_row(ThreadTellingV1, r))
+            every = known([from_row(ChatThreadV1, r) for r in threads], [from_row(ThreadMoveV1, r) for r in moves], tellings, now)
+            return every, BM25([k.words for k in every])
+
+        self._view = await asyncio.to_thread(build)
+        self._mark = mark
+
+    def _embed_missing(self) -> None:
+        """Off the turn. Until a vector is there, its thread is found by its words."""
+        keys = {_key(k.words): k.words for k in self._view[0]}
+        if len(keys) == len(self._vectors) and keys.keys() == self._vectors.keys() or self._embedding or time.monotonic() < self._embed_again_at:
+            return
         self._vectors = {k: v for k, v in self._vectors.items() if k in keys}
+        self._embedding = self._run(self._embed_all({k: w for k, w in keys.items() if k not in self._vectors}))
+
+    async def _embed_all(self, missing: dict[str, str]) -> None:
         try:
-            for key, words in keys.items():
-                if key not in self._vectors:
-                    self._vectors[key] = await self._embed(words[:2000], 10.0)
-        except Exception as exc:  # noqa: BLE001 -- words still work, and the next new move tries again
+            for key, words in missing.items():
+                self._vectors[key] = await self._embed(words[:2000], 10.0)
+        except Exception as exc:  # noqa: BLE001 -- words still work, and it is tried again after a while
             logger.warning("lived_threads_embed_failed error=%s", type(exc).__name__)
-            self._mark = None
+            self._embed_again_at = time.monotonic() + EMBED_AGAIN_SEC
+        finally:
+            self._embedding = None
 
     def start(self) -> None:
-        self._first = asyncio.ensure_future(self._warm_up())
+        self._run(self._warm_up())
 
     async def _warm_up(self) -> None:
         """At the start of the service, so the first turn does not wait for it."""
@@ -134,9 +164,8 @@ class LivedThreads:
             logger.warning("lived_threads_warm_failed error=%s: %s", type(exc).__name__, str(exc)[:200])
 
     def close(self) -> None:
-        for task in (self._first, self._warm):
-            if task is not None:
-                task.cancel()
+        for task in list(self._tasks):
+            task.cancel()
 
     async def _embed_http(self, text: str, timeout: float) -> Sequence[float]:
         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -176,24 +205,25 @@ class LivedThreads:
         return out
 
     async def _find(self, query: str, lived: LivedRecall, out: FoundThreads, deadline: float) -> None:
-        await self._load()
+        all_known, bm25 = await self._load()
         now = self._clock()
-        every = [(i, k) for i, k in enumerate(self._all) if now - k.state.last_touched >= STILL_TALKING]
+        every = [(i, k) for i, k in enumerate(all_known) if now - k.state.last_touched >= STILL_TALKING]
         if not every:
             return
         searches = [query, *((lived.debug.get("rewrite") or {}).get("queries") or [])]
         tokens = list(dict.fromkeys(t for s in searches for t in tokenize(s)))
-        scores = self._bm25.scores(tokens, {t: NAME_WEIGHT for t in name_tokens(query)})
+        scores = bm25.scores(tokens, {t: NAME_WEIGHT for t in name_tokens(query)})
         words = sorted(((str(i), scores[i]) for i, _ in every if scores[i] > 0), key=lambda x: -x[1])[:RERANK_AT_MOST]
         meaning: list[tuple[str, float]] = []
         try:
             vector = await self._embed(rerank_query(query, searches[1:]), max(0.05, min(1.0, deadline - time.perf_counter())))
-            near = [(str(i), _cosine(vector, v)) for i, k in every if (v := self._vectors.get(_key(k.words))) is not None]
+            have = dict(self._vectors)
+            near = await asyncio.to_thread(lambda: [(str(i), _cosine(vector, v)) for i, k in every if (v := have.get(_key(k.words))) is not None])
             meaning = sorted(near, key=lambda x: -x[1])[:RERANK_AT_MOST]
         except Exception as exc:  # noqa: BLE001 -- the words are still there
             out.debug["embed_error"] = type(exc).__name__
         merged = rrf([words, meaning])
-        picked = [self._all[int(i)] for i in sorted(merged, key=lambda i: -merged[i])][:RERANK_AT_MOST]
+        picked = [all_known[int(i)] for i in sorted(merged, key=lambda i: -merged[i])][:RERANK_AT_MOST]
         if not picked:
             return
         try:
@@ -212,11 +242,11 @@ class LivedThreads:
     async def _put_memories_under(self, lived: LivedRecall, out: FoundThreads) -> None:
         """A memory that quotes a message of a thread found here is shown under that thread, once. The memories themselves do not change."""
         ids = {s.rec.record_id: n for n, s in enumerate(lived.chosen) if s.rec.kind == "episode_memory"}
-        if not out.cards or not ids or len(lived.lines) != len(lived.chosen):
+        if not out.cards or not ids or lived.degraded or len(lived.lines) != len(lived.chosen):      # a degraded search keeps its own warning over its lines
             return
         try:
             async with self.pool.acquire() as conn:
-                rows = await conn.fetch(EVIDENCE_SQL, list(ids))
+                rows = await conn.fetch(EVIDENCE_SQL, [UUID(i) for i in ids])
         except Exception as exc:  # noqa: BLE001 -- then they stay in their own list
             out.debug["evidence_error"] = type(exc).__name__
             return

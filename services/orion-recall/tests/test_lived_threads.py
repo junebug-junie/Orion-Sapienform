@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -36,7 +37,7 @@ class Pool:
         self.threads = [thread(n, f"The {n}", WHEN) for n in names]
         self.moves = [move("opens", n, WHEN, n, words[n], seq=i + 1) for i, n in enumerate(names)]
         self.tellings = [telling(n, f"Juniper said {words[n]}.") for n in names]
-        self.evidence, self.down, self.reads = [], False, 0
+        self.evidence, self.down, self.reads, self.slow = [], False, 0, 0.0
 
     def acquire(self):
         return self
@@ -50,11 +51,12 @@ class Pool:
         return False
 
     async def fetchrow(self, sql):
+        await asyncio.sleep(self.slow)
         return {"seq": max((m.seq for m in self.moves), default=None), "told": len(self.tellings)}
 
     async def fetch(self, sql, *args):
         if "episode_memory_evidence" in sql:
-            return [r for r in self.evidence if r["memory_id"] in args[0]]
+            return [r for r in self.evidence if r["memory_id"] in [str(i) for i in args[0]]]
         if "FROM chat_thread_move" in sql:
             self.reads += 1
             return [{**params(m), "seq": m.seq} for m in self.moves]
@@ -74,8 +76,8 @@ def reader(pool, *, rerank=None, embed=None, clock=lambda: NOW):
 def find(threads, query="how is the dog and its back leg", lived=None, seconds=2.0):
     async def run():
         await threads._warm_up()
-        if threads._warm is not None:
-            await threads._warm      # the vectors are made off the turn
+        if threads._embedding is not None:
+            await threads._embedding      # the vectors are made off the turn
         return await threads.find(query, lived or LivedRecall(), seconds)
 
     return asyncio.run(run())
@@ -151,6 +153,65 @@ def test_the_order_is_the_fit_and_not_how_vivid_it_is_or_how_often_it_came_back(
     assert [one.state.thread_id for one, _, _ in find(reader(pool, rerank=dog_first)).cards] == [tid("dog"), tid("bread")]
 
 
+def test_a_reading_that_outlasts_one_turn_is_there_for_the_next():
+    pool = Pool()
+    pool.slow = 0.7
+    threads = reader(pool)
+
+    async def run():
+        first = await threads.find("how is the dog and its back leg", LivedRecall(), 0.5)
+        await asyncio.sleep(0.4)
+        pool.slow = 0.0
+        return first, await threads.find("how is the dog and its back leg", LivedRecall(), 0.5)
+
+    first, second = asyncio.run(run())
+    assert first.outcome == "no_time" and second.outcome == "found" and pool.reads == 1
+
+
+def test_two_turns_at_once_never_mix_two_readings():
+    pool = Pool()
+
+    async def slow_flat(text, timeout):
+        await asyncio.sleep(0.1)
+        return [1.0, 0.0]
+
+    threads = reader(pool, embed=slow_flat)
+
+    async def run():
+        await threads._load()
+        one = asyncio.ensure_future(threads.find("how is the dog and its back leg", LivedRecall(), 2))
+        await asyncio.sleep(0.03)
+        pool.moves = [move("opens", "garden", WHEN, "garden", "the garden gate squeaks in the wind", seq=9)]
+        await threads._load()
+        return await one
+
+    got = asyncio.run(run())
+    assert got.outcome == "found" and [k.state.thread_id for k, _, _ in got.cards] == [tid("dog")]
+
+
+def test_with_the_embedder_down_nothing_is_read_again():
+    async def down(text, timeout):
+        raise ConnectionError
+
+    pool = Pool()
+    threads = reader(pool, embed=down)
+
+    async def run():
+        for _ in range(4):
+            await threads.find("how is the dog and its back leg", LivedRecall(), 2)
+
+    asyncio.run(run())
+    assert pool.reads == 1
+
+
+def test_a_doubt_is_in_what_other_services_read_too():
+    pool = Pool(("dog",))
+    pool.moves.append(move("doubts", "dog", WHEN + timedelta(minutes=5), "c", "I am not sure that is right", seq=5))
+    pool.tellings = [telling("dog", "Juniper said the dog limps on the back left leg. " * 12)]
+    [item] = find(reader(pool)).items()
+    assert "Juniper doubted this" in item["snippet"] and "in_doubt" in item["tags"]
+
+
 # --- in the prompt -----------------------------------------------------------------------------
 
 
@@ -189,6 +250,27 @@ def test_the_memories_are_the_same_with_threads_and_without(monkeypatch):
     off, d2, _ = asyncio.run(_add(monkeypatch, None, memory(False)))
     assert on.rendered.startswith(off.rendered) and d1["injected"] == d2["injected"] and "threads" not in d2
     assert [i for i in on.items if i.source == "lived_memory"] == off.items
+
+
+def test_threads_that_hold_everything_up_cost_no_memory(monkeypatch):
+    class Heavy:
+        async def find(self, query, lived, seconds):
+            time.sleep(0.6)
+            await asyncio.sleep(5)
+
+    async def run():
+        class Memories:
+            async def recall(self, query, **kw):
+                return memory(False)
+
+        monkeypatch.setattr(worker, "_lived_memory", Memories())
+        monkeypatch.setattr(worker, "_lived_threads", Heavy())
+        bundle = MemoryBundleV1(rendered="", items=[], stats=MemoryBundleStatsV1())
+        task = worker._start_lived_recall("how is the dog", budget_s=0.5)
+        return bundle, await worker._add_lived_memories(bundle, lived_task=task, remaining_s=0.5, corr_id="c")
+
+    bundle, (debug, count, timed_out) = asyncio.run(run())
+    assert (count, timed_out, debug["threads"]["outcome"]) == (1, False, "no_time") and "The dog hurt its leg." in bundle.rendered and NOT_LOOKED in bundle.rendered
 
 
 def test_when_the_whole_search_runs_out_of_time_the_prompt_says_the_threads_were_not_looked_through(monkeypatch):

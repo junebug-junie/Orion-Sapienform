@@ -231,6 +231,24 @@ def test_a_missed_day_is_read_first_the_next_night():
     with_tables(body)
 
 
+def test_every_day_that_did_not_run_has_a_row_and_an_old_day_waits_for_the_keeper_too():
+    async def body(pool):
+        sent = []
+        await seed(pool, turns=TURNS[:1])
+        away = await clock(pool, NIGHT + timedelta(days=9, hours=8), sent).tick_once()      # the service was down for nine nights
+        got = await rows(pool, "SELECT day, outcome FROM chat_thread_night ORDER BY day")
+        assert away.decision == "wrote_not_run" and [r["day"] for r in got] == [DAY + timedelta(days=n) for n in range(10)] and {r["outcome"] for r in got} == {"not_run"}
+        await rows(pool, "DELETE FROM chat_thread_night RETURNING 1")
+        await rows(pool, "INSERT INTO dream_day VALUES (%s) RETURNING 1", (LATER,))
+        next_night = await clock(pool, NIGHT + timedelta(days=1), sent).tick_once()
+        assert next_night.decision == "submitted" and sent[0].brief.day == LATER      # DAY still waits: one of its turns is not kept yet
+        by_hand = await clock(pool, NIGHT + timedelta(days=1), []).submit_for(DAY)
+        assert by_hand.decision == "in_flight"
+        await end_run(pool, sent[0].run_id, "completed")
+        assert "1 of the day's turns" in (await clock(pool, NIGHT + timedelta(days=1), []).submit_for(DAY)).why
+    with_tables(body)
+
+
 def test_by_hand_any_hour_but_not_twice_and_not_an_old_day():
     async def body(pool):
         sent, noon = [], NIGHT + timedelta(hours=10)
@@ -260,5 +278,6 @@ def test_the_threads_refused_last_night_go_last():
         for day, name in ((DAY, "dog"), (LATER, "bread")):
             await store.save(pool, night=ThreadNightV1(day=day, outcome="done", prompt_version="p", latency_ms=0, finished_at=NIGHT + timedelta(days=(day - DAY).days),
                                                        refused=[DroppedV1(reason="not_told:no_story", offered={"thread_id": str(tid(name))}), DroppedV1(reason="unknown_thread", offered={"x": 1})]))
-        assert await store.refused_before(pool, date(2026, 3, 4)) == [tid("bread")]
+        await store.save(pool, night=ThreadNightV1(day=date(2026, 3, 4), outcome="not_run", prompt_version="p", latency_ms=0, finished_at=NIGHT + timedelta(days=2)))
+        assert await store.refused_before(pool, date(2026, 3, 5)) == [tid("bread")]      # a night that did not run forgets nothing
     with_tables(body)

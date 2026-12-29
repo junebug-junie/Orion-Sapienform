@@ -3,10 +3,11 @@
 Every POLL_SEC, between CHAT_THREADS_NIGHT_START_HOUR_LOCAL and CHAT_THREADS_NIGHT_END_HOUR_LOCAL (01:00-05:00):
 
 1. The oldest day of the last week that has no finished night comes first. An older day was missed, and is read now.
-2. The day just over waits for two things: the keeper is through with it, and the day dream has had its turn.
+2. A day waits until the keeper is through with it: a night that ran first would keep the same words under other threads. The day
+   just over also waits until the day dream has had its turn.
 3. One run at a time, and two a night for one day.
 
-After the end of the hours, a day with no row gets one that says ``not_run``, and why. So a night that did not happen shows in the
+After the end of the hours, each day with no row gets one that says ``not_run``, and why. So a night that did not happen shows in the
 table, and not only in a log. ``GET /health`` shows the last decision and the days still owed.
 """
 
@@ -95,11 +96,12 @@ class ThreadNightTicker:
             result.decision, result.why = "not_begun", "the keeper has read no turn yet"
             return
         newest, first = night - timedelta(days=1), max(store.local_day(began), night - timedelta(days=DAYS_BACK))
-        rows = await store.nights(self.pool, first)
+        rows = await store.nights(self.pool, store.local_day(began))
         owed = [d for n in range((newest - first).days + 1) if rows.get(d := first + timedelta(days=n)) not in store.NIGHT_DONE]
         result.owed_days = [d.isoformat() for d in owed]
         if now >= end:
-            await self._say_not_run(newest, newest in rows or newest < first, now, result)
+            days = (newest - store.local_day(began)).days + 1
+            await self._say_not_run([d for n in range(days) if (d := newest - timedelta(days=n)) not in rows], now, result)
             return
         if now < start:
             result.decision = "outside_hours"
@@ -121,7 +123,7 @@ class ThreadNightTicker:
             if tonight and now - max(r["updated_at"] for r in tonight) < RETRY_AFTER:
                 result.decision, result.why = "waiting", self._keep(day, "the last run failed a short time ago")
                 continue
-            why = await self._not_ready(day, now, began) if day == newest else None
+            why = await self._not_ready(day, now, began, dream=day == newest)
             if why:
                 result.decision, result.why = "waiting", self._keep(day, why)
                 continue
@@ -143,11 +145,11 @@ class ThreadNightTicker:
         async with self.pool.connection() as conn:
             return [dict(r) for r in await (await conn.execute(RUNS_SQL, (prefix + "%",))).fetchall()]
 
-    async def _not_ready(self, day: date, now: datetime, began: datetime) -> Optional[str]:
+    async def _not_ready(self, day: date, now: datetime, began: datetime, *, dream: bool = True) -> Optional[str]:
         behind = await store.not_kept_yet(self.pool, day, began)
         if behind:
             return f"the keeper had not read {behind} of the day's turns"
-        if not getattr(self.settings, "dream_day_enabled", True):
+        if not dream or not getattr(self.settings, "dream_day_enabled", True):
             return None
         async with self.pool.connection() as conn:
             row = dict(await (await conn.execute(DREAM_SQL, (day, f"dream-day-{day.isoformat()}%"))).fetchone())
@@ -171,23 +173,24 @@ class ThreadNightTicker:
         result.decision = "submitted"
         logger.info("thread_night_submitted %s", json.dumps(result.as_dict()))
 
-    async def _say_not_run(self, day: date, has_row: bool, now: datetime, result: TickResult) -> None:
-        result.day = day.isoformat()
-        if has_row:
-            result.decision = "outside_hours"
-            return
-        runs = await self._runs(base_run_id(day))
-        if any(r["terminal"] is None for r in runs):
-            result.decision = "in_flight"
-            return
-        ended = f"its last run ended as {max(runs, key=lambda r: r['updated_at'])['terminal']}, with no row" if runs else None
-        result.why = ended or self.waited_for.get(day) or "no run was started in its hours"
-        result.decision = "wrote_not_run"
-        if result.dry_run:
-            return
-        logger.error("thread_night_not_run day=%s why=%s", day, result.why)
-        await store.save(self.pool, night=ThreadNightV1(day=day, outcome="not_run", refused=[DroppedV1(reason=result.why)], prompt_version=prompt_version(LOOK_PROMPT), latency_ms=0,
-                                                        finished_at=now))
+    async def _say_not_run(self, days: list[date], now: datetime, result: TickResult) -> None:
+        """One row for each day that has none, also one from before the last week: a service that was down for long still shows it."""
+        result.decision = "outside_hours"
+        runs = await self._runs(THREAD_NIGHT_RUN_PREFIX) if days else []
+        for day in days:
+            mine = [r for r in runs if r["run_id"].startswith(base_run_id(day))]
+            if any(r["terminal"] is None for r in mine):
+                result.decision, result.day = "in_flight", day.isoformat()
+                continue
+            ended = f"its last run ended as {max(mine, key=lambda r: r['updated_at'])['terminal']}, with no row" if mine else None
+            why = ended or self.waited_for.get(day) or "no run was started in its hours"
+            if result.decision == "outside_hours":
+                result.decision, result.day, result.why = "wrote_not_run", day.isoformat(), why
+            if result.dry_run:
+                continue
+            logger.error("thread_night_not_run day=%s why=%s", day, why)
+            await store.save(self.pool, night=ThreadNightV1(day=day, outcome="not_run", refused=[DroppedV1(reason=why)], prompt_version=prompt_version(LOOK_PROMPT), latency_ms=0,
+                                                            finished_at=now))
 
     async def submit_for(self, day: date, *, dry_run: bool = False) -> TickResult:
         """By hand, at any hour, for a day of the last week that has no finished night."""
@@ -204,6 +207,10 @@ class ThreadNightTicker:
             runs = await self._runs(THREAD_NIGHT_RUN_PREFIX)
             if any(r["terminal"] is None for r in runs):
                 result.decision = "in_flight"
+                return result
+            began = await store.began(self.pool)
+            if began is None or (behind := await store.not_kept_yet(self.pool, day, began)):
+                result.decision, result.why = ("not_begun", None) if began is None else ("waiting", f"the keeper had not read {behind} of the day's turns")
                 return result
             await self._submit(day, [r for r in runs if r["run_id"].startswith(base_run_id(day))], now, result, start_by=None, deadline=now + FORCED_DEADLINE)
             return result

@@ -74,7 +74,7 @@ from app.integration_measure_graph import (
 from app.integration_measure_store import store_measure
 from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
 from app.expecting_step import ExpectingDeps, expecting_started
-from app.thread_night_graph import ThreadNightDeps, build_thread_night_graph, finish_detail as thread_night_finish_detail
+from app.thread_night_graph import GRACE_SEC as THREAD_NIGHT_GRACE_SEC, ThreadNightDeps, build_thread_night_graph, finish_detail as thread_night_finish_detail, time_is_up
 from orion.schemas.chat_thread_night import THREAD_NIGHT_WORKFLOW
 from app.understanding_graph import UnderstandingDeps, build_understanding_graph, finish_detail as understanding_finish_detail
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
@@ -531,6 +531,8 @@ class AdmissionRuntime:
         """A dream.carry run past its deadline: the graph routes it to finish (partial), so the driver
         must wake it rather than wait on the pool or fail it. The same for an understanding run that waits
         for a seat to guess with: its picture is stored, and it ends as completed without guesses."""
+        if workflow == THREAD_NIGHT_WORKFLOW:      # it saves what it has, and its row
+            return bool(state.get("brief")) and time_is_up(state, self.now()) is not None
         deadline = (state.get("admission") or {}).get("deadline_at")
         return (workflow == DREAM_CARRY_WORKFLOW or self._guessing(workflow, state)) and bool(deadline) and self.now() >= datetime.fromisoformat(deadline)
 
@@ -548,6 +550,8 @@ class AdmissionRuntime:
         at = datetime.fromisoformat(deadline)
         if workflow == DREAM_CARRY_WORKFLOW:
             at += timedelta(seconds=self._carry_grace_sec() + float(self.settings.retry_max_sec))
+        if workflow == THREAD_NIGHT_WORKFLOW:      # the graph ends itself first (time_is_up), and writes its row
+            at += timedelta(seconds=THREAD_NIGHT_GRACE_SEC + float(self.settings.retry_max_sec))
         return at
 
     def _graph_for(self, workflow: str | None):

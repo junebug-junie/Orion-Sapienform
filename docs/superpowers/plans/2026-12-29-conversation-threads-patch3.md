@@ -56,11 +56,14 @@
 
 ## The rules, exactly
 
-- **Due:** a thread with a talk move, an `again`, or one of Orion's fixes, made after its newest telling. At least one must be from before the end of the day looked back over. Doubts, `stands` and `changed` do not make it due.
+- **Due:** a thread with a talk move, an `again`, or one of Orion's fixes, made after its newest telling. At least one must be from before the end of the day looked back over. Doubts, `stands` and `changed` do not make it due. A telling that no longer holds makes its thread due too, whatever took it away.
 - **Order:** left over from an earlier day first, then threads that came back with the oldest return first, then the rest. 12 threads and 30 minutes. The rest are counted in `waiting`.
 - **Why now:** `first`, else `corrected` when Orion fixed it since, else `orion_asked` when there is an `again` since, else `came_back`.
 - **Vivid:** 7 days after it was last touched, doubled for each return, at most 365.
 - **Current:** the newest telling is not current after a later fix, or when it holds a cause that is now cut. Recall then gives the moves that are left.
+- **Titles:** the keeper's title is never edited, so whoever shows one asks `retell.title_of`, which leaves out a title that says a cut cause.
+- **Time:** a night that is late, or that lost its seat for good, counts what is due, saves what it has and writes its row.
+- **The second look** is shown the threads the day touched, and at most 40 in all.
 - **Changed while it was told:** a thread with a new move between the read and the save is not saved. It waits. What the second look found is saved all the same: it is dated from what was read, so a later fix of Orion's holds over it.
 
 ## Pull request

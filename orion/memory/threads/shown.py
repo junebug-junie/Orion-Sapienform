@@ -14,7 +14,7 @@ from uuid import UUID
 from orion.memory.threads.checks import cut_pairs
 from orion.memory.threads.fold import ThreadState, fold
 from orion.memory.threads.keeper import TZ
-from orion.memory.threads.retell import current, is_vivid
+from orion.memory.threads.retell import current, fixes_by_thread, is_vivid, title_of
 from orion.schemas.chat_thread import TALK_KINDS, ChatThreadV1, ThreadMoveV1, ThreadTellingV1
 
 HEADER = "[Subjects you followed with Juniper before -- your own telling of each. That one comes to mind easily does not make it more true]"
@@ -36,6 +36,10 @@ class Known:
         return frozenset(m.turn_id for m in self.state.moves if m.turn_id)
 
     @property
+    def in_doubt(self) -> bool:
+        return bool(_doubt(self))
+
+    @property
     def ref(self) -> str:
         return f"chat_thread:{self.state.thread_id}" + (f":v{self.telling.version}" if self.telling else "")
 
@@ -47,15 +51,16 @@ def _left(state: ThreadState) -> list[ThreadMoveV1]:
 def known(threads: Sequence[ChatThreadV1], moves: Sequence[ThreadMoveV1], tellings: Mapping[UUID, Sequence[ThreadTellingV1]], now: datetime) -> list[Known]:
     """Every thread that was told once and that Orion did not let go."""
     cuts, by_id, out = cut_pairs(moves), {m.move_id: m for m in moves}, []
+    fixes = fixes_by_thread(moves, by_id)
     for state in fold(moves, now, threads).values():
-        got = current(state, tellings, moves, cuts=cuts, by_id=by_id)
+        got = current(state, tellings, moves, cuts=cuts, by_id=by_id, fixes=fixes)
         if state.standing == "not_kept" or not (got.telling or got.revised):
             continue
         if got.telling:
             words = " ".join([got.telling.title, got.telling.gist, *(s.text for s in got.telling.story)])
         else:
-            words = " ".join([state.title, *(str(m.quote) for m in _left(state))])
-        out.append(Known(state, got.telling.title if got.telling else state.title, got.telling, words))
+            words = " ".join([title_of(state, cuts), *(str(m.quote) for m in _left(state))])
+        out.append(Known(state, got.telling.title if got.telling else title_of(state, cuts), got.telling, words))
     return out
 
 
@@ -78,6 +83,8 @@ def _doubt(one: Known) -> str:
         why.append("you put something right since, and it is not told again yet")
     elif any(s.basis == "orion_reading" for s in one.telling.story):
         why.append("a part is only your own reading")
+    if one.state.stood and not one.state.in_doubt and any(m.kind == "doubts" and m.made_by != "night" and m.side == "juniper" for m in one.state.moves):
+        why.append("Juniper doubted this, and you stood by it")
     return f"In doubt: {'; '.join(why)}." if why else ""
 
 
@@ -93,8 +100,9 @@ def card(one: Known, now: datetime, limit: int = MAX_CHARS) -> tuple[str, str]:
     dates = _date(s.opened_at) if _date(s.opened_at) == _date(s.last_touched) else f"{_date(s.opened_at)} to {_date(s.last_touched)}"
     settled = ", settled" if s.standing == "settled" else ""
     head = f'- "{_short(one.title, 60)}" ({dates}{settled}).'
+    head = " ".join(x for x in (head, _doubt(one)) if x)      # before the memory itself, so no reader that clips the text can lose it
     for most in (2, 1):      # a second open question gives way before the words of the memory do
-        tail = " ".join(x for x in (_doubt(one), _owed(s, most)) if x)
+        tail = _owed(s, most)
         room = limit - len(head) - len(tail) - 2
         if room >= LEAST_BODY:
             break

@@ -326,7 +326,6 @@ class LivedRecall:
     # search hit (``orion.dig know`` shows the below-bar ones that share words as weak matches).
     candidates: List[LivedRecord] = field(default_factory=list)
     lexical_scores: Dict[str, float] = field(default_factory=dict)
-    threads: Any = None  # app/lived_threads.py FoundThreads. None: recall by thread is off, or did not get its turn
 
     @property
     def degraded(self) -> bool:

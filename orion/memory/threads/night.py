@@ -6,7 +6,7 @@ a doubt, never a cut: only Orion takes something out. The telling starts from th
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Literal, Mapping, Optional, Sequence
 from uuid import UUID
@@ -14,7 +14,7 @@ from uuid import UUID
 from orion.memory.threads.checks import (
     Checked, CutPair, Person, Turn, Unreadable, cause_words, check_moves, check_telling, message_labels, move_labels, plain, read_answer)
 from orion.memory.threads.fold import TELLING_REF, ThreadState, counting, move_id_for
-from orion.memory.threads.keeper import PROMPTS, Ask, CallFailed, ask_labels, ask_view, clip, prompt_version, render, when
+from orion.memory.threads.keeper import PROMPTS, Ask, CallFailed, ask_labels, ask_view, by_need, clip, find_older, prompt_version, render, when
 from orion.schemas.chat_thread import FIX_KINDS, TALK_KINDS, ChatThreadV1, CheckedMoveV1, DroppedV1, ThreadMoveV1, ThreadTellingV1
 
 WhyNow = Literal["first", "came_back", "corrected", "orion_asked"]
@@ -23,6 +23,7 @@ TELL_PROMPT = PROMPTS / "chat_thread_tell.j2"
 PIECE_CHARS = 24_000
 MAX_PIECES = 6
 MAX_TOLD = 12
+LOOK_SHOWN = 40             # threads in one prompt of the second look: with every thread ever kept it would one day be too long to read
 NIGHT_TIMEOUT_SEC = 90.0
 LOOK_OPTIONS = {"temperature": 0.1, "max_tokens": 2500, "timeout_sec": NIGHT_TIMEOUT_SEC}
 TELL_OPTIONS = {"temperature": 0.2, "max_tokens": 1800, "timeout_sec": NIGHT_TIMEOUT_SEC}
@@ -80,6 +81,22 @@ def second_look(day_turns: Sequence[Turn], threads: Mapping[UUID, ThreadState], 
     return out
 
 
+def look_shown(part: Sequence[Turn], threads: Mapping[UUID, ThreadState]) -> list[ThreadState]:
+    """The threads this piece touched, every one. Then the open ones by need, then the older ones that share its words."""
+    here, live = {t.turn_id for t in part}, [s for s in threads.values() if s.standing != "not_kept"]
+    out = {s.thread_id: s for s in live if any(m.turn_id in here for m in s.moves)}
+    if len(live) > LOOK_SHOWN:
+        said = Turn("", "\n".join(t.juniper for t in part), "\n".join(t.orion for t in part), part[0].said_at) if part else None
+        rest = [*by_need(s for s in live if s.standing == "open")[:LOOK_SHOWN // 2], *(s for s, _ in find_older(said, live, {}))] if said else []
+    else:
+        rest = live
+    for s in rest:
+        if len(out) >= LOOK_SHOWN:
+            break
+        out.setdefault(s.thread_id, s)
+    return sorted(out.values(), key=lambda s: (s.opened_at, str(s.thread_id)))
+
+
 def look_at(part: list[Turn], threads: Mapping[UUID, ThreadState], ask: Ask, now: datetime, out: Looked) -> None:
     """One piece of the day, with one call. What was found is added to ``out``."""
     try:
@@ -94,7 +111,7 @@ def look_at(part: list[Turn], threads: Mapping[UUID, ThreadState], ask: Ask, now
 def _look_at(part: list[Turn], threads: Mapping[UUID, ThreadState], ask: Ask, now: datetime, out: Looked) -> None:
     messages = message_labels(part)
     label_of_turn = {t.turn_id: label for label, t in messages.items()}
-    shown = sorted((s for s in threads.values() if s.standing != "not_kept"), key=lambda s: (s.opened_at, str(s.thread_id)))
+    shown = look_shown(part, threads)
     labels = {f"t{n}": s.thread_id for n, s in enumerate(shown, start=1)}
     label_of = {v: k for k, v in labels.items()}
     asks = ask_labels(shown, label_of_turn)
@@ -213,12 +230,18 @@ def corrections_of(thread: ThreadState, moves: Iterable[ThreadMoveV1]) -> list[s
     def words(i: Optional[UUID]) -> str:
         return f'"{all_moves[i].quote}"' if i in all_moves and all_moves[i].quote else "that part"
 
-    mine = {thread.thread_id, *thread.joined}
+    mine, turns = {thread.thread_id, *thread.joined}, {m.turn_id for m in thread.moves}
+
+    def is_here(m: ThreadMoveV1) -> bool:
+        """In this thread, or a cause cut in another one between two messages that this one rests on too."""
+        ends = [all_moves.get(i) for i in (m.responds_to, m.other_move)] if m.kind == "cut_cause" else []
+        return m.thread_id in mine or len(ends) == 2 and all(e is not None and e.turn_id in turns for e in ends)
+
     said = {"cut": lambda m: f"{words(m.responds_to)} does not belong to this subject.",
             "cut_cause": lambda m: f"{words(m.responds_to)} did not cause {words(m.other_move)}. They are separate.",
             "stands": lambda m: "Orion looked again, and remembers it this way.", "split": lambda m: f"{words(m.responds_to)} is a subject of its own."}
     return [said[m.kind](m) + (f" Orion's reason: {m.because}" if m.because else "") for m in all_moves.values()
-            if m.move_id in counts and m.thread_id in mine and m.kind in said
+            if m.move_id in counts and m.kind in said and is_here(m)
             and not (m.kind == "cut" and m.responds_to in all_moves and all_moves[m.responds_to].kind not in TALK_KINDS)]      # taking back a fix is not news
 
 
@@ -226,6 +249,9 @@ def tell(thread: ThreadState, turns: Sequence[Turn], corrections: Sequence[str],
          run_id: Optional[str] = None, cuts: Sequence[CutPair] = (), why_now: Optional[WhyNow] = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> Told:
     """One thread, from its original messages. A telling that breaks a rule is refused whole, and waits for the next night.
     ``cuts`` is every cause Orion has cut. ``earlier`` also holds the tellings of the threads that were joined to this one."""
+    from orion.memory.threads.retell import title_of      # here, because retell reads this module
+
+    thread = replace(thread, title=title_of(thread, cuts))
     mine = {m.turn_id for m in thread.moves if m.turn_id}
     turns = [t for t in turns if t.turn_id in mine]
     messages, moves = message_labels(turns), move_labels(thread)

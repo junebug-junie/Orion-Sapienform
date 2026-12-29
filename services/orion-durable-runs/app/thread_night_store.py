@@ -20,7 +20,7 @@ _TEXT = f"SELECT {_META}, coalesce(prompt, '') AS prompt, coalesce(response, '')
 DAY_SQL = _TEXT + " WHERE created_at >= %s AND created_at < %s ORDER BY created_at, correlation_id"
 TURNS_SQL = _TEXT + " WHERE correlation_id = ANY(%s) ORDER BY created_at, correlation_id"
 TELLINGS_SQL = f"SELECT {', '.join(columns(ThreadTellingV1))} FROM chat_thread_telling ORDER BY thread_id, version"
-REFUSED_BEFORE_SQL = "SELECT refused FROM chat_thread_night WHERE day <> %s ORDER BY finished_at DESC LIMIT 1"
+REFUSED_BEFORE_SQL = "SELECT refused FROM chat_thread_night WHERE day <> %s AND outcome IN ('done', 'partly_read') ORDER BY finished_at DESC LIMIT 1"
 BEGAN_SQL = "SELECT min(coalesce(asked_at, finished_at)) AS at FROM chat_thread_keep"
 KEPT_SQL = "SELECT DISTINCT turn_id FROM chat_thread_keep WHERE outcome <> 'waiting' AND turn_id = ANY(%s)"
 # The same turns as DAY_SQL, with no word of them.

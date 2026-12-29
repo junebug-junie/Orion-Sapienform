@@ -1,50 +1,80 @@
-// Driver for tests/test_sim_quest_rank.py — the goal-ranking rule inside legalResults.
-// One shared open quest must pull goal-advancing results to the head of the already
-// affordable list, and change nothing else: no shared quest means the same results in
-// the same order, and a shared quest must never add, drop, reprice or re-effect a result.
-// The four lists below are read from one world (three tick days deep) so the only thing
-// that differs between noQuest and sharedQuest is the open quest itself.
-import { applyEvent, createState, legalResults, tick } from './core.ts';
-import type { Purpose, State } from './core.ts';
+// Driver for tests/test_sim_quest_rank.py — the goal ranking inside legalResults.
+// Prints lists only; the test works out the expected order by hand.
+import { applyEvent, createState, legalResults, sameLegalSet, tick } from './core.ts';
+import type { Condition, State } from './core.ts';
 import { SIM_CAST, SIM_SEED } from './seed.ts';
 
-const CAM = 'cam_lin', SOF = 'sofia_bell';
-const REV = `${SOF}|${CAM}`;
-// The notice quest4 injects on its A legs (FINDINGS-QUEST4.md): a trust goal between
-// the pair, seven days, neither participant can reach it by ticking.
-const TITLE = "Orion nails a notice to the diner board: before the deep cold, Sofia Bell has to be willing to trust Cam Lin with the town's count — a standing between them, not a word said at her.";
+const CAM = 'cam_lin', SOF = 'sofia_bell', NICO = 'nico_sable';
+const REV = `${SOF}|${CAM}`, FWD = `${CAM}|${SOF}`;
+const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
-const read = (s: State, purpose: Purpose) =>
-  legalResults(s, [CAM, SOF], purpose).map((r) => ({ id: r.id, effects: JSON.stringify(r.effects) }));
+const open = (s: State, goal: Condition[], participants = [CAM, SOF]): State => {
+  const r = applyEvent(s, {
+    source: 'orion', kind: 'notice_board', title: 'a notice', place: 'diner',
+    quest: { goal, participants, deadline_in_minutes: 7 * 1440 },
+  });
+  if (r.event.status !== 'quest_opened') throw new Error('no quest');
+  return r.state;
+};
+const list = (s: State) => legalResults(s, [CAM, SOF], 'quest_step');
+const ids = (s: State) => list(s).map((r) => r.id);
 
-// Tick three days so affordability reads a mid-run world (parts deliveries, wages).
-// Deterministic from SIM_SEED.
+// One small world where every ordinary result is affordable: Cam holds one part and six
+// cash, Sofia no parts and forty cash, the workshop four parts.
+const world = (over: (s: State) => void = () => {}): State => {
+  const s = createState(SIM_SEED, SIM_CAST);
+  s.stock[`${CAM}.parts`] = 1;
+  s.stock[`${CAM}.cash`] = 6;
+  s.stock[`${SOF}.cash`] = 40;
+  over(s);
+  return s;
+};
+const c = (kind: Condition['kind'], target: string, cmp: Condition['cmp'], value: Condition['value']): Condition =>
+  ({ kind, target, cmp, value });
+const trusts = (n: number) => (s: State) => { s.trust[REV] = n; };
+const fixable = (s: State) => { s.stock[`${SOF}.parts`] = 3; };
+
+const closed = open(world(), [c('trust', REV, '>=', 0.4)]);
+for (const q of Object.values(closed.quests)) q.status = 'succeeded';
+
+const cases: Record<string, string[]> = {
+  no_quest: ids(world()),
+  not_shared: ids(open(world(), [c('trust', REV, '>=', 0.4)], [CAM, NICO])),
+  quest_closed: ids(closed),
+  trust_up: ids(open(world(), [c('trust', REV, '>=', 0.4)])),
+  trust_up_strict_at_value: ids(open(world(trusts(0.4)), [c('trust', REV, '>', 0.4)])),
+  trust_already_holds: ids(open(world(trusts(0.5)), [c('trust', REV, '>=', 0.4)])),
+  trust_at_ceiling: ids(open(world((s) => { s.trust[FWD] = 1; }), [c('trust', FWD, '>=', 1.5)])),
+  trust_down: ids(open(world(trusts(0.5)), [c('trust', REV, '<=', 0.2)])),
+  stock_up: ids(open(world(), [c('stock', `${SOF}.cash`, '>=', 50)])),
+  stock_down: ids(open(world(), [c('stock', `${SOF}.cash`, '<', 39)])),
+  stock_equal: ids(open(world(), [c('stock', `${CAM}.cash`, '==', 4)])),
+  stock_equal_overshoot: ids(open(world(), [c('stock', `${CAM}.cash`, '==', 5)])),
+  stock_not_equal: ids(open(world(), [c('stock', `${CAM}.cash`, '!=', 6)])),
+  need_money: ids(open(world(), [c('need', `${CAM}.money`, '>=', 0.9)])),
+  fact_equal: ids(open(world(fixable), [c('fact', 'generator.fixed', '==', true)])),
+  fact_not_equal: ids(open(world(fixable), [c('fact', 'generator.fixed', '!=', false)])),
+  one_condition_left: ids(open(world(trusts(0.5)), [c('trust', REV, '>=', 0.4), c('trust', FWD, '>=', 0.4)])),
+  two_quests_agree: ids(open(open(world(), [c('trust', REV, '>=', 0.4)]), [c('trust', FWD, '>=', 0.4)])),
+  two_quests_clash: ids(open(open(world(), [c('trust', REV, '>=', 0.4)]), [c('stock', `${CAM}.cash`, '>=', 6)])),
+  two_quests_clash_other_order: ids(open(open(world(), [c('stock', `${CAM}.cash`, '>=', 6)]), [c('trust', REV, '>=', 0.4)])),
+};
+
+// A world three tick days deep, before and after the notice.
 let s = createState(SIM_SEED, SIM_CAST);
 for (let d = 1; d <= 3; d++) s = tick(s, 24 * 60).state;
-const noQuest = s;
-
-const inj = applyEvent(s, {
-  source: 'orion', kind: 'notice_board', title: TITLE, place: 'diner',
-  quest: {
-    goal: [{ kind: 'trust', target: REV, cmp: '>=', value: 0.4 }],
-    participants: [CAM, SOF],
-    deadline_in_minutes: 7 * 1440,
-    reward: [{ op: 'need_delta', target: `${CAM}.purpose`, value: 0.3 },
-      { op: 'need_delta', target: `${SOF}.purpose`, value: 0.3 }],
-    penalty: [{ op: 'need_delta', target: `${CAM}.purpose`, value: -0.2 },
-      { op: 'need_delta', target: `${SOF}.purpose`, value: -0.2 }],
-  },
-} as any);
-const sharedQuest = inj.state;
-
-const openQuests = Object.entries(sharedQuest.quests as Record<string, any>)
-  .filter(([, q]) => q.status === 'open').map(([id]) => id);
+const quested = open(s, [c('trust', REV, '>=', 0.4)]);
+const frozen = JSON.stringify(quested);
+const after = list(quested);
 
 console.log(JSON.stringify({
-  seed: SIM_SEED,
+  cases,
   goalKey: REV,
-  noticeStatus: inj.event.status,
-  openQuests,
-  noQuest: { quest_step: read(noQuest, 'quest_step'), ask_favor: read(noQuest, 'ask_favor') },
-  sharedQuest: { quest_step: read(sharedQuest, 'quest_step'), ask_favor: read(sharedQuest, 'ask_favor') },
+  ticked: { before: list(s), after, again: list(copy(quested)), stateUntouched: JSON.stringify(quested) === frozen },
+  sameLegalSet: {
+    reordered: sameLegalSet(['a', 'b'], ['b', 'a']),
+    different: sameLegalSet(['a', 'b'], ['a', 'c']),
+    longer: sameLegalSet(['a'], ['a', 'b']),
+    missing: sameLegalSet(undefined, []),
+  },
 }));

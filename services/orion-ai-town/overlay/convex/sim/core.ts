@@ -943,52 +943,54 @@ export function choosePurpose(state: State, participants: string[]): { purpose: 
   return { purpose: 'breeze', state: s };
 }
 
-// ---- goal ranking for shared open quests (LEGALRESULTS-ASK.md, from quest4/quest5) ----
-// The town's picker takes legal[0]; quest4 measured that on the shipped cast 0 of 1192
-// rolls ever reached a trust-moving result, because buy_part - a stock mover, no trust
-// delta, permanently affordable - pins the head no matter what quest the pair is under.
-// These two functions change rank inside the already-affordable list only: when an open
-// quest includes BOTH participants, results whose effects push the state toward that
-// quest's goal conditions come first, keeping their relative insertion order (stable,
-// deterministic). Invariants the ask pins: affordability stays the filter it is in `add`
-// below (1); no shared open quest, or nothing in the list advances the goal, returns the
-// list untouched - identical to the pre-rule core (2); no effect, delta, cost, or world
-// value is altered (3). resolveScene/validateScene select results by id, not position,
-// so only position-consumers (the town's legal[0] picker) see a difference.
-function advancesCondition(s: State, c: Condition, e: Effect): boolean {
-  if (c.kind === 'fact') {
-    // A fact goal is met by setting that fact to the compared value; a boolean has no
-    // "closer".
-    if (e.op !== 'fact_set' || e.target !== c.target) return false;
-    return c.cmp === '==' ? e.value === c.value : c.cmp === '!=' ? e.value !== c.value : false;
-  }
-  let dv: number | undefined;
-  if (c.kind === 'trust' && e.op === 'trust_delta' && e.target === c.target && isNum(e.value)) dv = e.value;
-  else if (c.kind === 'stock' && e.op === 'stock_delta' && e.target === c.target && isNum(e.value)) dv = e.value;
-  else if (c.kind === 'need' && e.op === 'need_delta' && e.target === c.target && isNum(e.value)) dv = e.value;
-  if (dv === undefined || dv === 0) return false;
-  if (c.cmp === '>=' || c.cmp === '>') return dv > 0;
-  if (c.cmp === '<=' || c.cmp === '<') return dv < 0;
+// ---- goal ranking for shared open quests ----
+// When an open quest includes BOTH participants, results that bring its goal closer are
+// listed first. Nothing in the town applies the head of the list: the list goes, in this
+// order, into the prompt of the model that picks 0-2 ids (scenes.ts scenePrompt and
+// resolveLive), and the pick is checked by id. So this is a hint to a model, not a rule
+// about what happens. Only the order changes: the same results stay legal with the same
+// effects, and with no shared open quest the list is returned as it was built.
+
+// How far a condition is from holding: 0 once it holds. A value that is not a number has
+// no "closer", so it is 1 until it holds.
+function goalGap(s: State, c: Condition): number {
+  if (checkCondition(s, c)) return 0;
   const cur = readTarget(s, c);
-  if (!isNum(cur) || !isNum(c.value)) return false;
-  // '==' ranks a step toward the compared value, '!=' a step away from it.
-  return c.cmp === '==' ? Math.sign(dv) === Math.sign(c.value - cur) : Math.sign(dv) === Math.sign(cur - c.value);
+  if (!isNum(cur) || !isNum(c.value)) return 1;
+  // Exactly on the value but not holding ('>', '<', '!='): the smallest possible gap.
+  return Math.abs(c.value - cur) || 1e-6;
 }
 
+// A result moves up when it brings at least one goal condition closer and pushes none
+// further away, over every shared open quest together. No quest outranks another: a
+// result that helps one and sets another back keeps its ordinary place. A condition that
+// already holds has nothing left to gain, so it stops pulling results up at once, before
+// the next tick closes the quest.
 function rankBySharedQuest(s: State, participants: string[], out: LegalResult[]): LegalResult[] {
   if (out.length < 2) return out;
-  const quests = keys(s.quests)
+  const goals = keys(s.quests)
     .map((qid) => s.quests[qid])
-    .filter((q) => q && Array.isArray(q.participants) && Array.isArray(q.goal)
-      && q.status === 'open' && participants.every((p) => q.participants.includes(p)));
-  if (quests.length === 0) return out;
+    .filter((q) => q.status === 'open' && participants.every((p) => q.participants.includes(p)))
+    .flatMap((q) => q.goal);
+  if (goals.every((c) => checkCondition(s, c))) return out;
+  const before = goals.map((c) => goalGap(s, c));
   const advancing: LegalResult[] = [];
   const rest: LegalResult[] = [];
   for (const r of out) {
-    const moves = quests.some((q) => q.goal.some((c) => r.effects.some((e) => advancesCondition(s, c, e))));
-    (moves ? advancing : rest).push(r);
+    const after = clone(s);
+    for (const e of r.effects) applyEffect(after, e);
+    syncMoney(after);
+    const moved = goals.map((c, i) => goalGap(after, c) - before[i]);
+    (moved.some((d) => d < 0) && moved.every((d) => d <= 0) ? advancing : rest).push(r);
   }
-  return advancing.length === 0 ? out : advancing.concat(rest);
+  return advancing.concat(rest);
+}
+
+// The same results in any order. The forecast baseline groups past scenes by their legal
+// list; a quest reorders that list without changing what was possible.
+export function sameLegalSet(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  return JSON.stringify(a.map(String).sort()) === JSON.stringify(b.map(String).sort());
 }
 
 export function legalResults(s: State, participants: string[], purpose: Purpose): LegalResult[] {

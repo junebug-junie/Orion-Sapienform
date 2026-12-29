@@ -1,22 +1,11 @@
-"""Goal ranking inside ``legalResults`` — the head-pinning fix.
+"""Goal ranking inside ``legalResults``: an open shared quest changes the list order.
 
-quest4 (Orion's town project, proj_6e5d7d0f06ef) measured that on the shipped cast the
-town's picker reached a trust-moving result **0 times in 1192 rolls** while a shared
-quest sat open. ``freezeSceneIntent`` (core.ts:1073) freezes the list in order and a
-position-consumer takes the head — the repo's own scene driver does
-``scene.results = [legal[0].id]`` — and ``buy_part`` is a stock mover
-with no trust delta, stays permanently affordable, and pins the head of the list no
-matter what quest the pair is under.
+The order reaches the model that picks scene results as part of its prompt; no town code
+applies the head of the list. So these tests pin the order and nothing about the choice.
 
-This test pins the three invariants of the fix, from Orion's LEGALRESULTS-ASK.md:
-
-1. affordability is untouched — the same results, with the same effects, are legal;
-2. no shared open quest means the list is exactly what main produced before the rule;
-3. a shared open quest pulls results that push the quest's goal conditions to the head,
-   keeping their relative order (stable, deterministic).
-
-The four lists come from one world three tick days deep, so the only difference between
-``noQuest`` and ``sharedQuest`` is the open quest itself.
+1. the same results stay legal, with the same effects;
+2. with no shared open quest the list is in the order it is built;
+3. a result moves up when it brings an unmet goal condition closer and sets none back.
 """
 
 from __future__ import annotations
@@ -34,11 +23,41 @@ _SERVICE = Path(__file__).resolve().parents[1]
 _SIM = _SERVICE / "overlay" / "convex" / "sim"
 _DRIVER = _SERVICE / "tests" / "fixtures" / "sim_quest_rank_driver.ts"
 
-# Measured on main (71dfb777ae) with this same driver, before the rule: the same four
-# results in the same order whether or not the quest is open. Pinned here so the rule
-# cannot quietly reorder a world that has no shared quest (invariant 2).
-PRE_RULE_ORDER = ["buy_part", "lend_cash", "agree", "agree_back"]
-GOAL_KEY = "sofia_bell|cam_lin"
+# The order legalResults builds a list in. No seed or tick count can change it.
+BUILD_ORDER = ["lend_parts", "buy_part", "lend_cash", "repair_generator", "agree", "agree_back"]
+PLAIN = ["lend_parts", "buy_part", "lend_cash", "agree", "agree_back"]
+
+# Worked out by hand from the effects in legalResults, for Cam (first) and Sofia (second).
+EXPECTED = {
+    "no_quest": PLAIN,
+    "not_shared": PLAIN,
+    "quest_closed": PLAIN,
+    # Sofia's trust in Cam: lend_parts +0.1, lend_cash +0.06, agree_back +0.05.
+    "trust_up": ["lend_parts", "lend_cash", "agree_back", "buy_part", "agree"],
+    "trust_up_strict_at_value": ["lend_parts", "lend_cash", "agree_back", "buy_part", "agree"],
+    "trust_already_holds": PLAIN,
+    # Trust stops at 1.0, so nothing brings a goal of 1.5 any closer from there.
+    "trust_at_ceiling": PLAIN,
+    # The same results raise a trust the goal wants lowered: none may move up.
+    "trust_down": PLAIN,
+    # Sofia's cash: lend_cash +2, buy_part -2. Opposite signs on one goal key.
+    "stock_up": ["lend_cash", "lend_parts", "buy_part", "agree", "agree_back"],
+    "stock_down": ["buy_part", "lend_parts", "lend_cash", "agree", "agree_back"],
+    # Cam's cash is 6 and lend_cash makes it 4: reaches 4, steps over 5, leaves 6.
+    "stock_equal": ["lend_cash", "lend_parts", "buy_part", "agree", "agree_back"],
+    "stock_equal_overshoot": PLAIN,
+    "stock_not_equal": ["lend_cash", "lend_parts", "buy_part", "agree", "agree_back"],
+    # Money need follows cash: 0.85 at six cash, 0.9 at four.
+    "need_money": ["lend_cash", "lend_parts", "buy_part", "agree", "agree_back"],
+    "fact_equal": ["repair_generator", "lend_parts", "buy_part", "lend_cash", "agree", "agree_back"],
+    "fact_not_equal": ["repair_generator", "lend_parts", "buy_part", "lend_cash", "agree", "agree_back"],
+    # Sofia's trust already holds; only Cam's trust in Sofia (agree) is left.
+    "one_condition_left": ["agree", "lend_parts", "buy_part", "lend_cash", "agree_back"],
+    "two_quests_agree": ["lend_parts", "lend_cash", "agree", "agree_back", "buy_part"],
+    # lend_cash helps the trust quest and breaks the cash quest: it keeps its place.
+    "two_quests_clash": ["lend_parts", "agree_back", "buy_part", "lend_cash", "agree"],
+    "two_quests_clash_other_order": ["lend_parts", "agree_back", "buy_part", "lend_cash", "agree"],
+}
 
 
 def _node() -> str | None:
@@ -71,37 +90,45 @@ def report(tmp_path_factory):
     return json.loads(run.stdout)
 
 
-def test_the_notice_opens_a_shared_quest(report):
-    assert report["noticeStatus"] == "quest_opened"
-    assert len(report["openQuests"]) == 1
+@pytest.mark.parametrize("case", sorted(EXPECTED))
+def test_order(report, case):
+    assert report["cases"][case] == EXPECTED[case]
 
 
-def test_no_shared_quest_keeps_main_order(report):
-    """Invariant 2: with no shared quest the picker sees exactly what main showed."""
-    for leg in ("quest_step", "ask_favor"):
-        got = [r["id"] for r in report["noQuest"][leg]]
-        assert got == PRE_RULE_ORDER, f"{leg}: {got}"
+def test_every_case_is_checked(report):
+    assert set(report["cases"]) == set(EXPECTED)
 
 
-def test_shared_quest_adds_and_drops_nothing(report):
-    """Invariants 1 and 3: same result ids, same effects per result, quest or not."""
-    for leg in ("quest_step", "ask_favor"):
-        before = report["noQuest"][leg]
-        after = report["sharedQuest"][leg]
-        assert sorted(r["id"] for r in after) == sorted(r["id"] for r in before), leg
-        assert sorted(r["effects"] for r in after) == sorted(
-            r["effects"] for r in before
-        ), f"{leg}: effects changed"
+def test_ticked_world_without_a_quest_keeps_build_order(report):
+    got = [r["id"] for r in report["ticked"]["before"]]
+    assert len(got) >= 2
+    assert got == [x for x in BUILD_ORDER if x in got]
 
 
-def test_shared_quest_puts_a_goal_mover_at_the_head(report):
-    """The bite: with the quest open, ``legal[0]`` carries a delta on the goal key."""
-    bit = False
-    for leg in ("quest_step", "ask_favor"):
-        after = report["sharedQuest"][leg]
-        head = after[0]
-        assert GOAL_KEY in head["effects"], f"{leg}: head {head['id']} has no goal delta"
-        before = [r["id"] for r in report["noQuest"][leg]]
-        if [r["id"] for r in after] != before:
-            bit = True
-    assert bit, "the rule never reordered a quest list"
+def test_ticked_world_same_results_same_effects(report):
+    t = report["ticked"]
+    by_id = lambda rows: sorted(rows, key=lambda r: r["id"])  # noqa: E731
+    assert by_id(t["after"]) == by_id(t["before"])
+    assert t["again"] == t["after"], "same state, different order"
+    assert t["stateUntouched"], "ranking changed the world"
+
+
+def test_ticked_world_quest_puts_a_result_that_raises_the_goal_first(report):
+    t = report["ticked"]
+    goal = lambda r: sum(  # noqa: E731
+        e["value"] for e in r["effects"]
+        if e["op"] == "trust_delta" and e["target"] == report["goalKey"]
+    )
+    assert goal(t["before"][0]) == 0, "fixture: the first result already raised the goal"
+    raises = [goal(r) > 0 for r in t["after"]]
+    assert raises[0]
+    assert raises == sorted(raises, reverse=True)
+
+
+def test_forecast_baseline_ignores_list_order(report):
+    """predict.ts groups past scenes by legal list; a quest only reorders that list."""
+    assert report["sameLegalSet"] == {
+        "reordered": True, "different": False, "longer": False, "missing": False,
+    }
+    predict = (_SIM / "predict.ts").read_text()
+    assert "sameLegalSet(x.request?.legal, ids)" in predict

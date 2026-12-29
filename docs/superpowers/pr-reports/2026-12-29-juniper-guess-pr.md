@@ -173,8 +173,9 @@ Ready-to-pull, read-grant and GitHub draft-gate tests: 239 passed
 Page in Firefox and WebKit (Playwright container): 12 passed
 orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
 Both SQL files applied twice on a throwaway Postgres; orion_readonly may read the two views and none of the four marks tables
-After the web route moved to its own file (the CI job contracts-and-lifecycle has no fastapi and failed on it):
-  Hub, full suite: the same two failures as on origin/main, 7942 passed; orion/curiosity memory privacy fcc: 5621 passed; orion-static-gates: 69 of 69
+After the web route moved to its own file (the CI job contracts-and-lifecycle has no fastapi and failed on it), origin/main merged:
+  Hub, full suite: 2 failed (the same two as on origin/main), 7955 passed, 535 skipped
+  orion/curiosity memory privacy fcc dig sky_trail and the role and registry tests: 6821 passed; orion-static-gates: 69 of 69
   that CI job's test steps in an environment without fastapi: all pass
 ```
 

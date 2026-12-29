@@ -30,8 +30,10 @@ sees them (it reads ``vision_belief_check`` only), and no correction is written.
 **More than one person on a card** (``vision_picture_answer``, 2026-12-29). She names every picture shown. A picture she was not shown gets no
 answer. The card itself becomes "can't tell" when somebody on it is the name Orion said, or when that stays open, and "wrong" when nobody is.
 
-**Looking again** at a card of a finished sitting changes its answer in one step. The card is never without an answer, so the gate never
-sees that sitting as unfinished. Without the two new tables the page works as before them.
+**Looking again** at a card she could not tell never changes what a sitting counted: she has seen the counts by then, so it is not blind.
+The verdict stays "can't tell", and her answer goes on the pictures she was shown: they teach faces. A "no" still gives Orion a correction.
+Any new answer to a card that says "can't tell" is taken this way. Only undo, which empties the card first, lets her answer it afresh.
+Without the two new tables the page works as before them.
 
 **A name she types** that is not in the list makes a ``person`` row (Juniper, 2026-12-25), the same one a camera card would make, and
 Orion reads it in the correction. Only a name the check for GitHub knows in full from that table: every word with a capital and no
@@ -580,6 +582,8 @@ async def _save_pictures(conn: Any, card_id: str, pictures: Mapping[str, tuple])
 
 
 async def _save_check(conn: Any, k: Mapping[str, Any], check_id: str, body: Optional[AnswerBody], new: bool) -> Optional[str]:
+    if new and k["verdict"] == "unsure" and (body or await _looked_again(conn, check_id)):
+        return await _save_again(conn, k["said_label"], check_id, body)
     shown: Iterable[str] = ()
     if body and body.verdict == "mixed":
         if not new:
@@ -593,14 +597,41 @@ async def _save_check(conn: Any, k: Mapping[str, Any], check_id: str, body: Opti
             "answered_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END WHERE check_id = $1",
             check_id, verdict, label)
     if changed:
-        await conn.execute("UPDATE vision_name_correction SET withdrawn_at = now() "
-                           "WHERE check_id = $1 AND withdrawn_at IS NULL", check_id)
-        if verdict == "wrong":
-            await conn.execute(
-                "INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, true_label, "
-                "was_told, seen_at, corrected_at) SELECT $2, check_id, stream_id, said_label, $3, was_told, seen_at, now() "
-                "FROM vision_belief_check WHERE check_id = $1", check_id, uuid.uuid4().hex, told)
+        await _correct(conn, check_id, verdict == "wrong", told)
     return verdict
+
+
+async def _correct(conn: Any, check_id: str, wrong: bool, told: Optional[str]) -> None:
+    """What Orion reads about this card from now on: that the name was wrong, or nothing."""
+    await conn.execute("UPDATE vision_name_correction SET withdrawn_at = now() WHERE check_id = $1 AND withdrawn_at IS NULL", check_id)
+    if wrong:
+        await conn.execute(
+            "INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, true_label, "
+            "was_told, seen_at, corrected_at) SELECT $2, check_id, stream_id, said_label, $3, was_told, seen_at, now() "
+            "FROM vision_belief_check WHERE check_id = $1", check_id, uuid.uuid4().hex, told)
+
+
+async def _looked_again(conn: Any, check_id: str) -> bool:
+    """Were its pictures answered after the card? In one go, both have the time of that one transaction."""
+    return await conn.fetchval("SELECT EXISTS (SELECT 1 FROM vision_picture_answer a JOIN vision_belief_check k ON k.check_id = a.card_id "
+                               "WHERE k.check_id = $1 AND a.answered_at > k.answered_at)", check_id)
+
+
+async def _save_again(conn: Any, said: str, check_id: str, body: Optional[AnswerBody]) -> str:
+    """A new answer to a card that says "can't tell" (see "Looking again" above), or None to take that one back. The card's own row is
+    not written, so no count and no gate can change."""
+    wrong, told, pictures = False, None, {}
+    if body and body.verdict != "unsure":
+        shown = [p["crop_id"] for p in (await _pictures(conn, check_id, "vision_belief_check", "check_id", "check_id")).get(check_id, [])]
+        if not shown:
+            raise HTTPException(status_code=422, detail="every_picture_needs_an_answer")
+        verdict, label, told, pictures = await _check_answer(conn, body, said, shown, True)
+        wrong = verdict == "wrong"
+        if verdict in ("right", "wrong") and not pictures:       # one answer for the whole card
+            pictures = dict.fromkeys(shown, ("named", label) if label else ("stranger", None))
+    if await _save_pictures(conn, check_id, pictures):
+        await _correct(conn, check_id, wrong, told)
+    return "unsure"
 
 
 async def _save_who(conn: Any, k: Mapping[str, Any], card_id: str, body: Optional[AnswerBody]) -> Optional[str]:
@@ -668,10 +699,12 @@ async def sitting_result(request: Request, sitting_id: str) -> dict[str, Any]:
             more: dict[str, Any] = {}
             if new:
                 who = Counter(r["answer"] for r in await conn.fetch("SELECT answer FROM vision_who_card WHERE sitting_id = $1", sitting_id))
-                # "Can't tell" on the whole card. One where she named pictures has its answers already.
+                # "Can't tell" on the whole card. One where she named pictures has its answers already, and one without pictures can have none.
+                seen = {i for t, c in (("vision_belief_check", "check_id"), ("vision_who_card", "card_id"))
+                        for i in await _pictures(conn, sitting_id, t, c, "sitting_id")}
                 again = await conn.fetch(f"SELECT id FROM {_ALL_CARDS[True]} WHERE sitting_id = $1 AND answer = 'unsure' "
                                          "AND NOT EXISTS (SELECT 1 FROM vision_picture_answer a WHERE a.card_id = k.id) ORDER BY id", sitting_id)
-                more = {"who": {a: who[a] for a in ("named", "stranger", "mixed", "unsure")}, "look_again": [r["id"] for r in again]}
+                more = {"who": {a: who[a] for a in ("named", "stranger", "mixed", "unsure")}, "look_again": [r["id"] for r in again if r["id"] in seen]}
     except HTTPException:
         raise
     except Exception as exc:

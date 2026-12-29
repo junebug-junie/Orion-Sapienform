@@ -803,6 +803,7 @@ def test_one_name_per_picture_and_what_it_makes_of_the_card() -> None:
         assert r.status_code == 200, r.text
         assert await now() == (("unsure", None), [], [("named", "Annie")] * 3 + [("named", "Bo"), ("stranger", None), ("unsure", None)])
         # Nobody is, and they are different people.
+        await client.post(f"/api/sitting/checks/{cid}/undo")          # one that says "can't tell" is answered afresh only after undo
         await _answer(client, cid, "mixed", **_each(card, "p-bo", "p-bo", "p-bo", "p-bo", "p-bo", "stranger"))
         assert await now() == (("wrong", None), [None], [("named", "Bo")] * 5 + [("stranger", None)])
         # Nobody is, and it is one person on all of them.
@@ -815,6 +816,7 @@ def test_one_name_per_picture_and_what_it_makes_of_the_card() -> None:
         await _answer(client, cid, "mixed", **_each(card, *["p-bo"] * 5, "unsure"))
         assert await now() == (("unsure", None), [], [("named", "Bo")] * 5 + [("unsure", None)])
         # A name Orion may not read: on her rows, not in the correction.
+        await client.post(f"/api/sitting/checks/{cid}/undo")
         await _answer(client, cid, "mixed", **_each(card, *["+mail carrier"] * 6))
         assert await now() == (("wrong", "mail carrier"), [None], [("named", "mail carrier")] * 6)
         # A new name makes a person, one, and the page offers them, also when no correction names them.
@@ -826,6 +828,8 @@ def test_one_name_per_picture_and_what_it_makes_of_the_card() -> None:
         assert await now() == ((None, None), [], [])
         await _answer(client, cid, "mixed", **_each(card, "said", *["p-bo"] * 5))
         assert await now() == (("unsure", None), [], [("named", "Annie")] + [("named", "Bo")] * 5)
+        await client.post(f"/api/sitting/checks/{cid}/undo")
+        await _answer(client, cid, "mixed", **_each(card, *["p-bo"] * 6))
         await _answer(client, cid, "right")
         assert await now() == (("right", "Annie"), [], [])
         await _answer(client, cid, "mixed", **_each(card, *["unsure"] * 6))               # the same as "can't tell"
@@ -901,28 +905,107 @@ def test_picture_answers_that_do_not_fit_the_card_change_nothing() -> None:
 
 
 @needs_pg
-def test_looking_again_never_leaves_the_sitting_unfinished() -> None:
+def test_looking_again_teaches_faces_and_changes_no_count() -> None:
     async def body(pool, client):
         await _people(pool)
-        for i in range(3):
-            await _belief(pool, "Ana", at=T0 + timedelta(minutes=i), crops=[await _crop(pool, at=T0), await _crop(pool, at=T0)])
+        for i in range(4):
+            await _belief(pool, "Annie", at=T0 + timedelta(minutes=i), shadow=False,              # Annie is Ana
+                          crops=[await _crop(pool, at=T0 + timedelta(seconds=n)) for n in range(8)])
+        await _unnamed(pool, at=T0 + timedelta(hours=1))
         got = await _start(client)
-        one, two, three = got["cards"]
+        one, two, three, last, who = got["cards"]
+        url = f"/api/sitting/{got['sitting_id']}/result"
         await _answer(client, one["check_id"], "unsure")
         await _answer(client, two["check_id"], "right")
-        await _answer(client, three["check_id"], "mixed", **_each(three, "said", "p-bo"))     # she answered that one
-        end = (await client.get(f"/api/sitting/{got['sitting_id']}/result")).json()
-        assert end["look_again"] == [one["check_id"]]
-        # Every state another connection could see while she looks again.
-        await pool.execute("CREATE TABLE seen (open BIGINT)")
-        await pool.execute("CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO seen SELECT count(*) FROM "
-                           "vision_belief_check WHERE verdict IS NULL; RETURN NULL; END $$")
-        await pool.execute("CREATE TRIGGER note AFTER UPDATE ON vision_belief_check FOR EACH STATEMENT EXECUTE FUNCTION note()")
-        await _answer(client, one["check_id"], "mixed", **_each(one, "p-bo", "p-bo"))
-        await _answer(client, one["check_id"], "right")
-        assert [r[0] for r in await pool.fetch("SELECT open FROM seen")] == [0, 0]
-        end = (await client.get(f"/api/sitting/{got['sitting_id']}/result")).json()
-        assert end["look_again"] == [] and end["cameras"][0]["right"] == 2
+        await _answer(client, three["check_id"], "mixed", **_each(three, "said", *["p-bo"] * 5))  # she answered that one
+        await _answer(client, who["check_id"], "unsure")
+        await _answer(client, last["check_id"], "unsure")
+        end = (await client.get(url)).json()
+        assert end["look_again"] == sorted([one["check_id"], last["check_id"], who["check_id"]])
+        cid, checks = one["check_id"], await pool.fetch("SELECT * FROM vision_belief_check ORDER BY check_id")
+
+        async def now(**answer):
+            r = await _answer(client, cid, **answer)
+            assert r.status_code == 200, r.text
+            assert await pool.fetch("SELECT * FROM vision_belief_check ORDER BY check_id") == checks      # not one column of one card
+            rows = {r["crop_id"]: (r["answer"], r["true_label"]) for r in
+                    await pool.fetch("SELECT * FROM vision_picture_answer WHERE card_id = $1", cid)}
+            assert set(rows) in (set(), {p["crop_id"] for p in one["pictures"]})                          # the shown ones, or none
+            told = [r[0] for r in await pool.fetch("SELECT true_label FROM vision_name_correction WHERE withdrawn_at IS NULL")]
+            return [rows[p["crop_id"]] for p in one["pictures"] if rows], told
+
+        assert await now(verdict="unsure") == ([], [])
+        assert await now(verdict="right") == ([("named", "Annie")] * 6, [])
+        assert cid not in (await client.get(url)).json()["look_again"]
+        assert await now(verdict="wrong", who={"kind": "known", "person_id": "p-bo"}) == ([("named", "Bo")] * 6, ["Bo"])
+        n = await pool.fetchval("SELECT count(*) FROM vision_name_correction")
+        await now(verdict="wrong", who={"kind": "known", "person_id": "p-bo"})                            # twice is once
+        assert await pool.fetchval("SELECT count(*) FROM vision_name_correction") == n
+        assert await now(verdict="wrong", who={"kind": "stranger"}) == ([("stranger", None)] * 6, [None])
+        assert await now(verdict="wrong", who={"kind": "other", "name": "mail carrier"}) == ([("named", "mail carrier")] * 6, [None])
+        assert await now(verdict="mixed", **_each(one, "said", *["p-bo"] * 5)) == ([("named", "Annie")] + [("named", "Bo")] * 5, [])
+        assert await now(verdict="mixed", **_each(one, "stranger", *["p-bo"] * 5)) == ([("stranger", None)] + [("named", "Bo")] * 5, [None])
+        assert await now(verdict="mixed", **_each(one, "unsure", *["p-bo"] * 5)) == ([("unsure", None)] + [("named", "Bo")] * 5, [])
+        assert await now(verdict="unsure") == ([], [])                                                    # she takes that back
+        r = await _answer(client, cid, "wrong", who={"kind": "known", "person_id": "p-ana"})
+        assert (r.status_code, r.json()["detail"]) == (422, "that_is_who_orion_said")
+        # Undo of such an answer gives the "can't tell" back, not an open card.
+        await now(verdict="wrong", who={"kind": "stranger"})
+        assert (await client.post(f"/api/sitting/checks/{cid}/undo")).json()["answered"] == 5
+        assert await now(verdict="unsure") == ([], [])
+        assert (await client.get(url)).json() == end
+        # A "Who is this?" card is no part of the score: it is just answered again.
+        await _answer(client, who["check_id"], "who", who={"kind": "stranger"})
+        assert (await client.get(url)).json()["who"]["stranger"] == 1
+        # Undo of the last answer, right after the end, works as before: the card is open, and what she says then counts.
+        assert (await client.post(f"/api/sitting/checks/{last['check_id']}/undo")).json()["answered"] == 4
+        await _answer(client, last["check_id"], "right")
+        assert (await client.get(url)).json()["cameras"][0]["right"] == 2
+
+    _run(body)
+
+
+@needs_pg
+def test_a_yes_after_the_end_cannot_push_a_camera_over_the_gate() -> None:
+    """19 right at a camera and one "can't tell": she has seen "19 of 20", so a yes now is not blind."""
+    async def body(pool, client):
+        for i in range(59):                                                  # 40 at another camera, 19 here, eight people
+            await pool.execute(
+                "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
+                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', $2, 'face', $3, false, 'm1', $4, $4, 'right', $4)",
+                f"old{i}", "walkway" if i < 19 else "doorbell", f"P{i % 8}", T0)
+        await _belief(pool, "Ana")
+        got = await _start(client)
+        cid, url = got["cards"][0]["check_id"], f"/api/sitting/{got['sitting_id']}/result"
+
+        async def walkway():
+            return [(c["passed"], c["right"], c["unsure"]) for c in (await client.get(url)).json()["cameras"] if c["camera"] == "Walkway"]
+
+        await _answer(client, cid, "unsure")
+        assert await walkway() == [(False, 0, 1)]
+        assert (await _answer(client, cid, "right")).status_code == 200
+        assert await walkway() == [(False, 0, 1)]
+        assert await pool.fetch("SELECT answer, true_label FROM vision_picture_answer") == [("named", "Ana")]
+        # The same yes counts when it was her answer in the sitting.
+        for _ in range(2):
+            await client.post(f"/api/sitting/checks/{cid}/undo")
+        await _answer(client, cid, "right")
+        assert await walkway() == [(True, 1, 0)]
+
+    _run(body)
+
+
+@needs_pg
+def test_a_card_whose_pictures_are_gone_is_not_offered_again() -> None:
+    async def body(pool, client):
+        await _belief(pool, "Ana")
+        got = await _start(client)
+        cid = got["cards"][0]["check_id"]
+        await _answer(client, cid, "unsure")
+        await pool.execute("DELETE FROM vision_crop_observation")
+        assert (await client.get(f"/api/sitting/{got['sitting_id']}/result")).json()["look_again"] == []
+        r = await _answer(client, cid, "right")
+        assert (r.status_code, r.json()["detail"]) == (422, "every_picture_needs_an_answer")
 
     _run(body)
 
@@ -941,8 +1024,11 @@ def test_two_devices_answer_one_card_at_once_and_one_whole_answer_stays() -> Non
             assert [r.status_code for r in rs] == [200] * 3
             verdict = await pool.fetchval("SELECT verdict FROM vision_belief_check")
             rows = [r[0] for r in await pool.fetch("SELECT true_label FROM vision_picture_answer ORDER BY true_label")]
-            assert rows == {"unsure": ["Ana", "Bo", "Bo"], "wrong": ["Bo"] * 3, "right": []}[verdict]
-            assert await pool.fetchval("SELECT count(*) FROM vision_name_correction WHERE withdrawn_at IS NULL") == (verdict == "wrong")
+            # After "can't tell" (two people on it) the other answers go on the pictures.
+            assert rows in {"unsure": [["Ana", "Bo", "Bo"], ["Bo"] * 3, ["Ana"] * 3], "wrong": [["Bo"] * 3], "right": [[]]}[verdict]
+            assert await pool.fetchval("SELECT count(*) FROM vision_name_correction WHERE withdrawn_at IS NULL") == (rows == ["Bo"] * 3)
+            for _ in range(2):                                               # the first can take back only the pictures' answers
+                await client.post(f"/api/sitting/checks/{card['check_id']}/undo")
 
     _run(body)
 

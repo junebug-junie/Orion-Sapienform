@@ -249,8 +249,7 @@ def test_answers_from_another_device_are_picked_up(opened):
     page.locator("[data-action=undo]").click()
     expect(page.locator(".question")).to_be_visible()
     expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[3]["check_id"])
-    expect(count).to_have_text("Looking again: 1 of 1")              # finished over there: her answer stands until she gives another
-    assert "undo" not in [p[0] for p in api.posts] and api.cards[3]["answered"]
+    expect(count).to_have_text("4 of 4")
     page.wait_for_timeout(SETTLE)
     page.locator("[data-action=right]").click()
     expect(page.locator("h1")).to_have_text("Done. Thank you.")
@@ -468,7 +467,9 @@ def test_looking_again_takes_nothing_back(opened):
     api.look_again = [api.cards[1]["check_id"], api.cards[3]["check_id"]]
     page.locator("[data-action=start]").click()
     _answer(page, 4)
+    expect(page.locator("#sittingRoot")).to_contain_text("teaches Orion faces and does not change the score")
     page.locator("[data-action=again]").click()
+    expect(page.locator("#sittingRoot")).to_contain_text("teaches Orion faces and does not change the score")
     count, card = page.locator("#sittingCount"), page.locator(".card")
     expect(count).to_have_text("Looking again: 1 of 2")
     expect(card).to_have_attribute("data-check-id", api.look_again[0])
@@ -491,10 +492,16 @@ def test_looking_again_takes_nothing_back(opened):
     _press(page, "right")
     expect(page.locator("h1")).to_have_text("Done. Thank you.")
     assert [p[0] for p in api.posts] == ["answer"] * 7 and api.new_sittings == 1
-    # On another day, from the start page.
+    # On another day, from the start page. Nothing was answered there, so there is nothing to undo.
     page.context.route("**/api/sitting", lambda r: r.fulfill(body=json.dumps({"ok": True, "open": None, "ready": 0, "who": 0, "last_sitting": "s1"}),
                                                              content_type="application/json"))
     page.reload()
     page.locator("[data-action=last]").click()
     page.locator("[data-action=again]").click()
     expect(count).to_have_text("Looking again: 1 of 2")
+    _press(page, "stop")
+    expect(page.locator("h1")).to_have_text("Done. Thank you.")
+    page.wait_for_timeout(SETTLE)
+    page.keyboard.press("u")
+    page.wait_for_timeout(100)
+    assert page.locator("[data-action=undo]").count() == 0 and "undo" not in [p[0] for p in api.posts]

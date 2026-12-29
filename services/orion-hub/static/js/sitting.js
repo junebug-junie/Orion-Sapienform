@@ -81,8 +81,9 @@
     let cards = [], people = [], sitting = null, at = -1, busy = false, done = false, shownAt = 0, error = null;
     let picking = "";       // "": the card itself, "who": who it was instead, "each": one picture after the other
     let each = null;        // while picking "each": {pictures, answers, at}
-    let again = null;       // {ids, at}: looking again at cards of a finished sitting. Every one of them keeps its answer until she gives another.
-    let mine = null;        // the last answer, when this page gave it and the sitting was not finished before
+    let again = null;       // {ids, at}: looking again at cards of a finished sitting. The server keeps what they counted as.
+    let ran = false;        // she went through the sitting on this page, so its last answer may be undone here
+    let lastAgain = null;   // the last card she answered that way: undo on the end page shows it again, and reopens nothing
 
     function button(cls, text, onClick, action) {
       const b = el(doc, "button", cls, text);
@@ -187,6 +188,7 @@
     }
 
     async function start(id) {
+      ran = true;
       take(await load(id));
       await next();
     }
@@ -281,7 +283,7 @@
       q.tabIndex = -1;
       box.appendChild(q);
       box.appendChild(el(doc, "p", "quiet", c.camera + ", " + c.when));
-      show(head(), box, errorLine(), c.who ? whoAnswers(c) : picking ? picker(c) : answers(c), again ? button("wide", "Stop looking again", function () {
+      show(head(), box, errorLine(), c.who ? whoAnswers(c) : picking ? picker(c) : answers(c), again ? el(doc, "p", "quiet", NO_SCORE) : null, again ? button("wide", "Stop looking again", function () {
         run(function () {
           again = null;
           return result(sitting.sitting_id);
@@ -433,7 +435,7 @@
         c.answered = true;
         people = got.people || people;      // a name she just typed is a button from now on
         Object.assign(sitting, { answered: got.answered, total: got.total, last_answered: c.check_id });
-        mine = again ? null : c.check_id;
+        lastAgain = again ? c.check_id : null;
         const stale = !again && cards.some(function (x) { return x.answered !== got.answered_ids.includes(x.check_id); });
         if (stale) take(await load(sitting.sitting_id));   // cards were answered or undone on another device
         await next();
@@ -448,10 +450,9 @@
         picking = "";
         return showAgain();
       }
-      const id = sitting && sitting.last_answered;
+      if (lastAgain) return lookAgain(sitting.sitting_id, [lastAgain]);
+      const id = ran && sitting && sitting.last_answered;
       if (!id) return;
-      // The sitting was finished elsewhere, or she looked again at a card: taken back, the answer would leave it unfinished.
-      if (sitting.answered >= sitting.total && mine !== id) return lookAgain(sitting.sitting_id, [id]);
       return run(async function () {
         await call("/api/sitting/checks/" + encodeURIComponent(id) + "/undo", {});
         done = false;       // a card is open again, also when the next line fails
@@ -467,12 +468,14 @@
     function lookAgain(sittingId, ids) {
       return run(async function () {
         take(await load(sittingId));
-        mine = null;
+        lastAgain = null;
         if (nextCard(cards) >= 0) return next();        // a card was opened again elsewhere: that one first
         again = { ids: ids, at: 0 };
         showAgain();
       });
     }
+
+    const NO_SCORE = "What you answer here teaches Orion faces and does not change the score.";
 
     function showAgain() {
       at = cards.findIndex(function (c) { return c.check_id === again.ids[again.at]; });
@@ -532,9 +535,10 @@
       }
       parts.push(errorLine());
       if (r.look_again && r.look_again.length) {
+        parts.push(el(doc, "p", "quiet", NO_SCORE));
         parts.push(button("wide", "Look again at " + visits(r.look_again.length) + " you couldn't tell", function () { lookAgain(sittingId, r.look_again); }, "again"));
       }
-      if (sitting && sitting.last_answered) parts.push(button("wide", "Undo my last answer", undo, "undo"));
+      if (lastAgain || (ran && sitting.last_answered)) parts.push(button("wide", "Undo my last answer", undo, "undo"));
       const home = el(doc, "a", "", "Back to the Hub");
       home.href = "/";
       parts.push(home);

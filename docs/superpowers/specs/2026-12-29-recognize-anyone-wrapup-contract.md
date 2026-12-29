@@ -40,7 +40,7 @@ No names of people in this file, in tests, commits or the pull request: made-up 
 - "More than one person" on a card opens a chooser for each picture: a known person, a typed name, "I don't know them", "Can't tell".
 - What a mixed answer does to the card (`vision_belief_check`): somebody on it is the said name: verdict 'unsure', so the gate counts it neither way. Nobody is: verdict 'wrong', with `true_label` only when every picture has the same one. Existing correction rules apply to it.
 - Undo takes the pictures' answers back too.
-- A finished sitting: "Look again" lists the cards answered "Can't tell", so she can answer one again. A sitting stays finished while she does that.
+- A finished sitting: "Look again" lists the cards answered "Can't tell", so she can answer one again. She has seen the counts by then, so this never changes them: the check stays 'unsure', her answer goes on the pictures shown, and a "no" still writes a correction. A sitting stays finished while she does that.
 - The albums (`_visit_answer_rows`): each named picture is a yes for that person; a picture named as somebody else, or a stranger, is a no for the card's name. A picture's own answer beats the card's and the group's.
 - The privacy rule for typed names (`_who_it_was`, `wholly_known`) holds for pictures too.
 

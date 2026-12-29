@@ -185,7 +185,7 @@ def _turn(cid: str, at: datetime, prompt: str, response: str) -> Dict[str, Any]:
 
 # Example text: every message and reply below is made up.
 CHAT_FIXTURE = [
-    _turn("c1", NOW - timedelta(days=2, hours=6), "I'm going to plant 60 bulbs in February.",
+    _turn("c1", NOW - timedelta(days=2, hours=6), "I'm going to plant 60 bulbs in November.",
           "A cold month for it.\n\nSo what's the plan for 60? <3"),
     # 4 hours after c1: c1's question is where the chat stopped for a while.
     _turn("c2", NOW - timedelta(days=2, hours=2), "what are your thoughts on the design?",
@@ -212,7 +212,7 @@ def test_chat_thread_candidate_from_a_fixture() -> None:
     assert t1.kind == CHAT_THREAD_KIND and t1.version == ""
     assert t1.evidence_ref == "chat_history_log:c1"
     assert t1.option_text.startswith("An open thread with Juniper, ")
-    assert '"I\'m going to plant 60 bulbs in February."' in t1.option_text
+    assert '"I\'m going to plant 60 bulbs in November."' in t1.option_text
     assert '"So what\'s the plan for 60?"' in t1.option_text
     assert "the chat went quiet for 4 hours after" in t1.option_text
     assert len(t1.option_text) <= 400
@@ -257,7 +257,7 @@ def test_last_question_reads_the_last_paragraph_only() -> None:
     assert last_question("Is this a question?\n\nNo, it ended here.") is None
     assert last_question("First? Then this. And how are you? <3") == "And how are you?"
     # A closing line after the question is how Orion writes (both live threads, 2026-11-15).
-    assert last_question("So what's the plan for 60? February's cold here.") == "So what's the plan for 60?"
+    assert last_question("So what's the plan for 60? November's cold here.") == "So what's the plan for 60?"
     assert last_question('Did he say "why?"') == "Did he say 'why?"
     assert last_question("Any thoughts, e.g. what do you think?") == "Any thoughts, e.g. what do you think?"
     assert last_question("") is None

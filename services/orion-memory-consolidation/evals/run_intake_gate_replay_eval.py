@@ -25,7 +25,7 @@ PRIVACY. This repo is public and the spec says it never holds Juniper's
 family or health content. `--refresh` keeps a prompt verbatim only when the
 new gate itself classifies it as a greeting/filler or a Hub command (there is
 nothing in it). The two trip keepers are stored as a description in brackets of the same
-length (STAND_INS). Every other prompt is stored as `[redacted prompt: N chars]`; the
+length (DESCRIPTIONS). Every other prompt is stored as `[redacted prompt: N chars]`; the
 two redacted keepers are checked by correlation id, never by text.
 Consequence, stated plainly: a redacted prompt is replayed as non-junk by
 construction, so this fixture cannot catch a FUTURE rule that over-drops
@@ -99,7 +99,7 @@ SYNTHETIC_KEEPERS: dict[str, str] = {
 }
 
 # Stored in place of these two messages: what was said, in brackets, as long as the live prompt.
-STAND_INS: dict[str, str] = {
+DESCRIPTIONS: dict[str, str] = {
     "c15a7a3a-7c56-4982-be70-421ac65e5408": "[thanks; leaving for a trip, says when she will be back]",
     "df63a23c-d397-45a4-a60b-b7bb7fbbf871": (
         "[says what the trip is for and who will be there, that it is a nice change from the project work"
@@ -157,7 +157,7 @@ def _psql_json(sql: str) -> Any:
 
 def _redact(turn: dict[str, Any]) -> dict[str, Any]:
     prompt = str(turn.get("prompt") or "")
-    stand_in = STAND_INS.get(turn["correlation_id"])
+    stand_in = DESCRIPTIONS.get(turn["correlation_id"])
     keep = prompt_junk_reason(prompt) is not None
     out = dict(turn)
     out["prompt_chars"] = len(prompt)
@@ -188,9 +188,9 @@ def _redact_old_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
-def _made_up_note(windows: list[dict[str, Any]]) -> str:
+def _described_note(windows: list[dict[str, Any]]) -> str:
     """Says how many turns hold a stand-in; nothing when the captured days hold none of them."""
-    n = len({t["correlation_id"] for w in windows for t in (w.get("turns") or [])} & set(STAND_INS))
+    n = len({t["correlation_id"] for w in windows for t in (w.get("turns") or [])} & set(DESCRIPTIONS))
     return (f". Redacted: the messages of {n} turns are described in brackets; "
             "scores, lengths and counts as measured") if n else ""
 
@@ -203,7 +203,7 @@ def refresh_fixture() -> tuple[dict[str, Any], dict[str, Any]]:
         "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "lookback_days": LOOKBACK_DAYS,
         "source": "memory_consolidation_windows (chat, consolidated) + repair_pressure_appraisal_log"
-                  + _made_up_note(windows),
+                  + _described_note(windows),
         "windows": [
             {
                 **w,

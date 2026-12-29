@@ -29,7 +29,7 @@ HOME_TURNS = [
     EpisodeTurn(
         "t1", "c-millbrook",
         "small fix--our house is in Millbrook, Ohio, remember? The camera goes above the porch.",
-        "Millbrook. Of course it's Millbrook. Not Tulsa -- that was just where you were this week.",
+        "Millbrook, right. Got it, not Tulsa, that was only the trip.",
         T0,
     ),
 ]
@@ -37,8 +37,8 @@ HOME_TURNS = [
 TRIP_TURNS = [
     EpisodeTurn(
         "t1", "c-trip",
-        "Greetings from Tulsa! Rolled in this morning for a quilt fair. Will be here till Wednesday.",
-        "Tulsa -- that's a proper change of scenery.",
+        "Made it to Tulsa! Rolled in this morning for a quilt fair. Staying here till Friday.",
+        "Tulsa, nice. Enjoy the quilts.",
         datetime(2026, 10, 5, 2, 55, tzinfo=timezone.utc),
     ),
 ]
@@ -133,11 +133,11 @@ def test_without_known_referents_only_this_episodes_keys_are_checked():
 def _trip_memory(**kw):
     base = {
         "purpose": "happened", "voice": "juniper_said", "channel": "chat", "stakes": "low", "stakes_reason": "none",
-        "statement": "Juniper is in Tulsa for a quilt fair and will be there until Wednesday.",
+        "statement": "Juniper is in Tulsa for a quilt fair and will be there until Friday.",
         "referents": [{"key": "person:juniper"}, {"key": "place:tulsa"}],
-        "evidence": [{"turn": "t1", "field": "prompt", "quote": "Will be here till Wednesday"}],
-        "expires_at": "2026-10-08T23:59:00-06:00",
-        "until_quote": "Will be here till Wednesday",
+        "evidence": [{"turn": "t1", "field": "prompt", "quote": "Staying here till Friday"}],
+        "expires_at": "2026-10-10T23:59:00-06:00",
+        "until_quote": "Staying here till Friday",
     }
     base.update(kw)
     return base
@@ -157,9 +157,9 @@ def test_end_date_without_juniper_words_is_dropped_and_logged():
 
 def test_until_quote_from_orions_reply_does_not_count():
     turns = [EpisodeTurn("t1", "c-trip", "Greetings from Tulsa, here for a quilt fair this week.",
-                         "Enjoy it, you'll be here until Wednesday then.", TRIP_TURNS[0].created_at)]
+                         "Enjoy it, you'll be here until Friday then.", TRIP_TURNS[0].created_at)]
     mem = _trip_memory(evidence=[{"turn": "t1", "field": "prompt", "quote": "here for a quilt fair"}],
-                       until_quote="you'll be here until Wednesday")
+                       until_quote="you'll be here until Friday")
     (m,) = _run(turns, mem).memories
     assert m.expires_at is None
     assert [e for e in m.events if e.op == "validity_dropped" and e.reason == "until_quote_not_in_juniper_prompt"]
@@ -204,11 +204,11 @@ def test_orions_own_memory_may_name_what_orion_said():
 
 
 def test_end_date_without_offset_is_read_in_juniper_timezone():
-    (m,) = _run(TRIP_TURNS, _trip_memory(expires_at="2026-10-08T23:59:00")).memories
+    (m,) = _run(TRIP_TURNS, _trip_memory(expires_at="2026-10-10T23:59:00")).memories
     assert m.expires_at == datetime(2026, 10, 9, 5, 59, tzinfo=timezone.utc)  # 23:59 MDT
 
 
 def test_too_short_until_quote_says_so():
-    (m,) = _run(TRIP_TURNS, _trip_memory(until_quote="till Wednesday")).memories
+    (m,) = _run(TRIP_TURNS, _trip_memory(until_quote="till Friday")).memories
     assert m.expires_at is None
     assert [e for e in m.events if e.op == "validity_dropped" and e.reason == "until_quote_too_short"]

@@ -10,7 +10,7 @@
 
 ## Outcome moved
 
-Incident corr `21c8a610-f852-4af3-a855-c337a30486da` (2026-10-14). Juniper asked for a story for herself and a child, with presence set to show the child in the room. Orion returned a ~2,000-character adult vignette that never gave the child a line and stopped before the ending.
+Incident corr `21c8a610-f852-4af3-a855-c337a30486da` (2026-10-14). Juniper asked for a space story for herself and [child], with presence set to show [child] in the room. Orion returned a ~2,000-character adult vignette that never gave the child a line and stopped at lift-off.
 
 The raw FCC transcript shows `stop_reason=end_turn` after 450 output tokens, so no length limit was hit. The prompt caused it, in four ways:
 

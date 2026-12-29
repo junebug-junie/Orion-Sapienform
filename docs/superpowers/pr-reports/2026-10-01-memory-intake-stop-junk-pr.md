@@ -32,7 +32,7 @@ Replay of 30 days of real chat intake windows (`services/orion-memory-consolidat
   The real protection against dropping messages like theirs is a synthetic, non-private set the eval judges on real text every run:
   - non-Latin scripts: Cyrillic, Japanese, Hebrew, accented Spanish;
   - short negations: "I'm not ok", "not good", "rough day";
-  - a command followed by real content: "Do a journal pass about my [health matter]", "run a self review on my divorce";
+  - a command followed by real content: "Do a journal pass about my garden", "run a self review on my divorce";
   - short questions about real things: "when is the surgery?", "where is mom?", "who is Sarah?";
   - a greeting in front of real news: "hi, my son was diagnosed today".
 
@@ -177,7 +177,7 @@ The code review found that the junk filter dropped real messages. That contradic
 - **Finding:** short negative feelings were filler. "not" was a stopword, so "I'm not ok" and "not good" were dropped.
   - **Fix:** negations (not, no, never, any "n't") count as content, and a prompt containing one is never junk.
   - **Evidence:** the same test covers "I'm not ok", "not good", "not great", "I'm sad", "rough day", "I can't sleep" and "no".
-- **Finding:** a command with real content after it was dropped. "Do a journal pass about my [health matter]" read as a command.
+- **Finding:** a command with real content after it was dropped. "Do a journal pass about my garden" read as a command.
   - **Fix:** the extra words beyond the command may only be politeness ("please", "now", "hey orion"), never content.
   - **Evidence:** `test_command_with_content_is_not_a_command`. `test_command_with_only_politeness_is_still_a_command` shows "please run github compactor now" still drops.
 - **Finding:** short questions about real things were dropped ("when is the surgery?", "where is mom?").

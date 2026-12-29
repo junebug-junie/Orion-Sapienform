@@ -670,7 +670,7 @@ def test_tick_shows_a_chat_thread_and_orion_picks_it(monkeypatch) -> None:
     now = datetime.now(timezone.utc)
     # Example text: made up.
     turn = {"correlation_id": "c-bulbs", "session_id": "s", "created_at": (now - timedelta(days=1)).replace(tzinfo=None),
-            "prompt": "I'm going to plant 60 bulbs in February.", "response": "A cold month.\n\nSo what's the plan for 60?"}
+            "prompt": "I'm going to plant 60 bulbs in November.", "response": "A cold month.\n\nSo what's the plan for 60?"}
 
     class _Conn:
         async def fetch(self, sql, *args):

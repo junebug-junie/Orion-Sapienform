@@ -3460,7 +3460,7 @@ def test_situation_lines_say_a_trip_has_ended():
     assert lines[2].startswith("- No longer true (ended 35 hours ago): Juniper told me she is staying in [trip city]")
 
 
-def test_situation_lines_show_current_whereabouts_with_local_end():
+def test_situation_lines_show_current_whereabouts_with_local_end():  # example text
     sit = _situation(whereabouts={"gist": "Juniper is in Tucson visiting her aunt.",
                                   "valid_until": "2026-10-12T05:59:00+00:00"})
     lines = _eo_mod.situation_lines(sit, _NOW, _DENVER)

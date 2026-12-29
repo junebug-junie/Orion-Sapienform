@@ -12,7 +12,7 @@ Before: corrections sat next to the errors they corrected, and recall could serv
 
 The two contradictions the spec names are not proposed, and this is correct by the check's definition:
 - The trip rows say Juniper was staying in a city for a work trip. They were true at their date. The home correction ("she lives elsewhere, not there") does not make them false. The model said so on both trip rows, in both questions. The wrong "home" claim the spec describes was never stored as its own `episode_memory` row; only its correction was.
-- The pet-species correction has no wrong row to retire either: no stored memory calls the pet a cat. The two pet rows near it are about other events, and they are still waiting for Juniper's confirmation answer, so they are protected anyway.
+- The pet-species correction has no wrong row to retire either: no stored memory calls the pet a cat. The two pet rows near it are about [health matter], and they are still waiting for Juniper's confirmation answer, so they are protected anyway.
 
 ## Current architecture
 

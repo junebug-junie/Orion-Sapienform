@@ -310,7 +310,7 @@ The value is real only for documents above #2390's 48 KB cap, or when the contex
 
 **Where Graphiti is stronger than Postgres links.** It gives a temporal *edge* model (`valid_at` / `invalid_at` / `expired_at`, with edges pointing back to their episodes) plus graph traversal and hybrid search in one query. That answers two questions Postgres links do not answer cleanly:
 1. "What did I believe about X in August?", i.e. the as-of view.
-2. "What is two hops from this referent?", e.g. Juniper → [trip city] offsite → her team → the eval work.
+2. "What is two hops from this referent?", e.g. Juniper → [trip city] [event] → her team → [some work].
 
 **What it costs if we use it as intended:**
 - Full `add_episode` extraction is about 5–20+ LLM calls per episode, nondeterministic (**UNVERIFIED** live), and hands referent identity to an LLM dedupe.
@@ -689,7 +689,7 @@ ALTER TABLE curiosity_self_questions
 **Distilled:**
 - **M1** `happened`, `juniper_said`, low:
   - statement: "Juniper flew to [trip city] on 2026-09-28 for [a reason]; she flies back [a date]. It also means she'll have little time for development on me for a few days."
-  - referents: `person:juniper`, `event:[trip city]-offsite-2026-09` (aliases [trip city], offsite)
+  - referents: `person:juniper`, `event:[trip city]-[event]-2026-09` (aliases [trip city], [event])
   - evidence: quotes from the 06:59, 08:57 and 09:06 prompts
 - **M2** `about_juniper`, `juniper_said`, **low** (she said it herself):
   - statement: "Juniper told me she's [a trait], and that [what follows from it]."
@@ -700,12 +700,12 @@ ALTER TABLE curiosity_self_questions
   - referents: `service:orion-durable-runs`
   - evidence: prompt and response quotes
 - **F1** `follow_up`:
-  - statement: "Ask Juniper how the [trip city] offsite went and how she's recovering."
+  - statement: "Ask Juniper how the [trip city] [event] went and how she's recovering."
   - `due_after` [the day she is back] 18:00 local, `expires_at` 2026-10-07
 - **Q1** question, `scope=juniper`, `answer_via=conversation`, low priority: "Is being away from home itself hard for Juniper, or was it this trip?" Evidence: 08:45 ":(".
 - The command turns produce no memories.
 
-**Crosswalk** (Stage 2), for `event:[trip city]-offsite-2026-09` within ±14 d:
+**Crosswalk** (Stage 2), for `event:[trip city]-[event]-2026-09` within ±14 d:
 - journal digests `68bb8201…` and `d5f4c123…` (`orion_thought`/`journal`);
 - legacy cards `7be5907c…` and `4efacc71…`;
 - reveries: **none** (0 rows mention it: Orion's reveries did not turn the trip over at all);
@@ -715,9 +715,9 @@ ALTER TABLE curiosity_self_questions
 - [the day after], "I'm back!" (no referent):
   - #2413 abstains;
   - PCR continuity plus the due-follow-ups line surface F1, together with M1 rendered as "Juniper told me (09-28): …".
-- Later, "the offsite was great, they want me to lead [some work]":
-  - "offsite" is an alias, so the relational/semantic intents return M1 and M2;
-  - Graphiti's 2-hop links Juniper → offsite → team.
+- Later, "the [event] was great, they want me to lead [some work]":
+  - "[event]" is an alias, so the relational/semantic intents return M1 and M2;
+  - Graphiti's 2-hop links Juniper → [event] → team.
   - The distiller emits `completes F1`, `reinforces M1`, and a new `about_juniper` memory.
 
 ## Worked example 2: Orion's "intake pipeline" loop, closed

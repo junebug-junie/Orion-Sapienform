@@ -98,7 +98,7 @@ It runs in shadow next to today's recall. It replaces the old recall only when m
 | `person:juniper` | subject 5, about 3 |
 | `project:hecate` | about 5 |
 | `person:juniper-relative` | about 3 |
-| `event:[trip city]-offsite` | event 2 |
+| `event:[trip city]-[event]` | event 2 |
 | `event:[film]-viewing` | event 2 |
 | `person:team-member-1` | participant 2 |
 | `place:hotel` | location 2 |
@@ -120,7 +120,7 @@ What this shows:
 | `person:juniper-relative` | "my relative" | Yes, but relative to the speaker |
 | `place:hotel` | "[hotel]", "[hotel chain]" | "[hotel]" yes. "[hotel chain]" is a class (**UNVERIFIED** whether it is quoted) |
 | `event:[film]-viewing` | "[the film]" | Yes |
-| `event:[trip city]-offsite` | "[trip city] team", "offsite" | "offsite" yes |
+| `event:[trip city]-[event]` | "[trip city] team", "[event]" | "[event]" yes |
 | `person:boss` | "my boss" | Yes, but relative to the speaker |
 | `place:bar` | "[bar]" | Yes |
 | `project:orion-camera` | "camera", "autonomous robot" | Yes, but "autonomous robot" is a different future thing |
@@ -198,14 +198,14 @@ For comparison, one bounded Cypher query (focal → latest 6 evidence nodes) run
 
 **How rare names are in Orion's own corpus.** The corpus is 574 non-AI-Town chat turns, 2,748 non-metacog journals and 1,029 claims: 4,351 documents. Document frequency over chat and journals:
 
-> Redacted: one term is in brackets. The counts and shape are as measured.
+> Redacted: two terms are in brackets. The counts and shape are as measured.
 
 | Term | Documents |
 |---|---|
 | hecate | 15 |
 | inspur | 4 |
 | [trip city 2] | 13 |
-| offsite | 14 |
+| [event] | 14 |
 | server | 27 |
 | camera | 38 |
 
@@ -431,7 +431,7 @@ The memory's own `episode_memory_referent` row and the Falkor edge record the sa
 - Anything else stays `proposed`.
 
 **Projection.** An accepted assertion is projected as a semantic edge with `edge_role=semantic_projection`, `assertion_id` and `assertion_revision`, which is #2497's rule. This gives the neighborhood something real to walk:
-- [team member 1] ↔ [trip city] offsite ↔ [boss];
+- [team member 1] ↔ [trip city] [event] ↔ [boss];
 - [team member 1] ↔ [bar];
 - Hecate ↔ Circe.
 
@@ -680,7 +680,7 @@ Nothing is kept as a fallback.
 | # | PR | Contents | Acceptance |
 |---|---|---|---|
 | **A** | `feat(substrate): shared assertion core` (contract patch, co-owned with #2497) | Durable `assertion` node kind (codec encode/decode); `assertion_subject`/`assertion_object` edges; native `edge_role` on edges; evidence `voice`/`channel` native properties; `substrate_graph_journal` + `SubstrateGraph{Proposal,Decision,Materialization}V1` (registry, channels, fixtures); `reconcile.py` identity branch for `memory.referents` nodes; the dynamics/attention eligibility predicate excludes assertions, provenance edges, evidence and `memory.referents` nodes | Codec round-trips every new field. Old edges decode as `edge_role=legacy_unreviewed`. Dynamics before/after fixture is identical. Reconcile fixture shows no label or embedding merge for fenced nodes. Reading can use the same contracts unchanged |
-| **B** | `feat(memory): referents as substrate nodes + alias lifecycle` | `referent_alias` and `episode_memory_referent.node_id`; validator keeps aliases, adds `machine`, normalizes roles; persist writes aliases and journal (1.2); projector loop in orion-memory-consolidation (2.3) with memory evidence nodes and `observed_in` edges; `co_occurs_with` assertions under `source_cooccurrence_v1`; checkpoint alias-recovery backfill | 14 keys → nodes (Hecate and Circe are `entity_type=machine` via `kind_refined`). Hecate has 3 provisional grounded aliases. The writer's `machine:circe` vs topic-foundry "circe" opens an identity proposal and merges nothing. 25 memory evidence nodes have a valid `valid_from`. Accepted assertions include [team member 1]–[trip city]-offsite and Hecate–Circe. Running the backfill twice gives an identical journal and graph |
+| **B** | `feat(memory): referents as substrate nodes + alias lifecycle` | `referent_alias` and `episode_memory_referent.node_id`; validator keeps aliases, adds `machine`, normalizes roles; persist writes aliases and journal (1.2); projector loop in orion-memory-consolidation (2.3) with memory evidence nodes and `observed_in` edges; `co_occurs_with` assertions under `source_cooccurrence_v1`; checkpoint alias-recovery backfill | 14 keys → nodes (Hecate and Circe are `entity_type=machine` via `kind_refined`). Hecate has 3 provisional grounded aliases. The writer's `machine:circe` vs topic-foundry "circe" opens an identity proposal and merges nothing. 25 memory evidence nodes have a valid `valid_from`. Accepted assertions include [team member 1]–[trip city]-[event] and Hecate–Circe. Running the backfill twice gives an identical journal and graph |
 | **C** | `feat(memory): referent mention indexer` | Indexer loop (+ read-only `FALKORDB_URI` for `orion_worldview`, `.env_example`, env sync); dormant graphify/git-log candidates (2.4); 90-day alias backfill under CLAUDE.md §14 | `machine:hecate` reverie evidence ≈ the live ILIKE count of 180, minus word-boundary misses. 0 from AI Town, metacog or refuted priors. 0 person edges from `orion_read`. Indexer lag p95 < 120 s. A graphify PR node is minted only on first mention |
 | **D** | `feat(memory): voice renderer + intent fix` | `orion/memory/voice_render.py`; the `retrieval_intent.py` fix and referent rule; `MemoryItemV1` gains `recall_reason`/voice fields (consumer-first, registry) | `rule_id` histogram shows ≥ 3 intents over 7 days. Source-monitoring unit tests pass |
 | **E** | `perf(substrate): batch neighborhood node fetches + read_evidence_handles` (in #2497's code) | One `IN $ids` node query per round in `neighborhood.py`; bounded `read_evidence_handles(node_ids, evidence_types, voices, per_node_limit)` in the Falkor, SPARQL and memory backends; hydration through the provenance resolver | Replay: 4/8/8 single-focal ≤ 150 ms p95. Receipts identical to before on fixtures. Evidence-handle read ≤ 30 ms p95 |

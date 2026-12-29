@@ -82,7 +82,7 @@ MIN_STATEMENT_WORDS = 6  # "0 statements of 5 words or fewer" (Stage 1 acceptanc
 # The two people in every chat episode: naming them is never an import from outside it.
 PARTICIPANT_REFERENTS = frozenset({"person:juniper", "person:orion"})
 # Kinds whose slug is a name someone says ("millbrook", "hecate"). Event and concept slugs are
-# descriptions the distiller mints ("[trip city]-offsite"), not words anyone said, so they are skipped.
+# descriptions the distiller mints ("[trip city]-[event]"), not words anyone said, so they are skipped.
 NAMED_REFERENT_KINDS = frozenset({"person", "place", "project", "service"})
 MIN_NAME_CHARS = 3
 # Stored as stakes_reason when a statement names something Juniper never said (validator label,

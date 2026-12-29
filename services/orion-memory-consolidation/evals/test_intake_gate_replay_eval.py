@@ -76,14 +76,14 @@ def test_review_change_is_the_only_new_keep():
 def test_a_refresh_stores_the_description_for_the_two_trip_day_turns():
     fixture = json.loads(ev.FIXTURE.read_text(encoding="utf-8"))
     stored = {t["correlation_id"]: t for w in fixture["windows"] for t in w["turns"]
-              if t["correlation_id"] in ev.STAND_INS}
-    assert set(stored) == set(ev.STAND_INS)
-    assert fixture["source"].endswith(ev._made_up_note(fixture["windows"])) and "2 turns are described" in fixture["source"]
-    assert ev._made_up_note([{"turns": [{"correlation_id": "another"}]}]) == ""
+              if t["correlation_id"] in ev.DESCRIPTIONS}
+    assert set(stored) == set(ev.DESCRIPTIONS)
+    assert fixture["source"].endswith(ev._described_note(fixture["windows"])) and "2 turns are described" in fixture["source"]
+    assert ev._described_note([{"turns": [{"correlation_id": "another"}]}]) == ""
     for cid, turn in stored.items():
-        assert turn["prompt"] == ev.STAND_INS[cid] and turn["prompt_chars"] == len(turn["prompt"])
+        assert turn["prompt"] == ev.DESCRIPTIONS[cid] and turn["prompt_chars"] == len(turn["prompt"])
         fresh = ev._redact({"correlation_id": cid, "prompt": "a live sentence that must not be stored"})
-        assert fresh["prompt"] == ev.STAND_INS[cid] and fresh["redacted"] is False
+        assert fresh["prompt"] == ev.DESCRIPTIONS[cid] and fresh["redacted"] is False
         assert turn["described"] is True and fresh["described"] is True
 
 

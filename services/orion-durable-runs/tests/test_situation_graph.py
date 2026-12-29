@@ -45,7 +45,7 @@ TTL = timedelta(hours=48)
 def trip(**kw):
     row = {"memory_id": "m-trip", "purpose": "happened", "occurred_at": T0, "created_at": T0 + timedelta(hours=1),
            "expires_at": None, "voice": "juniper_said", "confirmation_state": "auto",
-           "statement": "Juniper is in Tulsa for a quilt fair and will be there until Wednesday.",
+           "statement": "Juniper is in Tulsa for a quilt fair and will be there until Friday.",
            "referents": [{"key": "person:juniper", "role": "subject"}, {"key": "place:tulsa", "role": "location"}]}
     row.update(kw)
     return row
@@ -143,7 +143,7 @@ def test_rank_primed_orders_by_decayed_strength_and_names_the_cue():
 # --- the graph on a real checkpointer -----------------------------------------------------------
 
 
-END = T0 + timedelta(days=3, hours=20)   # "till Wednesday", grounded by her own words (writer v5)
+END = T0 + timedelta(days=3, hours=20)   # "till Friday", grounded by her own words (writer v5)
 
 
 def stated_trip(**kw):

@@ -79,7 +79,7 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 ## Risks / concerns
 
 - Severity: low
-- Concern: a separate miss on the follow-up turn (05:00Z): with a correct `short_pause` clock, the 35B chat model read her answer about the day out as being about Monday. This patch does not address reference resolution.
+- Concern: a separate miss on the follow-up turn (05:00Z): with a correct `short_pause` clock, the 35B chat model read her answer about [day out] as being about Monday. This patch does not address reference resolution.
 - Mitigation: reported to Juniper; not patched with rules.
 
 ## PR link

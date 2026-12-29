@@ -26,7 +26,7 @@ NAP = f"Juniper told me she is sitting near {FORMER_SHORT} while he naps."
 FOLLOW = (f"I want to ask Juniper if {FORMER_SHORT} slept his first night or patrolled, "
           "and if he has claimed the basket yet.")
 RENAME = f"Juniper told me that {FORMER_FULL} and {CURRENT_NAME} are the same dog, renamed the day after adoption."
-EL_COCO = f"Juniper told me she took her dog, {CURRENT_NAME}, to the river for a swim."
+SWIM = f"Juniper told me she took her dog, {CURRENT_NAME}, to the river for a swim."
 
 STATEMENTS = {
     "ec39f0db-f7f7-50a5-be04-901c208900a6": (ADOPTION, "happened", NOV8),
@@ -49,7 +49,7 @@ def _event(mid: str, statement: str, purpose: str, when: datetime, **extra):
 def _rows():
     rows = [_event(mid, text, purpose, when) for mid, (text, purpose, when) in STATEMENTS.items()]
     rows.append(_event(RENAME_MEMORY_ID, RENAME, "about_juniper", RENAME_AT))
-    rows.append(_event("el-coco-event", EL_COCO, "happened", datetime(2026, 11, 11, tzinfo=timezone.utc)))
+    rows.append(_event("swim-event", SWIM, "happened", datetime(2026, 11, 11, tzinfo=timezone.utc)))
     return rows
 
 
@@ -197,7 +197,7 @@ def test_page_statements_use_the_real_page_predicate():
     rename = _event(RENAME_MEMORY_ID, RENAME, "about_juniper", RENAME_AT)
     got = page_juniper_statements([kept, rejected, missing, follow, silent, rename])
     assert got == [" ".join(ADOPTION.split()), " ".join(RENAME.split())]
-    assert not fold_inputs_two_dogs([rejected, _event("coco", EL_COCO, "happened", NOV8)])
+    assert not fold_inputs_two_dogs([rejected, _event("swim", SWIM, "happened", NOV8)])
 
 
 def test_unexpected_living_name_is_any_date():

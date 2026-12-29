@@ -168,7 +168,7 @@ When it runs:
 There is no approval gate (Decision 1). Juniper corrects a page after the fact, in one of two
 ways:
 
-- **In chat.** "That's wrong, [dog] is a dog." The correction becomes an `episode_memory`
+- **In chat.** "That's wrong, [pet name] is a dog." The correction becomes an `episode_memory`
   row (the distiller already records corrections, e.g. "Juniper corrected me that she lives in
   <town>"). The next fold must honor it, because a correction outranks the memory it corrects.
 - **On a Hub page view.** *(Changed by Recall rev 2: a veto attaches to the claim and is
@@ -417,7 +417,7 @@ Graphiti's defaults, and add a type only when a page needs it.
 2. **Pass** if all of these hold:
    - "lives in <trip city>" is absent or invalidated, and "lives in <town>" is current;
    - the <trip city> stay is dated 10-05..10-07 as a stay, not a home;
-   - "[dog] is a cat" is invalidated or absent, and "[dog] is a dog" is current;
+   - "[pet name] is a cat" is invalidated or absent, and "[pet name] is a dog" is current;
    - "[dog]"/"[short name]" and "<person A>" and her alias each resolve to one entity;
    - fewer than 10% of entities are duplicates, judged by hand on a sample of 50;
    - wall time and GPU-seconds per episode are recorded.

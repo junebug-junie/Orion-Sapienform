@@ -7,6 +7,7 @@ governor publishes) -> upsert_harness_turn_trace (what sql-writer runs) -> jsonb
 """
 from __future__ import annotations
 
+# Example text: the pet names in this file are made up.
 import json
 import os
 import uuid

@@ -1,7 +1,7 @@
 """Record-derived former -> current names (issue #4428, cognition-walls Epic 1b).
 
 Every pair comes from a supersede successor next to the row it retired. Fictional names
-(Pip -> Biscuit) prove nothing is keyed to the Ruperto rows; one live-shaped case pins the
+(Pip -> Biscuit) prove nothing is keyed to one dog's rows; one live-shaped case pins the
 night that started this.
 """
 from __future__ import annotations
@@ -92,7 +92,7 @@ def test_past_tense_mention_is_not_rewritten():
     for reply in ("He was named Ruperto Luz when you adopted him.",
                   "el Pomo was formerly Ruperto Luz.",
                   "Did he ever turn around for the name Ruperto?",
-                  "He used to be Ruperto, back in November."):
+                  "He used to be Ruperto, back in March."):
         assert rewrite_living_former_names(reply, DOG) == (reply, [])
 
 
@@ -260,11 +260,10 @@ def test_chat_pairs_keep_the_person_name_rule_and_an_unknown_minter_is_refused()
     assert minted_pairs([{**_PIP_CHAT, "minted_by": "orion"}])[0]["refused"] == "unknown_minter"
 
 
-def test_the_live_rename_turn_would_have_minted_both_pairs():
-    # The 2026-11-26 rename turn (chat_history_log befe3cca..., which the rename row bf26841e cites),
-    # with the rest of her message in brackets. Had the distiller written the successors, this turn mints both pairs.
-    turns = [{"turn_id": "befe3cca", "text": "[thanks] Also, Ruperto Luz = el Pomo. We renamed "
-                                             "Ruperto to el Pomo [soon after]."}]
+def test_a_rename_turn_shaped_like_the_live_one_would_have_minted_both_pairs():
+    # Example text: made up, in the shape of the 2026-11-26 rename turn. Had the distiller written the successors, this turn mints both pairs.
+    turns = [{"turn_id": "befe3cca", "text": "Good soup. Also, Ruperto Luz = el Pomo. We renamed "
+                                             "Ruperto to el Pomo that same week."}]
     rows = [{**r, "minted_by": "juniper_chat", "juniper_turns": turns} for r in DOG_ROWS]
     assert aliases_from_rows(rows) == DOG
 

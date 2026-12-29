@@ -312,7 +312,7 @@ def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
 
 def _current_re(current: str) -> re.Pattern[str]:
     """The current name, or a capitalized word of it said alone ("Rex" for "el Rex"): both are the
-    current name, so "Rex and [old name]" is not rewritten into "Rex and el Rex"."""
+    current name, so "Rex and Pip" is not rewritten into "Rex and el Rex"."""
     heads = [w for w in current.split() if w[:1].isupper() and len(w) >= 3 and w != current]
     # The full name ignores case ("El Rex" at a sentence start). A head word alone is case-sensitive,
     # like a former name: the lowercase word is not the dog.
@@ -458,7 +458,7 @@ def alias_note(aliases: Sequence[NameAlias]) -> Optional[str]:
 
 
 # A former name right before an auxiliary or being verb is the subject of its sentence ("[old name] is no
-# more", "[old name] was the rescue name"). The predicate may be about the name, not the dog: any change
+# more", "[old name] was the old name"). The predicate may be about the name, not the dog: any change
 # ties it to the living dog (PR #4671, Orion r1 q3, r2 b). So that sentence is left as written and counted
 # (left["name_subject"]). Closed grammatical class, not a topic list.
 _SUBJECT = re.compile(r"^\s+(?:is|was|are|were|has|had|have|will|would|can|could|isn['’]t|wasn['’]t|hasn['’]t)\b",

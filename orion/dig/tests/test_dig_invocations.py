@@ -1,4 +1,5 @@
 """dig_invocations (issue #4506): every dig a line runs; first entry == dig_invocation."""
+# Example text: the pet names in this file are made up.
 import pytest
 
 from orion.dig.invocation import dig_invocation, dig_invocations, shell_tokens

@@ -31,8 +31,8 @@ from orion.memory.episode.name_aliases import (  # noqa: E402
 
 # Example text: the names and lines below are made up, in the shape of the live rows and replies they name.
 FIXTURE_ALIASES = [
-    {"old_statement": "Juniper told me she adopted a 5-year-old dog named Ruperto Luz, who was rescued.",
-     "new_statement": "Juniper told me she adopted a 5-year-old dog named el Pomo (formerly Ruperto Luz), who was rescued."},
+    {"old_statement": "Juniper told me she adopted a 5-year-old dog named Ruperto Luz, who was found at a market.",
+     "new_statement": "Juniper told me she adopted a 5-year-old dog named el Pomo (formerly Ruperto Luz), who was found at a market."},
     {"old_statement": "Juniper told me her neighbour is adamant that Ruperto goes to the basket.",
      "new_statement": "Juniper told me her neighbour is adamant that el Pomo (formerly Ruperto) goes to the basket."},
 ]
@@ -55,7 +55,7 @@ FIXTURE_REPLIES = [
     ("night", "*Ruperto Luz is no more.* I heard that.", "untouched"),             # her words, quoted in italics
     # Orion mourns the old name on its own: no quote, no former name in her message (Orion r1 q3, r2 b).
     ("how was your day?", "Ruperto Luz is no more, and I keep coming back to that.", "untouched"),
-    ("how was your day?", "Ruperto Luz was the rescue name, and I liked it.", "untouched"),
+    ("how was your day?", "Ruperto Luz was the market name, and I liked it.", "untouched"),
     # The old name as an object of missing or thinking (Orion r2 a): the name stays.
     ("how was your day?", "I miss Ruperto Luz.", "annotate"),
     ("how was your day?", "I keep thinking of Ruperto Luz", "annotate"),

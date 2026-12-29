@@ -4,6 +4,7 @@ Spec: docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md (Swing 4, C
 """
 from __future__ import annotations
 
+# Example text: the pet names in this file are made up.
 import hashlib
 from datetime import date, datetime, timezone
 from pathlib import Path

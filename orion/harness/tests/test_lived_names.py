@@ -18,11 +18,11 @@ def _page(text):
 
 def test_core_page_and_digest_rewritten_and_counted():
     capsule = GroundingCapsuleV1(belief_digest="Ruperto Luz's basket is by the door.",
-                                 core_pages=[_page("We adopted Ruperto Luz in November. She loves cats.")])
+                                 core_pages=[_page("We adopted Ruperto Luz in March. She loves cats.")])
     new, digest = lived_names.rewrite_capsule(capsule, ALIASES)
     hits = digest["hits"]
     assert new.belief_digest == "el Pomo's basket is by the door."
-    assert new.core_pages[0].text == "We adopted Ruperto Luz (now el Pomo) in November. She loves cats."
+    assert new.core_pages[0].text == "We adopted Ruperto Luz (now el Pomo) in March. She loves cats."
     assert hits == [{"current": "el Pomo", "former": "Ruperto Luz", "count": 2, "annotated": 1}]
     assert {s["field"] for s in digest["spans"]} == {"belief_digest", "core_page:page:juniper"}
     assert capsule.belief_digest == "Ruperto Luz's basket is by the door."   # the original is not mutated

@@ -90,7 +90,7 @@ def test_living_former_name_is_refused_even_citing_the_rename_record():
 
 def test_a_stored_rename_sentence_citing_the_rename_record_survives():
     # Orion r1 q10: the prompt drop reads the stored cites the same way the output check does.
-    stored = ("el Pomo, who was named Ruperto Luz at the rescue, sleeps in the basket [episode_memory:bf26]. "
+    stored = ("el Pomo, who was named Ruperto Luz at the market, sleeps in the basket [episode_memory:bf26]. "
               "She loves building things [person_fact:f2].")
     current = CurrentPage(version=18, content=stored, created_at=datetime(2026, 12, 7, tzinfo=timezone.utc))
     shown, dropped = prompt_current(current, ALIASES, [*SOURCES, RENAME])
@@ -102,7 +102,7 @@ def test_a_stored_rename_sentence_citing_the_rename_record_survives():
 
 
 def test_an_attached_formerly_sentence_always_survives():
-    stored = "They have a white dog named el Pomo (formerly Ruperto Luz) [episode_memory:daaa]."
+    stored = "They have a spotted dog named el Pomo (formerly Ruperto Luz) [episode_memory:daaa]."
     current = CurrentPage(version=18, content=stored, created_at=datetime(2026, 12, 7, tzinfo=timezone.utc))
     assert prompt_current(current, ALIASES) == (current, 0)
 

@@ -1,4 +1,5 @@
 """Gate for the #4506 replay eval: one Bash step with dig + psql is two rows."""
+# Example text: the pet names in this file are made up.
 from orion.harness.evals.internal_source_fetches_replay import replay
 
 

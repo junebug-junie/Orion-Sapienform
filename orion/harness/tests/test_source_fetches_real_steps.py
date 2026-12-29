@@ -3,6 +3,7 @@
 Fixture rows are cockpit_turn_sighting ``raw->'step'`` values (stage
 motor_hop). Two are real turns; one is derived from a real step's shape.
 """
+# Example text: the pet names in this file are made up.
 import json
 from pathlib import Path
 

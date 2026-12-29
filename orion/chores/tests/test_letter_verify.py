@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+# Example text: the pet names in this file are made up.
 from datetime import datetime, timedelta, timezone
 
 import pytest

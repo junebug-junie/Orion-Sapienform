@@ -1,3 +1,5 @@
+Private details in this file are in brackets.
+
 ## Summary
 
 - Chose `supersedes_memory_id` through `apply_link`, relation `update`. The four 2026-11-08 [old name] events stay events. Each successor says [dog], formerly [old name]. The old row is retired, not deleted.
@@ -97,8 +99,6 @@ The four links are already applied. To fold the page later (do not store a draft
 ```bash
 curl -sS -X POST "http://127.0.0.1:8124/core-pages/juniper/fold?dry_run=true"
 # only if that prose is one dog:
-
-Private details in this file are in brackets.
 curl -sS -X POST "http://127.0.0.1:8124/core-pages/juniper/fold?dry_run=false"
 ```
 
@@ -138,7 +138,7 @@ Rename row kept active: `bf26841e-3208-5837-8459-00a849c4e6ad`. "Juniper told me
 
 | Event | Old id | Before | After |
 |---|---|---|---|
-| adoption | `ec39f0db-f7f7-50a5-be04-901c208900a6` | adopted a 3-year-old dog named [old name] | named [dog] (formerly [old name]); rescue clause kept |
+| adoption | `ec39f0db-f7f7-50a5-be04-901c208900a6` | adopted a dog named [old name] | named [dog] (formerly [old name]); origin clause kept |
 | [place] | `7247d2c9-2905-515d-8392-bf8496043208` | [old name] goes to the [place] | [dog] (formerly [old name]) goes to the [place] |
 | nap | `71a74d69-4b27-5279-bf5f-9534286ed196` | sitting near [old name] while he naps | sitting near [dog] (formerly [old name]) while he naps |
 | follow_up | `e20ac4a5-2ee5-50a5-9d2a-c30fd12eeb01` | if [old name] slept his first night or patrolled | if [dog] (formerly [old name]) slept his first night or patrolled |

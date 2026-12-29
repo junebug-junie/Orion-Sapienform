@@ -13,7 +13,7 @@ Private details in this file are in brackets.
 ## Outcome moved
 
 - Live dry-run with the deployed (old) code, 2026-12-08 04:03 UTC: the model copied the v17 two-dog sentence again. The old check refused the page only for an unrelated number. The new check refuses that sentence as `one_referent_as_two`.
-- New-code dry-run (`scripts/core_page_dry_run.py`, same live records, read-only, nothing written): the stale sentence was not in the prompt. The passing draft (attempt 2) said "They have a white dog named [dog] (formerly [old name])". That is one dog.
+- New-code dry-run (`scripts/core_page_dry_run.py`, same live records, read-only, nothing written): the stale sentence was not in the prompt. The passing draft (attempt 2) said "They have a dog named [dog] (formerly [old name])". That is one dog.
 - Replay of the 2026-12-03 window (22 hub replies): 4 replies say a former name. 2 are rewritten to "[dog]". 1 is left because Juniper's own message said "[old name] is no more". 1 is a two-name sentence ("[old name] and [dog] are real dogs"), counted, not fixed.
 
 ## Current architecture
@@ -82,7 +82,7 @@ Live fold dry-run, deployed code: POST :8124/core-pages/juniper/fold?dry_run=tru
   page copied the v17 two-dog sentence; new check on that text: one_referent_as_two
 New-code dry-run: scripts/core_page_dry_run.py --page juniper --attempts 3 --no-page (read-only, no write)
   name_aliases=2 alias_sentences_dropped=1; attempt 1 rejected (unbacked_number), attempt 2 ok,
-  dog sentence: "They have a white dog named [dog] (formerly [old name])"
+  dog sentence: "They have a dog named [dog] (formerly [old name])"
 Audit, 7 active episode_memory rows mentioning [old name]: 0 speak [old name] as a living separate dog
   (rename row bf26841e, rename restatement 49a3fd94, follow-up fff43ea0 "the name [old name]",
    successors daaa8510 93b48ee0 eaf45233 feb2c363 all "(formerly ...)")

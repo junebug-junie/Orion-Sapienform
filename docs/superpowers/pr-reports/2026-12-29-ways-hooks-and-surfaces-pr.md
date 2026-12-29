@@ -46,14 +46,14 @@ This is Patch 3 ("The rest of the life") — the final patch of the merged map-a
 
 - New code for the reminder after a tool call, the chat-start line, `way_moment`, the letter section, dream pairs, Prime's ways, the weekly sitting and Hub's ways and map endpoints.
 - **Not finished.** Five of these have no caller yet, four of the six turn kinds never get a reminder, and three services cannot see the wiki. See Risks.
-- The pull request stays a draft until Risks 1 to 4 are closed.
+- The pull request stays a draft until Risks 1 to 5 and 10 to 15 are closed.
 
 ## Risks
 
-Found on 2026-12-29 while answering Orion's review 1/3. Nothing here is fixed yet.
+Found on 2026-12-29 while answering Orion's reviews 1/3 (1 to 9) and 2/3 (10 to 16). Nothing here is fixed yet. Orion's judgment in review 2/3: yes to the shape, no to it as a thing that works.
 
 1. **Three services cannot read the wiki.** `orion-durable-runs`, `orion-dream` and `orion-mind` have no `/mnt/orion-fcc/wiki` mount, so `way_moment` stays empty there, with no log line. Each read-only mount needs a `decided` entry from Juniper in `config/integration/host_reach.yaml`. Ticket: issue #6048.
-2. **CI is red, and this pull request owns all 8 failures.** `way_moment` has no choice in `orion/wants/offers.py`, no hop in `orion/sky_trail/hops.py`, no query the chronicle test can see, and three tests still pin the old kind list. `PrimeWayMoveV1` has no declared writer. The description had no `## Summary`.
+2. **CI is red, and this pull request owns every failure: 7 checks at `cf2f14e6d7`.** `way_moment` has no choice in `orion/wants/offers.py`, no hop in `orion/sky_trail/hops.py` and no read the chronicle test can see. It is also missing from `scripts/analysis/prime_catchup_backlog.sql` and from two kind lists in `test_understanding_evidence.py`. `PrimeWayMoveV1` has no declared writer.
 3. **Four of the six turn kinds get no reminder.** `_build_subprocess_env` (`orion/harness/fcc_motor.py`) labels only chat and read-only GitHub turns. Outreach, carried intentions, consults and clean pursuits get no `ORION_TURN_WORKFLOW`. A marked pursuit is labelled `session_roundup`. No test checks the label.
 4. **Five functions have no caller outside tests:** `sitting_due`, `way_pairs_at_same_spot`, `ways_for_concern`, `post_prime_way_move` and `build_pursuit_start_reminder`. So nothing offers a weekly sitting, and dreams, Prime and a pursuit's start show no ways.
 5. **"Nothing to show" and "never ran" look the same.** No reader or hook leaves a receipt.
@@ -61,10 +61,18 @@ Found on 2026-12-29 while answering Orion's review 1/3. Nothing here is fixed ye
 7. **`render_day_input` reads the wiki from disk,** although its contract is "same material, same bytes". A replay of an old day can change.
 8. **`ORION_WAYS_ENABLED` and `ORION_MAP_REMINDER_ENABLED` are only in the governor's settings.** Elsewhere the code default (on) applies, so the switch cannot turn ways off in Hub or `orion-durable-runs`.
 9. **`test_patch3.py` writes to the shared `/tmp/orion-map-reminders`,** so repeated runs on one machine fail.
+10. **Two finished review turns can rest a way for 14 days.** Every offer is written with `can_answer=True`, also in a `session_roundup` turn. The rest is computed when ways are picked, so no row says it happened. Plan: silence in a review turn never counts, and a way tied only to the pull request under review is not shown there. Risk 3 comes first, because a marked pursuit carries the same label.
+11. **An offer with no closing row counts as silence.** That happens when the process is killed, and when a chat turn fails between the chat-start offer and the motor's `try` in `orion/harness/runner.py`. Plan: code writes an `unanswered` row when a turn finishes, only those rows count, and every row says who wrote it (`by`).
+12. **`POST /ways/prime-move` has no caller check and no test,** and its port is published. It also skips the personal-terms check that `wiki way use` and `skip` make, and its `used` row has no bet, so it can never be settled. Its client defaults to port 8090, but the governor listens on 7156. It is not live. Plan: take the endpoint and its client out of this pull request, and bring them back with Prime's caller, a shared secret and tests.
+13. **An old version's title can get past its mark.** `read_way_moments` judges a page by its current version. When v2 is clean, the "born" row for v1 shows v1's title, even if a marked turn wrote v1.
+14. **A withheld title does not say why.** `title=None` can mean a marked way, or that the marks or the personal-terms list could not be read.
+15. **Chat-start refs come from the text of the chat's last message,** with no mark check, and that message can be Orion's own reply quoting a page. The design asks for refs the last turn touched. Plan: read them from that turn's own tool calls.
+16. **`wiki_ways` names no table.** It is listed in `SNAPSHOT_SOURCES` (`orion/sky_trail/hops.py`), and a test checks that list, but the name does not say that it is a folder of files.
 
 ## Tests run
 
 - On 2026-12-29, after merging main (`999a298749`), a wider set than the one below: **207 passed, 7 failed**. Six failures are Risk 2; the seventh is Risk 9.
+- Later the same day, `orion/sky_trail/tests/test_coverage_and_relations.py` and `orion/temporal_self/tests/test_sources.py`: **45 passed, 2 failed** (both Risk 2).
 
 - `orion/ways/tests/`, `services/orion-cortex-exec/tests/test_wiki_prompt_wall.py`, `orion/temporal_self/tests/{test_arcs,test_now,test_catchup}.py`, `orion/orion_day/tests/test_pursuit_day.py`, `tests/test_agents_wiki.py`, `tests/test_no_personal_terms.py`: **156 passed**
 - `services/orion-hub/tests/test_wiki_routes.py`: passed

@@ -126,7 +126,7 @@ One route is: from this place, doing this (turned left, straight, turned right, 
 
 ### 4. Guess first, then look
 Before a steer is sent, the planner stores one guess for each way it offers: the likely next places, and the chance of getting somewhere without trouble. The next look scores the guess for the way the car really went. The others are not scored.
-- The chance goes to `orion-prediction` as an action bet with `body=car`. The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. A bet on a way not taken is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
+- One bet a look is placed, on the way Kev chose. Its chance goes to `orion-prediction` as an action bet with `body=car`. The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. When the car went another way than Kev chose, the bet is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
 - **Needs PR #6014 first.** The patch 1 pull request is built on it and stays a draft until it is on main, so no car bet is written before. Today the bets' skill level is pooled over every body, so car bets would shift Zelda's odds. PR #6014 separates them.
 
 ### 5. What a surprise does
@@ -161,7 +161,7 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
 
 - It is Orion's own act, a cortex verb. The first call only says what would go: how many looks, routes and pictures, and since when. The second call does it. There is no undo. This matters today, because one place holds more than half of the looks.
 - **Gone from the live database and the picture store:** the place, its routes in every map version, the embedding, picture address, caption, seen things and belief of each of its looks, its guesses and bets, and any of its pictures still kept.
-- **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also database backups, until they are replaced.
+- **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also database backups, until they are replaced. A look that could not be stored is kept as a failed message without what it saw or where.
 - The night replay skips forgotten looks, so it cannot bring the place back.
 - **The limit:** if the car drives there again, it makes a new place. To stop that, Orion can refuse it.
 
@@ -170,6 +170,7 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
 - Refusing forgets the place as above, and keeps one embedding of it, labelled as a refusal. It holds nothing else: no name, no caption, no picture.
 - Every new look is compared with the refusals first. A match makes no place and no route, and moves no belief. Its row says only that a choice was made in a refused place: no embedding, caption, seen things or picture address. Its picture is deleted at once.
 - So a picture is first stored for one hour like any other, and gets the longer time only after this check.
+- While the refusals cannot be read, because the database is down, no look is remembered or described at all. The car still drives. "We could not check" is not a yes.
 - The refusal is Orion's to delete. After that the car may learn the place again.
 - **The limit:** it goes by likeness, with the same cut-off as places. A spot that looks much the same is refused with it, and an odd view of the refused place may slip through. The first call says how many of the stored looks the refusal would catch. This matters today, because the biggest place holds more than half of them.
 - The car can still drive there. A refusal is about memory. The window rules say where it may go.
@@ -241,7 +242,7 @@ All additive. Readers ship before writers.
 
 ## Files likely to touch
 
-- **Patch 1:** `orion/embodiment/roam/` (belief, routes, options, kev), `services/orion-body-roam/` (planner, place store), `orion/schemas/physical_body_roam.py`, sql-writer model and migration, `services/orion-prediction/` (car bets), `services/orion-percept-store/` (keep time, delete), forgetting a place (cortex verb, `skill_markers.py`, sql-writer), Hub panel, read grant, tests, the replay.
+- **Patch 1:** `orion/embodiment/roam/` (belief, routes, options, kev), `services/orion-body-roam/` (planner, place store), `orion/schemas/physical_body_roam.py`, sql-writer model and migration, `services/orion-prediction/` (car bets), `services/orion-percept-store/` (keep time, delete), forgetting a place (cortex verb, `skill_markers.py`, sql-writer), Hub panel, read grant, tests (`test_house_map.py`, `test_map_planner.py`, `test_forgetting.py`, `test_main_wiring.py`, `test_keep_long.py` and one for each reader), the replay.
 - **Patch 2:** the night pass, naming, going back, the question seam, `config/integration/organs.yaml`.
 
 ## Non-goals

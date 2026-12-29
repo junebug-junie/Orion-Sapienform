@@ -322,8 +322,9 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
             live_env, clean = primary / "services" / service / ".env", True
             early = gate.password_verdict(service, entry, role_files, env_text)
             if early is not None and early.code == 0:      # no role file: the gate asks only for the views of Orion's own read login
+                asks = getattr(gate, "missing_read_views", None)     # the gate is main's, and an older main has no such question
                 try:
-                    gone = gate.missing_read_views(conn, reg, service) if conn is not None else []
+                    gone = asks(conn, reg, service) if asks and conn is not None else []
                 except Exception as exc:  # noqa: BLE001 -- the other services are still checked
                     unknown.append(f"{service}: the views it reads could not be checked: {' '.join(str(exc).split()) or type(exc).__name__}")
                     continue

@@ -69,7 +69,7 @@ It shares that card with the memory distiller, curiosity and reading runs, the f
 ## Schema, bus and env changes
 
 - No new bus channel. `memory.turn.persisted.v1` gets one more reader, in the same service.
-- Env keys of `orion-memory-consolidation`, all owed in the live `.env`: `CHAT_THREADS_KEEP_ENABLED`, `CHAT_THREADS_KEEP_ROUTE=memory_distill`, `CHAT_THREADS_SEAT_WAIT_SEC=900`. The template has the first one `true`. **The live one has to be `false` until step 5 below.**
+- Env keys of `orion-memory-consolidation`, added to the live `.env` on 2026-12-29 with the template's values: `CHAT_THREADS_KEEP_ENABLED=true`, `CHAT_THREADS_KEEP_ROUTE=memory_distill`, `CHAT_THREADS_SEAT_WAIT_SEC=900`. The running service does not know them, so nothing changed. **A deploy of this would start the keeper. If it is deployed before step 5 below, the first key is set to `false` first.**
 
 ## Tests
 
@@ -116,7 +116,8 @@ Left as it is: reading the saved moves still runs on the event loop. The reviewe
 
 Each step that touches something live needs Juniper's yes.
 
-1. Live `.env`: the three keys, with `CHAT_THREADS_KEEP_ENABLED=false`.
+0. **Do not merge before Juniper has read the three real days.** That run is waiting for a GPU seat.
+1. Live `.env`: the three keys are in. Set `CHAT_THREADS_KEEP_ENABLED=false` just before the deploy, unless the leak guard is already live.
 2. The pull applies `manual_migration_chat_threads_v1.sql`, then the services' own grants from the registry.
 3. Deploy `orion-llm-gateway`, `orion-cortex-exec`, `orion-cortex-orch`, then `orion-memory-consolidation`.
 4. `scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql`, after this is on main and before the pull request with the leak guard is merged. The guard reads these tables as Orion's role, and refuses every outward post when it can not.

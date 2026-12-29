@@ -7,7 +7,7 @@ Routes, all under /api/embodiment:
 
 - GET /overview: car state, lease, roam status, newest decision, counts and room sensors, in one call.
 - GET /camera.jpg, GET /nav: the car's newest frame and free-floor numbers, proxied from the Pi.
-- GET /moves, /decisions, /places: stored history, read-only.
+- GET /moves, /decisions, /places: stored history, read-only. GET /map (body_map_routes.py): the house map.
 - POST /operator: open or close the window, STOP, one jog, a label, a car-mic talk clip.
 - POST /roam: start, stop or re-aim a roam as Juniper.
 
@@ -75,6 +75,8 @@ OPERATOR_REPLY_CHANNEL = "orion:physical_body:operator_reply"
 ROAM_REQUEST_CHANNEL = "orion:physical_body:roam:request"
 ROAM_STATUS_CHANNEL = "orion:physical_body:roam:status"
 DECISION_CHANNEL = "orion:body_roam:decision"
+# The house map's numbers for one look. Kept in the database until Orion forgets the place, never shown or logged.
+NEVER_SENT = {"look_embedding", "embedding_model"}
 
 CSRF_HEADER_VALUE = "orion-hub"  # same value as rest mode: only Hub's own page sends it
 REPLY_WAIT_S = 3.0
@@ -219,10 +221,13 @@ class RoamPanelCache:
             self.received_count += 1
         try:
             return model.model_validate(payload)
-        except (ValidationError, TypeError, ValueError):
+        except (ValidationError, TypeError, ValueError) as exc:
             with self._lock:
                 self.invalid_count += 1
-            logger.warning("embodiment_panel_%s_invalid dropped", what, exc_info=True)
+            # Which fields, not what was in them: a planner decision can carry a look's embedding.
+            why = ([(e["loc"], e["type"]) for e in exc.errors(include_url=False, include_input=False)][:5]
+                   if isinstance(exc, ValidationError) else type(exc).__name__)
+            logger.warning("embodiment_panel_%s_invalid dropped why=%s", what, why)
             return None
 
     # --- STOP ---
@@ -322,7 +327,8 @@ class RoamPanelCache:
         with self._lock:
             rows = list(self._decisions)
         rows.sort(key=lambda d: _utc(d.decided_at), reverse=True)
-        return [d.model_dump(mode="json") for d in rows]
+        # Everything the browser gets of a live decision comes from here. What a look was never leaves the Hub.
+        return [d.model_dump(mode="json", exclude=NEVER_SENT) for d in rows]
 
     def snapshot(self, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         now = now or self._clock()

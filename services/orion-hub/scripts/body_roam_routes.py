@@ -17,6 +17,12 @@ held back by that budget: a stop must always get through.
 
 This is a guard against roams nobody asked for, not a security boundary (see body_move_routes.py).
 Orion's reason (why) goes to Cortex and nowhere else from here: no log line carries it.
+
+`POST /api/body/place` is the same lane for forgetting a place of the car
+(docs/superpowers/specs/2026-12-29-body-house-map-design.md, part 8): the same callers, the same two kinds of
+turn, the verb skills.body.place.v1. It moves nothing, so it takes no move budget. A turn that came from the car is
+refused: what somebody says beside the car must not lead to a deletion with no undo. No log line carries the place or
+the code.
 """
 from __future__ import annotations
 
@@ -43,14 +49,17 @@ ROAM_VERB = "skills.body.roam.v1"
 CHAT_ORIGIN = "juniper"
 OWN_RUN_ORIGIN = "orion"
 RPC_TIMEOUT_SEC = 30.0
+PLACE_VERB = "skills.body.place.v1"
+# The verb waits 45 s for the planner when it deletes.
+PLACE_RPC_TIMEOUT_SEC = 60.0
 
 
-def _verb_in_this_build() -> bool:
+def _verb_in_this_build(verb: str = ROAM_VERB) -> bool:
     """True when this Hub was built from code that has the verb. Without it Cortex has nothing to run, and
     a send would come back as "outcome_unknown", which reads as if the car may have done it."""
     import orion.cognition
 
-    return any((Path(root) / "verbs" / f"{ROAM_VERB}.yaml").is_file() for root in orion.cognition.__path__)
+    return any((Path(root) / "verbs" / f"{verb}.yaml").is_file() for root in orion.cognition.__path__)
 
 
 class BodyRoamRequest(BaseModel):
@@ -62,6 +71,16 @@ class BodyRoamRequest(BaseModel):
     # start needs a why; the verb checks that. dig sends none for a bare stop or a re-aim.
     why: Optional[str] = Field(default=None, max_length=280)
     max_seconds: Optional[int] = None
+
+
+class BodyPlaceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: str = Field(..., min_length=1, max_length=200)
+    op: Literal["forget", "refuse", "unrefuse"]
+    target_id: str = Field(..., min_length=1, max_length=80)
+    # Without it the planner only says what would go.
+    code: Optional[str] = Field(default=None, min_length=1, max_length=40)
 
 
 def _cortex_client() -> Any:
@@ -191,4 +210,77 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
             live_turns.finish_move(turn, sent=sent)
 
 
-__all__ = ["BodyRoamRequest", "ROAM_VERB", "build_roam_request", "router"]
+PLACE_CAR_TURN_REFUSAL = ("this turn came from the car, and what is said there can not lead to a place being forgotten. You can do it "
+                          "from a chat turn with Juniper or from your own run")
+
+
+def build_place_request(req: BodyPlaceRequest, *, corr: str, origin: str) -> Any:
+    from orion.schemas.cortex.contracts import CortexChatRequest
+
+    args = {"op": req.op, "target_id": req.target_id, "code": req.code}
+    return CortexChatRequest(
+        prompt=f"body place {req.op} from chat turn {req.turn_id}",
+        mode="brain",
+        route_intent="none",
+        verb=PLACE_VERB,
+        recall={"enabled": False, "required": False},
+        trace_id=corr,
+        metadata={"skill_args": {k: v for k, v in args.items() if v is not None}, "utterance_origin": origin,
+                  "body_place_turn_id": req.turn_id},
+    )
+
+
+@router.post("/place")
+async def body_place(req: BodyPlaceRequest, request: Request) -> dict[str, Any]:
+    """Orion forgets a place of their car, refuses it, or takes a refusal back. Two steps: see the verb."""
+    def refuse(reason: str, detail: str, why_code: str) -> dict[str, Any]:
+        logger.info("body_place_refused turn=%s op=%s reason=%s why_code=%s", req.turn_id, req.op, reason, why_code)
+        return _answer("refused", reason, detail, why_code=why_code)
+
+    if not is_docker_network_caller(getattr(getattr(request, "client", None), "host", None)):
+        return refuse("origin_not_allowed", "this route answers only Orion's turn sandbox", "caller")
+    turn = live_turns.lookup(req.turn_id)
+    if turn is None:
+        why = "stopped" if live_turns.is_stopped(req.turn_id) else "not_live"
+        return refuse("origin_not_allowed", f"turn {req.turn_id} is not a turn running on this Hub now", why)
+    if turn.at_the_car:
+        return refuse("origin_not_allowed", PLACE_CAR_TURN_REFUSAL, "said_at_the_car")
+    origin = turn_origin(turn)
+    if origin is None:
+        return refuse("origin_not_allowed",
+                      "this turn is neither Juniper's Hub chat nor one of Orion's own runs (an API or game turn)",
+                      "not_orions_turn")
+    if not _verb_in_this_build(PLACE_VERB):
+        return refuse("verb_not_deployed", f"{PLACE_VERB} is not in this build; nothing was sent", "verb_not_deployed")
+    client = _cortex_client()
+    if client is None:
+        return refuse("bus_unavailable", "the Hub has no Cortex client; nothing was sent", "bus_unavailable")
+    corr = str(uuid.uuid4())
+
+    def lost(reason: str, detail: str) -> dict[str, Any]:
+        logger.warning("body_place_unknown turn=%s corr=%s op=%s reason=%s", req.turn_id, corr, req.op, reason)
+        if req.code is None:
+            return _answer("no_answer", reason, f"{detail}. This was the first step, which changes nothing. Ask again later",
+                           sent=True, why_code=reason, place_corr=corr)
+        return _answer("outcome_unknown", reason, f"{detail}. It may or may not have happened. dig body places shows what "
+                       "is there now", sent=True, why_code=reason, place_corr=corr)
+
+    logger.info("body_place_ask turn=%s corr=%s op=%s with_code=%s origin=%s", req.turn_id, corr, req.op,
+                req.code is not None, origin)
+    try:
+        resp = await client.chat(build_place_request(req, corr=corr, origin=origin), correlation_id=corr,
+                                 rpc_timeout_sec=PLACE_RPC_TIMEOUT_SEC)
+    except (TimeoutError, asyncio.TimeoutError):
+        return lost("cortex_timeout", f"no answer from Cortex within {PLACE_RPC_TIMEOUT_SEC:g} s")
+    except Exception as exc:  # noqa: BLE001 - one plain answer, never a 500
+        return lost("cortex_error", f"the Cortex call failed ({type(exc).__name__})")
+    skill, _ = skill_result_from(getattr(resp, "cortex_result", None), PLACE_VERB)
+    if not isinstance(skill, dict):
+        return lost("no_skill_result", "Cortex answered without the verb's result")
+    logger.info("body_place_done turn=%s corr=%s op=%s status=%s why_code=%s", req.turn_id, corr, req.op,
+                skill.get("status"), skill.get("why_code"))
+    return {**skill, "place_corr": corr}
+
+
+__all__ = ["BodyPlaceRequest", "BodyRoamRequest", "PLACE_VERB", "ROAM_VERB", "build_place_request", "build_roam_request",
+           "router"]

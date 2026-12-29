@@ -9,6 +9,7 @@
   const JSON_HEADERS = {'Content-Type': 'application/json', 'X-Requested-With': 'orion-hub'};
   const OVERVIEW_MS = 2000;
   const HISTORY_MS = 10000;
+  const MAP_MS = 5000;
   const CAMERA_MS = 333; // about 3 frames a second
   const CAMERA_RETRY_MS = 2000; // while the camera is down, ask less often
   const OTHER_CAMERA_MS = 1500;
@@ -661,6 +662,10 @@
     const fluidBox = h('input', {type: 'checkbox', data: {emb: 'fluid'}});
     const fluidLabel = h('label', {class: 'emb-row', title: 'Orion answers shortly first and may send a deeper reply after. The same setting as Mode Fluid on the Hub.', style: 'display:none'}, [fluidBox, h('span', {text: 'Short answer first (Fluid)'})]);
     const carMicNote = h('div', {class: 'emb-muted', text: 'The car records for ' + TALK_SECONDS + ' s and sends what it heard as your chat message. Orion\'s answer shows here and in the Hub chat. Whether it also plays on the car speaker is the car\'s call: its answer says what it did.'});
+    // ---- the house map (embodiment-map.js)
+    const houseMap = root.OrionHouseMap ? root.OrionHouseMap.create(doc, ageWords) : null;
+    const mapCard = card('House map', 'map-card', [houseMap ? houseMap.node : h('div', {class: 'emb-muted', text: 'The map did not load. Reload the page.'})]);
+
     const talkCard = card('Talk', 'talk', [
       chatBox,
       h('div', {class: 'emb-row'}, [chatInput, button('Send', () => sendChat(), 'go', 'send')]),
@@ -673,7 +678,7 @@
       top, stopHold, notice,
       h('div', {class: 'emb-scroll'}, [h('div', {class: 'emb-sub'}, [h('div', {class: 'emb-strip-wrap'}, [stripScroll, stripNote]), kick]), h('div', {class: 'emb-grid'}, [
         h('div', {class: 'emb-col'}, [cameraCard, motorsCard, roamCard]),
-        h('div', {class: 'emb-col'}, [sensorsCard, mindCard, plannerCard, movesCard]),
+        h('div', {class: 'emb-col'}, [mapCard, sensorsCard, mindCard, plannerCard, movesCard]),
         h('div', {class: 'emb-col talk'}, [talkCard]),
       ])]),
     );
@@ -1115,6 +1120,16 @@
       drawAll();
     }
 
+    let mapRun = null;
+    function loadMap() {
+      if (!houseMap) return Promise.resolve();
+      if (!mapRun) {
+        mapRun = call(API + '/map', {cache: 'no-store'}, READ_TIMEOUT_MS).catch((err) => ({failed: err.message}))
+          .then((map) => { houseMap.show(map, Date.now()); }).finally(() => { mapRun = null; });
+      }
+      return mapRun;
+    }
+
     async function loadOlder() {
       if (!state.nextBefore) return;
       try {
@@ -1313,6 +1328,7 @@
         state.open = true;
         every(OVERVIEW_MS, poll);
         every(HISTORY_MS, () => { if (!doc.hidden && !historyRun) loadHistory(); });
+        every(MAP_MS, () => { if (!doc.hidden && !mapRun) loadMap(); });
         every(CAMERA_MS, cameraTick);
         every(NAV_MS, navTick);
         every(CHAT_SYNC_MS, syncChat);
@@ -1324,7 +1340,7 @@
       syncFluid();
       stripScroll.scrollLeft = stripScroll.scrollWidth;
       cameraTick();
-      return Promise.all([refresh(), loadHistory()]);
+      return Promise.all([refresh(), loadHistory(), loadMap()]);
     }
 
     function close() {

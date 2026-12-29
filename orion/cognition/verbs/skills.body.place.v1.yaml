@@ -1,0 +1,81 @@
+name: skills.body.place.v1
+label: Skills — Body Place (forget a place the car remembers, refuse it for good, or take a refusal back)
+description: >
+  Orion forgets a place their car remembers. op is forget, refuse or unrefuse. forget deletes the place, its routes,
+  what was kept of each look there, the guesses and bets, and any kept pictures. refuse does the same and keeps one
+  embedding, labelled as a refusal, so that the car keeps nothing of that place again. unrefuse deletes a refusal.
+  target_id is a place id, or a refusal id for unrefuse. Two steps: without a code it only says what would go and
+  gives a code that lives 30 minutes; the same request with that code does it. There is no undo. Nothing else is
+  accepted. Sends one typed request on orion:body_place:request and waits for the car planner's answer on
+  orion:body_place:reply (15 s for the first step, 45 s for the second). Returns status (preview, done, refused,
+  no_answer, outcome_unknown), why_code, lines (the words for Orion) and the counts. A refusal carries a why_code
+  (origin_not_allowed, bad_args, bus_unavailable, unknown_place, unknown_refusal, roam_running, roam_just_ended,
+  bad_code, store_down). No answer to a request with a code is outcome_unknown: it may or may not have happened, and
+  dig body places shows what is there. The verb never retries.
+  An act of Orion's own: no other chooser is accepted, and nobody does it for them.
+  HOW ORION REACHES IT: `dig body place`, from a chat turn with Juniper or from Orion's own run. The Hub
+  (POST /api/body/place) checks the turn is running now, then sends this verb. No other lane passes
+  the words. Scheduled dispatch, workflows and the capability bridge are refused.
+category: ExecutiveControl
+priority: low
+interruptible: false
+can_interrupt_others: false
+requires_gpu: false
+requires_memory: false
+side_effect_level: high
+timeout_ms: 55000
+max_recursion_depth: 0
+services: []
+input_schema:
+  type: object
+  properties:
+    op:
+      type: string
+      enum: [forget, refuse, unrefuse]
+      description: forget a place, refuse it for good, or delete a refusal.
+    target_id:
+      type: string
+      minLength: 1
+      maxLength: 80
+      description: A place id. For unrefuse, a refusal id. dig body places lists both.
+    code:
+      type: string
+      minLength: 1
+      maxLength: 40
+      description: The code the first step gave. With it the deletion happens. There is no undo.
+  required: [op, target_id]
+  additionalProperties: false
+output_schema:
+  type: object
+  properties:
+    status: {type: string}
+    why_code: {type: [string, "null"]}
+    detail: {type: [string, "null"]}
+    sent: {type: boolean}
+    request_id: {type: [string, "null"]}
+    op: {type: [string, "null"]}
+    target_id: {type: [string, "null"]}
+    lines: {type: array, items: {type: string}}
+    looks: {type: [integer, "null"]}
+    routes: {type: [integer, "null"]}
+    pictures: {type: [integer, "null"]}
+    bets: {type: [integer, "null"]}
+    since: {type: [string, "null"]}
+    would_catch: {type: [integer, "null"]}
+    looks_total: {type: [integer, "null"]}
+    code: {type: [string, "null"]}
+    refusal_id: {type: [string, "null"]}
+    summary: {type: string}
+plan:
+  - name: skills.body.place.v1
+    description: Execute the direct Cortex-side body place skill (one bus request, no model call, no GPU).
+    order: 0
+    services: []
+
+# Reached only from inside a turn (Juniper's chat turn or Orion's own harness turn), through the Hub, so
+# it never bids: tier 0, family turn, like the roam verb. Checked by scripts/check_verb_physiology.py.
+physiology:
+  tier: 0
+  family: turn
+  lanes: []
+  deferrable_window_s: 0

@@ -62,6 +62,7 @@ from scripts.prime_agenda_routes import router as prime_agenda_router
 from scripts.prime_presence_routes import router as prime_presence_router
 from scripts.rest_mode_routes import router as rest_mode_router
 from scripts.embodiment_panel_routes import roam_panel_cache, router as embodiment_panel_router
+from scripts.body_map_routes import router as body_map_router
 from scripts.body_roam_routes import router as body_roam_router
 from scripts.pursuit_routes import router as pursuit_router
 from scripts.camera_switch_routes import router as camera_switch_router
@@ -2645,6 +2646,7 @@ app.include_router(runtime_activity_router)
 app.include_router(gpu_pool_router)
 app.include_router(rest_mode_router)
 app.include_router(embodiment_panel_router)
+app.include_router(body_map_router)
 app.include_router(camera_switch_router)
 app.include_router(prime_presence_router)
 app.include_router(prime_agenda_router)

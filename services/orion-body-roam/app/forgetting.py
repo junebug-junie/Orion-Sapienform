@@ -95,7 +95,8 @@ class Forgetting:
         holds = await asyncio.to_thread(self.store.holds, req.target_id)
         if holds is None or (req.op == "refuse" and holds.embedding is None):
             return {"ok": False, "reason": "unknown_place"}
-        kept = [sha for sha in holds.pictures if await self._picture_there(sha)]
+        there = await asyncio.gather(*(self._picture_there(sha) for sha in holds.pictures))
+        kept = [sha for sha, yes in zip(holds.pictures, there) if yes]
         said: dict[str, Any] = {"ok": True, "looks": holds.looks, "routes": holds.routes, "pictures": len(kept),
                                 "since": holds.since}
         if req.code is None:
@@ -109,8 +110,8 @@ class Forgetting:
         self.keeper.known = False
         try:
             async with self._db:
-                for sha in kept:
-                    await self._drop_picture(sha)
+                # Side by side: the verb waits 45 s for the answer, and a big place has many pictures.
+                await asyncio.gather(*(self._drop_picture(sha) for sha in kept))
                 said["bets"] = await self._bets(req.target_id, False)
                 refuse = (holds.embedding, holds.embedding_model) if req.op == "refuse" else None
                 looks, routes, refusal_id = await asyncio.to_thread(

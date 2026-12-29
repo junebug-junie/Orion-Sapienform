@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./embodiment-map.js'); // the page loads it before the panel
 const P = require('./embodiment-panel.js');
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
@@ -708,4 +709,22 @@ test('when the last roam end could not be read, the start dialog says so and onl
   page.q('start').click();
   await page.tick();
   assert.equal(page.calls.find((c) => c.path === '/api/embodiment/roam').body.confirm_orion_stopped, true);
+});
+
+test('the house map is read when the panel opens, and a Hub that does not answer is said', {skip}, async (t) => {
+  const page = harness(t);
+  const part = {state: 'ok'};
+  page.replies['/api/embodiment/map'] = () => ({places: {...part, count: 1, places: [{place_id: 'p', visits: 2, caption: 'a corner', first_seen_at: '2026-12-25T00:00:00Z', last_seen_at: '2026-12-25T00:00:00Z'}]},
+    routes: {...part, routes: []}, refused: {...part, n: 2}, where: {...part, running: false, look: null, map_state: 'ended'}, minutes: {state: 'unknown', reason: 'the planner did not answer'}});
+  const panel = P.mount();
+  await page.tick();
+  assert.ok(!page.calls.some((c) => c.path === '/api/embodiment/map'), 'closed: nothing is read');
+  await panel.open();
+  await page.tick();
+  assert.match(page.q('map-card').textContent, /ended with no verdict.*No route has been learned yet.*Orion refused 2 places/);
+  assert.equal(page.q('map-card').querySelectorAll('button').length, 0, 'the map has no buttons that act');
+  page.replies['/api/embodiment/map'] = () => ({__status: 500});
+  await page.intervals.find((i) => i.ms === 5000).fn();
+  await page.tick(); await page.tick();
+  assert.match(page.q('map-card').textContent, /did not answer \(HTTP 500\)/);
 });

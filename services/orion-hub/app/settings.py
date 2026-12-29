@@ -2048,6 +2048,9 @@ class Settings(BaseSettings):
     HUB_BODY_RETINA_URL: str = Field(
         default="http://100.124.50.72:8733", alias="HUB_BODY_RETINA_URL"
     )
+    # The car's planner (orion-body-roam) on this host. The panel's house map asks its /health how many minutes of
+    # driving the map has left. Empty: the panel says the minutes are not known.
+    HUB_BODY_ROAM_URL: str = Field(default="http://127.0.0.1:8134", alias="HUB_BODY_ROAM_URL")
 
     @model_validator(mode="after")
     def _validate_explore_talk_quiet(self) -> "Settings":

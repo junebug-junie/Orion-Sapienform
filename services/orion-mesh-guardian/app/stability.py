@@ -377,24 +377,27 @@ FALKORDB_LOGINS = ("orion_curiosity", "orion_explorer")
 
 
 def falkordb_login_alert(users: list[str]) -> list[StabilityAlert]:
-    """A login that is gone. 2026-12-24 to 12-29 every graph look of the explorers failed and nothing said so
+    """One card per login that is gone. 2026-12-24 to 12-29 every graph look of the explorers failed and nothing said so
     (issue #5267). A deploy checks this too; this one also sees a crash, a reboot or a deleted login file."""
-    lost = [name for name in FALKORDB_LOGINS if name not in users]
-    if not lost:
-        return []
     return [
         StabilityAlert(
-            key=f"falkordb_login_lost:{','.join(lost)}",
+            key=falkordb_login_key(name),
             subject="falkordb",
             kind="falkordb_login_lost",
             severity="error",
             message=(
-                f"FalkorDB has no login {' or '.join(lost)}, so whoever uses it cannot read the graphs. "
+                f"FalkorDB has no login {name}, so whoever uses it cannot read the graphs. "
                 f"See Logins in services/orion-falkordb/README.md."
             ),
-            context={"lost": lost},
+            context={"login": name},
         )
+        for name in FALKORDB_LOGINS
+        if name not in users
     ]
+
+
+def falkordb_login_key(name: str) -> str:
+    return f"falkordb_login_lost:{name}"
 
 
 def damage_unwatched_alert(graph: str, failures: int, error: str) -> list[StabilityAlert]:

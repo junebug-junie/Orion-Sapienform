@@ -113,6 +113,11 @@ login file deleted, restart                 starts, with FalkorDB's default
 - Finding (Orion's first review): outside a deploy, nothing would say that a login is gone.
   - Fix: the mesh guardian checks every minute and raises a `falkordb_login_lost` card.
   - Evidence: `services/orion-mesh-guardian/tests/test_falkordb_logins.py`, and the same check run read-only on the live FalkorDB.
+- Finding (second code review, medium): a login card that could not be delivered stayed silent for 6 hours, and a login lost a second time within 6 hours raised none.
+  - Fix: an undelivered card is offered again the next minute, and a login that came back starts fresh.
+  - Evidence: two tests in `test_falkordb_logins.py`.
+- Finding (second code review, low): a hanging copy of the login file would have thrown away the good graph backup.
+  - Fix: it is a warning now. Evidence: the `hangs` case of `test_capture_falkordb_takes_the_logins_too`.
 - Finding (Orion's first review): a restore from the nightly backup would lose every login.
   - Fix: the backup copies `users.acl` too. A missing file is a warning and does not fail the backup.
   - Evidence: `test_capture_falkordb_takes_the_logins_too`. No real nightly run yet.

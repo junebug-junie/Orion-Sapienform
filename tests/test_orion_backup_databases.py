@@ -454,11 +454,15 @@ def test_run_backup_lock_prevents_concurrent_runs(tmp_path: Path) -> None:
         handle.close()
 
 
-@pytest.mark.parametrize("has_logins", [True, False])
-def test_capture_falkordb_takes_the_logins_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_logins: bool) -> None:
+@pytest.mark.parametrize("fault", [None, "missing", "hangs"])
+def test_capture_falkordb_takes_the_logins_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None) -> None:
+    has_logins = fault is None
+
     def fake_run(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
         if cmd[1] == "cp":
-            if cmd[2].endswith("users.acl") and not has_logins:
+            if cmd[2].endswith("users.acl") and fault == "hangs":
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            if cmd[2].endswith("users.acl") and fault == "missing":
                 return subprocess.CompletedProcess(cmd, 1, b"", b"no such file")
             Path(cmd[3]).write_bytes(b"x")
             Path(cmd[3]).chmod(0o644)

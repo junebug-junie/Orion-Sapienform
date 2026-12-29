@@ -430,6 +430,50 @@ def test_a_story_reason_follows_the_link_and_one_she_removed_stays_removed(pg) -
 
 
 @needs_pg
+def test_a_someone_else_reason_stays_with_the_person_orion_had_guessed(pg) -> None:
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        _cluster(conn, "c-1", "Sam")
+        _story_answer(conn, "ask-1", "vision_story_person", "c-1",
+                      {"story_id": "s" * 32, "via": "motion_story", "action": "someone_else", "why": "Too tall."})
+    _run(pg)
+    for minutes, label in enumerate(("Kit", None), 1):
+        with pg.begin() as conn:
+            conn.execute(text("UPDATE vision_individual SET label = :l"), {"l": label})
+        summary, _ = _run(pg, NOW + timedelta(minutes=minutes))
+        assert (summary["story_reasons_moved"], summary["story_reasons_taken_back"]) == (0, 0)
+        assert _rows(pg, "SELECT p.display_name, f.value_text FROM person_fact f JOIN person p USING (person_id) WHERE f.voice = 'story_reason' "
+                         "AND f.removed_at IS NULL") == [("Sam", "A sighting that was NOT them: Too tall.")]
+
+
+@needs_pg
+@pytest.mark.parametrize("label", ["Kit", None])
+def test_a_fact_she_removes_while_it_is_followed_stays_hers(pg, label) -> None:
+    from sqlalchemy import text
+
+    from app import person_record as rec
+
+    with pg.begin() as conn:
+        _cluster(conn, "c-1", "Sam")
+        _story_answer(conn, "ask-1", "vision_individual", "c-1", {"story_id": "s" * 32, "via": "motion_story", "action": "name", "why": "Green leash."})
+    _run(pg)
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE vision_individual SET label = :l"), {"l": label})
+        rec.sync_links(conn, list(PEOPLE))
+
+        class SheIsFaster:
+            def execute(self, sql, params=None):
+                if str(sql).startswith("UPDATE person_fact"):
+                    conn.execute(text("UPDATE person_fact SET removed_at = :t"), {"t": NOW})
+                return conn.execute(sql, params)
+
+        assert rec.follow_story_reasons(SheIsFaster(), NOW + timedelta(minutes=1)) == (0, 0)
+        assert conn.execute(text("SELECT removed_at FROM person_fact WHERE voice = 'story_reason'")).scalar() == NOW
+        assert not conn.execute(text("SELECT answer_detail ? 'why_taken_back_at' FROM orion_ask WHERE ask_id = 'ask-1'")).scalar(), "never marked as ours"
+
+
+@needs_pg
 def test_a_story_reason_goes_to_the_person_two_names_became(pg) -> None:
     from sqlalchemy import text
 

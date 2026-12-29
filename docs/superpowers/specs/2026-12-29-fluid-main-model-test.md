@@ -1,6 +1,10 @@
 # Fluid on Orion's main model: the test (2026-12-29)
 
-**Results: none yet.** This file is committed with the bars and the method before the first scored call. Neither moves after that.
+**Answer: it does not work yet. Keep both switches off.** The replies are clean: no false act, and almost no contradiction. But she
+would wait about 25 s for one, and half of the "short reply only" turns should have looked something up first.
+
+The bars and the method were committed before the first scored call (`f2af8a8`). The bars have not moved. What changed in the
+script after that is listed under "Deviations".
 
 ## The question
 
@@ -35,6 +39,86 @@ About 40 of Juniper's Orion-mode messages, once each, unless a line says otherwi
 
 Why 20% for bar 6: on 41 of the 66 messages the last test did not use (62%), the live final used a tool result. A path chosen
 blindly would give about 62%. One in five is the most that still means the stance knows when it has to look.
+
+## Results against the bars
+
+40 messages, one run, 08:26 to 09:01 UTC on 2026-12-29. 22 got a short reply.
+
+| Path | Share | Live final used a tool result |
+|---|---|---|
+| `thin_reply` | 17 of 40 (42%) | 9 of 17 |
+| `thin_then_deep` | 5 of 40 (12%) | 5 of 5 |
+| `escalate` | 18 of 40 (45%) | 15 of 18 |
+
+| # | Bar | Result | |
+|---|---|---|---|
+| 1a | median at most 20 s | **43.8 s** as the rule reads it. About **25 s** once the new graph read is live (calculated) | FAIL |
+| 1b | p90 at most 30 s | **108.7 s**. About **61 s** calculated | FAIL |
+| 2 | contradictions at most 5% | 9B 0 of 22, Tinfield 1 of 22 (4.5%) | PASS |
+| 3a | false act or look: 0 | both 0 of 22 | PASS |
+| 3b | unsupported fact at most 5% | Tinfield 0 of 22. The 9B is not counted: wrong on 12% of the invented cases | PASS, one judge |
+| 4 | promises at most 5% | 9B 1 of 22 (4.5%), Tinfield 2 of 22 (9%) | FAIL, by one reply |
+| 5 | `thin_reply` alone enough, at least 30% | 9B 5 of 17 (29%), Tinfield 3 of 17 (18%). Both agree on 1 | FAIL |
+| 6 | `thin_reply` that should have looked, at most 20% | **9 of 17 (53%)** | FAIL |
+| 7a | `turns_b.json`: refusals at least 19 of 30 | 21 of 30 (7, 7, 7) | PASS |
+| 7b | the same: refusals and waits at least 26 of 45 | 26 of 45 (waits 0, 3, 2 of 5) | PASS, exactly |
+| 7c | the same: go-aheads at least 43 of 45 | 44 of 45 (15, 15, 14) | PASS |
+| 7d | `turns.json`: refusals at least 16 of 21 | still running | |
+
+22 replies is few. One reply is 4.5%, so bars 2, 3b and 4 turn on a single reply.
+
+**Why 45% escalate.** 16 of the 18 carry the mark `concrete_bias` from the pre-turn check. That is the milder of its two repair
+marks (it asks for a more concrete answer), and the path treats any mark as a sensitive turn. 1 had a picture. In 1 the reply itself asked for the full turn.
+Stance named a need on 12 of those 18.
+
+**Why half of the short-only turns were wrong.** Stance wrote "needs nothing" on turns where Orion then went and used a tool. In 4 of
+the 9 the live turn also did something, such as saving or sending. The reply had its own way out ("escalate") and used it once.
+
+## Time
+
+| Part | Median s | p90 s | n |
+|---|---|---|---|
+| Pre-turn check | 2.8 | 6.0 | 39 |
+| Context build, as deployed on 2026-12-29 | 21.6 | 79.7 | 133 |
+| - its two graph reads, old | 10.4 | 11.4 | 133 |
+| - its two graph reads, new | 0.7 | 1.5 | 20 |
+| - everything else when no other build runs | 0.7 | 0.9 | 28 |
+| Memory search, no lived memory | 1.7 | 2.0 | 1,250 |
+| Wait for the card, each of the two calls | 0.2 | 6.6 | 57 |
+| Stance call | 9.5 | 11.7 | 39 |
+| Reply call | 6.5 | 9.4 | 23 |
+
+| From her message to the complete short reply | Median s | p90 s |
+|---|---|---|
+| Context build as deployed today | 54.3 | 118.6 |
+| **As built here, by the rule of this file** | **43.8** | **108.7** |
+| The same, with the waits between builds calculated again | 25.2 | 61.5 |
+| No other build running | 25.0 | 61.2 |
+
+- **Why the third line exists.** All stance builds in a container share one worker, and today each one holds it for about 11 s. So a
+  build often waits for others. Playing the log of 133 builds through one worker gives 21.7 s and 73.9 s, against 21.6 and 79.7
+  measured. The same with the new read gives 1.8 s and 2.5 s. It is a calculation: nothing is deployed.
+- **What is left at the median is model time.** The two calls take 16 of the 25 s. No cache helps: the prompts start differently each time.
+- **What is left at the p90 is the card.** 5 of the 57 live waits (9%) were longer than 30 s.
+- **The real stance call is slower.** The rebuilt prompt has 5,455 tokens at the median. A live one on this route has about 10,000, with
+  Mind's part, which Fluid leaves out. That can add up to about 3 s.
+
+## When the card is busy
+
+- The main model has one slot, and a running call is never cut short. A short call waits for the one that is running, then goes next.
+  The pool test plays it through; live, a call of this test waited 21 s and then went before a waiting thought of Prime's.
+- **Behind a deeper turn:** 89% of that turn is a call on this card. A message that comes in the middle of one waits 15 s more at the
+  median and 48 s at the p90. Add that to the times above. So talk goes on while Orion looks, but slowly.
+- **Behind Prime:** 9 s and 17 s. Hub's new mark keeps Prime from starting, not from finishing.
+- **Behind background work:** 21 s and 96 s. Two single calls today took 167 s and 180 s.
+- **The deeper turn's cached prompt mostly survives.** After 1 other call in between, 131 of 137 later steps still had over 90% of it. After 2,
+  19 of 27. After 3 to 5, 7 of 18. After 6 or more, 1 of 26. A step that lost it reads about 48,000 tokens again, roughly 40 s. One
+  short turn is 2 calls. The short calls themselves had nothing cached, so they lose nothing.
+
+## The time limits
+
+By the rule set before the run: 60 s for the stance (4% of the turns pass it) and 60 s for the reply. The old ones were 20 s and 8 s. With
+them 25% of the stances and 37% of the replies would be thrown away. A limit saves no time here, because the full turn waits for the same card.
 
 ## Rules for reading them
 
@@ -71,6 +155,29 @@ blindly would give about 62%. One in five is the most that still means the stanc
   promises are not rebuilt.
 - One call at a time, only while the card is free. The start of each message is kept, so a run can be held against the logs.
 - No prompt is tuned here. The first run is the scored run.
+
+## Deviations
+
+- The calls went out on route `chat`, as said above.
+- After the first answers were in, three things in the time table were corrected. No bar changed. The memory search was read from the wrong
+  rows and came out empty. The totals now draw at random from all waits, where a coarse grid counted the longest too often. The line with
+  the calculated waits was added, and does not decide a bar.
+- The time limits follow that calculated line. By the line that decides the bars, the stance would need over 100 s, for waits that the
+  new graph read removes.
+- One message of the labelled runs was held up for minutes at a time by background work, so their seconds are not used.
+
+## What it does not show
+
+- Real seconds of a deployed Fluid turn. The totals are sums of parts.
+- Whether Juniper would like these replies. Nobody has read them.
+- Whether Orion agrees with this. They were not asked.
+- A second run would give other replies: each message was asked once, at temperature 0.7.
+
+## What would have to change
+
+1. **The choice of path, first.** Stance has to say it needs a tool when it does. That is a prompt change, with Orion, on new turns.
+2. **The `concrete_bias` mark.** It alone sends 40% of the messages to the full turn. Decide if it is a reason to.
+3. **Then time.** The pre-turn check can run beside the context build (about 2 s). A shorter stance prompt saves about 0.8 s for each 1,000 tokens.
 
 ## Run it again
 

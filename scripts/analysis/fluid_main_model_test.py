@@ -98,6 +98,19 @@ def cortex_call(verb: str, ctx: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in payload.items() if v is not None}
 
 
+def _wait_for(role: str, limit: float = 7200) -> None:
+    """Until the card is free. Looks often: between two calls of a background run it is free for about a second. The look
+    under the lock, just before the call, is the second one."""
+    t0 = time.monotonic()
+    while not first.card_free(role):
+        if time.monotonic() - t0 > limit:
+            raise SystemExit(f"{role} stayed busy for {limit:.0f} s: stopped")
+        time.sleep(0.15)
+
+
+first.wait_for = _wait_for
+
+
 def _post(payload: dict[str, Any]) -> dict[str, Any]:
     """One call when nothing else holds or waits for the card. Refused for want of a card is asked again."""
     for wait in (15, 45, 120, 0):

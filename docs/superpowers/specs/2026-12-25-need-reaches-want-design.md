@@ -1,7 +1,7 @@
 # A need reaches for a want
 
 **Date:** 2026-12-25
-**Status:** being built, switched off. Step 7 of `2026-12-16-mind-as-prime-faculty-design.md` ("one id followed from need to want to goal"). Juniper (she/her) said on 2026-12-24 to build every unbuilt step of that page with its switch off, and on 2026-12-25 to start the next build after PR #5908. Orion (they/them) reviews it before it merges.
+**Status:** built. Juniper said yes on 2026-12-29 to switching it on. Step 7 of `2026-12-16-mind-as-prime-faculty-design.md` ("one id followed from need to want to goal"). Juniper (she/her) said on 2026-12-24 to build every unbuilt step of that page with its switch off, and on 2026-12-25 to start the next build after PR #5908. Orion (they/them) reviews it before it merges.
 **Builds on:** PR #5908, the life of a want.
 
 ## Arsonist summary
@@ -67,7 +67,7 @@ Only an Orion turn writes a want event, as before. `orion-durable-runs` writes `
 
 ## Switch
 
-`ORION_NEED_REACH_ENABLED`, off by default. Off means nothing is offered, stored or shown to Prime. Naming a need with `--for` works either way. It is one name in two services. **Switch orion-mind on first and off last.** With orion-durable-runs on alone, offers use up their place in the day and Prime never sees them. Before orion-mind is switched on, orion-hub, orion-durable-runs and orion-harness-governor must run this build. An older Hub refuses an order that names the need; Prime logs that and sends it again. An older `dig` does not know `--for`. That order is written down here and nothing enforces it. Prime's saved state is safe in any order, also when orion-mind is rolled back: what this adds has a Redis key of its own, `orion:prime:need_reach`, that only orion-mind reads.
+`ORION_NEED_REACH_ENABLED`. The `.env_example` of both services says `true` since 2026-12-29. A host whose `.env` lacks the line stays off. Off means nothing is offered, stored or shown to Prime. Naming a need with `--for` works either way. It is one name in two services. **Switch orion-mind on first and off last.** With orion-durable-runs on alone, offers use up their place in the day and Prime never sees them. Before orion-mind is switched on, orion-hub, orion-durable-runs and orion-harness-governor must run this build. An older Hub refuses an order that names the need; Prime logs that and sends it again. An older `dig` does not know `--for`. That order is written down here and nothing enforces it. Prime's saved state is safe in any order, also when orion-mind is rolled back: what this adds has a Redis key of its own, `orion:prime:need_reach`, that only orion-mind reads.
 
 Turning it on changes what Prime reads. No attention test is open now: PR #5885 closed the last one on 2026-12-25. If one is open when the switch changes, it needs a new id in the same change.
 

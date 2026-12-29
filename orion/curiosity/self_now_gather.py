@@ -462,7 +462,9 @@ def _letters(rows: Sequence[Mapping[str, Any]], first: date, today: date) -> tup
         elif not clean(row["note_md"]):
             holes[day] = "empty_letter"
         else:
-            told[day] = under_mark(clean(row["note_md"]), mark_of_row(row))
+            from orion.orion_day.ways_day import strip_ways_section_for_self_now
+            note_clean = strip_ways_section_for_self_now(clean(row["note_md"]))
+            told[day] = under_mark(note_clean, mark_of_row(row))
         day += timedelta(days=1)
     return told, holes
 

@@ -60,6 +60,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "understanding_version",
     # Something Orion took up on purpose: opened, gone on with, paused, starved, ended. A record of the now, never an offer to Prime.
     "pursuit_moment",
+    # Map and ways: one experience when a way is born, rewritten, or rested (not one per use).
+    "way_moment",
     # Feeling Patch 2: one budgeted feeling transition is a beat Prime can be shown.
     "feeling_transition",
     # A finished wonder sitting. Rare, and something Orion lived.

@@ -626,6 +626,20 @@ class HarnessRunner:
             if isinstance(wonder_binding, dict)
             else None
         )
+        map_reminder_block: str | None = None
+        if wonder_binding is None and not getattr(request, "reading_only", False) and notes_session:
+            try:
+                from orion.ways.chat_start import build_chat_start_reminder, extract_chat_named_refs
+                chat_refs = extract_chat_named_refs(
+                    attachments=governor_attachments,
+                    recent_turns=list(getattr(request, "recent_turns", None) or []),
+                )
+                map_reminder_block = build_chat_start_reminder(
+                    refs=chat_refs,
+                    turn_id=str(request.correlation_id or ""),
+                )
+            except Exception:  # noqa: BLE001 -- chat-start reminder is fail-open
+                logger.warning("chat_start_map_reminder_failed corr=%s", request.correlation_id, exc_info=True)
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
@@ -641,6 +655,7 @@ class HarnessRunner:
             reading_only=False if wonder_binding is not None else getattr(request, "reading_only", False),
             wonder_binding=wonder_binding,
             working_notes_block=None if wonder_binding is not None else working_notes_block,
+            map_reminder_block=None if wonder_binding is not None else map_reminder_block,
             prime_block=None if wonder_binding is not None else getattr(request, "prime_block", None),
             first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
         )
@@ -1024,6 +1039,18 @@ class HarnessRunner:
             outside_content.observe_digs(str(request.correlation_id or ""))
             outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
             second_hand_seen = outside_content.second_hand()
+            try:
+                from orion.ways.record import finalize_turn_offers, ways_enabled
+                if ways_enabled():
+                    wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
+                    if wiki_dir.is_dir():
+                        finalize_turn_offers(
+                            wiki_dir,
+                            turn_id=str(request.correlation_id or ""),
+                            completed=bool(draft_text and not motor_failed and compliance_verdict == "completed"),
+                        )
+            except Exception:  # noqa: BLE001 -- never break turn finalization
+                logger.warning("ways_finalize_turn_offers_failed corr=%s", request.correlation_id, exc_info=True)
             if notes_on:
                 # Success, error event, or an exception/cancel out of the loop: always harvest.
                 await asyncio.shield(self._settle_working_notes(

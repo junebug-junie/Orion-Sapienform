@@ -73,7 +73,7 @@ Most commands only read. These leave something lasting, in Orion's voice or on O
 
 - `look` and `look check` file acts under Orion's name.
 - `paint` queues a picture from this turn. `paint last` only reads the newest one back. The command is a writer because the prompt form leaves a picture.
-- `wiki` is a writer because `wiki <slug>` appends the open log. `wiki write` and `wiki skill` keep a lasting page, and `wiki worked` says a skill page worked.
+- `wiki` is a writer because `wiki <slug>` appends the open log. `wiki write`, `wiki skill`, `wiki way`, `wiki about`, `wiki wrong`, and `wiki map quiet|speak|sitting` keep lasting pages, ties, way events, and sitting state; `wiki worked` says a skill page worked.
 - `dream-day` leaves the receipt that proves Orion read the day before a dream.
 - `pursue` opens a pursuit, adds a step or says what is next. With no words, or with a pursuit to show, it only reads. In a turn, opening a trail leaves a mark on that turn. A helper agent can read a pursuit and cannot write to one.
 - `body move` drives the car, only in a chat with Juniper after she arms it.

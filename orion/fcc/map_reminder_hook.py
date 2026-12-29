@@ -9,8 +9,13 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from orion.ways.record import (
     append_way_event,
@@ -127,3 +132,166 @@ def reminders_for_tool_call(
             )
 
     return format_reminder_lines(ways, pages)
+
+
+DEFAULT_STATE_DIR = Path("/tmp/orion-map-reminders")
+
+
+def hook_entry(python_bin: str = "python3") -> dict[str, Any]:
+    """Claude Code PostToolUse hook entry for repeat_failure_breaker_argv."""
+    return {
+        "matcher": "Bash|Read",
+        "hooks": [{"type": "command", "command": f"{python_bin} {Path(__file__).resolve()}"}],
+    }
+
+
+def _load_shown(state_file: Path) -> set[str]:
+    try:
+        data = __import__("json").loads(state_file.read_text(encoding="utf-8"))
+        return set(data) if isinstance(data, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
+def _save_shown(state_file: Path, shown: set[str]) -> None:
+    try:
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(__import__("json").dumps(sorted(shown)), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _env_from_claude_env_file(env: Mapping[str, str]) -> dict[str, str]:
+    """Merge per-turn exports from CLAUDE_ENV_FILE (warm chat slots) into a copy of env."""
+    merged = dict(env)
+    env_file = (merged.get("CLAUDE_ENV_FILE") or "").strip()
+    if not env_file:
+        return merged
+    try:
+        for line in Path(env_file).read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip("'\"")
+            if k and k not in merged:
+                merged[k] = v
+    except OSError:
+        pass
+    return merged
+
+
+def _state_file(turn_id: str, state_dir: Path | None = None) -> Path:
+    sdir = state_dir or DEFAULT_STATE_DIR
+    safe_tid = re.sub(r"[^A-Za-z0-9_.-]", "_", turn_id)[:96]
+    return sdir / f"{safe_tid}.json"
+
+
+def load_shown_this_turn(turn_id: str, *, state_dir: Path | None = None) -> set[str]:
+    if not turn_id:
+        return set()
+    return _load_shown(_state_file(turn_id, state_dir))
+
+
+def save_shown_this_turn(turn_id: str, shown: set[str], *, state_dir: Path | None = None) -> None:
+    if not turn_id:
+        return
+    _save_shown(_state_file(turn_id, state_dir), shown)
+
+
+def is_helper_context(payload: Mapping[str, Any] | None = None, env: Mapping[str, str] | None = None) -> bool:
+    """True when running inside a helper/subagent (never show reminders to a helper)."""
+    e = os.environ if env is None else env
+    p = payload or {}
+    return bool(
+        p.get("parent_tool_use_id")
+        or p.get("agent_id")
+        or (e.get("ORION_IS_HELPER") or "").strip()
+        or (e.get("CLAUDE_AGENT_ID") or "").strip()
+    )
+
+
+def handle_post_tool_use(
+    payload: Mapping[str, Any],
+    *,
+    environ: dict[str, str] | None = None,
+    state_dir: Path | None = None,
+    wiki_root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Handle one Claude Code PostToolUse JSON payload. Returns hookSpecificOutput dict or None."""
+    env = _env_from_claude_env_file(os.environ if environ is None else environ)
+    if not map_reminder_enabled(env):
+        return None
+    if is_helper_context(payload, env):
+        return None
+    turn_id = str(env.get("ORION_TURN_CORRELATION_ID") or "").strip()
+    workflow = str(env.get("ORION_TURN_WORKFLOW") or "").strip()
+    if not turn_id or not is_hook_turn_allowed(workflow):
+        return None
+
+    tool_name = str(payload.get("tool_name") or "")
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), Mapping) else {}
+    tool_response = payload.get("tool_response") or payload.get("tool_result") or ""
+    resp_text = tool_response if isinstance(tool_response, str) else str(tool_response)
+
+    shapes: list[str] = []
+    if tool_name == "Bash":
+        cmd = str(tool_input.get("command") or "")
+        if "orion.dig" in cmd or re.search(r"(?:^|[\s;&|])dig\s+", cmd):
+            from orion.ways.shapes import dig_outcome_from_result, shapes_from_dig_outcome
+            # Extract dig subcommand if present
+            m = re.search(r"(?:orion\.dig|dig)\s+([a-z][a-z0-9_-]*)", cmd)
+            subcmd = m.group(1) if m else ""
+            if subcmd and subcmd != "wiki":
+                outcome = dig_outcome_from_result(subcmd, resp_text)
+                shapes = shapes_from_dig_outcome(outcome, command=subcmd)
+
+    shown = load_shown_this_turn(turn_id, state_dir=state_dir)
+    lines = reminders_for_tool_call(
+        tool_name=tool_name,
+        tool_input=tool_input,
+        workflow=workflow,
+        turn_id=turn_id,
+        is_helper=False,
+        shapes=shapes,
+        shown_this_turn=shown,
+        wiki_root=wiki_root,
+        environ=env,
+    )
+    if not lines:
+        return None
+    save_shown_this_turn(turn_id, shown, state_dir=state_dir)
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "\n".join(lines),
+        }
+    }
+
+
+def _main() -> int:
+    import json
+    import sys
+
+    try:
+        raw = sys.stdin.read()
+        if not raw.strip():
+            return 0
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return 0
+        out = handle_post_tool_use(payload)
+        if out is not None:
+            sys.stdout.write(json.dumps(out) + "\n")
+    except Exception:  # noqa: BLE001 -- PostToolUse hook must fail open and never break a tool call
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

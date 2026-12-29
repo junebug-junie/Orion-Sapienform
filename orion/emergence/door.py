@@ -189,6 +189,10 @@ def _row_refs(row: Mapping[str, Any]) -> set[str]:
     return refs
 
 
+def is_blind_row(row: Mapping[str, Any]) -> bool:
+    return any(_is_blind_ref(r) for r in _row_refs(row))
+
+
 def _expandable_ref(ref: str) -> bool:
     return bool(ref) and ":" in ref and not ref.startswith(_NO_EXPAND_PREFIXES)
 
@@ -197,10 +201,9 @@ def next_hop_refs(rows: Iterable[Mapping[str, Any]], seen_refs: set[str]) -> set
     """Refs one hop further out. A blind row is never a bridge: what lies only behind it stays unseen."""
     out: set[str] = set()
     for row in rows:
-        refs = _row_refs(row)
-        if any(_is_blind_ref(r) for r in refs):
+        if is_blind_row(row):
             continue
-        out.update(r for r in refs if r not in seen_refs and _expandable_ref(r))
+        out.update(r for r in _row_refs(row) if r not in seen_refs and _expandable_ref(r))
     return out
 
 
@@ -234,7 +237,7 @@ def scope_sightings(
         hit = [r for r in remaining.values() if _row_refs(r) & frontier]
         for row in hit:
             del remaining[str(row["sighting_id"])]
-        visible = [r for r in hit if not any(_is_blind_ref(ref) for ref in _row_refs(r))]
+        visible = [r for r in hit if not is_blind_row(r)]
         blind_met += len(hit) - len(visible)
         scoped.extend((hop, r) for r in sorted(visible, key=_newest, reverse=True))
         frontier = next_hop_refs(visible, seen_refs)

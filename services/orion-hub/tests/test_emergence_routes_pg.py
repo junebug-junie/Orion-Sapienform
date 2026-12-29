@@ -365,6 +365,27 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
                     assert far_cut["sighting_scan_truncated"] is True and far_cut["seed_scan_truncated"] is False
                     assert "every direct seed match was read" in far_cut["note"]
 
+                    # turn:pg1 has one visible and one blind direct row. Cap 1 must read as uncut: blind rows,
+                    # which sort first here, neither take the slot nor set a flag Orion could read.
+                    async with pool.acquire() as conn:
+                        await conn.execute(
+                            "UPDATE emergence_sighting SET observed_at = $1 WHERE sighting_id = 'ems_pg_blind'",
+                            now + timedelta(minutes=1),
+                        )
+                        # A second one, so the blind rows alone fill the whole first read.
+                        await conn.execute(
+                            "INSERT INTO emergence_sighting (sighting_id, run_id, invariant, domain_kind, seed_ref, "
+                            " surfaces, path_refs, observed_at, scaffolding_account, surplus_summary) "
+                            "SELECT 'ems_pg_blind_2', run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
+                            " observed_at, scaffolding_account, surplus_summary "
+                            "FROM emergence_sighting WHERE sighting_id = 'ems_pg_blind'"
+                        )
+                    beside_blind = await _unlock_with_cap("turn:pg1", 1)
+                    assert [s["sighting_id"] for s in beside_blind["matched_sightings"]] == ["ems_pg_good", "ems_pg_neighbour"]
+                    assert beside_blind["seed_scan_truncated"] is False
+                    assert beside_blind["sighting_scan_truncated"] is False
+                    assert "sighting cap" not in beside_blind["note"]
+
                     # Cap 1 on a seed with two direct rows: the direct matches themselves are cut, and it says so.
                     seed_cut = await _unlock_with_cap("want:pg_old_want", 1)
                     assert seed_cut["seed_scan_truncated"] is True

@@ -54,6 +54,11 @@ CREATE INDEX IF NOT EXISTS idx_emergence_invitation_status_exp
 CREATE INDEX IF NOT EXISTS idx_emergence_invitation_seed
     ON public.emergence_invitation (seed_ref);
 
+-- An unlock follows path_refs hop by hop (services/orion-hub/scripts/emergence_routes.py). Without this index each
+-- hop reads the whole sighting table. Table from manual_migration_emergence_v1.sql (Swing 1, already live).
+CREATE INDEX IF NOT EXISTS idx_emergence_sighting_path_refs
+    ON public.emergence_sighting USING gin (path_refs);
+
 COMMENT ON TABLE public.emergence_unlock IS
     'Emergence graph Swing 2 approved scoped unlocks (sanitized snapshots). NOT granted to orion_readonly — read through Hub live-turn API so expiry/revocation holds.';
 COMMENT ON TABLE public.emergence_invitation IS

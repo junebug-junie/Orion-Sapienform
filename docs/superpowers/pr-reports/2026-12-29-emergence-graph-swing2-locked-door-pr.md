@@ -142,8 +142,9 @@ Live Swing 2 migration apply and orion-hub / orion-durable-runs rebuild: UNVERIF
 
 - Finding (Orion Review 3/3): an unlock at 2 hops also returns other episodes that read the same table, and did not say so; the 25-item cap and the seed query's own cap were silent; the newest-rows scan would lose reach as the table grows; two statements in this report were wrong.
   - Fix: Expansion through shared `table:` refs is kept and named. Each sighting carries `hop`, the snapshot carries `direct_count` and `matched_before_cap`, and the note says "N direct / M further out". Nearest hop comes first, so the item cap cuts the far ones first. The approve route now reads hop by hop from the seed instead of scanning the newest rows, so the table's size no longer limits reach. Each hop reads one row over its cap; `seed_scan_truncated` tells a cut of the direct matches from a cut further out.
-  - Fix (found on the way): blind rows were counted against the item cap and could act as a bridge to a sighting with no visible link to the seed. Both could show that a blind row was there. They are now left out before any cap, count or hop.
-  - Evidence: `test_item_cap_is_told_and_keeps_the_nearest_first`, `test_blind_rows_never_show_through_a_count_or_a_bridge`, `test_a_cut_of_the_direct_matches_is_not_called_complete`, and the real-Postgres test, run on a throwaway local Postgres 16. Four deliberate breaks of the code each turned a test red.
+  - Fix (found on the way): blind rows were counted against the item cap and could act as a bridge to a sighting with no visible link to the seed. Both could show that a blind row was there. They are now left out before any cap, count or hop, in the SQL read as well as in the builder.
+  - Fix (from the code review of this change): the per-hop read cap counted blind rows too, so a cut flag could show them; it now pages until it has enough visible rows. Rows are read newest first by `observed_at`, which is what the note says; `last_seen_at` is the same for a whole projector run. Added a GIN index on `emergence_sighting.path_refs` in `manual_migration_emergence_unlock_v1.sql`.
+  - Evidence: `test_item_cap_is_told_and_keeps_the_nearest_first`, `test_blind_rows_never_show_through_a_count_or_a_bridge`, `test_a_cut_of_the_direct_matches_is_not_called_complete`, and the real-Postgres test, run on a throwaway local Postgres 16. Five deliberate breaks of the code each turned a test red.
 
 ## Orion's review
 
@@ -171,11 +172,7 @@ scripts/rebuild_services_from_git_diff.sh --services orion-hub orion-durable-run
 
 - Severity: low
 - Concern: nothing prunes `emergence_sighting` or `emergence_projector_run` (Swing 1, already live). An unlock no longer depends on the table's size, so this is a storage question, not a wrong answer.
-- Mitigation: no ticket filed; a retention rule can come with Swing 3. Old sightings are also what an unlock of an older episode needs, so the rule has to be chosen, not guessed.
-
-- Severity: low
-- Concern: `path_refs` has no index, so each hop reads the whole sighting table (at most 3 reads, only when Juniper clicks Approve).
-- Mitigation: add a GIN index if approving becomes slow.
+- Mitigation: no ticket filed. On a made-up 50,000-row table a 3-hop read took 0.03 s with the new index; a retention rule can come with Swing 3. Old sightings are also what an unlock of an older episode needs, so the rule has to be chosen, not guessed.
 
 ## PR link
 

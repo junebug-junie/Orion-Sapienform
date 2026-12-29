@@ -33,6 +33,7 @@ from orion.emergence.door import (
     MAX_SNAPSHOT_SIGHTINGS,
     build_unlock_snapshot,
     contains_blind_experiment_mention,
+    is_blind_row,
     next_hop_refs,
     sanitize_sighting_for_unlock,
     scope_sightings,
@@ -59,7 +60,7 @@ router = APIRouter(tags=["emergence"])
 UnlockId = Path(pattern=UNLOCK_ID_RE.pattern + "$")
 InvitationId = Path(pattern=INVITATION_ID_RE.pattern + "$")
 DEFAULT_ASK_TTL_DAYS = 7
-#: The most sightings one hop of an unlock may read. Each hop reads one more, so a cut is always seen.
+#: The most visible sightings one hop of an unlock may use. Each hop looks for one more, so a cut is always seen.
 SIGHTING_SCAN_LIMIT = 5000
 
 
@@ -137,21 +138,30 @@ async def _read_scoped_rows(conn: Any, seed_ref: str, max_hops: int) -> tuple[li
     seen_refs = {seed_ref}
     seed_cut = any_cut = False
     for hop in range(1, max_hops + 1):
-        found = await conn.fetch(
-            "SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
-            "       observed_at, scaffolding_account, surplus_summary, epistemic_verified, metrics "
-            "FROM emergence_sighting "
-            "WHERE (seed_ref = ANY($1::text[]) OR path_refs && $1::text[]) "
-            "  AND NOT (sighting_id = ANY($2::text[])) "
-            "ORDER BY last_seen_at DESC, sighting_id LIMIT $3",
-            sorted(frontier),
-            [r["sighting_id"] for r in rows],
-            SIGHTING_SCAN_LIMIT + 1,
-        )
-        if len(found) > SIGHTING_SCAN_LIMIT:
+        visible: list[dict[str, Any]] = []
+        # The cap counts visible rows only: a cap that blind rows helped to fill would show that they are there.
+        while True:
+            found = await conn.fetch(
+                "SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
+                "       observed_at, scaffolding_account, surplus_summary, epistemic_verified, metrics "
+                "FROM emergence_sighting "
+                "WHERE (seed_ref = ANY($1::text[]) OR path_refs && $1::text[]) "
+                "  AND NOT (sighting_id = ANY($2::text[])) "
+                "ORDER BY observed_at DESC NULLS LAST, sighting_id DESC LIMIT $3",
+                sorted(frontier),
+                [r["sighting_id"] for r in (*rows, *visible)],
+                SIGHTING_SCAN_LIMIT + 1,
+            )
+            page = [dict(r) for r in found]
+            blind = await asyncio.to_thread(lambda: [is_blind_row(r) for r in page])
+            rows.extend(r for r, hidden in zip(page, blind) if hidden)  # kept only for Juniper's withheld count
+            visible.extend(r for r, hidden in zip(page, blind) if not hidden)
+            if len(found) <= SIGHTING_SCAN_LIMIT or len(visible) > SIGHTING_SCAN_LIMIT:
+                break
+        if len(visible) > SIGHTING_SCAN_LIMIT:
             any_cut = True
             seed_cut = seed_cut or hop == 1
-        new = [dict(r) for r in found[:SIGHTING_SCAN_LIMIT]]
+        new = visible[:SIGHTING_SCAN_LIMIT]
         rows.extend(new)
         frontier = await asyncio.to_thread(next_hop_refs, new, seen_refs)
         seen_refs |= frontier

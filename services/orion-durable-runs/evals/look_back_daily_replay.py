@@ -292,7 +292,7 @@ MUTATIONS = {
     "asked again after a day": ("7", lambda: mock.patch.multiple(core, RECHECK_AFTER_DAYS=1, RECHECK_SHARE=1.0)),
     "nothing is ever covered": ("8", lambda: mock.patch.object(marks, "cover", _cover_nothing)),
     "nothing is ever uncovered": ("8", lambda: mock.patch.object(marks, "uncover", _uncover_nothing)),
-    "a saved answer whose reply went wrong stays covered": ("8", lambda: mock.patch.object(LookBackStore, "settled", lambda self, day: [])),
+    "a saved answer whose reply went wrong stays covered": ("8", lambda: mock.patch.object(LookBackStore, "settle", lambda self, day: [])),
     "a no in the first turn is not kept": ("9", lambda: mock.patch.object(core, "declines_all", lambda text: False)),
 }
 

@@ -48,10 +48,24 @@ def test_a_corrected_answer_and_one_saved_after_a_no_are_each_counted_once(tmp_p
     old, other = answer(1, "no", first="yes"), answer(2, "yes", first="yes")
     new = old.model_copy(update={"answer_id": old.answer_id[:-1] + "f", "worth": "partly", "supersedes": old.answer_id})
     sheet = core.SheetV1(kind="k", when="w", meant="m", came="c")
-    core.save_day(tmp_path, core.LookBackDayV1(day=other.day, seed="s", drawn_at="t", cover_until="t", items=[
+    other = other.model_copy(update={"written_at": "2027-01-03T18:00:00+00:00"})
+    core.save_day(tmp_path, core.LookBackDayV1(day=other.day, seed="s", drawn_at="t", cover_until="2027-01-04T03:00:00+00:00", items=[
         core.DayItemV1(n=1, act_id="act_2", family="message", act_at="t", chosen_by="random", sheet=sheet, refused=True)]))
     out = run(tmp_path, [old, other, new])
     assert "answered: 2 of 60" in out and "yes 1, partly 1, no 0" in out and "declined: 0" in out
+
+
+def test_an_answer_changed_after_the_marks_came_back_is_named_and_not_counted(tmp_path):
+    old = answer(1, "no", first="no")
+    new = old.model_copy(update={"answer_id": old.answer_id[:-1] + "f", "worth": "yes", "supersedes": old.answer_id})
+    sheet = core.SheetV1(kind="k", when="w", meant="m", came="c")
+    core.save_day(tmp_path, core.LookBackDayV1(day=old.day, seed="s", drawn_at="t", cover_until="2027-01-03T03:00:00+00:00", items=[
+        core.DayItemV1(n=1, act_id="act_1", family="message", act_at="t", chosen_by="random", sheet=sheet,
+                       marks_back=core.MarksBackV1(at="t", answer_id=old.answer_id))]))
+    again = answer(20, "no", recheck_of=old.answer_id)
+    out = run(tmp_path, [old, new, again])
+    assert "yes 0, partly 0, no 1" in out and "most common: no, 100%" in out and "looking things up: 0 of 1" in out
+    assert "after 14 days: 1, same grade 1" in out and "after the old marks came back: 1 " in out
 
 
 def test_an_empty_ledger_and_a_missing_directory_are_told_apart(tmp_path):

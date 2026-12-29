@@ -114,7 +114,7 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
         answered, firsts, refused = store.answered(day), store.firsts(day), store.refused(day)
         out: dict[str, dict[str, Any]] = {}
         for n in range(1, items + 1):
-            if n in refused and n not in answered:   # an answer saved after a no is Orion's last word
+            if n in refused:
                 out.update({k: {"step_key": k, "outcome": "declined"} for k in (f"first:{n}", f"answer:{n}")})
                 continue
             if n in firsts:
@@ -125,7 +125,7 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
 
     async def uncover_settled(day: date) -> None:
         try:
-            ids = await asyncio.to_thread(store.settled, day)
+            ids = await asyncio.to_thread(store.settle, day)      # notes what the counts use, before the marks are back
         except (OSError, ValueError):
             return                       # the caller says what is wrong with the files; cover_until ends the covering
         if ids:
@@ -175,7 +175,7 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
 
         async def declined(record: dict[str, Any]) -> dict[str, Any]:
             await asyncio.to_thread(store.refuse, brief.day, n)
-            await uncover([item.act_id])
+            await uncover_settled(brief.day)
             return {**record, "outcome": "declined", "text": ""}
 
         async def first(held: dict[str, Any]) -> dict[str, Any]:
@@ -183,7 +183,7 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
             got = await ask(FIRST_VERB, {"purpose": "look_back_first"}, brief.llm_route, gpu_lease=lease, timeout_sec=turn_timeout,
                             user_text=first_prompt(item.sheet), options={**FIRST_OPTIONS, "gateway_read_timeout_sec": turn_timeout})
             if await asyncio.to_thread(store.save_first, brief.day, n, text=got["text"], model=got["model"]):
-                await uncover([item.act_id])
+                await uncover_settled(brief.day)
                 return {"step_key": step_key, "model": got["model"], "outcome": "declined", "text": ""}
             return {"step_key": step_key, "outcome": "written", "text": "", "final_len": len(got["text"]), "model": got["model"]}
 
@@ -201,7 +201,7 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
             saved = await asyncio.to_thread(store.answered, brief.day)
             record["answer_id"] = verify_receipt(record["text"], brief.day, n, saved)
             record["outcome"], record["text"] = "written", f"look-back {n} saved {record['answer_id']}"
-            await uncover([item.act_id])
+            await uncover_settled(brief.day)
             return record
 
         try:

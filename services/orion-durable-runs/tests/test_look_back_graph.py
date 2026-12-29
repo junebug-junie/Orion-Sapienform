@@ -208,7 +208,8 @@ def test_a_no_is_in_the_same_write_as_the_words_of_it(tmp_path, monkeypatch):
         writes.append(1)
         real(*a)
     monkeypatch.setattr(core, "save_day", once)
-    asyncio.run(w.start(saver))
+    with pytest.raises(RuntimeError, match="the worker stopped"):
+        asyncio.run(w.start(saver))
     monkeypatch.setattr(core, "save_day", real)
     assert w.store.refused(DAY) == {1}
     w.log.clear()
@@ -254,6 +255,47 @@ def test_a_no_to_all_of_it_ends_that_act_and_is_not_asked_again(tmp_path, turn):
     assert asyncio.run(w.graph(CFG2).ainvoke({"run_id": RUN_ID, "correlation_id": "t", "workflow": LOOK_BACK_WORKFLOW, "attempt": 0, "admission": {},
         "brief": {"look_back": "look_back.daily", "day": DAY.isoformat(), "items": 2, "timeout_sec": 900}}, CFG))["status"] == "completed"
     assert w.log == before
+
+
+@pytest.mark.parametrize("no", ["RATHER NOT SAY", "turn_refused:I do not want to."])
+def test_a_no_after_a_save_in_the_same_turn_takes_the_answer_back_for_every_reader(tmp_path, no):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import report_look_back
+
+    w = World(tmp_path)
+    w.turn_replies = [lambda n: (w.save(n), no)[1]]
+    out = asyncio.run(w.start(InMemorySaver()))
+    assert out["status"] == "completed" and out["steps"]["answer:1"]["outcome"] == "declined" and set(out["answer_ids"]) == {"2"}
+    assert w.store.refused(DAY) == {1} and set(w.store.answered(DAY)) == {2} and w.log.count("answer:1") == 1
+    mine = core.load_answers(tmp_path)[0][0]
+    assert mine.worth == "declined" and SECRET not in "\n".join(core.answer_lines(mine))
+    day0, far = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
+    assert len(w.store.story_lines(day0, far)) == 1
+    said = "\n".join(report_look_back.report(tmp_path))
+    assert "answers: yes 1, partly 0, no 0, cant_tell 0, declined 1" in said
+    # The same words saved again, after the no, are a newer answer: they stand for every reader but the counts.
+    w.save(1)
+    assert w.store.refused(DAY) == set() and set(w.store.answered(DAY)) == {1, 2} and len(w.store.story_lines(day0, far)) == 2
+    said = "\n".join(report_look_back.report(tmp_path))
+    assert "yes 1, partly 0, no 0, cant_tell 0, declined 1" in said and "marks came back: 1 " in said
+
+
+def test_counts_use_the_answer_from_before_the_marks_came_back_and_orion_reads_the_newest(tmp_path):
+    w, seen = World(tmp_path), []
+    real = w.uncover
+
+    async def uncover(ids):
+        seen.append([(i.n, i.marks_back is not None) for i in core.load_day(tmp_path, DAY).items if i.act_id in ids])
+        await real(ids)
+    w.uncover = uncover
+    w.turn_replies = [lambda n: (w.save(n, "PARTLY"), w.save(n, "YES"))[1]]      # a correction inside the turn: the marks are still covered
+    assert asyncio.run(w.start(InMemorySaver()))["status"] == "completed"
+    assert seen and all(noted for call in seen for _, noted in call)               # noted first, then uncovered
+    w.save(1, "NO")                                                                # and one after they are back
+    assert {a.n: a.worth for a in core.load_answers(tmp_path)[0]}[1] == "no"
+    counted, later = core.load_counted(tmp_path)
+    assert {a.n: a.worth for a in counted}[1] == "yes" and later == 1
 
 
 def test_an_empty_or_failed_first_call_saves_nothing_and_is_tried_again(tmp_path):

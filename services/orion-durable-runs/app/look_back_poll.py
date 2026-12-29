@@ -148,8 +148,8 @@ class LookBackTicker:
         if dry_run:
             out.decision = "would_submit"
             return out
-        answered = self.store.answered(day)
-        still_open = [i.act_id for i in drawn.items if i.n not in answered and not i.refused]
+        settled = self.store.answered(day).keys() | self.store.refused(day)
+        still_open = [i.act_id for i in drawn.items if i.n not in settled]
         out.marks_covered = await marks.cover(self.pool, still_open, hi)
         try:
             await self.submit(out.request)

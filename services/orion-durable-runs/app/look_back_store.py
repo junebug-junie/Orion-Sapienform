@@ -62,24 +62,26 @@ class LookBackStore:
             drawn = core.load_day(self.dir, day)
             if drawn is None:
                 raise FileNotFoundError(f"no sheets for {day}")
-            items = [i.model_copy(update={"refused": True}) if i.n == n else i for i in drawn.items]
+            line = core.newest_lines(self.dir)[0].get((drawn.day, n))       # an answer saved before the no is taken back by it
+            over = line.answer_id if line else None
+            items = [i.model_copy(update={"refused": True, "refused_over": over}) if i.n == n else i for i in drawn.items]
             core.save_day(self.dir, drawn.model_copy(update={"items": items}))
 
     def refused(self, day: date) -> set[int]:
         self._mounted()
-        drawn = core.load_day(self.dir, day)
-        return {i.n for i in drawn.items if i.refused} if drawn else set()
+        drawn, newest = core.load_day(self.dir, day), core.newest_lines(self.dir)[0]
+        return {i.n for i in drawn.items if core.said_no(i, newest.get((drawn.day, i.n)))} if drawn else set()
 
-    def settled(self, day: date) -> list[str]:
-        """The acts of the day that are answered or refused: their old marks need no cover any more."""
+    def settle(self, day: date) -> list[str]:
+        """The acts of the day that are answered or refused: their old marks need no cover any more (core.settle notes that)."""
         self._mounted()
-        drawn, answered = core.load_day(self.dir, day), self.answered(day)
-        return [i.act_id for i in drawn.items if i.refused or i.n in answered] if drawn else []
+        return core.settle(self.dir, day)
 
     def answered(self, day: date) -> dict[int, str]:
-        """number -> the id of its saved answer."""
+        """number -> the id of its saved answer. One that Orion took back with a no is not here."""
         self._mounted()
-        return {a.n: a.answer_id for a in core.load_answers(self.dir)[0] if a.day == day.isoformat()}
+        no = self.refused(day)
+        return {n: a.answer_id for (d, n), a in core.newest_lines(self.dir)[0].items() if d == day.isoformat() and n not in no}
 
     def story_lines(self, since: datetime, until: datetime) -> list[dict[str, str]]:
         self._mounted()

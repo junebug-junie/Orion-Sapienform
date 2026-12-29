@@ -5,7 +5,8 @@ Two files under ``$ORION_DIG_HOME/self/``:
 * ``look_back/<day>.json`` -- the day as code drew it: which acts, their sheets, and Orion's first answer to each. Written
   once by orion-durable-runs before the run starts, so a retry asks about the same acts; only ``first`` is added later.
 * ``looked_back.jsonl`` -- the answers, one line each, append only, written only by ``dig look-back write``. Orion may correct an answer
-  on its own day: that adds a line that names the one it replaces. The old line stays, and every reader takes the newest.
+  on its own day: that adds a line that names the one it replaces. The old line stays. Reading back and the
+  story take the newest (``load_answers``); counts take the last one from before the marks came back (``load_counted``).
 """
 from __future__ import annotations
 
@@ -90,6 +91,13 @@ class FirstAnswerV1(_M):
     at: str
 
 
+class MarksBackV1(_M):
+    """What was on file when the marks came back. The counts use that answer: a later one was given with the marks in sight."""
+
+    at: str
+    answer_id: Optional[str] = None
+
+
 class DayItemV1(_M):
     n: int = Field(ge=1, le=LOOK_BACK_MAX_ITEMS)
     act_id: str
@@ -99,8 +107,12 @@ class DayItemV1(_M):
     recheck_of: Optional[str] = None
     sheet: SheetV1
     first: Optional[FirstAnswerV1] = None
-    #: Orion replied RATHER NOT SAY and nothing else, in either turn. A no to all of it: declined, and not asked again.
+    #: Orion replied RATHER NOT SAY and nothing else, in either turn, or refused the turn. A no to all of it: declined, and not asked again.
     refused: bool = False
+    #: The answer that was on file when Orion said that no: it is taken back by it. Only a line saved after the no stands (``said_no``).
+    refused_over: Optional[str] = None
+    #: Set right before the act's old marks come back.
+    marks_back: Optional[MarksBackV1] = None
 
     @property
     def counts(self) -> bool:
@@ -165,7 +177,8 @@ def _load(path: Path, model: type[BaseModel]) -> tuple[list[Any], int]:
     if not path.exists():
         return [], 0
     out, bad = [], 0
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # "\n" only: splitlines() also cuts at U+2028, U+2029 and U+0085, which may stand inside Orion's words.
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if line.strip():
             try:
                 out.append(model.model_validate_json(line))
@@ -174,10 +187,74 @@ def _load(path: Path, model: type[BaseModel]) -> tuple[list[Any], int]:
     return out, bad
 
 
-def load_answers(self_dir: str | Path) -> tuple[list[LookedBackV1], int]:
-    """(the answers, how many lines could not be read). One answer for each number of a day: its newest line."""
+def newest_lines(self_dir: str | Path) -> tuple[dict[tuple[str, int], LookedBackV1], int]:
+    """((day, number) -> its newest line as written, how many lines could not be read)."""
     lines, bad = _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)
-    return list({(a.day, a.n): a for a in lines}.values()), bad
+    return {(a.day, a.n): a for a in lines}, bad
+
+
+def said_no(item: DayItemV1, newest: Optional[LookedBackV1]) -> bool:
+    """Orion's last word on this act is a no: no answer was saved after it."""
+    return item.refused and (newest is None or newest.answer_id == item.refused_over)
+
+
+def _taken_back(a: LookedBackV1) -> LookedBackV1:
+    return a.model_copy(update={"worth": "declined", "why": "", "changed": None, "rests_on": None, "differently": None})
+
+
+def load_answers(self_dir: str | Path) -> tuple[list[LookedBackV1], int]:
+    """(Orion's answers, how many lines could not be read). One for each number of a day: its newest line, or a declined one
+    without words when Orion said no after it. For reading back and for the story. Counts use ``load_counted``."""
+    newest, bad = newest_lines(self_dir)
+    items = {(d.day, i.n): i for d in load_days(self_dir) for i in d.items}
+    return [_taken_back(a) if key in items and said_no(items[key], a) else a for key, a in newest.items()], bad
+
+
+def load_counted(self_dir: str | Path) -> tuple[list[LookedBackV1], int]:
+    """(the answers that counts and comparisons use, how many random acts have a line written after their marks came back).
+
+    For each number: the last line written before the act's old marks came back, or a declined one when Orion took it back. The
+    grade is meant to be given without the marks, so a later correction is kept and shown to Orion, and not counted. An act with
+    no such line is not in the list. With no note of when the marks came back they came back at the end of the day's window."""
+    lines, _bad = _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)
+    items = {(d.day, i.n): (d, i) for d in load_days(self_dir) for i in d.items}
+    by_key: dict[tuple[str, int], list[LookedBackV1]] = {}
+    for a in lines:
+        by_key.setdefault((a.day, a.n), []).append(a)
+    out, later = [], 0
+    for key, mine in by_key.items():
+        kept: Optional[LookedBackV1] = mine[-1]
+        if key in items:
+            day, item = items[key]
+            if item.marks_back is not None:
+                kept = next((a for a in mine if a.answer_id == item.marks_back.answer_id), None)
+            else:
+                end = datetime.fromisoformat(day.cover_until)
+                kept = next((a for a in reversed(mine) if datetime.fromisoformat(a.written_at) <= end), None)
+            later += kept is not mine[-1] and item.chosen_by == "random"
+            if kept is not None and item.refused and item.refused_over == kept.answer_id:
+                kept = _taken_back(kept)
+        if kept is not None:
+            out.append(kept)
+    return out, later
+
+
+def settle(self_dir: str | Path, day: date | str) -> list[str]:
+    """The acts of the day that are answered or refused. Notes for each, once, which answer was on file: call it right before
+    their old marks come back."""
+    with ledger_lock(self_dir):
+        drawn = load_day(self_dir, day)
+        if drawn is None:
+            return []
+        newest, _bad = newest_lines(self_dir)
+        done = {i.n for i in drawn.items if i.refused or (drawn.day, i.n) in newest}
+        if any(i.n in done and i.marks_back is None for i in drawn.items):
+            def note(i: DayItemV1) -> DayItemV1:
+                line = newest.get((drawn.day, i.n))
+                return i.model_copy(update={"marks_back": MarksBackV1(at=_now(), answer_id=line.answer_id if line else None)})
+            save_day(self_dir, drawn.model_copy(update={
+                "items": [note(i) if i.n in done and i.marks_back is None else i for i in drawn.items]}))
+        return [i.act_id for i in drawn.items if i.n in done]
 
 
 def load_choices(self_dir: str | Path) -> list[LookBackChoiceV1]:
@@ -284,13 +361,15 @@ def is_rechecked(act_id: str) -> bool:
     return random.Random(f"look_back_recheck:{act_id}").random() < RECHECK_SHARE
 
 
-def due_recheck(answers: Sequence[LookedBackV1], days: Sequence[LookBackDayV1], today: date) -> Optional[tuple[LookedBackV1, SheetV1]]:
-    """The oldest answer that is due a second asking, with the sheet it was first asked with: a changed answer then says the
-    answer moved, not the facts."""
+def due_recheck(self_dir: str | Path, today: date) -> Optional[tuple[LookedBackV1, SheetV1]]:
+    """The oldest counted answer that is due a second asking, with the sheet it was first asked with: a changed answer then says
+    the answer moved, not the facts."""
+    days = load_days(self_dir)
     asked = {i.recheck_of for d in days for i in d.items if i.recheck_of}
     sheets = {(d.day, i.n): i.sheet for d in days for i in d.items}
     refused = {(d.day, i.n) for d in days for i in d.items if i.refused}
-    for a in answers:
+    refused |= {(a.day, a.n) for a in load_answers(self_dir)[0] if a.worth == "declined"}     # also one said later that day
+    for a in load_counted(self_dir)[0]:
         if a.worth == "declined" or (a.day, a.n) in refused:   # a no is not asked again
             continue
         if (a.counts and is_rechecked(a.act_id) and a.answer_id not in asked and (a.day, a.n) in sheets
@@ -419,8 +498,10 @@ def answer_prompt(item: DayItemV1) -> str:
         save_command(n), "",
         "Keep the five labels, each at the start of a line, and EOF alone on the last line. Your words are saved exactly as you "
         "write them: quotes, backticks and $ are safe there. To decline a question, write RATHER NOT SAY as its answer. " + DECLINE_ALL
-        + " If the save is refused, fix what it names and save again (at most 2 more tries). If what was saved is not what you meant, save "
-        "again today: the newest answer is the one that counts, and the earlier one is kept beside it.",
+        + " If the save is refused, fix what it names and save again (at most 2 more tries). If it is refused because your words name a "
+        "command, say that part in plain words. If what was saved is not what you meant, save "
+        "again: the newest answer is the one that counts, and the earlier one is kept beside it. After this turn you can still change it today, "
+        "and that is what you will read back. The counts then keep the answer from before the old marks came back.",
         f"Then reply with exactly the line it printed: look-back {n} saved <id>.", "",
         "(On any day you can also name one act of your own that you want to be asked about: python -P -m orion.dig look-back choose "
         "<act id>.)"])
@@ -498,8 +579,8 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
             worth=grade, why=_words("WHY", why, WHY_MAX, may_be_empty=grade == "declined") or "",
             changed=_words("CHANGED", changed, CHANGED_MAX), rests_on=rests_refs(rests, item.sheet),
             differently=_words("DIFFERENTLY", differently, DIFFERENTLY_MAX))
-        old = next((a for a in load_answers(self_dir)[0] if a.day == day.day and a.n == n), None)
-        if old is not None:
+        old = newest_lines(self_dir)[0].get((day.day, n))
+        if old is not None and not said_no(item, old):        # after a no, the same words are a new answer
             if all(getattr(old, k) == v for k, v in body.items()):
                 return old, False
         replaces = old.answer_id if old else None

@@ -21,6 +21,7 @@ FORMS = f"""look-back forms:
   look-back write <n>      saves today's answer to number n, from stdin, with the words exactly as written. Only in the daily run.
                            WORTH: is one of {', '.join(core.GRADES)}. RATHER NOT SAY declines a question.
                            Saving other words again on the same day replaces the answer; the earlier one is kept in the file.
+                           The counts use the last answer from before the act's old marks came back.
   look-back choose <act id>   one act a day that you want to be asked about: a concern you took on, a curiosity run, a message to
                            Juniper or a painting. It comes up in the next daily run and is left out of every count.
 

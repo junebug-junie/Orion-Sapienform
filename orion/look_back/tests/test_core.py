@@ -182,13 +182,47 @@ def test_a_no_is_never_asked_again_after_14_days(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "is_rechecked", lambda act_id: True)
     draw(tmp_path, Life(acts()))
     answered(tmp_path, worth="RATHER NOT SAY", why="")
-    due = lambda: core.due_recheck(core.load_answers(tmp_path)[0], core.load_days(tmp_path), DAY + timedelta(days=14))   # noqa: E731
+    due = lambda: core.due_recheck(tmp_path, DAY + timedelta(days=14))   # noqa: E731
     assert due() is None
     rec, _ = answered(tmp_path, 2)
     assert due()[0] == rec                                        # the look itself works
     day = core.load_day(tmp_path, DAY)
     core.save_day(tmp_path, day.model_copy(update={"items": [i.model_copy(update={"refused": i.n == 2}) for i in day.items]}))
     assert due() is None
+
+
+def test_the_second_asking_is_compared_with_the_counted_answer_and_a_later_no_stops_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "is_rechecked", lambda act_id: True)
+    draw(tmp_path, Life(acts()))
+    rec, _ = answered(tmp_path)
+    core.settle(tmp_path, DAY)                                    # the marks come back here
+    answered(tmp_path, worth="NO")
+    assert core.due_recheck(tmp_path, DAY + timedelta(days=14))[0] == rec
+    answered(tmp_path, worth="RATHER NOT SAY", why="")
+    assert core.due_recheck(tmp_path, DAY + timedelta(days=14)) is None
+
+
+def test_without_a_note_the_marks_came_back_at_the_end_of_the_window(tmp_path):
+    draw(tmp_path, Life(acts()))
+    rec, _ = answered(tmp_path)
+    late = rec.model_copy(update={"answer_id": "lb:late", "worth": "no", "written_at": "2027-03-21T03:00:00+00:00"})
+    rec = rec.model_copy(update={"written_at": "2027-03-20T16:00:00+00:00"})
+    (tmp_path / core.LEDGER_FILE).write_text(rec.model_dump_json() + "\n" + late.model_dump_json() + "\n")
+    assert core.load_counted(tmp_path) == ([rec], 1) and core.load_answers(tmp_path)[0] == [late]
+
+
+@pytest.mark.parametrize("code", [0x2028, 0x2029, 0x85, 0x0B, 0x0C])
+def test_a_line_break_that_is_not_a_newline_stays_inside_the_words(tmp_path, code):
+    draw(tmp_path, Life(acts()))
+    rec, _ = answered(tmp_path, why=f"It held.{chr(code)}Twice.")
+    assert core.load_answers(tmp_path) == ([rec], 0) and chr(code) in core.load_answers(tmp_path)[0][0].why
+
+
+def test_the_second_prompt_says_what_to_do_when_a_save_is_refused_for_naming_a_command(tmp_path):
+    draw(tmp_path, Life(acts()))
+    answered(tmp_path)
+    assert "The counts then keep the answer from before the old marks came back" in core.answer_prompt(core.load_day(tmp_path, DAY).items[0])
+    assert "refused because your words name a command, say that part in plain words" in core.answer_prompt(core.load_day(tmp_path, DAY).items[0])
 
 
 def test_no_answer_before_the_first_one_or_without_a_day(tmp_path):

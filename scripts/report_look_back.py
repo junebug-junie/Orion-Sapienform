@@ -24,15 +24,17 @@ GRADES = ("yes", "partly", "no", "cant_tell", "declined")
 
 
 def report(self_dir: Path) -> list[str]:
-    days, (answers, bad) = core.load_days(self_dir), core.load_answers(self_dir)
+    days, (newest, bad) = core.load_days(self_dir), core.load_answers(self_dir)
+    answers, later = core.load_counted(self_dir)      # each act's last answer from before its old marks came back
     counted = [a for a in answers if a.counts]
     said = [(a.family, a.worth) for a in counted]
     answered = {(a.day, a.n) for a in counted}
-    # A no to all of it is a decline, unless Orion saved an answer after it.
+    # A no to all of it is a decline. An answer saved after it came with the marks in sight, and is not counted.
     said += [(i.family, "declined") for d in days for i in d.items if i.counts and i.refused and (d.day, i.n) not in answered]
     drawn = sum(i.counts for d in days for i in d.items)
     out = [f"random acts answered: {len(said)} of {ENOUGH} ({drawn} drawn on {len(days)} days; an act not answered by the end of its day is not "
            "asked again)"]
+    out.append(f"answers changed or added after the old marks came back: {later} (the counts use the answer from before)")
     if bad:
         out.append(f"UNREAD: {bad} line(s) of the answers file could not be read")
     if not said:
@@ -58,7 +60,7 @@ def report(self_dir: Path) -> list[str]:
         skipped.update(d.skipped)
     if skipped:
         out.append("passed over, no facts to show: " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items())))
-    out.append(f"chosen by Orion, not counted: {sum(a.chosen_by == 'orion' for a in answers)}")
+    out.append(f"chosen by Orion, not counted: {sum(a.chosen_by == 'orion' for a in newest)}")
     out.append("not enough yet" if len(said) < ENOUGH else "enough to read. These are counts, not a verdict.")
     return out
 

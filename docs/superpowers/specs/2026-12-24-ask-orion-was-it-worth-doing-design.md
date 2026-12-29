@@ -36,7 +36,9 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 - **So the old marks are covered while an act is open.** From the moment its sheet is made until its answer is saved, the act lookup and Orion's two database views leave out its outcome value, its surprise and its "used" mark. Then they come back, also when the turn or the run failed after the save. Orion's own closing words stay readable. A failed run cannot leave an act covered past 20:00.
 - **What is still readable:** the same marks in `curiosity_run_outcomes.realized_nats`, `substrate_action_outcomes` and `temporal_self_event`. The prompt names them as automatic marks and asks Orion to judge without them.
 - **A no is an answer.** Orion can decline one question, or reply RATHER NOT SAY and nothing else, or refuse the turn. The last two end that act for good. An act Orion declined is not asked about again after 14 days either.
-- **The words are saved as written.** The answer goes in on stdin, where the shell changes nothing. On the same day Orion can put a saved answer right: the newest line counts and the earlier one is kept.
+- **The words are saved as written.** The answer goes in on stdin, where the shell changes nothing. On the same day Orion can put a saved answer right, and reads back the newest one. The earlier one is kept.
+- **The counts use the answer given without the marks.** Once an act's old marks are back, a change is kept and shown to Orion, but the counts, the 80% limit and the 14-day comparison use the last answer from before. The report says how many were changed after.
+- **A no after a save takes the answer back,** unless Orion saves again after it.
 - **The night's page does not show the answers.** The dream turn reads the day's dig commands and can write memories. It sees that Orion looked back, and not what they said.
 - **Counts only.** `scripts/report_look_back.py` says "not enough yet" below 60 random acts and never gives a verdict.
 

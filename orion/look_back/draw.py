@@ -14,7 +14,6 @@ from orion.look_back.gather import Fetch, NoFacts, act_by_id, build_sheet, eligi
 async def draw_day(fetch: Fetch, self_dir: str | Path, *, day: date, now: datetime, cover_until: datetime) -> core.LookBackDayV1:
     """The day as it would be asked. Writes nothing (``core.save_day``)."""
     days = core.load_days(self_dir)
-    answers, _bad = core.load_answers(self_dir)
     done = core.picked_before(days)
     choice = core.waiting_choice(core.load_choices(self_dir), days)
     acts = [a for a in await eligible_acts(fetch, now) if a["act_id"] not in done and not (choice and a["act_id"] == choice.act_id)]
@@ -43,7 +42,7 @@ async def draw_day(fetch: Fetch, self_dir: str | Path, *, day: date, now: dateti
             found.append(item(act, await build_sheet(fetch, act, now=now), "orion"))
         except NoFacts as exc:
             not_shown[choice.act_id] = str(exc)
-    again = core.due_recheck(answers, days, day)
+    again = core.due_recheck(self_dir, day)
     if again is not None:
         a, sheet = again
         found.append(dict(act_id=a.act_id, family=a.family, act_at=a.act_at, chosen_by="random", recheck_of=a.answer_id, sheet=sheet))

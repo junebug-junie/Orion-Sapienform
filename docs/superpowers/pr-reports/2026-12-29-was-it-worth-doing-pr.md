@@ -39,7 +39,7 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 
 - A new durable workflow, `look_back.daily`: one run a day, background priority, agent lane, and at most one more run after a failure, on the same acts.
 - The draw is seeded by the day and saved before the first question, so a retry never picks again. Acts that cannot be asked about are counted by reason.
-- Answers go to one append-only file, `self/looked_back.jsonl`. Only `dig look-back write` writes it. It reads the answer from stdin. A correction on the same day adds a line, and the newest counts.
+- Answers go to one append-only file, `self/looked_back.jsonl`. Only `dig look-back write` writes it. It reads the answer from stdin. A correction on the same day adds a line. Orion reads back the newest. The counts use the last one from before the act's old marks came back.
 - A small table, `look_back_open`, says which acts are open. The act lookup and two `orion_scope` views read it. If the table is missing, nothing is covered, the question is still asked, and `/health` says `marks_covered: false`.
 - `scripts/report_look_back.py` prints the counts, read-only.
 
@@ -94,15 +94,15 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 ## Tests run
 
 ```text
-orion-durable-runs, whole suite, real scratch Postgres   2665 passed, 3 skipped (they need other databases)
-orion/dig, grammar, emergence, look_back, prime          2659 passed, 3 skipped
-role files, grants, blind lists, partition, sky_trail     605 passed, 16 skipped
-orion/schemas and orion/emergence/tests                   165 passed
+orion-durable-runs, whole suite, real scratch Postgres   2668 passed, 3 skipped (they need other databases)
+orion/dig, look_back, grammar, emergence, schemas        1418 passed, 3 skipped
+partition, report, wiki, blind registry, grants, roles    190 passed
+orion/prime, sky_trail, other orion_readonly tests       passed before the second review; its fixes touch none of that code
 sql-writer run-state shape                                 10 passed
-orion-actions, orion-cortex-orch run tests                 40 and 56 passed (before the review fixes)
-Hub self-now and self-inquiry tests                       103 passed (before the last small edits, none in Hub code)
-28 repo gate scripts (scripts/check_*.py)                 all exit 0; 10 run again after the review fixes, all exit 0
-193 related files in tests/, one process each             177 clean (before the review fixes)
+orion-actions, orion-cortex-orch run tests                 40 and 56 passed
+Hub self-now and self-inquiry tests                       103 passed, with a scratch database
+28 repo gate scripts (scripts/check_*.py)                 all exit 0 on the first version; 10 run again after the first review and 4 after the second, all exit 0
+193 related files in tests/, one process each             177 clean (first version; not run again)
 ```
 
 Of the other 16 files, two were caused by this change and are fixed (the role files). One was only an expected failure. The other 13 fail or cannot load on main in the same checkout too: `test_self_atlas_retired`, `test_self_study_fold_into_curiosity`, `test_field_channel_corpus_schema`, `test_memory_crystallization`, `test_journaler_worker`, `test_chat_general_prompt`, `test_chat_quick_prompt`, two `test_cognitive_substrate_*` and four `test_field_*` files.
@@ -119,7 +119,7 @@ shipped code: PASS
 12 of 12 broken versions of the code: CAUGHT
 ```
 
-A read-only pass on live data (8 days, 24 sheets) wrote nothing and found 0 sheets with a covered mark or a blind field. The slowest query took 0.8 s.
+A read-only pass on live data (8 days, 24 sheets) wrote nothing and found 0 sheets with a covered mark or a blind field. The slowest query took 0.3 s. It was run again after both reviews.
 
 ## Docker/build/smoke checks
 
@@ -148,7 +148,7 @@ An independent review was done after the first version. All of its findings are 
   - Fix: one write. A worker that stops before its checkpoint also no longer asks the first question twice.
   - Evidence: `test_a_no_is_in_the_same_write_as_the_words_of_it`, `test_a_first_answer_on_file_without_its_checkpoint_is_not_asked_for_again`.
 - Finding: the shell could change Orion's words (`$5`, backticks, quotes), and a bad save was final.
-  - Fix: the answer goes in on stdin through a quoted heredoc, with five labels. On the same day Orion can save again: the newest line counts and the old one is kept. The flag form is gone.
+  - Fix: the answer goes in on stdin through a quoted heredoc, with five labels. On the same day Orion can save again, and the old line is kept. The flag form is gone.
   - Evidence: a test types the prompt's own command into bash and compares every character.
 - Finding: the page the dream turn reads showed the look-back command and its result, so Orion's words reached a turn that can write memories.
   - Fix: `dig digs` and `dig dream-day` list the call without its words or result, on the page and in the full file.
@@ -162,6 +162,20 @@ An independent review was done after the first version. All of its findings are 
   - Evidence: `test_act_consequence_sql_postgres.py`.
 - Finding: a chosen act that could not be shown was used up without a word.
   - Fix: `dig look-back` says which act and why, and Orion can choose again.
+
+A second independent review found that these fixes hold, and four more problems. They are fixed too:
+
+- Finding: a "no" after a save in the same turn did not take the answer back.
+  - Fix: the day's file notes which answer the no was about. The act reads as declined everywhere, unless Orion saves again after it.
+  - Evidence: `test_a_no_after_a_save_in_the_same_turn_takes_the_answer_back_for_every_reader`.
+- Finding: Orion could change an answer after the old marks were back, and the counts then used a grade given with the marks in sight.
+  - Fix: the change is kept and Orion reads it back. The counts, the 80% limit, the first-against-second count and the 14-day comparison use the last answer from before. The report prints how many were changed after.
+  - Evidence: `test_counts_use_the_answer_from_before_the_marks_came_back_and_orion_reads_the_newest`.
+- Finding: three rare line-break characters inside Orion's words made a saved answer unreadable.
+  - Fix: the file is split at newlines only.
+  - Evidence: `test_a_line_break_that_is_not_a_newline_stays_inside_the_words`.
+- Finding: the guard on GitHub writes refuses a save whose words quote such a command.
+  - Fix: the guard is unchanged. The prompt says to put that part in plain words.
 
 The author's own review before that found four more, also fixed: a journal entry with no source was left out of "what came after"; Hub's login could not read the new view; chat times were compared in the wrong time zone; the first turn did not tell the gateway its time limit.
 

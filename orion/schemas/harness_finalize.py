@@ -255,6 +255,15 @@ class FinalizeReflectionV1(BaseModel):
     # from the two texts. Hub stores it as chat_history_log.client_meta.revises_parent.
     revises_first_reply: bool | None = None
 
+    # Written by code, never by the judge (orion/harness/finalize.py, ``without_thread_objections``): a conversation thread does not count
+    # against a sentence. judge_verdict: what the judge had said, when code changed alignment_verdict. None: the verdict is the judge's own.
+    # **Whoever counts how often the judge agrees must read judge_verdict first.** thread_notes_dropped: notes that code took out.
+    # thread_sentences_lost: sentences about earlier talk, backed by a thread Orion was shown, that were in the draft and not in the sent
+    # reply after a repair. The copy in HarnessVerdictMoleculeV1 is sent before the repair, so there it is always 0.
+    judge_verdict: Literal["aligned", "misaligned", "uncertain"] | None = None
+    thread_notes_dropped: int = 0
+    thread_sentences_lost: int = 0
+
 
 class HarnessVerdictMoleculeV1(BaseModel):
     schema_version: Literal["harness.verdict.molecule.v1"] = "harness.verdict.molecule.v1"
@@ -276,6 +285,7 @@ class HarnessTurnOutcomeMoleculeV1(BaseModel):
     response_repair_ran: bool = False
     response_repair_reason: str | None = None
     alignment_verdict: Literal["aligned", "misaligned", "uncertain"]
+    judge_verdict: Literal["aligned", "misaligned", "uncertain"] | None = None    # as in FinalizeReflectionV1
     surprise_level_at_draft: float
     surprise_resolved: bool
     grammar_event_ids: list[str] = Field(default_factory=list)
@@ -479,6 +489,8 @@ class HarnessRunRequestV1(BaseModel):
     chat_threads_block: str | None = Field(default=None, max_length=4000)
     chat_thread_ids: list[str] = Field(default_factory=list, max_length=20)
     chat_threads_health: str | None = Field(default=None, max_length=20)
+    # What the Hub did about them for this turn: "sent", "off" (its switch is off) or "not_hers". None: a Hub that predates the threads.
+    chat_threads_hub: str | None = Field(default=None, max_length=20)
     recent_turns: list[TurnWindowMessageV1] = Field(
         default_factory=list,
         max_length=HARNESS_RECENT_TURNS_MAX,
@@ -579,11 +591,13 @@ class HarnessRunV1(BaseModel):
     prime_block_cut_concerns: int | None = None
     # The receipt that the threads block reached the prompt: the runner looks for it in the finished prompt. The ids of the threads in
     # it, the sha256 of the text as it was found there, and its health word (ok, quiet, behind, waiting, unread). All None: no block
-    # was found in the prompt. A record that does not have the keys comes from a governor that predates them, which the outage check
-    # must not read as "no receipt". So the keys are always written, also when they hold nothing.
+    # was found in the prompt. chat_threads_hub is HarnessRunRequestV1.chat_threads_hub, copied. The outage check judges a run only when it
+    # says "sent" or "not_hers": a governor or a Hub that predates the threads, one that was rolled back, and a switch that is off all
+    # leave it empty or "off", and none of those is a block that got lost.
     chat_thread_ids: list[str] | None = None
     chat_threads_sha256: str | None = None
     chat_threads_health: str | None = None
+    chat_threads_hub: str | None = None
     # HarnessRunRequestV1.chat_correlation_id, copied by the governor in the same place. Stored in
     # harness_turn_trace.chat_correlation_id, so one query from the message id finds every attempt.
     chat_correlation_id: str | None = None

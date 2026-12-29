@@ -147,9 +147,9 @@ def unread_block() -> ThreadsBlock:
                         (), "unread")
 
 
-def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime) -> ThreadsBlock:
+def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime, *, not_read: int = 0) -> ThreadsBlock:
     """At most 6 threads and 1,200 characters: a doubt first, then what Orion owes, then what is owed to them, then the newest.
-    What does not fit is counted on the last line."""
+    What does not fit is counted on the last line, and so is ``not_read``: older threads that were not looked at for this turn."""
     states = list(states)
     # One question about a telling at a time, the newest. It may sit on a thread that rests.
     asked = sorted(((o.since, str(s.thread_id)) for s in states for o in s.owed if o.about_a_telling and s.standing != "not_kept"), reverse=True)
@@ -167,7 +167,7 @@ def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime) -> Th
     def last_line(left: int) -> list[str]:
         said = [f"{left} more open" if left else "",
                 f"{len(resting)} resting" + (f" ({n} with something you owe)" if (n := sum(any(o.by == "orion" for o in s.owed) for s in resting)) else "")
-                if resting else "", f"{_some(len(asked) - 1, 'more telling')} you have not described" if len(asked) > 1 else ""]
+                if resting else "", f"{not_read} older" if not_read else "", f"{_some(len(asked) - 1, 'more telling')} you have not described" if len(asked) > 1 else ""]
         said = [x for x in said if x]
         return [f"Not shown: {', '.join(said)}. See them with: recollect list"] if said else []
 

@@ -178,7 +178,7 @@ def _turn(conn, corr: str) -> dict | None:
         "appraisal": SubstrateFinalizeAppraisalV1.model_validate(art["substrate_appraisal"]),
         "notes": (rows.get("situation") or {}).get("compact_text"),
         "receipts": receipts,
-        "stored_verdict": (art.get("reflection") or {}).get("alignment_verdict"),
+        "stored_verdict": (art.get("reflection") or {}).get("judge_verdict") or (art.get("reflection") or {}).get("alignment_verdict"),
         "memory_digest": digest.strip(),
     }
 

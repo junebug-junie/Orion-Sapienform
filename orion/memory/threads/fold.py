@@ -9,6 +9,8 @@ The state of a thread is worked out from its moves, every time, by ``fold``. The
 - A fix is said when it is made (``said_at``), so her doubt and Orion's fix of it are in the right order also when the
   keeper saves her doubt after the fix.
 - Being doubted, and Orion standing by it, are counted, and never count as the thread coming back.
+- When Orion stood by a memory after Juniper doubted it, they owe her that. It is paid when they next speak to her in the thread, or
+  settle it. The keeper is not asked whether they said it: a ``stands`` has no words of its own that an answer could be tied to.
 - A note about a telling (``source_ref`` starts with ``telling:``) is owed, but it does not touch or reopen a thread.
 """
 
@@ -222,6 +224,10 @@ def _state(thread_id: UUID, title: str, moves: list[ThreadMoveV1], now: datetime
         if m.made_by == "orion" and m.kind not in FIX_KINDS and m.fix_id not in came_with_a_cut:
             b.doubts.clear()      # Orion added what was missing: that is a fix
     answered_here = {m.responds_to for m in moves if m.kind in ("answers", "decides")}
+    spoke = [m for m in moves if m.side == "orion" and m.made_by != "orion" and m.kind in RETURNS and m.source_ref is None]
+    for m in moves:
+        if m.kind == "stands" and any(s.said_at > m.said_at or (m.made_in_turn and s.turn_id == m.made_in_turn) for s in spoke):
+            b.owed.pop(m.move_id, None)
     for i in (paid & here) - answered_here:      # paid by an answer that was put in another thread
         b.owed.pop(i, None)
     standing: Standing = ("not_kept" if b.not_kept else "settled" if b.settled()

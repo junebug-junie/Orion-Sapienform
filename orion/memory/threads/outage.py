@@ -36,7 +36,7 @@ class Receipt:
 
     sha256: Optional[str] = None
     health: Optional[str] = None
-    knows: bool = True                   # the record has the receipt's keys. Without them its governor is older than the block
+    knows: bool = True                   # the Hub said it knows of the threads, and the governor kept that. Else nothing was lost: it was never offered
 
 
 @dataclass(frozen=True)

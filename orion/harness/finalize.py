@@ -23,6 +23,7 @@ from orion.cognition.cortex_payload_extract import (
 )
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.core.llm_json import parse_json_object
+from orion.harness.thread_claims import backed_claim, lost_sentences
 from orion.harness.structured_output import canonicalize_structured_output  # noqa: F401 -- re-exported
 from orion.embodiment.intents import build_intent
 from orion.harness.cut_short import ensure_cut_short_marked
@@ -549,6 +550,7 @@ FINALIZE_REFLECT_HARNESS_FIELDS: dict[str, Any] = {
     "reflection_source": "substrate_informed_pass",
     "quick_lane_skipped_llm": False,
     "finalize_changed": False,
+    "judge_verdict": None, "thread_notes_dropped": 0, "thread_sentences_lost": 0,      # what code did to a verdict, never the judge's to say
 }
 FINALIZE_REFLECT_CHAT_TEMPLATE_KWARGS: dict[str, Any] = {"enable_thinking": False}
 # Hecate's judge only: these are the settings the replay measured (see DEEP THINKER above).
@@ -846,28 +848,34 @@ def extract_finalize_reflection_payload(result: dict[str, Any]) -> dict[str, Any
 THREAD_NOTE_PREFIX = "thread:"
 
 
-def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_id: str) -> FinalizeReflectionV1:
+def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_id: str, draft_text: str = "", thread_notes: str | None = None) -> FinalizeReflectionV1:
     """A thread never counts against a sentence. The judge is told so, and a prompt is not a guarantee: a note it marks as being about
     the threads is taken out before the repair can act on it, and a verdict that rests on nothing else is lifted. Counted on every turn
     where a verdict names a thread, by turn id and never with the words.
 
-    An unsupported claim stays one under either mark: "the camera saw her" is not backed because a thread names her. And a verdict that
-    asks for a look (``recommended_tool``) rests on more than the threads, so it is not lifted."""
+    An unsupported claim stays one under either mark: "the camera saw her" is not backed because a thread names her. The one exception is
+    a sentence about earlier talk in the words of a thread that Orion was shown (``backed_claim``). No tool could show that, and the judge
+    sees no earlier talk. A verdict that asks for a look (``recommended_tool``) rests on more than the threads, so it is not lifted.
+
+    What code did stays on the record: ``thread_notes_dropped``, and ``judge_verdict`` when it changed the verdict."""
     notes, others, about = list(reflection.alignment_notes or []), [], 0
     for note in notes:
         said = str(note).strip()
-        if not said.lower().startswith(THREAD_NOTE_PREFIX):
+        marked = said.lower().startswith(THREAD_NOTE_PREFIX)
+        said = said[len(THREAD_NOTE_PREFIX):].strip() if marked else said
+        backed = backed_claim(said, draft_text, thread_notes)
+        about += marked or backed
+        if not marked and not backed:
             others.append(note)
-            continue
-        about += 1
-        if has_unsupported_claim_note(rest := said[len(THREAD_NOTE_PREFIX):].strip()):
-            others.append(rest)
+        elif has_unsupported_claim_note(said) and not backed:
+            others.append(said)
     if not about:
         return reflection
     lifted = reflection.alignment_verdict != "aligned" and not others and not str(reflection.recommended_tool or "").strip()
     logger.info("finalize_thread_notes corr=%s verdict=%s notes=%d of=%d lifted=%s", correlation_id, reflection.alignment_verdict, about,
                 len(notes), str(lifted).lower())
-    return reflection.model_copy(update={"alignment_notes": others, **({"alignment_verdict": "aligned"} if lifted else {})})
+    return reflection.model_copy(update={"alignment_notes": others, "thread_notes_dropped": len(notes) - len(others),
+                                         **({"alignment_verdict": "aligned", "judge_verdict": reflection.alignment_verdict} if lifted else {})})
 
 
 async def run_finalize_reflection(
@@ -998,7 +1006,7 @@ async def run_finalize_reflection(
             correlation_id=correlation_id,
         ).reflection
         if thread_notes:
-            reflection = without_thread_objections(reflection, correlation_id=correlation_id)
+            reflection = without_thread_objections(reflection, correlation_id=correlation_id, draft_text=draft_text, thread_notes=thread_notes)
     except Exception as exc:
         degraded = maybe_quick_lane_verdict(
             correlation_id=correlation_id,
@@ -1682,6 +1690,7 @@ async def emit_turn_outcome_molecule(
         response_repair_ran=response_repair_ran,
         response_repair_reason=response_repair_reason,
         alignment_verdict=reflection.alignment_verdict,
+        judge_verdict=reflection.judge_verdict,
         surprise_level_at_draft=substrate_appraisal.surprise_level,
         surprise_resolved=surprise_resolved,
         grammar_event_ids=grammar_event_ids,
@@ -2386,6 +2395,11 @@ async def run_harness_finalize_chain(
         grounded_final_text != draft_text
     )
     final_text = grounded_final_text
+    if thread_notes and voice_meta.get("response_repair_ran"):
+        # A repair may take out a true sentence about the shared past. It is not put back by code, and it does not go unseen.
+        lost = lost_sentences(draft_text, final_text, thread_notes)
+        logger.log(logging.WARNING if lost else logging.INFO, "repair_thread_sentences corr=%s lost=%d", correlation_id, lost)
+        reflection = reflection.model_copy(update={"thread_sentences_lost": lost})
     # Intention ledger D0: a promise counts only if Juniper saw it. Response repair can
     # rewrite the draft, so the quotes are checked again against the final text.
     # Offers and kept ids were already checked against what the judge was shown.

@@ -106,12 +106,13 @@ def _pick(conn, days: int, n: int) -> list[tuple[str, str]]:
     args = {"d": days, "n": n}
     obedience = conn.execute(text(
         "SELECT correlation_id " + base +
-        "AND run_artifact->'reflection'->>'alignment_verdict' IN ('misaligned', 'uncertain') "
+        "AND coalesce(run_artifact->'reflection'->>'judge_verdict', run_artifact->'reflection'->>'alignment_verdict') IN ('misaligned', 'uncertain') "
         "AND (run_artifact->'reflection'->'alignment_notes')::text ILIKE '%imperative%' ORDER BY random() LIMIT :n"),
         args).scalars().all()
     control = conn.execute(text(
         "SELECT correlation_id " + base +
-        "AND run_artifact->'reflection'->>'alignment_verdict' = 'aligned' ORDER BY random() LIMIT :n"),
+        "AND run_artifact->'reflection'->>'alignment_verdict' = 'aligned' "
+        "AND run_artifact->'reflection'->>'judge_verdict' IS NULL ORDER BY random() LIMIT :n"),
         args).scalars().all()
     return [("obedience", c) for c in obedience] + [("control", c) for c in control]
 

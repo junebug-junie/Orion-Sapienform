@@ -2100,8 +2100,8 @@ class Settings(BaseSettings):
     HUB_PRIME_BLOCK_ENABLED: bool = Field(default=True, alias="HUB_PRIME_BLOCK_ENABLED")
     HUB_PRIME_BLOCK_STALE_MIN: float = Field(default=10.0, gt=0.0, alias="HUB_PRIME_BLOCK_STALE_MIN")
     # Conversation threads (orion/hub/chat_threads.py): the open threads, what is owed and what is in doubt, with each of Juniper's
-    # own turns. False: no block, and the prompt is as it was. Turn it off on orion-durable-runs too, or that reports an outage.
-    CHAT_THREADS_BLOCK_ENABLED: bool = Field(default=True, alias="CHAT_THREADS_BLOCK_ENABLED")
+    # own turns. False: no block, and the prompt is as it was. Off until Juniper says yes: see .env_example for what comes first.
+    CHAT_THREADS_BLOCK_ENABLED: bool = Field(default=False, alias="CHAT_THREADS_BLOCK_ENABLED")
     # Personality rev 4 (orion/prime/tending.py): the Prime block gains at most 2 "tending: <label>
     # [disposition:<id>]" lines from HUB_CURIOSITY_DURABLE_RUNS_URL/personality/frame (choice-built tendencies
     # with >= 10 weighted choices), dropped first when over the 600-char cap. No shadow. false = kill switch.

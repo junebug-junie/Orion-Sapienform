@@ -83,9 +83,17 @@ GUARD_MEMORY_SQL = (
     "WHERE kind = 'stance' "
     "UNION ALL SELECT 'person_fact:' || f.fact_id, coalesce(p.display_name, 'someone') || ', ' || "
     "replace(f.category, '_', ' ') || ': ' || f.value_text "
-    "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id "
+    "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id"
+)
+# The tables of the conversation threads come from one migration. While none of them exists there are no thread words, so nothing can leak
+# and nothing is refused. Asked of the catalog, in every schema: it lists a table also for a role that may not read it, or may not use its
+# schema. ``to_regclass`` would call that last one missing. One that is there and can not be read refuses, and so does a set with a hole in it.
+THREAD_TABLES = ("chat_thread", "chat_thread_move", "chat_thread_telling", "chat_thread_keep", "chat_thread_night")
+THREAD_TABLES_SQL = ("SELECT DISTINCT relname::text AS text FROM pg_catalog.pg_class WHERE relkind IN ('r', 'p', 'v', 'm', 'f') AND relname IN ("
+                     + ", ".join(f"'{t}'" for t in THREAD_TABLES) + ")")
+THREAD_MEMORY_SQL = (
     # A telling is a memory like the ones above. A cut or let-go thread keeps its rows, so it stays guarded.
-    "UNION ALL SELECT 'thread_telling:' || t.thread_id::text || ':v' || t.version::text, t.title || E'\\n' || t.gist || E'\\n' || "
+    "SELECT 'thread_telling:' || t.thread_id::text || ':v' || t.version::text, t.title || E'\\n' || t.gist || E'\\n' || "
     "coalesce((SELECT string_agg(s->>'text', E'\\n') FROM jsonb_array_elements(t.story) s), '') FROM chat_thread_telling t "
     "UNION ALL SELECT 'thread_fix:' || move_id::text, because FROM chat_thread_move WHERE because IS NOT NULL"
 )
@@ -422,7 +430,9 @@ _JSON_STRING = re.compile(r'"((?:[^"\\]|\\.)*)(?:"|$)', re.S)
 
 def spoken_parts(text: str) -> List[str]:
     """The pieces of a saved model answer that can hold chat words, each on its own. Compared as one string, the field names
-    between them would break up a short quote. An answer that is not whole JSON gives its quoted strings and itself."""
+    between them would break up a short quote. An answer that is not whole JSON gives its quoted strings and itself. A piece with no space in
+    it is an id, a time or a model's file name, not speech: "models/some-model-9b.gguf" folds to six words, and Orion writes such names on
+    GitHub (19 of 3,843 of their comments, orion/memory/evals/thread_words_refusal_eval.py)."""
     out: List[str] = []
 
     def walk(value: Any) -> None:
@@ -439,7 +449,7 @@ def spoken_parts(text: str) -> List[str]:
         walk(json.loads(text))
     except ValueError:
         out = [*_JSON_STRING.findall(text), text]
-    return out
+    return [part for part in out if len(part.split()) > 1]
 
 
 def chat_guard(messages: Iterable[str], topics: Iterable[str], threads: Iterable[str] = ()) -> MeshEdgeGuard:
@@ -457,7 +467,7 @@ def chat_guard(messages: Iterable[str], topics: Iterable[str], threads: Iterable
     return guard
 
 
-def _load_chat(cur: Any) -> MeshEdgeGuard:
+def _load_chat(cur: Any, *, threads: bool) -> MeshEdgeGuard:
     # The email and the consult wait for this too, and do not need it: a locked table must not stop them.
     cur.execute("SET lock_timeout = '2s'")
     cur.execute("SET statement_timeout = '8s'")
@@ -469,8 +479,11 @@ def _load_chat(cur: Any) -> MeshEdgeGuard:
     messages += [str(r["text"] or "") for r in cur.fetchall()]
     cur.execute(CHAT_TOPICS_SQL)
     topics = [str(r["text"] or "") for r in cur.fetchall()]
-    cur.execute(THREAD_WORDS_SQL)     # no rows is a fair answer: no thread was kept yet
-    return chat_guard(messages, topics, [str(r["text"] or "") for r in cur.fetchall()])
+    kept: List[str] = []
+    if threads:
+        cur.execute(THREAD_WORDS_SQL)     # no rows is a fair answer: no thread was kept yet
+        kept = [str(r["text"] or "") for r in cur.fetchall()]
+    return chat_guard(messages, topics, kept)
 
 
 def _load_sync(dsn: str) -> MeshEdgeGuard:
@@ -487,11 +500,18 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
             items = [(str(r["concept_id"]), str(r["content"] or "")) for r in cur.fetchall()]
             cur.execute(GUARD_MEMORY_SQL)
             items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
+            cur.execute(THREAD_TABLES_SQL)
+            threads = bool(cur.fetchall())
+            if threads:
+                cur.execute(THREAD_MEMORY_SQL)
+                items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
+            else:
+                logger.info("mesh_edge_threads tables=0: no conversation thread exists here yet")
             cur.execute(PERSON_NAMES_SQL)
             labels = [str(r["text"] or "") for r in cur.fetchall()]
             chat, chat_unread = None, ""
             try:
-                chat = _load_chat(cur)
+                chat = _load_chat(cur, threads=threads)
             except Exception as exc:  # noqa: BLE001 -- email and the consult do not need it; GitHub writes are held
                 chat_unread = str(exc) if isinstance(exc, MeshEdgeUnavailable) else f"chat words not read: {type(exc).__name__}"
                 logger.warning("mesh_edge_chat_unread why=%s", chat_unread)

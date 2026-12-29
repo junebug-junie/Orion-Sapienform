@@ -101,7 +101,7 @@ select json_build_object(
   'reflection_source', h.run_artifact->'reflection'->>'reflection_source',
   'tool_rows', case when jsonb_typeof(h.run_artifact->'source_fetches') = 'array'
                     then jsonb_array_length(h.run_artifact->'source_fetches') else 0 end,
-  'verdict', h.run_artifact->'reflection'->>'alignment_verdict',
+  'verdict', coalesce(h.run_artifact->'reflection'->>'judge_verdict', h.run_artifact->'reflection'->>'alignment_verdict'),
   'text', coalesce(h.run_artifact->>'final_text', '')
 )
 from harness_turn_trace h

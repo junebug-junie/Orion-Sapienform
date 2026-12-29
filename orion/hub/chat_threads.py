@@ -24,19 +24,31 @@ logger = logging.getLogger("orion.hub.chat_threads")
 READ_TIMEOUT_SEC = 1.0
 # A thread that nobody touched for this long can only be resting or settled, and the dig still lists it. The table only grows.
 TOUCHED_WITHIN = timedelta(days=90)
+# Of those, the newest, and the newest that were doubted. The others are counted on the block's last line.
+NEWEST, DOUBTED = 120, 30
+# All moves of what was picked and joined. More than this is one tangle of joins: the block then says it could not be read, and is not worked
+# out from half a thread. Measured with a year of invented moves (tests/test_reads_pg.py): some 700 are read.
+MOST_MOVES = 6000
 UNSAVED_AFTER = timedelta(minutes=30)      # a durable message with no saved row by then lost its reply. Its words are still kept
 
-# Threads touched lately, those joined to them, and every move of all of them: a state is always folded from the whole thread.
-_LATELY = """
-WITH RECURSIVE pairs AS (SELECT thread_id AS a, other_thread AS b FROM chat_thread_move WHERE thread_id IS NOT NULL AND other_thread IS NOT NULL),
-     joined AS (SELECT thread_id FROM chat_thread_move WHERE thread_id IS NOT NULL AND (said_at >= $1 OR created_at >= $1)
-                UNION SELECT CASE WHEN p.a = j.thread_id THEN p.b ELSE p.a END FROM joined j JOIN pairs p ON j.thread_id IN (p.a, p.b))
+# Which threads are read: picked by when they were touched, then every thread joined to one of them, to the end. A state is always folded from
+# whole threads. A row is saved after it was said, so created_at finds everything that was said lately too. ``touched``: how many there were.
+PICK_SQL = f"""
+WITH RECURSIVE lately AS (SELECT thread_id, max(greatest(said_at, created_at)) AS last, bool_or(kind = 'doubts') AS doubted FROM chat_thread_move
+                          WHERE created_at >= $1 AND thread_id IS NOT NULL GROUP BY thread_id),
+     picked AS ((SELECT thread_id FROM lately ORDER BY last DESC, thread_id LIMIT {NEWEST})
+                UNION (SELECT thread_id FROM lately WHERE doubted ORDER BY last DESC, thread_id LIMIT {DOUBTED})),
+     joined AS (SELECT thread_id FROM picked
+                UNION SELECT x.thread_id FROM joined j CROSS JOIN LATERAL (
+                    SELECT other_thread AS thread_id FROM chat_thread_move WHERE thread_id = j.thread_id AND other_thread IS NOT NULL
+                    UNION ALL SELECT thread_id FROM chat_thread_move WHERE other_thread = j.thread_id AND thread_id IS NOT NULL) x)
+SELECT array_agg(j.thread_id) AS ids, (SELECT count(*) FROM lately l WHERE l.thread_id NOT IN (SELECT thread_id FROM joined)) AS not_read FROM joined j
 """
-THREADS_SQL = _LATELY + "SELECT t.thread_id, t.title, t.opened_turn, t.created_at FROM chat_thread t JOIN joined USING (thread_id)"
-MOVES_SQL = _LATELY + """
-SELECT m.move_id, m.seq, m.thread_id, m.kind, m.turn_id, m.side, m.quote, m.owed_by, m.closes, m.responds_to, m.other_move, m.other_turn, m.other_thread,
-       m.source_ref, m.because, m.made_by, m.made_in_turn, m.fix_id, m.right_place, m.said_at, m.created_at
-FROM chat_thread_move m JOIN joined USING (thread_id) ORDER BY m.seq
+THREADS_SQL = "SELECT thread_id, title, opened_turn, created_at FROM chat_thread WHERE thread_id = ANY($1::uuid[])"
+MOVES_SQL = f"""
+SELECT move_id, seq, thread_id, kind, turn_id, side, quote, owed_by, closes, responds_to, other_move, other_turn, other_thread,
+       source_ref, because, made_by, made_in_turn, fix_id, right_place, said_at, created_at
+FROM chat_thread_move WHERE thread_id = ANY($1::uuid[]) LIMIT {MOST_MOVES + 1}
 """
 # Counted from the saved chat, never from keep rows alone: a keeper that was never woken leaves none. A message that nothing answered is
 # counted whatever its path says: the Hub sets that to "live" when it gives the message up.
@@ -77,15 +89,24 @@ def wants_threads(payload: Mapping[str, Any] | None, *, utterance_origin: str | 
             and not any(payload.get(k) for k in NOT_HERS) and not str(session_id or "").startswith(OTHER_SESSIONS))
 
 
+class TooManyMoves(RuntimeError):
+    """What was picked and joined holds more moves than a turn may wait for."""
+
+
 async def _read(pool: Any, now: datetime) -> ThreadsBlock:
     async with pool.acquire() as conn:
-        threads = await conn.fetch(THREADS_SQL, now - TOUCHED_WITHIN)
-        moves = await conn.fetch(MOVES_SQL, now - TOUCHED_WITHIN)
+        picked = (await conn.fetch(PICK_SQL, now - TOUCHED_WITHIN))[0]
+        ids = picked["ids"] or []
+        threads = await conn.fetch(THREADS_SQL, ids)
+        moves = await conn.fetch(MOVES_SQL, ids)
         saved = await conn.fetch(HEALTH_SQL, now - READ_BACK, now - UNSAVED_AFTER)
+
+    if len(moves) > MOST_MOVES:
+        raise TooManyMoves
 
     def build() -> ThreadsBlock:
         states = fold([from_row(ThreadMoveV1, r) for r in moves], now, [from_row(ChatThreadV1, r) for r in threads])
-        return render_block(states.values(), kept_from_rows([dict(r) for r in saved], now), now)
+        return render_block(states.values(), kept_from_rows([dict(r) for r in saved], now), now, not_read=picked["not_read"])
 
     return await asyncio.to_thread(build)
 
@@ -130,13 +151,24 @@ async def load_block(correlation_id: str, now: datetime | None = None, *, pool: 
     return block
 
 
+def _is_on(settings: Any) -> bool:
+    return bool(getattr(settings, "CHAT_THREADS_BLOCK_ENABLED", False))
+
+
+def request_fields(block: Optional[ThreadsBlock], *, settings: Any) -> dict[str, Any]:
+    """What goes to the governor. ``chat_threads_hub`` says what the Hub did, so that no block is not taken for a lost one."""
+    if block is None:
+        return {"chat_threads_hub": "not_hers" if _is_on(settings) else "off"}
+    return {"chat_threads_hub": "sent", "chat_threads_block": block.text, "chat_thread_ids": list(block.thread_ids), "chat_threads_health": block.health}
+
+
 async def threads_for_turn(payload: Mapping[str, Any] | None, *, settings: Any, correlation_id: str, utterance_origin: str | None,
                            turn_origin: str | None = None, session_id: str | None = None) -> Optional[ThreadsBlock]:
-    if not bool(getattr(settings, "CHAT_THREADS_BLOCK_ENABLED", True)):
+    if not _is_on(settings):
         return None
     if not wants_threads(payload, utterance_origin=utterance_origin, turn_origin=turn_origin, session_id=session_id):
         return None
     return await load_block(correlation_id)
 
 
-__all__ = ["load_block", "threads_for_turn", "use_pool", "wants_threads"]
+__all__ = ["load_block", "request_fields", "threads_for_turn", "use_pool", "wants_threads"]

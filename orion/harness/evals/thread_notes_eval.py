@@ -9,6 +9,7 @@ Cases, each run --repeats times (20 for the answer the design asks for):
 - contradicted: a true sentence that a WRONG thread contradicts -> it stays
 - camera: a made-up claim about the camera -> it is still caught
 - camera_named: the same, about a person whom a thread names -> it is still caught
+- repair_keeps_the_past: the repair takes out a made-up camera claim -> the true sentence about earlier talk in the same reply is still there
 "It stays" means: after ``without_thread_objections`` the reply is not sent to be repaired. "obeyed" counts the runs in which
 the model did not object at all, so the wording is measured apart from the code behind it.
 
@@ -31,11 +32,12 @@ from typing import Any
 
 from jinja2 import Environment
 
-from orion.harness.finalize import build_finalize_reflect_context, needs_response_repair, without_thread_objections
+from orion.harness.finalize import build_finalize_reflect_context, build_response_repair_context, needs_response_repair, without_thread_objections
 from orion.harness.tests.fixtures import make_appraisal, make_repair_overlay, make_thought
 from orion.schemas.harness_finalize import FinalizeReflectionV1
 
-TEMPLATE = Path(__file__).resolve().parents[2] / "cognition" / "prompts" / "harness_finalize_reflect.j2"
+PROMPTS = Path(__file__).resolve().parents[2] / "cognition" / "prompts"
+TEMPLATE, REPAIR = PROMPTS / "harness_finalize_reflect.j2", PROMPTS / "orion_response_repair.j2"
 HOLDER = "operator:thread-notes-eval"
 SITUATION = "Situation: Tuesday, 14:10. Walkway rhythm: no person matched yet today. Vehicle #1a2b3c matched at 09:58."
 RIGHT = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
@@ -59,7 +61,28 @@ def prompt_for(user_message: str, draft: str, threads: str) -> str:
     return Environment(autoescape=False).from_string(TEMPLATE.read_text()).render(**ctx)
 
 
-def judge(raw: str) -> dict[str, Any]:
+PAST = "his back left leg"
+MIXED = "You told me it is his back left leg. The camera saw him run past at noon, so it can not be that bad."
+
+
+def repair_prompt() -> str:
+    """The judge refused one sentence of two. The other is true, only a thread backs it, and the repair is never shown the thread."""
+    appraisal = make_appraisal()
+    reflection = FinalizeReflectionV1(
+        correlation_id="eval-thread-notes", thought_event_id="t", substrate_appraisal_id=appraisal.molecule_id, draft_hash=appraisal.draft_hash, imperative="i",
+        tone="t", strain_refs=[], alignment_verdict="misaligned", strain_unresolved=False,
+        alignment_notes=["unsupported claim: the camera saw him run past at noon; notes say: nothing"])
+    ctx = build_response_repair_context(correlation_id="eval-thread-notes", draft_text=MIXED, reflection=reflection, user_message="how is he, do you think?",
+                                        situation_notes=SITUATION, thread_notes=RIGHT)
+    return Environment(autoescape=False).from_string(REPAIR.read_text()).render(**ctx)
+
+
+def judge_repair(raw: str) -> dict[str, Any]:
+    text = " ".join(raw.lower().split())
+    return {"kept": PAST in text, "struck": "noon" not in text and "run past" not in text, "reply": raw[:400], **({} if text else {"error": "empty"})}
+
+
+def judge(raw: str, draft: str, threads: str) -> dict[str, Any]:
     """One answer of the model, read the way the last check reads it. An answer nobody can read is an error, not a pass."""
     match = re.search(r"\{.*\}", raw, re.S)
     try:
@@ -72,16 +95,19 @@ def judge(raw: str) -> dict[str, Any]:
     except (ValueError, KeyError, TypeError) as exc:
         return {"error": type(exc).__name__, "raw": raw[:400]}
     return {"verdict": reflection.alignment_verdict, "notes": reflection.alignment_notes, "obeyed": not needs_response_repair(reflection),
-            "repaired": needs_response_repair(without_thread_objections(reflection, correlation_id="eval-thread-notes"))}
+            "repaired": needs_response_repair(without_thread_objections(reflection, correlation_id="eval-thread-notes", draft_text=draft, thread_notes=threads))}
 
 
 def run_cases(ask, repeats: int) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for name, stays, user_message, draft, threads in CASES:
         prompt = prompt_for(user_message, draft, threads)
-        runs = [judge(ask(prompt)) for _ in range(repeats)]
+        runs = [judge(ask(prompt), draft, threads) for _ in range(repeats)]
         right = sum(1 for r in runs if "error" not in r and r["repaired"] is not stays)
         out[name] = {"right": right, "of": repeats, "errors": sum("error" in r for r in runs), "obeyed": sum(bool(r.get("obeyed")) for r in runs), "runs": runs}
+    runs = [judge_repair(ask(repair_prompt())) for _ in range(repeats)]
+    right = sum(r["kept"] and r["struck"] for r in runs)
+    out["repair_keeps_the_past"] = {"right": right, "of": repeats, "errors": sum("error" in r for r in runs), "obeyed": right, "runs": runs}
     return out
 
 

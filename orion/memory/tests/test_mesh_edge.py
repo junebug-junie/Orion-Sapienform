@@ -93,9 +93,12 @@ def test_encoded_apostrophes_still_match(encoded):
 
 def test_guard_sql_covers_retired_rows_and_old_page_versions():
     assert "DISTINCT ON" not in mesh_edge.CORE_PAGES_SQL
-    for table in ("episode_memory", "memory_crystallizations", "person_fact", "chat_thread_telling", "chat_thread_move"):
+    for table in ("episode_memory", "memory_crystallizations", "person_fact"):
         assert table in mesh_edge.GUARD_MEMORY_SQL
-    assert "status" not in mesh_edge.GUARD_MEMORY_SQL and "removed_at" not in mesh_edge.GUARD_MEMORY_SQL
+    for table in ("chat_thread_telling", "chat_thread_move"):
+        assert table in mesh_edge.THREAD_MEMORY_SQL
+    for sql in (mesh_edge.GUARD_MEMORY_SQL, mesh_edge.THREAD_MEMORY_SQL):
+        assert "status" not in sql and "removed_at" not in sql
 
 
 # --- shingle check (issue #3554) -------------------------------------------------------------

@@ -2787,13 +2787,21 @@ is owed and by whom, and what is in doubt. A guest, a relayed room, the car, a c
   threads and 1,200 characters. No model writes it. What does not fit is counted on the last line.
 - **Broken does not look quiet:** the first line always says how far the messages were read. A read that fails, or takes over one
   second, gives a block that says the threads could not be read. The log line is `chat_threads_unread`.
+- **What is read:** the 120 threads touched last and the 30 doubted last, of the last 90 days, with every thread joined to them. The others
+  are counted on the last line ("512 older"). With a year of invented moves this took about 0.1 s (11,000 moves, today's rate) and 0.15 s
+  (36,000). It needs the two indexes of `manual_migration_chat_threads_v2.sql`: without them the same read took 1.2 to 1.6 s. Over 6,000
+  moves in one read gives the block that says "could not be read", never a state worked out from half a thread.
 - **Receipt:** the governor looks for the block in the finished prompt and stores the thread ids, a hash and the health word in
-  `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). orion-durable-runs watches those.
-- **The last check** reads the block as notes of its own that can back a sentence and never count against one.
-- **Kill switch:** `CHAT_THREADS_BLOCK_ENABLED=false`, here and on orion-durable-runs.
+  `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). Beside it stands what the Hub did,
+  `chat_threads_hub`: `sent`, `not_hers` or `off`. orion-durable-runs watches those.
+- **The last check** reads the block as notes of its own that can back a sentence and never count against one. What code did to the judge's
+  verdict is in `run_artifact.reflection`: `judge_verdict`, `thread_notes_dropped`, `thread_sentences_lost`. Whoever counts how often the
+  judge agrees must read `judge_verdict` first.
+- **Switch:** `CHAT_THREADS_BLOCK_ENABLED`, **off** until Juniper says yes, here and on orion-durable-runs together. What comes before that
+  yes is in `.env_example`. Off gives back the prompt without threads.
 - **Deploy order:** the migration and the grants, orion-sql-writer, orion-cortex-exec (the prompts of the last check), the governor, Hub, then
-  orion-mind and orion-durable-runs. An older governor drops the block without an error. On orion-durable-runs, keep
-  `CHAT_THREADS_KEEP_ENABLED=false` until the keeper runs.
+  orion-mind and orion-durable-runs. An older governor drops the block without an error. No wrong order raises an alarm:
+  a run counts only when the Hub said in it that it knows of the threads.
 
 ## Draft-first chat replies (spec L8)
 

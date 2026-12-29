@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from orion.hub import chat_threads
 from orion.hub.chat_threads import load_block
 from orion.memory import mesh_edge
 from orion.memory.threads.store import save_moves
@@ -24,7 +25,8 @@ from orion.memory.threads.tests.helpers import at, fix, move, thread, tid
 
 PG = os.getenv("ORION_TEST_PG_URI") or os.getenv("ORION_MEMORY_EPISODE_TEST_DATABASE_URL") or ""      # the second is what CI sets for this folder
 pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
-MIGRATION = Path(__file__).resolve().parents[4] / "services/orion-sql-db/manual_migration_chat_threads_v1.sql"
+SQL = Path(__file__).resolve().parents[4] / "services/orion-sql-db"
+MIGRATION, INDEXES = SQL / "manual_migration_chat_threads_v1.sql", SQL / "manual_migration_chat_threads_v2.sql"
 NOW = at(3)
 # The columns of the live tables that the two reads use.
 CHAT = """
@@ -34,7 +36,7 @@ CREATE TABLE chat_turn_path (chat_correlation_id text PRIMARY KEY, path text, se
 """
 
 
-def _with_db(body):
+def _with_db(body, *, threads=True, with_dsn=False):
     asyncpg = pytest.importorskip("asyncpg")
 
     async def run():
@@ -46,8 +48,9 @@ def _with_db(body):
         try:
             async with pool.acquire() as conn:
                 await conn.execute(CHAT)
-                await conn.execute(MIGRATION.read_text())
-            await body(pool)
+                for part in (MIGRATION, INDEXES) if threads else ():
+                    await conn.execute(part.read_text())
+            await (body(pool, dsn) if with_dsn else body(pool))
         finally:
             await pool.close()
             await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
@@ -128,10 +131,9 @@ def test_the_guard_reads_every_place_a_thread_keeps_words():
                                "VALUES ('2026-03-02', 'done', $1::jsonb, 'p', 1, now())", json.dumps([{"reason": "x", "offered": {"gist": "they never found the old boat"}}]))
             await conn.execute("INSERT INTO chat_thread_telling (thread_id, version, title, gist, story, why_now, created_at) VALUES ($1, 1, 'T', 'G', $2::jsonb, 'first', now())",
                                tid("limp"), json.dumps([{"id": "s1", "text": told}]))
-        telling_part = mesh_edge.GUARD_MEMORY_SQL[mesh_edge.GUARD_MEMORY_SQL.index("SELECT 'thread_telling:'"):]
 
         async with pool.acquire() as conn:
-            lived = [tuple(r) for r in await conn.fetch(telling_part)]
+            lived = [tuple(r) for r in await conn.fetch(mesh_edge.THREAD_MEMORY_SQL)]
             words = [r[0] for r in await conn.fetch(mesh_edge.THREAD_WORDS_SQL)]
         guard = mesh_edge.MeshEdgeGuard.from_texts(lived)
         guard.chat = mesh_edge.chat_guard([], [], words)
@@ -142,3 +144,106 @@ def test_the_guard_reads_every_place_a_thread_keeps_words():
             assert guard.public_hits(said) and not guard.find(said), said
 
     _with_db(body)
+
+
+def test_a_year_of_moves_is_read_in_time_and_what_was_left_out_is_counted(monkeypatch):
+    """Orion's review of PR #6037, question 5. 365 days of 30 messages, three times today's rate, half of the new threads joined to an old one."""
+    async def body(pool):
+        import random
+
+        r, threads, moves, live = random.Random(1), [], [], []
+        for n in range(365 * 30 * 3):
+            when, turn = NOW - timedelta(days=365) + timedelta(minutes=16 * n), f"t{n // 3}"
+            fresh = not live or r.random() < 0.2
+            t = uuid.uuid4() if fresh else r.choice(live[-12:])
+            if fresh:
+                threads.append((t, "An invented title", turn, when))
+                if live and r.random() < 0.5:
+                    moves.append((uuid.uuid4(), t, "join", turn, None, None, None, r.choice(live[-60:]), "orion", "b", "o", uuid.uuid4(), when, when))
+                live.append(t)
+            asks = not fresh and r.random() < 0.3
+            moves.append((uuid.uuid4(), t, "opens" if fresh else "asks" if asks else "adds", turn, "juniper", "some invented words", "orion" if asks else None, None,
+                          "keeper", None, None, None, when, when))
+        async with pool.acquire() as conn:
+            await conn.copy_records_to_table("chat_thread", records=threads, columns=["thread_id", "title", "opened_turn", "created_at"])
+            await conn.copy_records_to_table("chat_thread_move", records=moves, columns=[
+                "move_id", "thread_id", "kind", "turn_id", "side", "quote", "owed_by", "other_thread", "made_by", "because", "made_in_turn", "fix_id", "said_at", "created_at"])
+            await conn.execute("ANALYZE")
+            picked = await conn.fetchrow(chat_threads.PICK_SQL, NOW - chat_threads.TOUCHED_WITHIN)
+            read = await conn.fetch(chat_threads.MOVES_SQL, picked["ids"])
+        assert len(moves) > 33000 and len(read) < 3000 and picked["not_read"] > 1000
+        assert {r["thread_id"] for r in read} == set(picked["ids"])      # whole threads
+        block = await load_block("c", NOW, pool=pool)      # with the budget it has in a turn
+        assert block.health == "quiet" or block.health == "ok"
+        assert f"{picked['not_read']} older" in block.text.splitlines()[-1]
+        monkeypatch.setattr(chat_threads, "MOST_MOVES", len(read) - 1)
+        assert (await load_block("c", NOW, pool=pool)).health == "unread"      # never a state worked out from half a thread
+
+    _with_db(body)
+
+
+# The tables the guard reads besides those of the threads, with the columns it uses.
+GUARDED = """
+CREATE TABLE self_concept_history (concept_id text, content text);
+CREATE TABLE episode_memory (memory_id int, statement text);
+CREATE TABLE memory_crystallizations (crystallization_id int, summary text, kind text);
+CREATE TABLE person (person_id int, display_name text, role text, status text);
+CREATE TABLE person_fact (fact_id text, person_id int, category text, value_text text);
+CREATE TABLE orion_session_turn (body text);
+CREATE TABLE attention_salience_trace (correlation_id text, scope text, target_type text, description text, created_at timestamptz);
+ALTER TABLE chat_history_log ADD COLUMN reply_turn_id text;
+INSERT INTO person VALUES (1, 'Quillon', 'friend', 'known');
+INSERT INTO chat_history_log (id, correlation_id, source, prompt, created_at) VALUES ('g', 'g', 'hub_orion', 'nothing much today', now());
+"""
+
+
+@pytest.mark.parametrize("role", ["orion_readonly", "orion_hub", "orion_durable_runs", "orion_thought"])
+def test_the_guard_tells_a_table_that_is_not_there_from_one_it_may_not_read(role):
+    """Question 1. Every role that runs the guard. A permission that is missing must never read as a table that is missing."""
+    pytest.importorskip("psycopg2")
+    said = "he will not put weight on it"
+
+    def load(dsn):
+        mesh_edge._cache.clear()
+        return mesh_edge.load_guard(dsn)
+
+    async def body(pool, dsn):
+        name, tables = f"{role}_{uuid.uuid4().hex[:8]}", ", ".join(mesh_edge.THREAD_TABLES)
+        as_role = dsn.replace(dsn.split("//")[1].split("@")[0], f"{name}:t")
+        async with pool.acquire() as conn:
+            await conn.execute(GUARDED)
+            await conn.execute(f"CREATE ROLE {name} LOGIN PASSWORD 't'")
+            try:
+                await conn.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {name}")
+                assert not (await asyncio.to_thread(load, as_role)).public_hits(said)      # no such table: no such words, and Orion can post
+
+                await conn.execute(MIGRATION.read_text())
+                async with conn.transaction():
+                    await save_moves(conn, [thread("limp")], [move("opens", "limp", at(0), "t0", said)])
+
+                async def refused(why):
+                    with pytest.raises(mesh_edge.MeshEdgeUnavailable):
+                        (await asyncio.to_thread(load, as_role)).public_hits(said)
+                        pytest.fail(why)
+
+                await refused("there, and no right to read it")
+                await conn.execute(f"GRANT SELECT ON chat_thread, chat_thread_move, chat_thread_telling TO {name}")
+                await refused("some of them can be read")
+                await conn.execute(f"GRANT SELECT ON {tables} TO {name}")
+                assert (await asyncio.to_thread(load, as_role)).public_hits(said)
+
+                # In a schema this role may not use, to_regclass says there is no such table.
+                await conn.execute("CREATE SCHEMA elsewhere")
+                for t in mesh_edge.THREAD_TABLES:
+                    await conn.execute(f"ALTER TABLE {t} SET SCHEMA elsewhere")
+                await conn.execute(f"ALTER ROLE {name} SET search_path = public, elsewhere")
+                await refused("there, in a schema that is closed")
+                for t in mesh_edge.THREAD_TABLES:
+                    await conn.execute(f"ALTER TABLE elsewhere.{t} SET SCHEMA public")
+                await conn.execute("DROP TABLE chat_thread_night")
+                await refused("a set with a hole in it")
+            finally:
+                await conn.execute(f"DROP OWNED BY {name}")
+                await conn.execute(f"DROP ROLE {name}")
+
+    _with_db(body, threads=False, with_dsn=True)

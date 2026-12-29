@@ -78,6 +78,7 @@ class World:
 
     async def ran(self, name, *, turn=None, artifact=None, **fields):
         """One stored run of a message, in the shape the governor publishes and orion-sql-writer keeps."""
+        fields = {"chat_threads_hub": "sent", **fields}
         run = artifact or HarnessRunV1(correlation_id=turn or name, final_text=SECRET, finalize_ran=True, step_count=3, grounding_status="grounded",
                                        **{"compliance_verdict": "completed", **fields}).model_dump(mode="json")
         await self.run("INSERT INTO harness_turn_trace (correlation_id, chat_correlation_id, created_at, run_artifact) VALUES (%s, %s, now(), %s)",
@@ -313,8 +314,9 @@ def test_an_outage_that_another_process_is_just_storing_is_not_stored_twice():
 
 
 @postgres
-@pytest.mark.parametrize("kind", ["old", "bare"])
-def test_a_run_from_before_the_receipt_and_a_reply_handed_back_prove_nothing(kind):
+@pytest.mark.parametrize("kind", ["old", "bare", "old_hub", "switched_off"])
+def test_a_run_that_was_never_offered_a_block_proves_nothing(kind):
+    """A governor from before the threads, a reply that was handed back, a new governor behind an old or rolled back Hub, and a Hub with its switch off."""
     async def test(w):
         watch = w.watch(keep=False)
         await watch.look()
@@ -322,10 +324,15 @@ def test_a_run_from_before_the_receipt_and_a_reply_handed_back_prove_nothing(kin
         old = {"compliance_verdict": "completed", "grounding_status": "grounded"}      # no receipt key at all
         bare = run_with_text(None, turn_id="t", text=SECRET).model_dump(mode="json")
         assert "chat_threads_sha256" in bare, "it has the key, and no governor wrote it"
+        old_hub = {**old, "chat_threads_sha256": None, "chat_threads_hub": None}
         for i in range(6):
             await w.said(f"m{i}")
-            await w.ran(f"m{i}", artifact={"old": old, "bare": bare}[kind])
-        assert await watch.look() is None
+            await w.ran(f"m{i}", artifact={"old": old, "bare": bare, "old_hub": old_hub, "switched_off": {**old_hub, "chat_threads_hub": "off"}}[kind])
+        assert await watch.look() is None and watch.health()["hub_offers"] is (None if kind == "bare" else False)
+        for i in range(6):      # the same runs, from a Hub that says it knows of the threads
+            await w.said(f"n{i}")
+            await w.ran(f"n{i}", chat_threads_hub="not_hers" if i % 2 else "sent")
+        assert (await watch.look()).reason == "no_receipt" and watch.health()["hub_offers"] is True
     world(test)
 
 
@@ -584,8 +591,8 @@ def test_the_sender_says_taken_only_when_orion_notify_did(monkeypatch, ok, url, 
 # --- the switches -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("key", ["CHAT_THREADS_KEEP_ENABLED", "CHAT_THREADS_BLOCK_ENABLED"])
-def test_both_switches_ship_on_and_reach_the_container(key):
+def test_both_switches_ship_off_and_reach_the_container(key):
     service = ROOT / "services/orion-durable-runs"
-    assert Settings.model_fields[key.lower()].default is True
-    assert f"\n{key}=true\n" in (service / ".env_example").read_text()
-    assert f"- {key}=${{{key}:-true}}" in (service / "docker-compose.yml").read_text()
+    assert Settings.model_fields[key.lower()].default is False
+    assert f"\n{key}=false\n" in (service / ".env_example").read_text()
+    assert f"- {key}=${{{key}:-false}}" in (service / "docker-compose.yml").read_text()

@@ -11,6 +11,8 @@ Design: docs/superpowers/specs/2026-12-24-conversation-threads-design.md, sectio
 * Juniper gets one notice for each outage. It is sent again on later looks until orion-notify takes it, and when it is over she gets one line.
 * ``GET /chat-threads/outage`` is how orion-mind hears of it: only that service changes Prime's state. A look that failed is a 503, never "no
   outage".
+* A run counts only when the Hub said in it that it knows of the threads (``chat_threads_hub``: sent, or not_hers). So the order of a deploy, a
+  Hub or governor that was rolled back, and a switch that is off in the Hub alone raise no alarm. /health says so (``hub_offers``: false).
 * A message counts only when it was said after the first look with that part switched on (Redis, ``WATCH_KEY``). So the days before the first
   deploy raise no alarm, and a keeper that was never woken is found 2 hours after the first message. If the key is lost, the count starts again.
 
@@ -60,7 +62,7 @@ WHERE p.claimed_at >= %(since)s AND coalesce(btrim(p.message), '') <> ''
 """
 # A record made when a saved reply is handed back (orion/hub/durable_chat_reply.py) comes from no governor, so it proves nothing.
 RECEIPTS_SQL = """
-SELECT coalesce(chat_correlation_id, correlation_id) AS turn_id, run_artifact ? 'chat_threads_sha256' AS knows,
+SELECT coalesce(chat_correlation_id, correlation_id) AS turn_id, coalesce(run_artifact ->> 'chat_threads_hub', '') NOT IN ('', 'off') AS knows,
        run_artifact ->> 'chat_threads_sha256' AS sha256, run_artifact ->> 'chat_threads_health' AS health
 FROM harness_turn_trace
 WHERE (chat_correlation_id = ANY(%(ids)s) OR (chat_correlation_id IS NULL AND correlation_id = ANY(%(ids)s))) AND run_artifact IS NOT NULL
@@ -154,6 +156,7 @@ class ChatThreadsWatch:
         self.pool, self.redis_getter, self.send, self.now, self.source = pool, redis_getter, send, now, source
         self.on = {"keep": keep_on, "block": block_on}
         self.checked_at: Optional[datetime] = None
+        self.hub_offers: Optional[bool] = None
         self.last_error: Optional[str] = None      # of the last look. The type only: a database error can quote a row
 
     async def _rows(self, conn: Any, sql: str, args: Optional[Mapping[str, Any]] = None) -> list[dict[str, Any]]:
@@ -182,6 +185,8 @@ class ChatThreadsWatch:
         receipts: dict[str, list[Receipt]] = {}
         for r in await self._rows(conn, RECEIPTS_SQL, {"ids": answered}):
             receipts.setdefault(r["turn_id"], []).append(Receipt(r["sha256"], r["health"], bool(r["knows"])))
+        # Of the newest message with a stored run. False: the Hub or the governor predates the threads, was rolled back, or has them off.
+        self.hub_offers = next((any(r.knows for r in receipts[i]) for i in reversed(answered) if i in receipts), None)
         return [MessageProof(i, said[i], bool(r["has_reply"]), receipts.get(i, ()), keeps.get(i), bool(r["has_prompt"])) for i, r in hers.items()]
 
     async def look(self) -> Optional[Outage]:
@@ -288,7 +293,7 @@ class ChatThreadsWatch:
                 pass
 
     def health(self) -> dict[str, Any]:
-        return {"checked_at": self.checked_at.isoformat() if self.checked_at else None, "last_error": self.last_error, "on": self.on}
+        return {"checked_at": self.checked_at.isoformat() if self.checked_at else None, "last_error": self.last_error, "on": self.on, "hub_offers": self.hub_offers}
 
 
 def build_chat_threads_router(watch_of: Callable[[], Optional[ChatThreadsWatch]]) -> APIRouter:

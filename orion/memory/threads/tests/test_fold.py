@@ -211,3 +211,18 @@ def test_the_records_are_registered():
 
     for name in ("ChatThreadV1", "ThreadMoveV1", "ThreadTellingV1", "ThreadKeepV1", "ThreadNightV1"):
         assert resolve(name).__name__ == name
+
+
+@pytest.mark.parametrize("said, paid", [
+    (dict(when=at(14), turn="t10", side="orion"), True),            # they spoke to her in the thread after it
+    (dict(when=at(12.9), turn="t9", side="orion"), True),           # in the reply of the turn in which they stood by it. Its half is timed at the start of the turn
+    (dict(when=at(14), turn="t10", side="juniper"), False),
+    (dict(when=at(12.5), turn="t8", side="orion"), False),          # before it
+])
+def test_what_orion_owes_after_standing_by_a_memory_is_paid_when_they_next_speak_to_her_there(said, paid):
+    """Nothing closed it before: the keeper offers its model only questions that have words (Orion's review of PR #6037, question 6)."""
+    doubt = move("doubts", "dog", at(12), "t8", "No, it was the other leg")
+    stands = fix("stands", "dog", at(13), "t0", made_in_turn="t9")
+    spoken = move("adds", "dog", said["when"], said["turn"], "I still remember it that way.", said["side"])
+    state = one([OPEN, doubt, stands, spoken], at(15))
+    assert [o.kind for o in state.owed] == ([] if paid else ["stands"]) and state.stood == 1 and state.doubted == 1      # that they stood is still counted

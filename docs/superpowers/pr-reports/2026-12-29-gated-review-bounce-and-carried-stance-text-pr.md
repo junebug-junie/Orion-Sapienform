@@ -160,8 +160,8 @@ Keep-up run, 2026-12-29, from `services/orion-hub` with `PYTHONPATH` set to the 
 pytest tests/test_session_first_review_judgment.py tests/test_session_roundup_loop.py tests/test_session_threads_core.py \
   tests/test_session_pr_backfill.py tests/test_session_thread_routes.py ../../orion/memory/tests/test_mesh_edge.py
 420 passed, 111 skipped (the skipped ones need Postgres; CI runs them)
-# the same command on this branch merged with PR #6041 (8b9188a1c5, no conflict): COMBO
-# PR #6041's own tests/test_session_orion_pr_fix.py on that merged tree: COMBO2
+# the same command on this branch merged with PR #6041 (8b9188a1c5, no conflict): 420 passed, 111 skipped
+# PR #6041's own tests/test_session_orion_pr_fix.py on that merged tree: 24 passed, 9 skipped
 ```
 
 ## Evals run

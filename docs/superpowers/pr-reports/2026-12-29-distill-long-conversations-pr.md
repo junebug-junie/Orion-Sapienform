@@ -66,6 +66,9 @@ None. `MEMORY_EPISODE_DISTILL_MAX_TOKENS` stays 8192 and now applies to each cal
   - Fix: it is now named as cut.
 - Finding: only one kind of failure was tested between parts.
   - Fix: a timeout, a lost hold and a recalled hold are tested too.
+- Finding (CI): the new error type was imported from this service's own code, which broke `orion-lapilli-host`'s test of the same call.
+  - Fix: it lives in `orion/cognition/model_output.py`.
+  - Evidence: `services/orion-lapilli-host/tests`: 242 passed, 8 skipped.
 - Not fixed: a question raised in one part and answered in a later one can still be kept as open. That needs a prompt change with its own check.
 
 ## Restart required

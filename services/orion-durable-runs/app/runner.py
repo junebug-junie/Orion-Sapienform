@@ -463,7 +463,7 @@ class DurableRunner:
         """Tool-free gateway call under the supplied hold; no recall changes frozen evidence."""
         import time
 
-        from app.admitted_graph import AnswerCutAtMaxTokens
+        from orion.cognition.model_output import AnswerCutAtMaxTokens
         from orion.core.bus.bus_schemas import ChatRequestPayload, LLMMessage
 
         if self._bus is None:

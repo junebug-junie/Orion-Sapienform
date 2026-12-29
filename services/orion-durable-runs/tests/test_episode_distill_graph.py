@@ -22,13 +22,14 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from test_admitted_graph import CFG, World
-from app.admitted_graph import AdmissionDeps, AnswerCutAtMaxTokens, HoldLost, HoldRecalled
+from app.admitted_graph import AdmissionDeps, HoldLost, HoldRecalled
 from app.episode_distill_graph import (
     build_episode_distill_graph,
     finish_detail,
     rendered_prompt_version,
     request_from_closed_event,
 )
+from orion.cognition.model_output import AnswerCutAtMaxTokens
 from orion.memory.episode.distill import split_point, turns_from_rows, turns_to_state
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.memory_episode import MEMORY_EPISODE_DISTILL_WORKFLOW, EpisodeDistillBriefV1

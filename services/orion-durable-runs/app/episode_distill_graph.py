@@ -36,9 +36,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, TypedDict
 
 from app.admitted_graph import (
-    AdmissionDeps, AnswerCutAtMaxTokens, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, listener_wait, replay_if_requeued,
+    AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, listener_wait, replay_if_requeued,
     resource_nodes, taken_back,
 )
+from orion.cognition.model_output import AnswerCutAtMaxTokens
 from orion.memory.episode.distill import (
     UNMARKED_TEMPLATE_VERSION,
     merge_answers,

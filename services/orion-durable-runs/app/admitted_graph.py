@@ -34,10 +34,6 @@ class RunControlPending(RuntimeError):
     """Operator control: preserve the graph position without treating it as failure."""
 
 
-class AnswerCutAtMaxTokens(RuntimeError):
-    """The model's answer ran out of its output budget. The same prompt again would be cut again."""
-
-
 class WorkflowDeadline(RuntimeError):
     """The optional overall deadline expired, independently of inference timeout."""
 

@@ -85,7 +85,7 @@ A coin fixed by the bet's id says which card goes first, which reads and which s
 | Card B, preferred | `agent-deep` (hecate) | Tinfield-1. Needs Juniper to lend the card |
 | Card B, if not lent | `agent` (gpu1) | Qwen3.8-Flash-Next |
 
-Cards for the scored run: not chosen yet.
+Cards for the scored run: `fast` and `agent-deep`.
 
 The pair is written on that line and committed before the first scored call, for all bets. The run reads the line and refuses any other pair. First, 3 bets that will not be scored must go through on that exact pair. So far every dry run used one model on both sides.
 

@@ -429,6 +429,13 @@ def test_a_bus_error_is_not_saved_unless_the_rows_are_there(tables):
 
     assert go(tables, *SETTLE, publish=late).startswith("saved")
 
+    def both(fix):
+        tables.fail = "psql: server closed the connection"
+        broken(fix)
+
+    with pytest.raises(R.RecollectError, match="^I could not confirm it: the bus gave an error .* the look failed too"):      # it can not say "not saved"
+        go(tables, "fix", short(DOG), "reopen", *BECAUSE, publish=both)
+
 
 def test_a_look_that_fails_after_sending_does_not_say_not_saved(tables):
     def then_down(fix):

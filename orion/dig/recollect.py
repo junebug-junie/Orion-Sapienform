@@ -663,7 +663,9 @@ def _send(fix: ThreadFixV1, runner: Any, publish: Optional[Callable[[ThreadFixV1
         if seen == whole:
             return
     look = f"Look with recollect open before you send it again (fix {fix.fix_id})."
-    if not_sent:
+    if not_sent and unread:
+        raise RecollectError(f"I could not confirm it: the bus gave an error ({not_sent}), and the look failed too ({unread}). {look}")
+    if not_sent and not seen:
         raise RecollectError(f"not saved: the bus did not take it ({not_sent}), and it is not in the tables. {look}")
     if unread:
         raise RecollectError(f"sent, but I could not confirm it: the look failed ({unread}). {look}")

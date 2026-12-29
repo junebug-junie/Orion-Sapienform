@@ -62,7 +62,7 @@ from pydantic import BaseModel, Field
 from orion.memory.mesh_edge import PERSON_NAMES_SQL
 from orion.person_model.record import minted_person_id, name_key
 from orion.privacy.public_text import name_hashes, wholly_known
-from orion.vision.belief_gate import BODY_RULE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
+from orion.vision.belief_gate import BODY_RULE, BODY_RULE_SINCE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
 
 from scripts import ask_routes
 from scripts.people_routes import picture_answers_ready, said_in_a_sitting
@@ -111,6 +111,7 @@ JOIN vision_individual i ON i.individual_id = s.individual_id
 JOIN vision_crop_observation c ON c.individual_id = s.individual_id AND c.stream_id = s.stream_id
                               AND c.observed_at BETWEEN s.started_at AND s.ended_at
 WHERE i.kind = ANY($1::text[]) AND btrim(i.label) <> '' AND s.started_at > i.labeled_at AND s.started_at BETWEEN $2 AND $3
+  AND s.started_at >= '{BODY_RULE_SINCE}'
   AND NOT s.stationary AND NOT s.zone_no_embed
   AND EXISTS (SELECT 1 FROM person p WHERE lower(btrim(p.display_name)) = lower(btrim(i.label)))
   AND NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.source = 'body_join' AND k.individual_id = s.individual_id

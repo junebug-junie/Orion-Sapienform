@@ -392,9 +392,11 @@ back by itself:** it makes no body names, so it gets no new checks. Only checks 
 the running rule count (`BODY_RULE`, stamped on each check): whoever changes the
 body model or its lines gives the rule a new name, and the count starts again at
 every camera. A test holds the name and the lines together. The tick
-summary has `body_quiet` (the cameras) and `body_names_refused` (pictures). When
-her checks cannot be read, every camera matches as before and
-`body_quiet_not_read` is logged once.
+summary has `body_quiet` (the cameras), `body_checks_read` (how many of her checks
+that rests on) and `body_names_refused` (pictures). When
+her checks cannot be read, `body_checks_read` is null, a quiet camera stays quiet
+as the last good read said (after a restart nothing is known, so every camera
+matches as before), and `body_quiet_not_read` is logged once.
 
 **Faces are learned from her word, not from the matcher's** (`app/vision_belief.py`
 `build_album`). A picture that joined a group after she named the group is a

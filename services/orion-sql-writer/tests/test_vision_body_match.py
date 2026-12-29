@@ -319,12 +319,12 @@ def test_five_wrong_and_more_than_one_in_five_make_a_camera_quiet() -> None:
 
 
 def test_the_name_of_the_body_rule_goes_with_its_numbers() -> None:
-    """Red because you changed how a body joins a group? Then give BODY_RULE a new name as well: checks of the old rule say nothing about yours."""
+    """Red because you changed how a body joins a group? Then give BODY_RULE a new name and BODY_RULE_SINCE a new day as well: checks of the old rule say nothing about yours."""
     from app.settings import Settings
-    from orion.vision.belief_gate import BODY_RULE
+    from orion.vision.belief_gate import BODY_RULE, BODY_RULE_SINCE
 
     lines = [Settings.model_fields[f"vision_individuals_{n}"].default for n in ("match_threshold", "continuation_threshold")]
-    assert (BODY_RULE, *lines) == ("body-join-v1", 0.90, 0.88)
+    assert (BODY_RULE, BODY_RULE_SINCE, *lines) == ("body-join-v1", "2026-10-16", 0.90, 0.88)
 
 
 @needs_pg
@@ -413,15 +413,16 @@ def test_her_checks_stop_the_body_names_in_the_real_cycle(caplog) -> None:
             got = dict(conn.execute(text("SELECT crop_id, individual_id FROM vision_crop_observation")).fetchall())
         return summary, got
 
+    vi._body_quiet_last = frozenset()
     try:
         with engine.begin() as conn:
             _quiet_world(conn, now, checked=False)
         summary, got = cycle()
-        assert (summary["body_quiet"], got) == ([], {"c-named": "named", "c-thing": "thing"})
+        assert (summary["body_quiet"], summary["body_checks_read"], got) == ([], 0, {"c-named": "named", "c-thing": "thing"})
         with engine.begin() as conn:
             _quiet_world(conn, now, checked=True)
         summary, got = cycle()
-        assert summary["body_quiet"] == ["walkway"] and summary["body_names_refused"] == 1
+        assert (summary["body_quiet"], summary["body_checks_read"], summary["body_names_refused"]) == (["walkway"], 6, 1)
         assert got["c-named"] not in (None, "named") and got["c-thing"] == "thing", "a named thing is no person"
         with engine.begin() as conn:
             assert conn.execute(text("SELECT label FROM vision_individual WHERE individual_id = :i"), {"i": got["c-named"]}).scalar() is None
@@ -430,15 +431,23 @@ def test_her_checks_stop_the_body_names_in_the_real_cycle(caplog) -> None:
             _quiet_world(conn, now, checked=True)
             conn.execute(text("UPDATE vision_belief_check SET verdict = NULL WHERE check_id = 'k0'"))
         assert cycle()[1]["c-named"] != "named"
-        # Her checks cannot be read: as before, and said once.
+        # Her checks cannot be read: a quiet camera stays quiet, the summary says so, and the log says it once. After a restart nothing is known.
         with engine.begin() as conn:
             _quiet_world(conn, now, checked=True)
             conn.execute(text("ALTER TABLE vision_belief_check RENAME TO vision_belief_check_away"))
         try:
             with caplog.at_level("WARNING"):
-                assert cycle()[1]["c-named"] == "named"
-                cycle()
-            assert [r.message for r in caplog.records].count("body_quiet_not_read every camera still gives body names: no vision_belief_check table yet") == 1
+                summary, got = cycle()
+                assert (summary["body_quiet"], summary["body_checks_read"], got["c-named"] != "named") == (["walkway"], None, True)
+                vi._body_quiet_last = frozenset()
+                with engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE vision_belief_check_away RENAME TO vision_belief_check"))
+                    _quiet_world(conn, now, checked=False)
+                    conn.execute(text("ALTER TABLE vision_belief_check RENAME TO vision_belief_check_away"))
+                summary, got = cycle()
+                assert (summary["body_quiet"], summary["body_checks_read"], got["c-named"]) == ([], None, "named")
+            assert [r.message for r in caplog.records].count("body_quiet_not_read still_quiet=walkway: no vision_belief_check table yet") == 1
+            assert sum("body_quiet_not_read" in r.message for r in caplog.records) == 1
         finally:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE vision_belief_check_away RENAME TO vision_belief_check"))

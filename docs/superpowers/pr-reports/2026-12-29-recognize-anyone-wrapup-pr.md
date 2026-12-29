@@ -29,7 +29,7 @@ Orion should recognize anybody Juniper has labelled, and learn from her correcti
 
 - It does not make a camera pass sooner by lowering the bar. That is still 60 checks, 8 people, 20 at that camera and at most 1 wrong.
 - It does not change names the walkway gave before. Old visits keep them until she corrects them.
-- A quiet camera does not start again by itself, also not after a new body model. That is on purpose: a new model has not shown it is better. Each check carries the name of the body rule it judged (`BODY_RULE`). Whoever changes the body model or its lines measures the new rule and gives it a new name, and the count starts again. A test holds the name and the lines together; a new body model has no such test.
+- A quiet camera does not start again by itself, also not after a new body model. That is on purpose: a new model has not shown it is better. Each check carries the name of the body rule it judged (`BODY_RULE`). Whoever changes the body model or its lines measures the new rule and gives it a new name and a start day (`BODY_RULE_SINCE`), and the count starts again. The sitting picks no visit from before that day. A test holds the name, the day and the lines together; a new body model has no such test.
 - It does not change what Orion already remembers. It adds one new kind of moment (above). Orion reads the corrections and decides.
 - It deploys nothing. UNVERIFIED on the running system.
 
@@ -69,13 +69,13 @@ A new visit that looked 0.90 alike by the body joined a named group and took its
 - **What capability changes:** which names Orion hears from a camera, and what the face albums learn from.
 - **Data touched:** writes `vision_who_card`, `vision_picture_answer`, `vision_belief_check`, `vision_name_correction`, `person` (typed names, as today), `person_fact` (moved or taken back, words unchanged), `vision_who_told`, and `temporal_self_event` (the new moment).
 - **Privacy boundary:** `true_label` in `vision_who_card` and `vision_picture_answer` can hold a name Orion may not read. The logins Orion reads the database with (`orion_readonly`, `orion_durable_runs`, `orion_cortex_exec`) have no right on them. Two services do: `orion_hub` writes them, and `orion_sql_writer` reads them to build the albums. It puts a name in an album only when the check for public writes knows all of it (`wholly_known`).
-- **Proving trace:** the writer's tick summary shows `body_quiet` with the walkway and `body_names_refused` above 0. A new walkway visit then has no name unless a face gave it one.
+- **Proving trace:** the writer's tick summary shows `body_quiet` with the walkway, `body_checks_read` with a number (24 or more; null means her checks could not be read) and `body_names_refused` above 0. A new walkway visit then has no name unless a face gave it one.
 - **Dangerous failure:** Orion is told a wrong name, or that a right one was wrong. Tests cover both.
 - **How to turn it off:** revert and deploy. The new tables can stay.
 
 ## Schema / bus / API changes
 
-- Added: `vision_who_card`, `vision_picture_answer`, `vision_who_told`; the moment kind `who_told` in `TemporalSourceKind`; the answers `mixed` (with `pictures`) and `who` on `POST /api/sitting/checks/{check_id}/answer`; `body_quiet`, `body_names_refused` and `beliefs_guesses_left_out` in the writer's tick summary.
+- Added: `vision_who_card`, `vision_picture_answer`, `vision_who_told`; the moment kind `who_told` in `TemporalSourceKind`; the answers `mixed` (with `pictures`) and `who` on `POST /api/sitting/checks/{check_id}/answer`; `body_quiet`, `body_checks_read`, `body_names_refused` and `beliefs_guesses_left_out` in the writer's tick summary.
 - Removed: none. Renamed: none.
 - Behavior changed: see "What this changes".
 - Compatibility: the services work before the tables and before the rights are there. No bus channel and no env key changes.
@@ -148,7 +148,8 @@ After the deploy:
 - Severity: low. The album is read on every pass (about 0.5 s). Passes average 11 s.
 - Severity: low. The ordinary "Undo my last answer" still works after the results are shown, as before this change, so that one card can be changed and counts.
 - Severity: medium. On the walkway a face names almost nobody: 1 of the 598 pictures in the replay had the face vector the matcher uses. The albums use another one: all 69 pictures of the 20 visits that fit a "Who is this?" card have it, so those answers do teach. So the walkway will be nearly without names, not only without wrong ones.
-- Severity: low. A "Who is this?" answer given while `orion-durable-runs` cannot read `vision_who_told` gets its moment only when that is put right within about 30 minutes. Later ones must be filled in by hand.
+- Severity: low. A "Who is this?" answer given while `orion-durable-runs` cannot read `vision_who_told` gets its moment once it can, up to 14 days later. After that it is lost for Orion's record.
+- Severity: low. A told name does not reach Orion's standing picture of what is going on (`understanding/evidence.py`): a new kind stays out until a live row was read, as with `name_told` and `name_correction`. To allow all three is a later step.
 - Severity: low. `chronology.experience_only.who_told` is a new exemption in `organs.yaml`: one point in time, no arc, like `name_correction`.
 - Severity: low. A sitting that is not finished does not count for a camera's pass yet, but its body answers already count against body names. Both are on the careful side. Pressing "Can't tell" on what is left finishes it. There is no button to close one.
 - Severity: low. A visit on an unanswered card is not decided again. Sittings do not expire: the page always goes on with the open one.

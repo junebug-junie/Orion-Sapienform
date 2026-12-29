@@ -1479,7 +1479,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   are said without a name; the table has no such name, and this service has no right to the two tables that do (`vision_who_card`, `vision_picture_answer`).
   Taken back, the same row says so and the old words go to `payload.supersedes`; taken back before it was stored, it never becomes a moment. It links the
   visit's belief (`vision_visit_belief:<belief_id>`). Without the table or its grant the rest goes on (`temporal_self_source_waits_for_grant`, once per start),
-  and an answer from before the grant has no moment. Held from the same readers as the two above.
+  and an answer from before the grant gets its moment once it is there, up to 14 days later (`LATE_PROBE_OVERRIDES`). Held from the same readers as the two above.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no

@@ -1348,7 +1348,8 @@ def run_one_individuals_cycle(
             streams |= {r[0] for r in conn.execute(text("SELECT stream_id FROM vision_individuals_cursor")).fetchall()}
             # Zone head counts must be able to decay to "absent" on a quiet street.
             streams |= {s for s, zs in zones_by_stream.items() if any(z.counts_presence for z in zs)}
-        quiet = body_quiet_streams(engine)
+        # body_checks_read None: her checks could not be read, and body_quiet is what the last good read said.
+        quiet, summary["body_checks_read"] = body_quiet_streams(engine)
         summary["body_quiet"] = sorted(quiet)
 
         for stream_id in sorted(streams):
@@ -1473,12 +1474,13 @@ def _row_to_crop(r) -> CropRow:
 
 
 _body_quiet_unread = False      # said once, until it can be read again
+_body_quiet_last: FrozenSet[str] = frozenset()      # what the last good read said: a fault must not bring wrong names back
 
 
-def body_quiet_streams(engine) -> FrozenSet[str]:
-    """Cameras whose names from the body alone Juniper found wrong too often (orion/vision/belief_gate.py body_quiet).
-    None when her checks cannot be read: then every camera joins as before."""
-    global _body_quiet_unread
+def body_quiet_streams(engine) -> Tuple[FrozenSet[str], Optional[int]]:
+    """(Cameras whose names from the body alone Juniper found wrong too often (orion/vision/belief_gate.py body_quiet), checks read).
+    When her checks cannot be read: the cameras of the last good read, and None. No good read since the start: no camera."""
+    global _body_quiet_unread, _body_quiet_last
     from sqlalchemy import text
 
     from app.vision_belief import kept_names
@@ -1492,11 +1494,11 @@ def body_quiet_streams(engine) -> FrozenSet[str]:
             quiet = frozenset(body_quiet(under_kept_names(rows, kept_names(conn))))
     except Exception as exc:  # noqa: BLE001 -- her checks not being readable must not stop the matching
         if not _body_quiet_unread:
-            logger.warning("body_quiet_not_read every camera still gives body names: %s", str(exc)[:200])
+            logger.warning("body_quiet_not_read still_quiet=%s: %s", ",".join(sorted(_body_quiet_last)) or "none", str(exc)[:200])
         _body_quiet_unread = True
-        return frozenset()
-    _body_quiet_unread = False
-    return quiet
+        return _body_quiet_last, None
+    _body_quiet_unread, _body_quiet_last = False, quiet
+    return quiet, len(rows)
 
 
 def named_people(conn, individuals: Iterable[Individual]) -> FrozenSet[str]:

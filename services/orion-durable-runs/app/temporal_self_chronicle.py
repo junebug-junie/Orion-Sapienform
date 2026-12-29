@@ -65,6 +65,8 @@ LATE_PROBE_OVERRIDES = {
     "rhythm_measure": 26 * 3600.0,
     # A lost ending would leave a pursuit's arc open for good (orion/temporal_self/arcs.py _close_late_pursuit).
     "pursuit_moment": 26 * 3600.0,
+    # Juniper told Orion who somebody was. No later row says it again, so an outage or a missing right must not cost the moment.
+    "who_told": 14 * 86400.0,
 }
 # Stop starting new windows after this much wall time in one step (first-boot backfill then
 # spans several steps instead of holding the regulate thread).

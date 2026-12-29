@@ -341,6 +341,9 @@ def test_todays_rule_gives_only_visits_a_body_look_named(monkeypatch) -> None:
                            "answered_at) VALUES ('a', 'x', 0, 'g-ana', 'same', $1, $2)", judged[0], T0)
         await _sighting(pool, "g-dog", at=T0 + hour)
         await _sighting(pool, "g-none", at=T0 + hour)
+        await _named_group(pool, "g-bo", "Bo")
+        await pool.execute("UPDATE vision_individual SET labeled_at = '2026-09-01' WHERE individual_id = 'g-bo'")
+        await _sighting(pool, "g-bo", at=datetime(2026, 10, 15, 12, tzinfo=timezone.utc))      # joined by the rule before BODY_RULE_SINCE
         got = await _start(client)
         row = dict(await pool.fetchrow("SELECT * FROM vision_belief_check"))
         assert got["total"] == 1

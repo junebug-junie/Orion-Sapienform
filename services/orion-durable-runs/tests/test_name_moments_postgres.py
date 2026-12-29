@@ -598,3 +598,17 @@ def test_the_rehearsal_stores_both_moments_as_the_service_and_leaves_nothing(mis
             assert (await (await w.conn.execute(f"SELECT count(*) AS n FROM {t}")).fetchone())["n"] == 0
 
     in_world(scenario)
+
+
+def test_who_she_said_it_was_is_not_lost_when_it_could_not_be_read_for_days():
+    async def scenario(w):
+        await w.run(T0 + 72 * HOUR)
+        assert await w.rows() == []
+        await w.say_who("t1", T0 + 5 * MIN)              # said on the first day, readable only now
+        await w.run(w.at + HOUR)
+        (row,) = await w.rows()
+        assert (row["event_id"], row["occurred_at"]) == ("who_told:t1", T0 + 5 * MIN)
+        await w.run(w.at + 2 * HOUR)
+        assert len(await w.rows()) == 1 and w.chronicle.moved_total == 0
+
+    in_world(scenario)

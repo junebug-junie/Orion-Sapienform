@@ -165,6 +165,36 @@ trust it as a recurring automated process. Run it by hand, read the generated
 `summary` text critically, and decide separately whether a cron entry is warranted
 once the grounding guardrail and prompt have been proven out on real data.
 
+## The thread keeper (`app/chat_threads.py`)
+
+Reads every saved turn of Juniper's chat once and keeps what it did to which thread. The records and the rules are in
+`orion/memory/threads/` (see `orion/memory/README.md`). It is on by default and does not depend on `MEMORY_CONSOLIDATION_ENABLED`.
+
+- **What wakes it.** `memory.turn.persisted.v1`, at once. The event is only an alarm clock: what is unread is asked of the tables, oldest first,
+  72 hours back, at start and every 15 minutes. With no event, a turn is read when it is 10 minutes old, or 30 when it has no reply yet.
+- **Whose turns.** `is_juniper_chat` in `orion/memory/threads/source.py`. When it can not tell, the answer is no.
+- **A reply that comes later.** A message a durable run took and that has no saved row is read from `chat_turn_path.message`. When its reply is saved, the
+  turn is read once more (`read_no` 2) and only Orion's half is added.
+- **The model.** Verb `chat_thread_keep` through cortex, route `memory_distill` on lane `agent`: circe gpu1 only, never chat's card. That is where the model that
+  passed the trial runs. The background routes reach a smaller model that failed it, so another route is refused with a warning.
+
+| What came of a call | Row in `chat_thread_keep` | A try? |
+|---|---|---|
+| An answer that could be used | `kept` or `nothing` | yes |
+| An answer nobody could use | `failed`. Asked again until 3 tries. The answer is in the row, except when it was not JSON: the gateway refuses that itself and says only so | yes |
+| No GPU seat (hot, or busy for `CHAT_THREADS_SEAT_WAIT_SEC`) | `waiting`, on every turn that is due | no |
+| Cortex, the model server or the pool is away, no answer in 20 s, a table is missing, or our own code fell over | none. An error line, and `chat_threads.state` on `/health` is `broken` | no, however long it lasts |
+| The same, for one turn, while another turn is answered | the next time it happens: `failed`, reason `not_reached` | yes. The other turns do not wait for it |
+
+| Env | Default | Purpose |
+|---|---|---|
+| `CHAT_THREADS_KEEP_ENABLED` | `true` | `false`: no call and no row |
+| `CHAT_THREADS_KEEP_ROUTE` | `memory_distill` | The gateway route |
+| `CHAT_THREADS_SEAT_WAIT_SEC` | `900` | How long a call may wait for its seat |
+
+Logs hold ids and counts, never words from a chat. Needs `services/orion-sql-db/manual_migration_chat_threads_v1.sql`, and
+`orion-cortex-exec`, `orion-cortex-orch` and `orion-llm-gateway` deployed with the verb and its route first.
+
 ## Channels
 
 | Direction | Channel |

@@ -106,6 +106,19 @@ def test_orch_plan_floor_outlives_a_long_step_gateway_rpc_under_seat_wait():
     assert plan_rpc_timeout_floor_sec(plain) is None
 
 
+def test_the_thread_keeper_waits_longer_than_orch_does():
+    """Otherwise it gives up on an answer that is on its way."""
+    import re
+
+    from app.orchestrator import build_plan_request, effective_verb_rpc_timeout_sec, plan_rpc_timeout_floor_sec
+
+    source = (REPO_ROOT / "services/orion-memory-consolidation/app/chat_threads.py").read_text(encoding="utf-8")
+    margin = float(re.search(r"^RPC_MARGIN_SEC = ([\d.]+)", source, re.M).group(1))
+    req = _client_req(options={"gateway_read_timeout_sec": 20.0}, gateway_pool_wait_sec=900.0).model_copy(update={"verb": "chat_thread_keep"})
+    orch = max(effective_verb_rpc_timeout_sec(req), plan_rpc_timeout_floor_sec(build_plan_request(req, "corr-threads")))
+    assert 900 + 20 + margin >= orch + 15
+
+
 def test_orch_plan_floor_sums_multi_step_budgets_under_seat_wait():
     """A plan with a non-LLM step plus two LLM steps gets a floor above the sum of step waits."""
     from app.orchestrator import build_plan_request, plan_rpc_timeout_floor_sec

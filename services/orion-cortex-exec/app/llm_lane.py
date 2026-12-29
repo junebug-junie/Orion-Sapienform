@@ -16,6 +16,7 @@ _BACKGROUND_VERBS = frozenset(
         "vision_council_interpret",
         # reverie_narrate was here until 2026-11-24 (retired). Its successor reverie_question is NOT:
         # it asks for the agent lane explicitly (llm_route=agent, execution_lane=agent).
+        # chat_thread_keep is NOT here either: the background lane ends on the metacog_background model, which failed its trial.
     }
 )
 

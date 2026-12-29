@@ -189,6 +189,8 @@ class KeeperShownV1(_Model):
     now: Optional[datetime] = None                                 # the clock its "2 hours ago" was counted from
     tellings: dict[UUID, int] = Field(default_factory=dict)        # which telling of a thread the search read
     recent_turns: list[str] = Field(default_factory=list)
+    # The hashes of her half and Orion's in each of those, as they were read. A half that was not saved yet has none.
+    recent_halves: dict[str, tuple[Optional[str], Optional[str]]] = Field(default_factory=dict)
     open_threads: list[UUID] = Field(default_factory=list)
     older_threads: list[FoundThreadV1] = Field(default_factory=list)
     seen_through_seq: int = 0

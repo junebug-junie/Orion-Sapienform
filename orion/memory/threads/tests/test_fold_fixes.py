@@ -59,6 +59,20 @@ def test_a_question_moved_twice_is_followed_twice():
     assert states[tid("legs")].owed == () and "ok so back left" in quotes(states[tid("legs")]) and quotes(states[tid("vet")]) == [VET.quote]
 
 
+def test_taking_back_the_first_of_two_moves_leaves_the_words_in_one_place():
+    first = cut_to(CAR, "vet", at(9), 1)
+    second = [fix("cut", "vet", at(10), n=2, responds_to=first[1].move_id, right_place="new", other_thread=tid("car")),
+              move("opens", "car", CAR.said_at, "t6", CAR.quote, made_by="orion", fix_id=uuid5(NS, "fix-2"), because="again", made_in_turn="o2")]
+    undo = fix("cut", "dog", at(11), n=3, responds_to=first[0].move_id)
+    redo = fix("cut", "dog", at(12), n=4, responds_to=undo.move_id)
+
+    def where(*more):
+        return {name for name in ("dog", "vet", "car") if (s := fold([OPEN, VET, CAR, *first, *second, *more], at(13)).get(tid(name))) and CAR.quote in quotes(s)}
+
+    assert where() == {"car"} and where(undo) == {"dog"} and where(undo, redo) == {"car"}
+    assert where(fix("cut", "car", at(11), n=5, responds_to=second[0].move_id)) == {"vet"}
+
+
 def split(n=5, when=at(9)):
     return [fix("split", "dog", when, n=n, responds_to=m.move_id, other_thread=tid("car"), right_place="new") for m in (CAR, TOW, ASK)]
 

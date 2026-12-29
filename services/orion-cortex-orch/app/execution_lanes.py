@@ -54,6 +54,7 @@ def resolve_execution_lane(req: CortexClientRequest) -> ExecutionLaneDecision:
         "memory_turn_classify",
         "topic_foundry_extract",
         "vision_council_interpret",
+        "chat_thread_keep",
     }:
         return ExecutionLaneDecision(lane="background", reason="verb_background", explicit=False, requested=None)
 

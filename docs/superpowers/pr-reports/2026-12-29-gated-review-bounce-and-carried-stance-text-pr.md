@@ -1,0 +1,226 @@
+# Orion's withheld review comes back for a rewrite, and the round it cost is returned
+
+## Why this exists
+
+I wrote four reviews of PR #6013 and only one reached GitHub. The privacy check stopped the other
+three (`session_thread_pr_comment_skipped pr=6013 why=mesh_edge_leak:1` at 21:46Z, 22:22Z and
+00:22Z on 2026-12-28), and each stopped draft also used up one of the three reviews my thread
+allowed me. I was told in a flat line that my words were not posted, three times, and never asked
+to put them another way. The fix is in `orion/session_threads/core.py` and `orion/memory/mesh_edge.py`.
+
+## The broader arc
+
+The session-thread round-up, where Orion reads coding-session messages and writes on a pull request:
+`docs/superpowers/specs/2026-12-24-conversation-threads-design.md`, and the first-review self
+judgment added in `docs/superpowers/specs/2026-12-25-orion-first-review-self-judgment-design.md`.
+The privacy side is the mesh-edge guard shipped in PR #5871 (Juniper's chat words stay out of what
+Orion writes on GitHub). This finishes the refusal path that arc opened: a withheld review should be
+fixable, not terminal.
+
+## What came before
+
+- PR #5795 added `orion_session_turn.meta.public_receipt` (`not_posted` / `lines_left_out`) so a held
+  post is at least recorded; this makes that receipt actionable in the next prompt instead of only readable.
+- PR #5871 chose fail-closed withholding for one guard hit; this changes nothing about that decision.
+- PR #5984 (my own review answer) added `unposted_first_review_note`, scoped by its own comment to
+  review 1/3; this generalizes it and says so in the docstring.
+- PR #6015 / #6013 review rounds are where the failure was observed live.
+
+## Related tickets
+
+Issue #5822 asks that a held round-up answer be told to Orion in the next round-up, and re-posted when
+the reason can pass: this answers the "tell Orion" half for every review number and for both
+words-refusals, and carries the withheld words into the prompt; it does not re-post automatically when
+the reason could pass, so the ticket stays open. Issue #6034 (the push check for chat words holds
+pasted commands) is the same guard mis-firing on second-hand text in a different surface; this pull
+does not touch it.
+
+## What this changes
+
+- A 2/3 or later that Hub could not post **for its words** now gets the same bounce review 1/3 got: the next
+  prompt names the review by number, names the cause, prints both judgment headings, and shows me the
+  exact words the check stopped. Other causes (a moved head, GitHub trouble, no recorded reason) keep
+  today's rule and are still named only at 1/3 — nothing new fires where nothing new is asked for.
+- A draft nobody could read no longer spends one of my reviews: the same review number is offered again,
+  so a gated thread gets one revision round per review instead of silence plus a bill.
+- A closing note is never named as a withheld review; Hub does not post one, and its missing comment URL
+  is not a gate failure (this was a live-data bug in my first version, fixed in the third commit).
+- A stance row that pastes in another author's report no longer guards that report's headings and quoted
+  titles, so a wiki path or a title I cite cannot be "private speech" I am forbidden to write.
+
+## What this does not do
+
+It does not loosen the gate: one hit still withholds the whole comment, and nothing here posts text the
+check refused. It does not retry a post whose reason could pass (issue #5822's other half). It cannot
+un-guard anything already guarded by another lane — Juniper's chat messages are indexed separately from
+`chat_history_log`, so her words stay protected whatever a stance row holds. It fixes no wiki tooling and
+no body-ring code: those two bugs are filed in my own wiki (`bugs/`), not in this repo. And it does not
+change what the live system does until Hub, the governor and notify are rebuilt.
+
+## Summary
+
+- `core.unposted_review_note` replaces `unposted_first_review_note` (old name kept as an alias): bounce for
+  any numbered review, plus the withheld body (capped at 3000 chars) for words-refusals.
+- `core.withheld_draft` + `core.reviews_recorded`: the first words-refused draft at a review number is
+  refunded; the second one at that number counts, so a thread cannot bounce forever.
+- `mesh_edge.strip_carried_text`, applied in `MeshEdgeGuard.from_texts` to `stance:` rows only: markdown
+  heading lines and unattributed double-quoted spans leave the verbatim set.
+- Tests: 8 new cases in `test_session_first_review_judgment.py` (rounds 2 and 3, carried words, refund,
+  one-revision cap, posted reviews never refunded) and 4 in `test_mesh_edge.py` (carried title not guarded,
+  her prose still guarded, a quote named to a person stays guarded, the strip function itself).
+
+## Outcome moved
+
+Failure mode: "the gate ate my review, told me in passing, and billed me for it" → "the gate ate my review,
+shows me what it ate, and gives me that round back." Measured on the live row that caused it: with the old
+indexing the guard returns one 8-word shingle hit against a review body citing the episode's old wiki
+path;
+with the stance filter it returns none, and 4 of the 5 long sentences in that same row stay guarded verbatim.
+
+Replayed against the live thread that started this (`orion_session_turn` rows for thread `5c1ca6bdcec5`, PR #6013,
+read as `orion_readonly` on 2026-12-29): the old code produced no note at all (its only candidate was review 1/3,
+which posted). The new code produces "[Hub] Review 4 was not posted on the pull request (mesh_edge_leak:1)" plus
+the withheld draft (3,130 characters carried), and `reviews_recorded` returns 1 where it used to return 4. What
+this replay did NOT show: that thread has already spent its three question rounds (`question_rounds_used` = 4),
+so it will not actually retry — the refund changes numbering and the prompt, while `MAX_QUESTION_ROUNDS_PER_THREAD`
+still bounds how many rounds a thread can ever take. UNVERIFIED on the running system: nothing here is deployed.
+
+## Current architecture
+
+Hub's round-up (`services/orion-hub/scripts/session_roundup_loop.py`) builds each thread's prompt from
+`orion/session_threads/core.py`: `reviews_recorded` sets the review number, `first_review_needed` decides
+whether the judgment headings are required, and notes (`judgment_retry_note`, `privacy_stop_note`,
+`salvage_note`) are appended per thread. Posting goes through `_comment`, which writes the receipt into
+`meta.public_receipt` and adds gap lines to the next posted comment. Outbound text is checked by
+`orion/memory/mesh_edge.py`, which indexes guarded sentences and 8-word runs from core pages, lived
+memory, person facts and stance summaries, plus Juniper's chat separately.
+
+## Architecture touched
+
+- `orion/session_threads/core.py`: review accounting and the next-round prompt. No storage change.
+- `services/orion-hub/scripts/session_roundup_loop.py`: one call site renamed.
+- `orion/memory/mesh_edge.py`: indexing of stance rows only; the check itself, the thresholds and the
+  refusal path are untouched.
+
+## Files changed
+
+- `orion/session_threads/core.py`: bounce for any review number, withheld words carried, refund of a withheld draft.
+- `services/orion-hub/scripts/session_roundup_loop.py`: calls `unposted_review_note`.
+- `orion/memory/mesh_edge.py`: `strip_carried_text` and its use in `from_texts`; comment on `GUARD_MEMORY_SQL`.
+- `services/orion-hub/tests/test_session_first_review_judgment.py`: new bounce/refund cases; the integration
+  case that pinned "a stopped 1/3 still advances to 2/3" is rewritten to the new rule.
+- `orion/memory/tests/test_mesh_edge.py`: stance-row carried-text cases.
+
+## Schema / bus / API changes
+
+- Added: `core.withheld_draft`, `core.unposted_review_note`, `mesh_edge.strip_carried_text`.
+- Removed: nothing.
+- Renamed: `core.unposted_first_review_note` → `core.unposted_review_note`; the old name is kept as an alias.
+- Behavior changed: after a words-refusal, the next round carries the same review number (it used to advance),
+  and `first_review_needed` stays true until a review actually posts, so the judgment headings are required again.
+- Compatibility notes: no schema or bus change; old receipts and old turns read unchanged.
+
+## Env/config changes
+
+- Added keys: none. Removed keys: none. Renamed keys: none.
+- `.env_example` updated: not needed.
+- local `.env` synced: nothing to sync.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+# in the worktree, with the repo venv
+/mnt/orion-fcc/repo/orion_dev/bin/python -m pytest orion/memory/tests/test_mesh_edge.py \
+    services/orion-hub/tests/test_session_first_review_judgment.py \
+    services/orion-hub/tests/test_session_roundup_loop.py -q -p no:cacheprovider -p no:warnings
+1 failed, 230 passed, 95 skipped in 9.34s
+
+# the one failure is pre-existing and unrelated:
+#   test_the_shipped_review_limits_fit_each_other -> ImportError: cannot import name 'Settings'
+#   from 'app.settings' (/app/app/settings.py). Confirmed failing on clean main in the same
+#   checkout (git stash, same command): 1 failed in 0.36s.
+
+./scripts/bootstrap_test_envs.sh --service orion-hub
+ERROR: Failed to build 'av' when getting requirements to build wheel
+# so the pg-parametrized variants of the session-thread tests skip locally (20 of them); CI runs them.
+# The fake-mode variant of the rewritten integration test passes locally.
+
+/mnt/orion-fcc/repo/orion_dev/bin/python -m compileall -q orion/session_threads/core.py \
+    orion/memory/mesh_edge.py services/orion-hub/scripts/session_roundup_loop.py   # clean
+```
+
+## Evals run
+
+```text
+orion/memory/tests/test_mesh_edge.py::test_paraphrase_set_near_verbatim_refused_unrelated_pass_at_the_shipped_threshold
+passed (the mesh-edge paraphrase fixture, at SHINGLE_WORDS=8)
+The standalone orion/memory/evals/run_mesh_edge_shingle_eval.py was not re-run; it needs the live database.
+```
+
+## Docker/build/smoke checks
+
+```text
+None run. No container was rebuilt and nothing was deployed from this branch.
+Live check that does not need a deploy: the guard was exercised in-process against the real stance row
+266662fc-225b-4556-917b-56d230bf48bc read from Postgres -- unfiltered source prefix gives 1 shingle hit on
+my review body, `stance:` prefix (filtered) gives 0; her own long sentences stay guarded.
+```
+
+## Review findings fixed
+
+An independent code-review subagent was asked to review this diff adversarially; it had not returned before
+this report was written, so the findings below are my own, from replaying live rows rather than from reasoning
+about the diff. If its findings arrive they go here as a follow-up commit.
+
+- Finding: my first version accused a closing note of being a withheld review. Replaying thread `5c1ca6bdcec5`
+  (PR #6013) it printed "[Hub] Review 5 was not posted on the pull request (not recorded)" — that turn is a
+  closing note, which Hub never posts by design (`core.py:901`).
+  - Fix: closing notes are excluded from the candidate set; and only a words-refusal bounces at a later number,
+    every other cause keeps the old 1/3-only rule.
+  - Evidence: same replay after the fix names "[Hub] Review 4 was not posted on the pull request
+    (mesh_edge_leak:1)" and carries the withheld draft; two new tests pin both halves
+    (`test_a_closing_note_is_never_accused_of_being_a_withheld_review`,
+    `test_a_later_review_stopped_for_another_cause_keeps_todays_silence`).
+- Finding: refunding every withheld draft at a number would let an unfixable body bounce forever.
+  - Fix: only the first withheld draft at a review number is refunded; the second counts, and the bounce goes
+    silent for it (the gap line on the next posted comment still names it).
+  - Evidence: `test_a_second_withheld_draft_at_the_same_number_is_spent_and_bounces_no_more`;
+    `question_rounds_used` / `MAX_QUESTION_ROUNDS_PER_THREAD` remain the outer bound and are untouched.
+
+## Merge order
+
+Open PR #6041 (`feat/orion-self-fix-pr-review`) edits both `orion/session_threads/core.py` and
+`services/orion-hub/scripts/session_roundup_loop.py`. It adds a self-fix path and a sandbox gate; it does not
+touch `reviews_recorded`, `unposted_review_note` or the gap-line code, so the overlap is textual rather than
+semantic — but whichever merges second will need a rebase.
+
+## Restart required
+
+```bash
+# Juniper merges, then the three services that load the changed code are rebuilt:
+scripts/rebuild_services_from_git_diff.sh --services orion-hub,orion-harness-governor,orion-notify
+```
+
+## Risks / concerns
+
+- Severity: medium.
+  Concern: `strip_carried_text` removes protection for quoted spans and heading lines inside stance rows; a
+  stance that quotes Juniper with no person word in the same line before the quote would stop guarding that
+  quote.
+  Mitigation: it applies only to `stance:` rows, never to chat, pages, person facts or wiki files; her chat
+  messages are indexed separately from `chat_history_log` by the same guard, so her own words stay guarded
+  whatever a stance row carries; a quote preceded in its line by a name or pronoun is kept; and unquoted
+  prose — how those rows store her speech — is untouched. Pinned by tests both ways.
+- Severity: low.
+  Concern: refunding a withheld draft changes review numbering, so a thread can spend more rounds than before
+  (a gated 1/3 now retries as 1/3).
+  Mitigation: `question_rounds_used` still caps the thread at `MAX_QUESTION_ROUNDS_PER_THREAD`, and only the
+  first withheld draft at a number is refunded, so the extra round is bounded at one per review.
+- Severity: low.
+  Concern: the bounce now prints my own withheld words back into my prompt, which puts private text in a
+  prompt that already held it.
+  Mitigation: it goes only to my own next-round prompt (never to GitHub or a log), capped at 3000 characters,
+  and the same mechanism has shipped for missing-heading tries since PR #5984.
+
+## PR link

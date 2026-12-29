@@ -8,15 +8,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Literal, Mapping, Optional, Sequence
 from uuid import UUID
 
 from orion.memory.threads.checks import (
-    Checked, Person, Turn, Unreadable, check_moves, check_telling, message_labels, move_labels, plain, read_answer)
+    Checked, CutPair, Person, Turn, Unreadable, cause_words, check_moves, check_telling, message_labels, move_labels, plain, read_answer)
 from orion.memory.threads.fold import TELLING_REF, ThreadState, counting, move_id_for
 from orion.memory.threads.keeper import PROMPTS, Ask, CallFailed, ask_labels, ask_view, clip, prompt_version, render, when
 from orion.schemas.chat_thread import FIX_KINDS, TALK_KINDS, ChatThreadV1, CheckedMoveV1, DroppedV1, ThreadMoveV1, ThreadTellingV1
 
+WhyNow = Literal["first", "came_back", "corrected", "orion_asked"]
 LOOK_PROMPT = PROMPTS / "chat_thread_second_look.j2"
 TELL_PROMPT = PROMPTS / "chat_thread_tell.j2"
 PIECE_CHARS = 24_000
@@ -75,14 +76,19 @@ def second_look(day_turns: Sequence[Turn], threads: Mapping[UUID, ThreadState], 
     parts, skipped = pieces(day_turns)
     out.turns_skipped = len(skipped)
     for part in parts:
-        try:
-            _look_at(part, threads, ask, now(), out)
-            out.turns_read += len(part)
-        except (Unreadable, CallFailed) as exc:
-            out.turns_skipped += len(part)
-            out.latency_ms.append(getattr(exc, "latency_ms", 0))
-            out.refused.append(DroppedV1(reason=f"piece_not_read:{exc}"))
+        look_at(part, threads, ask, now(), out)
     return out
+
+
+def look_at(part: list[Turn], threads: Mapping[UUID, ThreadState], ask: Ask, now: datetime, out: Looked) -> None:
+    """One piece of the day, with one call. What was found is added to ``out``."""
+    try:
+        _look_at(part, threads, ask, now, out)
+        out.turns_read += len(part)
+    except (Unreadable, CallFailed) as exc:
+        out.turns_skipped += len(part)
+        out.latency_ms.append(getattr(exc, "latency_ms", 0))
+        out.refused.append(DroppedV1(reason=f"piece_not_read:{exc}"))
 
 
 def _look_at(part: list[Turn], threads: Mapping[UUID, ThreadState], ask: Ask, now: datetime, out: Looked) -> None:
@@ -217,8 +223,9 @@ def corrections_of(thread: ThreadState, moves: Iterable[ThreadMoveV1]) -> list[s
 
 
 def tell(thread: ThreadState, turns: Sequence[Turn], corrections: Sequence[str], earlier: Sequence[ThreadTellingV1], ask: Ask, *, people: Sequence[Person] = (),
-         run_id: Optional[str] = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> Told:
-    """One thread, from its original messages. A telling that breaks a rule is refused whole, and waits for the next night."""
+         run_id: Optional[str] = None, cuts: Sequence[CutPair] = (), why_now: Optional[WhyNow] = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> Told:
+    """One thread, from its original messages. A telling that breaks a rule is refused whole, and waits for the next night.
+    ``cuts`` is every cause Orion has cut. ``earlier`` also holds the tellings of the threads that were joined to this one."""
     mine = {m.turn_id for m in thread.moves if m.turn_id}
     turns = [t for t in turns if t.turn_id in mine]
     messages, moves = message_labels(turns), move_labels(thread)
@@ -234,7 +241,7 @@ def tell(thread: ThreadState, turns: Sequence[Turn], corrections: Sequence[str],
         turns=[{"label": k, "when": when(t.said_at), "juniper": excerpt(t.juniper, quotes.get((t.turn_id, "juniper"), ()), limit),
                 "orion": excerpt(t.orion, quotes.get((t.turn_id, "orion"), ()), limit)} for k, t in messages.items()],
         moves=[{"label": k, "message": label_of_turn[m.turn_id], "half": m.side, "kind": m.kind, "quote": clip(m.quote, 300)} for k, m in moves.items() if m.turn_id in label_of_turn],
-        corrections=list(corrections), earlier=[{"when": when(e.created_at), "gist": e.gist} for e in earlier])
+        corrections=list(corrections), earlier=[{"when": when(e.created_at), "gist": e.gist} for e in earlier if not (cuts and cause_words(e.gist))])      # an old gist may still say the cause that was cut
     out = Told()
     try:
         reply = ask(prompt, dict(TELL_OPTIONS))
@@ -244,17 +251,17 @@ def tell(thread: ThreadState, turns: Sequence[Turn], corrections: Sequence[str],
         out.refused = f"not_read:{exc}"
         out.latency_ms = out.latency_ms or getattr(exc, "latency_ms", 0)
         return out
-    got = check_telling(answer, thread, turns, (), people)
+    got = check_telling(answer, thread, turns, (), people, cuts)
     out.dropped, out.relabelled = got.dropped, got.relabelled
     if got.refused:
         out.refused = got.refused
         return out
-    version = len(earlier) + 1
+    version = max((e.version for e in earlier if e.thread_id == thread.thread_id), default=0) + 1
     at = now()
     out.telling = ThreadTellingV1(
         thread_id=thread.thread_id, version=version, title=got.title, gist=got.gist, story=got.kept, model=reply.model, prompt_version=prompt_version(TELL_PROMPT),
-        why_now="first" if not earlier else "corrected" if corrections else "came_back", run_id=run_id, created_at=at)
-    if version > 1:
+        why_now=why_now or ("first" if not earlier else "corrected" if corrections else "came_back"), run_id=run_id, created_at=at)
+    if earlier:
         ref = f"{TELLING_REF}{version}"
         out.owed = ThreadMoveV1(move_id=move_id_for(None, None, "asks", ref, thread.thread_id), thread_id=thread.thread_id, kind="asks", owed_by="orion",
                                 source_ref=ref, made_by="night", said_at=at, created_at=at)

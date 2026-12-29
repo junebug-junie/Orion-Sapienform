@@ -15,7 +15,7 @@ from uuid import UUID, uuid5
 
 from pydantic import ValidationError
 
-from orion.memory.threads.fold import ThreadState, move_id_for
+from orion.memory.threads.fold import ThreadState, counting, move_id_for
 from orion.schemas.chat_thread import (
     MAX_GIST_SENTENCES, MAX_STORY_SENTENCES, TALK_KINDS, CauseV1, ChatThreadV1, DroppedV1, MadeBy, MessageRefV1, StorySentenceV1, ThreadMoveV1)
 
@@ -307,7 +307,55 @@ def _pronoun_problem(text: str, known_words: set[str], people: list[Person]) -> 
     return None
 
 
-def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: Iterable[frozenset[UUID]] = (), people: Iterable[Person] = ()) -> Checked:
+@dataclass(frozen=True)
+class Part:
+    """The words a move rests on. The same words can be kept again under another move id: when Orion puts a part elsewhere,
+    or when the night adds it. So a cause that was cut is known by its words and not only by its ids."""
+
+    turn_id: str
+    side: str
+    quote: str
+
+    def is_in(self, m: Optional[ThreadMoveV1]) -> bool:
+        if m is None or (m.turn_id, m.side) != (self.turn_id, self.side) or not m.quote:
+            return False
+        return plain(self.quote) in plain(m.quote) or plain(m.quote) in plain(self.quote)
+
+
+CutPair = tuple[Part, Part]
+
+
+def cut_pairs(moves: Iterable[ThreadMoveV1]) -> list[CutPair]:
+    """Every cause Orion has cut, in any thread. A cut that was itself taken back is not one."""
+    moves = list(moves)
+    by_id = {m.move_id: m for m in moves}
+    out = []
+    for m in counting(moves):
+        ends = [by_id.get(i) for i in (m.responds_to, m.other_move)] if m.kind == "cut_cause" else []
+        if len(ends) == 2 and all(e is not None and e.turn_id and e.side and e.quote for e in ends):
+            out.append(tuple(Part(str(e.turn_id), str(e.side), str(e.quote)) for e in ends))
+    return out
+
+
+def cut_cause_in(story: Sequence[StorySentenceV1], prose: Sequence[str], cuts: Iterable[CutPair], by_id: Mapping[UUID, ThreadMoveV1], turn_ids: Iterable[str]
+                 ) -> Optional[str]:
+    """Why this telling still says a cause that Orion cut, or nothing. ``prose`` is the title and the gist: they name no message, so
+    in a thread with a cut cause they may say no cause at all."""
+    here = set(turn_ids)
+    cuts = [c for c in cuts if {p.turn_id for p in c} <= here]
+    for sentence in story:
+        ends = [by_id.get(i) for i in (sentence.cause.from_move, sentence.cause.to_move)] if sentence.cause else []
+        cited = {(r.id, r.side) for r in sentence.messages}
+        for a, b in cuts:
+            if ends and (a.is_in(ends[0]) and b.is_in(ends[1]) or b.is_in(ends[0]) and a.is_in(ends[1])):
+                return "a_cut_cause_came_back"
+            if not ends and cause_words(sentence.text) and {(a.turn_id, a.side), (b.turn_id, b.side)} <= cited:
+                return "a_cut_cause_came_back"
+    return "a_cause_in_the_gist_after_a_cut" if cuts and any(cause_words(t) for t in prose) else None
+
+
+def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: Iterable[frozenset[UUID]] = (), people: Iterable[Person] = (),
+                  cut_words: Sequence[CutPair] = ()) -> Checked:
     out = Checked()
     if not isinstance(raw, dict) or not isinstance(raw.get("story"), list):
         out.refused = "bad_shape"
@@ -354,6 +402,11 @@ def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: It
     elif any(w not in plain(all_said) for w in cause_words(gist)) and not any(s.cause and s.cause.quote for s in out.kept):
         out.refused = "gist_says_a_cause_nobody_said"      # a gist has no place to say that it is Orion's own reading
         out.drop(out.refused, gist)
+    elif why := cut_cause_in(out.kept, (out.title, out.gist), cut_words, {m.move_id: m for m in thread.moves}, [t.turn_id for t in turns]):
+        out.refused = why
+        out.drop(why, raw)
+    if out.refused:
+        out.kept = []
     return out
 
 

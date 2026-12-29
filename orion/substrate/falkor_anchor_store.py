@@ -15,16 +15,25 @@ those nodes and none of the edges.
 
 This store answers the same three questions with bounded Cypher reads:
 
-* ``snapshot()``: every native node whose ``anchor_scope`` is one of
-  ``anchor_scopes`` (default: every scope except ``world``, which holds the
-  evidence/entity/world-concept bulk), decoded by the same codec as hydration,
-  so ``snapshot().nodes`` filtered by any of those anchors equals the hydrated
-  snapshot filtered the same way. No edges -- the layer reads none.
+* ``snapshot()``: for each anchor scope, the nodes a stance can end up showing,
+  decoded by the same codec as hydration. No edges -- the layer reads none.
+  Until 2026-12-29 this was every node of the scope. By then that was 16,631
+  nodes, two reads a turn at about 5.4 s each in the container (0.15 s of it in
+  Falkor, the rest parsing rows), and FalkorDB returns at most 10,000 rows
+  (``RESULTSET_SIZE``), so the newest 6,631 could never reach a stance and
+  nothing said so. The readers of a stance's beliefs keep six concepts by rank
+  (``orion/cognition/projection.py``) or the first six by age (``chat_stance.py
+  _project_concepts_from_beliefs``), so per scope this reads the best
+  ``SNAPSHOT_CONCEPTS`` in the projection's own order, the oldest
+  ``SNAPSHOT_CONCEPTS``, the newest node of any kind (the layer's staleness
+  check), and whatever this process wrote in the last ``OWN_WRITES_SEC``.
 * ``query_concept_region``: ``FalkorDirectConceptStore.read_concept_region``,
   whose equivalence with the hydrated cache is proved in
   ``orion/substrate/tests/test_falkor_direct.py``.
 * lookups by id/identity: single-row Cypher reads; upserts: a
   ``FalkorSubstrateStore(hydrate=False)`` writer (one ``MERGE ... SET``).
+
+Every call reads Falkor: there is no cache to go stale.
 
 Not served: legacy ``payload_json`` rows (0 live, see falkor_direct.py), and
 anchor scopes outside ``anchor_scopes`` -- the layer refuses to build beliefs
@@ -36,6 +45,8 @@ import logging
 import os
 import threading
 import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Iterable
 from urllib.parse import urlparse
 
@@ -60,8 +71,32 @@ logger = logging.getLogger("orion.substrate.falkor_anchor_store")
 # Every SubstrateAnchorScopeV1 except "world".
 DEFAULT_STANCE_ANCHOR_SCOPES: tuple[str, ...] = ("orion", "juniper", "claude", "relationship", "session")
 
+# Concepts read per scope, by rank and again by age. The readers keep six of each.
+SNAPSHOT_CONCEPTS = 64
+SNAPSHOT_READERS = 5
+# A node this process wrote is in every snapshot for this long, however low it ranks: a turn's second snapshot must
+# show what the turn's own producers just wrote.
+OWN_WRITES_SEC = 120.0
+OWN_WRITES_MAX = 256
+
+_SCOPE_CONCEPTS = "MATCH (n:SubstrateNode) WHERE n.anchor_scope = $anchor AND n.payload_json IS NULL AND n.node_kind = 'concept' "
+# The order of orion/cognition/projection.py _rank_items (a missing tier ranks as 99), then the older node.
+BEST_CONCEPTS_CYPHER = (
+    _SCOPE_CONCEPTS + "WITH id(n) AS object_id, coalesce(n.salience, 0.0) AS s, coalesce(n.confidence, 0.0) AS c, "
+    "CASE WHEN coalesce(n.provenance_tier_rank, 0) = 0 THEN 99 ELSE n.provenance_tier_rank END AS t, n.label AS l "
+    "RETURN object_id ORDER BY s DESC, c DESC, t ASC, l DESC, object_id ASC LIMIT $limit"
+)
+OLDEST_CONCEPTS_CYPHER = _SCOPE_CONCEPTS + "RETURN id(n) AS object_id ORDER BY object_id ASC LIMIT $limit"
+NEWEST_NODE_CYPHER = (
+    "MATCH (n:SubstrateNode) WHERE n.anchor_scope = $anchor AND n.payload_json IS NULL AND n.observed_at IS NOT NULL "
+    "RETURN id(n) AS object_id ORDER BY n.observed_at DESC, object_id DESC LIMIT 1"
+)
+OWN_WRITES_CYPHER = (
+    "MATCH (n:SubstrateNode) WHERE n.node_id IN $node_ids AND n.anchor_scope IN $anchors AND n.payload_json IS NULL "
+    "RETURN id(n) AS object_id"
+)
 ANCHOR_NODES_CYPHER = (
-    "MATCH (n:SubstrateNode) WHERE n.anchor_scope IN $anchors AND n.payload_json IS NULL "
+    "MATCH (n:SubstrateNode) WHERE id(n) IN $object_ids AND n.anchor_scope IN $anchors AND n.payload_json IS NULL "
     f"RETURN {_return_clause('n', NATIVE_NODE_RETURN_FIELDS)}, id(n) AS object_id "
     "ORDER BY object_id"
 )
@@ -106,18 +141,38 @@ class FalkorAnchorStanceStore:
         # Last good read: a Falkor error serves this (as the hydrating store
         # serves its last good cache) instead of dropping every belief.
         self._last_good: MaterializedSubstrateGraphState | None = None
+        self._own_writes: OrderedDict[str, float] = OrderedDict()
+        self._own_writes_lock = threading.Lock()
 
     def _query(self, cypher: str, params: dict[str, Any], fields: tuple[str, ...]) -> list[dict[str, Any]]:
         return _normalize_rows(self._read.graph_query(cypher, params), fields=fields, strict=True)
 
     # -- reads ---------------------------------------------------------------
 
+    def _snapshot_object_ids(self) -> list[int]:
+        reads: list[tuple[str, dict[str, Any]]] = []
+        for anchor in sorted(self.snapshot_anchor_scopes):
+            reads += [
+                (BEST_CONCEPTS_CYPHER, {"anchor": anchor, "limit": SNAPSHOT_CONCEPTS}),
+                (OLDEST_CONCEPTS_CYPHER, {"anchor": anchor, "limit": SNAPSHOT_CONCEPTS}),
+                (NEWEST_NODE_CYPHER, {"anchor": anchor}),
+            ]
+        since = time.monotonic() - OWN_WRITES_SEC
+        with self._own_writes_lock:
+            own = [node_id for node_id, at in self._own_writes.items() if at >= since]
+        if own:
+            reads.append((OWN_WRITES_CYPHER, {"node_ids": own, "anchors": sorted(self.snapshot_anchor_scopes)}))
+        # Each is a scan of about 20 ms in Falkor: side by side, not in a row.
+        with ThreadPoolExecutor(max_workers=SNAPSHOT_READERS) as pool:
+            rows = pool.map(lambda read: self._query(read[0], read[1], ("object_id",)), reads)
+            return sorted({int(row["object_id"]) for found in rows for row in found})
+
     def snapshot(self) -> MaterializedSubstrateGraphState:
         started = time.perf_counter()
         try:
             rows = self._query(
                 ANCHOR_NODES_CYPHER,
-                {"anchors": sorted(self.snapshot_anchor_scopes)},
+                {"object_ids": self._snapshot_object_ids(), "anchors": sorted(self.snapshot_anchor_scopes)},
                 (*NATIVE_NODE_RETURN_FIELDS, "object_id"),
             )
         except Exception as exc:  # noqa: BLE001
@@ -211,6 +266,11 @@ class FalkorAnchorStanceStore:
         skip_metadata_keys: frozenset[str] | None = None,
     ) -> None:
         self._writer.upsert_node(identity_key=identity_key, node=node, skip_metadata_keys=skip_metadata_keys)
+        with self._own_writes_lock:
+            self._own_writes.pop(node.node_id, None)
+            self._own_writes[node.node_id] = time.monotonic()
+            while len(self._own_writes) > OWN_WRITES_MAX:
+                self._own_writes.popitem(last=False)
         self._drop_writer_cache()
 
     def upsert_edge(self, *, identity_key: str, edge: SubstrateEdgeV1) -> None:

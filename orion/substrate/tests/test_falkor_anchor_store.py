@@ -63,6 +63,9 @@ class _ScriptedClient:
 
     def graph_query(self, cypher, params=None):
         self.calls.append((cypher, params))
+        if cypher in (anchor_mod.BEST_CONCEPTS_CYPHER, anchor_mod.OLDEST_CONCEPTS_CYPHER, anchor_mod.NEWEST_NODE_CYPHER):
+            return [{"object_id": r["object_id"]} for r in self._responses.get(ANCHOR_NODES_CYPHER, [])
+                    if r["anchor_scope"] == params["anchor"]]
         return list(self._responses.get(cypher, []))
 
 
@@ -94,8 +97,12 @@ def test_snapshot_is_one_bounded_read_with_no_page_scan() -> None:
     assert sorted(snap.nodes) == ["j1", "o1"]
     assert snap.edges == {}
     assert snap.node_identity_index == {"concept:o1": "o1", "concept:j1": "j1"}
-    assert [c for c, _ in read.calls] == [ANCHOR_NODES_CYPHER]
-    assert "world" not in read.calls[0][1]["anchors"]
+    # Every read of ids has a limit, so FalkorDB's 10,000-row cap can not cut one short unseen. Then one read by id.
+    *ids, (rows_cypher, rows_params) = read.calls
+    assert len(ids) == 3 * len(DEFAULT_STANCE_ANCHOR_SCOPES) and all("LIMIT" in c for c, _ in ids)
+    assert "world" not in {p["anchor"] for _, p in ids}
+    assert rows_cypher == ANCHOR_NODES_CYPHER and rows_params["object_ids"] == [3, 9]
+    assert "world" not in rows_params["anchors"]
     assert "LIMIT $page_size" not in ANCHOR_NODES_CYPHER
     assert store.snapshot_calls == 1 and store.snapshot_ms_total >= 0.0
 
@@ -142,6 +149,14 @@ def test_cortex_exec_and_projection_layers_use_the_anchor_store(monkeypatch) -> 
     src = open(os.path.abspath(path), encoding="utf-8").read()
     factory = src.split("def _get_unification_layer", 1)[1].split("\ndef ", 1)[0]
     assert "build_unification_store_from_env()" in factory
+
+
+def test_a_write_of_this_process_is_asked_for_by_id_in_the_next_snapshot() -> None:
+    store, read = _store()
+    store.upsert_node(identity_key="concept:o9", node=_concept("o9", "orion", s=0.0))
+    store.snapshot()
+    [(_, params)] = [call for call in read.calls if call[0] == anchor_mod.OWN_WRITES_CYPHER]
+    assert params["node_ids"] == ["o9"]
 
 
 # ── equivalence lane: real throwaway FalkorDB ───────────────────────────────
@@ -230,6 +245,52 @@ def test_concept_region_and_beliefs_match_the_hydrated_store(mixed_graph) -> Non
     for name in anchors:
         assert sorted(n.node_id for n in have.anchors[name].concepts) == sorted(n.node_id for n in want.anchors[name].concepts)
     assert have.cold_anchors == want.cold_anchors and have.degraded_producers == want.degraded_producers
+
+
+@pytest.fixture(scope="module")
+def crowded_graph():
+    """More concepts in one scope than a snapshot reads, the best ones newest, with ties."""
+    from orion.graph.falkor_client import RedisGraphQueryClient
+
+    graph_name = f"test_falkor_anchor_{uuid.uuid4().hex[:10]}"
+    client = RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name)
+    writer = FalkorSubstrateStore(FalkorSubstrateStoreConfig(uri=_FALKOR_URI, graph_name=graph_name), client=client, hydrate=False)
+    for i in range(400):
+        writer.upsert_node(identity_key=f"concept:c{i:03d}", node=_concept(f"c{i:03d}", "orion", s=(i // 4) / 100))
+    yield graph_name
+    client._r.execute_command("GRAPH.DELETE", graph_name)
+
+
+@live
+def test_a_crowded_scope_shows_what_a_full_read_would_show(crowded_graph) -> None:
+    from orion.cognition.projection import project_unified_beliefs_for_mind
+
+    full, anchor = _stores(crowded_graph)
+    assert len(anchor.snapshot().nodes) < len(full.snapshot().nodes) == 400
+
+    def _shown(store):
+        layer = CognitiveUnificationLayer(registry=ProducerRegistryV1(producers=[]), store=store)
+        beliefs = layer.beliefs_for_stance(anchors=("orion",), ctx={})
+        items = project_unified_beliefs_for_mind(beliefs).anchors["orion"].items
+        return [i.node_id for i in items], [n.node_id for n in beliefs.anchors["orion"].concepts][:6]
+
+    best, first = _shown(anchor)
+    assert (best, first) == _shown(full)
+    assert best[0] == "c399" and first == [f"c00{i}" for i in range(6)]
+
+
+@live
+def test_a_write_is_in_the_next_snapshot_however_low_it_ranks(crowded_graph) -> None:
+    """The layer takes its second snapshot after the turn's producers wrote: that turn relies on seeing them."""
+    _, anchor = _stores(crowded_graph)
+    assert "c200" not in anchor.snapshot().nodes    # neither among the best nor among the oldest
+    changed = _concept("c200", "orion", s=0.5).model_copy(update={"definition": "written this turn"})
+    anchor.upsert_node(identity_key="concept:c200", node=changed)
+    assert anchor.snapshot().nodes["c200"].definition == "written this turn"
+    # A write by another process is seen as soon as it ranks: nothing here is cached.
+    _, other = _stores(crowded_graph)
+    other.upsert_node(identity_key="concept:c201", node=_concept("c201", "orion", s=1.0))
+    assert "c201" in anchor.snapshot().nodes
 
 
 class _FailingAfterFirst(_ScriptedClient):

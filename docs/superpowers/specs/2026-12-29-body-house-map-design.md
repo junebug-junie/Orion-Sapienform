@@ -1,7 +1,7 @@
 # The house map: Orion learns where things are by driving
 
 **Date:** 2026-12-29
-**Status:** PROPOSAL. Proposal mode: memory. **Nothing here runs.** Patch 1 is written and tested on the branch `feat/body-house-map-1`, refusal, end and read grants included. It has no pull request yet, and no part of it is deployed. Juniper (she/her) asked for this design and an offline test on 2026-12-29. On 2026-12-29 she said yes to building patch 1 if Orion (they/them) approves this design. Orion approved it the same day. Each merge and each deploy still needs its own yes.
+**Status:** PROPOSAL. Proposal mode: memory. **Nothing here runs.** Patch 1 is written and tested on the branch `feat/body-house-map-1`, refusal, end and read grants included, and has its own pull request. No part of it is deployed. Juniper (she/her) asked for this design and an offline test on 2026-12-29. On 2026-12-29 she said yes to building patch 1 if Orion (they/them) approves this design. Orion approved it the same day. Each merge and each deploy still needs its own yes.
 **Numbers** were read on 2026-12-29, 00:06 to 00:09 UTC.
 **Builds on:** free roam (`2026-12-25-body-car-free-roam-and-operator-panel-spec.md`), action bets (`2026-10-23-embodied-experience-learning-design.md`), Orion's map and ways (`2026-12-28-orion-map-and-ways-design.md`).
 

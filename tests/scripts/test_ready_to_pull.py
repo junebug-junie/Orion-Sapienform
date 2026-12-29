@@ -708,10 +708,10 @@ def test_the_evening_of_2026_12_25(world):
     gone = {"orion_scope.curiosity_question_ask", "orion_scope.want_act_reach"}
     hub, roam = grants_for(reg, "orion-hub"), grants_for(reg, "orion-body-roam")
     assert gone <= set(hub)
-    limited = update_columns_for(reg, "orion-hub")
+    limited, roams = update_columns_for(reg, "orion-hub"), update_columns_for(reg, "orion-body-roam")
     make = ["CREATE SCHEMA orion_scope", "GRANT USAGE ON SCHEMA orion_scope TO orion_hub"]
     for table in sorted({*hub, *roam} - gone - {"public.base"}):
-        make.append(f"CREATE TABLE {table} ({', '.join(['stand_in int', *(f'{c} int' for c in limited.get(table, []))])})")
+        make.append(f"CREATE TABLE {table} ({', '.join(['stand_in int', *(f'{c} int' for c in sorted({*limited.get(table, []), *roams.get(table, [])}))])})")
     for table, rights in hub.items():
         if table not in gone:
             make.append(f"GRANT {', '.join(sorted(rights))} ON {table} TO orion_hub")

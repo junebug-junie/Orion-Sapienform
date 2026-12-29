@@ -1163,6 +1163,41 @@ def test_read_self_context_excludes_mirrored_self_now_run_ids_from_body_queries(
         assert "s.change_note IS NULL" in q
 
 
+def test_an_answer_whose_node_left_the_question_out_is_still_the_next_sittings_prior(caplog) -> None:
+    from orion.curiosity.self_inquiry import BODY_RUN_IDS_SQL
+
+    class _UnlabelledReader:
+        """The graph as it answers: the node has no question_id, so only its run_id finds it."""
+
+        def query(self, cypher: str):
+            found = "s.run_id IN ['0dd0ab0de001']" in cypher.split(" AND ")[0]
+            if "count(s)" in cypher:
+                return [{"n": int(found)}]
+            return [{"run_id": "0dd0ab0de001", "text": "My eyes hand on to my memory.", "evidence": ["organs"],
+                     "revises": "", "written_at": 1, "question_id": None}] if found else []
+
+    class _Conn(_GrantConn):
+        broken = False
+
+        async def fetch(self, sql, *args):
+            if sql == BODY_RUN_IDS_SQL:
+                assert args == ("anatomy.as_one",)
+                if self.broken:
+                    raise ConnectionError("pg hiccup")
+                return [{"run_id": "0dd0ab0de001"}]
+            return await super().fetch(sql, *args)
+
+    conn = _Conn()
+    loop = _self_loop(_FakeBus(), reader=_UnlabelledReader(), conn=conn)
+    latest, count = asyncio.run(loop._read_self_context())
+    assert latest is not None and latest.run_id == "0dd0ab0de001" and count == 1
+
+    conn.broken = True
+    with caplog.at_level("WARNING"):
+        assert asyncio.run(loop._read_self_context()) == (None, 0)
+    assert "curiosity_body_run_ids_read_failed" in caplog.text
+
+
 def test_read_self_context_declines_prior_when_exclusion_guard_fails(caplog) -> None:
     from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL
 

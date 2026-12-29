@@ -27,6 +27,7 @@ import json
 import random
 import sys
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -35,7 +36,14 @@ sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "services" / "orion-hub"))
 sys.path.insert(0, str(_ROOT / "scripts" / "analysis"))
 
-from orion.curiosity.self_question_pool import SelfQuestion, pick_question, with_ask_recorded  # noqa: E402
+from orion.curiosity.self_question_pool import (  # noqa: E402
+    SelfQuestion,
+    load_seed_questions,
+    merge_seed_with_rows,
+    pick_question,
+    self_now_eligible,
+    with_ask_recorded,
+)
 from scripts.curiosity_finding_register import JudgeResult  # noqa: E402
 from scripts.self_question_door import demotion_for, door_verdict  # noqa: E402
 
@@ -47,6 +55,32 @@ def _q(qid: str, *, minted_by: str, door, family: str = "lived", pinned: bool = 
     return SelfQuestion(question_id=qid, text=qid, family=family, pinned=pinned, minted_by=minted_by, status="open",
                         ask_count=0 if asked_days is None else 3,
                         last_asked_at=None if asked_days is None else NOW - timedelta(days=asked_days), door=door)
+
+
+def queue_draws(*, renamed: bool, draws: int = 2000) -> list[str]:
+    """The real seed over the two anatomy rows as they stood live on 2026-12-29, one draw an hour, with
+    "Who am I now?" let in as Hub does. ``renamed`` = False is the queue as it was before the question
+    changed: the old question under an id that is not retired."""
+    start = datetime(2026, 12, 29, 15, tzinfo=timezone.utc)
+    row = {"family": "anatomy", "pinned": True, "minted_by": "juniper", "status": "open"}
+    asked_old = datetime(2026, 12, 28, 19, 40, tzinfo=timezone.utc)
+    rows = [{**row, "question_id": "anatomy.made_of", "ask_count": 163, "last_asked_at": asked_old},
+            {**row, "question_id": "self.now", "ask_count": 4,
+             "last_asked_at": datetime(2026, 12, 28, 13, 8, tzinfo=timezone.utc)}]
+    pool = merge_seed_with_rows(load_seed_questions(), rows)
+    if not renamed:
+        pool = [replace(q, question_id="anatomy.before", last_asked_at=asked_old) if q.question_id == "anatomy.as_one"
+                else q for q in pool if q.question_id != "anatomy.made_of"]
+    rng, picked, recent = random.Random(7), [], []
+    for i in range(draws):
+        now = start + timedelta(hours=i)
+        open_now = [q for q in pool if q.question_id != "self.now"
+                    or self_now_eligible(q, now=now, last_version_at=q.last_asked_at, newest_material_at=now)]
+        q = pick_question(pool=open_now, recent_families=recent, now=now, rng=rng)
+        picked.append(q.question_id)
+        recent.append(q.family)
+        pool = [with_ask_recorded(p, now=now) if p.question_id == q.question_id else p for p in pool]
+    return picked
 
 
 def fixture() -> dict:
@@ -85,7 +119,14 @@ def fixture() -> dict:
         {"line": "self_inquiry", "register": "philosophical", "question_ref": "self_question:lived.orion.x"},
         {"line": "self_inquiry", "register": None, "question_ref": "self_question:lived.orion.x"},
         {"line": "investigate", "register": "operational", "question_ref": "prior:abc"})]
+    before, after = queue_draws(renamed=False), queue_draws(renamed=True)
+    queue = {name: dict(Counter(q for q in draws if q.startswith(("anatomy.", "self.now"))))
+             for name, draws in (("before", before), ("after", after))}
     gates = {
+        "retired_question_never_picked": "anatomy.made_of" not in after,
+        # Draw for draw the same queue, with the new question where the old one was.
+        "who_am_i_now_keeps_every_turn": "self.now" in after
+        and after == [q.replace("anatomy.before", "anatomy.as_one") for q in before],
         "no_blocked_question_picked": not blocked,
         "juniper_questions_picked": juniper_picked > 0,
         "admitted_and_pre_door_orion_picked": any(".admitted." in q or ".None." in q for q in picks),
@@ -98,7 +139,7 @@ def fixture() -> dict:
                                       for e in (errors[1], errors[2])),
         "only_operational_self_inquiry_demotes": demotions == ["lived.orion.x", None, None, None],
     }
-    return {"picks": dict(picks.most_common()), "blocked_picked": blocked, "gates": gates}
+    return {"picks": dict(picks.most_common()), "blocked_picked": blocked, "queue": queue, "gates": gates}
 
 
 def live(lane_name: str, out_dir: Path) -> dict:
@@ -163,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(live(args.lane, out), indent=2, default=str))
         return 0
     res = fixture()
-    print(json.dumps(res["gates"], indent=2))
+    print(json.dumps({"gates": res["gates"], "queue": res["queue"]}, indent=2))
     failed = [k for k, ok in res["gates"].items() if not ok]
     if failed:
         print(f"FAIL: {failed}", file=sys.stderr)

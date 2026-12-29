@@ -263,36 +263,48 @@ SELF_DEFINITION_COUNT_CYPHER = f"MATCH (s:{LABEL_SELF_DEFINITION}) RETURN count(
 # retired parts question (or one with no question_id) is another question's answer, so it is
 # never handed back to be revised: a parts count revised is a newer parts count. self.now
 # nodes stay out too, by property and by the run_ids Hub passes in exclude_run_ids.
-def _body_self_definition_where(exclude_run_ids: Sequence[str] = ()) -> str:
-    clauses = [
-        f"s.question_id = '{BODY_QUESTION_ID}'",
-        "s.still_stands IS NULL",
-        "s.change_note IS NULL",
-    ]
+# `body_run_ids` are the sittings Hub recorded as asking this question: Orion's node may leave the
+# id out, and that answer is still this question's.
+def _quoted_run_ids(run_ids: Sequence[str]) -> str:
     clean_ids: list[str] = []
-    for raw in exclude_run_ids:
+    for raw in run_ids:
         try:
             clean_ids.append(_check_run_id(raw))
         except ValueError:
             continue
-    if clean_ids:
-        quoted = ", ".join(f"'{rid}'" for rid in clean_ids)
-        clauses.append(f"(s.run_id IS NULL OR NOT s.run_id IN [{quoted}])")
+    return ", ".join(f"'{rid}'" for rid in clean_ids)
+
+
+def _body_self_definition_where(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
+    asked_it = f"s.question_id = '{BODY_QUESTION_ID}'"
+    if recorded := _quoted_run_ids(body_run_ids):
+        asked_it = f"({asked_it} OR s.run_id IN [{recorded}])"
+    clauses = [asked_it, "s.still_stands IS NULL", "s.change_note IS NULL"]
+    if excluded := _quoted_run_ids(exclude_run_ids):
+        clauses.append(f"(s.run_id IS NULL OR NOT s.run_id IN [{excluded}])")
     return " AND ".join(clauses)
 
 
-def latest_body_self_definition_cypher(exclude_run_ids: Sequence[str] = ()) -> str:
+# Every finished sitting that was asked the body question, by the durable run's own record.
+BODY_RUN_IDS_SQL = (
+    "SELECT run_id FROM substrate_durable_run_state "
+    "WHERE workflow = 'curiosity.investigate' AND node = 'finish' AND detail->>'self_question_id' = $1 "
+    "ORDER BY generated_at DESC LIMIT 500"
+)
+
+
+def latest_body_self_definition_cypher(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) "
-        f"WHERE {_body_self_definition_where(exclude_run_ids)} "
+        f"WHERE {_body_self_definition_where(exclude_run_ids, body_run_ids)} "
         f"RETURN {_SELF_DEFINITION_FIELDS} ORDER BY s.written_at DESC LIMIT 1"
     )
 
 
-def body_self_definition_count_cypher(exclude_run_ids: Sequence[str] = ()) -> str:
+def body_self_definition_count_cypher(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) "
-        f"WHERE {_body_self_definition_where(exclude_run_ids)} "
+        f"WHERE {_body_self_definition_where(exclude_run_ids, body_run_ids)} "
         "RETURN count(s) AS n"
     )
 
@@ -513,22 +525,22 @@ def read_latest_self_definition(reader: WorldviewReader) -> Optional[SelfDefinit
 
 
 def read_latest_body_self_definition(
-    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()
 ) -> Optional[SelfDefinition]:
     """The most recent answer to the body question, for its next sitting to revise."""
     try:
-        rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids))
+        rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids, body_run_ids))
     except WorldviewUnavailable:
         return None
     return build_self_definition(rows[0]) if rows else None
 
 
 def read_body_self_definition_count(
-    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()
 ) -> Optional[int]:
     """How many answers the body question has, or None if the graph did not answer."""
     try:
-        rows = reader.query(body_self_definition_count_cypher(exclude_run_ids))
+        rows = reader.query(body_self_definition_count_cypher(exclude_run_ids, body_run_ids))
     except WorldviewUnavailable:
         return None
     return _as_int((rows[0] if rows else {}).get("n")) or 0

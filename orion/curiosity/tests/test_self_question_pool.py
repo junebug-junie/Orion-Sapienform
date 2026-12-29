@@ -174,3 +174,14 @@ def test_the_new_question_does_not_take_the_turn_of_who_am_i_now() -> None:
     assert pick_question(pool=pool, recent_families=[], lived_weight=0.0, now=now).question_id == "self.now"
     rest = [q for q in pool if q.question_id != "self.now"]
     assert pick_question(pool=rest, recent_families=[], lived_weight=0.0, now=now).question_id == "anatomy.as_one"
+
+
+@pytest.mark.parametrize("rows", [[], _live_rows()[1:]], ids=["empty database", "old row missing"])
+def test_without_the_old_row_the_new_question_goes_first_once_and_who_am_i_now_is_next(rows) -> None:
+    """With no old row there is no time to inherit. The cost is one turn, once, as for any new question."""
+    pool = [q for q in merge_seed_with_rows(load_seed_questions(), rows) if q.family == "anatomy"]
+    now = datetime(2026, 12, 29, 15, tzinfo=timezone.utc)
+    first = pick_question(pool=pool, recent_families=[], lived_weight=0.0, now=now)
+    assert first.question_id == "anatomy.as_one"
+    pool = [with_ask_recorded(q, now=now) if q is first else q for q in pool]
+    assert pick_question(pool=pool, recent_families=[], lived_weight=0.0, now=now).question_id == "self.now"

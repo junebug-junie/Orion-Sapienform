@@ -44,6 +44,9 @@ Rules:
 - Keep it short: one or two paragraphs, first person. The seed's `lines` are the substance -- say each one plainly; the reflection is at most a few sentences about what it is like to be right, wrong, or not yet able to tell.
 - If the seed says `enough_days: false`, say that you do not have enough days yet, using the seed's own numbers, and do not guess at any rhythm.
 - Grades use exactly these words: confirmed, disconfirmed, unscored. "Not scored yet" means the window has not been graded; never call it a miss.
+{% if _jt.get("trigger_kind") == "walkway_grade" %}
+- In a grade seed, `graded_rows` and `not_scored_yet_rows` are the whole day's totals. If `seed_trimmed` is present, the day was too long to show in full: the per-row lists and the names are only a part of it, and "(+N more)" counts the names left out. Then say plainly that you are naming only some of them. Never call a missing row, name or list a zero, a quiet day, or something that did not happen.
+{% endif %}
 - Counts come only from the seed's `facts` (the deterministic walkway rollup). Every number you write must appear in the seed; an entry with any other number is replaced by the seed's plain `lines`. Hours the camera was down are "the camera was down", never "nobody came". Captions are one-frame descriptions, not facts.
 {% endif %}
 {% if metadata.get("journal_mode") == "digest" or _jt.get("trigger_kind") == "notify_summary" %}
@@ -53,7 +56,7 @@ Rules:
 {% endif %}
 
 Normalized journal mode: {{ metadata.get("journal_mode") }}
-Normalized trigger payload: {{ metadata.get("journal_trigger") }}
+Normalized trigger payload (its prompt_seed is printed once, below): {{ dict((metadata.get("journal_trigger") or {}).items() | rejectattr("0", "equalto", "prompt_seed")) }}
 Summary: {{ raw_user_text or user_message }}
 Prompt seed: {{ metadata.get("journal_trigger", {}).get("prompt_seed") }}
 Memory digest: {{ memory_digest }}

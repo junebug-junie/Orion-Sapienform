@@ -184,6 +184,17 @@ def test_journal_compose_success_opens_and_closes_one_make_act(tmp_path):
     assert closed["act"]["outcome"]["value"] == 1.0 and "entry_id=entry-1" in closed["act"]["outcome"]["note"]
 
 
+def test_walkway_grade_act_says_how_whole_its_seed_was(tmp_path, monkeypatch):
+    """PR #6052, Orion's question 4: a trimmed night must be told from a whole one in grammar_acts."""
+    monkeypatch.setattr(actions_main, "grade_seed_note", lambda trigger: "seed=whole rows=92/92")
+
+    async def body(app):
+        await app.state.bus_handler(_journal_env())
+
+    events = asyncio.run(_Harness(orch_payload={"ok": True}).run(tmp_path, body))
+    assert events[-1]["act"]["outcome"]["note"].endswith(" seed=whole rows=92/92")
+
+
 def test_journal_compose_failure_closes_zero(tmp_path):
     async def body(app):
         await app.state.bus_handler(_journal_env())

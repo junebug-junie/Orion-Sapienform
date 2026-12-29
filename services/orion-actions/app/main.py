@@ -56,6 +56,7 @@ from .walkway_forecast import (
     NIGHT_RECORD_ACTION,
     NIGHT_RECORDS_FILENAME,
     collect_walkway_jobs,
+    grade_seed_note,
     guard_walkway_draft,
     run_walkway_schedule,
 )
@@ -1584,7 +1585,9 @@ async def lifespan(app: FastAPI):
                 trigger=trigger,
                 compose_correlation_id=compose_corr,
             )
-            await jact.close(True, f"entry_id={result['write']['entry_id']} mode={result['draft']['mode']}")
+            seed_note = grade_seed_note(trigger)
+            await jact.close(True, f"entry_id={result['write']['entry_id']} mode={result['draft']['mode']}"
+                                   + (f" {seed_note}" if seed_note else ""))
             # Notification dispatch (email/in-app) happens exactly once, from the
             # post-persist consumer (_handle_journal_created) after the SQL write is
             # confirmed -- see _dispatch_journal_notifications. This function only

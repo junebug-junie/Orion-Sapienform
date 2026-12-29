@@ -557,6 +557,13 @@ class Settings(BaseSettings):
             raise ValueError("DREAM_DAY_END_HOUR_LOCAL must be after DREAM_DAY_START_HOUR_LOCAL (same Denver night)")
         return v
 
+    @field_validator("chat_threads_night_end_hour_local")
+    @classmethod
+    def _threads_night_has_room(cls, v: int, info):
+        if v <= info.data.get("chat_threads_night_start_hour_local", 1):
+            raise ValueError("CHAT_THREADS_NIGHT_END_HOUR_LOCAL must be after CHAT_THREADS_NIGHT_START_HOUR_LOCAL (same Denver night)")
+        return v
+
     @field_validator("core_page_fold_end_hour_local")
     @classmethod
     def _fold_window_has_room(cls, v: int, info):
@@ -702,6 +709,18 @@ class Settings(BaseSettings):
     # written; unsupported and unjudged (failed call, unparseable verdict) are counted and kept in the dream_day
     # row's grounding column, never written. false -> the ref check alone decides (rollback: false, restart).
     dream_day_grounding_gate_enabled: bool = Field(True, alias="DREAM_DAY_GROUNDING_GATE_ENABLED")
+    # Conversation threads, the night telling (docs/superpowers/specs/2026-12-24-conversation-threads-design.md, section 5): between
+    # these Denver hours, one memory.thread_night run rereads the day before and tells the threads it touched again, from the original
+    # messages. A run that made no call by the end hour writes a ``not_run`` row for its day. Needs admission and the chat_thread tables.
+    # false -> no clock and no runs, and the hand route refuses.
+    chat_threads_night_enabled: bool = Field(True, alias="CHAT_THREADS_NIGHT_ENABLED")
+    chat_threads_night_start_hour_local: int = Field(1, ge=0, le=22, alias="CHAT_THREADS_NIGHT_START_HOUR_LOCAL")
+    chat_threads_night_end_hour_local: int = Field(5, ge=1, le=23, alias="CHAT_THREADS_NIGHT_END_HOUR_LOCAL")
+    # The pool route. memory_distill reaches only the agent seat (Qwen3.8-Flash-Next), the model that passed the trial. Route `agent`
+    # may land on another model.
+    chat_threads_night_route: str = Field("memory_distill", min_length=1, alias="CHAT_THREADS_NIGHT_ROUTE")
+    # From its first call, a night does no more than this. What is left waits for the next night. A cap, not a cost.
+    chat_threads_night_work_sec: float = Field(1800.0, ge=60.0, le=7200.0, alias="CHAT_THREADS_NIGHT_WORK_SEC")
     # The weekly integration measure (issue #3296, patch 3; app/integration_measure_clock.py): from START_HOUR_UTC on
     # Monday, ask cortex for skills.integration.measure.v1 over the 27 days that ended at that Monday's 00:00 UTC. CPU
     # only, in one low-priority process group (os.nice 19) of WORKERS one-thread workers: about 1 CPU-hour. It is

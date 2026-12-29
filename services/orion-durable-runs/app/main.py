@@ -68,6 +68,8 @@ body_lens_cache: Any = None  # app.body_voyage.BodyLensCacheTicker while BODY_LE
 _body_lens_cache_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
+thread_night: Any = None    # app.thread_night_poll.ThreadNightTicker while CHAT_THREADS_NIGHT_ENABLED
+_thread_night_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
 _integration_clock_task: asyncio.Task | None = None
 living_memory: Any = None
@@ -913,7 +915,7 @@ def _build_personality():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
-    global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, understanding
+    global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, thread_night, _thread_night_task, understanding
     global integration_clock, _integration_clock_task
     global living_memory, _living_memory_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
@@ -1182,6 +1184,12 @@ async def lifespan(app: FastAPI):
 
                 dream_day = DreamDayTicker(settings=_settings, pool=admission.pool, submit=admission.submit)
                 _dream_day_task = asyncio.create_task(dream_day.run_forever(_stop))
+            if _settings.chat_threads_night_enabled:
+                # Conversation threads: one memory.thread_night run a Denver night, for the day before.
+                from app.thread_night_poll import ThreadNightTicker
+
+                thread_night = ThreadNightTicker(settings=_settings, pool=admission.pool, submit=admission.submit)
+                _thread_night_task = asyncio.create_task(thread_night.run_forever(_stop))
             if _settings.integration_measure_enabled:
                 # The weekly integration measure (issue #3296): asked for through cortex, run here.
                 from app.integration_measure_clock import IntegrationMeasureClock
@@ -1396,6 +1404,8 @@ async def lifespan(app: FastAPI):
             _body_lens_cache_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _thread_night_task is not None:
+            _thread_night_task.cancel()
         if _integration_clock_task is not None:
             _integration_clock_task.cancel()
         if _living_memory_task is not None:
@@ -1531,6 +1541,7 @@ async def health() -> dict[str, Any]:
         "reminiscence_tick": reminiscence.health() if reminiscence is not None else None,
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
+        "thread_night_tick": thread_night.health() if thread_night is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
@@ -1686,6 +1697,38 @@ async def dream_day_run(day: str) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(400, f"day is not a date: {day!r}") from exc
     result = await dream_day.submit_for(target)
+    if result.decision != "submitted":
+        raise HTTPException(409, result.as_dict())
+    return result.as_dict()
+
+
+def _thread_night_day(day: str):
+    from datetime import date as _date
+
+    if thread_night is None:
+        raise HTTPException(503, "the night telling is off (CHAT_THREADS_NIGHT_ENABLED / admission)")
+    try:
+        return _date.fromisoformat(day)
+    except ValueError as exc:
+        raise HTTPException(400, f"day is not a date: {day!r}") from exc
+
+
+@app.get("/thread-night/plan")
+async def thread_night_plan(day: str | None = None) -> dict[str, Any]:
+    """Read only: what the clock would do now, or what a start by hand for ``day`` would do. It holds no words of a chat."""
+    if day:
+        target = _thread_night_day(day)
+        return (await thread_night.submit_for(target, dry_run=True)).as_dict()
+    if thread_night is None:
+        raise HTTPException(503, "the night telling is off (CHAT_THREADS_NIGHT_ENABLED / admission)")
+    return (await thread_night.tick_once(dry_run=True)).as_dict()
+
+
+@app.post("/thread-night/run")
+async def thread_night_run(day: str) -> dict[str, Any]:
+    """By hand: look back over one day of the last week that has no finished night, at any hour. It writes real memories."""
+    target = _thread_night_day(day)
+    result = await thread_night.submit_for(target)
     if result.decision != "submitted":
         raise HTTPException(409, result.as_dict())
     return result.as_dict()

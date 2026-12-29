@@ -1,0 +1,264 @@
+"""memory.thread_night against a real Postgres: what it reads, its one write, and the clock that starts it.
+
+Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one). Each test makes its own schema.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parents[1]), str(Path(__file__).parent)]
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from test_admitted_graph import CFG, World
+from thread_night_world import BREAD, DAY, DOG, MISSED, MORNING, MOVES, NIGHT, NOTHING, THREADS, TURNS, Model, graph, initial
+from app import thread_night_store as store
+from app.thread_night_graph import ThreadNightDeps
+from app.thread_night_poll import ThreadNightTicker
+from orion.memory.threads.tests.helpers import fix, tid
+from orion.schemas.chat_thread import DroppedV1, ThreadNightV1
+
+DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+MIGRATION = ROOT / "services/orion-sql-db/manual_migration_chat_threads_v1.sql"
+OTHER_TABLES = """
+CREATE TABLE chat_history_log (id varchar PRIMARY KEY, correlation_id varchar, source varchar, session_id varchar, turn_origin varchar, client_meta jsonb,
+    prompt text, response text, created_at timestamp);
+CREATE TABLE person (person_id text PRIMARY KEY, display_name text, merged_into text, status text);
+CREATE TABLE person_fact (person_id text, category text, value_text text, removed_at timestamptz, created_at timestamptz);
+CREATE TABLE dream_day (day date PRIMARY KEY);
+CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, terminal text, created_at timestamptz, updated_at timestamptz);
+"""
+LATER = date(2026, 3, 3)
+
+
+def with_tables(test):
+    from psycopg import AsyncConnection
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    async def run():
+        schema = f"thread_night_{uuid4().hex[:12]}"
+        admin = await AsyncConnection.connect(DSN, autocommit=True)
+        await admin.execute(f"CREATE SCHEMA {schema}")
+        pool = AsyncConnectionPool(DSN, min_size=1, max_size=4, open=False,
+                                   kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "options": f"-c search_path={schema}"})
+        try:
+            await pool.open(wait=True)
+            async with pool.connection() as conn:
+                await conn.execute(MIGRATION.read_text(encoding="utf-8"), prepare=False)
+                await conn.execute(OTHER_TABLES, prepare=False)
+                for n, t in enumerate(TURNS):
+                    await conn.execute("INSERT INTO chat_history_log VALUES (%s, %s, 'hub_ws', 's', NULL, '{}', %s, %s, %s)",
+                                       (str(n), t.turn_id, t.juniper, t.orion, t.said_at.replace(tzinfo=None)))
+                await conn.execute("INSERT INTO chat_history_log VALUES ('x', 'x', 'hub_ws', 's', NULL, '{\"room_claude\": true}', 'not hers', '', %s)", (MORNING.replace(tzinfo=None),))
+            await test(pool)
+        finally:
+            await pool.close()
+            await admin.execute(f"DROP SCHEMA {schema} CASCADE")
+            await admin.close()
+    asyncio.run(run())
+
+
+async def seed(pool, moves=MOVES, turns=TURNS, day=DAY):
+    """The keeper's work: threads, moves and one keep row for each turn."""
+    async with pool.connection() as conn, conn.transaction():
+        for record in (*THREADS, *moves):
+            await store._save(conn, record)
+        for t in turns:
+            await conn.execute("INSERT INTO chat_thread_keep (turn_id, outcome, attempts, asked_at, finished_at) VALUES (%s, 'kept', 1, %s, %s)", (t.turn_id, t.said_at, t.said_at))
+
+
+def deps(pool, model):
+    return ThreadNightDeps(lambda day: store.day_turns(pool, day), lambda ids: store.turns_by_id(pool, ids), lambda through: store.world(pool, through), lambda: store.people(pool),
+                           lambda day: store.refused_before(pool, day), lambda **kw: store.save(pool, **kw), model)
+
+
+async def night(pool, model):
+    seat = World()
+    seat.now = NIGHT
+    seat.grant()
+    return await graph(seat, InMemorySaver(), None, model, deps(pool, model)).ainvoke(initial(), CFG)
+
+
+async def rows(pool, sql, args=None):
+    async with pool.connection() as conn:
+        return await store._all(conn, sql, args)
+
+
+def test_a_whole_night_is_saved_once():
+    async def body(pool):
+        await seed(pool)
+        assert [t.turn_id for t in await store.day_turns(pool, DAY)] == ["a", "b"]      # not the one that is not hers
+        state = await night(pool, Model(MISSED, BREAD, DOG))
+        assert state["saved"]["saved"] and state["saved"]["told"] == 2
+        [row] = await rows(pool, "SELECT * FROM chat_thread_night")
+        assert (row["day"], row["outcome"], row["moves_added"], row["told"]) == (DAY, "done", 1, 2)
+        assert [r["made_by"] for r in await rows(pool, "SELECT made_by FROM chat_thread_move ORDER BY seq")] == ["keeper", "keeper", "night"]
+        again = await night(pool, Model(NOTHING))
+        assert again["saved"] == {"saved": False, "outcome": "done"} and len(await rows(pool, "SELECT 1 FROM chat_thread_telling")) == 2
+    with_tables(body)
+
+
+def test_a_second_telling_adds_a_version_and_leaves_what_changed_to_orion():
+    async def body(pool):
+        await seed(pool)
+        await night(pool, Model(MISSED, BREAD, DOG))
+        await rows(pool, "UPDATE chat_thread_night SET outcome = 'failed' RETURNING 1")
+        async with pool.connection() as conn:
+            await store._save(conn, fix("again", "dog", NIGHT + timedelta(hours=1), None, n=1))
+        seat = World()
+        seat.now = NIGHT + timedelta(hours=2)
+        seat.grant()
+        model = Model(NOTHING, DOG)
+        await graph(seat, InMemorySaver(), None, model, deps(pool, model)).ainvoke(initial(), CFG)
+        assert [(r["version"], r["why_now"]) for r in await rows(pool, "SELECT version, why_now FROM chat_thread_telling WHERE thread_id = %s ORDER BY version", (tid("dog"),))] == [
+            (1, "first"), (2, "orion_asked")]
+        [note] = await rows(pool, "SELECT kind, owed_by, made_by, source_ref FROM chat_thread_move WHERE source_ref IS NOT NULL")
+        assert note == {"kind": "asks", "owed_by": "orion", "made_by": "night", "source_ref": "telling:2"}
+        assert await rows(pool, "SELECT 1 FROM chat_thread_move WHERE kind = 'changed'") == []
+    with_tables(body)
+
+
+def test_a_thread_that_orion_fixed_while_the_night_ran_is_not_told_from_the_old_memory():
+    async def body(pool):
+        await seed(pool)
+
+        class Meanwhile(Model):
+            async def __call__(self, prompt, **kw):
+                if len(self.asked) == 2:
+                    async with pool.connection() as conn:
+                        await store._save(conn, fix("cut", "dog", NIGHT + timedelta(minutes=1), "a", n=2, responds_to=MOVES[1].move_id, right_place="none"))
+                return await super().__call__(prompt, **kw)
+
+        state = await night(pool, Meanwhile(MISSED, BREAD, DOG))
+        assert (state["saved"]["told"], state["saved"]["waiting"]) == (1, 1)
+        assert [r["thread_id"] for r in await rows(pool, "SELECT thread_id FROM chat_thread_telling")] == [tid("bread")]
+        [row] = await rows(pool, "SELECT refused FROM chat_thread_night")
+        assert row["refused"] == [{"reason": "changed_while_told", "offered": {"thread_id": str(tid("dog"))}}]
+    with_tables(body)
+
+
+def test_a_save_that_breaks_leaves_nothing():
+    async def body(pool):
+        await seed(pool)
+        bad = ThreadNightV1(day=DAY, outcome="done", prompt_version="p", latency_ms=0, finished_at=NIGHT).model_copy(update={"outcome": "nonsense"})
+        with pytest.raises(Exception, match="chat_thread_night_outcome_check"):
+            await store.save(pool, night=bad, moves=[fix("cut", "dog", NIGHT, "a", n=4, responds_to=MOVES[1].move_id)])
+        assert len(await rows(pool, "SELECT 1 FROM chat_thread_move")) == 2
+    with_tables(body)
+
+
+# --- the clock ---------------------------------------------------------------------------------
+
+
+def clock(pool, now, submitted, **settings):
+    async def submit(request):
+        submitted.append(request)
+        async with pool.connection() as conn:
+            await conn.execute("INSERT INTO durable_admission_runs VALUES (%s, NULL, %s, %s)", (request.run_id, now, now))
+
+    values = {"chat_threads_night_start_hour_local": 1, "chat_threads_night_end_hour_local": 5, "chat_threads_night_route": "memory_distill", "chat_threads_night_work_sec": 1800.0,
+              "dream_day_enabled": True, "dream_day_start_hour_local": 1, "dream_day_end_hour_local": 3, **settings}
+    return ThreadNightTicker(settings=SimpleNamespace(**values), pool=pool, submit=submit, now=lambda: now)
+
+
+async def end_run(pool, run_id, terminal):
+    await rows(pool, "UPDATE durable_admission_runs SET terminal = %s WHERE run_id = %s RETURNING 1", (terminal, run_id))
+
+
+def test_the_clock_waits_for_the_keeper_and_for_the_dream_and_starts_one_run():
+    async def body(pool):
+        sent = []
+        assert (await clock(pool, NIGHT, sent).tick_once()).decision == "not_begun"
+        await seed(pool, turns=TURNS[:1])
+        first = await clock(pool, NIGHT, sent).tick_once()
+        assert first.decision == "waiting" and "1 of the day's turns" in first.why
+        await rows(pool, "INSERT INTO chat_thread_keep (turn_id, outcome, attempts, asked_at, finished_at) VALUES ('b', 'failed', 3, now(), now()) RETURNING 1")
+        assert "day dream" in (await clock(pool, NIGHT, sent).tick_once()).why
+        assert (await clock(pool, NIGHT + timedelta(hours=1), sent).tick_once(dry_run=True)).decision == "would_submit"      # its hours are over
+        await rows(pool, "INSERT INTO dream_day VALUES (%s) RETURNING 1", (DAY,))
+        got = await clock(pool, NIGHT, sent).tick_once()
+        [request] = sent
+        assert (got.decision, request.run_id, request.brief.day, request.brief.llm_route) == ("submitted", "thread-night-2026-03-02", DAY, "memory_distill")
+        assert request.brief.start_by == datetime(2026, 3, 3, 12, 0, tzinfo=timezone.utc) < request.admission.deadline_at
+        assert (await clock(pool, NIGHT, sent).tick_once()).decision == "in_flight"
+    with_tables(body)
+
+
+def test_a_failed_night_is_tried_once_more_and_then_the_row_says_so():
+    async def body(pool):
+        sent = []
+        await seed(pool)
+        await rows(pool, "INSERT INTO dream_day VALUES (%s) RETURNING 1", (DAY,))
+        await clock(pool, NIGHT, sent).tick_once()
+        await end_run(pool, "thread-night-2026-03-02", "failed")
+        assert (await clock(pool, NIGHT + timedelta(minutes=10), sent).tick_once()).decision == "waiting"
+        assert (await clock(pool, NIGHT + timedelta(minutes=30), sent).tick_once()).run_id == "thread-night-2026-03-02-a2"
+        await end_run(pool, "thread-night-2026-03-02-a2", "failed")
+        assert (await clock(pool, NIGHT + timedelta(minutes=60), sent).tick_once()).decision == "spent"
+        done = await clock(pool, NIGHT + timedelta(hours=4), sent).tick_once()
+        assert done.decision == "wrote_not_run" and done.owed_days == ["2026-03-02"]
+        [row] = await rows(pool, "SELECT outcome, refused FROM chat_thread_night")
+        assert row["outcome"] == "not_run" and "ended as failed" in row["refused"][0]["reason"]
+        assert (await clock(pool, NIGHT + timedelta(hours=5), sent).tick_once()).decision == "outside_hours"      # said once
+    with_tables(body)
+
+
+def test_a_missed_day_is_read_first_the_next_night():
+    async def body(pool):
+        sent = []
+        await seed(pool)
+        await clock(pool, NIGHT + timedelta(hours=8), sent).tick_once()
+        [row] = await rows(pool, "SELECT day, outcome, refused FROM chat_thread_night")
+        assert (row["day"], row["outcome"], row["refused"][0]["reason"]) == (DAY, "not_run", "no run was started in its hours")
+        got = await clock(pool, NIGHT + timedelta(days=1), sent).tick_once()
+        assert (got.day, got.owed_days) == ("2026-03-02", ["2026-03-02", "2026-03-03"]) and sent[0].brief.day == DAY
+        await end_run(pool, sent[0].run_id, "completed")
+        await store.save(pool, night=ThreadNightV1(day=DAY, outcome="done", prompt_version="p", latency_ms=0, finished_at=NIGHT + timedelta(days=1)))
+        assert (await rows(pool, "SELECT outcome FROM chat_thread_night")) == [{"outcome": "done"}]
+        assert (await clock(pool, NIGHT + timedelta(days=1, hours=1), sent).tick_once()).day == "2026-03-03"
+    with_tables(body)
+
+
+def test_by_hand_any_hour_but_not_twice_and_not_an_old_day():
+    async def body(pool):
+        sent, noon = [], NIGHT + timedelta(hours=10)
+        await seed(pool)
+        assert (await clock(pool, noon, sent).submit_for(date(2026, 1, 1))).decision == "day_out_of_range"
+        assert (await clock(pool, noon, sent).submit_for(DAY)).decision == "submitted" and sent[0].brief.start_by is None
+        assert (await clock(pool, noon, sent).submit_for(DAY)).decision == "in_flight"
+        await end_run(pool, sent[0].run_id, "completed")
+        await store.save(pool, night=ThreadNightV1(day=DAY, outcome="partly_read", prompt_version="p", latency_ms=0, finished_at=noon))
+        assert (await clock(pool, noon, sent).submit_for(DAY)).decision == "complete"
+    with_tables(body)
+
+
+def test_a_table_that_is_not_there_shows_and_does_not_stop_the_clock():
+    async def body(pool):
+        await seed(pool)
+        async with pool.connection() as conn:
+            await conn.execute("DROP TABLE chat_thread_night")
+        ticker = clock(pool, NIGHT, [])
+        await ticker.tick_once()
+        assert ticker.health()["decision"] == "unreadable" and "chat_thread_night" in ticker.health()["why"]
+    with_tables(body)
+
+
+def test_the_threads_refused_last_night_go_last():
+    async def body(pool):
+        for day, name in ((DAY, "dog"), (LATER, "bread")):
+            await store.save(pool, night=ThreadNightV1(day=day, outcome="done", prompt_version="p", latency_ms=0, finished_at=NIGHT + timedelta(days=(day - DAY).days),
+                                                       refused=[DroppedV1(reason="not_told:no_story", offered={"thread_id": str(tid(name))}), DroppedV1(reason="unknown_thread", offered={"x": 1})]))
+        assert await store.refused_before(pool, date(2026, 3, 4)) == [tid("bread")]
+    with_tables(body)

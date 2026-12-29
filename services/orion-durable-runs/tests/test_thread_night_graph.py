@@ -1,0 +1,181 @@
+"""memory.thread_night, with real LangGraph waits and checkpoints, the fake GPU pool of test_admitted_graph and an invented day."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parents[1]), str(Path(__file__).parent)]
+
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from test_admitted_graph import CFG, World
+from thread_night_world import BREAD, DAY, DOG, END, MISSED, MORNING, MOVES, NIGHT, NOTHING, TURNS, Memory, Model, graph, initial
+from app.admission_runtime import WORK_NODES
+from app.thread_night_graph import finish_detail
+from orion.memory.threads.checks import Turn
+from orion.memory.threads.tests.helpers import move, thread, tid
+from orion.schemas.chat_thread_night import THREAD_NIGHT_WORKFLOW
+from orion.schemas.durable_run import DurableRunRequestV1
+
+
+def go(*answers, memory=None, minutes=0, granted=True, **brief):
+    """One whole night. Gives the pool, the memory, the model and the last state."""
+    async def run():
+        pool, model, mem, saver = World(), Model(*answers), memory or Memory(), InMemorySaver()
+        pool.now = NIGHT + timedelta(minutes=minutes)
+        if granted:
+            pool.grant()
+        g = graph(pool, saver, mem, model)
+        state = await g.ainvoke(initial(**brief), CFG)
+        for _ in range(12):
+            if not (await g.aget_state(CFG)).next:
+                break
+            pool.now += timedelta(minutes=5)
+            pool.grant()
+            state = await g.ainvoke(Command(resume={}), CFG)
+        return pool, mem, model, state
+    return asyncio.run(run())
+
+
+def test_a_night_adds_what_was_missed_tells_what_was_touched_and_writes_one_row():
+    pool, mem, model, state = go(MISSED, BREAD, DOG)
+    [saved] = mem.saved
+    assert state["status"] == "completed" and [p for p, _, _ in model.asked] == ["chat_thread_second_look", "chat_thread_tell", "chat_thread_tell"]
+    assert [(m.quote, m.made_by) for m in saved["moves"]] == [("The bread was late.", "night")] and "The bread was late." in model.asked[1][1]      # told with what was just added
+    assert [(t.thread_id, t.version, t.why_now, t.created_at) for t in saved["tellings"]] == [(tid("bread"), 1, "first", NIGHT), (tid("dog"), 1, "first", NIGHT)]
+    night = saved["night"]
+    assert (night.day, night.outcome, night.turns_read, night.moves_added, night.told, night.untold, night.model) == (DAY, "done", 2, 1, 2, 0, "local-model")
+    assert saved["seen_through_seq"] == 2 and pool.releases == ["save"]
+    assert model.asked[0][2].llm_route == "memory_distill" and model.asked[0][2].timeout_sec == 90
+
+
+def test_nothing_said_and_nothing_due_takes_no_gpu_and_still_writes_its_row():
+    pool, mem, model, state = go(memory=Memory(turns=[], threads=[], moves=[]), granted=False)
+    assert state["status"] == "completed" and pool.requests == [] and mem.saved[0]["night"].outcome == "done" and model.asked == []
+
+
+def test_a_restart_goes_on_from_the_last_answer():
+    async def run():
+        pool, saver, mem = World(), InMemorySaver(), Memory()
+        pool.now = NIGHT
+        pool.grant()
+
+        class Dies(BaseException):
+            pass
+
+        first = Model(MISSED, Dies())
+        with pytest.raises(Dies):
+            await graph(pool, saver, mem, first).ainvoke(initial(), CFG)
+        second = Model(BREAD, DOG)
+        state = await graph(pool, saver, mem, second).ainvoke(None, CFG)
+        kept = (await graph(pool, saver, mem, second).aget_state(CFG)).values
+        assert state["status"] == "completed" and [p for p, _, _ in second.asked] == ["chat_thread_tell"] * 2 and mem.saved[0]["night"].moves_added == 1
+        assert "HOW I TOLD" not in json.dumps(kept, default=str) and "raw" not in kept["looks"][0]
+    asyncio.run(run())
+
+
+def test_a_call_that_fails_is_tried_again_and_then_counted():
+    down = RuntimeError("gateway_error")
+    pool, mem, model, _ = go(NOTHING, down, BREAD, DOG)
+    assert mem.saved[0]["night"].told == 2 and mem.saved[0]["night"].outcome == "done"
+    pool, mem, model, state = go(NOTHING, down, down, down, down, DOG)
+    night = mem.saved[0]["night"]
+    assert (night.outcome, night.told, night.untold, state["status"]) == ("partly_read", 1, 1, "completed")
+    assert [d.offered for d in night.refused if d.reason.startswith("not_told:not_read")] == [{"thread_id": str(tid("bread"))}]
+
+
+def test_a_day_that_could_not_be_read_is_a_failed_night():
+    down = RuntimeError("gateway_error")
+    _, mem, _, state = go(down, down, down, down, BREAD, DOG)
+    assert (mem.saved[0]["night"].outcome, mem.saved[0]["night"].turns_skipped, state["status"]) == ("failed", 2, "failed")
+
+
+def test_an_answer_nobody_can_read_is_not_asked_for_again():
+    _, mem, model, _ = go(NOTHING, RuntimeError("answer_cut_at_max_tokens:1800"), "not json", )
+    night = mem.saved[0]["night"]
+    assert len(model.asked) == 3 and (night.told, night.untold, night.outcome) == (0, 2, "partly_read")
+
+
+def test_a_refused_telling_waits_and_the_night_is_still_done():
+    _, mem, _, _ = go(NOTHING, {**BREAD, "story": []}, DOG)
+    night = mem.saved[0]["night"]
+    assert (night.outcome, night.told, night.untold) == ("done", 1, 1) and any(d.reason == "not_told:no_story" for d in night.refused)
+
+
+def test_a_night_with_no_call_by_its_end_says_not_run_and_one_by_hand_has_no_end():
+    late = int((END - NIGHT).total_seconds() // 60) + 1
+    pool, mem, model, state = go(minutes=late)
+    assert (mem.saved[0]["night"].outcome, state["status"], model.asked) == ("not_run", "failed", []) and "not_started_by" in mem.saved[0]["night"].refused[0].reason
+    assert pool.releases == ["save"]
+    _, mem, _, state = go(NOTHING, BREAD, DOG, minutes=late, start_by=None)
+    assert (mem.saved[0]["night"].outcome, state["status"]) == ("done", "completed")
+
+
+def test_a_refused_seat_leaves_a_row():
+    async def run():
+        pool, mem = World(), Memory()
+        pool.now, pool.pool_status = NIGHT, "refused"
+        g = graph(pool, InMemorySaver(), mem, Model())
+        pool.register = _refused(pool)
+        g = graph(pool, InMemorySaver(), mem, Model())
+        return mem, await g.ainvoke(initial(), CFG)
+
+    def _refused(pool):
+        async def register(state):
+            return {"status": "waiting_resource", "hold": {"request_id": "r", "lease_id": "hold-1"}, "hold_seq": 1}
+        return register
+
+    mem, state = asyncio.run(run())
+    assert state["status"] == "failed" and mem.saved[0]["night"].outcome == "not_run" and "gpu_pool_unavailable" in mem.saved[0]["night"].refused[0].reason
+
+
+def test_no_more_work_than_the_night_has_time_for():
+    async def run():
+        pool, mem = World(), Memory()
+        pool.now = NIGHT
+        pool.grant()
+
+        class Slow(Model):
+            async def __call__(self, *a, **kw):
+                pool.now += timedelta(minutes=20)
+                return await super().__call__(*a, **kw)
+
+        await graph(pool, InMemorySaver(), mem, Slow(NOTHING, BREAD, DOG)).ainvoke(initial(), CFG)
+        return mem.saved[0]["night"]
+    night = asyncio.run(run())
+    assert (night.told, night.waiting, night.untold) == (1, 1, 0)
+
+
+def test_twelve_a_night_and_the_rest_wait():
+    threads = [thread(f"s{n}", when=MORNING) for n in range(15)]
+    moves = [move("opens", f"s{n}", MORNING, "a", f"subject {n}", seq=n + 1) for n in range(15)]
+    turns = [Turn("a", " ".join(m.quote for m in moves), "", MORNING)]
+    _, mem, _, _ = go(NOTHING, *[DOG] * 12, memory=Memory(turns, threads, moves))
+    assert (mem.saved[0]["night"].told, mem.saved[0]["night"].waiting) == (12, 3)
+
+
+def test_a_thread_whose_messages_are_gone_is_never_told_from_nothing():
+    _, mem, model, _ = go(NOTHING, memory=Memory(turns=[TURNS[1]], moves=[MOVES[0]]))
+    assert [d.reason for d in mem.saved[0]["night"].refused] == ["not_told:no_messages"] and len(model.asked) == 1
+
+
+def test_the_finish_line_holds_counts_and_no_words():
+    _, _, _, state = go(MISSED, BREAD, DOG)
+    line = finish_detail(state)
+    assert line["told"] == 2 and line["day"] == "2026-03-02" and not any(w in json.dumps(line).lower() for w in ("oven", "bread", "title", "dog"))
+
+
+def test_the_contract():
+    assert WORK_NODES[THREAD_NIGHT_WORKFLOW] == {"look", "tell"}
+    good = {"run_id": "thread-night-x", "workflow": THREAD_NIGHT_WORKFLOW, "correlation_id": "c", "brief": initial()["brief"], "admission": {"resource": "llm.route.memory_distill", "preferred_lane": "memory_distill"}}
+    assert type(DurableRunRequestV1.model_validate(good).brief).__name__ == "ThreadNightBriefV1"
+    for bad in ({**good, "admission": None}, {**good, "workflow": "dream.day"}):
+        with pytest.raises(ValueError):
+            DurableRunRequestV1.model_validate(bad)

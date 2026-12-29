@@ -618,6 +618,26 @@ run), `app/dream_day_store.py` (reads + the one write), `orion/memory/dream_day.
   `dream_day_persist_wiring_broken`, the service starts, and a new `dream.day` run is refused at submit. A run
   already queued before the restart still runs and fails at its persist step.
 
+### Conversation threads: the night telling, `memory.thread_night` (2026-12-29)
+
+Each night Orion looks back over one day of chat with Juniper, and tells the threads it touched again. Spec:
+`docs/superpowers/specs/2026-12-24-conversation-threads-design.md`, sections 5 and 6. The rules are pure code in
+`orion/memory/threads/` (`night.py`, `retell.py`, `checks.py`). Here: `app/thread_night_poll.py` (the clock),
+`app/thread_night_graph.py` (the run), `app/thread_night_store.py` (what it reads, and its one write).
+
+- **When.** Every 600 s from 01:00 to 05:00 in Denver (`CHAT_THREADS_NIGHT_*_HOUR_LOCAL`), for the day before. It waits until the
+  keeper is through with the day, and until the day dream is written or its hours are over. A day of the last week with no finished
+  night comes first. One run at a time, two a night for one day.
+- **What.** `look`: one model call for each piece of the day (what the keeper missed, does this belong here, are these two one).
+  `choose`: which threads are due. `tell`: one call for each thread, from its original messages, at most 12. `save`: one
+  transaction. Older tellings are kept. It never writes what changed: that is a note Orion pays with `recollect fix ... changed`.
+- **A night that did not run shows.** `chat_thread_night` has one row for each day: `done`, `partly_read`, `failed` or `not_run`, and
+  `refused` says why. `GET /health` -> `thread_night_tick`, with `owed_days`.
+- **Model.** Route `memory_distill`, the agent seat only (Qwen3.8-Flash-Next). One GPU hold for the whole run.
+- **By hand.** `GET /thread-night/plan[?day=...]` is a dry run. `POST /thread-night/run?day=YYYY-MM-DD` reads one closed day of the
+  last week at any hour. It writes real memories.
+- **Off.** `CHAT_THREADS_NIGHT_ENABLED=false`, restart.
+
 ### How linked Orion's organs are: weekly clock + `integration.measure` (2026-12-23, issue #3296 patch 3)
 
 Once a week this service measures how much Orion's four organ groups (Prime, inquiry, imagining, seeing) help predict each

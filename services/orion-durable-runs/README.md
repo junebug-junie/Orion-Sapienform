@@ -1353,6 +1353,8 @@ missing. Known limit: a visit that becomes final after local midnight finds no a
 already drained) and labels nothing. Kill switch: `TEMPORAL_SELF_OFFICE_SESSIONS_ENABLED` (ON). No new arc kind
 or schema field reaches frame readers (only a label), so there is no deploy order.
 
+**Expanded chronology arcs (`TEMPORAL_SELF_EXPANDED_ARCS_ENABLED`, default `true`):** folds `body_change_review` (`review`), `embodied_roam` and admitted Orion `embodied_action` (`roam`), `intention_close`/`project_step`/carried `chore` & `letter_chore` (`carry`), and Expecting's standalone `expectation_result` into Temporal Self (spec `docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md`, PR 2). Setting `TEMPORAL_SELF_EXPANDED_ARCS_ENABLED=false` stops folding those 3 arc kinds and `expectation_result` immediately and restores `embodied_roam` / `embodied_action` context buffering. Consumer-first deploy required (`ArcKind` sits inside `extra="forbid"` models).
+
 Kill switches: `TEMPORAL_SELF_ENABLED=false` (no thread), `ORION_REGULATION_AROUSAL_ENABLED=false`
 (reads `unknown`). Health: `/health` -> `temporal_self`.
 

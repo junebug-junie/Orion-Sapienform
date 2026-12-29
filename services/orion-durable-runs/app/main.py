@@ -853,7 +853,8 @@ def _build_chronicle():
         tz_name=s.orion_situation_timezone, arc_min_ticks=s.temporal_self_arc_min_ticks,
         return_window_sec=60.0 * s.temporal_self_return_window_min,
         conversation_return_window_sec=60.0 * s.temporal_self_conversation_return_window_min,
-        street_arcs_per_day=s.temporal_self_street_episodes_per_day)
+        street_arcs_per_day=s.temporal_self_street_episodes_per_day,
+        expanded_arcs_enabled=s.temporal_self_expanded_arcs_enabled)
     cfg = ChronicleConfig(
         reducer=reducer, read_lag_sec=s.temporal_self_read_lag_sec, backfill_days=s.temporal_self_backfill_days,
         event_retention_days=s.temporal_self_event_retention_days,

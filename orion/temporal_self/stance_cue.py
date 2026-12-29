@@ -129,6 +129,7 @@ _PREVIOUS_WORDS = {
     "curiosity": "a curiosity run",
     "sleep": "a sleep cycle",
     "imagery": "an image attempt",
+    "roam": "a car roam",
 }
 
 

@@ -448,6 +448,7 @@ services:
     - public.vision_presence_transition
     - public.vision_scene_inventory
     - public.vision_visit_belief
+    - public.vision_who_told
     - public.want_ledger
     - public.world_pulse_read_seed
     - public.world_pulse_run
@@ -1785,6 +1786,15 @@ services:
     - name: public.vision_name_correction
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/sitting_routes.py
+    - name: public.vision_picture_answer
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
+    - name: public.vision_who_card
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
+    - name: public.vision_who_told
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
     - name: public.world_pulse_read_seed
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/world_pulse_read/queue.py
@@ -2058,7 +2068,9 @@ services:
     - public.vision_belief_check
     - public.vision_motion_story_verdict
     - public.vision_name_correction
+    - public.vision_picture_answer
     - public.vision_presence_transition
+    - public.vision_who_card
     - public.world_pulse_read_seed
     tables:
     - name: public.memory_hold_event

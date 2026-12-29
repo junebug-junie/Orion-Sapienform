@@ -100,6 +100,49 @@ def test_a_small_saved_copy_and_a_doubtful_face_are_not_used():
     assert vb.usable(look(1, 1, px=20.0)) and not vb.usable(look(1, 1, prob=0.7))
 
 
+def album_rows(*said):
+    """(face, guess[, name[, polarity]]) as load_album reads them."""
+    out = []
+    for f, guess, *rest in said:
+        name, polarity = (rest + ["p1", 1][len(rest):])
+        out.append((name, polarity, guess, f.crop_id, f.at, f.vec, f.px, f.prob, f.recipe))
+    return out
+
+
+def test_a_guess_teaches_only_what_agrees_with_her_own_pictures_in_any_order():
+    import random
+
+    named = [look(1, k, crop=f"said{k}") for k in range(3)]
+    like = look(1, 9, crop="like")
+    other = look(2, 1, crop="other")
+    # Like the good guess (0.92), not like her own pictures (0.4): one guess never vouches for another.
+    chain = vb.Face("chain", T0, vb.unit(0.5 * who(1) + np.sqrt(0.75) * who(100 + 40 + 9)), 90.0, 0.99)
+    assert like.vec @ chain.vec > 0.9 and named[0].vec @ chain.vec < 0.45
+    # Like one picture of hers (0.81) and none of the others (0.24): one is enough.
+    one = vb.Face("one", T0, vb.unit(0.3 * who(1) + np.sqrt(0.91) * who(100 + 40 + 0)), 90.0, 0.99)
+    assert named[0].vec @ one.vec > 0.8 and named[1].vec @ one.vec < 0.25
+    # The same picture as a guess and as her yes in a sitting: her yes counts, whichever row comes first.
+    both = look(4, 5, crop="both")
+    rows = album_rows(*[(f, False) for f in named], (like, True), (other, True), (chain, True), (one, True), (both, True), (both, False),
+                      (look(3, 1, crop="lone"), True, "p3"))
+    seen = set()
+    for seed in range(20):
+        random.Random(seed).shuffle(rows)
+        al = vb.build_album(rows, {}, frozenset())
+        assert {p: {f.crop_id for f in pics} for p, pics in al.faces.items()} == {"p1": {"said0", "said1", "said2", "like", "one", "both"}}
+        assert al.left_out == {"p1": 2, "p3": 1}, "nobody ever said who p3 is by a picture of their own"
+        seen.add((vb.album_version(al, {}), str(vb.score_people([look(1, 30)], al))))
+    assert len(seen) == 1
+
+
+def test_the_album_version_changes_when_guesses_are_left_out():
+    al = album(1)
+    fewer = vb.Album(dict(al.faces), {}, {"p1": 1})
+    assert vb.album_version(al, {}) != vb.album_version(fewer, {})
+    more = vb.Album({"p1": al.faces["p1"] + [look(1, 60)]})
+    assert vb.album_version(al, {}) == vb.album_version(more, {}), "one more picture decides nothing again"
+
+
 # ---------------------------------------------------------------- against a real Postgres
 
 PG = os.getenv("ORION_TEST_PG_URI", "")
@@ -222,6 +265,79 @@ def test_a_checked_visit_is_settled_however_early_it_was_picked(conn):
     assert vb.run_beliefs(conn, T0 + timedelta(hours=9), TZ) == {"beliefs_visits": 0}
 
 
+def sitting_tables(conn) -> None:
+    """The real migration: vision_who_card and vision_picture_answer."""
+    conn.exec_driver_sql((SERVICE.parents[1] / "services/orion-sql-db/manual_migration_sitting_pictures_v1.sql").read_text())
+
+
+@needs_pg
+def test_a_belief_on_a_who_card_is_not_decided_again_and_the_table_may_be_missing(conn):
+    from sqlalchemy import text
+
+    conn.execute(text("DROP TABLE IF EXISTS vision_who_card, vision_picture_answer"))
+    late = T0 + timedelta(hours=9)
+    story(conn, "s1", [crop(conn, look(3, 1))])
+    story(conn, "s2", [crop(conn, look(3, 2))], start=T0 + timedelta(hours=1))
+    label(conn, 1), label(conn, 2)
+    assert vb.run_beliefs(conn, late, TZ)["beliefs_visits"] == 2
+    assert {b.answer_kind for b in rows(conn).values()} == {"new"}
+    sitting_tables(conn)
+    conn.execute(text("INSERT INTO vision_who_card (card_id, sitting_id, belief_id, stream_id, why, seen_at, picked_at) "
+                      "VALUES ('w', 'sit', 's1#0', 'walkway', 'near_miss', now(), now())"))
+    label(conn, 3)                                        # the album grew: both would get a name now
+    assert vb.run_beliefs(conn, late, TZ)["beliefs_visits"] == 1
+    got = rows(conn)
+    assert (got["s1#0"].answer_kind, got["s2#0"].person_label) == ("new", "p3")
+    # Picked while the visit was being decided: the row she is asked about still stays.
+    vb.write_visit(conn, vb.Visit("s1", "story", "walkway", T0, T0), [([look(3, 1)], vb.Belief("known", "p3", "face"))], frozenset(), late)
+    assert rows(conn)["s1#0"].answer_kind == "new"
+    conn.execute(text("DELETE FROM vision_who_card"))
+
+
+@needs_pg
+def test_a_login_that_may_not_read_the_who_cards_still_decides(conn, caplog):
+    from sqlalchemy import text
+
+    sitting_tables(conn)
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(1, 1))])
+    if not conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'vb_no_cards'")).scalar():
+        conn.execute(text("CREATE ROLE vb_no_cards"))
+    conn.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO vb_no_cards"))
+    conn.execute(text("REVOKE ALL ON vision_who_card, vision_picture_answer FROM vb_no_cards"))
+    vb._unreadable.clear()
+    conn.execute(text("SET LOCAL ROLE vb_no_cards"))
+    with caplog.at_level("WARNING"):
+        assert vb.run_beliefs(conn, T0 + timedelta(minutes=1), TZ)["beliefs_known"] == 1
+        vb.run_beliefs(conn, T0 + timedelta(minutes=2), TZ)
+    assert [r.message for r in caplog.records] == ["sitting_tables_not_read missing_or_no_access=vision_who_card"]
+    conn.execute(text("RESET ROLE"))
+    conn.execute(text("DROP OWNED BY vb_no_cards"))
+    conn.execute(text("DROP ROLE vb_no_cards"))
+
+
+@needs_pg
+def test_a_picture_that_joined_after_she_named_the_group_is_a_guess(conn):
+    from sqlalchemy import text
+
+    conn.execute(text("DELETE FROM vision_individual WHERE individual_id = 'vb-g'"))
+    conn.execute(text("INSERT INTO vision_individual (individual_id, stream_id, kind, centroid, centroid_n, first_seen_at, last_seen_at, label, labeled_at) "
+                      "VALUES ('vb-g', 'walkway', 'person', '{1,0}', 1, :t, :t, 'p1', :t)"), {"t": T0})
+    before = [look(1, k, crop=f"before{k}", at=T0 - timedelta(minutes=k + 1)) for k in range(3)]
+    after = [look(1, 9, crop="after-same", at=T0 + timedelta(minutes=1)), look(2, 9, crop="after-other", at=T0 + timedelta(minutes=2))]
+    checked = look(4, 8, crop="after-said", at=T0 + timedelta(minutes=3))
+    for f in [*before, *after, checked]:
+        conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, added_at) "
+                          "VALUES (:c, 'p1', :c, 1, 'cluster_label', now())"), {"c": crop(conn, f)})
+    conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, added_at) "
+                      "VALUES ('r', 'p1', 'after-said', 1, 'visit_right', now())"))
+    conn.execute(text("UPDATE vision_crop_observation SET individual_id = 'vb-g'"))
+    al = vb.load_album(conn, frozenset())
+    assert {f.crop_id for f in al.faces["p1"]} == {"before0", "before1", "before2", "after-same", "after-said"}
+    assert al.left_out == {"p1": 1}
+    conn.execute(text("DELETE FROM vision_individual WHERE individual_id = 'vb-g'"))
+
+
 @needs_pg
 def test_a_name_that_is_no_person_row_is_never_told(conn, monkeypatch):
     from orion.vision.belief_gate import Gate
@@ -295,11 +411,12 @@ def test_two_names_she_merged_are_one_album(conn):
     undo = conn.begin_nested()             # the person table is other tests' too
     conn.execute(text("CREATE TABLE IF NOT EXISTS person (person_id text PRIMARY KEY, display_name text, role text, status text, merged_into text)"))
     conn.execute(text("TRUNCATE person CASCADE"))
-    before = vb.album_version(conn)
+    version = lambda: vb.album_version(vb.load_album(conn, frozenset()), vb.kept_names(conn))  # noqa: E731
+    before = version()
     assert set(vb.load_album(conn, frozenset()).faces) == {"p1", "p2"}
     conn.execute(text("INSERT INTO person (person_id, display_name, role, status, merged_into) VALUES ('a', 'p1', 'other', 'active', NULL), "
                       "('b', 'P2', 'other', 'active', 'a')"))
-    assert set(vb.load_album(conn, frozenset()).faces) == {"p1"} and vb.album_version(conn) != before
+    assert set(vb.load_album(conn, frozenset()).faces) == {"p1"} and version() != before
     conn.execute(text("INSERT INTO person (person_id, display_name, role, status) VALUES ('c', 'p2', 'other', 'active')"))
     assert vb.kept_names(conn) == {}, "somebody else still has that name"
     undo.rollback()

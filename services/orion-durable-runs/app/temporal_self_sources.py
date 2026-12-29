@@ -885,6 +885,14 @@ WHERE n.was_told
   AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.stream_id = n.stream_id AND b.person_label = n.said_label
                   AND b.started_at = n.seen_at AND b.shadow)
 """, optional_table="vision_name_correction", also_requires=("vision_visit_belief",), waits_for_grant=True),
+    # Juniper said who somebody was that no camera could name. Taken back: as for name_correction, only when the moment was stored.
+    SourceQuery("who_told", """
+SELECT t.told_id, t.belief_id, t.stream_id, t.seen_at, t.answer, t.names, t.other_people, t.told_at, t.withdrawn_at
+FROM vision_who_told t
+WHERE (t.withdrawn_at IS NULL AND t.told_at >= %(lo)s AND t.told_at < %(hi)s)
+   OR (t.withdrawn_at >= %(lo)s AND t.withdrawn_at < %(hi)s
+       AND EXISTS (SELECT 1 FROM temporal_self_event e WHERE e.event_id = 'who_told:' || t.told_id))
+""", optional_table="vision_who_told", waits_for_grant=True),
     # Understanding Step 1b: one experience per new version of the standing picture, as counts and never a claim. Kept out while
     # its switch is off or the attention winner test is open (main._build_chronicle). A version from before
     # manual_migration_understanding_reaches_prime_v1.sql has no stored_at and is not read: the picture did not reach Orion's now then.

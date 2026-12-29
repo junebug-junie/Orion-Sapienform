@@ -179,7 +179,7 @@ def test_every_diary_kind_is_outside_or_orions_own_by_a_choice_somebody_made():
       body_change_review orion_want rest_transition exploration_finding chore letter_chore feeling_transition integration_measure
       choice_sitting expectation_result embodied_roam understanding_version camera_answer pursuit_moment wonder_sitting""".split())
     # Not Orion's making, but they start no offer: their words hold people's names, and an offer's label goes to Prime.
-    own |= {"name_told", "name_correction"}
+    own |= {"name_told", "name_correction", "who_told"}
     assert not own & wo.OUTSIDE_KINDS and own | wo.OUTSIDE_KINDS == set(get_args(TemporalSourceKind))
 
 

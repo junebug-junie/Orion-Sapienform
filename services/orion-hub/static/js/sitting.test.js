@@ -34,3 +34,11 @@ test('problems are said in words, never as a code', () => {
 test('one line per camera', () => {
   assert.equal(sitting.countLine({ right: 18, wrong: 1, unsure: 3 }), "18 right, 1 wrong, 3 can't tell");
 });
+
+test('visits without a name are announced after the others, or alone', () => {
+  assert.equal(sitting.introText({ ready: 60, named_visits: 60, goal: 60, who: 10 }),
+    'There are 60 visits to check. After them come up to 10 visits no camera could put a name to. Those cards ask who it is.');
+  assert.match(sitting.introText({ ready: 0, named_visits: 0, goal: 60, who: 1 }), /^There is no name to check right now, but there is up to 1 visit no camera/);
+  assert.equal(sitting.introText({ ready: 60, named_visits: 60, goal: 60, who: 0 }), 'There are 60 visits to check.');
+  assert.equal(sitting.whoLine({ named: 3, stranger: 1, mixed: 0, unsure: 2 }), "you named 3, 1 you don't know, 0 with more than one person, 2 can't tell");
+});

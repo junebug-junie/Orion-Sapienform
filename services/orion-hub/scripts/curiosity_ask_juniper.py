@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from orion.curiosity.ask_juniper import ASK_KIND, NO_QUESTION, OUTCOME_MISSING, AskForJuniper
 from orion.curiosity.wonder import WONDER_ASK_KIND
 from orion.reverie.questions import WORD
+from scripts.juniper_guess import store_guess
 
 SHARED_QUESTION_KINDS = (ASK_KIND, WONDER_ASK_KIND)
 
@@ -147,8 +148,10 @@ def why_not_asked(question: str, earlier: List[Any], *, has_want: bool) -> Optio
     return None
 
 
-async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequence[str] = ()) -> Optional[str]:
-    """"asked", "not_asked", or None when there is no question or this run already has its row."""
+async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequence[str] = (),
+                    with_guess: bool = False) -> Optional[str]:
+    """"asked", "not_asked", or None when there is no question or this run already has its row. ``with_guess``: Orion's guess of
+    her answer is stored in the same transaction, so no card says there is a guess when there is none."""
     if not ask.question:
         return None
     refs = [f"curiosity_run:{run_id}", *refs]
@@ -164,6 +167,8 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
             stored = await conn.fetchval(
                 INSERT_SQL, ask_id_for(run_id), ask.question, json.dumps(refs), "withdrawn" if reason else "open",
                 EXPIRES_AFTER_DAYS, ASK_KIND, f"curiosity_run:{run_id}", json.dumps(detail))
+            if stored is not None and reason is None and with_guess and ask.guess:
+                await store_guess(conn, ask_id_for(run_id), ask)
     if stored is None:
         return None
     logger.info("curiosity_ask_juniper run=%s asked=%s reason=%s known_by=%s", run_id, reason is None, reason or "-",

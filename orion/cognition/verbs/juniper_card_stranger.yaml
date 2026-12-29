@@ -1,0 +1,41 @@
+name: juniper_card_stranger
+label: A stranger's guess of an answer
+description: >
+  Orion asked Juniper a question on a card and wrote down what they think she will say. This verb asks the same model for a
+  guess in the same form, from the card's words alone. Orion's Hub sends the whole prompt as the user message
+  (options.caller_messages_verbatim), so nothing is added to it: no identity block, no recall, nothing about her.
+  The prompt is orion/curiosity/ask_juniper.py stranger_prompt, and a test pins its exact text.
+
+category: Generative
+priority: low
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 600000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: juniper_card_stranger.j2
+
+plan:
+  - name: llm_juniper_card_stranger
+    description: One completion of one sentence. The message comes from orion/curiosity/ask_juniper.py.
+    order: 0
+    prompt_template: juniper_card_stranger.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+# At most one a day, for a card that waits up to a week.
+physiology:
+  tier: 1
+  family: curiosity.supervisor
+  lanes: [agent, agent-gpu2, agent-deep]
+  deferrable_window_s: 21600

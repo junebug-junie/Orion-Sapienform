@@ -329,6 +329,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
     "control_pairs": ("services/orion-dream/app/cycle.py:run_cycle_once",),
     "design_switchback": ("services/orion-prediction/app/effects.py:Effects.design_experiment",),
     "draw_answer_arm": ("services/orion-mind/app/replica_loop.py:ReplicaRuntime._deliver",),
+    "draw_side": ("services/orion-hub/scripts/juniper_guess.py:ask_the_stranger",),
     "draw_arm": ("services/orion-durable-runs/app/attention_win_offers.py:AttentionWinOffers.__init__",
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._question_arm",
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._regulate"),

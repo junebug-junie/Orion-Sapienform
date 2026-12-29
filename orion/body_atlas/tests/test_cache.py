@@ -468,3 +468,38 @@ def test_a_confirmation_outranks_the_rules_candidate_for_the_same_job():
         "roles": [RoleEvidenceV1(**row, rule="R-census-reader", strength="candidate")],
         "confirmed": [RoleEvidenceV1(**row, rule="confirmed", strength="confirmed")]})
     assert [r.strength for r in C.strip_capacities(reading).roles] == ["confirmed"]
+
+
+# --- the code review of 2026-12-29 ----------------------------------------------------------------
+
+@pytest.mark.parametrize("ledger", ["organ_names.jsonl", "capacities.jsonl", "capacity_claims.jsonl", "portrait.jsonl"])
+def test_one_torn_line_in_a_word_ledger_does_not_stop_the_publish(tmp_path: Path, ledger: str):
+    self_dir = _word_ledgers(tmp_path)
+    with (self_dir / ledger).open("ab") as fh:
+        fh.write(b'{"name": "\xe2\x80')  # a write cut in the middle of a character
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    got = C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, include_words=True)
+    assert target.exists() and got.words.ledgers_status == "partial" and ledger in got.words.ledgers_detail
+    if ledger.startswith("capac"):  # nothing is called STALE for want of its evidence
+        assert got.words.stale == [] and got.words.organ_names and got.capacities.ledgers_read is False
+
+
+def test_an_unreadable_confirmations_file_never_publishes_a_rejected_claim(tmp_path: Path):
+    self_dir = _word_ledgers(tmp_path)
+    (tmp_path / "config" / "body_atlas").mkdir(parents=True)
+    (tmp_path / "config" / "body_atlas" / "vsm_confirmed.yaml").write_text("rejected: [this is: not, a list of: roles")
+    got = C.write_cache(_atlas(), tmp_path / "body_lens" / "atlas_latest.json", self_dir=self_dir, now_root=tmp_path,
+                        include_words=True)
+    assert got.words.organ_names and got.words.capacity_sentences == {} and got.words.stale == []
+    assert "confirmations" in got.words.ledgers_detail
+    assert got.capacities.ledgers_read is False
+    assert {r.strength for r in got.capacities.roles} <= {"rule", "candidate"}
+
+
+def test_a_stale_reason_never_quotes_what_only_the_because_said():
+    atlas = _atlas()
+    part = atlas.parts[0].name
+    said = C._public_reason([f"{part}: dormant, not live", "docs/private/note.md: no such file in the repo",
+                             "docs/said.md: no such file in the repo"], "I rest on docs/said.md.", atlas)
+    assert part in said and "docs/said.md" in said and "private" not in said
+    assert "something its reason cites: no such file in the repo" in said

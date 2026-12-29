@@ -46,6 +46,7 @@ from orion.body_atlas.cache_read import (
     read_cache_why,
 )
 from orion.body_atlas.capacities import (
+    CAP_JOBS,
     CapacityClaimV1,
     CapacityReadingV1,
     CapacityV1,
@@ -144,6 +145,19 @@ def strip_capacities(reading: CapacityReadingV1) -> CachedCapacitiesV1:
     )
 
 
+def _public_reason(failed: list[str], sentence: str, atlas: BodyAtlasV1) -> str:
+    """Why a portrait line went STALE. The check reads the sentence and the ``because`` together, so a failure can quote
+    a token only the ``because`` has. Names of the body are already on the page; anything else is not named."""
+    known = {p.name.lower() for p in atlas.parts} | {o.organ_id for o in atlas.organs} | {"anchor", "cite", *CAP_JOBS}
+    known |= {n.removeprefix("host:") for n in known}
+    out = []
+    for item in failed[:3]:
+        ref, _, why = item.partition(": ")
+        shown = ref.lower() in known or ref.lower() in sentence.lower()
+        out.append(item if shown else f"something its reason cites: {why}")
+    return "; ".join(out)[:200] or "stale"
+
+
 def read_words(
     atlas: BodyAtlasV1,
     self_dir: Path | None,
@@ -174,7 +188,7 @@ def read_words(
         try:
             name_recs, bad_n = load_organ_names(names_file)
             bad_total += bad_n
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"organ_names.jsonl ({type(exc).__name__})")
 
     named_atlas = apply_names(atlas, name_recs) if name_recs else atlas
@@ -183,10 +197,17 @@ def read_words(
     written_at = {oid: since[oid] for oid in organ_names if oid in since}
     organ_named_by = {o.organ_id: o.named_by for o in named_atlas.organs if len(o.members) > 1 and o.name and o.named_by}
 
+    # What a sentence or a claim is checked against. Without it a claim Juniper rejected would read as held and a good
+    # sentence as STALE, so nothing that needs the check is published.
+    vsm = None
+    unchecked = False
     try:
-        vsm = load_confirmed(root) if root.is_dir() else None
-    except ClaimError:
-        vsm = None
+        if not root.is_dir():
+            raise ClaimError(f"{root} is not there")
+        vsm = load_confirmed(root)
+    except (ClaimError, OSError, UnicodeDecodeError) as exc:
+        unchecked = True
+        errors.append(f"Juniper's confirmations ({type(exc).__name__})")
     reading = read_capacities(named_atlas, vsm=vsm)
 
     claim_recs: list[CapacityClaimV1] = []
@@ -203,8 +224,14 @@ def read_words(
             recs, bad_n = load_ledger(path, model)
             dest.extend(recs)
             bad_total += bad_n
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"{path.name} ({type(exc).__name__})")
+            unchecked = unchecked or path != portrait_file  # the portrait is checked against the other two
+    if unchecked:
+        return CachedWordsV1(
+            organ_names=organ_names, organ_named_by=organ_named_by, written_at=written_at, ledgers_status="partial",
+            ledgers_detail=f"only organ names are shown; could not read: {', '.join(errors)}"[:300],
+        ), None
 
     full_reading = attach_ledgers(
         reading, named_atlas, vsm, claim_recs, written_caps,
@@ -234,7 +261,7 @@ def read_words(
             portrait_lines["whole"] = pv.whole.sentence
             written_at["whole"] = pv.whole.at or ""
         if pv.whole.line == "stale":
-            stale.append(CachedStaleV1(id="whole", failed="; ".join(pv.whole.failed[:3])[:200] or "stale"))
+            stale.append(CachedStaleV1(id="whole", failed=_public_reason(pv.whole.failed, pv.whole.sentence or "", atlas)))
         for mv in pv.machines:
             hid = f"host:{mv.name}"
             portrait_status[hid] = mv.line
@@ -242,7 +269,7 @@ def read_words(
                 portrait_lines[hid] = mv.sentence
                 written_at[hid] = mv.at or ""
             if mv.line == "stale":
-                stale.append(CachedStaleV1(id=hid, failed="; ".join(mv.failed[:3])[:200] or "stale"))
+                stale.append(CachedStaleV1(id=hid, failed=_public_reason(mv.failed, mv.sentence or "", atlas)))
 
     status: Literal["read", "partial", "unread"] = "partial" if (bad_total or errors) else "read"
     detail_parts = []

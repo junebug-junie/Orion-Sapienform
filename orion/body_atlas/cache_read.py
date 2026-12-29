@@ -15,6 +15,7 @@ import os
 import re
 import threading
 import typing
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -89,7 +90,8 @@ class CachedStaleV1(BaseModel):
 
 class CachedWordsV1(BaseModel):
     """Patch 4 (PR #5952): Orion's already-checked words for the Body tab — organ names, capacity sentences,
-    portrait lines, and STALE checks. Never holds hop text, field notes, review briefs, or ``because`` reasons."""
+    portrait lines, and STALE checks. Never holds hop text, field notes, review briefs, or ``because`` reasons. A STALE
+    reason may name a part, an organ or a capacity that the reason cited; any other token of it is left out."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -290,7 +292,7 @@ def read_archive_day(cache_path: Path, day: str) -> tuple[BodyLensCacheV1 | None
         got = _validate(gzip.decompress(path.read_bytes()))
     except FileNotFoundError:
         return None, f"no archived atlas for {day}"
-    except (OSError, EOFError, ValueError) as exc:
+    except (OSError, EOFError, ValueError, zlib.error) as exc:
         return None, f"the archive for {day} could not be read ({type(exc).__name__})"
     with _day_lock:  # a few days at most: a page clicks through one or two
         _day_memo[key] = got

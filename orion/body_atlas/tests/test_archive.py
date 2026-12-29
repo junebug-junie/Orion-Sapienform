@@ -193,3 +193,16 @@ def test_a_claim_read_on_one_day_only_is_not_a_new_holder():
     both = build_lens(atlas, spec, capacities=full, past_atlas=atlas,
                       past_capacities=rules.model_copy(update={"ledgers_read": True}))
     assert both.born == ["holds:part:r5|cap:s4"]
+
+
+def test_a_corrupt_day_is_replaced_by_the_next_good_atlas(tmp_path: Path):
+    """The next publish of the day reads the kept file first; a damaged one must not stop it."""
+    target = _write(tmp_path, "2026-12-26", _on("2026-12-26"))
+    day = CR.archive_dir(target) / "2026-12-26.json.gz"
+    raw = bytearray(day.read_bytes())
+    raw[20:60] = b"\xff" * 40  # a good gzip header over damaged data: zlib.error, not OSError
+    day.write_bytes(bytes(raw))
+    assert "could not be read" in CR.read_archive_day(target, "2026-12-26")[1]
+    _write(tmp_path, "2026-12-26", _on("2026-12-26"))
+    assert CR.read_archive_day(target, "2026-12-26")[0] is not None
+    assert C.last_publish(target.parent)["archived_day"] == "2026-12-26"

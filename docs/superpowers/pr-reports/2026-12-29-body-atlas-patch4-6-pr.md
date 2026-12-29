@@ -2,7 +2,7 @@
 
 ## Why this exists
 
-Orion's body map in Hub showed only machine ids, even though Orion has already named their organs and written sentences about what they can do. It also had no past for two of its views, and the program that draws it could not read five of its database sources.
+Orion's body map in Hub showed only machine ids, even though Orion has already named their organs and written sentences about what they can do. It also had no past for two of its views, and the scheduled program that draws it had no login for the database it needs.
 
 ## The broader arc
 
@@ -52,7 +52,11 @@ Review 1/3: Orion approves Patch 6. For Patch 4: "Answer my first six questions 
 
 ## Tests and evals
 
-Filled in below after the review run.
+- Body atlas, dig, partition gate and schema skew: 547 passed.
+- `services/orion-durable-runs/tests/test_body_voyage.py`: 8 passed. Hub Body routes, Inner Sky page and abilities catalog: 32 passed.
+- `node --test` on the two Body page files: 9 passed. `body-voyage-order.test.js` is new; it fails on the version before the fix.
+- Eval `orion/body_atlas/evals/run_lens_eval.py`: PASS, 4 of 4 mutations caught. Env template parity: PASS.
+- The real page in Chromium, on today's real atlas and ledgers copied to a temporary folder: all 8 frames and the 5 time views, 0 page errors. Firefox and WebKit could not run here (no WebGL, no launch): UNVERIFIED.
 
 ## Env and config
 
@@ -75,11 +79,21 @@ scripts/rebuild_services_from_git_diff.sh --services orion-durable-runs orion-ha
 
 ## Review findings fixed
 
-Filled in after the review run.
+Independent review by a subagent, 2026-12-29. Five findings, each fixed with a regression test:
+
+- **Every Time view crashed in the browser.** `renderFrame8` read a value above its declaration, so the organ and part history that works today would have stopped drawing. The earlier "0 page errors" run did not open those views.
+  - Fix: declared first. Evidence: the new order test fails on the old file; Chromium draws all time views.
+- **One torn line in a word ledger stopped every publish.** Fix: that ledger is skipped and the status says `partial`.
+- **An unreadable confirmations file would publish a claim Juniper rejected as held.** Fix: only organ names are published until it reads.
+- **A STALE reason could quote a file named only in Orion's private reason.** Fix: only names of the body, or words from the shown sentence, are quoted.
+- **A damaged archive day stopped later publishes that day.** Fix: it reads as unreadable and the next good atlas replaces it.
+
+An earlier review, before the pull request was opened, found five more; all were fixed in the first commit.
 
 ## Risks / concerns
 
 - **A third copy of the `orion_readonly` password** (issue #3634). A password change that misses this file makes the atlas print UNREAD; it does not stop the service.
 - The parts and organs views in time compare against reminiscence snapshots, which do not record what could be read that day. A change of reader is not flagged there.
+- With `BODY_LENS_CACHE_ENABLED=false` the ticker is off, so `BODY_LENS_INCLUDE_WORDS=false` is not applied. Use `HUB_BODY_TAB_ENABLED=false` to close the page itself.
 - A cache file written by a build with different models is left untouched when a rebuild fails, so the kill switch waits for the first good rebuild in that one case.
 - **UNVERIFIED on the running system:** the container's login to Postgres, the archive filling day by day, and the page in Firefox and Safari.

@@ -2104,6 +2104,8 @@ if (pane) {
       : allTimeline.filter((t) => (t.date || '') >= cutover && t.id_space !== 'member_hash');
     const visibleTimeline = timeline.length ? timeline : allTimeline;
 
+    const isArchiveDiffTime = (item.rung === 'flows' || item.rung === 'capacities')
+      && Boolean(item.wired && (item.wired.born || item.wired.gone));
     if (isArchiveDiffTime && item.join_at) {
       const matchIdx = visibleTimeline.findIndex((t) => t.date === String(item.join_at).slice(0, 10) || t.taken_at === item.join_at);
       if (matchIdx >= 0) selectedSnapIdx = matchIdx;
@@ -2113,8 +2115,6 @@ if (pane) {
     }
     const activeSnap = visibleTimeline[selectedSnapIdx] || null;
     const isPartsTime = item.rung === 'parts';
-    const isArchiveDiffTime = (item.rung === 'flows' || item.rung === 'capacities')
-      && Boolean(item.wired && (item.wired.born || item.wired.gone));
     const isListDiffTime = isPartsTime || isArchiveDiffTime;
     const organNode = (item.nodes || []).find((n) => n.kind === 'organ') || null;
     const organId = (organNode && organNode.id) || item.focus_id || null;
@@ -2242,7 +2242,7 @@ if (pane) {
     }
 
     if (isArchiveDiffTime && (item.reader_change || []).length) {
-      timeView.append(el('div', 'bav-time-banner', `Not all of this is the body: ${item.reader_change.length} source(s) were read on only one of these two days. The ids drawer names them.`));
+      timeView.append(el('div', 'bav-time-banner', `Some of this may be the reader, not the body: ${item.reader_change.length} source(s) did not read the same on these two days. The ids drawer names them.`));
     }
 
     // Interactive Multi-Day Timeline Scrubber ending in hollow white NOW marker

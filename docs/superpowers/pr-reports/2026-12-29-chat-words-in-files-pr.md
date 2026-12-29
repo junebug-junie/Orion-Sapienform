@@ -167,7 +167,7 @@ durable-runs, changed files        121 passed
 recall, changed files               93 passed
 analysis scripts, graph draft      731 passed (1 skipped)
 
-After Orion's fourth answer, on this branch, on the final code (c6492fc28f):
+After Orion's fourth answer, on this branch, on the final code (c6492fc28f), and again after merging main at a9c6bc65b5:
 model replay                       134 passed
 privacy, with the census script    264 passed (1 new)
 Prime                             1387 passed

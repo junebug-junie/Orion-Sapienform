@@ -2889,6 +2889,22 @@ async def submit(request: DurableRunRequestV1):
         raise HTTPException(409, str(exc)) from exc
 
 
+@app.post("/memory/episodes/{episode_id}/distill-again", status_code=202)
+async def distill_episode_again(episode_id: str):
+    """By hand, for a conversation whose automatic runs are used up. Refused while MEMORY_EPISODE_WRITER_ENABLED is off."""
+    from app.episode_distill_reconcile import distill_again
+
+    runtime = _admission()
+    if not _settings.memory_episode_writer_enabled:
+        raise HTTPException(409, "MEMORY_EPISODE_WRITER_ENABLED is off")
+    try:
+        return {"run_id": await distill_again(runtime.pool, runtime.submit, _settings, episode_id)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.get("/runs/{run_id}")
 async def run_status(run_id: str):
     try:

@@ -113,7 +113,12 @@ def test_switch_off_and_attention_test_open_never_touch_db():
     res_off = asyncio.run(off.for_prime("t1"))
     assert not res_off.offered and res_off.reason == "switch_off" and pool.queries == []
 
-    both_on = SimpleNamespace(prime_reads_self_enabled=True, understanding_reaches_prime_enabled=True, prime_self_holdback_fraction=0.3)
+    both_on = SimpleNamespace(
+        prime_reads_self_enabled=True,
+        understanding_reaches_prime_enabled=True,
+        understanding_prime_holdback_fraction=0.3,
+        prime_self_holdback_fraction=0.3,
+    )
     res_pic = asyncio.run(PrimeSelfDesk(pool, both_on, test_open=lambda: False, now=lambda: NOW).for_prime("t-pic"))
     assert not res_pic.offered and res_pic.reason == "picture_trial_active" and pool.queries == []
     assert prime_self_active(both_on) is False
@@ -122,6 +127,17 @@ def test_switch_off_and_attention_test_open_never_touch_db():
     res_gated = asyncio.run(gated.for_prime("t2"))
     assert not res_gated.offered and res_gated.reason == "attention_test_open" and pool.queries == []
     assert prime_self_active(OFF) is False
+
+    # Once the picture trial closes (holdback=0), the permanent picture does NOT block step 9d
+    pic_permanent = SimpleNamespace(
+        prime_reads_self_enabled=True,
+        understanding_reaches_prime_enabled=True,
+        understanding_prime_holdback_fraction=0.0,
+        prime_self_holdback_fraction=0.3,
+    )
+    assert prime_self_active(pic_permanent) is True
+    res_ok = asyncio.run(PrimeSelfDesk(pool, pic_permanent, test_open=lambda: False, draw=lambda: 0.9, now=lambda: NOW).for_prime("t-perm"))
+    assert res_ok.offered and res_ok.text is not None
 
 
 def test_story_gate_rejects_pre_story_audit_and_missing_definition():

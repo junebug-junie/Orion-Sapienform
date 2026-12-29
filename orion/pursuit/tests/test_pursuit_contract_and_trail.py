@@ -148,3 +148,15 @@ def test_a_cut_trail_says_so_and_never_ends_inside_a_quote():
 
 def test_an_ending_with_nothing_left_is_told_only():
     assert "told only" in trail_text(pursuit(state="let_go", active_turn_id=None), [moment("opened")], [])
+
+
+def test_second_hand_trail_uses_own_marker_and_not_marked_trail():
+    from orion.pursuit.trail import MARKED_TRAIL, SECOND_HAND_TRAIL, is_second_hand, second_hand_turns
+
+    p = pursuit(active_turn_id=None)
+    end = moment("turn_ended", said_by="code", outside_sources=[], second_hand=["page:notes@1"])
+    assert is_second_hand(end) is True
+    assert second_hand_turns(p, [moment("opened"), end], []) == [1]
+    text = trail_text(p, [moment("opened"), end], [])
+    assert SECOND_HAND_TRAIL.format(p.pursuit_id) in text
+    assert MARKED_TRAIL.format(p.pursuit_id) not in text

@@ -129,7 +129,7 @@ def test_the_skills_named_as_shadowed_are_the_ones_the_world_model_scores():
 
 def test_an_unread_live_page_is_named_and_leaves_no_verdict():
     text = dig.cmd_play(dig.Out("t"), runner=Runner(), get_json=_no_page)
-    assert "UNREAD graded numbers: http://orion-athena-prediction:8132/action-bets/live?expire=false: OSError: connection refused" in text
+    assert "UNREAD graded numbers: http://orion-athena-prediction:8132/action-bets/live?body=retro&expire=false: OSError: connection refused" in text
     assert "the grade is UNREAD" in text and "than the served chance" not in text
     assert "traverse: worked 2372 of 2491 settled tries." in text
 
@@ -261,7 +261,7 @@ def test_the_live_fetch_asks_the_page_not_to_expire_bets():
         return _page()
 
     dig.cmd_play(dig.Out("t"), runner=Runner(), get_json=get)
-    assert seen == ["http://orion-athena-prediction:8132/action-bets/live?expire=false"]
+    assert seen == ["http://orion-athena-prediction:8132/action-bets/live?body=retro&expire=false"]
 
 
 def test_brief_names_play():

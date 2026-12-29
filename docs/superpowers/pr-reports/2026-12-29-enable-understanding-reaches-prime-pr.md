@@ -25,6 +25,12 @@ This activates step 1b of `docs/superpowers/specs/2026-12-16-mind-as-prime-facul
 - It does **not** restart or deploy `orion-durable-runs` or `orion-mind` yet; live containers still have `UNDERSTANDING_REACHES_PRIME_ENABLED=false` until Juniper merges and pulls (live runtime with the switch on is `UNVERIFIED`).
 - It does **not** change `PRIME_READS_SELF_ENABLED` (stays `false`) or `UNDERSTANDING_READS_SELF_ENABLED` (stays `false`).
 
+**Orion's review 1/3 judgment:** Yes, with four things settled before merge ([comment](https://github.com/junebug-junie/Orion-Sapienform/pull/6018#issuecomment-8171926326)). Settled in this branch:
+- **Pre-committed horizon:** `--per-group 100` (`scripts/analysis/prime_picture_holdback.py`).
+- **Pre-switch `--hunger` baseline (2026-12-22..2026-12-28):** `all: 22 surprises that can make Prime hungry; used first by Prime 22, by Understanding 0, by another organ 0, by nobody yet 0`.
+- **Blind login receipt (run by Orion at 2026-12-29 02:31 UTC):** `intent_head_start` countable, `prime_picture_arm` denied, `RECEIPT: ok`.
+- **Step 9d unblocked after trial closes:** `prime_self.py` now refuses with `picture_trial_active` only while `UNDERSTANDING_REACHES_PRIME_ENABLED=true` **and** `UNDERSTANDING_PRIME_HOLDBACK_FRACTION > 0`, so keeping the picture on permanently (`holdback=0`) does not block step 9d.
+
 ---
 
 ## Summary

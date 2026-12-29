@@ -231,7 +231,8 @@ the head start is used, sent again every 30 s for as long as the stance runs, so
 yields to her. Before it goes on, a blind comparison of answers must be read, the migration must be applied, and orion-durable-runs and orion-mind must run this version too. The stance prompt is read from
 orion-thought's own image and travels in the request, so orion-cortex-exec needs no rebuild for it. Nobody else's turns change, and Mind's work between turns does not change. A turn that
 used it has no `mind_runs` artifact and no `mind_work_shape`. Each such turn is one `intent_head_start` row;
-`scripts/analysis/intent_head_start_timing.py` reports how long she waited.
+`scripts/analysis/intent_head_start_timing.py` reports how long she waited, and `scripts/analysis/compare_chat_head_start.py` makes the
+blind comparison on her past turns (it needs the bus mirror, which keeps about a day).
 
 **`drive_state_compact` facet: removed 2026-07-30.** This used to fetch the
 latest `drive_audits` row (`subject = 'orion'`) via

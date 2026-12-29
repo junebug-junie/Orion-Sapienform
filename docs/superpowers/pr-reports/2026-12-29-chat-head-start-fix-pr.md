@@ -26,12 +26,13 @@ Nothing on the running system while the switch is off. Once it is on, Juniper's 
 - It does not make chat fast. The likely saving is about half a minute at the median: Mind takes 47 s, but 12 s of other preparation runs beside it and stays. That is an estimate from 60 turns of all callers on 2026-12-29, not from Juniper's own turns. The middle time to a finished reply is 7 minutes.
 - It does not touch Fluid's short turns, other people's turns, or Mind's work between turns.
 - **It does not turn the switch on.** The order matters: this fix has to be live first, because the running code still drops the picture.
-- It does not show that answers stay as good. That blind comparison is not built or run yet, and it comes before the switch goes on.
+- It does not show that answers stay as good. The blind comparison is built here (`scripts/analysis/compare_chat_head_start.py`), and it has to be read before the switch goes on. It compares the plan Orion makes for a reply, not the whole reply.
 
 ## Summary
 
 - `build_stance_react_plan_request` in orion-thought now passes `head_start` on.
 - A new test runs the real builder and renders the template that travels in the request, with only the client faked.
+- `scripts/analysis/compare_chat_head_start.py` asks one local model about 13 real past turns: as sent, as sent again, and with the head start. A blind judge picks in both orders, and a planted wrong answer checks the judge.
 - `INTENT_HEAD_START_ENABLED` stays `false`. README and `.env_example` now name the comparison as a condition.
 
 ## Outcome moved
@@ -52,6 +53,8 @@ orion-thought only.
 - `services/orion-thought/.env_example`, `README.md`: what comes before the switch
 - `services/orion-thought/tests/test_intent_head_start.py`: the test for the fault
 
+- `scripts/analysis/compare_chat_head_start.py` and its test: the blind comparison
+
 ## Schema / bus / API changes
 
 None.
@@ -66,12 +69,14 @@ No key or value changes. The comment above the switch in `.env_example` changed.
 orion-thought, whole suite: 757 passed, 36 skipped in 40.07s
 tests/test_intent_head_start.py: 32 passed
 the same file without the one-line fix: 1 failed (KeyError: 'intent_head_start'), 31 passed
+scripts/analysis/tests/test_compare_chat_head_start.py: 12 passed
 ```
 
 ## Evals run
 
 ```text
-Blind comparison of answers with and without the head start: NOT RUN
+Blind comparison, 13 turns, 2 rounds: prompts saved, run started 2026-12-29 08:50Z, waiting for a free GPU seat. NOT READ YET.
+Its files hold conversation and stay off GitHub.
 ```
 
 ## Docker/build/smoke checks

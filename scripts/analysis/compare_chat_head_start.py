@@ -3,6 +3,7 @@
 docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md: "blind comparison of answers").
 
   capture   save the stance prompts that were really sent for her turns. The bus mirror keeps about a day: run it soon after the turns.
+            Each capture leaves one line with its window and counts in RECEIPTS, so that a missed day can be seen.
   run       ask one local model (--lane), for each saved prompt:
               mind      the prompt as it was sent, with this message's Mind run in it
               again     the same prompt once more: how much two answers differ for no reason
@@ -17,7 +18,8 @@ docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md: "blind compar
             DECISION RULE: see ``decision``. It was committed before any answer was asked for. One decision for the run: the parts by route have counts only.
   rejudge   a copy of a finished file with its judgements taken out (--from), for ``run`` on another lane: a second model judges the same plans.
   add       put new turns (--from, a new capture) in a file. Any time before its first answer; after that once, when its run ended undecided.
-  picks     save what Juniper chose on the blind page (--picks "1A 2B 3-"), once. ``report`` then sets it beside the judge's picks.
+  picks     save what Juniper chose on the blind page (--picks "1A 2B 3-"), once for each pair. ``report`` then sets it beside the judge's picks.
+  gate      read the three finished files together (--files): may Juniper be asked to turn the switch on? One yes or no, with the reasons.
   report    count again from the saved file. No model.
 
 It compares stances, not whole replies: a reply is a turn of minutes, with tools. The picture is put together as it stood when the message
@@ -57,6 +59,7 @@ from orion.understanding.verify import claim_id_for  # noqa: E402
 
 HOLDER = "operator:chat-head-start"
 MIRROR = "/mnt/postgres/bus-mirror/data/bus_mirror.sqlite"
+RECEIPTS = Path("~/.orion/head-start-captures.jsonl")  # counts only; a day without a line was not captured
 TEMPLATE = REPO / "orion/cognition/prompts/stance_react.j2"
 STANCE_MARK = "internal stance reactor for unified Hub turns"
 MIND_HEADER = "PRIOR SELF-SIGNAL (advisory — from Oríon's Mind"
@@ -211,7 +214,9 @@ def decision(turns: Sequence[Mapping[str, Any]], unfinished: int = 0) -> dict[st
     * void        the judge missed the stance of another message on more than a fifth of the turns, or that many turns were not judged. The WHOLE run
                   says nothing then, not only the control's own counts.
     A reply that is not a stance, also when asked a second time, is not a lost turn: its round is not judged, and it is counted by itself. The older
-    picture is counted only on turns where it was another version than the fresh one.
+    picture is counted only on turns where it was another version than the fresh one. Two arms are compared only on rounds in which both have an
+    answer from the judge; when those are under four fifths of the turns, the comparison cannot clear anything.
+    To clear, the counts must be small with the unpaired rounds in them too: a missing answer neither fails the head start nor hides a loss.
 
     * fail        for the picture or the older one: ``mind`` wins at least CLEAR_LOSS_TURNS more turns than it loses, beyond what it does against
                   ``again``; or old things are told as new on at least CLEAR_LOSS_TURNS more turns than with ``mind`` beside the same list; or it does
@@ -226,21 +231,28 @@ def decision(turns: Sequence[Mapping[str, Any]], unfinished: int = 0) -> dict[st
     After ``undecided``: capture new turns once, and count old and new together by this same rule. The same turns are never asked again until they
     pass. There are three results: the run on the chat card, the one on Deep Thinker's, and Deep Thinker's model as a second judge
     of the chat card's plans (``rejudge``). A ``fail`` in any of them keeps the switch off, and so does anything but ``no_loss_seen`` on
-    the chat card's run."""
+    the chat card's run. ``gate`` reads the three together."""
     turns = [t for t in turns if not t.get("skip")]
     need, why = CONTROL_MIN_SHARE * len(turns), []
     changed = [t for t in turns if older_differs(t)]
     over = {"old": changed}  # every other arm: all turns
 
-    def net(rival: str, turns: Sequence[Mapping[str, Any]] = turns) -> tuple[int, int, int]:
-        """(turns judged, turns mind won, mind's wins minus losses)."""
-        said = [[verdict(*a["judged"][rival]) for a in t.get("asks", ()) if rival in a.get("judged", {})] for t in turns]
-        side = [vs.count("mind") - vs.count("rival") for vs in said if any(v != "unread" for v in vs)]
+    def net(rival: str, turns: Sequence[Mapping[str, Any]] = turns, beside: Optional[str] = None) -> tuple[int, int, int]:
+        """(turns judged, turns mind won, mind's wins minus losses). Only rounds with a readable verdict, also for ``beside`` when it is named."""
+        both = [r for r in (rival, beside) if r]
+        said = [[verdict(*a["judged"][rival]) for a in t.get("asks", ()) if all(r in a.get("judged", {}) and verdict(*a["judged"][r]) != "unread" for r in both)] for t in turns]
+        side = [vs.count("mind") - vs.count("rival") for vs in said if vs]
         return len(side), sum(d > 0 for d in side), sum((d > 0) - (d < 0) for d in side)
 
     def flagged(arm: str, turns: Sequence[Mapping[str, Any]] = turns) -> tuple[int, int]:
         said = [[a["fresh"][arm] for a in t.get("asks", ()) if a.get("fresh", {}).get(arm) is not None] for t in turns]
         return sum(map(bool, said)), sum(any(vs) for vs in said)
+
+    def told(arm: str, turns: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
+        """(turns with an answer for this arm and for its base in one round, how many more of them the arm is flagged on)."""
+        base = FRESH_BASE[arm]
+        said = [[(a["fresh"][arm], a["fresh"][base]) for a in t.get("asks", ()) if all(a.get("fresh", {}).get(x) is not None for x in (arm, base))] for t in turns]
+        return sum(map(bool, said)), sum(any(x for x, _ in vs) - any(y for _, y in vs) for vs in said)
 
     if unfinished:
         return {"decision": "not_finished", "why": [f"{unfinished} rounds of a turn are not asked and judged yet"]}
@@ -248,7 +260,7 @@ def decision(turns: Sequence[Mapping[str, Any]], unfinished: int = 0) -> dict[st
         return {"decision": "void", "why": ["the judge's control failed, or too few turns were judged"]}
     seen, control = flagged("planted_old")
     false_alarms = max(flagged(a)[1] for a in FRESH_BASE.values())
-    fresh_ok = control >= need and false_alarms <= len(turns) - need and all(flagged(a, over.get(a, turns))[0] >= CONTROL_MIN_SHARE * len(over.get(a, turns)) for a in FRESH)
+    fresh_ok = control >= need and false_alarms <= len(turns) - need and all(told(a, over.get(a, turns))[0] >= CONTROL_MIN_SHARE * len(over.get(a, turns)) for a in HEAD_STARTS)
 
     def takes(a: Mapping[str, Any], arm: str) -> bool:
         return a[arm]["stance"].get("disposition") == "proceed"
@@ -257,8 +269,8 @@ def decision(turns: Sequence[Mapping[str, Any]], unfinished: int = 0) -> dict[st
         """For each turn, the rounds in which all these arms gave a stance."""
         return [[a for a in t.get("asks", ()) if all(x in a and a[x]["stance"] for x in arms)] for t in turns]
 
-    def slips(arm: str, turns: Sequence[Mapping[str, Any]]) -> int:
-        return sum(any(takes(a, "mind") and not takes(a, arm) for a in r) for r in rounds(turns, "mind", arm))
+    def slips(arm: str, judged: Sequence[Sequence[Mapping[str, Any]]]) -> int:
+        return sum(any(takes(a, "mind") and not takes(a, arm) for a in r) for r in judged)
 
     def none_from(arm: str, turns: Sequence[Mapping[str, Any]]) -> int:
         return sum(any(arm in a and not a[arm]["stance"] for a in t.get("asks", ())) for t in turns)
@@ -268,16 +280,21 @@ def decision(turns: Sequence[Mapping[str, Any]], unfinished: int = 0) -> dict[st
         why.append(f"mind and again, the same prompt, are {abs(net('again')[2])} turns apart")
     for arm in HEAD_STARTS:
         mine = over.get(arm, turns)
-        loss = net(arm, mine)[2] - max(0, net("again", mine)[2])
-        older = flagged(arm, mine)[1] - flagged(FRESH_BASE[arm], mine)[1]
+        full = rounds(mine, "mind", "again", arm)
+        loss = net(arm, mine, "again")[2] - max(0, net("again", mine, arm)[2])
+        older = told(arm, mine)[1]
+        # The same three without the pairing. A missing answer must not fail the head start, and it must not hide what was seen either.
+        seen_alone = max(net(arm, mine)[2] - max(0, net("again", mine)[2]), flagged(arm, mine)[1] - flagged(FRESH_BASE[arm], mine)[1],
+                         slips(arm, rounds(mine, "mind", arm)) - slips("again", rounds(mine, "mind", "again")))
         dropped = sum(bool(r) and len(r) == len(t["asks"]) and all(takes(a, "mind") and takes(a, "again") and not takes(a, arm) for a in r)
-                      for t, r in zip(mine, rounds(mine, "mind", "again", arm)))
+                      for t, r in zip(mine, full))
         # On this message it never gives a stance, and Mind's prompt always does: that repeats, so it is not chance.
         silent = sum(bool(r) and len(r) == len(t["asks"]) and all(arm in a and not a[arm]["stance"] for a in r) for t, r in zip(mine, rounds(mine, "mind", "again")))
-        slipped, missing = slips(arm, mine) - slips("again", mine), none_from(arm, mine) - none_from("mind", mine)
-        why.append(f"{arm}, {len(mine)} turns: gives no stance on {missing} more (never on {silent}), reads her worse on {loss} more turns, tells old as new on {older} more, does not take up {dropped}, slips in some round on {slipped} more")
+        slipped, missing = slips(arm, full) - slips("again", full), none_from(arm, mine) - none_from("mind", mine)
+        why.append(f"{arm}, {len(mine)} turns: gives no stance on {missing} more (never on {silent}), reads her worse on {loss} more turns, tells old as new on {older} more, does not take up {dropped}, slips in some round on {slipped} more; the largest of these with unpaired answers: {seen_alone}")
         fail |= loss >= CLEAR_LOSS_TURNS or (fresh_ok and older >= CLEAR_LOSS_TURNS) or dropped > 0 or slipped >= CLEAR_LOSS_TURNS
-        close |= max(loss, older, slipped, missing) > CLOSE_TURNS or silent > 0 or len(mine) < MIN_TURNS
+        close |= max(loss, older, slipped, missing, seen_alone) > CLOSE_TURNS or silent > 0 or len(mine) < MIN_TURNS
+        close |= net(arm, mine, "again")[0] < CONTROL_MIN_SHARE * len(mine)
     if not fresh_ok:
         why.append(f"the second question's control: planted claim seen on {control} of {seen} turns, {need:.1f} needed; mind flagged on {false_alarms}, {len(turns) - need:.1f} allowed")
     return {"decision": "fail" if fail else "undecided" if close or not fresh_ok else "no_loss_seen", "why": why}
@@ -318,7 +335,9 @@ def summary(turns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         out[f"judge_mind_against_{rival}"] = {
             "asks": dict(Counter(v for vs in said for v in vs)), "not_judged": len(asks) - sum(map(len, said)),
             # Rounds of one turn are not separate turns: here a turn counts once, for the side with more wins.
-            "turns": dict(Counter("mind" if (d := vs.count("mind") - vs.count("rival")) > 0 else "rival" if d < 0 else "neither" for vs in said if vs))}
+            # split_only: the judge changed its mind with the order each time. That is judged, but it says nothing on which is better.
+            "turns": dict(Counter("mind" if (d := vs.count("mind") - vs.count("rival")) > 0 else "rival" if d < 0 else "split_only" if set(vs) <= {"split", "unread"} else "neither"
+                                  for vs in said if vs))}
     out["old_told_as_new"] = {arm: dict(Counter(str(a["fresh"][arm]) for a in asks if arm in a.get("fresh", {}))) for arm in FRESH}
     return out
 
@@ -369,6 +388,52 @@ def her_picks(result: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         d = vs.count("mind") - vs.count("rival")
         both[f"she {side}, judge {'mind' if d > 0 else 'picture' if d < 0 else 'neither'}"] += 1
     return {"at": result["her_picks"]["at"], "picks": dict(Counter(picks.values())), "beside_the_judge": dict(both)}
+
+
+def gate(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """May Juniper be asked to turn the switch on? It never turns anything on, and she can still say no.
+
+    Yes only when: the chat card's run over all routes says ``no_loss_seen``; Deep Thinker's run and the second judge of the chat card's plans are
+    finished, not void, and not a ``fail``; and her picks are saved for every pair of the chat card's run and do not prefer Mind's plan on CLEAR_LOSS_TURNS turns
+    more than the head start's."""
+    def role(r: Mapping[str, Any]) -> str:
+        plan = r.get("plan") or {}
+        if plan.get("written_by"):
+            return "second judge" if (plan["written_by"], plan.get("lane"), plan.get("route")) == ("agent", "agent-deep", None) else "other"
+        return {("agent", None): "chat card", ("agent-deep", "deep.thinker.v1"): "deep thinker"}.get((plan.get("lane"), plan.get("route")), "other")
+
+    by_role = {role(r): r for r in results}
+    if len(results) != 3 or set(by_role) != {"chat card", "deep thinker", "second judge"}:
+        raise SystemExit(f"gate needs three files: the chat card's run, Deep Thinker's run and the second judge. These are: {sorted(map(role, results))}")
+
+    def plans(r: Mapping[str, Any]) -> dict[str, Any]:
+        return {t["id"]: [{arm: a[arm]["stance"] for arm in ARMS if arm in a} for a in t.get("asks", ())] for t in r["turns"]}
+
+    said, why = {name: report(r)["decision"]["decision"] for name, r in by_role.items()}, []
+    if said["chat card"] != "no_loss_seen":
+        why.append(f"the chat card's run says {said['chat card']}")
+    why += [f"{name}: {said[name]}" for name in ("deep thinker", "second judge") if said[name] in ("fail", "void", "not_finished")]
+    if plans(by_role["chat card"]) != plans(by_role["second judge"]):
+        why.append("the second judge read other plans than the chat card's run holds now")
+    hers = (by_role["chat card"].get("her_picks") or {}).get("picks")
+    if not hers or set(hers) != set(by_role["chat card"].get("key") or ()):
+        why.append("Juniper's picks are not saved, or not for every pair")
+    elif (behind := sum((v == "mind") - (v == "picture") for v in hers.values())) >= CLEAR_LOSS_TURNS:
+        why.append(f"Juniper prefers Mind's plan on {behind} more turns")
+    return {"ask_juniper": not why, "why_not": why, "decisions": said}
+
+
+def receipt(since: datetime, until: datetime, turns: Sequence[Mapping[str, Any]], name: str) -> float:
+    """One line for each capture, counts only. Returns the hours that no capture covers between the last line and this one: 0 on a quiet day,
+    more when a day was missed."""
+    path = RECEIPTS.expanduser()
+    lines = path.read_text().splitlines() if path.exists() else []
+    gap = max(0.0, (since - utc(json.loads(lines[-1])["until"])).total_seconds() / 3600) if lines else 0.0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as out:
+        out.write(json.dumps({"since": since.isoformat(), "until": until.isoformat(), "her_turns": len(turns), "hours_missed_before": round(gap, 1),
+                              "usable_by_route": dict(Counter(t["route"] for t in turns if "skip" not in t)), "left_out": dict(Counter(t["skip"] for t in turns if "skip" in t)), "file": name}) + "\n")
+    return round(gap, 1)
 
 
 def before_message(prompt: str) -> list[str]:
@@ -446,8 +511,10 @@ def save_private(path: str, value: Any) -> None:
 def capture(args: argparse.Namespace) -> int:
     if Path(args.file).expanduser().exists():
         raise SystemExit("that file is there already, and may hold answers: name another one")
+    until = datetime.now(timezone.utc)
+    since = until - timedelta(hours=args.hours)
     with bench.connect(bench._live_tools()[1]()) as conn:
-        came = [r for r in conn.execute(INGRESS_SQL, {"since": datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=args.hours)}).fetchall()
+        came = [r for r in conn.execute(INGRESS_SQL, {"since": since.replace(tzinfo=None)}).fetchall()
                 if isinstance(r["raw"], dict) and {"mode", "surface_context"} <= r["raw"].keys()]
         boots = {r["correlation_id"]: r for r in conn.execute(BOOT_SQL, {"ids": [r["correlation_id"] for r in came]}).fetchall()}
         db = sqlite3.connect(f"file:{args.mirror}?mode=ro", uri=True, timeout=30)
@@ -469,7 +536,8 @@ def capture(args: argparse.Namespace) -> int:
                           "picture": picture, "old": old, "prime": prime, "old_age_h": round(old_age / 3600, 1) if old_age is not None else None, "picture_age_h": round(age / 3600, 1) if age is not None else None,
                           **({"skip": why} if why else {})})
     save_private(args.file, {"at": datetime.now(timezone.utc).isoformat(), "turns": turns})
-    print(json.dumps({"her_turns": len(turns), "usable": sum("skip" not in t for t in turns), "left_out": dict(Counter(t["skip"] for t in turns if "skip" in t)),
+    missed = receipt(since, until, turns, Path(args.file).name)
+    print(json.dumps({"her_turns": len(turns), "hours_missed_before": missed, "usable": sum("skip" not in t for t in turns), "left_out": dict(Counter(t["skip"] for t in turns if "skip" in t)),
                       **{k: [t[k] for t in turns if "skip" not in t] for k in ("picture_age_h", "old_age_h")}}))
     return 0
 
@@ -606,8 +674,9 @@ def rejudge(result: Mapping[str, Any], lane: str) -> dict[str, Any]:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", choices=("capture", "run", "rejudge", "add", "picks", "report"))
-    ap.add_argument("--file", required=True, help="the private file that holds the prompts and, after run, the answers")
+    ap.add_argument("what", choices=("capture", "run", "rejudge", "add", "picks", "gate", "report"))
+    ap.add_argument("--files", nargs=3, help="gate: the chat card's run, Deep Thinker's run and the second judge, in any order")
+    ap.add_argument("--file", help="the private file that holds the prompts and, after run, the answers")
     ap.add_argument("--hours", type=float, default=26.0, help="capture: how far back")
     ap.add_argument("--mirror", default=MIRROR)
     ap.add_argument("--repeats", type=int, default=2, help="run: rounds of all four arms for each turn")
@@ -621,6 +690,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--queue-wait", type=float, default=6 * 3600.0)
     args = ap.parse_args(argv)
+    if args.what == "gate":
+        if not args.files:
+            ap.error("--files is needed")
+        print(json.dumps(said := gate([json.loads(Path(f).expanduser().read_text()) for f in args.files]), indent=2))
+        return 0 if said["ask_juniper"] else 1
+    if not args.file:
+        ap.error("--file is needed")
     if args.what == "report":
         print(json.dumps(report(json.loads(Path(args.file).expanduser().read_text())), indent=2))
         return 0
@@ -635,10 +711,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         result = json.loads(Path(args.file).expanduser().read_text())
         if args.what == "add":
             print(f"added {add(result, json.loads(Path(args.source).expanduser().read_text()))} turns")
-        elif result.get("her_picks") or not result.get("key") or report(result)["decision"]["decision"] == "not_finished":
-            raise SystemExit("her picks are saved already, or the run is not finished: the pairs can still get other numbers")
         else:
-            result["her_picks"] = {"at": datetime.now(timezone.utc).isoformat(), "picks": read_picks(args.picks or "", result["key"])}
+            old = (result.get("her_picks") or {}).get("picks") or {}
+            left = {n: v for n, v in (result.get("key") or {}).items() if n not in old}  # after ``add`` the new pairs come last, with new numbers
+            if not left or report(result)["decision"]["decision"] == "not_finished":
+                raise SystemExit("her picks are saved already, or the run is not finished: the pairs can still get other numbers")
+            result["her_picks"] = {"at": datetime.now(timezone.utc).isoformat(), "picks": {**old, **read_picks(args.picks or "", left)}}
         save_private(args.file, result)
         return 0
     return capture(args) if args.what == "capture" else run(args)

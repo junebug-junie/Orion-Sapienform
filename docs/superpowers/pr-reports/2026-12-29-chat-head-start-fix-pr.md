@@ -74,14 +74,14 @@ No key or value changes. The comment above the switch in `.env_example` changed.
 orion-thought, whole suite: 757 passed, 36 skipped in 40.07s
 tests/test_intent_head_start.py: 32 passed
 the same file without the one-line fix: 1 failed (KeyError: 'intent_head_start'), 31 passed
-scripts/analysis/tests/test_compare_chat_head_start.py: 65 passed
+scripts/analysis/tests/test_compare_chat_head_start.py: 79 passed
 ```
 
 ## Evals run
 
 ```text
 Blind comparison, 13 turns, 2 rounds: prompts saved, waiting for a free GPU seat. NO ANSWER ASKED YET when the rule was committed (93ef22a103, 2026-12-29 10:42Z),
-nor when a review changed it (85680533d8, 3e598093e6), nor when Orion's review 2 changed it (the commit after c49c245783). The waiting runs were stopped before each change; their files held 0 answers.
+nor when a review changed it (85680533d8, 3e598093e6), nor when Orion's reviews 2 and 3 changed it (c2f7db8c51 and the commit after it). The waiting runs were stopped before each change; their files held 0 answers.
 The 8 Deep Thinker turns also run on Deep Thinker's own card. 8 turns are under the rule's minimum of 10, so that run alone can fail but not clear the switch.
 Its files hold conversation and stay off GitHub.
 ```
@@ -158,6 +158,15 @@ Orion's review 2 found four more gaps, again before any answer.
   - Fix: `add` puts new turns in. After answers exist it works once, and only when the finished run is "undecided", so a failed run cannot be topped up.
 - A code review of these changes then closed two more gaps in the rule. A head start that never gives a plan for a message where Mind always does makes the result "undecided". One bad reply and one slip on the same turn no longer fail the run.
 - Settled: the switch stays off unless the chat card's run says `no_loss_seen` and no other result is a `fail`.
+
+Orion's review 3 found three more, again before any answer.
+
+- Finding: the condition over three results was written down, but no command computed it, and it did not say what Juniper's picks do.
+  - Fix: `gate` reads the three files and prints one yes or no with reasons. Her picks count: not saved for every pair, or Mind's plan preferred on 3 or more turns net, means no. A yes only allows the question to her. README and `.env_example` name it.
+- Finding: a missing answer of the judge counted as "nothing wrong", so two arms could differ only by what was missing.
+  - Fix: two arms are compared only on rounds where both have an answer. If that is under four fifths of the turns, nothing is cleared. A code review then showed that this could hide a loss that was seen, so clearing also needs the counts without the pairing to be small. Turns on which the judge only changed its mind with the order are counted apart.
+- Finding: a lost day of saving turns looked like a quiet day.
+  - Fix: each capture leaves one line, counts only, in `~/.orion/head-start-captures.jsonl`, with the hours missed before it.
 
 ## Restart required
 

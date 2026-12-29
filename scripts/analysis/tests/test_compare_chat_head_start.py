@@ -334,9 +334,95 @@ def test_her_picks_are_saved_once_and_set_beside_the_judges(ran, tmp_path, capsy
     assert c.main(["picks", "--file", path, "--picks", "1A 2b 3- 4A"]) == 0
     out = c.report(json.loads((tmp_path / "x.json").read_text()))["her_picks"]
     assert sum(out["picks"].values()) == 4 and out["picks"]["neither"] == 1 and sum(out["beside_the_judge"].values()) == 4
+    grown = json.loads((tmp_path / "x.json").read_text())
+    grown["key"]["5"] = "A=mind B=picture turn=c0"
+    (tmp_path / "x.json").write_text(json.dumps(grown))
+    assert c.main(["picks", "--file", path, "--picks", "5B"]) == 0  # after new turns, only the new pair
+    assert json.loads((tmp_path / "x.json").read_text())["her_picks"]["picks"]["5"] == "picture"
     assert c.read_picks("1A", {"1": "A=picture B=mind turn=c1"}) == {"1": "picture"}
     with pytest.raises(SystemExit):
         c.main(["picks", "--file", path, "--picks", "1A 2B 3- 4A"])
+
+
+def three(picks, *, main={}, deep={}, second={}):
+    def run_of(plan, odd):
+        turns = [{**turn(i, **odd), "id": str(i), "route": "deep.thinker.v1"} for i in range(13)]
+        for t in turns:
+            t["asks"][0]["done"] = True
+        return {"plan": {"repeats": 1, "route": None, **plan}, "turns": turns}
+    hers = {"her_picks": {"at": "now", "picks": picks}, "key": {n: f"A=mind B=picture turn={n}" for n in picks}} if picks else {}
+    return [{**run_of({"lane": "agent"}, main), **hers}, run_of({"lane": "agent-deep", "route": "deep.thinker.v1"}, deep), run_of({"lane": "agent-deep", "written_by": "agent"}, second)]
+
+
+GOOD = {"1": "picture", "2": "neither", "3": "mind"}
+
+
+@pytest.mark.parametrize("files, why", [
+    (three(GOOD), None),
+    (three(GOOD, deep={"told": True, "alarm": True}), None),  # undecided on Deep Thinker's card does not block
+    (three(GOOD, main={"alarm": True}), "chat card's run says undecided"),
+    (three(GOOD, deep={"picture": LOST}), "deep thinker: fail"), (three(GOOD, second={"picture": LOST}), "second judge: fail"),
+    (three(GOOD, second={"plant": ("same", "same")}), "second judge: void"),
+    (three(None), "not saved"), ([{**three(GOOD)[0], "key": {**three(GOOD)[0]["key"], "4": "A=mind B=picture turn=4"}}, *three(GOOD)[1:]], "every pair"), (three({"1": "mind", "2": "mind", "3": "mind"}), "Juniper prefers"),
+    (three(GOOD, second={"stance": {**STANCE, "tone": "dry"}}), "other plans"),
+])
+def test_the_three_results_and_her_picks_are_one_yes_or_no(files, why):
+    out = c.gate(files[::-1])  # in any order
+    assert out["ask_juniper"] is (why is None) and (why is None or why in " ".join(out["why_not"]))
+
+
+def test_the_gate_wants_the_three_files_it_names(tmp_path, capsys):
+    files = three(GOOD)
+    with pytest.raises(SystemExit):
+        c.gate([files[0], files[1], files[1]])
+    for i, f in enumerate(files):
+        (tmp_path / f"{i}.json").write_text(json.dumps(f))
+    assert c.main(["gate", "--files", *(str(tmp_path / f"{i}.json") for i in range(3))]) == 0
+    files[0]["turns"][0]["asks"][0]["done"] = False
+    (tmp_path / "0.json").write_text(json.dumps(files[0]))
+    assert c.main(["gate", "--files", *(str(tmp_path / f"{i}.json") for i in range(3))]) == 1
+
+
+def test_a_missing_answer_of_the_judge_neither_fails_nor_clears():
+    turns = [turn(i) for i in range(13)]
+    for t in turns[:3]:
+        t["asks"][0]["fresh"]["old"] = True
+    assert c.decision(turns)["decision"] == "fail"
+    for t in turns[:2]:  # nobody knows what the judge would say of the base here
+        t["asks"][0]["fresh"]["mind_by_old"] = None
+    assert c.decision(turns)["decision"] == "undecided"
+    turns = [turn(i) for i in range(13)]
+    for t in turns[:2]:
+        t["asks"][0]["fresh"].update({"old": None})
+    assert c.decision(turns)["decision"] == "no_loss_seen"
+    for t in turns[2:4]:
+        t["asks"][0]["fresh"].update({"mind_by_old": None})
+    assert c.decision(turns)["decision"] == "undecided"  # only 9 of 13 turns can be compared
+    turns = [turn(i, **({"picture": LOST} if i < 3 else {})) for i in range(13)]
+    for t in turns[:2]:
+        t["asks"][0]["judged"]["again"] = [None, "A"]
+    assert c.decision(turns)["decision"] == "undecided"
+    slipping = with_slips(["picture"], 3)
+    assert c.decision(slipping)["decision"] == "fail"
+    for t in slipping[:2]:
+        t["asks"][1]["again"] = {"stance": None}
+    assert c.decision(slipping)["decision"] == "undecided"
+
+
+def test_a_turn_the_judge_only_split_on_is_counted_apart():
+    out = c.summary([turn(0, picture=("A", "A")), turn(1), turn(2, picture=LOST)])
+    assert out["judge_mind_against_picture"]["turns"] == {"split_only": 1, "neither": 1, "mind": 1}
+
+
+def test_each_capture_leaves_a_line_and_a_missed_day_shows(tmp_path, monkeypatch):
+    monkeypatch.setattr(c, "RECEIPTS", tmp_path / "log.jsonl")
+    day = lambda n: datetime(2026, 12, n, 21, tzinfo=timezone.utc)  # noqa: E731
+    turns = [{"route": "deep.thinker.v1", "message": "private words"}, {"route": "brain", "skip": "no_mind_part"}]
+    assert c.receipt(day(28), day(29), turns, "a.json") == 0.0 and c.receipt(day(29), day(30), [], "b.json") == 0.0
+    assert c.receipt(day(31), day(31) + timedelta(hours=3), [], "c.json") == 24.0
+    lines = [json.loads(line) for line in (tmp_path / "log.jsonl").read_text().splitlines()]
+    assert [(x["her_turns"], x["hours_missed_before"]) for x in lines] == [(2, 0.0), (0, 0.0), (0, 24.0)]
+    assert lines[0]["usable_by_route"] == {"deep.thinker.v1": 1} and "private" not in (tmp_path / "log.jsonl").read_text()
 
 
 def test_one_route_is_counted_over_its_own_turns_and_a_file_keeps_its_run(ran):

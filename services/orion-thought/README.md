@@ -228,7 +228,8 @@ one read of at most `INTENT_HEAD_START_TIMEOUT_SEC` (1.0). It runs Mind as befor
 than `INTENT_HEAD_START_MAX_AGE_SEC` (86400), missing, unreadable or late, when Prime's block is not fresh, when
 orion-mind did not take the mark below (`turn_not_marked`), or while an attention winner's test is open (the last one closed on 2026-12-24). orion-mind is told while such a turn has the card (`POST /turns/live`: a first mark of 90 s before
 the head start is used, sent again every 30 s for as long as the stance runs, so a restart of orion-mind loses at most 30 s of it), so Prime still
-yields to her. Before it goes on, a blind comparison of answers must be read, the migration must be applied, and orion-durable-runs and orion-mind must run this version too. The stance prompt is read from
+yields to her. Before it goes on, `scripts/analysis/compare_chat_head_start.py gate` must say `"ask_juniper": true` and Juniper must say yes. That needs `no_loss_seen` on the chat card's run, no `fail`
+and no `void` from Deep Thinker's run or from the second judge, and her own saved picks from the blind page, not preferring Mind's plan on 3 or more turns net. Also, the migration must be applied, and orion-durable-runs and orion-mind must run this version too. The stance prompt is read from
 orion-thought's own image and travels in the request, so orion-cortex-exec needs no rebuild for it. Nobody else's turns change, and Mind's work between turns does not change. A turn that
 used it has no `mind_runs` artifact and no `mind_work_shape`. Each such turn is one `intent_head_start` row;
 `scripts/analysis/intent_head_start_timing.py` reports how long she waited, and `scripts/analysis/compare_chat_head_start.py` makes the

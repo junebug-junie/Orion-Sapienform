@@ -688,7 +688,7 @@ ALTER TABLE curiosity_self_questions
 
 **Distilled:**
 - **M1** `happened`, `juniper_said`, low:
-  - statement: "Juniper went to [trip city] on 2026-09-28 for [a reason]; she's back on [a date]. It also means she'll have little time for development on me for a few days."
+  - statement: "Juniper flew to [trip city] on 2026-09-28 for [a reason]; she flies back [a date]. It also means she'll have little time for development on me for a few days."
   - referents: `person:juniper`, `event:[trip city]-offsite-2026-09` (aliases [trip city], offsite)
   - evidence: quotes from the 06:59, 08:57 and 09:06 prompts
 - **M2** `about_juniper`, `juniper_said`, **low** (she said it herself):

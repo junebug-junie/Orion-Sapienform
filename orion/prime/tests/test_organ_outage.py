@@ -128,7 +128,7 @@ def test_the_end_of_one_that_was_let_go_is_not_news():
     assert oo.apply_outage(state, OVER, NOW, {CID: NOW})[0] == state
 
 
-@pytest.mark.parametrize("ended, words", [("switched_off", "were switched off"), ("not_seen", "seen nothing go right"), (None, "seen nothing go right")])
+@pytest.mark.parametrize("ended, words", [("switched_off", "were switched off"), ("became_other", "another problem with conversation threads"), ("not_seen", "seen nothing go right"), (None, "seen nothing go right")])
 def test_works_again_is_said_only_when_it_does(ended, words):
     state, told = oo.apply_outage(full(0), BROKEN, NOW, {})
     state, _ = oo.apply_outage(state, report(None, outage(closed=NOW, ended=ended)), NOW, told)

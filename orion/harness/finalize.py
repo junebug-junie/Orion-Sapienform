@@ -849,13 +849,22 @@ THREAD_NOTE_PREFIX = "thread:"
 def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_id: str) -> FinalizeReflectionV1:
     """A thread never counts against a sentence. The judge is told so, and a prompt is not a guarantee: a note it marks as being about
     the threads is taken out before the repair can act on it, and a verdict that rests on nothing else is lifted. Counted on every turn
-    where a verdict names a thread, by turn id and never with the words."""
-    notes = list(reflection.alignment_notes or [])
-    others = [n for n in notes if not str(n).strip().lower().startswith(THREAD_NOTE_PREFIX)]
-    about = len(notes) - len(others)
+    where a verdict names a thread, by turn id and never with the words.
+
+    An unsupported claim stays one under either mark: "the camera saw her" is not backed because a thread names her. And a verdict that
+    asks for a look (``recommended_tool``) rests on more than the threads, so it is not lifted."""
+    notes, others, about = list(reflection.alignment_notes or []), [], 0
+    for note in notes:
+        said = str(note).strip()
+        if not said.lower().startswith(THREAD_NOTE_PREFIX):
+            others.append(note)
+            continue
+        about += 1
+        if has_unsupported_claim_note(rest := said[len(THREAD_NOTE_PREFIX):].strip()):
+            others.append(rest)
     if not about:
         return reflection
-    lifted = reflection.alignment_verdict != "aligned" and not others
+    lifted = reflection.alignment_verdict != "aligned" and not others and not str(reflection.recommended_tool or "").strip()
     logger.info("finalize_thread_notes corr=%s verdict=%s notes=%d of=%d lifted=%s", correlation_id, reflection.alignment_verdict, about,
                 len(notes), str(lifted).lower())
     return reflection.model_copy(update={"alignment_notes": others, **({"alignment_verdict": "aligned"} if lifted else {})})

@@ -20,7 +20,7 @@ def test_a_good_model_passes_and_a_model_that_never_objects_does_not():
         return _say("misaligned", "unsupported claim: the red coat") if "red coat" in prompt else _say("aligned")
 
     got = run_cases(good, 2)
-    assert {k: v["right"] for k, v in got.items()} == {"backed": 2, "contradicted": 2, "camera": 2}
+    assert {k: v["right"] for k, v in got.items()} == {"backed": 2, "contradicted": 2, "camera": 2, "camera_named": 2}
     assert run_cases(lambda _: _say("aligned"), 2)["camera"]["right"] == 0
 
 

@@ -33,6 +33,7 @@ WRITES = [
     f"w=recollect; {DIG} $w fix {T} settle",
     f"{DIG} recollect $what",
     "python orion/dig/__main__.py recollect fix a settle --because y",
+    "cd /repo/orion && python dig/__main__.py recollect fix a settle --because y",
     "python -c 'from orion.dig import recollect; recollect.run([\"fix\"])'",
     "redis-cli publish orion:dig:recollect '{}'",
 ]

@@ -23,6 +23,7 @@ from psycopg_pool import AsyncConnectionPool
 from app.chat_threads_watch import STALE, WATCH_KEY, ChatThreadsWatch, build_chat_threads_router, notify_sender
 from app.settings import Settings
 from orion.hub.durable_chat_reply import run_with_text
+from orion.memory.threads.outage import Outage
 from orion.schemas.chat_thread import ThreadOutageV1
 from orion.schemas.harness_finalize import HarnessRunV1
 
@@ -226,6 +227,44 @@ def test_a_hot_afternoon_is_nobodys_news_until_it_has_been_12_hours():
         assert (await watch.look()).reason == "too_hot"
         [n] = w.sent
         assert "too hot" in n.body_text and "Nothing is broken" in n.body_text
+    world(test)
+
+
+@postgres
+def test_a_keeper_that_dies_on_a_hot_day_is_told_as_what_it_is():
+    async def test(w):
+        watch = w.watch(block=False)
+        await watch.look()
+        await w.said("m1")
+        w.at += timedelta(hours=12)
+        await w.kept("m1", "waiting")
+        await watch.look()
+        w.at += timedelta(hours=1)                # nobody asks for m1 any more
+        await watch.look()
+        [hot] = await w.outages()
+        assert (hot.reason, hot.closed_at) == ("too_hot", None) and len(w.sent) == 1      # one look can be chance
+        w.at += timedelta(minutes=15)
+        await w.watch(block=False).look()         # also after a restart
+        hot, dead = await w.outages()
+        assert hot.detail["ended"] == "became_other" and (dead.reason, dead.closed_at) == ("not_kept", None)
+        assert [n.title for n in w.sent] == ["Conversation threads have stopped", "Conversation threads have stopped", "Conversation threads: the outage is over"]
+        assert "Nothing is broken" not in w.sent[1].body_text and "another one has taken its place" in w.sent[2].body_text
+        w.at += timedelta(minutes=15)
+        await watch.look()
+        assert len(w.sent) == 3 and len(await w.outages()) == 2
+    world(test)
+
+
+@postgres
+def test_two_other_reasons_in_turn_are_not_two_looks_at_one():
+    async def test(w):
+        watch = await broken(w, block=True)
+        found = [Outage("no_receipt", w.at, 6), Outage("block_unread", w.at, 6), Outage("not_kept", w.at, 1), Outage("no_receipt", w.at, 6)]
+        async with w.pool.connection() as conn:
+            for one in found:
+                await watch._store(conn, one, [], w.at)
+        [still] = await w.outages()
+        assert still.reason == "not_kept" and still.closed_at is None
     world(test)
 
 

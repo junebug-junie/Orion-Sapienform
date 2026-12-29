@@ -147,6 +147,14 @@ def test_a_thread_can_not_count_against_a_sentence(notes, verdict, left, caplog)
     assert "front right" not in caplog.text
 
 
+def test_a_camera_claim_stays_unsupported_when_only_a_thread_names_her() -> None:
+    marked = _reflection("misaligned", ["thread: unsupported claim: the camera saw Rowan at noon; only the notes name Rowan"])
+    got = finalize.without_thread_objections(marked, correlation_id="c-1")
+    assert got.alignment_notes == ["unsupported claim: the camera saw Rowan at noon; only the notes name Rowan"] and finalize.needs_response_repair(got)
+    asks_for_a_look = _reflection("misaligned", ["thread: nothing shows that the camera saw Rowan"]).model_copy(update={"recommended_tool": "look_at_camera"})
+    assert finalize.without_thread_objections(asks_for_a_look, correlation_id="c-1").alignment_verdict == "misaligned"
+
+
 @pytest.mark.asyncio
 async def test_the_whole_check_keeps_the_reply_when_only_a_thread_disagrees() -> None:
     from orion.harness.finalize import needs_response_repair

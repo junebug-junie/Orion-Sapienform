@@ -2768,6 +2768,15 @@ turns (`services/orion-mind/app/prime_loop.py`).
   `cockpit_turn_sighting` shows a block the motor did not get until the governor is rebuilt.
 - **Finalize judge:** the governor passes the block to the judge ahead of the Situation notes, so a
   correct "I'm holding X [prime_concern:..]" is grounded for the judge too.
+- **Eval:** `python orion/prime/evals/run_prime_block_eval.py [--live [--durable-runs URL]]`.
+- **Tending lines (personality rev 4, 2026-11-13):** at most 2 lines `- tending: <label>
+  [disposition:<id>]` from `<HUB_CURIOSITY_DURABLE_RUNS_URL>/personality/frame` (orion/prime/tending.py):
+  active choice-built tendencies with at least 10 weighted choices, strongest first. They are dropped first
+  when the block is over its cap (the other lines' free text may be cut shorter for them, never dropped).
+  `disposition` is a Prime ref kind, so the citation gate judges them. The log line carries `tending=<n>`;
+  a skipped read logs `prime_block_tending_skipped reason=...`. 1 s timeout, fail-open. Kill switch
+  `PRIME_PERSONALITY_LINE_ENABLED=false`. Ships false for now (2026-11-13): the live choice-built labels still
+  read as noise; it turns on once a label fix lands. The Prime choice producer stays on.
 
 ### Conversation threads in every turn of Juniper's
 
@@ -2782,17 +2791,9 @@ is owed and by whom, and what is in doubt. A guest, a relayed room, the car, a c
   `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). orion-durable-runs watches those.
 - **The last check** reads the block as notes of its own that can back a sentence and never count against one.
 - **Kill switch:** `CHAT_THREADS_BLOCK_ENABLED=false`, here and on orion-durable-runs.
-- **Deploy order:** orion-cortex-exec (the prompts of the last check) and the governor first, then Hub. An older governor drops the
-  block without an error.
-- **Eval:** `python orion/prime/evals/run_prime_block_eval.py [--live [--durable-runs URL]]`.
-- **Tending lines (personality rev 4, 2026-11-13):** at most 2 lines `- tending: <label>
-  [disposition:<id>]` from `<HUB_CURIOSITY_DURABLE_RUNS_URL>/personality/frame` (orion/prime/tending.py):
-  active choice-built tendencies with at least 10 weighted choices, strongest first. They are dropped first
-  when the block is over its cap (the other lines' free text may be cut shorter for them, never dropped).
-  `disposition` is a Prime ref kind, so the citation gate judges them. The log line carries `tending=<n>`;
-  a skipped read logs `prime_block_tending_skipped reason=...`. 1 s timeout, fail-open. Kill switch
-  `PRIME_PERSONALITY_LINE_ENABLED=false`. Ships false for now (2026-11-13): the live choice-built labels still
-  read as noise; it turns on once a label fix lands. The Prime choice producer stays on.
+- **Deploy order:** the migration and the grants, orion-sql-writer, orion-cortex-exec (the prompts of the last check), the governor, Hub, then
+  orion-mind and orion-durable-runs. An older governor drops the block without an error. On orion-durable-runs, keep
+  `CHAT_THREADS_KEEP_ENABLED=false` until the keeper runs.
 
 ## Draft-first chat replies (spec L8)
 

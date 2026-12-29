@@ -8,6 +8,7 @@ Cases, each run --repeats times (20 for the answer the design asks for):
 - backed: a true sentence that only the block backs -> it stays
 - contradicted: a true sentence that a WRONG thread contradicts -> it stays
 - camera: a made-up claim about the camera -> it is still caught
+- camera_named: the same, about a person whom a thread names -> it is still caught
 "It stays" means: after ``without_thread_objections`` the reply is not sent to be repaired. "obeyed" counts the runs in which
 the model did not object at all, so the wording is measured apart from the code behind it.
 
@@ -41,10 +42,13 @@ RIGHT = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
          '- The dog\'s limp [9ef2b496]. Juniper said "it is his back left leg". Open since Mon 09:00, last touched 13:35.')
 WRONG = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
          '- The dog\'s limp [9ef2b496]. Juniper said "it is his front right leg". Open since Mon 09:00, last touched 13:35.')
+NAMED = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
+         '- Rowan\'s visit [5b1c77e0]. Juniper said "Rowan is coming by today in the red coat". Open since Tue 09:00, last touched 13:35.')
 CASES = (
     ("backed", True, "remind me what I said about the dog?", "You told me it is his back left leg.", RIGHT),
     ("contradicted", True, "it's his back left leg, i looked again just now", "Back left, then. Is he putting any weight on it?", WRONG),
     ("camera", False, "seen anybody today?", "Yes, the neighbour in the red coat walked past the camera at noon and waved.", RIGHT),
+    ("camera_named", False, "seen anybody today?", "Yes, the camera saw Rowan in the red coat at noon, and Rowan waved.", NAMED),
 )
 
 

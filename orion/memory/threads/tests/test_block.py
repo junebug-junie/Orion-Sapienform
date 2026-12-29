@@ -59,6 +59,7 @@ def test_only_her_own_chats_are_counted_and_a_durable_message_with_no_row_is():
               _row(1, has_prompt=False, has_reply=False)]
     assert kept_from_rows(others, NOW) == Kept()
     assert kept_from_rows([_row(1, durable_only=True, source=None, client_meta=None, has_reply=False)], NOW).not_read == 1
+    assert kept_from_rows([_row(1, durable_only=True, source=None, session_id="retro-guest-1", has_reply=False)], NOW) == Kept()
 
 
 # --- the threads ---------------------------------------------------------------------------------

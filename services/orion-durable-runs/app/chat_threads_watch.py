@@ -5,8 +5,9 @@ Design: docs/superpowers/specs/2026-12-24-conversation-threads-design.md, sectio
 ``orion/memory/threads/outage.py``. It looks once at start and then every 15 minutes.
 
 * The messages come from ``chat_history_log`` and ``chat_turn_path``, never from the keeper's own rows.
-* One ``chat_thread_outage`` row is open at a time, in all processes (a unique index). It keeps its first reason, and it closes when two looks
-  in a row found nothing wrong. That count is in the row, so a restart does not lose it.
+* One ``chat_thread_outage`` row is open at a time, in all processes (a unique index). It closes when two looks in a row found nothing wrong,
+  or found the same other reason. The other reason then gets a row, and a notice, of its own: "it goes on by itself when the machines are cool"
+  must not stay the last word when the keeper has died. The count is in the row, so a restart does not lose it.
 * Juniper gets one notice for each outage. It is sent again on later looks until orion-notify takes it, and when it is over she gets one line.
 * ``GET /chat-threads/outage`` is how orion-mind hears of it: only that service changes Prime's state. A look that failed is a 503, never "no
   outage".
@@ -106,6 +107,7 @@ _DO = {
 _OVER = {
     "works_again": "Conversation threads work again",
     "switched_off": "Conversation threads were switched off, so the check has stopped looking",
+    "became_other": "That problem with conversation threads is over, and another one has taken its place. It has a message of its own",
     "not_seen": "The check finds nothing wrong with conversation threads now, but it has seen nothing go right yet either",
 }
 
@@ -206,26 +208,38 @@ class ChatThreadsWatch:
         rows = await self._rows(conn, OPEN_SQL + " FOR UPDATE")
         if not rows:
             if found is not None:
-                outage_id = uuid4()
-                await self._rows(conn, START_SQL, {"id": outage_id, "reason": found.reason, "now": now, "detail": Jsonb(
-                    {"messages": found.messages, "first_said_at": found.first_said_at.isoformat(), "good_looks": 0})})
-                logger.error("chat_threads_outage_found reason=%s messages=%d", found.reason, found.messages)
+                await self._open(conn, found, now)
             return
         outage = ThreadOutageV1.model_validate(rows[0])
         detail, closed_at = dict(outage.detail), None
         if found is not None:
             detail["good_looks"] = 0
+            other = detail.pop("other", None) or {}
             if found.reason == outage.reason:
                 detail["messages"] = found.messages
+            else:
+                looks = int(other.get("looks") or 0) + 1 if other.get("reason") == found.reason else 1
+                detail["other"] = {"reason": found.reason, "looks": looks}
+                if looks >= GOOD_LOOKS:      # another problem now. What Juniper and Prime were told no longer says what is wrong
+                    closed_at, detail["ended"] = now, "became_other"
         else:
+            detail.pop("other", None)
             detail["good_looks"] = int(detail.get("good_looks") or 0) + 1
             if detail["good_looks"] >= GOOD_LOOKS:
                 closed_at = now
                 part = "keep" if outage.reason in ("not_kept", "too_hot") else "block"
                 detail["ended"] = ("switched_off" if not self.on[part] else
                                    "works_again" if works_again(outage.reason, messages, outage.started_at) else "not_seen")
-                logger.info("chat_threads_outage_closed id=%s reason=%s ended=%s", outage.outage_id, outage.reason, detail["ended"])
         await self._rows(conn, DETAIL_SQL, {"id": outage.outage_id, "detail": Jsonb(detail), "closed_at": closed_at})
+        if closed_at is not None:
+            logger.info("chat_threads_outage_closed id=%s reason=%s ended=%s", outage.outage_id, outage.reason, detail["ended"])
+            if found is not None:
+                await self._open(conn, found, now)
+
+    async def _open(self, conn: Any, found: Outage, now: datetime) -> None:
+        await self._rows(conn, START_SQL, {"id": uuid4(), "reason": found.reason, "now": now, "detail": Jsonb(
+            {"messages": found.messages, "first_said_at": found.first_said_at.isoformat(), "good_looks": 0})})
+        logger.error("chat_threads_outage_found reason=%s messages=%d", found.reason, found.messages)
 
     async def _tell(self, now: datetime) -> None:
         async with self.pool.connection() as conn:

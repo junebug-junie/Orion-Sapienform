@@ -44,6 +44,7 @@ _WHAT = {
 _ENDED = {
     "works_again": "conversation threads work again",
     "switched_off": "conversation threads were switched off, so the check no longer looks at them",
+    "became_other": "another problem with conversation threads has taken its place, and is a concern of its own",
     "not_seen": "the check finds nothing wrong with conversation threads now, but it has seen nothing go right yet either",
 }
 

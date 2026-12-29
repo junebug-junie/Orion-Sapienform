@@ -28,10 +28,9 @@ UNSAVED_AFTER = timedelta(minutes=30)      # a durable message with no saved row
 
 # Threads touched lately, those joined to them, and every move of all of them: a state is always folded from the whole thread.
 _LATELY = """
-WITH lately AS (SELECT DISTINCT thread_id FROM chat_thread_move WHERE thread_id IS NOT NULL AND (said_at >= $1 OR created_at >= $1)),
-     joined AS (SELECT thread_id FROM lately
-                UNION SELECT other_thread FROM chat_thread_move WHERE other_thread IS NOT NULL AND thread_id IN (SELECT thread_id FROM lately)
-                UNION SELECT thread_id FROM chat_thread_move WHERE thread_id IS NOT NULL AND other_thread IN (SELECT thread_id FROM lately))
+WITH RECURSIVE pairs AS (SELECT thread_id AS a, other_thread AS b FROM chat_thread_move WHERE thread_id IS NOT NULL AND other_thread IS NOT NULL),
+     joined AS (SELECT thread_id FROM chat_thread_move WHERE thread_id IS NOT NULL AND (said_at >= $1 OR created_at >= $1)
+                UNION SELECT CASE WHEN p.a = j.thread_id THEN p.b ELSE p.a END FROM joined j JOIN pairs p ON j.thread_id IN (p.a, p.b))
 """
 THREADS_SQL = _LATELY + "SELECT t.thread_id, t.title, t.opened_turn, t.created_at FROM chat_thread t JOIN joined USING (thread_id)"
 MOVES_SQL = _LATELY + """
@@ -39,7 +38,8 @@ SELECT m.move_id, m.seq, m.thread_id, m.kind, m.turn_id, m.side, m.quote, m.owed
        m.source_ref, m.because, m.made_by, m.made_in_turn, m.fix_id, m.right_place, m.said_at, m.created_at
 FROM chat_thread_move m JOIN joined USING (thread_id) ORDER BY m.seq
 """
-# Counted from the saved chat, never from keep rows alone: a keeper that was never woken leaves none.
+# Counted from the saved chat, never from keep rows alone: a keeper that was never woken leaves none. A message that nothing answered is
+# counted whatever its path says: the Hub sets that to "live" when it gives the message up.
 HEALTH_SQL = """
 SELECT h.correlation_id, h.source, h.session_id, h.turn_origin,
        CASE WHEN jsonb_typeof(h.client_meta) = 'object' THEN h.client_meta - 'outreach_provenance' END AS client_meta,
@@ -47,13 +47,13 @@ SELECT h.correlation_id, h.source, h.session_id, h.turn_origin,
        coalesce(btrim(h.response), '') <> '' AS has_reply, false AS durable_only, k.outcome, k.attempts, k.asked_at
 FROM chat_history_log h
 LEFT JOIN LATERAL (SELECT outcome, attempts, asked_at FROM chat_thread_keep WHERE turn_id = h.correlation_id ORDER BY read_no DESC LIMIT 1) k ON true
-WHERE h.created_at >= $1::timestamptz AT TIME ZONE 'UTC'
+WHERE h.created_at >= $1::timestamptz AT TIME ZONE 'UTC' AND h.correlation_id IS NOT NULL
 UNION ALL
 SELECT p.chat_correlation_id, NULL, p.session_id, NULL, NULL, p.claimed_at, true, false, true, k.outcome, k.attempts, k.asked_at
 FROM chat_turn_path p
 LEFT JOIN LATERAL (SELECT outcome, attempts, asked_at FROM chat_thread_keep WHERE turn_id = p.chat_correlation_id ORDER BY read_no DESC LIMIT 1) k ON true
-WHERE p.path = 'durable' AND p.message IS NOT NULL AND p.claimed_at >= $1 AND p.claimed_at < $2
-  AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.correlation_id = p.chat_correlation_id)
+WHERE coalesce(btrim(p.message), '') <> '' AND p.claimed_at >= $1 AND p.claimed_at < $2
+  AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id OR h.correlation_id = p.chat_correlation_id)
 """
 
 _pool: Callable[[], Any] = lambda: None
@@ -90,6 +90,31 @@ async def _read(pool: Any, now: datetime) -> ThreadsBlock:
     return await asyncio.to_thread(build)
 
 
+_late: set[asyncio.Task] = set()      # reads nobody waits for any more. Kept here so that they are not dropped half way
+
+
+def _forget(task: asyncio.Task) -> None:
+    _late.discard(task)
+    if not task.cancelled():
+        task.exception()      # looked at, so that asyncio does not log it with its words
+
+
+async def _within(read: Any, timeout_sec: float) -> ThreadsBlock:
+    """``asyncio.wait_for`` waits for a cancelled read to clean up, and that needs an answer from the database. One that is frozen would
+    hold the turn for as long. So a read that is late is cancelled and left."""
+    task = asyncio.ensure_future(read)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=timeout_sec)
+        if not done:
+            raise TimeoutError
+        return task.result()
+    finally:
+        if not task.done():
+            _late.add(task)
+            task.add_done_callback(_forget)
+            task.cancel()
+
+
 async def load_block(correlation_id: str, now: datetime | None = None, *, pool: Any = None, timeout_sec: float = READ_TIMEOUT_SEC) -> ThreadsBlock:
     """The block for one of Juniper's turns. One log line on every call, with counts and ids only."""
     now = now or datetime.now(timezone.utc)
@@ -97,7 +122,7 @@ async def load_block(correlation_id: str, now: datetime | None = None, *, pool: 
         pool = pool if pool is not None else _pool()
         if pool is None:
             raise RuntimeError("the Hub has no database pool")
-        block = await asyncio.wait_for(_read(pool, now), timeout=timeout_sec)
+        block = await _within(_read(pool, now), timeout_sec)
     except Exception as exc:  # noqa: BLE001 -- incl. the timeout. Only the kind of error: a message can hold a value from a row
         logger.error("chat_threads_unread corr=%s reason=%s", correlation_id, type(exc).__name__)
         return unread_block()

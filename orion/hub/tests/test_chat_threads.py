@@ -69,6 +69,26 @@ async def test_a_read_that_hangs_holds_the_turn_for_a_second_and_says_it_is_brok
 
 
 @pytest.mark.asyncio
+async def test_a_read_that_can_not_even_be_cancelled_does_not_hold_the_turn():
+    """A frozen database: the clean-up after a cancel waits for an answer that does not come."""
+    thawed = asyncio.Event()
+
+    async def frozen(*_):
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await thawed.wait()
+
+    started = time.monotonic()
+    assert (await load_block("c-1", pool=_Pool(frozen), timeout_sec=0.1)).health == "unread"
+    assert time.monotonic() - started < 1
+    assert len(chat_threads._late) == 1
+    thawed.set()
+    await asyncio.sleep(0.01)
+    assert not chat_threads._late
+
+
+@pytest.mark.asyncio
 async def test_a_read_that_fails_and_a_hub_with_no_pool_say_so_without_the_words(caplog):
     async def fail(*_):
         raise ValueError("a row said: her private words")

@@ -12,7 +12,7 @@ from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
 from orion.memory.threads.fold import Owed, ThreadState
 from orion.memory.threads.keeper import by_need
-from orion.memory.threads.source import TZ, is_juniper_chat, local_day
+from orion.memory.threads.source import OTHER_SESSIONS, TZ, is_juniper_chat, local_day
 
 BLOCK_THREADS = 6
 BLOCK_CHARS = 1200
@@ -49,7 +49,9 @@ def kept_from_rows(rows: Iterable[Mapping[str, Any]], now: datetime) -> Kept:
     """One row for each saved message of the last 72 hours, with its newest keep row or none (``HEALTH_SQL``)."""
     last, not_read, waiting, failed = None, 0, 0, 0
     for r in rows:
-        if not (r.get("durable_only") or is_juniper_chat(r)) or not (r["has_prompt"] or r["has_reply"]):
+        # A durable message with no saved row has no source to judge by. The keeper reads it unless its session is not one of Juniper's.
+        hers = not str(r["session_id"] or "").startswith(OTHER_SESSIONS) if r.get("durable_only") else is_juniper_chat(r)
+        if not hers or not (r["has_prompt"] or r["has_reply"]):
             continue
         outcome, said_at = r["outcome"], r["said_at"]
         done = outcome in ("kept", "nothing")

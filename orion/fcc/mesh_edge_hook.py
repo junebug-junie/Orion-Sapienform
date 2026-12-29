@@ -1710,7 +1710,7 @@ _ANY_GITHUB = re.compile(r"\bgh(?:\.real)?\b|github\.com|\bgit\b[^\n]*\bpush\b",
 # id, so Hub cannot refuse it. Here it can be seen: Claude Code sends agent_id with a helper's call (proven on 2.1.358, 2026-12-26).
 # Writes fail closed: a command that names the dig kit and `pursue`, and is not plainly one of the reads, is refused. Not seen: a write inside
 # a script file, one whose words are put together from pieces, and a new `claude` started from Bash, which is no helper to this hook.
-_DIG_WORD = r"(?:orion[./]dig(?:/__main__\.py)?|(?<![\w.-])dig)"
+_DIG_WORD = r"(?:orion[./]dig(?:/__main__\.py)?|(?<![\w.-])dig(?:/__main__\.py)?)"
 _DIG_NAMED = re.compile(_DIG_WORD + r"(?![\w-]|/\w)")        # the command, not a file under orion/dig
 _PURSUE_WORD = re.compile(r"(?<![\w-])pursue(?![\w-])")
 # The whole of a read: `pursue`, `pursue help`, `pursue show <id> [--all]`, and then the command ends. More words can be an open.

@@ -28,7 +28,7 @@ MIGRATION = Path(__file__).resolve().parents[4] / "services/orion-sql-db/manual_
 NOW = at(3)
 # The columns of the live tables that the two reads use.
 CHAT = """
-CREATE TABLE chat_history_log (correlation_id text PRIMARY KEY, source text, session_id text, turn_origin text, client_meta jsonb, prompt text, response text,
+CREATE TABLE chat_history_log (id text PRIMARY KEY, correlation_id text, source text, session_id text, turn_origin text, client_meta jsonb, prompt text, response text,
                                created_at timestamp);
 CREATE TABLE chat_turn_path (chat_correlation_id text PRIMARY KEY, path text, session_id text, message text, claimed_at timestamptz);
 """
@@ -57,7 +57,7 @@ def _with_db(body):
 
 
 async def _say(conn, turn, hours, prompt="hello", response="hi", source="hub_orion", meta=None):
-    await conn.execute("INSERT INTO chat_history_log VALUES ($1, $2, 's', NULL, $3::jsonb, $4, $5, $6)", turn, source, json.dumps(meta or {}), prompt, response,
+    await conn.execute("INSERT INTO chat_history_log VALUES ($1, $1, $2, 's', NULL, $3::jsonb, $4, $5, $6)", turn, source, json.dumps(meta or {}), prompt, response,
                        at(hours).replace(tzinfo=None))
 
 
@@ -79,12 +79,16 @@ def test_the_block_is_read_from_the_real_tables():
             # An old thread joined to a new one has to come along, or the joined thread would lose its first half.
             old = move("opens", "vet", at(days=-200), "v0", "We should see the vet")
             joined = fix("join", "limp", at(2), "t1", other_thread=tid("vet"), made_in_turn="o1")
+            # Joined to the old one, and older still: joins are followed to the end.
+            first, second = move("asks", "food", at(days=-201), "w0", "What does he eat?", owed_by="orion"), fix("join", "vet", at(days=-150), "v0", other_thread=tid("food"), made_in_turn="o0")
             forgotten = move("opens", "forgotten", at(days=-200), "f0", "Something from long ago")
             async with conn.transaction():
-                await save_moves(conn, [thread("limp", "The dog's limp"), thread("vet", "The vet"), thread("forgotten")], [*LIMP, old, joined, forgotten])
+                await save_moves(conn, [thread("limp", "The dog's limp"), thread("vet", "The vet"), thread("food", "His food"), thread("forgotten")], [first, second, *LIMP, old, joined, forgotten])
         block = await load_block("c", NOW, pool=pool, timeout_sec=10)
-        assert block.health == "ok" and block.thread_ids == (str(tid("vet")),)
-        assert "kept up to 11:54, nothing waiting" in block.text and "- The vet" in block.text and '"Which leg?"' in block.text
+        assert block.health == "ok" and block.thread_ids == (str(tid("food")),)
+        assert "kept up to 11:54, nothing waiting" in block.text and "- His food" in block.text
+        assert '"Which leg?"' in block.text and '"What does he eat?"' in block.text      # owed in the oldest of the three
+        assert "from long ago" not in block.text
 
         async with pool.acquire() as conn:
             await _say(conn, "t3", 2.95)
@@ -95,6 +99,13 @@ def test_the_block_is_read_from_the_real_tables():
         async with pool.acquire() as conn:
             await _kept(conn, "t3", "waiting", 0, 1, NOW - timedelta(minutes=5))
         assert (await load_block("c", NOW, pool=pool, timeout_sec=10)).health == "waiting"
+        # Nothing answered the durable one, so the Hub gave it up (chat_turn_path.py sets its path to "live"). Her words are still not read.
+        async with pool.acquire() as conn:
+            await conn.execute("UPDATE chat_thread_keep SET outcome = 'kept', attempts = 1, finished_at = $1 WHERE turn_id = 't3'", NOW)
+            await conn.execute("UPDATE chat_turn_path SET path = 'live' WHERE chat_correlation_id = 'lost'")
+            await conn.execute("INSERT INTO chat_history_log (id, source, session_id, client_meta, prompt, response, created_at) VALUES ('no-turn-id', 'hub_orion', 's', '{}', 'a', 'b', $1)",
+                               at(2.9).replace(tzinfo=None))      # the keeper never reads a row like this one
+        assert "1 message not read yet" in (await load_block("c", NOW, pool=pool, timeout_sec=10)).text
         async with pool.acquire() as conn:
             await conn.execute("DROP TABLE chat_thread_keep")
         assert (await load_block("c", NOW, pool=pool, timeout_sec=10)).health == "unread"      # and not "nothing open"

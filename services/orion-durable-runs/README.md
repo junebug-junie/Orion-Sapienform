@@ -2711,13 +2711,13 @@ After a first deploy it works through the last `LIVING_MEMORY_LOOKBACK_DAYS` (28
 | `not_kept` | A message of the last 72 hours has gone 2 hours without a finished `chat_thread_keep` row, and the GPU pool refused none in the last 30 minutes |
 | `too_hot` | The pool is refusing, and a message has waited 12 hours |
 
-- **One row at a time** in `chat_thread_outage`, in all processes. It keeps its first reason, and closes after two looks in a row that find nothing. `detail.ended` says how: `works_again` (something went right), `switched_off`, or `not_seen` (nothing is wrong now, and nothing went right yet).
+- **One row at a time** in `chat_thread_outage`, in all processes. It closes after two looks in a row that find nothing, or that find the same other reason. `detail.ended` says how: `works_again` (something went right), `switched_off`, `became_other` (the other reason has a new row and a new notice), or `not_seen` (nothing is wrong now, and nothing went right yet).
 - **What counts:** only messages said after the first look with that part switched on (Redis `orion:chat_threads:watched_from`). So the first deploy raises no alarm about older chats. If the key is lost, the count starts again.
 - **Juniper** gets one notice in the app and by email, sent again on later looks until orion-notify takes it, and one line in the app when it is over. A crash between orion-notify's yes and the commit can send the same notice twice.
 - **Orion** gets one Prime concern: orion-mind reads `GET /chat-threads/outage` (`open`, and `recently_closed` for 48 hours). When the last look failed or is over 35 minutes old, the answer is 503, never "no outage".
 - **Not seen here:** a turn that failed three times counts as finished, so a model that answers badly for days shows only in the block's first line. When this service is down, nobody checks.
 
-`CHAT_THREADS_KEEP_ENABLED` and `CHAT_THREADS_BLOCK_ENABLED` must say what they say in orion-memory-consolidation and the Hub. Needs `manual_migration_chat_threads_v1.sql`. State: `/health` → `chat_threads_watch`.
+`CHAT_THREADS_KEEP_ENABLED` and `CHAT_THREADS_BLOCK_ENABLED` must say what they say in orion-memory-consolidation and the Hub. **While the keeper is off there, set `CHAT_THREADS_KEEP_ENABLED=false` here too,** or Juniper and Prime are told two hours after her next message that the sorting stopped. Deploy this service after the governor and the Hub: a new governor behind an old Hub writes empty receipts, and six of those are `no_receipt`. Needs `manual_migration_chat_threads_v1.sql`. State: `/health` → `chat_threads_watch`.
 
 ## Understanding shadow (Step 1a)
 

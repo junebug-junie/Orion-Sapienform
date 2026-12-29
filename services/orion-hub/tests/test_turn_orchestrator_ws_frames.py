@@ -657,6 +657,29 @@ async def test_turn_orchestrator_recent_turns_empty_when_no_continuity_messages(
 
 
 @pytest.mark.asyncio
+async def test_only_a_self_sense_turn_reports_the_felt_lane_names_its_prompt_held() -> None:
+    """PR #6023, Orion's review 2: a name the prompt handed over is not a record Orion looked up."""
+    harness_run = HarnessRunV1(
+        correlation_id=_CORR_ID, final_text="final answer", finalize_ran=True, step_count=2,
+        compliance_verdict="completed", grounding_status="grounded",
+    )
+
+    async def final_frame(session_id: str, user_message: str) -> dict:
+        patches = _hub_client_patches(thought=_thought(), harness_run=harness_run)
+        with patches[0], patches[1], patches[2]:
+            frames = await execute_unified_turn(
+                bus=MagicMock(), correlation_id=_CORR_ID, session_id=session_id, user_message=user_message,
+                payload={"no_write": True}, emit_observation_fn=lambda **_kwargs: None,
+            )
+        return frames[-1]
+
+    held = await final_frame("self-sense-eval", "49 feeling_transition rows in 30 days")
+    assert held["prompt_felt_lane"] == ["feeling_transition"]
+    assert (await final_frame("self-sense-eval", "what are you?"))["prompt_felt_lane"] == []
+    assert "prompt_felt_lane" not in await final_frame("sess-1", "49 feeling_transition rows in 30 days")
+
+
+@pytest.mark.asyncio
 async def test_turn_orchestrator_publishes_chat_history_on_success() -> None:
     harness_run = HarnessRunV1(
         correlation_id=_CORR_ID,

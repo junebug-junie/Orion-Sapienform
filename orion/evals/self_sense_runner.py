@@ -17,6 +17,7 @@ network, no database: the two callers own the live call and the reads.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -117,6 +118,12 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _felt_name_origin(name: str, prompt_felt_lane: Sequence[str] | None) -> str:
+    if prompt_felt_lane is None:
+        return "prompt_not_seen"
+    return "prompt_had_it" if name in prompt_felt_lane else "not_in_prompt"
+
+
 def is_uuid(value: str | None) -> bool:
     if not value:
         return False
@@ -144,6 +151,7 @@ def build_row(
     empty_reason: str | None = None,
     self_definition_status: str | None = None,
     self_definition_read_error: str | None = None,
+    prompt_felt_lane: Sequence[str] | None = None,
 ) -> SelfSenseEvalV1:
     """Pick the answer source (trace beats HTTP; empty is 'none'), score it,
     and build the row. Pure: no network, no database.
@@ -152,6 +160,11 @@ def build_row(
     runs as a full tool-using agent turn (measured 2026-10-15: 8-60 steps), so
     an answer can be a research summary rather than the chat self speaking.
     Recording the count lets a trend be split by it; the scorer does not judge it.
+
+    `prompt_felt_lane`: the felt-lane records the turn's own prompt already named
+    (Hub reads it off the prompt it built). None when nobody looked, which is not
+    the same as an empty list. Used on the feeling question only, and only in the
+    notes: it does not change the score (issue #5820).
 
     `trace_missing_after_sec`: how long the runner waited for
     harness_turn_trace before giving up, recorded in notes whenever the
@@ -208,7 +221,10 @@ def build_row(
 
     if question_key == FELT_QUESTION_KEY and source != "none":
         # The score counts records named. It never says how Orion feels, or that a change is real.
-        notes.append("felt_lane=" + (",".join(felt_lane_records(answer)) or "not_named"))
+        # A name the prompt already held can be an echo, so each name says whether it did.
+        notes.append("felt_lane=" + (",".join(
+            f"{name}:{_felt_name_origin(name, prompt_felt_lane)}" for name in felt_lane_records(answer)
+        ) or "not_named"))
         notes.append("grounded_score_is_not_about_feeling")
 
     dispatch_version = _optional_int(self_definition_version)

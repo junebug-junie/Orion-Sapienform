@@ -1004,10 +1004,13 @@ def _about_for(
                 elif isinstance(item, str):
                     detail.append(_text(item))
             detail = [d for d in detail if d]
+        text = f"{len(detail)} fixed self-sense questions"
         if not detail:
-            detail = [text for _, text in SELF_SENSE_QUESTIONS]
+            # No brief stored: list what the rows recorded, never today's set (it has grown twice).
+            detail = [q for q in (_text(r.get("question")) for r in slot["self_sense"]) if q]
+            text = f"{len(detail)} self-sense questions on record; how many were asked was not stored"
         return {
-            "text": f"{len(detail)} fixed self-sense questions",
+            "text": text,
             "detail": detail,
             "source": "self_sense_questions",
             "prior_id": None,
@@ -1279,9 +1282,15 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             r for r in sense_rows if _text(r.get("answer_source"), 60).lower() != "none"
         ]
         # The run's own brief says how many questions it was asked: the fixed set has grown twice, and
-        # a run from before a new question was never asked it. Today's set only when no brief is stored.
+        # a run from before a new question was never asked it. With no brief (a hand run, or one from
+        # before 2026-09-23) the count is known only when every question of today's set left a row;
+        # otherwise it is None, "not recorded" -- never today's count.
         asked = _obj(_obj((slot.get("admission") or {}).get("request")).get("brief")).get("questions")
-        questions_expected = len(asked) if isinstance(asked, list) and asked else len(SELF_SENSE_QUESTIONS)
+        questions_expected: Optional[int] = None
+        if isinstance(asked, list) and asked:
+            questions_expected = len(asked)
+        elif {_text(r.get("question_key"), 60) for r in sense_rows} >= {k for k, _ in SELF_SENSE_QUESTIONS}:
+            questions_expected = len(SELF_SENSE_QUESTIONS)
         if life.status in _TERMINAL:
             status, finished_at = life.status, life.finished_at
         elif life.status == STATUS_RUNNING:
@@ -1292,7 +1301,8 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             # is the authority and it is missing.
             status, finished_at = STATUS_UNKNOWN, _ms(outcome.get("written_at"))
         elif sense_rows:
-            status = STATUS_COMPLETED if len(answered_sense_rows) >= questions_expected else STATUS_UNKNOWN
+            complete = questions_expected is not None and len(answered_sense_rows) >= questions_expected
+            status = STATUS_COMPLETED if complete else STATUS_UNKNOWN
             finished_at = max(sense_stamps) if sense_stamps else None
         else:
             status, finished_at = STATUS_UNKNOWN, None

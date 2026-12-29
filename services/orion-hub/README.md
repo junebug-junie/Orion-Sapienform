@@ -3774,9 +3774,12 @@ the placeholder `self-sense eval`; its `questions` list is the count:
   `grounded_record_score` is not about feeling.** It counts records the answer
   names, and nothing checks that the named change is real (issue #5820). On this
   key only, naming `feeling_transition` or `feeling_daily_rollup` counts as a
-  record. The row's notes say `felt_lane=<names>` or `felt_lane=not_named`, plus
-  `grounded_score_is_not_about_feeling`. Named is not read: one of Orion's own lived
-  answers already puts the words "feeling_transition rows" in each turn's prompt. `tests/test_self_sense_scorers.py` now fails if the fixed set ever stops
+  record. The row's notes say `felt_lane=<name>:<origin>` for each name, or
+  `felt_lane=not_named`, plus `grounded_score_is_not_about_feeling`. The origin is
+  `prompt_had_it` (the turn's own prompt already held the name, so it can be an echo),
+  `not_in_prompt`, or `prompt_not_seen` (nobody looked: a run by the host script, or an
+  older Hub). Hub reads it off the prompt it built (`prompt_felt_lane` on the final
+  frame, self-sense turns only). It does not change the score. `tests/test_self_sense_scorers.py` now fails if the fixed set ever stops
   asking a feeling word, or if a prompt arrives pre-loaded with digits.
 
 The answer text is read from `harness_turn_trace.run_artifact->>'final_text'`

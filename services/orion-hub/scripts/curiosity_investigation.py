@@ -7407,6 +7407,7 @@ class CuriosityInvestigation:
                 hydrated_definition_version=(debug or {}).get("self_definition_hydrated_version"),
                 self_definition_status=(debug or {}).get("self_definition_status"),
                 self_definition_read_error=(debug or {}).get("self_definition_read_error"),
+                prompt_felt_lane=(debug or {}).get("prompt_felt_lane"),
             )
             if self._bus is None:
                 failed += 1
@@ -7855,6 +7856,9 @@ class CuriosityInvestigation:
         for key in ("self_definition_status", "self_definition_read_error"):
             if final.get(key):
                 debug[key] = final.get(key)
+        # Self-sense turns only. An empty list means the prompt was read and named nothing.
+        if final.get("prompt_felt_lane") is not None:
+            debug["prompt_felt_lane"] = final.get("prompt_felt_lane")
         return text, debug
 
     # --- the second turn ---------------------------------------------------

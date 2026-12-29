@@ -1031,6 +1031,20 @@ def test_a_run_from_before_a_new_question_is_not_short_of_it() -> None:
     assert run.self_sense["questions_expected"] == run.self_sense["questions_answered"] == len(asked)
 
 
+def test_a_run_with_no_stored_brief_does_not_borrow_todays_question_count() -> None:
+    """Live 2026-12-29: 7 runs of 2026-09-09..21 have no stored request. The four-question run
+    20260921T144902Z-cc2d21 read "of 5", and would have read "of 6"."""
+    run_id, recorded = "20260921T144902Z-cc2d21", SELF_SENSE_QUESTIONS[:4]
+    story = build_stories(RunStoryRows(self_sense=[
+        {"run_id": run_id, "created_at": _at(i), "question_key": k, "question": q, "answer_text": "...",
+         "answer_source": "http", "self_label_score": 0, "grounded_record_score": 1, "notes": None}
+        for i, (k, q) in enumerate(recorded)]))[run_id]
+    assert story.run.self_sense["questions_expected"] is None
+    assert story.run.self_sense["questions_recorded"] == 4 and story.run.status == "unknown"
+    assert story.about["detail"] == [q for _, q in recorded]
+    assert story.about["text"] == "4 self-sense questions on record; how many were asked was not stored"
+
+
 def test_about_ignores_self_sense_placeholder_prompt_on_investigate_misroute() -> None:
     """If a self-sense job was driven as investigate (ff890d), the placeholder
     prompt must not masquerade as the subject -- fall through to finding."""

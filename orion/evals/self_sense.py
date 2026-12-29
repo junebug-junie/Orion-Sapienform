@@ -255,8 +255,9 @@ _FELT_LANE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 def felt_lane_records(text: str) -> tuple[str, ...]:
-    """The felt-lane records an answer names. Named is not read: since 2026-12-27 one of
-    Orion's own lived answers puts the words "feeling_transition rows" in every turn's prompt."""
+    """The felt-lane records a text names: an answer, or a turn's prompt. Named is not read: since
+    2026-12-27 one of Orion's own lived answers puts "feeling_transition rows" in every turn's
+    prompt, so the row says for each name whether the prompt already held it."""
     return tuple(name for name, pattern in _FELT_LANE_RES if pattern.search(text or ""))
 
 

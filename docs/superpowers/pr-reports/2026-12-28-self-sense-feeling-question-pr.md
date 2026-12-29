@@ -71,13 +71,18 @@ No ticket is closed by this PR. The promise this carries is a record
   Orion's review 1 showed that was wrong, and it is withdrawn.
 - `orion/evals/self_sense.py`, `orion/evals/self_sense_runner.py`: on this key only,
   naming `feeling_transition` or `feeling_daily_rollup` counts as a record. The row's
-  notes say `felt_lane=<names>` or `felt_lane=not_named`, plus
+  notes say `felt_lane=<name>:<origin>` or `felt_lane=not_named`, plus
   `grounded_score_is_not_about_feeling`. The other five questions score exactly as before.
+- `orion/hub/turn_orchestrator.py` (Orion's review 2): on a self-sense turn, Hub reads which
+  felt-lane names its own prompt already held and sends them with the answer. The origin in the
+  note is then `prompt_had_it`, `not_in_prompt`, or `prompt_not_seen`. The score does not change.
 - `services/orion-durable-runs/app/admitted_self_sense_graph.py`: an empty answer whose
   time the run's deadline cut says so on its row
   (`question_interrupted=workflow_deadline: 1s of a 2210s share left: timeout`).
 - `orion/curiosity/run_story.py`: a run is measured against the questions in its own
-  brief. Without this, every past run would read "5 of 6".
+  brief. Without this, every past run would read "5 of 6". A run with no stored brief now says the
+  number asked was not recorded, and is not given today's count (Orion's review 2). Live, that is
+  7 runs of 2026-09-09..21, and `20260930T060706Z-16968c`, which failed with no answers.
 - `services/orion-hub/scripts/curiosity_investigation.py`: the run's placeholder prompt is
   `self-sense eval`, with no count in it. The Hub page no longer says "five" either.
 - `tests/test_self_sense_scorers.py`: the pinned key list now has six entries, and two
@@ -119,15 +124,32 @@ sixth question flows through both producers from this one constant.
 
 - **The answer side is unchecked.** A date or a number of 10 or more still scores on this
   key, true or not. `felt_lane=not_named` shows an answer that is only padding. Issue #5820.
-- **Named is not read.** Since 2026-12-27 one of Orion's own lived answers puts the words
-  "feeling_transition rows" in the turn's prompt, so an answer can name the lane without
-  opening it.
+- **Named is not read.** Since 2026-12-27 20:14 UTC Orion's own answer to the sentience question
+  puts the words "feeling_transition rows" in the turn's prompt: 27 of 27 self-sense turns on
+  2026-12-28. The row now says `prompt_had_it` for such a name. `not_in_prompt` still does not
+  prove the record was opened.
+- **That answer is in the prompt because its short version is out of date.** Orion's short version
+  (2026-12-20) belongs to the answer before it, so code shows a cut of the raw answer, old numbers
+  included. The other six pinned answers have a current short version. The next catch-up or a new
+  answer replaces it. Nothing here changes what the prompt holds.
 - **Last in line.** The new question is asked last, so a run that runs out of time loses it
   first. That happened to the last question in 1 of 66 runs since 2026-12-18
   (`20261228T161451Z-486ad2`: 1 s of a 2,210 s share). The row now says so.
 - **The day letter stays silent about an unanswered question.** Issue #5617, Juniper's call.
-- **Rows published by an old sql-writer are refused**, and are not replayed. The start order
-  prevents it on a normal deploy; a hand deploy of Hub alone would not.
+- **Rows that reach an old sql-writer are refused**, and are not replayed (issue #5451). A normal
+  deploy prevents it: if orion-sql-writer fails, the run skips orion-durable-runs and orion-hub.
+  Two gaps stay. A hand deploy of Hub alone skips that hold. And "started" is not "serving": the
+  deploy does not check that the new writer came up healthy. See the check below.
+
+## Check at the deploy
+
+1. Before Hub starts, look in the running writer, not at the image name. This must print 1 or more:
+   `docker exec <orion-sql-writer container> grep -c what_felt_different /app/orion/schemas/self_sense.py`
+2. After the first run, both must hold:
+   `python3 scripts/orion_sql_read.py "SELECT run_id, count(*) FROM self_sense_eval_log WHERE created_at > now() - interval '1 day' GROUP BY 1"`
+   shows 6 rows for the new run, and
+   `python3 scripts/orion_sql_read.py "SELECT kind, count(*) FROM bus_fallback_log_meta WHERE kind ILIKE '%self_sense%' GROUP BY 1"`
+   shows no new row (it showed none on 2026-12-29).
 
 ## Summary
 
@@ -157,6 +179,13 @@ Run in the keep-up worktree on 2026-12-29, with `origin/main` merged in:
 - `services/orion-hub`: `test_curiosity_self_sense_eval.py`,
   `test_self_sense_eval_producer.py`: 29 passed in 4.07s.
 - Each new behaviour was broken on purpose once, and its test went red (six of six).
+- After Orion's review 2, with `origin/main` merged again: root set 453 passed, 39 skipped;
+  the two durable-runs self-sense files 27 passed; Hub's self-sense, turn-frame and routing files
+  100 passed; Hub's `test_curiosity_investigation.py` 156 passed.
+- `build_stories` was run over four real runs (score rows and admission times as `orion_readonly`, the
+  question list from Hub's own page for the run, because the `request` column is closed to that role):
+  `20261228T191502Z-8ebce8` 5, `20261228T161451Z-486ad2` 5, `20261218T160903Z-c46e12` 4,
+  `20260921T144902Z-cc2d21` not recorded. Live Hub says 5 for all four.
 - The Postgres-backed tests were not run here. CI runs them.
 - No live answer to the new question exists yet: UNVERIFIED until it is deployed.
 

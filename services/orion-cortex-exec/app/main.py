@@ -205,14 +205,17 @@ async def _publish_cognition_trace_for_plan_result(
         packs_used = [packs_used]
 
     redact_wonder = res.verb_name == "wonder_move"
+    # An answer made of chat words. orion-memory-consolidation keeps it, in a table that the leak guard reads. A copy in the trace tables or the
+    # vector store would be outside that guard.
+    redact_threads = res.verb_name == "chat_thread_keep"
     trace_payload = CognitionTracePayload(
         correlation_id=corr_id,
         mode=res.mode or "brain",
         verb=res.verb_name,
         packs=packs_used if isinstance(packs_used, list) else [],
         options=extra.get("options", {}) if isinstance(extra, dict) else {},
-        final_text="wonder_move:redacted" if redact_wonder else res.final_text,
-        steps=[] if redact_wonder else without_words(res.steps),  # wonder and camera words stay out of traces
+        final_text=f"{res.verb_name}:redacted" if redact_wonder or redact_threads else res.final_text,
+        steps=[] if redact_wonder or redact_threads else without_words(res.steps),  # wonder and camera words stay out of traces
         timestamp=time.time(),
         source_service=settings.service_name,
         source_node=settings.node_name,
@@ -232,6 +235,8 @@ async def _publish_cognition_trace_for_plan_result(
 
     await svc.bus.publish(settings.channel_cognition_trace_pub, trace_envelope)
     logger.info("Published CognitionTrace to %s", settings.channel_cognition_trace_pub)
+    if redact_threads:      # nor is it Orion's reasoning
+        return
 
     reasoning_trace = next(
         (

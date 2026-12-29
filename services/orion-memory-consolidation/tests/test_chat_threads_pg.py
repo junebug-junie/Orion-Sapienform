@@ -334,6 +334,67 @@ def test_a_turn_that_waits_for_its_whole_first_three_days_is_counted_too():
     world(test)
 
 
+@pytest.mark.parametrize("restarts", [False, True])
+def test_turns_lost_before_the_first_answer_ever_are_counted(restarts):
+    """The likeliest time for broken machinery is the first deploy. Then no row tells when the first look was."""
+    async def test(w):
+        await w.say("before", "a", "b", minutes=-60 * 73)
+        down = lambda: Model(*[ct.NotReached("upstream_connect")] * 999)
+        w.now, keeper = START, w.keeper(down())
+        for hour in range(0, 121, 4):
+            w.now = START + timedelta(hours=hour)
+            if hour % 12 == 0:
+                await w.say(f"h{hour}", "a", "b", minutes=hour * 60 - 20)
+            if restarts and hour % 28 == 0:
+                keeper = w.keeper(down())
+            await keeper.look()
+        w.now = START + timedelta(hours=200)
+        await w.keeper(Model()).look()
+        assert {r.turn_id: r.outcome for r in await w.rows()} == {f"h{h}": "missed" for h in range(0, 121, 12)}
+
+    world(test)
+
+
+def test_when_the_count_fails_the_reading_goes_on_and_it_shows(monkeypatch):
+    async def test(w):
+        await w.db.execute("ALTER TABLE chat_thread_keep ADD CHECK (outcome <> 'missed')")
+        await w.say("old", "a", "b")
+        w.now = START
+        keeper = w.keeper(Model())
+        await keeper.look()
+        await w.say("new", "a", "b", minutes=60 * 73)
+        w.now = START + timedelta(hours=73, minutes=11)
+        await keeper.look()
+        assert [(r.turn_id, r.outcome) for r in await w.rows()] == [("new", "nothing")]
+        assert ct.STATUS["state"] == "broken" and ct.STATUS["last_problem"] == "missed_not_counted (CheckViolationError:23514)"
+
+    world(test)
+
+
+def test_the_count_is_one_a_turn_once_an_hour_and_fourteen_days_back():
+    async def test(w):
+        await w.say("first", "a", "b", minutes=-60 * 24 * 20)
+        w.now = START - timedelta(days=20) + timedelta(minutes=11)      # the keeper has run since long before
+        await w.keeper(Model(answer())).look()
+        await w.say("twin", "a", "b", minutes=1)
+        await w.say("twin2", "a", "b", minutes=1)
+        await w.db.execute("UPDATE chat_history_log SET correlation_id = 'twin' WHERE id = 'twin2'")
+        await w.say("thirteen", "a", "b", minutes=-60 * 24 * 10)
+        await w.say("fifteen", "a", "b", minutes=-60 * 24 * 12)
+        w.now = START + timedelta(hours=73)
+        keeper = w.keeper(Model(*[ct.NotReached("upstream_connect")] * 9))
+        await keeper.look()
+        assert {r.turn_id for r in await w.rows()} == {"first", "twin", "thirteen"} and keeper.counts["missed"] == 2
+        await w.say("next", "a", "b", minutes=65)
+        w.now = START + timedelta(hours=73, minutes=50)
+        assert await keeper.count_missed(w.db, w.now) == 0      # past 72 hours only in a little while
+        w.now = START + timedelta(hours=74, minutes=10)
+        await keeper.look()
+        assert "next" in {r.turn_id for r in await w.rows()}
+
+    world(test)
+
+
 def test_two_keepers_at_once_make_one_row():
     async def test(w):
         await w.say("t1", "The dog's been limping.", "Which leg?")

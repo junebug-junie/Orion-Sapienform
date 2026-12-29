@@ -97,8 +97,8 @@ def test_the_figures_hold_no_word_of_a_chat():
         await _turn(conn, 2, "The dog's been limping.", LIMP)
         await _turn(conn, 3, "secretword again", "secretword no json")
         await store.save_keep(conn, ThreadKeepV1(turn_id="t9", outcome="waiting", attempts=0, refused=4, last_refusal="shed:cabinet_hot", asked_at=NOW))
-        await store.save_keep(conn, ThreadKeepV1(turn_id="t8", outcome="missed", attempts=0, finished_at=NOW))
-        assert (await asyncio.to_thread(report.figures, fetch))["of_them_orion_took_out"] == 0
+        await store.save_keep(conn, ThreadKeepV1(turn_id="t8", read_no=2, outcome="missed", attempts=0, finished_at=NOW))
+        assert (await asyncio.to_thread(report.figures, fetch))["since_the_start"]["of_them_orion_took_out"] == 0
         [opened] = await store.load_moves(conn)
         f = uuid.uuid4()
         async with conn.transaction():
@@ -111,7 +111,7 @@ def test_the_figures_hold_no_word_of_a_chat():
             await conn.execute("INSERT INTO chat_turn_path VALUES ($1, 'secretword', $2, $3)", f"p{n}", at, at + timedelta(seconds=seconds))
         out = await asyncio.to_thread(report.figures, fetch, since)
         assert out["by_outcome"] == {"nothing": 1, "kept": 1, "failed": 1, "waiting": 1, "missed": 1} and out["turns_that_waited_for_a_seat"] == 1 and out["last_refusals"] == {"shed:cabinet_hot": 1}
-        assert (out["keeper_moves"], out["of_them_orion_took_out"], out["of_them_orion_stood_by"]) == (1, 1, 0)
+        assert out["since_the_start"] == {"threads": 1, "moves": 2, "keeper_moves": 1, "of_them_orion_took_out": 1, "of_them_orion_stood_by": 0} and out["read_twice"] == 0
         assert out["moves_refused"] == {"quote_not_found": 1, "not_json": 1} and out["seconds_a_call"] == {"median": 1.5, "slowest": 1.5}
         assert (out["prompts_made_again"], out["prompts_that_no_longer_match"]) == (3, 0)
         assert out["reply_seconds"]["before"] == {"replies": 2, "median": 150.0} and out["reply_seconds"]["slower_by_percent"] == 110.0
@@ -136,3 +136,33 @@ def test_when_the_read_fails_it_says_so_without_the_message(monkeypatch, capsys)
 
 def test_a_reason_is_cut_to_its_code():
     assert report._code(DroppedV1(reason="not_json:Expecting value").reason) == "not_json"
+
+
+@needs_postgres
+def test_what_orion_made_of_the_keepers_moves():
+    """Only what still counts, and only what was done to a move of the keeper's."""
+    async def test(conn, fetch):
+        await _turn(conn, 1, "The dog's been limping.", LIMP)
+        [opened] = await store.load_moves(conn)
+        seen = []
+
+        async def add(kind, responds_to, made_by="orion", **more):
+            f = uuid.uuid4() if made_by == "orion" else None
+            place = more.pop("turn_id", "t1")
+            move = ThreadMoveV1(
+                move_id=move_id_for(place, None, kind, None, opened.thread_id, fix_id=f or uuid.uuid4()), thread_id=opened.thread_id, kind=kind, turn_id=place, made_by=made_by,
+                responds_to=responds_to, said_at=NOW, created_at=NOW,
+                **({"fix_id": f, "because": "b", "made_in_turn": "o1"} if f else {}), **more)
+            async with conn.transaction():
+                await store.save_moves(conn, [], [move])
+            out = (await asyncio.to_thread(report.figures, fetch))["since_the_start"]
+            seen.append((out["of_them_orion_took_out"], out["of_them_orion_stood_by"]))
+            return move.move_id
+
+        await add("stands", opened.move_id)
+        cut = await add("cut", opened.move_id, right_place="unsure")
+        await add("cut", cut, right_place="none")      # the cut is taken back
+        await add("split", opened.move_id, right_place="new", other_thread=opened.thread_id)
+        assert seen == [(0, 1), (1, 1), (0, 1), (1, 1)]
+
+    saved_in(test)

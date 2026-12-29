@@ -40,14 +40,14 @@ The session that coordinated the work told Juniper:
 
 - that the trial had passed 7 of 8 and the stop rule sent it back to her
 - why it failed: the extra "Vet appointment" thread
-- that a rule changed after seeing the score proves nothing on that day, so the three real days have to be the real test
+- that a rule changed after seeing the score makes the three real days the real test
 - that a second invented day came out weaker
 
 It asked: "Do you want me to allow side threads, run those three real days on the local model, and build the live threads and night stories as draft pull requests?"
 
 Her whole answer: "i want big swings, go".
 
-**What that allows:** a side detail in a message may open its own thread, and the build goes on as **draft** pull requests before the three real days are read. That includes the code for the tables, which the stop rule had held back.
+**What that allows:** a side detail in a message may open its own thread, the three real days are run on the local model, and the build goes on as **draft** pull requests before the three real days are read. That includes the code for the tables, which the stop rule had held back.
 
 **What it does not:** any merge, any deploy, making the tables, or switching anything on. She was told that nothing goes live until she has read the three days. The comparison with "one chat is one thread" still stands: if threads are no better on the real days, this is not worth having.
 
@@ -431,7 +431,7 @@ chat_thread_night(                    -- one row per day looked back over
 - **Leak guard:** titles, quotes, reasons and tellings join `GUARD_MEMORY_SQL` in `orion/memory/mesh_edge.py`. The order matters: tables first, then the grant for every role that runs the guard, then the query. If the guard cannot read a table it refuses every outbound post. The guard skips text under 6 words, so a short title alone is not protected.
 - **Integration gate (Patch 3):** the night pass is a new durable workflow, so it needs an entry in `config/integration/organs.yaml`. It writes one experience to `temporal_self_event`, that Orion looked back over the day and how many threads were told, with no chat words in it. It reads `/temporal-self/now` before it starts.
 - **Read access for Orion:** a named-column grant, after the blind-list check.
-- **Settings:** `CHAT_THREADS_KEEP_ENABLED`, `CHAT_THREADS_BLOCK_ENABLED` and `CHAT_THREADS_NIGHT_ENABLED`, shipped on, in `.env_example`, local `.env` and compose together.
+- **Settings:** `CHAT_THREADS_KEEP_ENABLED`, `CHAT_THREADS_BLOCK_ENABLED` and `CHAT_THREADS_NIGHT_ENABLED`, shipped off (changed after Orion's first review of PR #6036: each goes on in its own step, with Juniper's yes), in `.env_example`, local `.env` and compose together.
 
 ## Build order
 

@@ -240,6 +240,7 @@ class ChatThreadKeeper:
         self._its_own_fault: set[tuple[str, int]] = set()      # and another turn did in that same look
         self._fault: Optional[str] = None
         self._counted_at: Optional[datetime] = None
+        self._began: Optional[datetime] = None
         self._call: Any = None
         self.counts: Counter = Counter()
 
@@ -280,13 +281,18 @@ class ChatThreadKeeper:
         wait, token = self.backoff.admit("keep")
         if wait is not None:
             return wait
-        conn, answered, missed = None, False, []
+        conn, answered, missed, counted = None, False, [], True
+        self._began = self._began or self.clock()
         try:
             conn = await self.connect()
             if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", KEEPER_LOCK):
                 logger.info("chat_threads_another_keeper_works")
                 return CATCH_UP_SEC
-            await self.count_missed(conn, self.clock())      # first, so that it also happens when no model can be reached
+            try:
+                await self.count_missed(conn, self.clock())      # first, so that it also happens when no model can be reached
+            except Exception as exc:      # and it never stops the reading
+                counted = False
+                self._problem(f"missed_not_counted ({type(exc).__name__}{_sqlstate(exc)})")
             while due := [d for d in await self.next_turns(conn, self.clock()) if d.key not in missed]:
                 STATUS.update(due=len(due) + len(missed), last_look=self.clock().isoformat())
                 # Until something is answered, a turn that reached no model the last time goes last: it may be the turn, and then it would
@@ -310,7 +316,7 @@ class ChatThreadKeeper:
                 self.backoff.resolve("keep", None, token=token)
                 answered, token = True, None
             STATUS.update(due=len(missed), last_look=self.clock().isoformat())
-            if not missed:
+            if not missed and counted:
                 STATUS.update(state="working")
             return CATCH_UP_SEC
         finally:
@@ -325,21 +331,25 @@ class ChatThreadKeeper:
         return await self._due(conn, now - LOOK_BACK, now + timedelta(days=1), now)      # a clock can be a little ahead of ours
 
     async def count_missed(self, conn: Any, now: datetime) -> int:
-        """Give a ``missed`` row to each turn that went past 72 hours unread. Once an hour. Turns from before the keeper's first look are not its."""
-        began = await conn.fetchval("SELECT min(coalesce(asked_at, finished_at)) FROM chat_thread_keep")
-        if began is None or (self._counted_at and now - self._counted_at < timedelta(hours=1)):
+        """Give a ``missed`` row to each turn that went past 72 hours unread. Once an hour. Turns that were
+        older than that at the keeper's first look are not its."""
+        if self._counted_at and now - self._counted_at < timedelta(hours=1):
             return 0
+        # Nothing may have been answered since the first look, and then no row tells when it was. This process knows its own. The rows made
+        # here carry it over a restart: from the first of them, the 72 hours go back to that first look.
+        began = min(filter(None, (self._began, await conn.fetchval("SELECT min(coalesce(asked_at, finished_at)) FROM chat_thread_keep"))), default=now)
         past = [d for d in await self._due(conn, now - COUNT_BACK, now - LOOK_BACK, now) if d.before or d.turn.said_at >= began - LOOK_BACK]
         lost = [d for d in past if d.before is None or d.before.outcome == "waiting"]      # one that failed has its row, and is counted there
+        new = 0
         for d in lost:
             old = d.before.model_dump() if d.before else {"turn_id": d.turn.turn_id, "read_no": d.read_no, "attempts": 0}
-            await store.save_keep(conn, ThreadKeepV1.model_validate({**old, "outcome": "missed", "finished_at": now}))
+            new += bool(await store.save_keep(conn, ThreadKeepV1.model_validate({**old, "outcome": "missed", "finished_at": now})))
         self._counted_at = now
-        if lost:
-            self.counts["missed"] += len(lost)
+        if new:
+            self.counts["missed"] += new
             STATUS["counts"] = dict(self.counts)
-            logger.error("chat_threads_missed turns=%s", len(lost))
-        return len(lost)
+            logger.error("chat_threads_missed turns=%s", new)
+        return new
 
     async def _due(self, conn: Any, since: datetime, until: datetime, now: datetime) -> list[Due]:
         turns = [turn_from_row(r) for r in map(dict, await conn.fetch(SAVED_SQL, _naive(since), _naive(until))) if is_juniper_chat(r)]

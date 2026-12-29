@@ -2806,7 +2806,7 @@ The guesses and results are orion-prediction's tables (`mind_expectation`, `mind
 | Key | Default | What it does |
 |---|---|---|
 | `UNDERSTANDING_REACHES_PRIME_ENABLED` | `true` | On: Prime may get the picture, each new version is one `understanding_version` event in Temporal Self, and what its new claims cite counts as `experience_use` (organ `understanding`, at most 3 a run, only events that run was shown). The same key is in orion-mind, which asks for it. |
-| `UNDERSTANDING_PRIME_HOLDBACK_FRACTION` | `0.3` | The share of thoughts it is held back from, at random. |
+| `UNDERSTANDING_PRIME_HOLDBACK_FRACTION` | `0.3` | The share of thoughts it is held back from, at random (single-sourced here; closing the trial edits only `orion-durable-runs`). Pre-committed horizon: `--per-group 100` qualifying choices or a 30-day calendar cap from deploy (report underpowered if not reached, so step 9d is never held hostage). When set to `0` after the trial closes, `for_prime` still records one `arm='shown'` row per thought (~30/day) in `prime_picture_arm` as its one-shot guard. |
 | `UNDERSTANDING_REFUSED_SHARE_MAX` | `0.5` | Over the last 20 runs, a larger share of refused claims than this holds the picture back from everyone. Provisional: too few claims have been refused yet to set it from data. |
 
 **What a claim line says:** the claim, what it is about, how many events it rests on and what the second model said of it. Behind it, while Expecting is on, what it expects and by when, what would end it and how its guesses went (`orion/expecting/view.py`). A record that cannot be read costs its words, never the picture (`understanding_picture_without_record`).

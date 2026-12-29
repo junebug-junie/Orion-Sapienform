@@ -40,9 +40,14 @@ WORK_SQL = """SELECT kind, state, count(*) AS n,
  WHERE requested_at > now() - interval '24 hours' OR state IN ('requested', 'admitted', 'running') GROUP BY kind, state ORDER BY kind, n DESC"""
 NOW_SQL = """SELECT kind, domain, start_ref, state, waiting_on FROM orion_scope.exploration_work
  WHERE state IN ('requested', 'admitted', 'running') ORDER BY requested_at DESC LIMIT 5"""
-# What was left unlooked on purpose (issue #6025, orion/exploration/rules.py UNTESTED): no 24 h limit, a look that never happened does not age.
+# What was left unlooked on purpose and is unlooked still (issue #6025, orion/exploration/rules.py UNTESTED). No 24 h limit: a look that never
+# happened does not age. A graph look that opened the start later takes it off.
 UNLOOKED_SQL = f"""SELECT start_ref, reason, count(*) OVER () AS n, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
-  FROM orion_scope.exploration_work WHERE state = 'refused' AND starts_with(reason, '{UNTESTED}') ORDER BY requested_at DESC LIMIT 3"""
+  FROM (SELECT DISTINCT ON (start_ref) start_ref, reason, requested_at FROM orion_scope.exploration_work
+         WHERE state = 'refused' AND starts_with(reason, '{UNTESTED}') ORDER BY start_ref, requested_at DESC) u
+ WHERE NOT EXISTS (SELECT 1 FROM orion_scope.exploration_work o WHERE o.start_ref = u.start_ref AND o.domain = 'graph'
+                     AND o.requested_at > u.requested_at AND (o.state = 'done' OR o.start_ref = ANY(o.opened_refs)))
+ ORDER BY requested_at DESC LIMIT 3"""
 SENTINEL_SQL = """SELECT status, count(*) AS n, count(DISTINCT region_id) AS regions,
        to_char(max(read_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last
   FROM orion_scope.scout_look WHERE forecast_at > now() - interval '24 hours' GROUP BY status ORDER BY n DESC"""
@@ -160,7 +165,7 @@ def mind_now(rows: Rows, get: Optional[Get] = None) -> tuple[list[str], dict[str
         lines += [_cut(f"  now {n['state']}: {n['domain']}, from {av.plain(n['start_ref'])}" + (f", waits for {n['waiting_on'].replace('_', ' ')}" if n["waiting_on"] else "")) for n in now]
         if left := rows(UNLOOKED_SQL):
             full["left_unlooked"] = left
-            lines.append(f"Left unlooked on purpose, since the beginning: {left[0]['n']}. The newest:")
+            lines.append(f"Left unlooked on purpose, and unlooked still: {left[0]['n']}. The newest:")
             lines += [_cut(f"  {_clock(u['at'])} {av.plain(u['start_ref'])} [{u['start_ref']}]{u['reason'].removeprefix(UNTESTED)}") for u in left]
     except RuntimeError as exc:
         unread.append(f"the explorers' looks: {exc}")

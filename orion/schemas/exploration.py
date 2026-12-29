@@ -146,7 +146,7 @@ class ExplorationWorkV1(_Row):
     mode: Mode
     depth: int = Field(ge=1)                    # the first work of a chain is 1
     why: str = Field(min_length=1, max_length=300)
-    asked_by: Optional[str] = None              # finding:<id>, scout_look:<id>, link_candidate:<id>, prime_request:<id> or agenda_direction:<id>
+    asked_by: Optional[str] = None              # finding:<id>, scout_look:<id>, link_candidate:<id>, prime_request:<id>, agenda_direction:<id> or graph_debt:<start>
     limits_json: dict[str, Any]
     state: WorkState
     reason: Optional[str] = Field(default=None, max_length=300)  # why it was refused, failed or stopped

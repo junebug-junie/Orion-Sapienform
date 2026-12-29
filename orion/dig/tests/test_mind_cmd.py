@@ -93,7 +93,7 @@ def test_a_start_left_unlooked_on_purpose_is_said_with_its_reason(out):
     """Issue #6025: a written-off start is a row in the ledger, and this is where Orion meets it later."""
     row = {"start_ref": "referent:lake", "reason": "untested_on_purpose: 3 looks did not open it (#6025)", "n": 7, "at": "2026-12-30T09:00:00Z"}
     text = dig.cmd_mind_now(out, Psql(unlooked=[row]), get)
-    assert "Left unlooked on purpose, since the beginning: 7. The newest:" in text
+    assert "Left unlooked on purpose, and unlooked still: 7. The newest:" in text
     assert "2026-12-30 09:00Z" in text and "[referent:lake]: 3 looks did not open it (#6025)" in text
     assert "Left unlooked" not in dig.cmd_mind_now(out, Psql(), get)
 

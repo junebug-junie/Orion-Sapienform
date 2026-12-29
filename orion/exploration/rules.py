@@ -42,8 +42,8 @@ ONLY_PRIME_INVESTIGATES = "only_prime_asks_for_an_investigation"
 MODE_TEST_TOO_SHORT = "mode_test_window_closes_too_early"
 
 # --- a graph look that died with the graph login still owes one (issue #6025) --------------------------------------
-# While the explorers' graph login was gone (issue #5267) every graph look failed: 200 looks from 84 starts, 2026-12-19 20:33Z to
-# 2026-12-29 01:37Z. A look that failed leaves its start unvisited (orion-explorer coordinator._finish), so ``due`` and ``coverage`` can draw
+# While the explorers' graph login was gone (issue #5267) every graph look failed. That happened twice: 2026-12-19 20:33Z to 12-22 20:33Z,
+# and 12-24 03:32Z to 12-29 03:33Z. 200 looks failed, from 84 starts. A look that failed leaves its start unvisited (orion-explorer coordinator._finish), so ``due`` and ``coverage`` can draw
 # it again, and nothing makes sure of it. This is the making sure. A start stops owing in one of two ways, and both are a stored row: its
 # graph record was opened, or it was written off by reason. Nothing stops owing because time went by. Each login failure is its own debt:
 # only what came after a start's newest one can pay it, count as a try, or write it off.

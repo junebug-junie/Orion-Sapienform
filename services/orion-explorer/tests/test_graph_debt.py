@@ -37,7 +37,7 @@ def looked(db, ref: str, at, *, state: str = "done", opened: bool = True, domain
     db.execute("INSERT INTO exploration_work (work_id, kind, chain_id, domain, start_ref, mode, depth, why, limits_json, state, reason, "
                "waited_seconds, db_seconds, pick_seconds, wall_seconds, steps_json, opened_refs, requested_at, finished_at) "
                "VALUES (%s, 'explorer', %s, %s, %s, 'coverage', 1, 't', '{}', %s, %s, 0, 0, 0, 0, '[]', %s, %s, %s)",
-               (f"w-{ref}-{at}", f"c-{ref}-{at}", domain, ref, state, "wall_time" if state == "stopped" else None, [ref] if opened else [], at, at))
+               (f"w-{ref}-{at}", f"c-{ref}-{at}", domain, ref, state, {"stopped": "wall_time", "failed": "KeyError: broke"}.get(state), [ref] if opened else [], at, at))
 
 
 def owe(db, ref: str, *, days_ago: float = 5) -> None:
@@ -306,12 +306,14 @@ def test_a_start_another_rule_looked_at_since_the_list_was_read_is_left_alone(db
 
 
 @needs_pg
-def test_a_look_that_was_stopped_before_it_opened_its_start_pays_nothing(db):
+def test_only_a_look_that_opened_its_start_pays(db):
     async def go(c, world, clock, presence):
         owe(db, "referent:a")
         owe(db, "referent:b")
         looked(db, "referent:a", NOW - timedelta(days=2), state="stopped", opened=False)
         looked(db, "referent:b", NOW - timedelta(days=2), state="stopped")
+        owe(db, "referent:c")
+        looked(db, "referent:c", NOW - timedelta(days=2), state="failed")      # it opened, and broke later
         return [d.ref for d in await c._debt_rows(NOW)]
 
     assert play(go) == ["referent:a"]
@@ -333,3 +335,60 @@ def test_a_login_failure_after_a_write_off_is_a_new_debt_with_no_tries(db):
 
     written_off, again = play(go)
     assert written_off == [] and [(d.ref, d.tries, d.last_reason) for d in again] == [("referent:c", 0, None)]
+
+
+@needs_pg
+def test_a_start_opened_since_the_list_was_read_is_not_written_off(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:c")
+        readable(world)
+        for try_no in range(1, rules.DEBT_TRIES + 1):
+            at = NOW + timedelta(days=try_no)
+            await c._graph_debt(at)
+            fail_last_ask(db, "referent:c", BROKEN, at)
+        at = NOW + timedelta(days=4)
+        await c._debt_rows(at)
+        looked(db, "referent:c", at)
+        await c._graph_debt(at + timedelta(minutes=5))
+        return asked(db, "referent:c")
+
+    assert not any(why.startswith(rules.UNTESTED) for _, why in play(go))
+
+
+@needs_pg
+def test_a_start_that_is_ruled_out_only_because_a_read_failed_is_not_written_off(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a", days_ago=22)
+        readable(world)
+        put(world, said(about=("referent:a",), avoid_refs=["referent:a"]))
+        await c.read_agenda()
+        real = world.named_at
+
+        async def down(refs, since):
+            raise TimeoutError("slow")
+        world.named_at = down
+        await c._graph_debt(NOW)
+        during = asked(db, "referent:a")
+        world.named_at = real
+        clock.on(minutes=6)
+        await c._graph_debt(clock())
+        return during, asked(db, "referent:a")
+
+    during, after = play(go)
+    assert during == [] and [s for s, _ in after] == ["refused"]
+
+
+@needs_pg
+def test_what_a_debt_look_asked_for_counts_in_the_share(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a")
+        readable(world)
+        work = await c._graph_debt(NOW)
+        db.execute("INSERT INTO exploration_work (work_id, kind, chain_id, parent_id, domain, start_ref, mode, depth, why, asked_by, limits_json, state, "
+                   "waited_seconds, db_seconds, pick_seconds, wall_seconds, steps_json, opened_refs, requested_at) VALUES "
+                   "('child', 'explorer', %s, %s, 'memory', 'memory_episode:1', 'request', 2, 't', 'finding:f', '{}', 'admitted', 0, 0, 0, 0, '[]', '{}', %s)",
+                   (work.chain_id, work.work_id, NOW))
+        return await c.store.graph_debt_share(NOW - timedelta(days=1), rules.GRAPH_DEBT_REF, rules.UNTESTED)
+
+    got = play(go)
+    assert (got["debt_looks_24h"], got["last_look"]) == (2, NOW)

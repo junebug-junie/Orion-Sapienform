@@ -117,6 +117,7 @@ class Coordinator:
         self.s, self.store, self.readers, self.presence, self._agenda_now = settings, store, readers, presence, agenda
         self.agenda = AgendaRead()
         self._named: dict[tuple[frozenset[str], datetime], tuple[datetime, dict[str, datetime]]] = {}
+        self._named_lost: set[tuple[frozenset[str], datetime]] = set()     # the ones of these that could not be read
         self._opened: dict[str, datetime] = {}
         self.tell, self.told, self.tell_error = tell, 0, None
         self.pick, self.picks = pick, {"picked": 0, "stopped": 0, "refused": 0}
@@ -464,12 +465,14 @@ class Coordinator:
         """Kept for NAMED_KEPT, a read that failed too. Until then what an answer rules out stays ruled out."""
         now, key = self.now(), (frozenset(refs), since)
         self._named = {k: v for k, v in self._named.items() if now - v[0] < NAMED_KEPT}
+        self._named_lost &= set(self._named)
         if key not in self._named:
             got: dict[str, datetime] = {}
             try:
                 got = await eyes.named_at(*key)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("newer_records_unread err=%s", type(exc).__name__)
+                self._named_lost.add(key)
             self._named[key] = now, got
         return self._named[key][1]
 
@@ -513,10 +516,12 @@ class Coordinator:
             rows = await self._debt_rows(now)
             ruled_out = await self._graph_ruled_out([d.ref for d in rows], now) if rows else set()
             look, off = rules.debt_plan(rows, now, ruled_out=ruled_out)
-            if look:    # the list is up to an hour old: another rule may have looked there since
+            if self._named_lost:    # ruled out only because a read failed: enough to leave a start alone, not to end its debt
+                off = [(d, why) for d, why in off if d.ref not in ruled_out]
+            if look or off:    # the list is up to an hour old: another rule may have looked there since
                 busy = {ref for ref, kind, _ in await self.store.recent_starts(now - rules.REPEAT_WINDOW) if kind == "explorer"}
                 busy |= await self.store.starts_in_line()
-                look = [d for d in look if d.ref not in busy]
+                look, off = [d for d in look if d.ref not in busy], [(d, why) for d, why in off if d.ref not in busy]
         except Exception as exc:  # noqa: BLE001 -- a repair that can not be read holds up no other look
             why = f"{type(exc).__name__}: {str(exc)[:200]}"
             if why != self.graph_debt_error:

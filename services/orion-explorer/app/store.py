@@ -117,25 +117,27 @@ SELECT ref, max(at) AS at FROM (
 """
 # The starts that still owe the graph look which failed while the graph login was gone (issue #6025). ``last_fail`` is a start's newest login
 # failure, and only what came after it counts: a graph look that opened the start pays the debt, a row that wrote it off ends it, and a
-# look of this repair that did neither is a try. So a second outage makes a new debt, and no try can be a login failure. A memory look is
-# not a graph look, a refused row says nothing about the graph, and a look stopped before it opened its start looked at nothing.
+# look of this repair that failed is a try. So a second outage makes a new debt, and no try can be a login failure. A memory look is
+# not a graph look, a refused row says nothing about the graph, and a look stopped before it opened its start (an answer, a limit, too
+# long in line) looked at nothing: it neither pays nor counts as a try.
 GRAPH_DEBT = """
 WITH fails AS (SELECT start_ref, max(requested_at) AS last_fail FROM exploration_work
                 WHERE kind = 'explorer' AND mode <> 'check' AND domain = 'graph' AND state = 'failed' AND reason LIKE ANY(%(why)s) GROUP BY start_ref)
 SELECT f.start_ref, f.last_fail, a.tries, a.last_ask, a.last_reason
   FROM fails f CROSS JOIN LATERAL (
-       SELECT count(*) FILTER (WHERE x.state IN ('failed', 'stopped') AND x.requested_at > f.last_fail) AS tries, max(x.requested_at) AS last_ask,
-              (array_agg(x.reason ORDER BY x.requested_at DESC) FILTER (WHERE x.state IN ('failed', 'stopped') AND x.requested_at > f.last_fail))[1] AS last_reason
+       SELECT count(*) FILTER (WHERE x.state = 'failed' AND x.requested_at > f.last_fail) AS tries, max(x.requested_at) AS last_ask,
+              (array_agg(x.reason ORDER BY x.requested_at DESC) FILTER (WHERE x.state = 'failed' AND x.requested_at > f.last_fail))[1] AS last_reason
          FROM exploration_work x WHERE x.kind = 'explorer' AND x.asked_by = %(by)s || f.start_ref) a
  WHERE NOT EXISTS (SELECT 1 FROM exploration_work o WHERE o.start_ref = f.start_ref AND o.requested_at > f.last_fail
                      AND ((o.kind = 'explorer' AND o.mode <> 'check' AND o.domain = 'graph'
-                           AND (o.state = 'done' OR (o.state = 'stopped' AND o.start_ref = ANY(o.opened_refs))))
+                           AND (o.state = 'done' OR (o.state IN ('stopped', 'failed') AND o.start_ref = ANY(o.opened_refs))))
                           OR starts_with(o.reason, %(off)s)))
  ORDER BY f.last_fail, f.start_ref
 """
-# The share of the looks this repair took, when it last took one, and how many starts it wrote off since the beginning.
+# The share of the looks this repair took, with the looks its own looks asked for, when it last started one, and how many receipts it wrote.
 GRAPH_DEBT_SHARE = """
-SELECT count(*) FILTER (WHERE requested_at > %(lo)s AND state <> 'refused' AND starts_with(asked_by, %(by)s)) AS debt_looks_24h,
+SELECT count(*) FILTER (WHERE requested_at > %(lo)s AND state <> 'refused' AND chain_id IN (
+         SELECT r.chain_id FROM exploration_work r WHERE starts_with(r.asked_by, %(by)s))) AS debt_looks_24h,
        count(*) FILTER (WHERE requested_at > %(lo)s AND state <> 'refused') AS all_looks_24h,
        count(*) FILTER (WHERE starts_with(reason, %(off)s)) AS written_off,
        max(requested_at) FILTER (WHERE state <> 'refused' AND starts_with(asked_by, %(by)s)) AS last_look

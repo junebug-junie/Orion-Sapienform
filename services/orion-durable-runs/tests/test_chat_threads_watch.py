@@ -624,7 +624,12 @@ def test_three_replies_that_lost_a_sentence_are_one_notice_a_week():
         assert len(w.sent) == 2
         w.at += timedelta(days=1, hours=1)
         await watch.look()
-        assert len(w.sent) == 3
+        assert len(w.sent) == 2      # the same three are not news twice
+        for i in range(3, 6):
+            await reply(w, f"lost{i}", 1)
+        await reply(w, "odd", "many")      # a record that is not a number does not stop the check
+        await watch.look()
+        assert len(w.sent) == 3 and "In 3 of the last 4 replies" in w.sent[-1].body_text
         off = w.watch(keep=False, block=False)
         w.at += timedelta(days=5)
         await off.look()

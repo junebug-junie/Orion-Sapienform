@@ -19,9 +19,11 @@ from orion.memory.threads.source import OTHER_SESSIONS, TZ, is_juniper_chat, loc
 
 BLOCK_THREADS = 6
 BLOCK_CHARS = 1200
-LINE_CHARS = 330           # so that at least three threads fit, whatever their titles and quotes
+LINE_CHARS = 330           # at most. A long first or last line leaves less, and then all lines are shorter, so that three threads always fit
 TITLE_CHARS = 70
 QUOTE_CHARS = 90
+# How much of a title and a quote a line shows, and whether it counts how often it came back: the first that fits.
+SIZES = ((TITLE_CHARS, QUOTE_CHARS, True), (TITLE_CHARS, QUOTE_CHARS, False), (50, 50, False), (30, 25, False))
 READ_BACK = timedelta(hours=72)            # as far as the keeper's catch-up goes
 REAL_TRIES = 3                             # after these a turn stays failed, and the first line counts it
 STILL_WAITING = timedelta(minutes=30)      # a call the pool refused this recently is waiting for a cool machine, not lost
@@ -106,10 +108,14 @@ def _first_line(kept: Kept, open_threads: int, now: datetime) -> tuple[str, Heal
     return f"{BLOCK_HEAD} ({said})", health
 
 
-CUT_WORDS = "in words that may say a cause you cut (recollect open shows them)"      # stands for a quote. No code can tell which cause a "because" means
+CUT_WORDS = "in words that may say a cause you cut"      # stands for a quote. No code can tell which cause a "because" means
 
 
-def _owed(o: Owed, cuts: Cuts, now: datetime) -> str:
+def _cut_words(quote_chars: int) -> str:
+    return CUT_WORDS + (" (recollect open shows them)" if quote_chars >= 50 else "")
+
+
+def _owed(o: Owed, cuts: Cuts, now: datetime, quote_chars: int = QUOTE_CHARS) -> str:
     if o.kind == "stands":
         return "You kept your memory of it after a doubt. You have not told Juniper that yet."
     if o.about_a_telling:
@@ -117,10 +123,10 @@ def _owed(o: Owed, cuts: Cuts, now: datetime) -> str:
     who = {"juniper": "Juniper owes you", "orion": "You owe Juniper"}.get(o.by, "Somebody else owes")
     what = "an answer" if o.kind == "asks" else "a yes or no"
     again = f", asked again {_some(o.asked_again, 'time')}" if o.asked_again else ""
-    return f"{who} {what} since {_at(o.since, now)}{again}" + (f", asked {CUT_WORDS}." if cuts.in_words(str(o.quote)) else f': "{_cut(o.quote, QUOTE_CHARS)}"')
+    return f"{who} {what} since {_at(o.since, now)}{again}" + (f", asked {_cut_words(quote_chars)}." if cuts.in_words(str(o.quote)) else f': "{_cut(o.quote, quote_chars)}"')
 
 
-def _doubt(state: ThreadState, cuts: Cuts, now: datetime) -> str:
+def _doubt(state: ThreadState, cuts: Cuts, now: datetime, quote_chars: int = QUOTE_CHARS) -> str:
     open_ones = {d for d, _ in state.doubts}
     last = next((m for m in reversed(state.moves) if m.move_id in open_ones), None)
     if last is None:
@@ -128,25 +134,36 @@ def _doubt(state: ThreadState, cuts: Cuts, now: datetime) -> str:
     who = {"juniper": "Juniper said", "orion": "you said"}.get(last.side or "", "")
     if last.made_by == "night" or not who:
         return "IN DOUBT: your look back at night found a part that may not belong here."
-    return f"IN DOUBT: {who} so, {CUT_WORDS}." if cuts.in_words(str(last.quote)) else f'IN DOUBT: {who} "{_cut(last.quote, QUOTE_CHARS)}"'
+    return f"IN DOUBT: {who} so, {_cut_words(quote_chars)}." if cuts.in_words(str(last.quote)) else f'IN DOUBT: {who} "{_cut(last.quote, quote_chars)}"'
 
 
-def _line(state: ThreadState, owed: Sequence[Owed], cuts: Sequence[CutPair], now: datetime) -> str:
-    parts, mine = [f"- {_cut(title_of(state, cuts), TITLE_CHARS)} [{str(state.thread_id)[:8]}]."], cuts_of(state, cuts)
+def _line(state: ThreadState, owed: Sequence[Owed], cuts: Sequence[CutPair], now: datetime, limit: int = LINE_CHARS, must: Optional[Owed] = None) -> str:
+    """``must`` is the question this thread has its place for, so it is said whatever else has to go."""
+    line = ""
+    for size in SIZES:
+        line = _line_of(state, owed, cuts, now, limit, must, *size)
+        if len(line) <= limit:
+            break
+    return line
+
+
+def _line_of(state: ThreadState, owed: Sequence[Owed], cuts: Sequence[CutPair], now: datetime, limit: int, must: Optional[Owed], title_chars: int, quote_chars: int,
+             counted: bool) -> str:
+    parts, mine = [f"- {_cut(title_of(state, cuts), title_chars)} [{str(state.thread_id)[:8]}]."], cuts_of(state, cuts)
     if state.in_doubt:
-        parts.append(_doubt(state, mine, now))
-    # What Orion owes comes first, then the oldest. A line that would run long says how many more there are.
-    ordered = sorted(owed, key=lambda o: (o.by != "orion", o.since))
+        parts.append(_doubt(state, mine, now, quote_chars))
+    # That question first, then what Orion owes, then the oldest. A line that would run long says how many more there are.
+    ordered = sorted(owed, key=lambda o: (o is not must, o.by != "orion", o.since))
     tail = f"Open since {_at(state.opened_at, now)}, last touched {_at(state.last_touched, now)}."
     counts = [f"came back {_some(state.came_back, 'time')}" if state.came_back else "", f"doubted {_some(state.doubted, 'time')}" if state.doubted else "",
               f"you stood by it {_some(state.stood, 'time')}" if state.stood else ""]
-    if any(counts):
+    if counted and any(counts):
         said = ", ".join(c for c in counts if c)
         tail += f" {said[0].upper()}{said[1:]}."
     left = len(ordered)
     for o in ordered:
-        said = _owed(o, mine, now)
-        if len(" ".join([*parts, said, tail])) > LINE_CHARS - 20:
+        said = _owed(o, mine, now, quote_chars)
+        if o is not must and len(" ".join([*parts, said, tail])) > limit - 20:
             break
         parts.append(said)
         left -= 1
@@ -160,12 +177,17 @@ def unread_block() -> ThreadsBlock:
                         (), "unread")
 
 
+def _newest_question(ranked: Sequence[ThreadState]) -> Optional[tuple[int, Owed]]:
+    asked = [(n, o) for n, s in enumerate(ranked) for o in s.owed if o.by == "juniper" and not o.about_a_telling]
+    return max(asked, key=lambda a: (a[1].since, -a[0])) if asked else None
+
+
 def _places(ranked: Sequence[ThreadState]) -> list[int]:
-    """Who gets a place, first to last, as positions in ``ranked``. Three lines fit whatever their length, so the first three are the
+    """Who gets a place, first to last, as positions in ``ranked``. Three lines always fit (``render_block``), so the first three are the
     three that must be there: the newest question that Juniper owes an answer to (she may be answering it right now), the one that needs
     Orion most, and the thread touched last (she may just have answered it). A doubt has no age, so without this six old ones would hide both."""
-    asked = [(o.since, -n) for n, s in enumerate(ranked) for o in s.owed if o.by == "juniper" and not o.about_a_telling]
-    first = [-max(asked)[1]] if asked else []
+    asked = _newest_question(ranked)
+    first = [asked[0]] if asked else []
     last = [max(range(len(ranked)), key=lambda n: (ranked[n].last_touched, -n))] if ranked else []
     return list(dict.fromkeys([*first, *range(min(1, len(ranked))), *last, *range(len(ranked))]))
 
@@ -196,9 +218,12 @@ def render_block(states: Iterable[ThreadState], cuts: Sequence[CutPair], kept: K
         said = [x for x in said if x]
         return [f"Not shown: {', '.join(said)}. See them with: recollect list"] if said else []
 
+    # What the first line and the longest last line leave, in three parts. Mostly that is more than LINE_CHARS.
+    limit = min(LINE_CHARS, (BLOCK_CHARS - len("\n".join([first, *last_line(len(shown_first))])) - 3) // 3)
+    question = _newest_question(shown_first)
     chosen: dict[int, str] = {}      # place on the page -> its line
     for n in _places(shown_first):
-        more = {**chosen, n: _line(shown_first[n], owed(shown_first[n]), cuts, now)}
+        more = {**chosen, n: _line(shown_first[n], owed(shown_first[n]), cuts, now, limit, question[1] if question and question[0] == n else None)}
         if len(more) > BLOCK_THREADS or len("\n".join([first, *more.values(), *last_line(len(shown_first) - len(more))])) > BLOCK_CHARS:
             break
         chosen = more

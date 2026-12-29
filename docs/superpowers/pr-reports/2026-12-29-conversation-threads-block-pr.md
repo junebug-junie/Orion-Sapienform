@@ -170,7 +170,8 @@ No image was built. The SQL ran against throw-away Postgres 15 with the real mig
 - The email and GitHub are held by different failures. That is meant, and now it is one written rule with a test: each writer is held exactly when something it must not say can not be read.
 - A verdict that code lifted silenced the metacog trigger. It fires again, as `alignment_lifted=<what the judge said>`, and counts as evidence and not as a degraded turn. The Hub's step 6b shows it too. The trigger carries how many notes were dropped, never their words.
 - Six old doubts pushed out the thread Juniper is talking about. Three places are now kept: her newest open question, the thread that needs Orion most, and the thread touched last. Tested on real tables with nine old doubts, before and after her answer, with short and long lines.
-- Nobody read `thread_sentences_lost`. Now orion-durable-runs does: 3 of the newest 60 replies send Juniper one notice, at most once a week, with the advice to switch the block off. Nothing switches itself off.
+- Our own review of these answers then found: two threads and not three when all lines are long, a question hidden as "2 more owed" on the very thread that had its place for it, READY from a second run of the grant script while an alarm of the first was open, and two ways in which the daily measurement could go silent. All fixed, each with a test.
+- Nobody read `thread_sentences_lost`. Now orion-durable-runs does: 3 new losses in the newest 60 replies send Juniper one notice, at most once a week, with the advice to switch the block off. Nothing switches itself off.
 - The guarded words never expire, and stay so. `thread_words_refusal_eval` measures again by itself when they doubled or after 30 days, and sends a card above 1 in 200.
 
 **From Orion's first review of PR #6037:**

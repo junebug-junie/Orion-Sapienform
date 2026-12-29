@@ -146,3 +146,58 @@ def test_a_long_busy_roam_still_says_how_it_ended():
     decisions = [dict(dec(n, place=f"p{n}", new=n < 14, things=things), timings_ms={}) for n in range(90)]
     label = roam_label(roam_summary(segments, decisions))
     assert "ended: stopped by orion" in label[:LABEL_MAX]
+
+
+# ------------------------------------------------------------------ the house map
+def sure(n, value, **over):
+    return dict(dec(n), place_sure=value, **over)
+
+
+def said(decisions):
+    return roam_label(roam_summary([seg(0, ended="time_up")], decisions))
+
+
+def test_being_lost_is_told_from_three_looks_on_and_being_found_once():
+    two = [sure(1, True), sure(2, False), sure(3, False), sure(4, True), sure(5, False)]
+    assert roam_summary([seg(0)], two)["lost"] == [] and "did not know" not in said(two)
+    # A row that does not say (the camera was down) stands between two unsure looks and ends nothing.
+    looks = [sure(1, True), sure(2, False), sure(3, False), dec(4, by="reflex_only", outcome="vision_down", place=None),
+             sure(5, False), sure(6, True), sure(7, True)]
+    assert roam_summary([seg(0)], looks)["lost"] == [
+        {"looks": 3, "from_decision_id": "d2", "found_decision_id": "d6"}]
+    assert "; the car did not know where it was for 3 looks, then knew again; " in said(looks)
+    assert "for 4 looks, and did not find out" in said([sure(n, False) for n in range(4)])
+    twice = [sure(n, n in (3, 7)) for n in range(8)]
+    assert "for 6 looks (2 times), then knew again" in said(twice) and said(twice).count("did not know") == 1
+
+
+def test_a_refused_place_is_counted_and_not_named():
+    refused = dict(dec(2, place=None, things=()), place_refused=True, place_sure=None)
+    assert roam_summary([seg(0)], [refused])["looks_in_refused_places"] == 1
+    assert "; 1 look in a place I refused, not described" in said([refused])
+    assert "no place was read" not in said([refused])
+    assert "0 new places, 1 known; 1 look in a place I refused" in said([dec(1), refused])
+
+
+def test_the_end_of_the_map_is_told_on_the_roam_that_found_it_only():
+    line = "my house map stopped: its time ran out and no verdict was made"
+    assert line in said([dict(dec(1), map_state="ended_now"), dict(dec(2), map_state="ended_now")])
+    assert line not in said([dict(dec(1), map_state="ended")]) and line not in said([dict(dec(1), map_state="writing")])
+
+
+def test_a_roam_older_than_the_map_reads_as_before():
+    old = [dec(1, new=True), dec(2)]
+    empty = [dict(d, place_sure=None, place_refused=None, map_state=None) for d in old]
+    assert said(old) == said(empty) == (
+        "I chose to roam for 20 s (find the door); ended: time up; motors on 100% of the time, camera shift 10 px; "
+        "the car steered itself: 2 looks, Kev picked the way 2 times; 1 new place, 0 known; saw door")
+    assert roam_summary([seg(0)], empty)["lost"] is None
+
+
+def test_being_lost_and_the_end_of_the_map_survive_the_cut_of_a_long_line():
+    from orion.schemas.temporal_self import LABEL_MAX
+
+    looks = [dict(sure(n, False), map_state="ended_now") for n in range(90)]
+    label = roam_label(roam_summary([seg(0, intent="see what is behind the desk", stuck=2, escapes=2),
+                                     seg(15, intent="see what is behind the desk", ended="stopped_by_orion")], looks))
+    assert "my house map stopped" in label[:LABEL_MAX - 1] and "and did not find out" in label[:LABEL_MAX - 1]

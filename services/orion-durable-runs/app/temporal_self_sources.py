@@ -352,11 +352,14 @@ SELECT e.roam_id, e.stored_at,
             FROM embodied_roam_segment WHERE roam_id = e.roam_id) s) AS segments,
        (SELECT COALESCE(jsonb_agg(to_jsonb(d)), '[]'::jsonb) FROM (
             SELECT decision_id, decided_at, chosen_by, chosen, outcome, place_id, place_is_new, options,
-                   timings_ms
+                   timings_ms, place_sure, place_refused, map_state
             FROM body_roam_decision WHERE roam_id = e.roam_id) d) AS decisions
 FROM embodied_roam_segment e
 WHERE e.stored_at >= %(lo)s AND e.stored_at < %(hi)s AND e.roam_ended_reason IS NOT NULL
-""", optional_table="embodied_roam_segment", also_requires=("body_roam_decision",)),
+""", optional_table="embodied_roam_segment", also_requires=("body_roam_decision",), optional_columns=(
+        # manual_migration_body_house_map_v1.sql. A look's embedding is never read here.
+        ("body_roam_decision", "place_sure"), ("body_roam_decision", "place_refused"),
+        ("body_roam_decision", "map_state"))),
     SourceQuery("hub_browse", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'hub_browse' AND source_table = 'hub'

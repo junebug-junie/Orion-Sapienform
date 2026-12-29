@@ -1,7 +1,7 @@
 """Body car free roam tables (services/orion-sql-db/manual_migration_body_roam_v1.sql).
 
-Same columns and defaults as the migration, in the same order, so Base.metadata.create_all at boot and the
-migration build the same table in either order. Written only by app/body_roam_persist.py.
+Same columns and defaults as the migrations, in the same order, so Base.metadata.create_all at boot and the
+migrations build the same table in either order. Written only by app/body_roam_persist.py.
 
 body_place and body_roam_motion_model are in the same migration but are not here: orion-body-roam writes them.
 """
@@ -66,3 +66,12 @@ class BodyRoamDecisionSQL(Base):
     outcome = Column(String, nullable=False)
     timings_ms = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     stored_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+    # Added by manual_migration_body_house_map_v1.sql. none_as_null: a field the planner left out is SQL NULL, not
+    # the JSON word null, so "IS NULL" finds it. orion-body-roam blanks these when Orion forgets a place.
+    look_embedding = Column(JSONB(none_as_null=True))
+    embedding_model = Column(String)
+    belief = Column(JSONB(none_as_null=True))
+    place_sure = Column(Boolean)
+    route_guess = Column(JSONB(none_as_null=True))
+    place_refused = Column(Boolean)
+    map_state = Column(String)

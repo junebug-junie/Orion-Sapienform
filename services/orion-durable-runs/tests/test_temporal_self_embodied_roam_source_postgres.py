@@ -26,12 +26,13 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 
 TZ = "America/Denver"
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_body_roam_v1.sql"
+HOUSE_MAP = REPO_ROOT / "services/orion-sql-db/manual_migration_body_house_map_v1.sql"
 LO = datetime(2026, 12, 25, 0, 0, tzinfo=timezone.utc)
 HI = LO + timedelta(hours=12)
 T = LO + timedelta(hours=1)
 
 
-def with_db(fn, *, migrate: bool = True):
+def with_db(fn, *, migrate: bool = True, house_map: bool = True):
     from uuid import uuid4
 
     from psycopg import AsyncConnection
@@ -48,7 +49,8 @@ def with_db(fn, *, migrate: bool = True):
                     "options": f"-c search_path={schema}"}) as pool:
                 if migrate:
                     async with pool.connection() as conn:
-                        for stmt in re.sub(r"--[^\n]*", "", MIGRATION.read_text()).split(";"):
+                        for stmt in re.sub(
+                                r"--[^\n]*", "", MIGRATION.read_text() + (HOUSE_MAP.read_text() if house_map else "")).split(";"):
                             if stmt.strip():
                                 await conn.execute(stmt, prepare=False)
                 await fn(pool)
@@ -119,6 +121,38 @@ def test_one_event_per_ended_roam_with_every_segment_and_decision():
         assert {e.event_id for e in again} == set(by_id)
 
     with_db(scenario)
+
+
+def test_the_house_maps_fields_reach_the_line_and_the_embedding_never_does():
+    from app.temporal_self_sources import SourceReader
+
+    async def scenario(pool):
+        async with pool.connection() as conn:
+            await segment(conn, "r-lost", 0, last="time_up")
+            for n in range(4):
+                await decision(conn, "r-lost", n)
+            await conn.execute("UPDATE body_roam_decision SET place_sure = (decision_id = 'brd-r-lost-3'),"
+                               " map_state = 'ended_now', look_embedding = '[0.123456]'::jsonb")
+        _, (ev,) = await SourceReader(pool, TZ).read(LO, HI, ticks=False, kinds=("embodied_roam",))
+        assert ev.payload["lost"] == [{"looks": 3, "from_decision_id": "brd-r-lost-0",
+                                       "found_decision_id": "brd-r-lost-3"}]
+        assert "did not know where it was for 3 looks, then knew again" in ev.label and "map stopped" in ev.label
+        assert "0.123456" not in ev.model_dump_json()
+
+    with_db(scenario)
+
+
+def test_without_the_house_map_migration_the_roam_reads_as_before():
+    from app.temporal_self_sources import SourceReader
+
+    async def scenario(pool):
+        async with pool.connection() as conn:
+            await segment(conn, "r-old", 0, last="time_up")
+            await decision(conn, "r-old", 1)
+        _, (ev,) = await SourceReader(pool, TZ).read(LO, HI, ticks=False, kinds=("embodied_roam",))
+        assert ev.payload["lost"] is None and ev.payload["map_ended_no_verdict"] is False and "1 look" in ev.label
+
+    with_db(scenario, house_map=False)
 
 
 def test_no_tables_yet_reads_nothing_and_does_not_fail():

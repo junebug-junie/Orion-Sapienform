@@ -19,6 +19,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
+from orion.embodiment.roam.house_map import UNSURE_LOOKS_TOLD
 from orion.embodiment.roam.trace import segment_samples
 
 THINGS_KEPT = 8
@@ -57,6 +58,26 @@ def _ts(v: Any) -> Optional[datetime]:
 
 def _num(v: Any) -> Optional[float]:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _lost_spells(decs: Sequence[Mapping[str, Any]]) -> Optional[list[dict[str, Any]]]:
+    """The times the car did not know where it was for UNSURE_LOOKS_TOLD looks in a row or more, from place_sure.
+    A row that does not say (no look, a refused place, older than the map) neither ends nor lengthens a run.
+    None when no row says."""
+    said = [d for d in decs if d.get("place_sure") is not None]
+    if not said:
+        return None
+    spells: list[dict[str, Any]] = []
+    run: list[str] = []
+    for d in [*said, None]:
+        if d is not None and d["place_sure"] is False:
+            run.append(d["decision_id"])
+            continue
+        if len(run) >= UNSURE_LOOKS_TOLD:
+            spells.append({"looks": len(run), "from_decision_id": run[0],
+                           "found_decision_id": d["decision_id"] if d is not None else None})
+        run = []
+    return spells
 
 
 def roam_summary(segments: Sequence[Mapping[str, Any]],
@@ -158,6 +179,9 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
         "places_known": known_places,
         "places_unsaved": places_unsaved,
         "things_seen": [t for t, _ in things.most_common(THINGS_KEPT)],
+        "looks_in_refused_places": sum(1 for d in decs if d.get("place_refused") is True),
+        "lost": _lost_spells(decs),
+        "map_ended_no_verdict": any(d.get("map_state") == "ended_now" for d in decs),
     }
 
 
@@ -188,6 +212,14 @@ def roam_label(summary: Mapping[str, Any]) -> str:
         parts.append(f"ended: {str(reason).replace('_', ' ')}" if reason else "no end recorded")
     if summary.get("segments_missing"):
         parts.append(f"{_count(int(summary['segments_missing']), 'stretch', 'stretches')} of it not stored when this was written")
+    if summary.get("map_ended_no_verdict"):
+        parts.append("my house map stopped: its time ran out and no verdict was made")
+    lost = summary.get("lost") or []
+    if lost:
+        looks = sum(int(s["looks"]) for s in lost)
+        times = "" if len(lost) == 1 else f" ({len(lost)} times)"
+        parts.append(f"the car did not know where it was for {looks} looks{times}, "
+                     + ("then knew again" if lost[-1]["found_decision_id"] else "and did not find out"))
     share = summary.get("driven_share")
     drive = f"motors on {round(share * 100)}% of the time" if share is not None else "motor time not recorded"
     shift = summary.get("shift_px_total")
@@ -202,13 +234,16 @@ def roam_label(summary: Mapping[str, Any]) -> str:
         parts.append(f"the car steered itself: {_count(n_dec, 'look', 'looks')}, Kev picked the way {_count(kev, 'time', 'times')}")
         if summary.get("steers_refused"):
             parts.append(f"the car refused {_count(int(summary['steers_refused']), 'steer', 'steers')}")
+        refused = int(summary.get("looks_in_refused_places") or 0)
         new, known = len(summary.get("places_new") or []), len(summary.get("places_known") or [])
         if new or known:
             parts.append(f"{_count(new, 'new place', 'new places')}, {known} known")
             if summary.get("places_unsaved"):
                 parts.append(f"place memory not confirmed saved on {_count(int(summary['places_unsaved']), 'look', 'looks')}")
-        else:
+        elif not refused:
             parts.append("no place was read")
+        if refused:
+            parts.append(f"{_count(refused, 'look', 'looks')} in a place I refused, not described")
     else:
         parts.append("the planner stored no looks")
     if summary.get("things_seen"):

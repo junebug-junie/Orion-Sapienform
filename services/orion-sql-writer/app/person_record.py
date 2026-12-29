@@ -20,9 +20,10 @@ linked the same tick. Each call:
    is about them, and the fact says it was a time it was NOT them (other readers
    of person_fact -- recall, core pages -- must not read it as a clue for them).
    "Not sure" reasons are skipped: they say nothing about the person. A cluster
-   with no person yet is retried next pass. Written once, to the person linked
-   at that moment: a later relink does not move it (the rename on the same story
-   is applied earlier in the same tick).
+   with no person yet is retried next pass. Written once; when the cluster is
+   linked to somebody else later, the fact goes with it, and when it is linked to
+   nobody it is taken back (``removed_at``) until it is linked again. One she
+   removed stays removed (``follow_story_reasons``).
 3c. The same reason on a Hub "Who is this?" card (on the person the named
    cluster is linked to) or an "Is this <name>?" card (on the person with that
    name; "no" says it was NOT them). An "Is this" card answered both ways picture
@@ -270,6 +271,37 @@ def apply_story_reasons(conn) -> Tuple[int, int, int]:
     return stored, waiting, skipped
 
 
+# When a story's fact was taken back because nobody is linked any more (answer_detail of its ask). It tells that apart from a fact she removed.
+WHY_TAKEN_BACK = "why_taken_back_at"
+_FOLLOW_STORY_SQL = """
+SELECT f.fact_id, a.ask_id, f.person_id, f.removed_at IS NOT NULL AS gone,
+       (SELECT coalesce(p.merged_into, p.person_id) FROM person_link l JOIN person p ON p.person_id = l.person_id
+        WHERE l.source_kind = :lk AND l.source_ref = a.source_ref AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS now_is
+FROM person_fact f JOIN orion_ask a ON f.fact_id = :prefix || a.ask_id
+WHERE f.voice = :voice AND (f.removed_at IS NULL OR a.answer_detail ? :mark)
+ORDER BY f.fact_id
+"""
+
+
+def follow_story_reasons(conn, now: datetime) -> Tuple[int, int]:
+    """Story facts go to the person their story is linked to now. Returns (moved or back again, taken back). Her words stay as they are."""
+    from sqlalchemy import text
+
+    moved = taken = 0
+    for fact_id, ask_id, person_id, gone, now_is in conn.execute(text(_FOLLOW_STORY_SQL), {
+            "lk": pr.SOURCE_INDIVIDUAL, "prefix": pf.STORY_REASON_FACT_PREFIX, "voice": pf.VOICE_STORY_REASON, "mark": WHY_TAKEN_BACK}).fetchall():
+        if now_is is None and not gone:
+            conn.execute(text("UPDATE person_fact SET removed_at = :t WHERE fact_id = :f"), {"t": now, "f": fact_id})
+            conn.execute(text("UPDATE orion_ask SET answer_detail = answer_detail || CAST(:d AS jsonb) WHERE ask_id = :a"),
+                         {"d": json.dumps({WHY_TAKEN_BACK: now.isoformat()}), "a": ask_id})
+            taken += 1
+        elif now_is is not None and (gone or now_is != person_id):
+            conn.execute(text("UPDATE person_fact SET person_id = :p, removed_at = NULL WHERE fact_id = :f"), {"p": now_is, "f": fact_id})
+            conn.execute(text("UPDATE orion_ask SET answer_detail = answer_detail - CAST(:m AS text) WHERE ask_id = :a"), {"m": WHY_TAKEN_BACK, "a": ask_id})
+            moved += 1
+    return moved, taken
+
+
 # Hub picture-card reasons ("Who is this?", "Is this <name>?") not yet stored as a fact.
 # Story-card answers (via motion_story) are apply_story_reasons'. Rows that can never become a
 # fact are filtered here, not skipped in Python, so they are not read again every pass: a
@@ -480,6 +512,7 @@ def run_person_record(conn, now: datetime, cfg: PersonRecordConfig) -> Tuple[Dic
         with conn.begin_nested():
             (summary["story_reasons_stored"], summary["story_reasons_waiting"],
              summary["story_reasons_skipped"]) = apply_story_reasons(conn)
+            summary["story_reasons_moved"], summary["story_reasons_taken_back"] = follow_story_reasons(conn, now)
             (summary["card_reasons_stored"], summary["card_reasons_waiting"],
              summary["card_reasons_skipped"]) = apply_card_reasons(conn)
     except Exception as exc:

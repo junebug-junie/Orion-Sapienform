@@ -38,6 +38,22 @@ Nothing here is live yet: no tables, no service. Patch 1 is the code and a repla
 | `keeper.py`, `night.py` | One small question to a local model after each turn; a second look and a telling at night | `test_keeper_and_night.py` |
 | `replay.py`, `score.py`, `page.py`, `private.py` | Runs old days in memory, scores the invented day, builds the private page | `test_replay_score_page.py` |
 
+### What Orion sees of them
+
+With each of Juniper's turns the Hub reads the threads (`orion/hub/chat_threads.py`) and `threads/block.py` makes a block of at most
+6 threads and 1,200 characters: what is in doubt first, then what Orion owes, then what is owed to them, then the newest. Its first line
+says how well the memory itself works. "Not read yet", "waiting for a cool machine", "could not be read" and "no open threads" are four
+different things, and none of them looks like another.
+
+- **Who gets one:** a turn typed or spoken by Juniper on a page of the Hub. A guest, the car, a room, a consult and Orion's own turns get none.
+- **The receipt:** the record of the turn holds `chat_thread_ids`, `chat_threads_sha256` and `chat_threads_health`, made from the finished
+  prompt. No receipt means Orion was not shown the threads. A resumed session claims none.
+- **The last check** of a reply reads the block as notes of its own. They can back a sentence. They never count against one, in the
+  prompt and again in code (`without_thread_objections` in `orion/harness/finalize.py`).
+- **What may leave the house:** the leak guard (`mesh_edge.py`) reads tellings, Orion's reasons, titles, quotes and what the keeper was not
+  allowed to keep.
+- **The switch:** `CHAT_THREADS_BLOCK_ENABLED` on the Hub. Off gives back the prompt without threads.
+
 One command, `scripts/chat_threads_replay.py`: `fixture`, `pick-days`, `counts`, `real`, `page` and `report`. It asks a local model
 through the GPU pool as background work, so live chat goes first. Real chats and everything made from them stay in
 `~/.orion/chat-threads-replay/`, readable by the owner only. What is printed is counts, dates, times and model names.

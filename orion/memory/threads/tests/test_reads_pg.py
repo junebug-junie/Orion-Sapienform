@@ -22,7 +22,7 @@ from orion.memory import mesh_edge
 from orion.memory.threads.store import save_moves
 from orion.memory.threads.tests.helpers import at, fix, move, thread, tid
 
-PG = os.getenv("ORION_TEST_PG_URI", "")
+PG = os.getenv("ORION_TEST_PG_URI") or os.getenv("ORION_MEMORY_EPISODE_TEST_DATABASE_URL") or ""      # the second is what CI sets for this folder
 pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
 MIGRATION = Path(__file__).resolve().parents[4] / "services/orion-sql-db/manual_migration_chat_threads_v1.sql"
 NOW = at(3)
@@ -47,7 +47,7 @@ def _with_db(body):
             async with pool.acquire() as conn:
                 await conn.execute(CHAT)
                 await conn.execute(MIGRATION.read_text())
-            await body(pool, dsn)
+            await body(pool)
         finally:
             await pool.close()
             await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
@@ -70,7 +70,7 @@ LIMP = [move("opens", "limp", at(0), "t0", "The dog is limping"), move("asks", "
 
 
 def test_the_block_is_read_from_the_real_tables():
-    async def body(pool, dsn):
+    async def body(pool):
         async with pool.acquire() as conn:
             for turn, hours in (("t0", 0), ("t1", 0.1), ("t2", 2.9)):
                 await _say(conn, turn, hours)
@@ -103,9 +103,7 @@ def test_the_block_is_read_from_the_real_tables():
 
 
 def test_the_guard_reads_every_place_a_thread_keeps_words():
-    psycopg2 = pytest.importorskip("psycopg2")
-
-    async def body(pool, dsn):
+    async def body(pool):
         told = "The dog hurt his back leg the day the replies were fixed"
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -121,22 +119,15 @@ def test_the_guard_reads_every_place_a_thread_keeps_words():
                                tid("limp"), json.dumps([{"id": "s1", "text": told}]))
         telling_part = mesh_edge.GUARD_MEMORY_SQL[mesh_edge.GUARD_MEMORY_SQL.index("SELECT 'thread_telling:'"):]
 
-        def read(sql):
-            conn = psycopg2.connect(dsn)
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(sql)
-                    return cur.fetchall()
-            finally:
-                conn.close()
-
-        lived = dict(await asyncio.to_thread(read, telling_part))
-        guard = mesh_edge.MeshEdgeGuard.from_texts(lived.items())
-        guard.chat = mesh_edge.chat_guard([], [], [r[0] for r in await asyncio.to_thread(read, mesh_edge.THREAD_WORDS_SQL)])
+        async with pool.acquire() as conn:
+            lived = [tuple(r) for r in await conn.fetch(telling_part)]
+            words = [r[0] for r in await conn.fetch(mesh_edge.THREAD_WORDS_SQL)]
+        guard = mesh_edge.MeshEdgeGuard.from_texts(lived)
+        guard.chat = mesh_edge.chat_guard([], [], words)
         assert {h.source for h in guard.find(f"I heard: {told}!")} == {f"thread_telling:{tid('limp')}:v1"}      # an email is refused too
         assert guard.find("she asked me to forget all about the kettle")
-        for words in ("A title that is long enough to matter", "he will not put weight on it", "my cousin is moving to quillville soon",
+        for said in ("A title that is long enough to matter", "he will not put weight on it", "my cousin is moving to quillville soon",
                       "the boat keys fell into the lake", "they never found the old boat"):
-            assert guard.public_hits(words) and not guard.find(words), words
+            assert guard.public_hits(said) and not guard.find(said), said
 
     _with_db(body)

@@ -28,6 +28,8 @@ DESK = {"surface": "hub_desktop", "input_modality": "typed"}
      dict(source="hub_ws", client_meta={"external_room": {"platform": "x"}}), False),
     ("the car", dict(payload={"surface_context": DESK, "audio_origin": "car"}, utterance_origin="juniper", turn_origin="car_voice", session_id="s"),
      dict(source="hub_ws", turn_origin="car_voice"), False),
+    ("the car, named only by where the turn began", dict(payload={"surface_context": DESK}, utterance_origin="juniper", turn_origin="car_voice", session_id="s"),
+     dict(source="hub_ws", turn_origin="car_voice"), False),
     ("a consult", dict(payload={"source": "consult"}, utterance_origin="orion", session_id="consult-1"), dict(source="consult", session_id="consult-1"), False),
     ("a curiosity turn", dict(payload={"source": "curiosity"}, utterance_origin="orion", session_id="x"), dict(source="curiosity"), False),
     ("a session note over the API", dict(payload={}, utterance_origin="juniper", session_id="s"), None, False),

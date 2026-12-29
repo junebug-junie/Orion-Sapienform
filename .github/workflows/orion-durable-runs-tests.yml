@@ -169,6 +169,7 @@ on:
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
       - "orion/living_memory/**"                # the after-reply reading loop (living memory, build 1)
       - "orion/memory/threads/**"               # memory.thread_night (conversation threads)
+      - "orion/memory/mesh_edge.py"             # the leak guard reads all that a night writes
       - "orion/cognition/prompts/chat_thread_*.j2"
       - "orion/schemas/chat_thread*.py"
       - "services/orion-sql-db/manual_migration_chat_threads_v1.sql"
@@ -314,6 +315,7 @@ on:
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
       - "orion/living_memory/**"                # the after-reply reading loop (living memory, build 1)
       - "orion/memory/threads/**"               # memory.thread_night (conversation threads)
+      - "orion/memory/mesh_edge.py"             # the leak guard reads all that a night writes
       - "orion/cognition/prompts/chat_thread_*.j2"
       - "orion/schemas/chat_thread*.py"
       - "services/orion-sql-db/manual_migration_chat_threads_v1.sql"

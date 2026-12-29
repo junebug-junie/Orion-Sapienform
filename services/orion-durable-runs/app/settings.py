@@ -716,7 +716,7 @@ class Settings(BaseSettings):
     # Conversation threads, the night telling (docs/superpowers/specs/2026-12-24-conversation-threads-design.md, section 5): between
     # these Denver hours, one memory.thread_night run rereads the day before and tells the threads it touched again, from the original
     # messages. A run that made no call by the end hour writes a ``not_run`` row for its day. Needs admission and the chat_thread tables.
-    # false -> no clock and no runs, and the hand route refuses.
+    # false -> no clock: no night starts by itself. POST /thread-night/run still starts one by hand.
     chat_threads_night_enabled: bool = Field(True, alias="CHAT_THREADS_NIGHT_ENABLED")
     chat_threads_night_start_hour_local: int = Field(1, ge=0, le=22, alias="CHAT_THREADS_NIGHT_START_HOUR_LOCAL")
     chat_threads_night_end_hour_local: int = Field(5, ge=1, le=23, alias="CHAT_THREADS_NIGHT_END_HOUR_LOCAL")

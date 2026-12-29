@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 
 from orion.memory.threads.block import BLOCK_CHARS, Kept, kept_from_rows, render_block, unread_block
+from orion.memory.threads.checks import cut_pairs
 from orion.memory.threads.fold import fold
 from orion.memory.threads.tests.helpers import at, fix, move, thread, tid
 
@@ -14,7 +15,7 @@ NOW = at(3)          # 12:00 in Denver
 
 
 def _block(moves, threads=(), kept=Kept(at(2.9)), now=NOW):
-    return render_block(fold(moves, now, threads).values(), kept, now)
+    return render_block(fold(moves, now, threads).values(), cut_pairs(moves), kept, now)
 
 
 def _row(hours, outcome=None, attempts=1, asked_at=None, **kw):
@@ -141,3 +142,15 @@ def test_a_thread_with_nothing_owed_from_yesterday_names_the_day():
     text = _block([move("opens", "x", at(days=-1), "d")]).text
     assert "Open since Sun 09:00" in text
     assert "Open since 02 Mar" in _block([move("opens", "x", at(0), "d"), move("adds", "x", at(days=9), "e")], now=NOW + timedelta(days=9)).text
+
+
+def test_a_title_does_not_say_a_cause_that_was_cut():
+    heat, late = move("opens", "bread", at(0), "a", "The oven ran hot"), move("adds", "bread", at(1), "b", "The bread was late")
+    title = [thread("bread", "Late bread because of the hot oven")]
+    cut = fix("cut_cause", "bread", at(2), "b", responds_to=heat.move_id, other_move=late.move_id)
+    assert "because of the hot oven" in _block([heat, late], title).text
+    assert "because" not in _block([heat, late, cut], title).text and "- The oven ran hot [" in _block([heat, late, cut], title).text
+    # Cut in another thread that rests on the same two messages: the title of this one says it no more.
+    there = [move("opens", "other", at(0), "a", "The oven ran hot"), move("adds", "other", at(1), "b", "The bread was late")]
+    cut = fix("cut_cause", "other", at(2), "b", responds_to=there[0].move_id, other_move=there[1].move_id)
+    assert "because" not in _block([heat, late, *there, cut], [*title, thread("other")]).text

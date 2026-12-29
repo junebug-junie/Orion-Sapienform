@@ -37,6 +37,13 @@ def test_field_names_would_have_hidden_the_quote():
     assert not MeshEdgeGuard.from_texts([("chat_thread", ANSWER)]).find(POST)
 
 
+def test_a_reason_that_code_wrote_is_not_a_chats_words():
+    refused = json.dumps([{"reason": "a_cause_in_the_gist_after_a_cut", "offered": {"gist": "They never did find the old boat"}}])
+    g = MeshEdgeGuard(chat=chat_guard([], [], [refused]))
+    assert not g.public_hits("Tested: a cause in the gist after a cut is refused.")
+    assert g.public_hits("they never did find the old boat")
+
+
 def test_a_refusal_names_the_kind_of_source_and_no_log_holds_the_words(caplog, tmp_path):
     g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, [ANSWER]))
     (tmp_path / "b.md").write_text(POST)

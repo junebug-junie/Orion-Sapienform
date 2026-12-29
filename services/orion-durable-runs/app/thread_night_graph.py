@@ -238,7 +238,7 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
         world, part, at = await deps.world(state["seen_through_seq"]), await day_piece(state), datetime.fromisoformat(state["at"])
         states = fold(world.moves, at, world.threads)
         if not part:
-            return {"looks": [*state["looks"], _look_state(Looked(refused=[DroppedV1(reason="piece_not_read:its messages are gone")]))]}
+            return {"looks": [*state["looks"], _look_state(Looked(refused=[DroppedV1(reason="piece_not_read:messages_gone")]))]}
 
         def work(ask: Callable) -> Looked:
             out = Looked()

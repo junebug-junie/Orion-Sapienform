@@ -224,4 +224,13 @@ class ThreadNightTicker:
                 pass
 
     def health(self) -> Optional[dict[str, Any]]:
+        if not self.settings.chat_threads_night_enabled:
+            return {"decision": "clock_off", "why": "CHAT_THREADS_NIGHT_ENABLED is false: no night starts by itself, and one can be started by hand"}
         return self.last.as_dict() if self.last else None
+
+
+def start(*, settings: Any, pool: Any, submit: Callable[[DurableRunRequestV1], Awaitable[Any]], stop: asyncio.Event
+          ) -> tuple[ThreadNightTicker, Optional[asyncio.Task]]:
+    """The ticker, and its clock when the flag is on. With the flag off a night can still be started by hand."""
+    ticker = ThreadNightTicker(settings=settings, pool=pool, submit=submit)
+    return ticker, asyncio.create_task(ticker.run_forever(stop)) if settings.chat_threads_night_enabled else None

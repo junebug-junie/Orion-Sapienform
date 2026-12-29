@@ -20,7 +20,7 @@ from orion.memory.threads.keeper import CallFailed
 from orion.memory.threads.page import Day, build_page
 from orion.memory.threads.private import REPO, write_private
 from orion.memory.threads.replay import GaveUp, LeasedAsk, World, one_chat_one_thread, run_days, totals
-from orion.memory.threads.tests.helpers import at
+from orion.memory.threads.tests.helpers import at, fix, move, thread
 from orion.memory.threads.tests.oracle import DOG, KEEP, PRX, REPLIES, TELL, Oracle
 
 PEOPLE = [Person("Juniper", "she/her"), Person("Orion", "they/them")]
@@ -137,6 +137,15 @@ def test_the_page_escapes_chat_asks_nobody_and_hides_the_key(good):
     assert page.count("<script>") == 1 and "default-src 'none'" in page and not re.search(r"https?://|@import|url\(|<link|src=\"", page.replace("src=x", ""))
     assert set(json.loads(key)["2026-03-02"].values()) == {"threads", "one chat is one thread"}
     assert "one chat is one thread" not in page and "baseline" not in page and "keeper" not in page
+
+
+def test_the_page_shows_no_cause_that_was_cut():
+    heat, late = move("opens", "bread", at(0), "a", "The oven ran hot"), move("adds", "bread", at(1), "b", "The bread was late")
+    world = World(turns={t: Turn(t, words, "", at(n)) for n, (t, words) in enumerate((("a", "The oven ran hot"), ("b", "The bread was late")))})
+    world.add([heat, late], [thread("bread", "Late bread because of the hot oven")])
+    assert "because of the hot oven" in build_page([Day(date(2026, 3, 2), world, world)])[0]
+    world.add([fix("cut_cause", "bread", at(1), "b", responds_to=heat.move_id, other_move=late.move_id)])
+    assert "because" not in build_page([Day(date(2026, 3, 2), world, world)])[0]
 
 
 def test_private_text_is_readable_by_its_owner_only(tmp_path):

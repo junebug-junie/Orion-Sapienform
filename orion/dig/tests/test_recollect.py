@@ -19,7 +19,7 @@ import yaml
 from orion.dig import __main__ as dig
 from orion.dig import recollect as R
 from orion.memory.threads.fold import fold, move_id_for
-from orion.schemas.chat_thread import ChatThreadV1, ThreadFixV1, ThreadMoveV1
+from orion.schemas.chat_thread import ChatThreadV1, ThreadFixV1, ThreadMoveV1, ThreadTellingV1
 from orion.schemas.registry import resolve
 
 DAY = datetime(2026, 3, 2, 16, 0, tzinfo=timezone.utc)
@@ -58,7 +58,7 @@ class Tables:
     def __init__(self, moves=(LIMP, LEG, CHAIN, BACK_LEFT, ORDERED)):
         self.threads = [ChatThreadV1(thread_id=DOG, title="The dog's leg", opened_turn="m1", created_at=at(0)),
                         ChatThreadV1(thread_id=BIKE, title="A chain for the bike", opened_turn="m2", created_at=at(5))]
-        self.moves, self.sent, self.fail, self.chat = [], [], None, {}
+        self.moves, self.sent, self.fail, self.chat, self.told = [], [], None, {}, []
         self.add(moves)
         for n, (i, (hers, orions)) in enumerate(SAYS.items()):
             self.chat[i] = {"correlation_id": i, "source": "hub_orion", "session_id": "s", "turn_origin": None, "client_meta": None,
@@ -76,7 +76,7 @@ class Tables:
         elif "FROM chat_thread_move" in sql:
             rows = [m.model_dump(mode="json") for m in self.moves]
         elif "FROM chat_thread_telling" in sql:
-            rows = []
+            rows = [t.model_dump(mode="json") for t in self.told]
         elif "FROM chat_history_log" in sql:
             rows = [r for i, r in self.chat.items() if f"'{i}'" in sql]
         else:
@@ -161,9 +161,17 @@ def test_the_command_says_no_with_an_exit_code(tables, monkeypatch, capsys):
     ((short(DOG), "settle", "--because", " "), "--because needs a value"),
     ((short(DOG), "settle", "--because", "a", "loose", "reason"), "settle takes nothing more"),
     ((short(DOG), "cut", short(CHAIN), *GO_BY), "unsure is a fair answer"),
-    ((short(DOG), "cut-cause", short(LEG), short(LIMP), *GO_BY), "comes with the tellings"),
-    ((short(DOG), "again", *BECAUSE), "comes with the tellings"),
-    ((short(DOG), "changed", *BECAUSE), "comes with the tellings"),
+    ((short(DOG), "cut-cause", short(LEG), short(LIMP), *BECAUSE), "cut-cause needs --message"),
+    ((short(DOG), "cut-cause", short(LEG), *GO_BY), "takes the two moves"),
+    ((short(DOG), "cut-cause", short(LEG), short(LEG), *GO_BY), "two different parts"),
+    ((short(DOG), "cut-cause", short(LEG), short(ORDERED), *GO_BY), "is not in .*It is in"),
+    ((short(DOG), "again"), "say why"),
+    ((short(DOG), "again", *GO_BY), "again does not take --message"),
+    ((short(DOG), "again", "a", "loose", "reason", *BECAUSE), "again takes nothing more"),
+    ((short(DOG), "changed"), "say why"),
+    ((short(DOG), "changed", *GO_BY), "changed does not take --message"),
+    ((short(DOG), "changed", *BECAUSE), "not told again since .*Nothing was sent"),
+    (("new", "again", *BECAUSE), "about a thread that is there"),
     ((short(DOG), "burn", *GO_BY), "no fix called"),
     ((short(DOG), "settle", "--to", "new", *BECAUSE), "settle does not take --to"),
     ((short(DOG), "settle", "--loud", *BECAUSE), "no flag --loud"),
@@ -349,6 +357,85 @@ def test_a_doubt_that_is_saved_is_named_and_one_of_this_turn_is_found_later(tabl
     late = said("doubts", DOG, TURN, 7, "juniper", "that is about the bike")
     fresh.add([late])
     assert [m.move_id for m in fresh.moves if m.kind == "doubts" and m.turn_id == fix.made_in_turn] == [late.move_id]
+
+
+# --- cut-cause, again, changed: about a telling ------------------------------------------------
+
+def telling(version, hours, gist, text="Juniper said the dog limps.", title="The dog's leg", thread=DOG):
+    return ThreadTellingV1(thread_id=thread, version=version, title=title, gist=gist, why_now="first" if version == 1 else "came_back", created_at=at(hours),
+                           story=[{"id": "s1", "text": text, "messages": [{"id": "m1", "side": "juniper"}], "basis": "said"}])
+
+
+def note(version, hours):
+    ref = f"telling:{version}"
+    return ThreadMoveV1(move_id=move_id_for(None, None, "asks", ref, DOG), thread_id=DOG, kind="asks", owed_by="orion", source_ref=ref, made_by="night", said_at=at(hours), created_at=at(hours))
+
+
+def the_file(text):
+    return json.loads(Path(text.splitlines()[-1].removeprefix("full result: ")).read_text())
+
+
+def test_a_cut_cause_is_one_row_and_takes_the_telling_and_the_title_that_say_it(tables):
+    tables.threads[0] = ChatThreadV1(thread_id=DOG, title="Limping because of the bike chain", opened_turn="m1", created_at=at(0))
+    tables.told = [telling(1, 7, "The dog limps because of the new chain.")]
+    assert "because of the bike chain" in read(tables, "list") and "because of the new chain" in read(tables, "open", short(DOG))
+    cause = (short(DOG), "cut-cause", short(LIMP), short(CHAIN), "--message", "m2", *BECAUSE)
+    text = go(tables, "fix", *cause)
+    assert text.startswith("saved: cut the cause between") and "because of the bike" not in text and "take it back: recollect fix d0600000 cut " in text
+    (fix,) = tables.sent
+    (m,) = fix.moves
+    assert (m.kind, m.turn_id, m.responds_to, m.other_move, m.other_turn, m.made_in_turn, m.because) == ("cut_cause", "m2", LIMP.move_id, CHAIN.move_id, "m1", TURN, "I read it again")
+    for shown in (read(tables, "list"), read(tables, "open", short(DOG)), read(tables, "messages", short(DOG)), read(tables, "open", short(BIKE))):
+        assert "because of" not in shown
+    opened = read(tables, "open", short(DOG))
+    assert "is revised: you put something right since" in opened and f"cut-cause (about {short(LIMP)}, and {short(CHAIN)}, your fix)" in opened
+    file = the_file(opened)
+    assert [t["stands"] for t in file["tellings"]] == ["revised"] and "because of" not in file["thread"]["title"]      # the old words stay, and say that they are old
+    tables.sent.clear()
+    refused(tables, short(DOG), "cut-cause", short(CHAIN), short(LIMP), *GO_BY, why="cut already")       # the other way round
+    go(tables, "fix", short(DOG), "cut", short(m), *GO_BY)
+    assert "because of the bike chain" in read(tables, "list")
+
+
+def test_a_title_says_no_cut_cause_when_nothing_is_left_under_it(tables):
+    tables.threads.append(ChatThreadV1(thread_id=UUID("cccc0000-0000-4000-8000-000000000003"), title="A limp caused by a chain", opened_turn="m1", created_at=at(0)))
+    assert "A limp caused by a chain" in read(tables, "open", "cccc0000")
+    go(tables, "fix", short(DOG), "cut-cause", short(LIMP), short(CHAIN), *GO_BY)
+    assert "caused" not in read(tables, "open", "cccc0000")
+
+
+def test_again_is_asked_once_until_the_thread_is_told(tables):
+    again = (short(DOG), "again", *BECAUSE)
+    assert "the next night tells" in go(tables, "fix", *again)
+    (m,) = tables.sent.pop().moves
+    assert (m.kind, m.turn_id, m.made_in_turn) == ("again", None, TURN)
+    refused(tables, *again, why="asked for that already")
+    tables.told = [telling(1, 9, "The dog limped.")]       # after NOW, when it was asked
+    assert "saved" in go(tables, "fix", *again)
+
+
+def test_changed_is_orions_own_words_and_pays_the_note(tables):
+    tables.told = [telling(1, 6, "The dog had a limp."), telling(2, 7, "The limp was in the back left leg.")]
+    tables.add([note(2, 7)])
+    opened = read(tables, "open", short(DOG))
+    assert "owed by you: what is different in the new telling" in opened and "before that you told it" in opened and "The dog had a limp." in opened
+    assert "what changed: not written yet" in opened and "1 older telling in the file" in opened
+    words = "Now I know which leg it was."
+    assert "saved: what is different in the newest telling" in go(tables, "fix", short(DOG), "changed", "--because", words)
+    (m,) = tables.sent.pop().moves
+    assert (m.kind, m.because, m.source_ref, m.responds_to, m.by_model) == ("changed", words, "telling:2", note(2, 7).move_id, None)
+    opened = read(tables, "open", short(DOG))
+    assert "what changed, in your words" in opened and words in opened and "not written yet" not in opened
+    assert [t["stands"] for t in the_file(opened)["tellings"]] == ["older", "now"]
+    refused(tables, short(DOG), "changed", "--because", "and more", why="not told again")
+
+
+def test_an_older_telling_with_a_cut_cause_is_not_printed_beside_the_new_one(tables):
+    tables.told = [telling(1, 6, "The dog limps because of the chain."), telling(2, 9, "The dog had a limp.")]
+    tables.add([note(2, 9)])
+    go(tables, "fix", short(DOG), "cut-cause", short(LIMP), short(CHAIN), *GO_BY)
+    opened = read(tables, "open", short(DOG))
+    assert "The dog had a limp." in opened and "because of the chain" not in opened
 
 
 # --- what this turn was shown ------------------------------------------------------------------

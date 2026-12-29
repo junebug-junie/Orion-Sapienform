@@ -29,7 +29,9 @@ moves (opens, adds, asks, answers, decides and so on). Moves are only ever added
 them each time. The design is `docs/superpowers/specs/2026-12-24-conversation-threads-design.md`.
 
 The keeper runs in `orion-memory-consolidation` (`app/chat_threads.py`, see its README). The Hub shows the open ones to Orion (below),
-and `orion-durable-runs` keeps `chat_thread_outage`. The night pass comes later: `chat_thread_telling` and `chat_thread_night` stay empty until then.
+and `orion-durable-runs` keeps `chat_thread_outage`. The night runs in `orion-durable-runs` too, and writes `chat_thread_telling` and `chat_thread_night`.
+`orion-recall` finds a whole thread again (`shown.py`). A title is never edited, so whoever shows one asks `retell.title_of`: it gives none
+that says a cause Orion has cut.
 
 | Part | What it does | Test |
 |---|---|---|
@@ -38,6 +40,9 @@ and `orion-durable-runs` keeps `chat_thread_outage`. The night pass comes later:
 | `checks.py` | Drops every quote, answer, name, pronoun and cause the messages do not support, and says why | `test_checks.py` |
 | `source.py` | Reads old chats, read only, and says which saved rows are Juniper's | `test_source.py` |
 | `keeper.py`, `night.py` | One small question to a local model after each turn; a second look and a telling at night | `test_keeper_and_night.py` |
+| `retell.py` | Which threads are due to be told, which telling still holds, how long one stays vivid | `test_retell.py` |
+| `fixes.py` | The three fixes about a telling: cut a cause, tell it again, say what changed. The dig calls them | `test_fixes.py` |
+| `shown.py` | One thread as recall gives it, with any doubt | `test_shown.py` |
 | `embed.py` | The embedding server that finds older threads by meaning. When it is away the search goes by words | `test_review_findings.py` |
 | `replay.py`, `score.py`, `page.py`, `private.py` | Runs old days in memory, scores the invented day, builds the private page | `test_replay_score_page.py` |
 

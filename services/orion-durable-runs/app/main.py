@@ -68,7 +68,7 @@ body_lens_cache: Any = None  # app.body_voyage.BodyLensCacheTicker while BODY_LE
 _body_lens_cache_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
-thread_night: Any = None    # app.thread_night_poll.ThreadNightTicker while CHAT_THREADS_NIGHT_ENABLED
+thread_night: Any = None    # app.thread_night_poll.ThreadNightTicker while admission is on
 _thread_night_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
 _integration_clock_task: asyncio.Task | None = None
@@ -1186,12 +1186,11 @@ async def lifespan(app: FastAPI):
 
                 dream_day = DreamDayTicker(settings=_settings, pool=admission.pool, submit=admission.submit)
                 _dream_day_task = asyncio.create_task(dream_day.run_forever(_stop))
-            if _settings.chat_threads_night_enabled:
-                # Conversation threads: one memory.thread_night run a Denver night, for the day before.
-                from app.thread_night_poll import ThreadNightTicker
+            # Conversation threads: one memory.thread_night run a Denver night, for the day before. CHAT_THREADS_NIGHT_ENABLED is only its
+            # clock: with it off, POST /thread-night/run still starts one by hand.
+            from app.thread_night_poll import start as start_thread_night
 
-                thread_night = ThreadNightTicker(settings=_settings, pool=admission.pool, submit=admission.submit)
-                _thread_night_task = asyncio.create_task(thread_night.run_forever(_stop))
+            thread_night, _thread_night_task = start_thread_night(settings=_settings, pool=admission.pool, submit=admission.submit, stop=_stop)
             if _settings.integration_measure_enabled:
                 # The weekly integration measure (issue #3296): asked for through cortex, run here.
                 from app.integration_measure_clock import IntegrationMeasureClock
@@ -1722,7 +1721,7 @@ def _thread_night_day(day: str):
     from datetime import date as _date
 
     if thread_night is None:
-        raise HTTPException(503, "the night telling is off (CHAT_THREADS_NIGHT_ENABLED / admission)")
+        raise HTTPException(503, "no night can be started: durable admission is off")
     try:
         return _date.fromisoformat(day)
     except ValueError as exc:
@@ -1736,7 +1735,9 @@ async def thread_night_plan(day: str | None = None) -> dict[str, Any]:
         target = _thread_night_day(day)
         return (await thread_night.submit_for(target, dry_run=True)).as_dict()
     if thread_night is None:
-        raise HTTPException(503, "the night telling is off (CHAT_THREADS_NIGHT_ENABLED / admission)")
+        raise HTTPException(503, "no night can be started: durable admission is off")
+    if not thread_night.settings.chat_threads_night_enabled:
+        return thread_night.health()
     return (await thread_night.tick_once(dry_run=True)).as_dict()
 
 

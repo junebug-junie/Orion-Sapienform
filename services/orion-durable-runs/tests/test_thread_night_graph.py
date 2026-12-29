@@ -212,7 +212,7 @@ def test_messages_that_are_too_long_or_gone_are_said_and_not_called_a_failure():
             return replace(made, turns=gone)
 
     _, mem, model, _ = go(memory=Vanishing())
-    assert mem.saved[0]["night"].outcome in ("failed", "partly_read") and "its messages are gone" in str(mem.saved[0]["night"].refused) and model.asked == []
+    assert mem.saved[0]["night"].outcome in ("failed", "partly_read") and "messages_gone" in str(mem.saved[0]["night"].refused) and model.asked == []
 
 
 def test_twelve_a_night_and_the_rest_wait():

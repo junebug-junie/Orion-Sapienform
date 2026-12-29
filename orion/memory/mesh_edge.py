@@ -119,7 +119,10 @@ THREAD_WORDS_SQL = (
     "UNION SELECT quote FROM chat_thread_move WHERE quote IS NOT NULL "
     "UNION SELECT raw_answer FROM chat_thread_keep WHERE raw_answer IS NOT NULL "
     "UNION SELECT dropped::text FROM chat_thread_keep WHERE dropped IS NOT NULL "
-    "UNION SELECT refused::text FROM chat_thread_night WHERE refused IS NOT NULL"
+    # The reasons on a night that did not run are the clock's own words, not a chat's.
+    "UNION SELECT refused::text FROM chat_thread_night WHERE refused IS NOT NULL AND outcome <> 'not_run' "
+    # The words a cause rests on, copied out of a message into the telling.
+    "UNION SELECT s->'cause'->>'quote' FROM chat_thread_telling t, jsonb_array_elements(t.story) s WHERE s->'cause'->>'quote' IS NOT NULL"
 )
 # A topic counts whole, from three words up. On 1,293 real comments by Orion's two GitHub accounts (2026-12-24), three words
 # up held none; two words held dozens ("curiosity run", "the ledger"), nearly all about the code.
@@ -417,6 +420,7 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
     return items
 
 
+_CODE_WORD = re.compile(r"[a-z0-9_:]+")      # a reason that code wrote ("bad_shape"), not something anybody said
 _JSON_STRING = re.compile(r'"((?:[^"\\]|\\.)*)(?:"|$)', re.S)
 
 
@@ -427,7 +431,8 @@ def spoken_parts(text: str) -> List[str]:
 
     def walk(value: Any) -> None:
         if isinstance(value, str):
-            out.append(value)
+            if not _CODE_WORD.fullmatch(value):
+                out.append(value)
         elif isinstance(value, dict):
             for v in value.values():
                 walk(v)

@@ -25,7 +25,7 @@ from thread_night_world import BREAD, DAY, DOG, MISSED, MORNING, MOVES, NIGHT, N
 from app import thread_night_store as store
 from app.thread_night_graph import ThreadNightDeps
 from app.thread_night_poll import ThreadNightTicker
-from orion.memory.threads.tests.helpers import fix, tid
+from orion.memory.threads.tests.helpers import fix, move, tid
 from orion.schemas.chat_thread import DroppedV1, ThreadNightV1
 
 DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
@@ -173,7 +173,7 @@ def clock(pool, now, submitted, **settings):
             await conn.execute("INSERT INTO durable_admission_runs VALUES (%s, NULL, %s, %s)", (request.run_id, now, now))
 
     values = {"chat_threads_night_start_hour_local": 1, "chat_threads_night_end_hour_local": 5, "chat_threads_night_route": "memory_distill", "chat_threads_night_work_sec": 1800.0,
-              "dream_day_enabled": True, "dream_day_start_hour_local": 1, "dream_day_end_hour_local": 3, **settings}
+              "chat_threads_night_enabled": True, "dream_day_enabled": True, "dream_day_start_hour_local": 1, "dream_day_end_hour_local": 3, **settings}
     return ThreadNightTicker(settings=SimpleNamespace(**values), pool=pool, submit=submit, now=lambda: now)
 
 
@@ -265,6 +265,110 @@ def test_by_hand_any_hour_but_not_twice_and_not_an_old_day():
         await end_run(pool, sent[0].run_id, "completed")
         await store.save(pool, night=ThreadNightV1(day=DAY, outcome="partly_read", prompt_version="p", latency_ms=0, finished_at=noon))
         assert (await clock(pool, noon, sent).submit_for(DAY)).decision == "complete"
+    with_tables(body)
+
+
+def test_by_hand_works_with_the_clock_off_from_the_route_to_the_saved_night(monkeypatch):
+    """CHAT_THREADS_NIGHT_ENABLED=false: nothing starts by itself, and one night can still be started."""
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")      # read once, when app.main is imported
+    from app import main, thread_night_poll
+
+    async def body(pool):
+        sent, stop = [], asyncio.Event()
+        await seed(pool)
+        model = clock(pool, NIGHT, sent, chat_threads_night_enabled=False)
+        on, task = thread_night_poll.start(settings=clock(pool, NIGHT, sent).settings, pool=pool, submit=model.submit, stop=stop)
+        assert task is not None
+        stop.set()
+        await task
+        ticker, task = thread_night_poll.start(settings=model.settings, pool=pool, submit=model.submit, stop=asyncio.Event())
+        assert task is None and ticker.health()["decision"] == "clock_off"
+        ticker.now = lambda: NIGHT
+        monkeypatch.setattr(main, "thread_night", ticker)
+        assert (await main.thread_night_plan())["decision"] == "clock_off" and (await main.thread_night_plan(DAY.isoformat()))["decision"] == "would_submit" and sent == []
+        assert (await main.thread_night_run(DAY.isoformat()))["decision"] == "submitted"
+        [request] = sent
+        seat = World()
+        seat.now = NIGHT
+        seat.grant()
+        answers = Model(MISSED, BREAD, DOG)
+        brief = request.brief.model_dump(mode="json")
+        state = await graph(seat, InMemorySaver(), None, answers, deps(pool, answers)).ainvoke({**initial(), "run_id": request.run_id, "brief": brief}, CFG)
+        assert state["saved"] == {**state["saved"], "saved": True, "outcome": "done", "told": 2}
+        assert await rows(pool, "SELECT day, outcome FROM chat_thread_night") == [{"day": DAY, "outcome": "done"}]
+        await end_run(pool, request.run_id, "completed")
+        with pytest.raises(main.HTTPException) as e:
+            await main.thread_night_run(DAY.isoformat())
+        assert e.value.status_code == 409 and e.value.detail["decision"] == "complete"
+        monkeypatch.setattr(main, "thread_night", None)
+        with pytest.raises(main.HTTPException) as e:
+            await main.thread_night_run(DAY.isoformat())
+        assert e.value.status_code == 503
+    with_tables(body)
+
+
+# --- the leak guard ----------------------------------------------------------------------------
+
+
+def words_in(value):
+    """Every text in a row, also inside its JSON."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from words_in(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from words_in(v)
+
+
+def test_the_leak_guard_reads_every_word_a_night_writes():
+    """Whatever text is in a row the night wrote, and is long enough to be looked for, is refused on GitHub. A column added later is caught here."""
+    from psycopg.rows import tuple_row
+
+    from orion.memory import mesh_edge
+    from orion.memory.threads.checks import Turn
+
+    first = Turn("a", "The oven ran much too hot on Monday evening. The dog limps on his back left leg.", "Noted, and I will ask about it.", MORNING)
+    second = Turn("b", "The bread was late because the oven ran much too hot. We should also sell the old green boat.", "I am sorry to hear it.", MORNING + timedelta(hours=1))
+    long_ago = [move("opens", "bread", MORNING, "a", "The oven ran much too hot on Monday evening.", seq=1), move("opens", "dog", MORNING + timedelta(minutes=1), "a", "The dog limps on his back left leg.", seq=2)]
+    look = {**NOTHING, "moves": [
+        {"message": "m2", "half": "juniper", "quote": "The bread was late because the oven ran much too hot.", "thread": "t1", "kind": "adds"},
+        {"message": "m2", "half": "juniper", "quote": "We should also sell the old green boat.", "thread": "new", "kind": "opens", "title": "Sell the boat that is old and green"},
+        {"message": "m2", "half": "juniper", "quote": "These words are in no message at all.", "thread": "t1", "kind": "adds"}]}
+    cause = {"from": "v1", "to": "v2", "quote": "because the oven ran much too hot"}
+    bread = {"title": "Late bread and a very hot oven", "gist": "The bread was late on the day the oven ran hot.", "story": [
+        {"text": "Juniper said the bread was late because the oven ran too hot.", "messages": ["m2.juniper"], "cause": cause},
+        {"text": "A sentence that rests on no message is dropped.", "messages": [], "cause": None}]}
+    dog = {"title": "The leg of the dog at the back", "gist": "The dog limps on one of his back legs.", "story": [{"text": "Juniper said that the dog limps on his back left leg.", "messages": ["m1.juniper"], "cause": None}]}
+    refused = {"title": "The boat", "gist": "They want to sell a boat they do not have.", "story": [{"text": "Nobody in this story is named by a message.", "messages": [], "cause": None}]}
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            for t in (first, second):
+                await conn.execute("UPDATE chat_history_log SET prompt = %s, response = %s WHERE id = (SELECT id FROM chat_history_log WHERE correlation_id = %s)", (t.juniper, t.orion, t.turn_id))
+        await seed(pool, moves=long_ago)
+        state = await night(pool, Model(look, bread, dog, refused))
+        assert state["saved"]["told"] == 2 and state["saved"]["untold"] == 1
+
+        lived = mesh_edge.GUARD_MEMORY_SQL[mesh_edge.GUARD_MEMORY_SQL.index("SELECT 'thread_telling:'"):]
+        async with pool.connection() as conn:
+            told = await (await conn.cursor(row_factory=tuple_row).execute(lived)).fetchall()
+            kept = [r["text"] for r in await store._all(conn, mesh_edge.THREAD_WORDS_SQL, None)]
+        guard = mesh_edge.MeshEdgeGuard.from_texts(told)
+        guard.chat = mesh_edge.chat_guard([], [], kept)
+        looked_for = {}
+        for table in ("chat_thread", "chat_thread_move", "chat_thread_telling", "chat_thread_night"):
+            for row in await rows(pool, f"SELECT * FROM {table}"):
+                for column, value in row.items():
+                    for text in words_in(value):
+                        if len(mesh_edge.normalize(text).split()) >= mesh_edge.MIN_WORDS and " " in text:
+                            looked_for.setdefault((table, column), []).append(text)
+                            assert guard.public_hits(f"I read this: {text}"), (table, column, text)
+        assert set(looked_for) == {("chat_thread", "title"), ("chat_thread_move", "quote"), ("chat_thread_telling", "title"), ("chat_thread_telling", "gist"),
+                                   ("chat_thread_telling", "story"), ("chat_thread_night", "refused")}
+        assert "because the oven ran much too hot" in looked_for["chat_thread_telling", "story"]
+        assert guard.find("I read this: The bread was late on the day the oven ran hot.")       # a telling is held back from an email too
     with_tables(body)
 
 

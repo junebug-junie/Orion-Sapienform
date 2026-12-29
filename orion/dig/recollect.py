@@ -25,9 +25,12 @@ from uuid import UUID, uuid4
 
 from orion.dig.look import turn_id
 from orion.dig.wants import CORR_RE, TURN_ENV, clip_words, stamp
-from orion.memory.threads.fold import ThreadState, counting, fold, latest_doubt, move_id_for
+from orion.memory.threads import fixes
+from orion.memory.threads.checks import CutPair, cause_words, cut_cause_in, cut_pairs, says_both
+from orion.memory.threads.fold import TELLING_REF, ThreadState, counting, fold, latest_doubt, move_id_for
+from orion.memory.threads.retell import current, family, tellings_of, title_of, what_changed
 from orion.memory.threads.source import is_juniper_chat, turn_from_row
-from orion.memory.threads.store import NEWEST_TELLINGS_SQL, SELECT_MOVES_SQL, SELECT_THREADS_SQL, from_row
+from orion.memory.threads.store import SELECT_MOVES_SQL, SELECT_TELLINGS_SQL, SELECT_THREADS_SQL, from_row
 from orion.schemas.chat_thread import TALK_KINDS, ChatThreadV1, ThreadFixV1, ThreadMoveV1, ThreadTellingV1
 
 logger = logging.getLogger("orion.dig.recollect")
@@ -60,10 +63,13 @@ recollect fix none stands --half juniper|orion      I looked, and this half belo
 recollect fix <thread> join <thread>    these two are one
 recollect fix <thread> split <move> [<move> ...]    these moves are a thread of their own
 recollect fix <thread> stands [<move>]  I looked, and I still remember it this way
+recollect fix <thread> cut-cause <move> <move>      the one did not cause the other. No telling may say it again
+recollect fix <thread> again            you came back to it alone: the next night tells it again
+recollect fix <thread> changed          what is different in its newest telling. Your words go in --because
 recollect fix <thread> settle | reopen | let-go     its standing is wrong; let-go: Juniper asked you not to keep it
-Every fix takes --because "<why>" and --message <message id>, the saved message you go by. settle and reopen need no --message.
+Every fix takes --because "<why>" and --message <message id>, the saved message you go by. settle and reopen need no --message, again and
+changed take none.
 <thread> and <move>: the id, or its first 8 characters or more. <kind>: """ + ", ".join(TALK_KINDS)
-WITH_THE_TELLINGS = ("cut-cause", "again", "changed")
 NOT_SAVED_YET = ("The message of the turn you are in is saved only after your reply. If that is the one you mean, name an earlier message, "
                  "or make this fix in your next turn.")
 
@@ -98,11 +104,13 @@ class Records:
     states: dict[UUID, ThreadState] = field(default_factory=dict)
     counts: set[UUID] = field(default_factory=set)
     by_id: dict[UUID, ThreadMoveV1] = field(default_factory=dict)
+    cuts: list[CutPair] = field(default_factory=list)       # every cause Orion has cut
 
     def __post_init__(self) -> None:
         self.by_id = {m.move_id: m for m in self.moves}
         self.counts = {m.move_id for m in counting(self.moves)}
         self.states = fold(self.moves, self.now, self.threads.values())
+        self.cuts = cut_pairs(self.moves)
         self._heads = Counter(str(i)[:8] for i in (*self.threads, *self.by_id))
 
     def short(self, i: Optional[UUID]) -> str:
@@ -135,10 +143,15 @@ class Records:
             raise RecollectError(f"nothing counts any more under {self.name(thread_id)}: every move of it was cut. place can put something there.")
         return state
 
+    def title(self, thread_id: UUID) -> str:
+        """Never one that still says a cause Orion has cut."""
+        if state := self.state(thread_id):
+            return title_of(state, self.cuts)
+        title = self.threads[thread_id].title if thread_id in self.threads else ""
+        return "(nothing left in it)" if any(says_both(title, c) for c in self.cuts) or self.cuts and cause_words(title) else title
+
     def name(self, thread_id: UUID) -> str:
-        state = self.state(thread_id)
-        title = state.title if state else self.threads[thread_id].title if thread_id in self.threads else ""
-        return f"[{self.short(thread_id)}] {clip_words(title, 80)}"
+        return f"[{self.short(thread_id)}] {clip_words(self.title(thread_id), 80)}"
 
     def of_thread(self, thread_id: UUID, word: str) -> ThreadMoveV1:
         """A move that counts in that thread now."""
@@ -249,8 +262,8 @@ def _thread_line(r: Records, s: ThreadState) -> str:
     return f"- {r.name(s.thread_id)} ({'; '.join(said)})"
 
 
-def _plain(state: ThreadState) -> dict[str, Any]:
-    return {"thread_id": state.thread_id, "title": state.title, "standing": state.standing, "in_doubt": state.in_doubt, "opened_at": state.opened_at,
+def _plain(r: Records, state: ThreadState) -> dict[str, Any]:
+    return {"thread_id": state.thread_id, "title": r.title(state.thread_id), "standing": state.standing, "in_doubt": state.in_doubt, "opened_at": state.opened_at,
             "last_touched": state.last_touched, "came_back": state.came_back, "doubted": state.doubted, "stood": state.stood, "joined": list(state.joined),
             "owed": [vars(o) for o in state.owed], "moves": [m.model_dump(mode="json") for m in state.moves]}
 
@@ -270,19 +283,71 @@ def cmd_list(args: Sequence[str], runner: Any, now: datetime) -> Shown:
         lines += [_thread_line(r, s) for s in group[:room]]
         lines += [f"  and {len(group) - room} more, in the file"] if len(group) > room else []
     lines += ["one of them: recollect open <id>. The words behind it: recollect messages <id>."] if r.states else []
-    return Shown(lines, {k: [_plain(s) for s in group] for k, group in by.items()})
+    return Shown(lines, {k: [_plain(r, s) for s in group] for k, group in by.items()})
 
 
 def _move_block(r: Records, m: ThreadMoveV1) -> str:
     who = {"juniper": "Juniper", "orion": "you"}.get(str(m.side), "")
     about = [f"owed by {'you' if m.owed_by == 'orion' else 'Juniper' if m.owed_by == 'juniper' else 'somebody else'}"] if m.owed_by else []
     about += [f"about {r.short(m.responds_to)}"] if m.responds_to else []
+    about += [f"and {r.short(m.other_move)}"] if m.other_move else []
     about += [f"with {r.short(m.other_thread)}"] if m.other_thread else []
     about += ["closes it"] if m.closes else []
     about += ["your fix"] if m.fix_id else []
     words = f'"{clip_words(m.quote, QUOTE_CHARS)}"' if m.quote else f"because: {clip_words(m.because, QUOTE_CHARS)}" if m.because else ""
+    if str(m.source_ref or "").startswith(TELLING_REF):
+        words = words.replace("because: ", "", 1) if m.kind == "changed" else ABOUT_A_TELLING
     where = f"message {m.turn_id}" if m.turn_id else f"record {m.source_ref}" if m.source_ref else "no message"
     return f"- [{r.short(m.move_id)}] {stamp(m.said_at)} {m.kind.replace('_', '-')}{' ' + who if who else ''}{' (' + ', '.join(about) + ')' if about else ''}: {words}\n    {where}"
+
+
+ABOUT_A_TELLING = "what is different in the new telling"
+
+
+@dataclass
+class Tellings:
+    """Every telling of one thread, the oldest first, and whether the newest one still holds."""
+
+    all: list[ThreadTellingV1]
+    holds: bool
+
+    @property
+    def newest(self) -> Optional[ThreadTellingV1]:
+        return self.all[-1] if self.all else None
+
+    def as_rows(self) -> list[dict[str, Any]]:
+        now = "now" if self.holds else "revised"      # revised: Orion put something right since, so it is not used any more
+        return [{"stands": now if t is self.newest else "older", **t.model_dump(mode="json")} for t in self.all]
+
+
+def tellings(runner: Any, r: Records, thread_id: UUID) -> Tellings:
+    by: dict[UUID, list[ThreadTellingV1]] = {}
+    for t in (from_row(ThreadTellingV1, x) for x in _rows(runner, SELECT_TELLINGS_SQL)):
+        by.setdefault(t.thread_id, []).append(t)
+    state = r.state(thread_id)
+    if state is None:
+        return Tellings(by.get(thread_id, []), False)
+    return Tellings(tellings_of(state, by), current(state, by, r.moves, cuts=r.cuts, by_id=r.by_id).telling is not None)
+
+
+def _telling_lines(r: Records, s: ThreadState, told: Tellings) -> list[str]:
+    t = told.newest
+    if t is None:
+        return []
+    which = f"telling {t.version}, {stamp(t.created_at)}"
+    if not told.holds:
+        return [f"your last telling ({which}) is revised: you put something right since, so it is not used any more. It is told again at night. The old words are in the file."]
+    lines = [f"as you last told it ({which}): {t.gist}"] + [f"  {x.text}{' (your own reading)' if x.basis == 'orion_reading' else ''}" for x in t.story]
+    changed = what_changed(s)
+    if changed.not_written:
+        before = told.all[-2] if len(told.all) > 1 else None
+        turns = {m.turn_id for m in s.moves if m.turn_id}
+        if before and not cut_cause_in(before.story, (before.title, before.gist), r.cuts, r.by_id, turns):
+            lines.append(f"before that you told it ({stamp(before.created_at)}): {before.gist}")
+        lines.append(f'what changed: not written yet. It is yours to say: recollect fix {r.short(s.thread_id)} changed --because "<what is different>"')
+    elif changed.text:
+        lines.append(f"what changed, in your words ({stamp(changed.at)}): {changed.text}")
+    return lines + ([f"{_count(len(told.all) - 1, 'older telling')} in the file, the oldest first."] if len(told.all) > 1 else [])
 
 
 def _one(args: Sequence[str], what: str) -> str:
@@ -296,8 +361,8 @@ def cmd_open(args: Sequence[str], runner: Any, now: datetime) -> Shown:
     r = load(runner, now)
     thread_id = r.thread(word)
     s = r.state(thread_id)
-    ids = {thread_id} | ({s.thread_id, *s.joined} if s else set())
-    telling = next((t for t in (from_row(ThreadTellingV1, x) for x in _rows(runner, NEWEST_TELLINGS_SQL)) if t.thread_id == (s.thread_id if s else thread_id)), None)
+    ids = {thread_id} | (family(s) if s else set())
+    told = tellings(runner, r, thread_id)
     here = {m.move_id for m in s.moves} if s else set()
     # Your own cuts, and what they took out. A cut is what you name to take a fix back.
     fixes = [m for m in r.moves if m.kind == "cut" and m.move_id in r.counts and ids & {m.thread_id, m.other_thread}]
@@ -309,19 +374,19 @@ def cmd_open(args: Sequence[str], runner: Any, now: datetime) -> Shown:
                  f"came back {_count(s.came_back, 'time')}, doubted {_count(s.doubted, 'time')}, you stood by it {_count(s.stood, 'time')}."]
         lines += [f"{r.short(thread_id)} was joined into {r.short(s.thread_id)}: this is both."] if thread_id != s.thread_id else []
         lines += [f"owed by {'you' if o.by == 'orion' else 'Juniper' if o.by == 'juniper' else 'somebody else'}: "
-                  + (f'"{clip_words(o.quote, QUOTE_CHARS)}"' if o.quote else "telling Juniper that you stand by it" if o.kind == "stands" else o.kind)
+                  + (f'"{clip_words(o.quote, QUOTE_CHARS)}"' if o.quote else ABOUT_A_TELLING if o.about_a_telling
+                     else "telling Juniper that you stand by it" if o.kind == "stands" else o.kind)
                   + f" [{r.short(o.move_id)}]" for o in s.owed]
         lines += [f"in doubt: {r.short(d)}" + (f", about {r.short(about)}" if about else "") + ". Any fix answers it, and so does stands." for d, about in s.doubts]
-    if telling:
-        lines += [f"as you last told it (telling {telling.version}, {stamp(telling.created_at)}): {telling.gist}"] + [f"  {x.text}" for x in telling.story]
+        lines += _telling_lines(r, s, told)
     moves = [(m, _move_block(r, m)) for m in (s.moves[-SHOWN:] if s else ())]      # the newest: that is where a wrong one is found
     cuts = [(m, _move_block(r, m)) for m in fixes[-CUTS_SHOWN:]]
     more = len(s.moves) - len(moves) if s else 0
     lines += [f"moves{f' (the {more} before these are in the file)' if more else ''}:"] * bool(moves) + [b for _, b in moves]
     lines += [f"cuts{f' (the {len(fixes) - len(cuts)} before these are in the file)' if len(fixes) > len(cuts) else ''}:"] * bool(cuts) + [b for _, b in cuts]
     lines += [f"{_count(len(gone), 'move')} no longer counted: {', '.join(r.short(m.move_id) for m in gone[:SHOWN])}{' ...' if len(gone) > SHOWN else ''}"] if gone else []
-    full = {"thread": _plain(s) if s else {"thread_id": thread_id}, "cuts": [m.model_dump(mode="json") for m in fixes], "not_counted": [m.model_dump(mode="json") for m in gone],
-            "telling": telling.model_dump(mode="json") if telling else None}
+    full = {"thread": _plain(r, s) if s else {"thread_id": thread_id}, "cuts": [m.model_dump(mode="json") for m in fixes], "not_counted": [m.model_dump(mode="json") for m in gone],
+            "tellings": told.as_rows()}
     return Shown("\n".join(lines).split("\n"), full, [(m.turn_id, b) for m, b in moves + cuts if m.turn_id and m.quote and m.move_id in here])
 
 
@@ -551,6 +616,38 @@ def _split(c: Command) -> Made:
     return rows, fresh, f"split {_count(len(moves), 'move')} off {r.name(thread_id)} into a new thread [{str(fresh.thread_id)[:8]}] {fresh.title}"
 
 
+def _by_rule(c: Command, rule: Callable[..., ThreadFixV1], *args: Any, **more: Any) -> list[ThreadMoveV1]:
+    """The three that are about a telling have their rules in orion/memory/threads/fixes.py."""
+    try:
+        return rule(c.records.moves, c.records.threads.values(), *args, c.flags["--because"], fix_id=c.fix_id, made_in_turn=c.turn, now=c.now, read_turns=c.read_turns, **more).moves
+    except fixes.FixRefused as exc:
+        raise RecollectError(f"{exc}. Nothing was sent.") from exc
+
+
+def _cut_cause(c: Command) -> Made:
+    r, thread_id = c.records, c.thread()
+    if len(c.words) != 2:
+        raise RecollectError("cut-cause takes the two moves that did not cause each other: recollect fix <thread> cut-cause <move> <move>.")
+    one, other = (r.of_thread(thread_id, w) for w in c.words)
+    rows = _by_rule(c, fixes.cut_cause, thread_id, one.move_id, other.move_id, turn_id=c.evidence.turn_id)
+    return rows, None, f"cut the cause between {r.short(one.move_id)} and {r.short(other.move_id)} in [{r.short(thread_id)}]. The next night tells it again without that"      # no title: this one may say the cause
+
+
+def _again(c: Command) -> Made:
+    c.no_words()
+    r, thread_id = c.records, c.thread()
+    r.standing(thread_id)
+    newest = tellings(c.runner, r, thread_id).newest
+    return _by_rule(c, fixes.again, thread_id, told_at=newest.created_at if newest else None), None, f"the next night tells {r.name(thread_id)} again, from its messages"
+
+
+def _changed(c: Command) -> Made:
+    c.no_words()
+    r, thread_id = c.records, c.thread()
+    r.standing(thread_id)
+    return _by_rule(c, fixes.changed, thread_id), None, f"what is different in the newest telling of {r.name(thread_id)}"
+
+
 def _standing(kind: str, already: str, said: str) -> Callable[[Command], Made]:
     def verb(c: Command) -> Made:
         c.no_words()
@@ -566,6 +663,7 @@ class Verb:
     make: Callable[[Command], Made]
     takes: tuple[str, ...] = ()         # beside --because and --message
     needs_message: bool = True
+    takes_message: bool = True
 
 
 # A new verb is one function and one line here.
@@ -575,6 +673,9 @@ VERBS: Mapping[str, Verb] = {
     "stands": Verb(_stands, ("--half",)),
     "join": Verb(_join),
     "split": Verb(_split),
+    "cut-cause": Verb(_cut_cause),
+    "again": Verb(_again, needs_message=False, takes_message=False),
+    "changed": Verb(_changed, needs_message=False, takes_message=False),
     "settle": Verb(_standing("settle", "settled", "settled"), needs_message=False),
     "reopen": Verb(_standing("reopen", "open", "opened again"), needs_message=False),
     "let-go": Verb(_standing("let_go", "not_kept", "let go of")),
@@ -604,11 +705,9 @@ def parse_fix(args: Sequence[str]) -> tuple[str, str, list[str], dict[str, Any]]
     if len(words) < 2:
         raise RecollectError(f"fix takes a thread and what to do.\n{USAGE}")
     target, verb, more = words[0], words[1], words[2:]
-    if verb in WITH_THE_TELLINGS:
-        raise RecollectError(f"{verb} is about a telling. It comes with the tellings, which are not here yet. Nothing was sent.")
     if verb not in VERBS:
         raise RecollectError(f"no fix called {clip_words(verb, 40)!r}: {', '.join(VERBS)}.")
-    if extra := [f for f in flags if f not in ("--because", "--message", *VERBS[verb].takes)]:
+    if extra := [f for f in flags if f not in ("--because", *(("--message",) if VERBS[verb].takes_message else ()), *VERBS[verb].takes)]:
         raise RecollectError(f"{verb} does not take {', '.join(extra)}.\n{USAGE}")
     if "--because" not in flags:
         raise RecollectError(f'say why, in your words: --because "<why>".')

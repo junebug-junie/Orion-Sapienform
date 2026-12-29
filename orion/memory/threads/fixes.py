@@ -1,15 +1,14 @@
 """Three things Orion can do with one memory, as the row the keeper saves: cut a cause, look again, and say what changed.
 
-No I/O. For whoever builds ``recollect fix`` in the dig. Each function takes every move there is, and gives one ``ThreadFixV1`` to
-publish, or raises ``FixRefused`` with a reason to print. Nothing here asks a model for anything.
+No I/O. ``orion/dig/recollect.py`` calls these. Each function takes every move there is, and gives one ``ThreadFixV1`` to publish, or
+raises ``FixRefused`` with a reason to print. Nothing here asks a model for anything.
 
-    recollect fix <thread> cut-cause <move A> <move B> "<why>"    -> cut_cause(...)
-    recollect fix <thread> again "<why>"                          -> again(...)
-    recollect fix <thread> changed "<what changed>"               -> changed(...)
+    recollect fix <thread> cut-cause <move A> <move B> --because "<why>" --message <id>    -> cut_cause(...)
+    recollect fix <thread> again --because "<why>"                                         -> again(...)
+    recollect fix <thread> changed --because "<what is different>"                         -> changed(...)
 
-What the dig brings itself: ``moves`` and ``threads`` (all of them, from orion/memory/threads/store.py), the ids behind the labels it
-printed, ``made_in_turn``, ``read_turns`` and a ``fix_id``. The same command run again must bring the same ``fix_id``: then it is
-saved once. Orion's words go in as they are. A refusal is printed, and never run again with other words.
+Orion's words go in as they are. A refusal is printed, and never run again with other words. The same command after it was saved is
+refused, so a command sent twice does not count twice.
 
 What follows by itself: after a cut cause the thread is told again that night, and no telling may say the cause any more. ``again``
 has the thread told again that night. ``changed`` pays the note that each new telling leaves in "Yours to do".
@@ -50,8 +49,9 @@ def _fix(state: ThreadState, kind: str, because: str, *, fix_id: UUID, made_in_t
 
 
 def cut_cause(moves: Sequence[ThreadMoveV1], threads: Iterable[ChatThreadV1], thread_id: UUID, one: UUID, other: UUID, because: str, *, fix_id: UUID,
-              made_in_turn: str, now: datetime, read_turns: Optional[list[str]] = None) -> ThreadFixV1:
-    """The one did not cause the other. It does not matter which is named first: neither way round may come back."""
+              made_in_turn: str, now: datetime, turn_id: Optional[str] = None, read_turns: Optional[list[str]] = None) -> ThreadFixV1:
+    """The one did not cause the other. It does not matter which is named first: neither way round may come back.
+    ``turn_id`` is the message Orion goes by. Without one it is the message of the first part."""
     state = _thread(moves, threads, thread_id, now)
     here = {m.move_id: m for m in state.moves}
     if one == other:
@@ -62,17 +62,20 @@ def cut_cause(moves: Sequence[ThreadMoveV1], threads: Iterable[ChatThreadV1], th
         raise FixRefused("a cause is between two things that were said")
     if frozenset((one, other)) in state.cut_causes:
         raise FixRefused("that cause is cut already")
-    return _fix(state, "cut_cause", because, fix_id=fix_id, made_in_turn=made_in_turn, now=now, read_turns=read_turns, turn_id=here[one].turn_id, responds_to=one,
+    return _fix(state, "cut_cause", because, fix_id=fix_id, made_in_turn=made_in_turn, now=now, read_turns=read_turns, turn_id=turn_id or here[one].turn_id, responds_to=one,
                 other_turn=here[other].turn_id, other_move=other, prompted_by=latest_doubt(moves, state.thread_id, one))
 
 
 def again(moves: Sequence[ThreadMoveV1], threads: Iterable[ChatThreadV1], thread_id: UUID, because: str, *, fix_id: UUID, made_in_turn: str, now: datetime,
-          read_turns: Optional[list[str]] = None) -> ThreadFixV1:
-    """Tell this one again, from the messages, tonight. It counts as coming back to it."""
+          read_turns: Optional[list[str]] = None, told_at: Optional[datetime] = None) -> ThreadFixV1:
+    """Tell this one again, from the messages, tonight. It counts as coming back to it. ``told_at`` is when it was last told: a second
+    request before the next telling asks for nothing new, and would make the memory stay vivid for longer."""
     state = _thread(moves, threads, thread_id, now)
     if state.standing == "not_kept":
         raise FixRefused("you let this one go. Reopen it first")
-    return _fix(state, "again", because, fix_id=fix_id, made_in_turn=made_in_turn, now=now, read_turns=read_turns)
+    if any(m.kind == "again" and (told_at is None or m.created_at > told_at) for m in state.moves):
+        raise FixRefused("you asked for that already, and it is not told again yet")
+    return _fix(state, "again", because, fix_id=fix_id, made_in_turn=made_in_turn, now=now, read_turns=read_turns, prompted_by=latest_doubt(moves, state.thread_id))
 
 
 def changed(moves: Sequence[ThreadMoveV1], threads: Iterable[ChatThreadV1], thread_id: UUID, words: str, *, fix_id: UUID, made_in_turn: str, now: datetime,

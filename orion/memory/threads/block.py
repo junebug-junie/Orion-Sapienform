@@ -10,8 +10,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
+from orion.memory.threads.checks import CutPair
 from orion.memory.threads.fold import Owed, ThreadState
 from orion.memory.threads.keeper import by_need
+from orion.memory.threads.retell import title_of
 from orion.memory.threads.source import OTHER_SESSIONS, TZ, is_juniper_chat, local_day
 
 BLOCK_THREADS = 6
@@ -100,7 +102,7 @@ def _owed(o: Owed, now: datetime) -> str:
     if o.kind == "stands":
         return "You kept your memory of it after a doubt. You have not told Juniper that yet."
     if o.about_a_telling:
-        return "You have not said yet what is different in its last telling."
+        return "You have not said yet what is different in its last telling (recollect fix ... changed)."
     who = {"juniper": "Juniper owes you", "orion": "You owe Juniper"}.get(o.by, "Somebody else owes")
     what = "an answer" if o.kind == "asks" else "a yes or no"
     again = f", asked again {_some(o.asked_again, 'time')}" if o.asked_again else ""
@@ -118,8 +120,8 @@ def _doubt(state: ThreadState, now: datetime) -> str:
     return f'IN DOUBT: {who} "{_cut(last.quote, QUOTE_CHARS)}"'
 
 
-def _line(state: ThreadState, owed: Sequence[Owed], now: datetime) -> str:
-    parts = [f"- {_cut(state.title, TITLE_CHARS)} [{str(state.thread_id)[:8]}]."]
+def _line(state: ThreadState, owed: Sequence[Owed], cuts: Sequence[CutPair], now: datetime) -> str:
+    parts = [f"- {_cut(title_of(state, cuts), TITLE_CHARS)} [{str(state.thread_id)[:8]}]."]
     if state.in_doubt:
         parts.append(_doubt(state, now))
     # What Orion owes comes first, then the oldest. A line that would run long says how many more there are.
@@ -147,9 +149,9 @@ def unread_block() -> ThreadsBlock:
                         (), "unread")
 
 
-def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime) -> ThreadsBlock:
+def render_block(states: Iterable[ThreadState], cuts: Sequence[CutPair], kept: Kept, now: datetime) -> ThreadsBlock:
     """At most 6 threads and 1,200 characters: a doubt first, then what Orion owes, then what is owed to them, then the newest.
-    What does not fit is counted on the last line."""
+    What does not fit is counted on the last line. ``cuts`` is every cause Orion has cut, in any thread: no title may still say one."""
     states = list(states)
     # One question about a telling at a time, the newest. It may sit on a thread that rests.
     asked = sorted(((o.since, str(s.thread_id)) for s in states for o in s.owed if o.about_a_telling and s.standing != "not_kept"), reverse=True)
@@ -174,7 +176,7 @@ def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime) -> Th
     lines: list[str] = []
     ids: list[str] = []
     for n, state in enumerate(shown_first):
-        line = _line(state, owed(state), now)
+        line = _line(state, owed(state), cuts, now)
         if n >= BLOCK_THREADS or len("\n".join([first, *lines, line, *last_line(len(shown_first) - n - 1)])) > BLOCK_CHARS:
             break
         lines.append(line)

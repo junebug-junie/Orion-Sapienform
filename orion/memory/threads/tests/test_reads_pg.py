@@ -113,6 +113,22 @@ def test_the_block_is_read_from_the_real_tables():
     _with_db(body)
 
 
+def test_a_cause_cut_long_ago_in_another_thread_is_not_in_the_title_the_hub_shows():
+    async def body(pool):
+        ends = [move("opens", "old", at(days=-120), "t0", "The oven ran hot"), move("adds", "old", at(days=-119), "t1", "The bread was late")]
+        cut = fix("cut_cause", "old", at(days=-118), "t1", responds_to=ends[0].move_id, other_move=ends[1].move_id)
+        here = [move("opens", "bread", at(0), "t0", "The oven ran hot"), move("adds", "bread", at(1), "t1", "The bread was late")]
+        async with pool.acquire() as conn, conn.transaction():
+            await save_moves(conn, [thread("old", "Something old"), thread("bread", "Late bread because of the hot oven")], [*ends, *here])
+        assert "because of the hot oven" in (await load_block("c", NOW, pool=pool, timeout_sec=10)).text
+        async with pool.acquire() as conn, conn.transaction():
+            await save_moves(conn, [], [cut])
+        block = await load_block("c", NOW, pool=pool, timeout_sec=10)
+        assert block.thread_ids == (str(tid("bread")),) and "because" not in block.text and "Something old" not in block.text
+
+    _with_db(body)
+
+
 def test_the_guard_reads_every_place_a_thread_keeps_words():
     async def body(pool):
         told = "The dog hurt his back leg the day the replies were fixed"
@@ -127,7 +143,9 @@ def test_the_guard_reads_every_place_a_thread_keeps_words():
             await conn.execute("INSERT INTO chat_thread_night (day, outcome, refused, prompt_version, latency_ms, finished_at) "
                                "VALUES ('2026-03-02', 'done', $1::jsonb, 'p', 1, now())", json.dumps([{"reason": "x", "offered": {"gist": "they never found the old boat"}}]))
             await conn.execute("INSERT INTO chat_thread_telling (thread_id, version, title, gist, story, why_now, created_at) VALUES ($1, 1, 'T', 'G', $2::jsonb, 'first', now())",
-                               tid("limp"), json.dumps([{"id": "s1", "text": told}]))
+                               tid("limp"), json.dumps([{"id": "s1", "text": told, "cause": {"quote": "all of it because the ladder was wet"}}]))
+            await conn.execute("INSERT INTO chat_thread_night (day, outcome, refused, prompt_version, latency_ms, finished_at) "
+                               "VALUES ('2026-03-03', 'not_run', $1::jsonb, 'p', 1, now())", json.dumps([{"reason": "the keeper had not read 3 of the day's turns"}]))
         telling_part = mesh_edge.GUARD_MEMORY_SQL[mesh_edge.GUARD_MEMORY_SQL.index("SELECT 'thread_telling:'"):]
 
         async with pool.acquire() as conn:
@@ -138,7 +156,8 @@ def test_the_guard_reads_every_place_a_thread_keeps_words():
         assert {h.source for h in guard.find(f"I heard: {told}!")} == {f"thread_telling:{tid('limp')}:v1"}      # an email is refused too
         assert guard.find("she asked me to forget all about the kettle")
         for said in ("A title that is long enough to matter", "he will not put weight on it", "my cousin is moving to quillville soon",
-                      "the boat keys fell into the lake", "they never found the old boat"):
+                      "the boat keys fell into the lake", "they never found the old boat", "all of it because the ladder was wet"):
             assert guard.public_hits(said) and not guard.find(said), said
+        assert not guard.public_hits("Fixed: the keeper had not read 3 of the day's turns")      # the clock's words, not a chat's
 
     _with_db(body)

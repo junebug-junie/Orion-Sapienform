@@ -18,6 +18,9 @@ silent too: the check that keeps private names off GitHub reads that table.
 
 A silent belief nobody checked is decided again when the albums have grown (``album_version``), for LOOKBACK days. So a new
 label, a backfill or an answer in the sitting also names visits from before it. A belief that was told or checked stays.
+
+A picture that joined a group after Juniper named the group is a guess of the matcher, not her word. It teaches a face only when it looks
+like that person's other pictures (``build_album``).
 """
 from __future__ import annotations
 
@@ -78,6 +81,7 @@ class Album:
 
     faces: Dict[str, List[Face]] = field(default_factory=dict)
     refused: Dict[str, List[Face]] = field(default_factory=dict)
+    left_out: Dict[str, int] = field(default_factory=dict)      # guesses whose face did not agree (build_album)
 
 
 @dataclass(frozen=True)
@@ -187,24 +191,36 @@ def kept_names(conn) -> Dict[str, str]:
 
 
 def load_album(conn, not_people: FrozenSet[str]) -> Album:
-    """Juniper's labelled pictures that have a face vector. A picture under two names, or refused for its name, teaches nobody."""
+    """Juniper's labelled pictures that have a face vector (``build_album``)."""
     from sqlalchemy import text
 
+    # A guess: nobody said who this is. The picture joined a group after she had named the group.
+    rows = conn.execute(text(f"SELECT e.person_label, e.polarity, coalesce(e.source = 'cluster_label' AND c.observed_at > i.labeled_at, false), "
+                             f"{_FACE_COLUMNS} FROM vision_person_exemplar e JOIN vision_crop_observation c USING (crop_id) "
+                             "LEFT JOIN vision_individual i ON i.individual_id = c.individual_id "
+                             f"WHERE e.revoked_at IS NULL AND {_HAS_FACE}")).fetchall()
+    return build_album(rows, kept_names(conn), not_people)
+
+
+def build_album(rows: Sequence[Sequence[Any]], kept: Mapping[str, str], not_people: FrozenSet[str]) -> Album:
+    """Rows: label, polarity, guess, then _FACE_COLUMNS, in any order. A picture under two names, or refused for its name, teaches
+    nobody. One that is only a guess teaches when its face agrees with that person's other pictures, and those hold no guess."""
     from app.vision_person_model import canonical_names
 
-    rows = conn.execute(text(f"SELECT e.person_label, e.polarity, {_FACE_COLUMNS} FROM vision_person_exemplar e "
-                             f"JOIN vision_crop_observation c USING (crop_id) WHERE e.revoked_at IS NULL AND {_HAS_FACE}")).fetchall()
-    names, kept = canonical_names(r[0] for r in rows), kept_names(conn)
+    names = canonical_names(r[0] for r in rows)
     said: Dict[str, Dict[int, Dict[str, str]]] = defaultdict(lambda: {1: {}, -1: {}})     # crop -> yes / no -> label as written -> person
+    vouched: Dict[str, set] = defaultdict(set)           # crop -> people with a yes that is no guess
     face: Dict[str, Face] = {}
-    for label, polarity, *rest in rows:
+    for label, polarity, guess, *rest in rows:
         written = label.strip().casefold()
         label = kept.get(written, label.strip())
         key = label.casefold()
         if key not in not_people:
             said[rest[0]][int(polarity)][written] = names.get(key, label)
+            if polarity == 1 and not guess:
+                vouched[rest[0]].add(names.get(key, label))
             face[rest[0]] = _face(rest)
-    album = Album()
+    album, guesses = Album(), defaultdict(list)
     for crop_id, by in said.items():
         f = face[crop_id]
         if not usable(f):
@@ -213,21 +229,37 @@ def load_album(conn, not_people: FrozenSet[str]) -> Album:
         no = {p for w, p in by[-1].items() if w in by[1] or p not in by[1].values()}
         yes = set(by[1].values()) - no          # "not Ana, it was Bo": the group it sat in still says Ana
         if len(yes) == 1:
-            album.faces.setdefault(next(iter(yes)), []).append(f)
+            person = next(iter(yes))
+            (album.faces.setdefault(person, []) if person in vouched[crop_id] else guesses[person]).append(f)
         for person in no:
             album.refused.setdefault(person, []).append(f)
+    for person, pics in guesses.items():
+        seed = album.faces.get(person, [])
+        agree = [f for f in pics if seed and _top(f.vec, seed, TOP_K) >= SAME_FACE_AT]
+        if agree:
+            album.faces[person] = seed + agree
+        if len(agree) < len(pics):
+            album.left_out[person] = len(pics) - len(agree)
     return album
 
 
-def album_version(conn) -> str:
-    """Changes when somebody gets an album, when one doubles, or when a refused picture is added for somebody, or two names become one: not with every
-    new picture, or every past visit would be decided again all day."""
+def album_version(album: Album, kept: Mapping[str, str]) -> str:
+    """Changes when somebody gets an album, when one doubles or halves, when a refused picture is added for somebody, when guesses are left
+    out of one, or two names become one: not with every new picture, or every past visit would be decided again all day."""
+    size = sorted([(p.casefold(), 1, len(f).bit_length()) for p, f in album.faces.items() if len(f) >= MIN_ALBUM_FACES]
+                  + [(p.casefold(), -1, len(f).bit_length()) for p, f in album.refused.items()]
+                  + [(p.casefold(), 0, n.bit_length()) for p, n in album.left_out.items()])
+    return hashlib.md5(json.dumps([size, sorted(kept.items())]).encode()).hexdigest()[:12]
+
+
+def _with_who_cards(conn, sql: str) -> str:
+    """A "Who is this?" card (vision_who_card) holds a belief as a check does: what Juniper was asked about is not decided again.
+    Its table may not be there yet."""
     from sqlalchemy import text
 
-    rows = conn.execute(text(f"SELECT lower(btrim(e.person_label)), e.polarity, count(DISTINCT e.crop_id) FROM vision_person_exemplar e "
-                             f"JOIN vision_crop_observation c USING (crop_id) WHERE e.revoked_at IS NULL AND {_HAS_FACE} GROUP BY 1, 2")).fetchall()
-    size = sorted((name, int(pol), int(n).bit_length()) for name, pol, n in rows if pol == -1 or n >= MIN_ALBUM_FACES)
-    return hashlib.md5(json.dumps([size, sorted(kept_names(conn).items())]).encode()).hexdigest()[:12]
+    if conn.execute(text("SELECT to_regclass('vision_who_card') IS NULL")).scalar():
+        return sql
+    return sql.replace("FROM vision_belief_check k", "FROM (SELECT belief_id FROM vision_belief_check UNION ALL SELECT belief_id FROM vision_who_card) k")
 
 
 @dataclass(frozen=True)
@@ -241,7 +273,7 @@ class Visit:
 
 
 # A visit is decided again while it is young: a room visit grows, and a late picture can still join a pass. Later only when the
-# albums changed, and never once it was told or picked for a sitting. The Hub picks only visits that are over (sitting_routes.py).
+# albums changed, and never once it was told or picked for a sitting (vision_belief_check, or vision_who_card: _with_who_cards). The Hub picks only visits that are over (sitting_routes.py).
 _SETTLED = """EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = {visit}
                   AND ((b.model_version = :model AND b.decided_at > {end} + interval '30 minutes'
                         AND (NOT b.shadow OR b.clues->>'album' = :album))
@@ -265,8 +297,9 @@ def visits_to_decide(conn, now: datetime, lookback: timedelta, album: str) -> Li
     from sqlalchemy import text
 
     args = {"since": now - lookback, "model": MODEL_VERSION, "batch": BATCH, "album": album}
-    return ([Visit(r[0], "story", r[1], r[2], r[3], tuple(r[4] or ())) for r in conn.execute(text(_STORIES_SQL), args)]
-            + [Visit(r[0], "room", r[1], r[2], r[3]) for r in conn.execute(text(_ROOMS_SQL), args)])
+    stories, rooms = _with_who_cards(conn, _STORIES_SQL), _with_who_cards(conn, _ROOMS_SQL)
+    return ([Visit(r[0], "story", r[1], r[2], r[3], tuple(r[4] or ())) for r in conn.execute(text(stories), args)]
+            + [Visit(r[0], "room", r[1], r[2], r[3]) for r in conn.execute(text(rooms), args)])
 
 
 def visit_people(conn, v: Visit) -> List[List[Face]]:
@@ -337,10 +370,10 @@ def write_visit(conn, v: Visit, beliefs: Sequence[Tuple[Sequence[Face], Belief]]
     """A belief Juniper was shown is never changed under her: the row she checked is the row that was decided."""
     from sqlalchemy import text
 
-    ids = []
+    ids, upsert = [], _with_who_cards(conn, _UPSERT)
     for n, (faces, b) in enumerate(beliefs):
         ids.append(f"{v.visit_id}#{n}")
-        conn.execute(text(_UPSERT), {
+        conn.execute(text(upsert), {
             "id": ids[-1], "visit": v.visit_id, "kind": v.kind, "stream": v.stream, "crops": [f.crop_id for f in faces], "faces": len(faces),
             "answer": b.answer, "person": b.person, "clue": b.clue, "clues": json.dumps({**b.scores, "album": album}),
             "model": MODEL_VERSION, "shadow": ((b.clue, v.stream) not in may_speak or v.end < now - TOLD_WITHIN
@@ -357,13 +390,13 @@ def run_beliefs(conn, now: datetime, tz, lookback: timedelta = LOOKBACK) -> Dict
 
     if not conn.execute(text("SELECT to_regclass('vision_visit_belief') IS NOT NULL")).scalar():
         return {"beliefs": "skipped: apply services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql"}
-    version = album_version(conn)
+    album, kept = load_album(conn, not_a_person_names(conn)), kept_names(conn)
+    version = album_version(album, kept)
     visits = visits_to_decide(conn, now, lookback, version)
     if not visits:
         return {"beliefs_visits": 0}
-    album = load_album(conn, not_a_person_names(conn))
     checks = [dict(r._mapping) for r in conn.execute(text(CHECKS_SQL), {"model": MODEL_VERSION})]
-    may_speak = frozenset(k for k, g in gate(under_kept_names(checks, kept_names(conn))).items() if g.passed)
+    may_speak = frozenset(k for k, g in gate(under_kept_names(checks, kept)).items() if g.passed)
     people = person_names(conn)
     unnamed = unnamed_faces(conn, now, tz)
     said: Dict[str, int] = defaultdict(int)
@@ -377,4 +410,5 @@ def run_beliefs(conn, now: datetime, tz, lookback: timedelta = LOOKBACK) -> Dict
             if b.answer in (NEW, FAMILIAR):
                 unnamed.append((v.visit_id, v.start.astimezone(tz).date(), unit(np.mean([f.vec for f in faces], axis=0))))
     return {"beliefs_visits": len(visits), "beliefs_people_in_album": sum(len(f) >= MIN_ALBUM_FACES for f in album.faces.values()),
+            "beliefs_guesses_left_out": sum(album.left_out.values()),
             "beliefs_may_speak": sorted("/".join(k) for k in may_speak), **{f"beliefs_{k}": n for k, n in sorted(said.items())}}

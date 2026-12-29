@@ -261,3 +261,13 @@ def test_a_verdict_that_code_lifted_does_not_look_like_the_judge_agreeing() -> N
 
     assert "aligned (the judge said misaligned)" in panel(alignment_verdict="aligned", judge_verdict="misaligned")
     assert "the judge said" not in panel(alignment_verdict="aligned", judge_verdict=None)
+
+
+def test_the_outcome_step_says_what_the_judge_said_too() -> None:
+    def panel(**outcome) -> str:
+        return _node_build_turn_trace_panel({"correlationId": "c", "trace": {"correlation_id": "c", "route_signal_inferred": "unified_turn_harness", "gaps": [],
+                                            "sources": {"harness_turn_trace": {"outcome_molecule": outcome}}}})
+
+    for extra in ({}, {"surprise_resolved": True}):
+        assert "aligned (the judge said misaligned)" in panel(alignment_verdict="aligned", judge_verdict="misaligned", **extra)
+        assert "the judge said" not in panel(alignment_verdict="aligned", judge_verdict=None, **extra)

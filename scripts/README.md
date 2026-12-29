@@ -411,6 +411,7 @@ PY
 ## Conversation threads: how the keeper does
 
 ```bash
+.venv/bin/python scripts/threads_open_reads.py               # after the pull of PR #6036 and BEFORE the merge of PR #6037: grants, then a try as each login. Exit 0 or do not merge
 PYTHONPATH=. python scripts/chat_threads_report.py page      # 10 messages where nothing was kept, on a private page. Prints only where it is
 PYTHONPATH=. python scripts/chat_threads_report.py figures --since 2027-01-04T18:00
 ```

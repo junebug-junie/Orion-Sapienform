@@ -462,15 +462,18 @@
   function _turnTraceOutcomeStep(outcome) {
     if (!outcome) return '';
     const verdict = cleanText(outcome.alignment_verdict) || '--';
+    const judged = cleanText(outcome.judge_verdict);
+    const said = judged ? `${verdict} (the judge said ${judged})` : verdict;
     const resolved = outcome.surprise_resolved;
     const badge = _turnTraceBadge(
-      resolved === true ? 'surprise_resolved' : resolved === false ? 'surprise_unresolved' : verdict,
+      resolved === true ? 'surprise_resolved' : resolved === false ? 'surprise_unresolved' : said,
       alignmentBadgeClass(verdict)
     );
     const failed = outcome.finalize_failed
       ? `<div class="mt-1 text-[10px] text-rose-300">finalize_failed${outcome.failure_reason ? `: ${escapeHtml(cleanText(outcome.failure_reason))}` : ''}</div>`
       : '';
     const inner = [
+      judged ? `<div class="mt-1 text-[10px] text-gray-500">verdict: ${escapeHtml(said)}</div>` : '',
       `<div class="mt-1 text-[10px] text-gray-500">surprise_level_at_draft ${escapeHtml(outcome.surprise_level_at_draft ?? '--')} · final_hash ${escapeHtml((cleanText(outcome.final_hash) || '--').slice(0, 12))}</div>`,
       failed,
     ].join('');

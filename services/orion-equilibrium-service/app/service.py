@@ -1177,7 +1177,7 @@ class EquilibriumService(BaseChassis):
         substrate_appraisal = (merged_run or {}).get("substrate_appraisal") or {}
         logger.info(
             "chat_turn_gate_evaluated corr_id=%s fired=%s fired_conditions=%s "
-            "disposition=%s boundary_register=%s alignment_verdict=%s strain_unresolved=%s "
+            "disposition=%s boundary_register=%s alignment_verdict=%s judge_verdict=%s strain_unresolved=%s "
             "surprise_level=%s compliance_verdict=%s exit_code=%s finalize_degraded_reason=%s "
             "timed_out=%s timeout_reason=%s",
             correlation_id,
@@ -1186,6 +1186,7 @@ class EquilibriumService(BaseChassis):
             (merged_thought or {}).get("disposition"),
             (merged_thought or {}).get("boundary_register"),
             reflection.get("alignment_verdict"),
+            reflection.get("judge_verdict"),
             reflection.get("strain_unresolved"),
             substrate_appraisal.get("surprise_level"),
             (merged_run or {}).get("compliance_verdict"),

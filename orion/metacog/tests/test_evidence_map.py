@@ -301,6 +301,12 @@ def test_chat_turn_misalignment_or_strain_alone_degraded():
     assert both.magnitude > a.magnitude
 
 
+def test_chat_turn_lifted_verdict_is_told_and_is_not_degraded():
+    m = map_trigger("chat_turn", "r", {"fired_conditions": ["alignment_lifted=misaligned"], "alignment_verdict": "aligned", "judge_verdict": "misaligned",
+                                       "compliance_verdict": "completed", "exit_code": 0})
+    assert m.severity == "nominal" and m.magnitude > 0 and any("judge said misaligned" in e for e in m.evidence)
+
+
 def test_chat_turn_surprise_only_is_nominal_nonzero():
     m = map_trigger(
         "chat_turn",

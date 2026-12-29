@@ -463,7 +463,10 @@ def what_is_missing() -> list[str]:
     """What has to be in the code before the first word of a chat is kept. Both come with the same later pull request (PR #6037), so until that is
     merged and this service is built from it, the switch alone starts nothing. It looks at this service's own copy: that the Hub runs the same one
     is a step of the switch-on."""
-    guarded = set(getattr(mesh_edge, "THREAD_TABLES", ()))
+    try:  # Named in full, not getattr: the grant scan then sees that this service reads one list, and none of the guard's own queries.
+        guarded = set(mesh_edge.THREAD_TABLES)
+    except AttributeError:
+        guarded = set()
     missing = [] if {"chat_thread", "chat_thread_move", "chat_thread_keep"} <= guarded else ["leak_guard"]
     return missing if importlib.util.find_spec("orion.memory.threads.outage") else [*missing, "outage_check"]
 

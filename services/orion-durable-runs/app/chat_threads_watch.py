@@ -16,6 +16,9 @@ Design: docs/superpowers/specs/2026-12-24-conversation-threads-design.md, sectio
 * A message counts only when it was said after the first look with that part switched on (Redis, ``WATCH_KEY``). So the days before the first
   deploy raise no alarm, and a keeper that was never woken is found 2 hours after the first message. If the key is lost, the count starts again.
 
+* It is also the reader of ``thread_sentences_lost``: how often a repair took a true sentence about earlier talk out of a reply. That is
+  no outage, so it has no row. Three of her newest 60 answered messages send Juniper one notice, and at most one a week. Nothing switches off by itself.
+
 Nothing here holds, logs or sends words from a chat.
 """
 from __future__ import annotations
@@ -26,7 +29,7 @@ import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional
-from uuid import UUID, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException
 from psycopg.rows import dict_row
@@ -50,6 +53,10 @@ GOOD_LOOKS = 2
 RECENT = timedelta(hours=48)
 WATCH_KEY = "orion:chat_threads:watched_from"
 EVENT_KIND = "chat_threads_outage"
+LOST_KIND = "chat_threads_sentences_lost"
+LOST_AT_MOST = 2                      # of the newest 60: Orion's own number is one in 20
+LOST_AGAIN = timedelta(days=7)
+LOST_TOLD_KEY = "orion:chat_threads:sentences_lost_told_at"
 
 # That column is UTC with no zone. A row with no id is one the keeper never reads, so it must not count here.
 MESSAGES_SQL = SOURCES_SQL + " WHERE created_at >= %(since)s AND correlation_id IS NOT NULL"
@@ -65,7 +72,8 @@ WHERE p.claimed_at >= %(since)s AND coalesce(btrim(p.message), '') <> ''
 # A record made when a saved reply is handed back (orion/hub/durable_chat_reply.py) comes from no governor, so it proves nothing.
 RECEIPTS_SQL = """
 SELECT coalesce(chat_correlation_id, correlation_id) AS turn_id, run_artifact ->> 'chat_threads_hub' AS hub,
-       run_artifact ->> 'chat_threads_sha256' AS sha256, run_artifact ->> 'chat_threads_health' AS health
+       run_artifact ->> 'chat_threads_sha256' AS sha256, run_artifact ->> 'chat_threads_health' AS health,
+       coalesce((run_artifact -> 'reflection' ->> 'thread_sentences_lost')::int, 0) AS lost
 FROM harness_turn_trace
 WHERE (chat_correlation_id = ANY(%(ids)s) OR (chat_correlation_id IS NULL AND correlation_id = ANY(%(ids)s))) AND run_artifact IS NOT NULL
   AND coalesce(run_artifact ->> 'compliance_verdict', '') NOT IN ('failed', 'refused')
@@ -133,6 +141,16 @@ def notice(outage: ThreadOutageV1, *, source: str) -> NotificationRequest:
         tags=["memory", "chat_threads"], channels_requested=["in_app", "email"], dedupe_key=f"{EVENT_KIND}:{outage.outage_id}", dedupe_window_seconds=86400)
 
 
+def lost_notice(lost: int, shown: int, now: datetime, *, source: str) -> NotificationRequest:
+    return NotificationRequest(
+        notification_id=uuid5(NAMESPACE_URL, f"{LOST_KIND}:{now.date()}"), source_service=source, event_kind=LOST_KIND, severity="warning",
+        title="Conversation threads: replies lose sentences about earlier talk",
+        body_text=(f"In {lost} of the last {shown} replies where Orion saw their list of threads, the last check took out a sentence about earlier talk that a "
+                   "thread backs. The count can not tell a true sentence from a false one that sounds like it. Recommendation: set CHAT_THREADS_BLOCK_ENABLED "
+                   "to false on orion-hub and orion-durable-runs until the wording of that check is fixed. Nothing was switched off."),
+        tags=["memory", "chat_threads"], channels_requested=["in_app", "email"], dedupe_key=LOST_KIND, dedupe_window_seconds=86400)
+
+
 def over_notice(outage: ThreadOutageV1, *, source: str) -> NotificationRequest:
     lost = int(outage.detail.get("never_read") or 0)
     gone = f" {lost} message{' was' if lost == 1 else 's were'} never read, or only half of it." if lost else ""
@@ -164,6 +182,7 @@ class ChatThreadsWatch:
         self.checked_at: Optional[datetime] = None
         self.hub_offers: Optional[bool] = None
         self.hub_said: dict[str, int] = {}
+        self.sentences = {"shown": 0, "lost": 0}      # of the newest 60 answered: replies made with the block, and those of them that lost a sentence
         self.last_error: Optional[str] = None      # of the last look. The type only: a database error can quote a row
 
     async def _rows(self, conn: Any, sql: str, args: Optional[Mapping[str, Any]] = None) -> list[dict[str, Any]]:
@@ -181,7 +200,7 @@ class ChatThreadsWatch:
         start = {f"{part}_from": datetime.fromisoformat(at) for part, at in kept.items()}
         return Watch(keep=self.on["keep"], block=self.on["block"], **start)
 
-    async def _messages(self, conn: Any, now: datetime) -> list[MessageProof]:
+    async def _messages(self, conn: Any, now: datetime, watch: Watch) -> list[MessageProof]:
         since = now - LOOK_BACK
         rows = {str(r["correlation_id"]): r for r in [
             *await self._rows(conn, UNSAVED_SQL, {"since": since}), *await self._rows(conn, MESSAGES_SQL, {"since": since.astimezone(timezone.utc).replace(tzinfo=None)})]}
@@ -190,8 +209,14 @@ class ChatThreadsWatch:
         keeps = {r["turn_id"]: KeepRow(finished_at=r["finished_at"], refused_at=r["refused_at"], missed=bool(r["missed"])) for r in await self._rows(conn, KEEP_SQL, {"ids": list(hers)})}
         answered = sorted((i for i, r in hers.items() if r["has_prompt"] and r["has_reply"]), key=said.__getitem__)[-RECEIPTS_OF:]
         receipts: dict[str, list[Receipt]] = {}
+        shown, lost = set(), set()
         for r in await self._rows(conn, RECEIPTS_SQL, {"ids": answered}):
             receipts.setdefault(r["turn_id"], []).append(Receipt(r["sha256"], r["health"], r["hub"]))
+            if watch.block and r["sha256"] is not None and said[r["turn_id"]] >= watch.block_from:
+                shown.add(r["turn_id"])
+                if r["lost"] > 0:
+                    lost.add(r["turn_id"])
+        self.sentences = {"shown": len(shown), "lost": len(lost)}
         # What the Hub said of the newest that it did not take for somebody else's. False: the Hub or the governor predates the threads, was
         # rolled back, or has them off. All of these are hers by the saved row, so many "not_hers" are a fault that raises no outage: /health has them.
         said_of = [next((h for h in ("sent", "off", "not_hers") if h in {r.hub for r in receipts[i]}), "nothing") for i in reversed(answered) if i in receipts]
@@ -205,7 +230,7 @@ class ChatThreadsWatch:
             now = self.now()
             watch = await self._watch(now)
             async with self.pool.connection() as conn:
-                messages = await self._messages(conn, now)
+                messages = await self._messages(conn, now, watch)
                 found = judge(messages, now, watch)
                 async with conn.transaction():
                     await self._store(conn, found, messages, now)
@@ -217,7 +242,25 @@ class ChatThreadsWatch:
             await self._tell(now)
         except Exception as exc:  # noqa: BLE001 -- the check itself is good. The notice is tried again on the next look
             logger.error("chat_threads_notice_failed err=%s", type(exc).__name__)
+        try:
+            await self._tell_lost(now, watch)
+        except Exception as exc:  # noqa: BLE001 -- the same
+            logger.error("chat_threads_lost_notice_failed err=%s", type(exc).__name__)
         return found
+
+    async def _tell_lost(self, now: datetime, watch: Watch) -> None:
+        lost, shown = self.sentences["lost"], self.sentences["shown"]
+        if not watch.block or lost <= LOST_AT_MOST:
+            return
+        redis = self.redis_getter()
+        raw = await redis.get(LOST_TOLD_KEY)
+        told = datetime.fromisoformat(raw.decode() if isinstance(raw, bytes) else raw) if raw else None
+        # One from before the block was last switched on was about another wording.
+        if told is not None and told >= watch.block_from and now - told < LOST_AGAIN:
+            return
+        logger.warning("chat_threads_sentences_lost lost=%d shown=%d", lost, shown)
+        if await self._sent(lost_notice(lost, shown, now, source=self.source)):
+            await redis.set(LOST_TOLD_KEY, now.isoformat())
 
     async def _store(self, conn: Any, found: Optional[Outage], messages: list[MessageProof], now: datetime) -> None:
         rows = await self._rows(conn, OPEN_SQL + " FOR UPDATE")
@@ -307,7 +350,7 @@ class ChatThreadsWatch:
 
     def health(self) -> dict[str, Any]:
         return {"checked_at": self.checked_at.isoformat() if self.checked_at else None, "last_error": self.last_error, "on": self.on, "hub_offers": self.hub_offers,
-                "hub_said": self.hub_said}
+                "hub_said": self.hub_said, "sentences": self.sentences}
 
 
 def build_chat_threads_router(watch_of: Callable[[], Optional[ChatThreadsWatch]]) -> APIRouter:

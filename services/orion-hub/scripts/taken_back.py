@@ -35,7 +35,7 @@ router = APIRouter(tags=["privacy"])
 # A day (UTC), for all callers from outside Hub together. The busiest day so far had 24 GitHub writes and pushes (2026-12-25, one ask
 # each), and the longest text 21,000 runs. A held answer is the rare one: only a text that repeats what she took back gets it.
 ASKS_A_DAY = 200
-RUNS_A_DAY = 600_000
+RUNS_A_DAY = 300_000
 HELD_A_DAY = 10
 MAX_CHARS = 2_000_000
 HUB, GOVERNOR = "hub", "docker"

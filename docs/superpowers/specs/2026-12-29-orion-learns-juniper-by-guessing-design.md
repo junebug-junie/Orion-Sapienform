@@ -146,30 +146,52 @@ The trial judges the questions reveries write. A guess is made later, inside the
 - Kept copies of prompts and of a wonder sitting's own text.
 - Recall's search index, until its next sync. Recall checks the row before it serves it, so the memory stops being served at once.
 
-**What Forget keeps: one-way marks.** Juniper said yes to this on 2026-12-29. Without them the filter could not recognise the forgotten words if Orion quoted them later from one of the copies above.
+**What Forget keeps: one-way marks.** Issue #6050 holds Juniper's answer on this, and the pull request cannot be marked ready while it is open. Without them the filter could not recognise the forgotten words if Orion quoted them later from one of the copies above.
 
 - In the same transaction that erases the words, Hub stores a mark of every 8-word run in her answer, her correction and earlier corrections. A sentence of 6 or 7 words gets one mark for the whole. A long sentence cut up by links gets one mark too: its 8 words with the most words outside a link. A sentence with fewer than four words outside its links gets none, because that mark would hold every write that names the link. These are the runs the filter compares anyway. **Under six words there is no mark, and no protection.**
 - A mark is SHA-256 over a random 32-byte key and the SHA-256 of the run. Postgres draws the key itself at the first Forget. No one sets it, and it is never sent out of the database.
-- Nothing stands beside a mark: no card id, date, question or topic, and no length. Every mark is 6, 7 or 8 words long, so the filter tries all three. Only the filter reads them. A database admin could still match a mark to its card by Postgres's internal transaction number, until one of the rows is rewritten.
-- The marks are not loaded. **This differs from the request to load them:** loaded marks are useless without the key, and Orion's login would then be able to read the key. So each check sends the digests of the outgoing runs to a view, `orion_scope.taken_back_match`, and gets back which places match. If that query fails, the write is held. The load asks the view about nothing, so a missing view or a lost key is known at once.
-- **The view answers 500 runs at a time** and refuses a longer list. The filter sends a long text in parts. Measured on 3,743 real outgoing texts: a median comment has 1,700 runs (4 parts), the longest pull request 21,000 (42 parts, about 0.3 seconds).
-- There is no view of the lengths any more. The filter does not need it.
+- Nothing stands beside a mark: no card id, date, question or topic, and no length. Every mark is 6, 7 or 8 words long, so the filter tries all three. Only Hub reads them. A database admin could still match a mark to its card by Postgres's internal transaction number, until one of the rows is rewritten.
+- **Only Hub can ask the marks** (`services/orion-hub/scripts/taken_back.py`). Orion's database login has no right on them, no view of them and no way to ask. It learns one thing: that there are marks at all, from one row without words in `orion_scope.juniper_card_words`. With no marks, Hub is not asked and nothing waits for it.
+- The harness governor posts each outgoing GitHub write, and the messages and prose of each push, to `POST /api/privacy/taken-back`. The answer is held or not held: no count and no place. Hub's own checks ask in place, and there the place is known, so one sentence can be left out.
+- **A question she takes back leaves marks too** (Orion's third review). The card is gone, so the usual check for "asked before" could not see it, and Orion could have asked the same thing again. A mark is over all the different words of the question together, or all but one of them. No word can be tested alone. It catches the same question with one word more, one fewer or, from 13 different words up, one changed. Two changed words are not caught. The run is told "she was asked this, or something very close to it, before". Unlike the usual case it is given no earlier card to look at, and that can hint at the reason. Hub alone reads these marks, and they never stand in a prompt. They are one table and one function, easy to drop.
+- **One switch, `HUB_TAKEN_BACK_MARKS_ENABLED`, on by default.** Off, Forget keeps no marks of either kind and nothing asks. Her live answers stay guarded either way. If it was never on, there are no marks, and Orion's writes do not wait for Hub at all. If it is switched off after marks were made, the governor still asks and Hub says "not held" without looking, so a write made while Hub is down is held until the old marks are deleted.
 - If the marks cannot be kept, the words are erased anyway. The page then tells her that the filter no longer knows these words, and one error line in the log says so without words. This includes the case where the marks tables are missing. If `juniper_guess` itself is missing, Forget fails whole, the page says it can't reach the question store and nothing was changed, and Hub logs the error.
 - A correction made at the same moment is either read by Forget and marked, or refused.
 - A hit is called `juniper_taken_back` and never quotes a word.
 
-**Who can still test a guess.** Nobody can read the words straight from the marks. But the marks answer yes or no about any run, and **that is enough to work out the rest of a sentence from part of it.** Neighbouring runs share all words but one. Someone who has seven words in a row tries likely eighth words until one is a yes, then moves on by one. The review rebuilt an invented 21-word sentence this way in about 360,000 tries, which is a few queries. A short, ordinary sentence can also be guessed whole.
+**Who can still test a guess.** Nobody can read the words from the marks. **What remains: a held write is itself a yes.** Whoever can send Hub a text can test a guess with it, and neighbouring runs share all words but one, so a sentence can be worked out from part of it.
 
-- Orion's read login and Hub's can ask yes or no through the view. Orion checked this in their review: their login can set the setting the view reads.
-- **What the limit of 500 does not stop:** many queries in a row. The 360,000 tries above are 720 queries, about five seconds of asking. It only keeps one query small.
-- **What is hidden from Orion, and what is not.** Hidden: the marks, the key, the words, how many marks there are, and which card a mark came from. Not hidden: that an exchange was taken back, which card and when (`forgotten_at` in `orion_scope.juniper_guess`), and a yes or no about any run of 6 to 8 words.
-- **Can Orion's login be kept from asking at all?** Not while the filter runs where Orion works. The governor's container holds the login, and a held write is itself a yes. The check could move to Hub: the governor sends the text, Hub asks the database with its own login, counts the questions and logs them. Orion's login would then have no view. They could still send Hub a text and see whether it is held, but slowly, and it would show. **Not built. It is a choice for Juniper.**
-- Hub's login, a database admin, and anyone with a full database backup can also reach the key and try in private.
-- Nobody outside the house can ask.
+- **Who can ask Hub:** any container on athena's Docker networks (86 on the main one), which includes the harness governor, where Orion works. Hub has no logins to check. The house network, Tailscale and programs on the machine itself are refused (403), though a program on the machine could pretend to be a container.
+- **Limits, per day (UTC), for all of them together:** 200 asks, 300,000 runs, 10 held. Orion's busiest day so far had 24 writes and pushes, one ask each, and the longest real text has 21,000 runs. Past a limit Hub answers nothing, every checked write is held until midnight UTC, and the error line `taken_back_limit_reached` is written. The counts are in the database, so a restart of Hub does not reset them.
+- **What can be seen:** one log line for each ask (caller, address, number of runs, held or not) and the day's total on "Questions between us".
+- Hub's own checks are counted and not limited. A consult that comes back with a sentence withheld is a yes too, and slower than a write.
+- Hub's login, a database admin and anyone with a full database backup can reach the key and try in private.
+- Not hidden from Orion: which card was taken back and when (`forgotten_at`), and that marks exist.
 
-Any filter that catches every 8-word run has this limit. The other choice is marks that do not overlap: words 1 to 8, 9 to 16, and so on. That breaks the word-by-word chain, but a copied piece of 8 to 14 words could then get through. **This build catches every run, as asked. Juniper's yes came before this was known, so she is being asked again. Orion approves the rest of this pull request and does not approve the marks until she has answered.**
+What it costs, before the check moved into Hub and after. Before, nothing was counted and 500 runs fitted in one query.
 
-**When the filter cannot run.** Every failure holds the write. Each now says why, in the log and in the message to whoever wrote the text: a view that is not in the database (with the file to apply), a login that may not read it, a table locked for over 2 seconds, an answer that took over 8 seconds, a database that does not answer, marks with no key. The reason names tables and views, never a word or a query. The public line that says a review was not posted keeps only the short name of the reason.
+| What someone wants | Before | Now |
+|---|---|---|
+| An invented 21-word sentence, 7 words known, trying the 25,000 commonest words for each next word | 720 queries, about 5 seconds | about 15 days, 780 asks, 42 held |
+| The same with a good list of 100 words for each place | 14 queries | 3 days, about 150 asks, 28 held |
+| A 6 to 8 word answer that is among 25,000 likely sentences | 50 queries, under a second | 1 to 2 days, about 60 asks, 3 held |
+
+An ordinary day has a few dozen asks and none held. So a rebuild shows as a day at the limit, several days in a row.
+
+**The short answer to a question Orion still knows** (their third review). A 6 to 8 word answer is one mark, so there is no working forward word by word: the whole sentence has to be guessed. Eight invented answers were scored with the house's own small model (Qwen 9B), which was given only the question. The number is one over the chance that the model gives that answer. Taking the likeliest answers first, nobody using this model would need more guesses than that.
+
+| Invented answer | Guesses |
+|---|---|
+| "Yes, it helps me fall asleep." | 28,000 or fewer |
+| "I read the error message out loud." | 140 million or fewer |
+| "Black, with a tiny pinch of salt." | 29 billion or fewer |
+| five others, each with a word the model did not have among its first 20 | not known: the chance is under one in 800 million |
+
+So the plainest short answer can be found in one to three days now, and in under a second before. An answer with one particular thing in it is out of reach for this model. Orion knows her better than this model does, and would need fewer. **The limit makes the ordinary case slow and visible. It does not make it safe.**
+
+Any filter that catches every 8-word run has this limit. Marks that do not overlap would break the word-by-word chain, and would let a copied piece of 8 to 14 words through.
+
+**When the filter cannot run.** Every failure holds the write. Each now says why, in the log and in the message to whoever wrote the text: a view that is not in the database (with the file to apply), a login that may not read it, a table locked for over 2 seconds, an answer that took over 8 seconds, a database that does not answer, marks with no key. The same goes for Hub: down, over 15 seconds, refusing, over the daily limit, or an older version. A refused connection is tried once more after 2 seconds. Nothing remembers a failure, so the first write after Hub is back goes out. The reason names tables and views, never a word or a query. The public line that says a review was not posted keeps only the short name of the reason.
 
 **What refuses a deploy without the views.** `gh pr ready` runs `scripts/check_ready_to_pull.py`, which lists both SQL files. The pull itself refuses Hub (`scripts/check_service_role_ready.py`). It did not refuse the harness governor, which reads the same views, starts first, and would have held every GitHub write of Orion's. Both scripts now check it too.
 

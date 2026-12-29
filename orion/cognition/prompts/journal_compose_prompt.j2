@@ -59,11 +59,4 @@ Normalized journal mode: {{ metadata.get("journal_mode") }}
 Normalized trigger payload (its prompt_seed is printed once, below): {{ dict((metadata.get("journal_trigger") or {}).items() | rejectattr("0", "equalto", "prompt_seed")) }}
 Summary: {{ raw_user_text or user_message }}
 Prompt seed: {{ metadata.get("journal_trigger", {}).get("prompt_seed") }}
-{#- A grade seed can be 40,000 characters and recall's digest has no character cap, so the two share one budget: test_the_rendered_grade_prompt_fits_the_smallest_seat (orion-actions). No night measured so far reaches the cut. #}
-{%- set _digest = (memory_digest or "") | string %}
-{%- set _digest_room = [44000 - ((_jt.get("prompt_seed") or "") | length), 0] | max %}
-{%- if _jt.get("trigger_kind") == "walkway_grade" and _digest | length > _digest_room %}
-Memory digest (cut to fit; the rest is missing, not empty): {{ _digest[:_digest_room] }}
-{%- else %}
 Memory digest: {{ memory_digest }}
-{%- endif %}

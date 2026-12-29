@@ -253,19 +253,9 @@ def test_the_rendered_grade_prompt_fits_the_smallest_seat() -> None:
     worst = {"kind": "walkway_grade", "for_date": "2026-09-25", "lines": [], "pad": ""}
     worst["pad"] = "x" * (GRADE_SEED_MAX_CHARS - len(json.dumps(worst, sort_keys=True)))
     assert len(json.dumps(worst, sort_keys=True)) == GRADE_SEED_MAX_CHARS
-    # recall's digest has no character cap (word budget only): however long, the prompt fits.
-    for digest_chars in (3_000, 4_000, 100_000):
-        prompt = _render_compose(worst, digest="d" * digest_chars)
-        assert len(prompt) / CHARS_PER_TOKEN + REPLY_TOKENS <= SMALLEST_SEAT_TOKENS
-    assert "Memory digest (cut to fit" in prompt
-
-
-def test_a_digest_that_fits_is_not_cut() -> None:
-    """The largest night of 2026-12-14..28 (37,300 characters) with twice the largest digest measured."""
-    seed = {"kind": "walkway_grade", "for_date": "2026-09-25", "pad": "x" * 37_200}
-    digest = "Recent context: " + "d" * 5_200
-    prompt = _render_compose(seed, digest=digest)
-    assert f"\nMemory digest: {digest}" in prompt and "cut to fit" not in prompt
+    # cortex-exec holds seed plus digest to 44,000 (executor.bound_grade_digest), so 4,000 is left here.
+    prompt = _render_compose(worst, digest="d" * 4_000)
+    assert len(prompt) / CHARS_PER_TOKEN + REPLY_TOKENS <= SMALLEST_SEAT_TOKENS
 
 
 def test_another_journal_kind_keeps_its_seed_and_whole_digest() -> None:
@@ -276,7 +266,7 @@ def test_another_journal_kind_keeps_its_seed_and_whole_digest() -> None:
     assert prompt.count("SEED-ONCE") == 1 and "\nPrompt seed: SEED-ONCE" in prompt
     assert '"source_ref": "ref-7"' in prompt and '"summary": "A summary."' in prompt
     assert "\nMemory digest: " + "d" * 60_000 in prompt
-    assert "In a grade seed" not in prompt and "cut to fit" not in prompt
+    assert "In a grade seed" not in prompt
 
 
 def test_the_compose_prompt_prints_the_seed_once() -> None:

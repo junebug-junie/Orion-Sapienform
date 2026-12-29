@@ -95,7 +95,8 @@ MAX_LINES = 12
 # per token for the whole prompt, about 2.1 for the seed alone (hex names like
 # "vehicle #1b9205" tokenise badly). At a cautious 2.0, the 24,768 tokens left
 # for the prompt are 49,500 characters. The template's own text takes under 5,000
-# of those and prints the seed once; it holds seed plus memory digest to 44,000.
+# of those and prints the seed once; cortex-exec holds seed plus memory digest to
+# 44,000 (executor.bound_grade_digest).
 # 40,000 fits, and is above every one of those nights (30,133-37,672), so a
 # night like them is not trimmed at all.
 GRADE_SEED_MAX_CHARS = 40_000

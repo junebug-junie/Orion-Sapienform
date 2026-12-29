@@ -479,6 +479,17 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   held again, and Hub cancels its durable run (`POST /runs/<id>/cancel`, log `session_roundup_run_cancelled`), so
   it frees its seat. While durable-runs cannot be reached no round starts or advances; after 30 min Hub logs
   `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
+- **Orion fixes their own pull requests** (`orion_pr_fix.orion_turn`, 2026-12-29, `HUB_ORION_PR_FIX_ENABLED`). When a review
+  of a pull request that `orion-sapienform` opened has questions, Hub starts one fresh, writable fix turn. Its whole life is
+  one record on the review's `orion` turn, `meta.orion_pr_fix`: `due` (stored with the review; tried each tick, 10 tries
+  in all), `running`, `ended` (with `status`, `head_before`, `head_after`, `pushed`), or `not_started` (with `reason`:
+  `author_unread`, `head_unread`, `switched_off`, `another_fix_running`, ...). Each fix turn is told to work in
+  its own git worktree, `/mnt/orion-fcc/wt/<run id>`. All share one git clone, so one runs at a time (`due`, `checkout_busy`). After a turn whose end nobody read (lost to a restart, cancelled, overdue) the next one waits
+  until that turn's own timeout has passed (`due`, `lost_turn_may_still_write`, `waits_until`). Neither wait costs a try. A newer review of the
+  same pull request replaces one that still waits (`not_started`, `newer_review`). The turn's `gh` refuses to merge (`ORION_GH_NO_MERGE`, `scripts/gh_shim.sh`). At its end, also when it failed, Hub puts the summary and its own check of the pull
+  request's head on the thread and on the pull request, and the thread is held for Orion's next review. A cancelled turn is
+  not held again. So a pull request gets at most 3 fix turns (one per round of questions), plus one per review Juniper asks
+  for. Claude keep-up leaves these pull requests alone.
 - **Untrusted text.** Everything a session wrote sits inside a labelled data fence in the prompt
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text
@@ -6142,6 +6153,7 @@ What is in it:
 - **Roam.** Window minutes, a top-speed slider with the pace speeds marked, start with an intent in words, re-aim, stop.
 - **Move planner.** Build a list of jogs and run it one by one. After each, answer "did it move?"; the label is stored with the move. A ready-made list finds the first speed that moves the car (forward at 60, 90, 120, 150, 180, 210 for 0.7 s).
 - **Past moves.** Who chose, why, speeds, how long, whether the camera saw motion, her label. Filters: Orion, Juniper, remote, roam.
+- **House map.** Places as dots, the routes the car learned as lines, and a glow where the car thinks it is (yellow with a dotted ring when it is not sure). Tap a dot for its ways out. Not to scale. It says how many minutes of driving the map has left, and when it stopped learning. Only a view: no buttons. Page code: `static/js/embodiment-map.js`.
 - **Mind.** Kev's last choices with the options, and the remembered places. A line says when the planner runs on reflex only, and why.
 - **Talk.** The Hub chat mirrored (same thread, same socket), a text box, hold-to-talk, the speak-replies switch, and a button to talk through the car mic.
 
@@ -6164,6 +6176,7 @@ Routes, all under `/api/embodiment`:
 | `GET /nav` | free floor and camera shift, proxied |
 | `GET /moves?limit&before` | `embodied_action` rows and roam segments merged, newest first |
 | `GET /decisions`, `GET /places` | Kev's choices (stored, plus what the Hub heard live); remembered places |
+| `GET /map` | the house map (`scripts/body_map_routes.py`): places, live routes, how many places Orion refused, the newest belief of the running or last roam, and the map minutes from the planner's `/health`. Each part has its own state. Never an embedding, and nothing about a refused place but the count |
 | `POST /operator` | open or close the window, stop, jog, label, car-mic talk. Publishes `PhysicalBodyOperatorRequestV1` on `orion:physical_body:operator_request` and waits about 3 s (STOP: up to 10 s, sending again) for the reply with the same `request_id` |
 | `POST /roam` | start, stop or re-aim a roam as Juniper (`PhysicalBodyRoamRequestV1`, chooser `juniper`) and waits for the status that carries the `request_id` |
 
@@ -6173,10 +6186,12 @@ The Hub also listens to `orion:physical_body:roam:status`, `orion:physical_body:
 
 `POST /api/body/roam` (`scripts/body_roam_routes.py`) is for Orion, not for the panel. It is the roam twin of `POST /api/body/move`: it answers only Orion's turn sandbox, only for a turn that is running on this Hub now, and it asks cortex for `skills.body.roam.v1`. Two kinds of turn pass, as the spec says: a turn from Juniper's Hub chat (sent with `utterance_origin=juniper`) and one of Orion's own runs (`utterance_origin=orion`). The verb, the open window and the Pi still decide. A stop is never held back by the turn's request budget. When the Hub was built without the verb the answer is `verb_not_deployed` and nothing is sent.
 
+`POST /api/body/place` (the same file) is for Orion too: forget a place the car remembers, refuse it for good, or delete a refusal (`dig body place`, verb `skills.body.place.v1`). It takes the same callers and the same two kinds of turn. A turn that came from the car is refused. The first step changes nothing and gives a code; the second, with the code, has no undo. A lost answer to the second step reads `outcome_unknown`, to the first `no_answer`. Tests: `tests/test_body_place_route.py`.
+
 `/api/orion/pursuits` and `/api/pursuits` (`scripts/pursuit_routes.py`, spec `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`) are the two sides of Orion's pursuits. The first is `dig pursue`: it answers only Orion's turn sandbox, and only for a turn that is running now (Orion's own long turns included). Opening, choosing what is next and picking up go through cortex as `skills.pursuit.v1`; steps and reads go to orion-durable-runs. The second is Juniper's page: `GET /api/pursuits`, `GET /api/pursuits/{id}`, and `POST /api/pursuits/{id}/stop` with a reason, which is the same verb. It refuses callers on a Docker network. An answer is `stored` or `refused` with a reason; 503 means nobody knows. Tests: `tests/test_pursuit_routes.py`.
 
 Limits that keep the panel safe to leave open: the two proxied reads have one 4 s deadline each and a size cap (4 MB for a frame, 64 KB for `/nav`), and a frame is only ever served as a picture. The page keeps at most one overview read and one history read out at a time and gives each up after 8 s, so slow reads cannot use up the browser's connections and hold back STOP. A start is refused with `last_roam_end_unreadable` (409) when the Hub heard no roam end live and could not read the stored ones, also when the table does not exist yet; the page then asks her first, as it does after Orion stopped a roam.
 
-Env: `HUB_BODY_RETINA_URL` (default `http://100.124.50.72:8733`) is where the car camera answers on the Pi.
+Env: `HUB_BODY_RETINA_URL` (default `http://100.124.50.72:8733`) is where the car camera answers on the Pi. `HUB_BODY_ROAM_URL` (default `http://127.0.0.1:8134`) is the car's planner; without an answer the map minutes read "not known".
 
-Tests: `tests/test_embodiment_panel_routes.py`, `static/js/embodiment-panel.test.js`.
+Tests: `tests/test_embodiment_panel_routes.py`, `tests/test_body_map_routes.py`, `static/js/embodiment-panel.test.js`, `static/js/embodiment-map.test.js`.

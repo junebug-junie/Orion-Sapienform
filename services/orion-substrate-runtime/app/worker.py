@@ -2792,6 +2792,11 @@ class BiometricsSubstrateWorker:
 
         inputs = payload.get("inputs")
         inputs = inputs if isinstance(inputs, dict) else {}
+        # The car's own view leaves nothing here, not even a baseline row: two neighbouring rows of the running average
+        # give one look's embedding back, and Orion can forget or refuse a place the car saw. Its retina sends a plain
+        # camera_id (hermes-c920), so both names are read.
+        if inputs.get("stream_id") in CAR_VIEW_STREAM_IDS or inputs.get("camera_id") in CAR_VIEW_STREAM_IDS:
+            return
         # Camera NAME, never a source URL. orion-vision-edge used to publish
         # its RTSP URL (password included) as camera_id, and this line keyed
         # on camera_id first, so ~480k baseline rows carry the password
@@ -2808,9 +2813,7 @@ class BiometricsSubstrateWorker:
             retention_days=self._settings.perception_baseline_retention_days,
         )
         now = datetime.now(timezone.utc)
-        # The car's view is left out even when a live .env still holds the older list. Its retina sends a plain
-        # camera_id (hermes-c920), so the stream name is read beside the name picked above.
-        if inputs.get("stream_id") in CAR_VIEW_STREAM_IDS or stream_id in CAR_VIEW_STREAM_IDS or stream_id in _parse_stream_ids(
+        if stream_id in _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
         ):

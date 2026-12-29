@@ -164,8 +164,9 @@ def dig_help_cap() -> int:
     # Stays 8400 (2026-12-27): `body lens` added one line (PR #5991).
     # 8400 -> 8600 (2026-12-27): `marks` and `unmark` added one line (living memory, PR #5995) and `wiki [--include-archived]` / `wiki help` / restore notes (PR #5999); help is at 8532 with both.
     # 8600 -> 8700 (2026-12-27): `wonder` added one line (PR #5994; help is at 8620 with it).
-    # 8700 -> 8800 (2026-12-29): `body-answers` added one line (PR #6028; help is at 8773 with it).
-    return 8800
+    # 8700 -> 9000 (2026-12-29): `body-answers` added one line (PR #6028; help was at 8773 with it), and `body places` and
+    # `body place` added two (the house map, PR #6030; help is at 8941 with all three).
+    return 9000
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

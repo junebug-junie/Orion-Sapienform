@@ -22,8 +22,9 @@ Monitoring alerts are not a bus event (nothing would consume one): they are in o
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 PREDICTION_FORECAST_CHANNEL = "orion:prediction:forecast"
 PREDICTION_FORECAST_KIND = "prediction.forecast.v1"
@@ -323,6 +324,72 @@ class ActionBetSettleV1(BaseModel):
     outcome: str = Field(..., min_length=1, max_length=64)   # the body's own words
     detail: dict = Field(default_factory=dict)
     settled_by: Literal["code", "orion"] | None = None
+
+
+class ActionBetForgetV1(BaseModel):
+    """Orion forgot a place of the car's house map: its bets go too. Car bets only, so there is no body field."""
+    model_config = ConfigDict(extra="forbid")
+
+    domain: Literal["car:home"]
+    # A bet's place is "<place_id>|<way>", so an id never holds a "|".
+    place_id: str = Field(..., min_length=1, max_length=120, pattern=r"^[^|]+$")
+    dry_run: bool                    # true: only count. No default: a delete is asked for in words
+
+
+class ActionBetForgottenV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bets: int = Field(..., ge=0)     # how many would go (dry run), or how many went
+    deleted: bool
+
+
+class HouseMapCheckV1(BaseModel):
+    """The offline test of the car's house map on new roams (services/orion-body-roam/evals/house_map_replay.py)."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["check"] = "check"
+    roams: int = Field(..., ge=1)
+    minutes: float = Field(..., gt=0, allow_inf_nan=False)      # of new driving
+    # The map's loss minus counting's, and its 97 percent range. Below zero: the map guesses better.
+    effect: float = Field(..., allow_inf_nan=False)
+    ci_lo: float = Field(..., allow_inf_nan=False)
+    ci_hi: float = Field(..., allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _range_in_order(self) -> "HouseMapCheckV1":
+        if self.ci_lo > self.ci_hi:
+            raise ValueError("ci_lo is above ci_hi")
+        return self
+
+
+class HouseMapEndV1(BaseModel):
+    """The house map used up its driving time or its days. The planner says so, with or without a roam."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["end"] = "end"
+    why: Literal["minutes", "days"]
+    first_look_at: AwareDatetime
+    minutes_used: float = Field(..., ge=0, allow_inf_nan=False)
+    minutes_allowed: float = Field(..., gt=0, allow_inf_nan=False)
+    days: int = Field(..., ge=1)
+
+
+class HouseMapAskedV1(BaseModel):
+    """Juniper was asked what to do after this end. Stored so that she is asked once."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["asked"] = "asked"
+    end_id: UUID
+
+
+class HouseMapResultV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    result_id: UUID
+    stored: bool                     # False: this id was there already, and the first row stays
+    verdict: str | None = None       # of the stored row
+    summary: str | None = None
+    asked: bool = False              # for an end: Juniper was asked already
 
 
 class ActionBetV1(BaseModel):

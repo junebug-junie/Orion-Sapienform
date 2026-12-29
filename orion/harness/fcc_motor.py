@@ -781,6 +781,8 @@ def _fcc_context_env(env: dict[str, str], *, n_ctx: Optional[int] = None) -> Non
 
 # The gh shim's read-only switch (scripts/gh_shim.sh).
 GH_READ_ONLY_ENV = "ORION_GH_READ_ONLY"
+# The gh shim's no-merge switch: Orion's fix turn on their own pull request may push, never merge (PR #6041).
+GH_NO_MERGE_ENV = "ORION_GH_NO_MERGE"
 
 
 def _build_subprocess_env(
@@ -796,6 +798,7 @@ def _build_subprocess_env(
     chat_reply: bool = False,
     correlation_id: Optional[str] = None,
     gh_read_only: bool = False,
+    gh_no_merge: bool = False,
     max_output_tokens: Optional[int] = None,
 ) -> Dict[str, str]:
     env = os.environ.copy()
@@ -855,6 +858,10 @@ def _build_subprocess_env(
         env[GH_READ_ONLY_ENV] = "1"
     else:
         env.pop(GH_READ_ONLY_ENV, None)
+    if gh_no_merge:
+        env[GH_NO_MERGE_ENV] = "1"
+    else:
+        env.pop(GH_NO_MERGE_ENV, None)
     if _skills_disabled():
         # Warm pool (chat replies) cannot take --disable-slash-commands (it breaks /clear), so it
         # drops the CLI's built-in coding skills here instead: 26 -> 11 listed, /clear still
@@ -1154,6 +1161,7 @@ async def run_fcc_turn(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    gh_no_merge: bool = False,
     max_output_tokens: int | None = None,
     reply_cap: Dict[str, Any] | None = None,
 ) -> AsyncIterator[Dict[str, object]]:
@@ -1166,6 +1174,8 @@ async def run_fcc_turn(
 
     ``gh_read_only``: the turn's Bash hook refuses every GitHub write (session round-up turns:
     durable-runs may re-send them, and Hub posts their answer itself).
+
+    ``gh_no_merge``: the gh shim refuses to merge a pull request in this turn (Orion's fix turns). Spawned turns only.
 
     Spawns `claude -p` against the FCC server and yields step/final/error
     frames from its stream-json output, annotated with context pressure, with
@@ -1444,6 +1454,7 @@ async def run_fcc_turn(
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
         gh_read_only=gh_read_only,
+        gh_no_merge=gh_no_merge,
         max_output_tokens=max_output_tokens,
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)

@@ -89,6 +89,8 @@ DENIED_TOOLS = tuple(f"Bash({c})" for c in _DENIED_COMMANDS) + tuple(
 ORIGIN_SLOT = "<<KEEPUP_ORIGIN>>"
 ORIGIN_TEXT = {True: "forked from the author's transcript", False: "fresh start, without the author's transcript"}
 HOLD_LABELS = ("needs-juniper",)   # a PR waiting on Juniper's call: keep-up never touches it
+# Orion fixes their own PRs in a fresh sandboxed governor turn; Claude keep-up never takes them over.
+ORION_LOGIN = "orion-sapienform"
 # Claude's plan limit (live 2026-12-02 13:20-15:20Z: "You've hit your 5-hour limit · resets 3:20pm (UTC)").
 # Every run in that window failed in seconds, spent its attempts, and posted a gave-up comment. A limit is
 # not a failed try: the run refunds its attempt and the sweep pauses until the reset.
@@ -681,13 +683,13 @@ def _closed_prs() -> set[int]:
 
 
 def pr_gate(number: int) -> str:
-    """'' when the PR is open and not on hold, else why not: pr_not_open (GitHub said MERGED or CLOSED,
-    remembered), pr_on_hold (a HOLD_LABELS label), or gh_failed (gh could not answer: auth, network; never
-    read as closed)."""
+    """'' when the PR is open, not on hold, and not authored by Orion, else why not: pr_not_open
+    (GitHub said MERGED or CLOSED, remembered), pr_on_hold (a HOLD_LABELS label), orion_authored
+    (Orion fixes their own PRs), or gh_failed (gh could not answer: auth, network; never read as closed)."""
     if number in _closed_prs():
         return "pr_not_open"
     try:
-        proc = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,labels"],
+        proc = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,labels,author"],
                               cwd=str(lib.REPO_ROOT), capture_output=True, text=True, timeout=20, check=False)
         data = json.loads(proc.stdout) if proc.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -703,6 +705,10 @@ def pr_gate(number: int) -> str:
             pass
     if state != "OPEN":
         return "pr_not_open"
+    author = data.get("author")
+    login = str(author.get("login") or "").strip().lower() if isinstance(author, dict) else ""
+    if login == ORION_LOGIN:
+        return "orion_authored"
     labels = {str(lab.get("name")) for lab in data.get("labels") or [] if isinstance(lab, dict)}
     return "pr_on_hold" if labels & set(HOLD_LABELS) else ""
 

@@ -57,6 +57,8 @@ path of a file with the full result; read only what you need from that file.
   body moves [<n>]       your asks to move the car, one line per ask.
   body move <dir> <effort> <ms> --why "..."  ONE car move, in a chat turn with Juniper.
   body roam start "<intent>" --why "..." | stop | intent "<intent>"  a free roam, in an open window.
+  body places [<n>]      the places your car remembers, and the ones you refuse.
+  body place forget|refuse|unrefuse <id> [--code <code>]  forget a place. Two steps, no undo.
   capacities [gaps]      VSM jobs your parts do: by rule, by Juniper's confirmation, claimed.
   capacity claim <part> <job> because <reason>   claim a job for a live part (a lasting write);
                          cite one of its flows by full id or a repo file. `capacity help`: rule.
@@ -924,6 +926,34 @@ def cmd_body_roam(args: list[str], out: Out, post=None) -> str:
     except br.BodyRoamError as exc:
         raise DigError(f"body roam: {exc}") from exc
     path = out.write("body-roam", answer)
+    return capped(lines, tail=f"full result: {path}")
+
+
+def cmd_body_places(args: list[str], out: Out, runner=None) -> str:
+    """`body places [<n>]`: the places the car remembers, the refusals, what was forgotten; read-only (orion/dig/body_place.py)."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import body_place as bp
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        n = bp.parse_n(args)
+        runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+        places, refused, forgotten = bp.read(n, lambda sql: psql_rows(runner, sql))
+    except bp.BodyPlaceError as exc:
+        raise DigError(f"body places: {exc}") from exc
+    path = out.write("body-places", {"body_place": places, "body_place_refused": refused, "body_place_forgotten": forgotten})
+    return capped(bp.render_places(places, refused, forgotten), tail=f"full result: {path}")
+
+
+def cmd_body_place(args: list[str], out: Out, post=None) -> str:
+    """`body place forget|refuse|unrefuse <id> [--code <code>]`: forget a place of the car, in two steps (orion/dig/body_place.py)."""
+    from orion.dig import body_place as bp
+
+    try:
+        lines, answer = bp.act(args, post=post)
+    except bp.BodyPlaceError as exc:
+        raise DigError(f"body place: {exc}") from exc
+    path = out.write("body-place", answer)
     return capped(lines, tail=f"full result: {path}")
 
 
@@ -3208,6 +3238,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_body_roam(a[1:], out)
         elif ns.command == "body" and a[:1] == ["moves"]:
             text = cmd_body_moves(a[1:], out)
+        elif ns.command == "body" and a[:1] == ["places"]:
+            text = cmd_body_places(a[1:], out)
+        elif ns.command == "body" and a[:1] == ["place"]:
+            text = cmd_body_place(a[1:], out)
         elif ns.command == "body" and len(a) <= 1:
             text = cmd_body(a[0] if a else None, out)
         elif ns.command == "capacities" and (not a or a == ["gaps"]):

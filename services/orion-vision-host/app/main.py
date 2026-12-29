@@ -14,6 +14,7 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.resilience import run_subscription
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
+from orion.vision.stream_ids import NEVER_BROADCAST_STREAM_IDS
 from orion.schemas.vision import (
     VisionTaskRequestPayload,
     VisionTaskResultPayload,
@@ -115,6 +116,11 @@ def artifact_broadcast_allowed(
         return False
     stream_id = str((payload.inputs or {}).get("stream_id") or "").strip()
     return bool(stream_id) and stream_id in allowed
+
+
+def answer_only(payload: VisionArtifactPayload) -> bool:
+    """The caller gets the answer and nobody else does (orion/vision/stream_ids.py). No setting turns this off."""
+    return str((payload.inputs or {}).get("stream_id") or "").strip() in NEVER_BROADCAST_STREAM_IDS
 
 
 def deletes_picture_files() -> bool:
@@ -570,7 +576,7 @@ class VisionHostService:
         forgets to call this method and broadcasts nothing" -- fails safe
         instead of fails open.
         """
-        if not artifact_payload:
+        if not artifact_payload or answer_only(artifact_payload):
             return
         if artifact_broadcast_allowed(
             artifact_payload,

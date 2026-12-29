@@ -427,6 +427,7 @@ from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG
 from orion.schemas.orion_pursuit import unmarked_tag
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_TAG
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS, CuriosityFocusAnchorV1
 from orion.schemas.personality import (
     PERSONALITY_NAMING_KIND,
@@ -450,6 +451,7 @@ NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = (
     "consult_orion_turn",
     ORION_DAY_LETTER_SOURCE_TAG,
     SESSION_ROUNDUP_TAG,
+    ORION_PR_FIX_TAG,
     CHAT_ORION_TURN_TAG,
 )
 

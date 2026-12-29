@@ -72,14 +72,20 @@ SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
 GRANT CONNECT ON DATABASE conjourney TO orion_body_roam;
 GRANT USAGE ON SCHEMA public TO orion_body_roam;
 
-GRANT SELECT, INSERT, UPDATE ON public.body_place TO orion_body_roam;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.body_place TO orion_body_roam;
+GRANT SELECT, INSERT ON public.body_place_forgotten TO orion_body_roam;
+GRANT SELECT, INSERT, DELETE ON public.body_place_refused TO orion_body_roam;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.body_place_route TO orion_body_roam;
+GRANT SELECT ON public.body_roam_decision TO orion_body_roam;
+REVOKE UPDATE ON public.body_roam_decision FROM orion_body_roam;
+GRANT UPDATE ("look_embedding", "look_sha256", "caption", "place_id", "place_is_new", "belief", "place_sure", "route_guess", "options") ON public.body_roam_decision TO orion_body_roam;
 GRANT INSERT ON public.body_roam_motion_model TO orion_body_roam;
 GRANT SELECT ON public.embodied_roam_segment TO orion_body_roam;
 
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.body_place, public.body_roam_motion_model, public.embodied_roam_segment FROM orion_body_roam;
+--   REVOKE ALL ON public.body_place, public.body_place_forgotten, public.body_place_refused, public.body_place_route, public.body_roam_decision, public.body_roam_motion_model, public.embodied_roam_segment FROM orion_body_roam;
 --   REVOKE USAGE ON SCHEMA public FROM orion_body_roam;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_body_roam;
 --   DROP ROLE orion_body_roam;

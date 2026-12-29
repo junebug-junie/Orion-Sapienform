@@ -1153,6 +1153,37 @@ class BodyRoamVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['why_code']}"}), []
 
 
+@verb("skills.body.place.v1")
+class BodyPlaceVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion forgets a place their car remembers, refuses it for good, or takes a refusal back. All the logic is in
+    orion/embodiment/body_place_verb.py: origin check (the roam verb's), the argument words, one BodyPlaceRequestV1 on
+    the bus, and the wait for the planner's answer. No model call, no retry. ok is True for a preview and for a
+    finished act; a refusal, no answer or outcome_unknown is ok False."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_place_verb as bp
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await bp.place(
+            args=_skill_args(payload), origin=origin, bus=bus,
+            source=_actions_source(ctx.meta.get("source")) if bus is not None else None, correlation_id=correlation_id)
+        # The place and the code stay out of the log.
+        logger.info("body_place corr_id=%s request_id=%s op=%s sent=%s status=%s why_code=%s", correlation_id,
+                    result.get("request_id"), result.get("op"), result.get("sent"), result.get("status"),
+                    result.get("why_code"))
+        metadata = {"skill_name": bp.SKILL, "skill_result": result}
+        if result["status"] in (bp.PREVIEW, bp.DONE):
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        status = {bp.OUTCOME_UNKNOWN: "unknown", bp.NO_ANSWER: "unavailable"}.get(result["status"], "refused")
+        return SkillVerbOutput(ok=False, status=status, final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['why_code']}"}), []
+
+
 @verb("skills.mesh.rest.v1")
 class MeshRestVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     """Juniper puts circe or hecate to rest, or wakes it. All the logic is in orion/rest_mode/act.py: origin check

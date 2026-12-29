@@ -1,128 +1,88 @@
-# Bounded grade seed: the walkway grade journal stopped writing itself
+# The walkway grade entry fits its model seat again
 
-Branch `fix/letter-4898b6fd32392b43`. One defect, one file of behaviour, three tests.
+## Why this exists
 
-## What the act was doing
+The nightly entry that grades what the walkway camera expected against what happened was not written on 4 of the last 15 nights, and 21 of 32 tries failed. The prompt had outgrown the smallest model seat it can land on, because the compose template printed the night's data twice. The failure was then recorded as "the output was empty", which hid the cause.
 
-`act.actions.journal.make.walkway_grade` writes the nightly entry that says what the
-walkway camera expected and what actually happened. Over the last 14 days it closed
-failed 21 times and succeeded 10. The recorded failure note is always:
+## The broader arc
 
-```
-raised:RuntimeError:journal_compose_failed:{'message': 'empty_runtime_terminal_output'}
-```
+`docs/superpowers/specs/2026-09-22-walkway-camera-busy-world-design.md`, idea 7: predict the street, grade the prediction, and let the grade become a journal entry. This keeps the grading half running.
 
-That note names the symptom, not the cause. The cause is in `llm_call_usage`, joined to
-the failed acts by `correlation_id`:
+## What came before
 
-```
-verb=journal.compose  outcome=context_overflow  duration_ms=86..403  prompt_tokens=null
-```
+- PR #2682 put graded walkway predictions into the journal. This keeps that path alive.
+- PR #3452 capped the retries, kept a night open past local midnight, and gave every entry a title. This removes a cause of the failures it was capping.
 
-and in the cortex-exec log for the same correlation ids:
+## Related tickets
 
-```
-llm_chat_result ... verb=journal.compose step=draft_journal_entry
-    effective_max_tokens=8000 max_tokens_source=settings.llm_chat_general_max_tokens_journal_compose
-    prompt_char_count=76239
-structured_empty_terminal_output corr_id=52c6f730-... verb=journal.compose
-    preview='[Error: context overflow on circe-worker-fast: request (33107 tokens)
-    exceeds the available context size (32768 tokens), try increasing it]'
-```
+No open issue names this defect. It follows three closed ones on the same act:
 
-The gateway then tried its own escape hatch and could not use it:
+- A failing walkway journal retried on every scheduler tick with no wait: issue #3384.
+- A night held open past midnight lost its entries: issue #3385.
+- The live check owed for that work: issue #3450.
 
-```
-gpu_pool_context_overflow route=metacog_background ctx_per_slot=32768 -> re-lease min_ctx=32769
-```
+## What this changes
 
-No seat in that class offers more per slot, so the reply comes back with empty text,
-`services/orion-cortex-exec/app/router.py:1732` labels it
-`empty_runtime_terminal_output`, and `services/orion-actions/app/main.py:1425` raises it
-as `journal_compose_failed`. Each of the four nightly retries rebuilds the same oversized
-prompt, so all four die the same way.
+- The night's data is printed once in the prompt, not twice. This applies to every journal kind.
+- Rebuilt from live rows, all 15 nights from 2026-12-14 to 2026-12-28 now fit **whole**. Nothing is trimmed on nights like those.
+- A much longer night is still bounded. It keeps rows spread over the day, and each shortened line starts with the true count.
+- The act's outcome note says how whole the night was, for example `seed=whole rows=92/92`.
+- A failed journal compose names its real cause (`context_overflow: request (33107 tokens) exceeds ...`), not `empty_runtime_terminal_output`.
 
-## Why only this trigger
+## What this does not do
 
-`GRADE_SQL` in `services/orion-actions/app/walkway_forecast.py` has no `LIMIT` and
-`build_grade_seed` put every expectation row of the day into the seed, twice over: once as
-per-row items and again inside the prose `lines`. `build_walkway_trigger` serialises that
-whole dict into `prompt_seed`, and `orion/cognition/prompts/journal_compose_prompt.j2`
-renders the prompt seed twice again — once inside the whole trigger payload, once on its
-own line.
+It does not restore the four lost nights. It adds no size check before the journal prompt is sent. It is not verified on the running system: the next nightly grade act has to be read back after the deploy.
 
-The prompt size therefore follows street traffic. Measured on the live day that failed:
+## Orion's judgment
 
-| | seed chars | rendered twice | measured prompt |
-|---|---|---|---|
-| before | 33,135 | 66,272 | 76,239 chars / 33,107 tokens |
-| after | 7,768 | 15,538 | — |
+Orion approved in [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6052#issuecomment-8187607270), with seven questions. The version they approved trimmed most nights to 40 rows. This version keeps those nights whole; they have not judged it yet.
 
-The lane has 32,768 tokens per slot and reserves 8,000 for the reply. The successful
-grade runs of the last two weeks were at **29,913, 30,422, 31,358, 31,412, 31,738, 32,445
-and 32,448 prompt tokens** — this act has been landing inside the window by a hair, and it
-now fails most nights. On a live day the seed carried 92 graded rows and 136 calibration
-subjects; both lists grow with the number of distinct things on the street, and the
-walkway has been full of new, unnamed vehicles.
+## Summary
 
-The other walkway kinds survive because they already compact (`compact_rollup_facts`,
-`walkway_forecast.py:401`). `walkway_grade` was the one seed with no bound. The trim path
-that would have caught this (`_maybe_trim_metacog_prompt_for_worker_ctx`,
-`services/orion-cortex-exec/app/executor.py:1326`) is gated to `MetacogDraftService`, and
-journal.compose's step runs under `LLMGatewayService`, so it never passes through it.
+- `orion/cognition/prompts/journal_compose_prompt.j2`: the trigger payload no longer repeats `prompt_seed`. A new rule tells Orion how to read a grade seed that was shortened.
+- `services/orion-actions/app/walkway_forecast.py`: `GRADE_SEED_MAX_CHARS` is 40,000 (was 10,000 in the first version). Rows are spread over the day, not the latest ones. The seed no longer carries how many rows it kept, because the draft guard accepts every number in the seed.
+- `services/orion-actions/app/main.py`: `grade_seed_note` goes on the act's outcome note.
+- `services/orion-cortex-exec/app/router.py`: `_empty_structured_output_reason` names the gateway's error, or `structured_output_unparseable:finish_reason=...`.
 
-## The change
+## Evidence
 
-`build_grade_seed` now returns `_bounded_grade_seed(...)`, capped at
-`GRADE_SEED_MAX_CHARS = 10_000`. Three tiers, stopped at the first that fits, so an
-ordinary day comes through untouched:
+Prompts rebuilt from `vision_percept_expectation` with the real builder and template, without the memory digest:
 
-1. drop `expectation_id`, `window_from`, `window_to` from the per-row items — the fattest
-   fields and the ones no journal sentence quotes;
-2. keep the most recent `GRADE_SEED_MAX_ROWS = 40` rows per list, rebuild `lines` from the
-   whole day with names capped at `GRADE_SEED_MAX_NAMES_PER_LINE = 20` per line and the
-   remainder counted (`(+80 more)`), and keep the best-evidenced
-   `GRADE_SEED_MAX_CALIBRATION = 30` calibration subjects;
-3. drop the per-row lists entirely and fit the surviving prose
-   (`fit_to_budget`, `orion/text_fit.py:28`), leaving the line summary and the counts.
+| night | seed chars | prompt before | prompt now | tokens the seat counted before |
+|---|---|---|---|---|
+| 2026-12-17 (smallest) | 30,133 | 68,074 | 34,935 | 29,913 |
+| 2026-12-20 (largest) | 37,672 | 84,016 | 42,475 | 37,444 |
+| 2026-12-28 (failed) | 33,136 | 74,428 | 37,938 | 33,107 |
 
-Tier 2 selects the kept rows by sorting on window then subject before slicing:
-`GRADE_SQL` orders by `window_start` alone, and live days have up to six rows sharing a
-window, so an unsorted slice could hand each of the act's nightly retries a different
-tied handful and a different entry.
-
-The seed always carries `graded_rows` and `not_scored_yet_rows`, and tier 2 and tier 3
-carry `graded_rows_kept` / `not_scored_yet_rows_kept` as counted values. They are counted
-and never written as the cap, because `guard_walkway_draft` admits every number the seed
-holds: a constant there would be a figure an entry could repeat as a fact about the day.
-Every tier that drops something writes `seed_trimmed`, so a shortened seed never reads as
-a quiet day. `guard_walkway_draft` re-reads this same serialised seed, which is why the
-bound happens before `build_walkway_trigger` serialises rather than at the template: what
-the model is shown and what the guard will accept stay in step.
-
-## Not verified on the running system
-
-The fix is measured against live rows and live logs, not against a compose that ran after
-deploy. The next nightly `walkway_grade` run has to be read back to confirm the act closes
-`outcome_value=1`. Two adjacent defects are deliberately left alone:
-
-- `router.py:1732` still reports `empty_runtime_terminal_output` when the real reason was a
-  gateway `context_overflow`, so the Inner Sky row and the act ledger both hide the cause.
-- journal.compose still has no prompt pre-flight of its own; the bound here is at the seed,
-  and a different verb with an unbounded seed would overflow the same way.
+- **The rebuild is right:** the logged prompt for 2026-12-28 was 76,239 characters with a 33,135 character seed. The 1,811 character difference is about the size of the memory digest.
+- **The budget:** the smallest seat (circe `fast`) holds 32,768 tokens for prompt and reply, and the reply asks for 8,000. The old prompts ran at 2.23-2.28 characters per token. At a cautious 2.0, a full 40,000 character seed, the template and a 3,000 character digest still fit. A test asserts this on the rendered prompt.
+- **Correction to the first version:** it said that no seat in the class is larger than 32,768. That is wrong. The `agent`, `agent-gpu2` and `chat` seats served grade prompts of 34,025 to 37,444 tokens. The act failed when it landed on `fast` and no larger seat was granted in time.
 
 ## Tests
 
-`services/orion-actions/tests/test_walkway_forecast.py` gains five cases: an ordinary day
-is not trimmed (row ids survive); a 300-row day stays inside `GRADE_SEED_MAX_CHARS` and
-still round-trips as JSON; a trimmed seed still says the day held 300 graded rows, counts
-the names it dropped, and keeps the best-evidenced calibration subjects; the kept-rows
-figures count what the seed actually carries (a 5-row day says 5, never the cap); 600 rows
-with 1,800-character subject labels still fit; and reversing the input rows produces the
-same kept handful.
+- `services/orion-actions/tests`: 324 passed. `services/orion-cortex-exec` router and gateway-reply tests: 111 passed.
+- Each main claim was broken on purpose and a test went red: printing the seed twice, the router's error name, the row selection, the budget and the act note.
+- Two failures were there before. Both also fail on a clean copy of the merge base `4c315cfb53`: `tests/test_journaler_worker.py::test_draft_from_cortex_result_raises_structured_parse_error` and `services/orion-cortex-exec/tests/test_chat_general_route_mapping.py::test_introspect_spark_uses_quick_route`.
+- No eval was run. orion-actions has no eval harness for journal entries.
 
-That file passes 31 tests, and `services/orion-actions/tests` as a whole passed 327 before
-these last two fixes. `tests/test_journaler_worker.py::
-test_draft_from_cortex_result_raises_structured_parse_error` fails on this branch and fails
-identically on a clean checkout of the base commit `4c315cfb53` — pre-existing, unrelated,
-not touched here.
+## Review findings fixed
+
+- Finding: "(+140 more)" let the number guard accept 140 as the day's count and refuse the true 200.
+  - Fix: a shortened line starts with the true count, and no leftover count is written.
+  - Evidence: `test_a_trimmed_grade_seed_still_says_what_the_whole_day_held`.
+- Finding: a night that lost only row ids was told to say it was naming only some things.
+  - Fix: the rule now depends on the words in the line itself.
+  - Evidence: `test_a_day_that_only_loses_ids_does_not_claim_missing_names`.
+- Finding: the last tier cut off the marker that names were missing.
+  - Fix: the count stands first in the line.
+  - Evidence: `test_long_subject_labels_cannot_outgrow_the_grade_seed_budget`.
+
+## Risks
+
+- **Deploy together:** orion-actions, orion-cortex-exec and orion-cortex-orch. If only orion-actions is new, a night can still overflow as it does today.
+- The number guard checks that a number is in the seed, not what it counts. A true 0 (`not_scored_yet_rows`) could still be used for the wrong thing.
+- On 2026-12-21, two tries were served in full and still gave no usable JSON. The cause is unknown. The next one will say `structured_output_unparseable` with the finish reason.
+- The gateway guesses prompt size at 4 characters per token. These prompts run near 2.2, so they were placed on a seat too small for them.
+- Issues opened: none. Issues closed: none.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -25,6 +25,7 @@ from app.walkway_forecast import (
     collect_walkway_jobs,
 )
 from orion.journaler import journal_mode_for_trigger, resolve_policy
+from orion.vision.walkway_rollup import unsupported_numbers
 
 TZ = ZoneInfo("America/Denver")
 FRI = date(2026, 9, 25)  # weekday
@@ -169,8 +170,12 @@ def test_a_trimmed_grade_seed_still_says_what_the_whole_day_held() -> None:
     seed = build_grade_seed(_busy_day_rows(600), _calibration(136), day=FRI, tz=TZ)
     text = "\n".join(seed["lines"])
     assert seed["graded_rows"] == 600 and seed["not_scored_yet_rows"] == 0
-    # 600 rows split over three verdicts is 200 names each; 60 are named, the rest counted.
-    assert text.count("(+140 more)") == 3
+    # 600 rows split over three verdicts is 200 names each; 60 are named, all 200 counted.
+    for word in ("confirmed", "disconfirmed", "unscored"):
+        assert f"{word} (200 in all, only some named here): " in text
+    # the guard backs the true count and refuses the leftover.
+    assert unsupported_numbers("200 were confirmed.", seed) == []
+    assert unsupported_numbers("140 were confirmed.", seed) == ["140"]
     # the best-evidenced subjects are kept, not whichever rows were read first.
     assert seed["calibration_last_14_days"][0]["confirmed"] == 136
     assert len(seed["calibration_last_14_days"]) == GRADE_SEED_MAX_CALIBRATION
@@ -268,6 +273,15 @@ def test_long_subject_labels_cannot_outgrow_the_grade_seed_budget() -> None:
     assert len(json.dumps(seed, sort_keys=True, default=str)) <= GRADE_SEED_MAX_CHARS
     assert seed["graded_rows"] == 600
     assert "graded" not in seed and "not_scored_yet" not in seed
+    # the count stands first, so cutting the line cannot remove it.
+    assert all("(200 in all, only some named here)" in line for line in seed["lines"])
+
+
+def test_a_day_that_only_loses_ids_does_not_claim_missing_names() -> None:
+    seed = build_grade_seed(_busy_day_rows(180), _calibration(136), day=FRI, tz=TZ)
+    assert seed["seed_trimmed"] == "row_ids_and_windows_dropped"
+    assert len(seed["graded"]) == 180
+    assert "only some named" not in "\n".join(seed["lines"])
 
 
 def test_the_kept_rows_do_not_shift_between_retries() -> None:

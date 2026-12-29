@@ -332,23 +332,30 @@ def _spread(items: list[Any], cap: int) -> list[Any]:
     return [items[round(i * step)] for i in range(cap)]
 
 
+# In a trimmed seed's line when it does not name everything. The compose prompt quotes these words.
+_PARTIAL_NAMES = "only some named here"
+
+
 def _grade_lines(
     graded: list[dict[str, Any]],
     pending: list[dict[str, Any]],
     *,
     names_cap: int | None = None,
+    partial: bool = False,
 ) -> list[str]:
     """One line per verdict word, plus what is still open.
 
-    ``names_cap`` is for a trimmed seed: past the cap the rest is counted
-    ("+12 more") instead of listed, so a shortened seed never reads as a day
-    with nothing on it.
+    ``names_cap`` is for a trimmed seed: past the cap a line starts with the
+    day's true count for that word and names some of them. The count is the total,
+    never "+12 more": the draft guard admits every number in a line, so a leftover
+    count could be repeated as the day's. It stands first so that cutting a long
+    line (``partial``: every line will be cut) cannot remove it.
     """
 
-    def _joined(names: list[str]) -> str:
-        if names_cap is not None and len(names) > names_cap:
-            return "; ".join(_spread(names, names_cap)) + f"; (+{len(names) - names_cap} more)"
-        return "; ".join(names)
+    def _line(word: str, names: list[str]) -> str:
+        if partial or (names_cap is not None and len(names) > names_cap):
+            return f"{word} ({len(names)} in all, {_PARTIAL_NAMES}): " + "; ".join(_spread(names, names_cap or len(names)))
+        return f"{word}: " + "; ".join(names)
 
     lines: list[str] = []
     for word in ("confirmed", "disconfirmed", "unscored"):
@@ -358,9 +365,9 @@ def _grade_lines(
             if g["verdict"] == word
         ]
         if names:
-            lines.append(f"{word}: " + _joined(names))
+            lines.append(_line(word, names))
     if pending:
-        lines.append("not scored yet: " + _joined([p["subject"] for p in pending]))
+        lines.append(_line("not scored yet", [p["subject"] for p in pending]))
     return lines
 
 
@@ -373,7 +380,7 @@ def _bounded_grade_seed(seed: dict[str, Any]) -> dict[str, Any]:
 
     Three tiers, stopped at the first that fits, so an ordinary day comes through
     whole: drop the per-row ids and windows no journal sentence quotes; keep rows
-    and names spread evenly over the day, with the rest of the names counted; drop
+    and names spread evenly over the day, with each line's true count; drop
     the per-row detail entirely and fit the surviving prose, leaving the line
     summary and the day's totals. Every tier that drops something says so in
     ``seed_trimmed``. How many rows were KEPT is never written in the seed:
@@ -421,7 +428,10 @@ def _bounded_grade_seed(seed: dict[str, Any]) -> dict[str, Any]:
     # and the calibration list are built out of them, so the prose is fitted too:
     # the budget is a promise about the compose prompt, not a tendency.
     del out["graded"], out["not_scored_yet"]
-    out["lines"] = [fit_to_budget(line, GRADE_SEED_LINE_MAX_CHARS) for line in (out.get("lines") or [])]
+    out["lines"] = [
+        fit_to_budget(line, GRADE_SEED_LINE_MAX_CHARS)
+        for line in _grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE, partial=True)
+    ]
     out["calibration_last_14_days"] = [
         {**row, "subject": fit_to_budget(str(row.get("subject") or ""), GRADE_SEED_NAME_MAX_CHARS)}
         for row in out["calibration_last_14_days"]

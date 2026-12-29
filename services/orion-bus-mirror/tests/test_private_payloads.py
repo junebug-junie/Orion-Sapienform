@@ -38,8 +38,8 @@ def _messages() -> list[tuple[str, dict]]:
 async def test_no_row_of_the_log_holds_what_the_car_saw(tmp_path, monkeypatch) -> None:
     codec = OrionCodec()
     other = ("orion:vision:artifacts", {"inputs": {"stream_id": "cam0"}, "outputs": {"caption": {"text": "a desk"}}})
-    raw = [{"channel": c.encode(), "data": codec.encode(_env(p))} for c, p in [*_messages(), other]]
-    raw.append({"channel": b"orion:body_roam:decision", "data": b'{"caption": "a hallway", "place_id": "place-1a2b"}'})
+    raw = [{"type": "pmessage", "channel": c.encode(), "data": codec.encode(_env(p))} for c, p in [*_messages(), other]]
+    raw.append({"type": "pmessage", "channel": b"orion:body_roam:decision", "data": b'{"caption": "a hallway", "place_id": "place-1a2b"}'})
     bus = _DropsFirstSubscribeBus(raw)
     bus.codec, bus.connect, bus.close = codec, AsyncMock(), AsyncMock()
     db = tmp_path / "mirror.sqlite"
@@ -58,10 +58,12 @@ async def test_no_row_of_the_log_holds_what_the_car_saw(tmp_path, monkeypatch) -
         "app.main.build_heartbeat_chassis", return_value=AsyncMock(spec=HeartbeatOnly)
     ):
         task = asyncio.create_task(mirror_bus())
-        await _until(lambda: len(rows()) == len(raw))
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        try:
+            await _until(lambda: len(rows()) == len(raw))
+        finally:   # a failed wait must not leave the mirror running: pytest would hang on it
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
     text = str(rows())
     assert not [s for s in SECRETS if s in text]
     assert "brd-1" in text and "chose" in text and "a desk" in text  # the rest is still recorded

@@ -80,12 +80,24 @@ class CachedCapacitiesV1(BaseModel):
 
 
 class CachedStaleV1(BaseModel):
-    """One written ledger line that no longer holds on this atlas."""
+    """One written ledger line that no longer holds on this atlas (``stale``), or whose check failed while a source it
+    may need was not read (``unchecked``)."""
 
     model_config = ConfigDict(extra="forbid")
 
     id: str
     failed: str  # why the check broke; never Orion's sentence (that stays in capacity_sentences / portrait_lines)
+
+
+class CachedUnwornNameV1(BaseModel):
+    """An organ name Orion gave that no organ wears now, and the live organs most of its parts are in."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    organ_id: str  # the organ it was given to
+    name: str
+    written_at: str
+    parts_now_in: list[str] = Field(default_factory=list)
 
 
 class CachedWordsV1(BaseModel):
@@ -98,10 +110,14 @@ class CachedWordsV1(BaseModel):
     organ_names: dict[str, str] = Field(default_factory=dict)
     organ_named_by: dict[str, str] = Field(default_factory=dict)
     capacity_sentences: dict[str, str] = Field(default_factory=dict)
-    capacity_status: dict[str, Literal["written", "stale", "not written", "gap"]] = Field(default_factory=dict)
+    capacity_status: dict[str, Literal["written", "stale", "not written", "gap", "cannot be checked"]] = Field(
+        default_factory=dict)
     portrait_lines: dict[str, str] = Field(default_factory=dict)
     portrait_status: dict[str, Literal["holds", "stale", "not written", "cannot be checked"]] = Field(default_factory=dict)
     stale: list[CachedStaleV1] = Field(default_factory=list)
+    # The check failed, but on a read with a blind spot. Never shown as STALE: the reader may be what is missing.
+    unchecked: list[CachedStaleV1] = Field(default_factory=list)
+    unworn_names: list[CachedUnwornNameV1] = Field(default_factory=list)
     # organ / cap / host id or "whole" -> when Orion wrote the words shown for it
     written_at: dict[str, str] = Field(default_factory=dict)
     ledgers_status: Literal["read", "partial", "unread"] = "unread"

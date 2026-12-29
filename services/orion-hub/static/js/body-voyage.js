@@ -130,8 +130,10 @@ if (pane) {
   }
 
   function unreadSummary(item, voyage) {
-    const list = (item && item.unread && item.unread.length) ? item.unread : (voyage && voyage.unread) || [];
-    return list;
+    if (item && item.unread && item.unread.length) return item.unread;
+    // An earlier day answers for itself: today's unread sources are not that day's.
+    if (item && item.day_note) return [];
+    return (voyage && voyage.unread) || [];
   }
 
   function makeGlowTexture(innerHex, midHex, outerHex) {
@@ -2521,6 +2523,11 @@ if (pane) {
       sw.style.color = '#f0a642';
       drawer.append(sw);
     }
+    if ((item.unchecked || []).length) {
+      const uw = el('p', 'bav-note', item.unchecked.map((s) => `CANNOT BE CHECKED ${s.id}${writtenOn(s.written_at)}: ${s.failed}`).join(' · '));
+      uw.style.color = '#f0a642';
+      drawer.append(uw);
+    }
     const worded = (item.nodes || []).filter((x) => x.label && x.label !== x.id);
     if (worded.length) {
       worded.slice(0, 8).forEach((x) => {
@@ -2531,9 +2538,18 @@ if (pane) {
       if (x.facts && x.facts.held_by) drawer.append(el('p', 'bav-note', `${x.id} holds ${x.facts.held_by}`));
       if (x.facts && x.facts.candidates) drawer.append(el('p', 'bav-note', `${x.id}: a rule suggests ${x.facts.candidates}, not a holder`));
     });
+    const unworn = item.unworn_names || [];
+    if (unworn.length) {
+      drawer.append(el('p', 'bav-note', `${unworn.length} of Orion's organ names are on no organ now. They stay in Orion's ledger:`));
+      unworn.forEach((u) => {
+        const now = (u.parts_now_in || []).join(', ');
+        drawer.append(el('p', 'bav-note', `"${u.name}"${writtenOn(u.written_at)}, given to ${u.organ_id} → ${now ? `most of its parts are now in ${now}` : 'its parts are in no organ now'}`));
+      });
+    }
     (item.reader_change || []).forEach((r) => {
       drawer.append(el('p', 'bav-note', `reader changed: ${r.source} (${r.detail})`));
     });
+    if (item.day_note) drawer.append(el('p', 'bav-note', item.day_note));
     if (item.note) drawer.append(el('p', 'bav-note', item.note));
     const relEntries = Object.entries(item.related || {});
     if (relEntries.length) {
@@ -2845,6 +2861,9 @@ if (pane) {
       edges: lens.edges || [],
       unread: lens.unread || [],
       stale: lens.stale || [],
+      unchecked: lens.unchecked || [],
+      unworn_names: lens.unworn_names || [],
+      day_note: lens.day_note || '',
       wired: lens.wired || {},
       related: lens.related || {},
       reader_change: lens.reader_change || [],
@@ -2953,6 +2972,13 @@ if (pane) {
   function renderItem(n, item) {
     (RENDERERS[n] || renderFrame1)(item);
     drawCounts(item);
+    if (item.day_note) { // one earlier day on its own: say on the picture what that day could not read
+      const seen = overlay.querySelector('.bav-unread-amber');
+      if (seen) seen.remove(); // the same sources, without the day
+      const said = el('div', 'bav-unread-amber', item.day_note);
+      said.style.whiteSpace = 'normal';
+      overlay.append(said);
+    }
   }
 
   function drawFrame(voyage, n) {

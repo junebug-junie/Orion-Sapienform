@@ -25,6 +25,8 @@ from orion.body_atlas.lenses import (
     pick_connected_members,
     role_rows,
     stale_rows,
+    unchecked_rows,
+    unworn_rows,
     word_for,
 )
 from orion.body_atlas.model import BodyAtlasV1, OrganV1, PartV1
@@ -599,6 +601,7 @@ def build_voyage(
     ))
 
     stale_all = stale_rows(words) if words is not None else []
+    unchecked_all = unchecked_rows(words) if words is not None else []
     if words is not None and words.ledgers_status in ("read", "partial"):
         for frame in frames:
             frame_ids = {n["id"] for n in frame["nodes"]}
@@ -611,6 +614,8 @@ def build_voyage(
                     if words.written_at.get(n["id"]):
                         n["facts"]["written_at"] = words.written_at[n["id"]]
             frame["stale"] = [s for s in stale_all if s["id"] in frame_ids]
+            frame["unchecked"] = [s for s in unchecked_all if s["id"] in frame_ids]
+            frame["unworn_names"] = unworn_rows(words) if frame["rung"] == "organs" else []
             frame["words_shown"] = worded
             frame["wired_words"] = worded > 0  # words are on this frame, not merely switched on
 
@@ -620,6 +625,7 @@ def build_voyage(
         "id_space": id_space,
         "words_status": words.ledgers_status if words is not None else "off",
         "stale": stale_all,
+        "unchecked": unchecked_all,
         "focus": {
             "capacity": "cap:s2",
             "holder": holder,

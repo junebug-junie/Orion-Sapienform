@@ -143,6 +143,9 @@ class BodyLensV1(BaseModel):
     counts: list[CountV1] = Field(default_factory=list)
     unread: list[UnreadV1] = Field(default_factory=list)
     stale: list[dict[str, str]] = Field(default_factory=list)
+    unchecked: list[dict[str, str]] = Field(default_factory=list)  # failed on a read with a blind spot: not STALE
+    unworn_names: list[dict[str, Any]] = Field(default_factory=list)  # organs rung: names no organ wears now
+    day_note: str = ""  # one earlier day on its own: what that day could not read
     gone: list[str] = Field(default_factory=list)
     born: list[str] = Field(default_factory=list)
     inferred_matches: list[InferredMatchV1] = Field(default_factory=list)
@@ -439,6 +442,8 @@ def build_lens(
     else:
         _fill_parts(lens, atlas, parts)
 
+    if spec.at != "now":
+        lens.day_note = past_day_note(atlas)
     if words is not None and words.ledgers_status in ("read", "partial"):
         _apply_words(lens, words)
 
@@ -465,6 +470,28 @@ def stale_rows(words: CachedWordsV1) -> list[dict[str, str]]:
                    for s in words.stale), key=lambda x: x["id"])
 
 
+def unchecked_rows(words: CachedWordsV1) -> list[dict[str, str]]:
+    """One row per written line whose check failed while a source it may need was not read."""
+    return sorted(({"id": s.id, "failed": s.failed, "written_at": words.written_at.get(s.id, "")}
+                   for s in words.unchecked), key=lambda x: x["id"])
+
+
+def unworn_rows(words: CachedWordsV1) -> list[dict[str, Any]]:
+    return [u.model_dump() for u in words.unworn_names]
+
+
+def past_day_note(atlas: BodyAtlasV1) -> str:
+    """For one archived day on its own: a thin day must not read as a quiet body."""
+    day, missing = atlas.as_of[:10], unread_of(atlas)
+    if not atlas.sources.reads:
+        return f"The atlas of {day} does not say which sources it read."
+    if not missing:
+        return f"On {day} every source that was tried could be read."
+    names = ", ".join(u.source for u in missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
+    return (f"On {day}, {len(missing)} source(s) could not be read: {names}. What is missing here may be the reader, "
+            "not the body.")
+
+
 def _apply_words(lens: BodyLensV1, words: CachedWordsV1) -> None:
     """Patch 4: put Orion's already-checked organ names, capacity sentences, portrait lines, and STALE notices
     onto the lens. Stable ids never move; past snapshot nodes never wear today's names.
@@ -483,6 +510,10 @@ def _apply_words(lens: BodyLensV1, words: CachedWordsV1) -> None:
             named = named or node.kind == "organ"
     lens.stale = [s for s in stale_rows(words)
                   if s["id"] in node_ids or lens.spec.rung in ("portrait", "capacities")]
+    lens.unchecked = [s for s in unchecked_rows(words)
+                      if s["id"] in node_ids or lens.spec.rung in ("portrait", "capacities")]
+    if lens.spec.rung == "organs":
+        lens.unworn_names = unworn_rows(words)
     checked = bool(words.capacity_sentences or words.portrait_lines or words.stale)
     lens.wired = {**lens.wired, "labels": worded, "names": named, "stale": checked}
     if worded or lens.stale:
@@ -1077,6 +1108,7 @@ def build_past_lens(
         lens.counts.append(CountV1(what="organs", shown=len(multi), total=len(snap.organs),
                                    picked_by="organs of two or more parts"))
     lens.nodes.sort(key=lambda n: n.id)
+    lens.day_note = f"The snapshot of {snap.taken_at[:10]} does not record which sources could be read that day."
     lens.note = (f"Snapshot of {snap.taken_at[:10]}: ids and statuses only. A snapshot has no flows, capacities or "
                  "portrait; the id space is that day's own.")
     return lens

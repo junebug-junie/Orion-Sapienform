@@ -299,7 +299,8 @@ def _decorate(lens: Any, cache: BodyLensCacheV1, age_h: float | None, is_stale: 
     body["cutover_date"] = CARRIED_CUTOVER_DATE
     body["available_moments"] = _moments_summary(cache)
     body["archive_days"] = _archive_summary()
-    body["unread"] = list(body.get("unread") or []) + _extra_unread(cache, detail)
+    if (body.get("spec") or {}).get("at", "now") == "now":  # the last refresh says nothing about an earlier day
+        body["unread"] = list(body.get("unread") or []) + _extra_unread(cache, detail)
     if eff_projection == "time" and rung in ("parts", "organs"):
         days_total = max(len(cache.snapshots), cache.snapshots_total)
         if days_total > 0:

@@ -206,3 +206,29 @@ def test_a_corrupt_day_is_replaced_by_the_next_good_atlas(tmp_path: Path):
     _write(tmp_path, "2026-12-26", _on("2026-12-26"))
     assert CR.read_archive_day(target, "2026-12-26")[0] is not None
     assert C.last_publish(target.parent)["archived_day"] == "2026-12-26"
+
+
+# --- Orion, PR #6059 review 2 Q2 ------------------------------------------------------------------
+
+def test_an_atlas_with_a_different_blind_spot_never_replaces_the_day(tmp_path: Path):
+    """Neither read is a subset of the other, so the later writer used to win the day."""
+    first = _reads(_with_flow(_on("2026-12-26"), "part:worker-a", "part:orion-bus"), postgres="read", redis="unread")
+    target = _write(tmp_path, "2026-12-26", first)
+    _write(tmp_path, "2026-12-26", _reads(_on("2026-12-26"), postgres="unread", redis="read"))
+    kept, _ = CR.read_archive_day(target, "2026-12-26")
+    assert len(kept.atlas.flows) == len(first.flows)
+    assert "did not read live:postgres" in C.last_publish(target.parent)["archive_detail"]
+    # a source that was never tried is as lost as one that failed; a wider read still replaces the day
+    _write(tmp_path, "2026-12-26", _reads(_on("2026-12-26"), redis="read"))
+    assert C.last_publish(target.parent)["archived_day"] == ""
+    _write(tmp_path, "2026-12-26", _reads(_on("2026-12-26"), postgres="read", redis="read"))
+    assert C.last_publish(target.parent)["archived_day"] == "2026-12-26"
+
+
+def test_one_earlier_day_says_what_it_could_not_read():
+    spec = LensSpecV1(rung="parts", projection="structure", at="2026-12-26")
+    thin = build_lens(_reads(_on("2026-12-26"), docker="unread", postgres="read"), spec)
+    assert "On 2026-12-26, 1 source(s) could not be read: live:docker" in thin.day_note
+    assert "may be the reader, not the body" in thin.day_note
+    assert "every source" in build_lens(_reads(_on("2026-12-26"), postgres="read"), spec).day_note
+    assert build_lens(_on("2026-12-26"), LensSpecV1(rung="parts", projection="structure")).day_note == ""

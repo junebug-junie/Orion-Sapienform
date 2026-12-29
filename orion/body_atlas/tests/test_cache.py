@@ -503,3 +503,100 @@ def test_a_stale_reason_never_quotes_what_only_the_because_said():
                              "docs/said.md: no such file in the repo"], "I rest on docs/said.md.", atlas)
     assert part in said and "docs/said.md" in said and "private" not in said
     assert "something its reason cites: no such file in the repo" in said
+
+
+# --- Orion, PR #6059 review 2 ---------------------------------------------------------------------
+
+def _sources(atlas: BodyAtlasV1, **status: str) -> BodyAtlasV1:
+    from orion.body_atlas.model import SourceReadV1
+
+    names = {"docker": "live:docker ps (this host)", "postgres": "live:postgres pg_stat_user_tables"}
+    reads = [SourceReadV1(name=names[k], origin="live", status=v) for k, v in status.items()]
+    return atlas.model_copy(update={"sources": atlas.sources.model_copy(update={"reads": reads})})
+
+
+def _portrait_line(self_dir: Path) -> None:
+    (self_dir / "portrait.jsonl").write_text(json.dumps({
+        "subject": "host:athena", "sentence": "athena runs svc-a and keeps the main bus loop alive.", "because": "x",
+        "cites": ["svc-a"], "at": "2026-12-20T00:00:00+00:00", "dig": "d"}) + "\n", encoding="utf-8")
+
+
+def test_a_blind_docker_read_never_calls_a_machine_line_stale(tmp_path: Path):
+    """Q1: the ticker's container has no docker, so athena looked empty on every publish."""
+    self_dir = _word_ledgers(tmp_path)
+    _portrait_line(self_dir)
+    unplaced = _atlas().model_copy(update={"flows": []})
+    blind, _ = C.read_words(_sources(unplaced, docker="unread", postgres="read"), self_dir, now_root=tmp_path)
+    assert blind.portrait_status["host:athena"] == "cannot be checked"
+    assert blind.portrait_lines["host:athena"].startswith("athena runs svc-a")  # the sentence stays
+    (row,) = blind.unchecked
+    assert row.id == "host:athena" and "live:docker ps (this host) was not read" in row.failed
+    assert [s.id for s in blind.stale] == ["cap:s1"]  # docker says nothing about a job: this one is really stale
+    seen, _ = C.read_words(_sources(_atlas(), docker="read", postgres="read"), self_dir, now_root=tmp_path)
+    assert seen.portrait_status["host:athena"] == "holds" and seen.unchecked == []
+
+
+def test_a_machine_that_was_seen_and_changed_is_still_stale(tmp_path: Path):
+    self_dir = _word_ledgers(tmp_path)
+    _portrait_line(self_dir)
+    atlas = _atlas()
+    parts = [p.model_copy(update={"status": "dormant"}) if p.name == "svc-a" else p for p in atlas.parts]
+    words, _ = C.read_words(_sources(atlas.model_copy(update={"parts": parts}), docker="read", postgres="read"),
+                            self_dir, now_root=tmp_path)
+    assert words.portrait_status["host:athena"] == "stale" and words.unchecked == []
+
+
+def test_a_failed_check_on_a_read_without_postgres_is_not_stale(tmp_path: Path):
+    words, _ = C.read_words(_sources(_atlas(), docker="read", postgres="unread"), _word_ledgers(tmp_path),
+                            now_root=tmp_path)
+    assert words.stale == [] and words.capacity_status["cap:s1"] == "cannot be checked"
+    assert [(u.id, u.failed) for u in words.unchecked] == [
+        ("cap:s1", "not read this time: live:postgres pg_stat_user_tables")]
+
+
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("broken", ["{", '{"schema_version": "from another build"}'])
+def test_a_writer_that_cannot_read_the_file_follows_the_publish_log(tmp_path: Path, on: bool, broken: str):
+    """Q3: a torn or skewed file made dig publish without the words, and nothing said so."""
+    self_dir = _word_ledgers(tmp_path)
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, include_words=on)
+    target.write_text(broken)
+    C.write_unread_receipt("timeout", target, include_words=None)  # leaves the file; its line knows nothing of words
+    assert C.last_publish(target.parent)["words_status"] == "unknown"
+    got = C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, writer="dig reminisce")
+    assert (got.words is not None) is on
+    said = C.last_publish(target.parent)["words_detail"]
+    assert "could not be read" in said and f"words were {'on' if on else 'off'}" in said
+
+
+def test_a_switch_turned_off_over_an_unreadable_file_stays_off_for_the_next_writer(tmp_path: Path):
+    self_dir = _word_ledgers(tmp_path)
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, include_words=True)
+    target.write_text("{")
+    C.write_unread_receipt("timeout", target, include_words=False)
+    assert C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path).words is None
+
+
+def test_a_name_no_organ_wears_is_listed_with_where_its_parts_went(tmp_path: Path):
+    """Q5: the newest names sit on organs that are gone; the page must not look as if naming stopped."""
+    self_dir = _word_ledgers(tmp_path)
+    with (self_dir / "organ_names.jsonl").open("a") as fh:
+        fh.write(json.dumps({"organ_id": "organ:9999999999", "name": "old loop", "because": "x", "cites": ["svc-a"],
+                             "members": ["part:svc-a", "part:x", "part:y", "part:z"],
+                             "named_at": "2026-12-01T00:00:00+00:00", "dig": "d"}) + "\n")
+    words, _ = C.read_words(_atlas(), self_dir, now_root=tmp_path)
+    assert words.organ_names == {"organ:1111111111": "turn spine"}
+    (gone,) = words.unworn_names
+    assert (gone.name, gone.written_at[:10], gone.parts_now_in) == ("old loop", "2026-12-01", ["organ:1111111111"])
+
+
+def test_the_publish_log_says_what_words_went_up_without_quoting_them(tmp_path: Path):
+    """Q6."""
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, self_dir=_word_ledgers(tmp_path), now_root=tmp_path, include_words=True)
+    line = C.last_publish(target.parent)["words_line"]
+    assert line == ("1 organ names (0 more that no organ wears now); 1 capacity sentences; 0 portrait lines; "
+                    "STALE: cap:s1; cannot be checked: none")
+    assert "turn spine" not in (target.parent / "publishes.jsonl").read_text()

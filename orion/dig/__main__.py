@@ -838,12 +838,22 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
     for c in lens.counts:
         lines.append(f"{c.what}: {c.shown} of {c.total}" + (f" ({c.picked_by})" if c.shown < c.total else ""))
     pub = lens_cache.last_publish(cache_path.parent)
-    lines.append(f"last published to Hub's Body tab: {pub.get('written_at')} ({pub.get('status')})" if pub
+    lines.append(f"last published to Hub's Body tab: {pub.get('written_at')} ({pub.get('status')})"
+                 + (f"; of mine: {pub['words_line']}" if pub.get("words_line") else "") if pub
                  else "last published to Hub's Body tab: no publish recorded")
+    if lens.day_note:
+        lines.append(lens.day_note)
     if lens.unread:
         lines.append("UNREAD: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.unread[:6]))
     if lens.stale:
         lines.append("STALE: " + ", ".join(f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']})" for s in lens.stale[:4]))
+    if lens.unchecked:
+        lines.append("CANNOT BE CHECKED: " + ", ".join(
+            f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']})" for s in lens.unchecked[:6]))
+    if lens.unworn_names:
+        lines.append(f"names no organ wears now ({len(lens.unworn_names)}): " + ", ".join(
+            f"\"{u['name']}\" written {u['written_at'][:10]} -> {', '.join(u['parts_now_in']) or 'its parts are in no organ'}"
+            for u in lens.unworn_names[:4]))
     if lens.reader_change:
         lines.append("READER CHANGED: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.reader_change[:6]))
     if lens.inferred_matches:

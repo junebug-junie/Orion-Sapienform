@@ -312,3 +312,9 @@ def test_patch4_words_and_patch6_archive_and_single_past_day_routes(monkeypatch,
     assert "core loop" not in str(pd)
     assert "inner-sky:ask-body" in JS
     assert "inner-sky:ask-body" in (HUB_ROOT / "static" / "js" / "sky-pocket.js").read_text()
+    # Orion, PR #6059 review 2 Q2: the day says for itself what it could read, and today's refresh is not that day's
+    assert "2026-12-25 does not say which sources it read" in pd["day_note"]
+    _put(monkeypatch, tmp_path, status="unread", detail="live atlas unavailable")
+    again = client.get("/api/inner-sky/body-lens", params={"rung": "organs", "projection": "structure", "at": "2026-12-25"})
+    assert again.status_code == 200 and "cache_refresh" not in {u["source"] for u in again.json()["unread"]}
+    assert "item.day_note" in JS and "CANNOT BE CHECKED" in JS and "on no organ now" in JS

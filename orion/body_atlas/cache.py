@@ -38,6 +38,7 @@ from orion.body_atlas.cache_read import (
     CachedRoleV1,
     CachedSnapshotV1,
     CachedStaleV1,
+    CachedUnwornNameV1,
     CachedWordsV1,
     default_cache_path,
     models_stamp,
@@ -56,7 +57,7 @@ from orion.body_atlas.capacities import (
 from orion.body_atlas.claims import ClaimError, load_confirmed, load_ledger, recheck
 from orion.body_atlas.lenses import moment_id_space, role_rows, strip_snapshot_names
 from orion.body_atlas.model import BodyAtlasV1
-from orion.body_atlas.names import apply_names, load as load_organ_names, named_since
+from orion.body_atlas.names import apply_names, load as load_organ_names, named_since, unworn
 from orion.body_atlas.organ_ids import LEDGER_FILE as ORGAN_IDS_FILE
 from orion.body_atlas.organ_ids import OrganIdV1, load as load_organ_ids
 from orion.body_atlas.portrait import PortraitLineV1, read_portrait
@@ -158,6 +159,34 @@ def _public_reason(failed: list[str], sentence: str, atlas: BodyAtlasV1) -> str:
     return "; ".join(out)[:200] or "stale"
 
 
+PLACEMENT_READ = "live:docker ps"  # sees what runs on this host; no other check needs it
+
+
+def _not_read(atlas: BodyAtlasV1) -> list[str]:
+    return [r.name for r in atlas.sources.reads if r.origin == "live" and r.status in ("unread", "partial")]
+
+
+def _blind_evidence(atlas: BodyAtlasV1) -> str:
+    """Why a failed check proves nothing on this atlas, or "". Any live source but the placement one can hold the row
+    or flow a line rests on, and which one is not knowable from here: a table nobody counted reads as "not live"."""
+    missing = [n for n in _not_read(atlas) if not n.startswith(PLACEMENT_READ)]
+    if not missing:
+        return ""
+    more = f" and {len(missing) - 2} more" if len(missing) > 2 else ""
+    return f"not read this time: {', '.join(missing[:2])}{more}"
+
+
+def _blind_placement(atlas: BodyAtlasV1, host: str) -> str:
+    """Why nothing can be said of what runs on ``host``, or "". A host is seen when ``docker ps`` or a declared service
+    list placed at least one service there, running or not. A camera's fixed place is not such a look."""
+    target = f"part:host:{host}"
+    if any(f.relation == "runs_on" and f.target == target and not f.source.startswith("part:camera:")
+           for f in atlas.flows):
+        return ""
+    unread = [n for n in _not_read(atlas) if n.startswith(PLACEMENT_READ)]
+    return f"no source said what runs on {host} this time" + (f" ({unread[0]} was not read)" if unread else "")
+
+
 def read_words(
     atlas: BodyAtlasV1,
     self_dir: Path | None,
@@ -195,6 +224,8 @@ def read_words(
     organ_names = {o.organ_id: o.name for o in named_atlas.organs if len(o.members) > 1 and o.name}
     since = named_since(atlas, name_recs) if name_recs else {}
     written_at = {oid: since[oid] for oid in organ_names if oid in since}
+    unworn_names = [CachedUnwornNameV1(organ_id=rec.organ_id, name=rec.name, written_at=rec.named_at, parts_now_in=now_in)
+                    for rec, now_in in unworn(atlas, name_recs)]
     organ_named_by = {o.organ_id: o.named_by for o in named_atlas.organs if len(o.members) > 1 and o.name and o.named_by}
 
     # What a sentence or a claim is checked against. Without it a claim Juniper rejected would read as held and a good
@@ -229,7 +260,8 @@ def read_words(
             unchecked = unchecked or path != portrait_file  # the portrait is checked against the other two
     if unchecked:
         return CachedWordsV1(
-            organ_names=organ_names, organ_named_by=organ_named_by, written_at=written_at, ledgers_status="partial",
+            organ_names=organ_names, organ_named_by=organ_named_by, unworn_names=unworn_names, written_at=written_at,
+            ledgers_status="partial",
             ledgers_detail=f"only organ names are shown; could not read: {', '.join(errors)}"[:300],
         ), None
 
@@ -239,15 +271,20 @@ def read_words(
     )
 
     cap_sentences: dict[str, str] = {}
-    cap_status: dict[str, Literal["written", "stale", "not written", "gap"]] = {}
+    cap_status: dict[str, Literal["written", "stale", "not written", "gap", "cannot be checked"]] = {}
     stale: list[CachedStaleV1] = []
+    unchecked: list[CachedStaleV1] = []
+    blind = _blind_evidence(atlas)  # a line that holds on a blind read still holds: its evidence was seen
     cap_at = {w.cap_id: w.at for w in written_caps}  # the last line per cap_id reads, as in attach_ledgers
     for cv in full_reading.capacities:
         cap_status[cv.cap_id] = cv.status
         if cv.sentence:
             cap_sentences[cv.cap_id] = cv.sentence
             written_at[cv.cap_id] = cap_at[cv.cap_id]
-        if cv.status == "stale":
+        if cv.status == "stale" and blind:
+            cap_status[cv.cap_id] = "cannot be checked"
+            unchecked.append(CachedStaleV1(id=cv.cap_id, failed=blind[:200]))
+        elif cv.status == "stale":
             # cv.text is `STALE (<why>): "<sentence>"`; only the why belongs in ``failed``.
             why = cv.text.removesuffix(f': "{cv.sentence}"').removeprefix("STALE (").removesuffix(")")
             stale.append(CachedStaleV1(id=cv.cap_id, failed=why[:200]))
@@ -260,7 +297,10 @@ def read_words(
         if pv.whole.sentence:
             portrait_lines["whole"] = pv.whole.sentence
             written_at["whole"] = pv.whole.at or ""
-        if pv.whole.line == "stale":
+        if pv.whole.line == "stale" and blind:
+            portrait_status["whole"] = "cannot be checked"
+            unchecked.append(CachedStaleV1(id="whole", failed=blind[:200]))
+        elif pv.whole.line == "stale":
             stale.append(CachedStaleV1(id="whole", failed=_public_reason(pv.whole.failed, pv.whole.sentence or "", atlas)))
         for mv in pv.machines:
             hid = f"host:{mv.name}"
@@ -268,7 +308,11 @@ def read_words(
             if mv.sentence:
                 portrait_lines[hid] = mv.sentence
                 written_at[hid] = mv.at or ""
-            if mv.line == "stale":
+            why_blind = _blind_placement(atlas, mv.name) or blind
+            if mv.line == "stale" and why_blind:
+                portrait_status[hid] = "cannot be checked"
+                unchecked.append(CachedStaleV1(id=hid, failed=why_blind[:200]))
+            elif mv.line == "stale":
                 stale.append(CachedStaleV1(id=hid, failed=_public_reason(mv.failed, mv.sentence or "", atlas)))
 
     status: Literal["read", "partial", "unread"] = "partial" if (bad_total or errors) else "read"
@@ -285,6 +329,8 @@ def read_words(
         portrait_lines=portrait_lines,
         portrait_status=portrait_status,
         stale=stale,
+        unchecked=unchecked,
+        unworn_names=unworn_names,
         written_at=written_at,
         ledgers_status=status,
         ledgers_detail="; ".join(detail_parts),
@@ -336,6 +382,17 @@ def _atomic_write_json(path: Path, payload: str) -> None:
         raise
 
 
+def words_line(words: CachedWordsV1 | None) -> str:
+    """What of Orion's went up, in one line of counts and ids. It never quotes a name or a sentence."""
+    if words is None:
+        return "no words"
+    said = [f"{len(words.organ_names)} organ names ({len(words.unworn_names)} more that no organ wears now)",
+            f"{len(words.capacity_sentences)} capacity sentences", f"{len(words.portrait_lines)} portrait lines",
+            f"STALE: {', '.join(s.id for s in words.stale) or 'none'}",
+            f"cannot be checked: {', '.join(s.id for s in words.unchecked) or 'none'}"]
+    return "; ".join(said) + (f"; ledgers {words.ledgers_status}" if words.ledgers_status != "read" else "")
+
+
 def _append_publish_log(
     target: Path,
     cache: BodyLensCacheV1,
@@ -345,6 +402,8 @@ def _append_publish_log(
     kept_existing: bool = False,
     archived_day: str = "",
     archive_detail: str = "",
+    words_status: str = "",
+    words_detail: str = "",
 ) -> None:
     line = {
         "written_at": cache.written_at,
@@ -359,7 +418,9 @@ def _append_publish_log(
         "snapshots_total": max(len(cache.snapshots), cache.snapshots_total),
         "history_status": cache.history_status,
         "history_detail": cache.history_detail,
-        "words_status": cache.words.ledgers_status if cache.words else "off",
+        "words_status": words_status or (cache.words.ledgers_status if cache.words else "off"),
+        "words_line": words_line(cache.words),
+        "words_detail": words_detail,
         "bytes": byte_count,
         "writer_models": cache.writer_models,
         "kept_existing": kept_existing,
@@ -376,15 +437,19 @@ def _append_publish_log(
         log.warning("body_lens_publish_not_logged status=%s err=%s", cache.status, exc)
 
 
-def _sources_read(atlas: BodyAtlasV1) -> set[str]:
-    return {r.name for r in atlas.sources.reads if r.status == "read"}
+def _lost_sources(kept: BodyAtlasV1, new: BodyAtlasV1) -> list[str]:
+    """Live sources the kept atlas read and the new one did not (failed, or never tried)."""
+    def read(a: BodyAtlasV1) -> set[str]:
+        return {r.name for r in a.sources.reads if r.origin == "live" and r.status == "read"}
+    return sorted(read(kept) - read(new))
 
 
 def _archive_day(target: Path, cache: BodyLensCacheV1) -> tuple[str, str]:
     """Keep the carried live atlas of this atlas's UTC day, and drop days past ``ARCHIVE_KEEP_DAYS``.
 
-    The last good atlas of a day wins, except that one which read fewer sources never replaces one which read more:
-    two writers with different access would otherwise make the day's body depend on who ran last. Returns
+    The last good atlas of a day wins, but only when it read every live source the kept one read: two writers with
+    different access would otherwise make the day's body depend on who ran last. With different blind spots on each
+    side the earlier one stays. Returns
     (day kept, why not). Call with the lock held. A failure here never fails the publish."""
     if cache.status != "ok" or cache.atlas is None or not cache.atlas_as_of:
         return "", ""
@@ -392,8 +457,8 @@ def _archive_day(target: Path, cache: BodyLensCacheV1) -> tuple[str, str]:
     if not _DAY_RE.fullmatch(day):
         return "", ""
     kept, _ = read_archive_day(target, day)
-    if kept is not None and kept.atlas is not None and _sources_read(cache.atlas) < _sources_read(kept.atlas):
-        lost = sorted(_sources_read(kept.atlas) - _sources_read(cache.atlas))
+    lost = _lost_sources(kept.atlas, cache.atlas) if kept is not None and kept.atlas is not None else []
+    if lost:
         return "", f"kept the earlier atlas of {day}: this one did not read {', '.join(lost)}"[:300]
     folder = archive_dir(target)
     tmp_name: str | None = None
@@ -423,13 +488,13 @@ def _archive_day(target: Path, cache: BodyLensCacheV1) -> tuple[str, str]:
     return day, ""
 
 
-def _publish(target: Path, cache: BodyLensCacheV1, writer: str) -> None:
+def _publish(target: Path, cache: BodyLensCacheV1, writer: str, *, words_detail: str = "") -> None:
     """Swap the file in, then record it. Call with the lock held."""
     payload = cache.model_dump_json()
     _atomic_write_json(target, payload)
     kept, why = _archive_day(target, cache)
     _append_publish_log(target, cache, writer, byte_count=len(payload.encode("utf-8")), kept_existing=False,
-                        archived_day=kept, archive_detail=why)
+                        archived_day=kept, archive_detail=why, words_detail=words_detail)
 
 
 def last_publish(cache_dir: Path) -> dict | None:
@@ -440,6 +505,31 @@ def last_publish(cache_dir: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return got if isinstance(got, dict) else None
+
+
+def _words_were_on(target: Path) -> tuple[bool, str]:
+    """For a writer that does not own the switch: does the file on disk carry words? (yes or no, what to log).
+
+    A file that is there but cannot be read (torn, or another build's) cannot say, so the publish log does: its newest
+    line that knows. A missing file is no words, as on the first publish."""
+    got = read_cache_why(target)
+    if got.cache is not None:
+        return got.cache.words is not None, ""
+    if not target.exists():
+        return False, ""
+    why = f"the file on disk could not be read ({got.why[:120]})"
+    try:
+        lines = (target.parent / PUBLISH_LOG_FILENAME).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        lines = []
+    for raw in reversed(lines):
+        try:
+            said = json.loads(raw).get("words_status")
+        except (ValueError, AttributeError):
+            continue
+        if said and said != "unknown":
+            return said != "off", f"{why}; followed the publish log, where words were {'off' if said == 'off' else 'on'}"
+    return False, f"{why} and no publish recorded a words setting: no words until the ticker's next poll"
 
 
 def write_cache(
@@ -474,9 +564,11 @@ def write_cache(
         env_self = os.environ.get("REMINISCENCE_LEDGER_DIR")
         resolved_self = Path(env_self) if env_self else Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
 
+    words_detail = ""
     if include_words is None:
-        on_disk = read_cache_why(target).cache
-        include_words = on_disk is not None and on_disk.words is not None
+        include_words, words_detail = _words_were_on(target)
+        if words_detail:
+            log.warning("body_lens_words_setting detail=%s", words_detail)
 
     words: CachedWordsV1 | None = None
     full_reading: CapacityReadingV1 | None = None
@@ -509,7 +601,7 @@ def write_cache(
         history_detail=history.detail,
     )
     with _cache_lock(target):
-        _publish(target, cache, writer)
+        _publish(target, cache, writer, words_detail=words_detail)
     return cache
 
 
@@ -561,7 +653,10 @@ def write_unread_receipt(
                 byte_count = target.stat().st_size
             except OSError:
                 byte_count = 0
-            _append_publish_log(target, receipt, writer, byte_count=byte_count, kept_existing=True)
+            # The kept file may hold words or not; only a switch that is off is known here.
+            _append_publish_log(target, receipt, writer, byte_count=byte_count, kept_existing=True,
+                                words_status="off" if include_words is False else "unknown",
+                                words_detail="the file on disk was left as it is")
             return receipt
         receipt = BodyLensCacheV1(
             writer_models=models_stamp(), written_at=ts, status="unread", detail=detail[:300],

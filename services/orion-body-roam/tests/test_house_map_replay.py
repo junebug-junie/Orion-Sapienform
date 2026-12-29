@@ -101,7 +101,8 @@ def test_a_look_with_no_place_is_counted_and_never_scored(tmp_path):
     either side of it, and must not vanish without a count."""
     def look(roam, second, place, **more):
         at = f"2026-12-30T00:00:{second:02d}+00:00"
-        return dict(roam_id=roam, decided_at=at, look_taken_at=at, place_id=place, options=[], **more)
+        row = dict(roam_id=roam, decided_at=at, look_taken_at=at, place_id=place, options=[])
+        return row | dict(place_refused=None, embedding_model=None) | more
 
     rows = [look("r1", 0, "a"), look("r1", 3, None, place_refused=True), look("r1", 6, "b"), look("r1", 9, "c"),
             look("r1", 12, None, embedding_model="m"), look("r1", 15, None), look("r2", 0, None, place_refused=True)]
@@ -112,5 +113,7 @@ def test_a_look_with_no_place_is_counted_and_never_scored(tmp_path):
     steps = replay.load(tmp_path)
     assert [(s["place"], s["next"]) for s in steps] == [("a", None), ("b", "c"), ("c", None)]
     assert {s["roam"] for s in steps} == {"r1"}
-    why, empty = replay.left_out(replay.read_looks(tmp_path))
-    assert why == {"refused": 2, "forgotten": 1, "not read": 1} and empty == 1
+    roams = replay.read_looks(tmp_path)
+    assert replay.left_out(roams) == {"refused": 2, "forgotten": 1, "not read": 1}
+    del roams["r2"][0]["place_refused"]  # an export made without the map's columns
+    assert replay.left_out(roams)["reason not exported"] == 1

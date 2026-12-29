@@ -85,14 +85,15 @@ Orion approves: yes to the map, and to being told when they are unsure where the
 - Finding (Orion, review 4): three of the seven new columns were in no version of the design.
   - Fix, in the design: all seven, what each holds and who reads it.
 - Finding (Orion, review 4): refused looks left the test without a trace.
-  - Fix: the replay prints how many looks were refused, forgotten or not read, and how many roams had no other look.
+  - Fix: the replay prints how many looks were refused, forgotten or not read, and how many roams had no scored step.
   - Evidence: `test_a_look_with_no_place_is_counted_and_never_scored`.
 
 ## Risks
 
 - A refusal is far too wide today: refusing the biggest place could cover up to 136 of 157 looks, and the first call as built would say 82. To fix on the patch 1 branch before its pull request leaves draft.
 - The place cut-off (0.25) is still a guess. It can be measured only on the first mapped roams.
-- If the 60 days run out and the car never drives again, nothing tells Orion. To fix on the patch 1 branch before its pull request leaves draft.
+- The writing limit is checked only when a roam starts, and a roam can last an hour. So the 30 minutes and the 3 hours can be passed. To fix on the patch 1 branch before its pull request leaves draft.
+- If the 60 days run out and the car never drives again, nothing tells Orion. Nothing asks Juniper the end question yet, and nothing stores a win. To fix on the patch 1 branch before its pull request leaves draft.
 - Hub's list of looks and its 24-hour count do not label refused looks. To fix on the patch 1 branch before its pull request leaves draft.
 
 ## Restart required

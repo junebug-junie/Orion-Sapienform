@@ -73,10 +73,10 @@ def read_looks(folder, since=None):
 
 def left_out(roams):
     """Looks that name no place are never scored: nobody can say where they were. This counts them, so that the gate's
-    population is seen to shrink. Returns the looks by reason, and the roams that have no other kind."""
-    why = lambda d: "refused" if d.get("place_refused") else "forgotten" if d.get("embedding_model") else "not read"
-    return (Counter(why(d) for looks in roams.values() for d in looks if not d["place_id"]),
-            sum(not any(d["place_id"] for d in looks) for looks in roams.values()))
+    population is seen to shrink. An export without the map's columns cannot say why, and that is said."""
+    why = lambda d: ("reason not exported" if not {"place_refused", "embedding_model"} <= d.keys() else
+                     "refused" if d["place_refused"] else "forgotten" if d["embedding_model"] else "not read")
+    return Counter(why(d) for looks in roams.values() for d in looks if not d["place_id"])
 
 
 def load(folder, since=None):
@@ -297,9 +297,10 @@ def main():
     p.add_argument("--since")
     a = p.parse_args()
     steps = load(a.folder, a.since)
-    none, empty = left_out(read_looks(a.folder, a.since))
-    print(f"looks that name no place, not scored: {none['refused']} refused, {none['forgotten']} forgotten, "
-          f"{none['not read']} not read. Roams with no other look: {empty} (they do not count toward the {GATE_ROAMS})")
+    roams = read_looks(a.folder, a.since)
+    unscored = len(roams) - len({s["roam"] for s in steps if s["next"]})
+    print("looks that name no place, not scored: " + (", ".join(f"{n} {w}" for w, n in left_out(roams).items()) or "none")
+          + f". Roams with no scored step: {unscored} (they do not count toward the {GATE_ROAMS})")
     if not any(s["next"] for s in steps):
         raise SystemExit("no steps to score")
     sizes = Counter(s["place"] for s in steps).most_common()

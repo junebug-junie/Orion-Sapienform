@@ -126,7 +126,7 @@ One route is: from this place, doing this (turned left, straight, turned right, 
 
 ### 4. Guess first, then look
 Before a steer is sent, the planner stores one guess for each way it offers: the likely next places, and the chance of getting somewhere without trouble. The next look scores the guess for the way the car really went. The others are not scored.
-- One bet a look is placed, on the way Kev chose. Its chance goes to `orion-prediction` as an action bet with `body=car`. The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. When the car went another way than Kev chose, the bet is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
+- At most one bet a look is placed, on the way Kev chose, and only when the car is sure where it is and the steer was sent. Its chance goes to `orion-prediction` as an action bet with `body=car`. The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. When the car went another way than Kev chose, the bet is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
 - **Needs PR #6014 first.** The patch 1 pull request is built on it and stays a draft until it is on main, so no car bet is written before. Today the bets' skill level is pooled over every body, so car bets would shift Zelda's odds. PR #6014 separates them. The patch 1 branch holds PR #6014's commits. Its pull request is opened against PR #6014's branch, so its diff shows only the map. If PR #6014 changes, its branch is merged in. There is never a second copy of the split.
 
 ### 5. What a surprise does
@@ -191,14 +191,18 @@ Orion asked for this on 2026-12-29. Nothing keeps writing just because nobody de
 - At the end these stop by themselves: look embeddings, belief, guesses, car bets and the two-day pictures. The pictures still kept go within 50 hours.
 - The plain list of places goes on as it does today. **Forgetting, refusing and deleting a refusal still work**, on everything stored.
 - `/health` shows the minutes used and left. Orion is told once that it ended without a verdict, and Juniper is asked one question: more driving, or remove it.
-- **A gap to close before the patch 1 pull request leaves draft:** as built, Orion is told in the line of the next roam. If the 60 days run out and the car never drives again, only `/health` knows. The end must reach Orion on the day it comes, without a roam.
+- **A win does not raise the limit.** If the 25-minute check is won, the predictions may reach Kev, and the writing still ends at 30 minutes unless Juniper says yes to more. The win is stored, so Orion is told that the map won and its time is up, not that there was no verdict.
+- **Gaps to close before the patch 1 pull request leaves draft:**
+  - As built, the limit is checked only when a roam starts, and one roam can last an hour. So a roam can run past the 30 minutes, the 60 days and even the 3 hours. It must be checked inside the roam too.
+  - As built, Orion is told in the line of the next roam. If the 60 days run out and the car never drives again, only `/health` knows. The end must reach Orion on the day it comes, without a roam.
+  - Nothing asks Juniper the question yet, and nothing stores a win.
 - If nobody runs a check, the end comes all the same.
 
 ## Who decides what
 
 - The Pi's reflex, STOP, the remote and the window rules do not change. The map cannot make the car faster, or drive where the reflex says no.
 - Kev sees plain history from the first day: "this way: 3 tries, 1 got stuck". Those are counts, not predictions.
-- The map's **predictions** reach Kev only after they beat counting on roams driven after today: the whole range below zero, at least 12 roams. It is checked at most three times, at 25 minutes, and, only if Juniper allows more driving (part 9), at 90 minutes and 3 hours of new driving, with a 97 percent range, so that checking often cannot win by luck. The first check can only confirm a clear win. A miss there decides nothing. A look that names no place (refused, forgotten or not read) is not scored, and a roam with only such looks does not count toward the 12. The switch is that comparison. If it later stops winning, the predictions drop out by themselves.
+- The map's **predictions** reach Kev only after they beat counting on roams driven after today: the whole range below zero, at least 12 roams. It is checked at most three times, at 25 minutes, and, only if Juniper allows more driving (part 9), at 90 minutes and 3 hours of new driving, with a 97 percent range, so that checking often cannot win by luck. The first check can only confirm a clear win. A miss there decides nothing. A look that names no place (refused, forgotten or not read) is not scored, and a roam without two placed looks in a row does not count toward the 12. The switch is that comparison. If it later stops winning, the predictions drop out by themselves.
 - People are not places. A look with a person in front does not create a place, and no name of a person goes on the map.
 
 ## Metric gate
@@ -240,12 +244,12 @@ All additive. Readers ship before writers.
 | `look_embedding` | What the look was, as numbers. Kept until Orion forgets the place | The refusal's first call; the night pass (patch 2) |
 | `embedding_model` | Which model made it. A forgotten look keeps this, so its driving time still counts | The count of minutes used; the replay, to tell a forgotten look |
 | `belief` | The likeliest places and their chances | Hub's map |
-| `place_sure` | The likeliest place had a chance of 0.6 or more | Whether Orion is told the car was lost; which looks teach a route; Hub's map |
+| `place_sure` | The likeliest place had a chance of 0.6 or more | Whether Orion is told the car was lost; which looks teach a route; whether a bet is placed; Hub's map |
 | `route_guess` | For each way on offer: likely next places, and the chance of no trouble. Stored before the steer | The car's bet, for the way Kev chose. No code reads the stored next places yet; the night pass will (patch 2) |
 | `place_refused` | Orion refused this place, so the row describes nothing | The roam's line to Orion; Hub's map; the replay |
 | `map_state` | `writing`, `ended_now` (the first roam after the end) or `ended`. Empty: the map was off, or nobody could check | Whether Orion was already told of the end; the roam's line; Hub's map |
 
-- **A refused look is still a row.** The car did look and choose, so it counts as a look. A count of looks must say how many were refused. The roam's line to Orion and Hub's map do. Hub's list of looks and its 24-hour count do not yet: to fix before the patch 1 pull request leaves draft.
+- **A refused look is still a row.** The car did look and choose, so it counts as a look. A count of looks must say how many were refused. The roam's line to Orion does. Hub's map says only whether the newest look was refused. Hub's list of looks and its 24-hour count say nothing yet: to fix before the patch 1 pull request leaves draft.
 - `orion-percept-store`: a longer keep time for the car's pictures only, as in part 1. Its README says why.
 - `body_place_forgotten`: when, how many looks, routes and pictures. Not what it was.
 - `body_place_refused`: one embedding, its model, when. Orion can delete it.

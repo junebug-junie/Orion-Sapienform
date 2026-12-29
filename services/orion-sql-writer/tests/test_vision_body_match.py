@@ -333,6 +333,13 @@ def test_a_new_visit_does_not_join_a_held_group_by_the_body() -> None:
     assert both.crop_individual == {"c": "new0", "d": "new0"}
 
 
+def test_a_refused_crop_never_gets_another_name_by_the_body() -> None:
+    """Somebody else with a name is on a visit elsewhere in the frame, and is the second best match."""
+    b = _apply([_crop("c", "o1", T0 + timedelta(seconds=30), _at(0.99), _box(1500))],
+               [_ind("a"), _ind("b", centroid=_at(0.95))], [_sighting("b", T0, _box(100))], no_body_join={"a", "b"})
+    assert (b.crop_individual["c"], b.body_names_refused) == ("new0", 1)
+
+
 def test_a_face_and_the_same_visit_still_join_a_held_group() -> None:
     face = _ind("a")
     face.face_centroid, face.face_n = [1.0, 0.0], 3
@@ -393,11 +400,11 @@ def test_her_checks_stop_the_body_names_in_the_real_cycle(caplog) -> None:
         assert got["c-named"] not in (None, "named") and got["c-thing"] == "thing", "a named thing is no person"
         with engine.begin() as conn:
             assert conn.execute(text("SELECT label FROM vision_individual WHERE individual_id = :i"), {"i": got["c-named"]}).scalar() is None
-        # A sitting she is still in says nothing yet.
+        # One answer taken back in a finished sitting: five are still wrong.
         with engine.begin() as conn:
             _quiet_world(conn, now, checked=True)
             conn.execute(text("UPDATE vision_belief_check SET verdict = NULL WHERE check_id = 'k0'"))
-        assert cycle()[1]["c-named"] == "named"
+        assert cycle()[1]["c-named"] != "named"
         # Her checks cannot be read: as before, and said once.
         with engine.begin() as conn:
             _quiet_world(conn, now, checked=True)

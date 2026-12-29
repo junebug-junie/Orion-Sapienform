@@ -493,8 +493,8 @@ def apply_batch(
 
     ``no_body_join``: groups a NEW visit may not join by re-identification
     (named people, at a camera whose body names were wrong too often). The crop
-    then takes the best other group, or starts its own. A crop inside
-    ``merge_gap_sec`` of a visit of such a group still joins it.
+    then takes the best group outside ``no_body_join``, or starts its own. A crop
+    whose best match has a visit within ``merge_gap_sec`` still joins it.
     """
     # stream -> stationary rule (unused when stationary_streams is None).
     rules = stream_rules(stationary_streams or (), stationary_min_sec, stationary_room_streams, stationary_room_min_sec)
@@ -588,11 +588,10 @@ def apply_batch(
                     by_continuation += 1
         if best_id is None:
             aid, asim = index.nearest(crop, taken)
-            if aid in held and asim >= match_threshold:
-                new_to = {i for i in held if _nearest_sighting(cands.get(i, []), crop.observed_at, merge_gap_sec) is None}
-                if aid in new_to:
-                    names_refused += 1
-                    aid, asim = index.nearest(crop, taken | new_to)
+            if (aid in held and asim >= match_threshold
+                    and _nearest_sighting(cands.get(aid, []), crop.observed_at, merge_gap_sec) is None):
+                names_refused += 1
+                aid, asim = index.nearest(crop, taken | held)     # no other name either, not even of somebody who is on a visit now
             if aid is not None and asim >= match_threshold:
                 best_id = aid
                 by_reid += 1

@@ -21,10 +21,10 @@ CHECKS_SQL = ("SELECT k.clue, k.stream_id, k.said_label, k.true_label, k.verdict
               "AND NOT EXISTS (SELECT 1 FROM vision_belief_check o WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) "
               "ORDER BY k.answered_at, k.check_id")
 
-# A visit that joined a named group by the body alone (source 'body_join'). No model version: that rule has none.
+# A visit that joined a named group by the body alone (source 'body_join'). No model version: that rule has none. Unlike the face gate it
+# does not wait for the end of a sitting: it only takes names away, and one answer taken back must not make a camera speak again.
 BODY_CHECKS_SQL = ("SELECT k.stream_id, k.said_label, k.true_label, k.verdict FROM vision_belief_check k "
                    "WHERE k.source = 'body_join' AND k.verdict IN ('right', 'wrong') "
-                   "AND NOT EXISTS (SELECT 1 FROM vision_belief_check o WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) "
                    "ORDER BY k.answered_at, k.check_id")
 BODY_WRONG, BODY_ONE_IN = 5, 5     # a camera stops giving body names at this many wrong, when more than one in five is wrong
 

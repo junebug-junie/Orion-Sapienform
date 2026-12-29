@@ -264,6 +264,9 @@ OPEN_EXPERIMENTS: tuple[OpenExperiment, ...] = (
 
 #: Random, and not an experiment on Orion. Reason -> the draws ("path:function") it covers.
 NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
+    "Which of two sortings of a past day a private page calls A. Juniper reads it, and nothing Orion gets depends on it.": (
+        "orion/memory/threads/page.py:build_page",
+    ),
     "A picked name or shard, not a treatment.": (
         "orion/dev_universe/control/server.py:Control._prime_name",
         "orion/dev_universe/resume.py:cc_name",

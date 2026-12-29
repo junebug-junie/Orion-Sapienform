@@ -24,9 +24,9 @@ from orion.cognition.prompt_render import prompt_environment
 from pydantic import BaseModel, ValidationError
 
 from orion.llm.routes import (
-    CORTEX_OVERRIDE_SYSTEM_ROUTES,
     LLM_ROUTE_ALIASES,
     normalize_llm_route,
+    override_routes_for,
 )
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import AttachmentRefV1, BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
@@ -1796,7 +1796,7 @@ def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
 # turn, no topic text) to the GPU and the caller would score or store it as an
 # answer. Each verb here has a .j2 that starts with the "Unused when
 # options.caller_messages_verbatim" comment; a test keeps the two lists equal.
-VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "vision_council_interpret"})
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "vision_council_interpret", "chat_thread_keep"})
 
 
 def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
@@ -2285,8 +2285,9 @@ def _apply_autonomous_background_route(
     return route, False
 
 
-def _resolve_llm_route_override(ctx: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
-    """Normalize a caller-supplied llm_route override.
+def _resolve_llm_route_override(ctx: Dict[str, Any], verb_name: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+    """Normalize a caller-supplied llm_route override. ``verb_name``: some system routes are open to one verb only
+    (`orion.llm.routes.VERB_OVERRIDE_ROUTES`).
 
     Accepts ctx["llm_route"] or ctx["options"]["llm_route"] (Hub's Compute
     selector sends the latter). "chat_quick"/"quick_chat"/"chat_kids_story" are
@@ -2321,13 +2322,13 @@ def _resolve_llm_route_override(ctx: Dict[str, Any]) -> Tuple[Optional[str], Opt
         GpuLeaseRefV1.model_validate(ref_value)
         resolved = str(raw or "").strip().lower()
         attempted = LLM_ROUTE_ALIASES.get(resolved, resolved) or None
-        return normalize_llm_route(raw, allow_system=CORTEX_OVERRIDE_SYSTEM_ROUTES) or GPU_LEASE_ROUTE, attempted
+        return normalize_llm_route(raw, allow_system=override_routes_for(verb_name)) or GPU_LEASE_ROUTE, attempted
     # `attempted` keeps the alias-resolved spelling even when it is rejected, so a rejected
     # override stays visible in the llm_route_selected log line (see docstring).
     resolved = str(raw or "").strip().lower()
     resolved = LLM_ROUTE_ALIASES.get(resolved, resolved)
     attempted = resolved or None
-    accepted = normalize_llm_route(raw, allow_system=CORTEX_OVERRIDE_SYSTEM_ROUTES)
+    accepted = normalize_llm_route(raw, allow_system=override_routes_for(verb_name))
     return accepted, attempted
 
 
@@ -4666,7 +4667,7 @@ async def call_step_services(
                 # background-priority admission (services/orion-llm-gateway/app/
                 # priority_admission.py) so a caller opting into it never makes other
                 # quick consumers wait behind it -- see that service's README.
-                llm_route_override, llm_route_override_attempted = _resolve_llm_route_override(ctx)
+                llm_route_override, llm_route_override_attempted = _resolve_llm_route_override(ctx, step.verb_name)
                 if llm_route_override is not None:
                     llm_route = llm_route_override
                 else:
@@ -5271,6 +5272,7 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         "memory_turn_classify",
         "topic_foundry_extract",
         "vision_council_interpret",
+        "chat_thread_keep",
         # An explorer's model pick (issue #5619): a start and a list of options, from metadata.
         "explore_next_step",
         # An investigation's step and a replicant's review (issue #5159, step 7b): the whole prompt comes from metadata.

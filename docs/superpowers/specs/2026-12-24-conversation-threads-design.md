@@ -32,6 +32,56 @@ Memory here is allowed to be wrong. Juniper's words: "organisms learn and grow w
 
 This document designs the **first build** only. Memorilla and the untangler each get their own design.
 
+### Decisions, 2026-12-29: after the trial failed
+
+The official trial passed 7 of the 8 checks below, so the stop rule sent it back to Juniper before any table was made. The one that failed: in 2 of 5 runs, "ok so back left" also opened a thread called "Vet appointment" for the rest of the message.
+
+The session that coordinated the work told Juniper:
+
+- that the trial had passed 7 of 8 and the stop rule sent it back to her
+- why it failed: the extra "Vet appointment" thread
+- that a rule changed after seeing the score makes the three real days the real test
+- that a second invented day came out weaker
+
+It asked: "Do you want me to allow side threads, run those three real days on the local model, and build the live threads and night stories as draft pull requests?"
+
+Her whole answer: "i want big swings, go".
+
+**What that allows:** a side detail in a message may open its own thread, the three real days are run on the local model, and the build goes on as **draft** pull requests before the three real days are read. The words "as draft pull requests" were the session's, in the question. She said go to that question, so the three pull requests stay drafts until she has read the days. PRs #6036, #6037 and #6042 were marked ready for a while on 2026-12-29. That went past what she had said yes to, and they were put back. That includes the code for the tables, which the stop rule had held back.
+
+**What it does not:** any merge, any deploy, making the tables, or switching anything on. She was told that nothing goes live until she has read the three days. The comparison with "one chat is one thread" still stands: if threads are no better on the real days, this is not worth having.
+
+Also in the plan she said "go" to, as a recommendation above that question and not in the question itself: a move with good words and a bad link is kept without the link, and the pronoun fault in the checker is fixed.
+
+### The pass rule for the three real days, written before the run
+
+Orion asked for this in their second review of PR #6036. It was written while the run was still waiting for its GPU seat, before any answer about a real day existed. The commit time shows when. The session chose the numbers, not Juniper. She can change them, but only before she opens the page.
+
+**The days:** 2026-12-03, 2026-12-14 and 2026-11-25. No day is swapped for another.
+
+**What she is asked,** for each day, before the key is opened: "Which one is more like the day you had?" She answers A, B or neither.
+
+**Threads pass when all three are true:**
+
+1. She picks the threads side on at least 2 of the 3 days. "Neither", "the same" and no answer count against threads.
+2. On each day that counts for threads, the keeper read the day: in `chat_threads_replay.py report`, at most 1 turn in 10 has the outcome `failed`. A pick on a day above that does not count.
+3. On each day that counts for threads, the other side had its stories too: `one_chat_one_thread.tellings_refused` is empty in the same report. If it is not, that side alone is asked again once, before the page is shown. If a story is still missing, a pick for threads on that day does not count, because it would win against an empty page.
+
+She can also stop it with a pass in hand: if she says a threads side tells her day wrongly in a way that would do harm, that is a no.
+
+**Anything else is "no better".** Then threads are not merged, and it goes back to her. There is no second reading with a changed prompt or an easier rule under the same name.
+
+**When a day is run again.** Only when the machinery broke, judged by counts and never by what the day says:
+
+- the run ended before both files of that day were written, or
+- more than 1 call in 10 of that day ended in `timeout` or `http_*`, or more than one model answered (`<day>.model.json`).
+
+Then the whole day is run again, both sides, with the same code (commit `8cabbcbc39`, branch `feat/conversation-threads`) and the same model. The broken files are moved to `real/interrupted/` and kept, and the report says that it happened. A day is replaced once. If it breaks again, that goes to Juniper. A bad answer from a working model is never a reason. Waiting for a seat, or giving it back and getting it again, is not a break. Neither is an embedding server that is away: older threads are then found by words only, which can only hurt threads. The report says how often (`meaning_server.not_answered`).
+
+**When she gets the page.** The run makes a page by itself at the end. It is not given to her until the counts above are checked. If anything was run again the page is made anew first. Once she has opened it, it is never made again, because each making draws A and B anew and her picks would no longer fit the key.
+
+**What this can not show.** Three days are few: someone who picked by coin would pass half the time. The page does not say which side is which, but a side with many threads looks different from a side with one or two, so she may well guess. The result is her judgment of three days, not a measurement.
+
 ## Current architecture
 
 Read from the code on 2026-12-24. "On" means the default in code. The running settings were not checked for this table.
@@ -140,7 +190,7 @@ The keeper runs after each saved turn. It is one model call.
 
 **The keeper writes one row for every turn it looks at,** in `chat_thread_keep`:
 
-- outcome: `kept`, `nothing` or `failed`. If the model gave moves and code dropped them all, that is `failed`
+- outcome: `kept`, `nothing`, `failed`, `waiting` (the GPU pool refused it) or `missed` (72 hours went by and nobody read it). If the model gave moves and code dropped them all, that is `failed`
 - what was dropped, and why
 - which open and older threads were left out because of the limits of 12 and 3
 - the model, the prompt version and the time it took
@@ -386,7 +436,7 @@ chat_thread_telling(                  -- append only
 
 chat_thread_keep(                     -- one row per turn looked at
   turn_id text PRIMARY KEY,
-  outcome text NOT NULL,              -- kept | nothing | failed
+  outcome text NOT NULL,              -- kept | nothing | failed | waiting | missed
   attempts int NOT NULL,
   dropped jsonb, left_out jsonb,
   model text, prompt_version text, latency_ms int, finished_at timestamptz NOT NULL)
@@ -410,7 +460,7 @@ chat_thread_night(                    -- one row per day looked back over
 - **Leak guard:** titles, quotes, reasons and tellings join `GUARD_MEMORY_SQL` in `orion/memory/mesh_edge.py`. The order matters: tables first, then the grant for every role that runs the guard, then the query. If the guard cannot read a table it refuses every outbound post. The guard skips text under 6 words, so a short title alone is not protected.
 - **Integration gate (Patch 3):** the night pass is a new durable workflow, so it needs an entry in `config/integration/organs.yaml`. It writes one experience to `temporal_self_event`, that Orion looked back over the day and how many threads were told, with no chat words in it. It reads `/temporal-self/now` before it starts.
 - **Read access for Orion:** a named-column grant, after the blind-list check.
-- **Settings:** `CHAT_THREADS_KEEP_ENABLED`, `CHAT_THREADS_BLOCK_ENABLED` and `CHAT_THREADS_NIGHT_ENABLED`, shipped on, in `.env_example`, local `.env` and compose together.
+- **Settings:** `CHAT_THREADS_KEEP_ENABLED`, `CHAT_THREADS_BLOCK_ENABLED` and `CHAT_THREADS_NIGHT_ENABLED`, shipped off (changed after Orion's first review of PR #6036: each goes on in its own step, with Juniper's yes), in `.env_example`, local `.env` and compose together.
 
 ## Build order
 
@@ -447,7 +497,7 @@ It is also compared with the simplest rule, "one chat is one thread". If it is n
 
 The report gives calls, seconds per turn, seconds per night, what was dropped, and how often the night pass disagreed with the keeper.
 
-**Stop rule.** If it fails, the prompt is fixed once, and one other model we already run is tried. If it still fails, no tables are made, and it goes back to Juniper. That is when the untangler might have to come first.
+**Stop rule.** (What came of it: "Decisions, 2026-12-29" above.) If it fails, the prompt is fixed once, and one other model we already run is tried. If it still fails, no tables are made, and it goes back to Juniper. That is when the untangler might have to come first.
 
 ### After it is live
 

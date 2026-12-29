@@ -160,6 +160,30 @@ def upstream_error_class(status: int) -> str:
     return "upstream_error"
 
 
+# The answers to these calls are made of a person's own chat words, so no part of one goes to the log.
+_PRIVATE_PURPOSES = frozenset({"chat_threads"})
+
+
+def _is_private(body: Any) -> bool:
+    return str((getattr(body, "options", None) or {}).get("purpose") or "").strip().lower() in _PRIVATE_PURPOSES
+
+
+def _without_reasoning(raw_data: Any) -> Any:
+    """A private answer without what the model thought first. Every hop after this one prints the start of the thinking, and nobody reads it."""
+    choices = raw_data.get("choices") if isinstance(raw_data, dict) else None
+    if not isinstance(choices, list):
+        return raw_data
+    keys = {"reasoning", "reasoning_content", "reasoning_text"}
+    kept = []
+    for choice in choices:
+        if isinstance(choice, dict):
+            choice = {k: v for k, v in choice.items() if k not in keys}
+            if isinstance(choice.get("message"), dict):
+                choice["message"] = {k: v for k, v in choice["message"].items() if k not in keys}
+        kept.append(choice)
+    return {**raw_data, "choices": kept}
+
+
 def _upstream_failure_result(
     *,
     backend_name: str,
@@ -172,6 +196,7 @@ def _upstream_failure_result(
     trace_id: Optional[str],
     error: Optional[str] = None,
     reason: Optional[str] = None,
+    private: bool = False,
 ) -> Dict[str, Any]:
     """An upstream that failed, as the gateway's standard failure reply: empty text, ``raw.error``
     naming the class, ``raw.details`` carrying the upstream's own (truncated) message.
@@ -184,6 +209,8 @@ def _upstream_failure_result(
     2026-10-02..06 the gpu2 worker 500'd 44/44 agent calls ("No user query found in messages")
     and callers recorded success with blank/error-text answers.
     """
+    if private:      # a server can quote what it could not read. The status and the class still say what went wrong
+        message = f"(private, {len(message)} characters)"
     if error is None:
         error = upstream_error_class(int(status or 0))
     if reason is None:
@@ -220,6 +247,7 @@ def _upstream_exception_result(
     served_by: Optional[str],
     spark_meta: Dict[str, Any],
     trace_id: Optional[str],
+    private: bool = False,
 ) -> Dict[str, Any]:
     """The request never got a usable answer (timeout, refused connection, broken transport,
     unparseable body): the same failure reply, classed the way telemetry already classed the old
@@ -239,7 +267,7 @@ def _upstream_exception_result(
     return _upstream_failure_result(
         backend_name=backend_name, url=url, status=None, message=message, route=route,
         served_by=served_by, spark_meta=spark_meta, trace_id=trace_id,
-        error=error, reason=type(exc).__name__,
+        error=error, reason=type(exc).__name__, private=private,
     )
 
 
@@ -314,6 +342,7 @@ def _upstream_http_failure(
     served_by: Optional[str],
     spark_meta: Dict[str, Any],
     trace_id: Optional[str],
+    private: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """None for a 2xx/3xx; otherwise the typed failure for a non-2xx upstream reply."""
     status = int(getattr(response, "status_code", 0) or 0)
@@ -321,7 +350,7 @@ def _upstream_http_failure(
         return None
     return _upstream_failure_result(
         backend_name=backend_name, url=url, status=status, message=_upstream_error_message(response),
-        route=route, served_by=served_by, spark_meta=spark_meta, trace_id=trace_id,
+        route=route, served_by=served_by, spark_meta=spark_meta, trace_id=trace_id, private=private,
     )
 
 
@@ -414,7 +443,7 @@ def _common_http_client(body: Optional[ChatBody] = None) -> httpx.Client:
 # 2. Helpers (Text Extraction, Profiles)
 # ─────────────────────────────────────────────
 
-def _extract_text_from_openai_response(data: Dict[str, Any]) -> str:
+def _extract_text_from_openai_response(data: Dict[str, Any], *, private: bool = False) -> str:
     """
     Generic extractor for OpenAI-compatible responses (vLLM & llama.cpp).
     """
@@ -437,7 +466,7 @@ def _extract_text_from_openai_response(data: Dict[str, Any]) -> str:
     except Exception:
         pass
 
-    logger.warning(f"[LLM-GW] Response format not understood: {str(data)[:200]}...")
+    logger.warning(f"[LLM-GW] Response format not understood: {'(private)' if private else str(data)[:200]}...")
     return ""
 
 
@@ -745,7 +774,7 @@ def _spark_ingest_for_body(body: ChatBody) -> Dict[str, Any]:
         return {}
 
 
-_SKIP_SPARK_CANDIDATE_PURPOSES = frozenset({"introspect", "classify"})
+_SKIP_SPARK_CANDIDATE_PURPOSES = frozenset({"introspect", "classify"}) | _PRIVATE_PURPOSES
 _INTROSPECT_SPARK_VERB = "introspect_spark"
 
 
@@ -1189,6 +1218,7 @@ def _execute_openai_chat(
     # 2. Prepare Payload
     url = f"{base_url.rstrip('/')}/v1/chat/completions"
     opts = body.options or {}
+    private = _is_private(body)
 
     structured_diag: Dict[str, Any] = {}
     if backend_name in OPENAI_COMPAT_BACKENDS:
@@ -1344,7 +1374,7 @@ def _execute_openai_chat(
 
                 failed = _upstream_http_failure(
                     r, backend_name=backend_name, url=url, route=route, served_by=served_by,
-                    spark_meta=spark_meta, trace_id=body.trace_id,
+                    spark_meta=spark_meta, trace_id=body.trace_id, private=private,
                 )
                 if failed is not None:
                     return _first_failure(failed, f"http_{r.status_code}")
@@ -1353,7 +1383,7 @@ def _execute_openai_chat(
                 if body_error is not None:
                     return _first_failure(_upstream_failure_result(
                         backend_name=backend_name, url=url, status=r.status_code, message=body_error,
-                        route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id,
+                        route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id, private=private,
                     ), "error_body")
                 if not strata_json:
                     # Lapilli holds an answer to its JSON format but cannot finish one that runs out of tokens. Cut or
@@ -1385,18 +1415,21 @@ def _execute_openai_chat(
                         logger.warning(
                             "[LLM-GW] strata_json_recovered corr=%s route=%s served_by=%s attempt=%s repaired=%s finish_reason=%s raw_len=%s key_count=%s keys=%s",
                             body.trace_id, route, served_by, attempt, verdict.repaired, finish, len(content),
-                            len(verdict.keys), strata_structured.format_keys_for_log(verdict.keys))
+                            len(verdict.keys), "(private)" if private else strata_structured.format_keys_for_log(verdict.keys))
                     raw_data = strata_structured.with_content(raw_data, verdict.text)
                     break
+                why = "the answer was refused (private)" if private else verdict.error      # a parser quotes the key it fell over
                 logger.warning(
                     "[LLM-GW] strata_json_rejected corr=%s route=%s served_by=%s attempt=%s finish_reason=%s raw_len=%s error=%r raw=%r",
-                    body.trace_id, route, served_by, attempt, finish, len(content), verdict.error,
-                    content[:strata_structured.RAW_LOG_CHARS])
+                    body.trace_id, route, served_by, attempt, finish, len(content), why,
+                    "(private)" if private else content[:strata_structured.RAW_LOG_CHARS])
                 # Same message Strata's own 502 carried, so every caller's handling is unchanged.
                 failure = json_failure or _upstream_failure_result(
-                    backend_name=backend_name, url=url, status=502, message=verdict.error,
+                    backend_name=backend_name, url=url, status=502, message=why,
                     route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id,
                 )
+                # The server works and the model did answer. A caller that counts tries needs to tell that from a server that is down.
+                failure["raw"]["details"]["answer_refused"] = "not_json" if verdict.retryable else "cut_off"
                 # Budget: retry only when the first call used at most half the read timeout, so the
                 # pair stays within 1.5x of what one call may take (the removed judge retry's ceiling).
                 spent = time.monotonic() - started
@@ -1409,6 +1442,8 @@ def _execute_openai_chat(
                     logger.warning("[LLM-GW] strata_json_retry_skipped corr=%s route=%s reason=budget spent_sec=%.1f",
                                    body.trace_id, route, spent)
                 return failure
+            if private:
+                raw_data = _without_reasoning(raw_data)
             raw_choices = raw_data.get("choices") if isinstance(raw_data, dict) else []
             raw_first = raw_choices[0] if isinstance(raw_choices, list) and raw_choices else {}
             raw_msg = raw_first.get("message") if isinstance(raw_first, dict) else {}
@@ -1439,7 +1474,7 @@ def _execute_openai_chat(
                 f"reasoning_fields={raw_reasoning_fields}",
                 flush=True,
             )
-            if _thought_debug_enabled():
+            if _thought_debug_enabled() and not private:
                 raw_reasoning = _extract_reasoning_from_openai_response(raw_data)
                 logger.info(
                     "THOUGHT_DEBUG_LLM stage=raw_response corr=%s model=%s keys=%s raw_reasoning_exists=%s raw_reasoning_len=%s raw_reasoning_snippet=%r raw_content_len=%s raw_content_snippet=%r",
@@ -1452,14 +1487,14 @@ def _execute_openai_chat(
                     _debug_len((raw_msg or {}).get("content") if isinstance(raw_msg, dict) else None),
                     _debug_snippet((raw_msg or {}).get("content") if isinstance(raw_msg, dict) else None),
                 )
-            text = _extract_text_from_openai_response(raw_data)
+            text = _extract_text_from_openai_response(raw_data, private=private)
             llm_uncertainty = None
             if return_logprobs and logprob_summary_enabled:
                 source_label = f"{backend_name}_openai_chat"
                 llm_uncertainty = extract_llm_uncertainty_from_openai_response(
                     raw_data, source=source_label
                 )
-            reasoning_content = _extract_reasoning_from_openai_response(raw_data)
+            reasoning_content = None if private else _extract_reasoning_from_openai_response(raw_data)
             raw_usage = raw_data.get("usage") if isinstance(raw_data.get("usage"), dict) else {}
             raw_choices = raw_data.get("choices") if isinstance(raw_data.get("choices"), list) else []
             first_choice = raw_choices[0] if raw_choices and isinstance(raw_choices[0], dict) else {}
@@ -1473,7 +1508,7 @@ def _execute_openai_chat(
                 completion_tokens,
                 finish_reason,
             )
-            if _thought_debug_enabled():
+            if _thought_debug_enabled() and not private:
                 _debug_think_capture(str(text or ""), "raw_provider_text")
                 logger.warning(
                     "think_debug label=pre_split structured_reasoning_exists=%s structured_reasoning_len=%s",
@@ -1482,7 +1517,9 @@ def _execute_openai_chat(
                 )
             think_blocks_found = "<think>" in str(text or "") and "</think>" in str(text or "")
             text, think_reasoning = _split_think_blocks(text)
-            if _thought_debug_enabled():
+            if private:
+                think_reasoning = ""
+            if _thought_debug_enabled() and not private:
                 logger.warning(
                     "think_debug label=post_split visible_len=%s extracted_think_len=%s extracted_think_snippet=%r",
                     _debug_len(text),
@@ -1490,7 +1527,7 @@ def _execute_openai_chat(
                     _debug_snippet(think_reasoning),
                 )
             structured_reasoning = reasoning_content
-            if _thought_debug_enabled():
+            if _thought_debug_enabled() and not private:
                 logger.info(
                     "THOUGHT_DEBUG_LLM stage=extracted corr=%s model=%s structured_reasoning_exists=%s structured_reasoning_len=%s inline_think_len=%s visible_len=%s think_blocks_found=%s structured_reasoning_snippet=%r inline_think_snippet=%r visible_snippet=%r",
                     getattr(body, "trace_id", None),
@@ -1596,15 +1633,15 @@ def _execute_openai_chat(
             _timeout_summary(_resolve_http_read_timeout_sec(body)),
         )
         return _upstream_exception_result(e, backend_name=backend_name, url=url, route=route,
-                                          served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id)
+                                          served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id, private=private)
     except Exception as e:
         cancelled = _gateway_cancelled_result(e, backend_name=backend_name, url=url, route=route,
                                              served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id)
         if cancelled is not None:
             return cancelled
-        logger.error(f"[LLM-GW] {backend_name} error: {e}", exc_info=True)
+        logger.error(f"[LLM-GW] {backend_name} error: {type(e).__name__ if private else e}", exc_info=not private)
         return _upstream_exception_result(e, backend_name=backend_name, url=url, route=route,
-                                          served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id)
+                                          served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id, private=private)
 
 
 # ─────────────────────────────────────────────

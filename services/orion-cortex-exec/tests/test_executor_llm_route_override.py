@@ -107,3 +107,11 @@ def test_finalize_judge_route_is_accepted_without_a_hold():
     # 2026-11-12: the 5b judge off a gpu2-seat hold sends ctx llm_route="judge" and no gpu_lease.
     # Rejected, it would fall back to the verb default `agent`, a class that lists the gpu2 seat.
     assert _resolve_llm_route_override({"llm_route": "judge", "llm_lane": "agent"}) == ("judge", "judge")
+
+
+def test_memory_distill_is_accepted_from_the_thread_keeper_only():
+    asked = {"options": {"llm_route": "memory_distill"}}
+    assert _resolve_llm_route_override(asked, "chat_thread_keep") == ("memory_distill", "memory_distill")
+    # durable-runs' living memory names it. It has been refused since it was written and runs on the default route: not changed here.
+    assert _resolve_llm_route_override(asked, "memory_use_reading_v1") == (None, "memory_distill")
+    assert _resolve_llm_route_override(asked) == (None, "memory_distill")

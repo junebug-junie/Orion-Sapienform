@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from orion.gpu_pool.config import load_pool_config
-from orion.llm.routes import CORTEX_OVERRIDE_SYSTEM_ROUTES, normalize_llm_route
+from orion.llm.routes import normalize_llm_route, override_routes_for
 
 from app import llm_backend as lb
 from app import pool_placement
@@ -31,8 +31,8 @@ def _live_gateway(monkeypatch):
     monkeypatch.setattr(lb.settings, "llm_route_default", "quick")
 
 
-def _plan(route: str, **options):
-    accepted = normalize_llm_route(route, allow_system=CORTEX_OVERRIDE_SYSTEM_ROUTES)  # cortex-exec's override
+def _plan(route: str, verb: str = "", **options):
+    accepted = normalize_llm_route(route, allow_system=override_routes_for(verb))  # cortex-exec's override
     return plan_llm_chat(ChatBody(route=accepted, messages=[ChatMessage(role="user", content="x")],
                                   options=options, trace_id="c"))
 
@@ -52,6 +52,14 @@ def test_the_understanding_grader_plans_on_its_own_class_at_system_priority():
         plan = _plan("understanding_judge", llm_lane=lane)
         assert plan.error is None and (plan.route, plan.work_class) == ("understanding_judge", "understanding_judge")
     assert CFG.routes["understanding_judge"].priority == "system" and CFG.classes["understanding_judge"].roles == ["agent", "chat"]
+
+
+def test_the_thread_keeper_reaches_only_the_card_with_the_model_that_passed_its_trial():
+    plan = _plan("memory_distill", verb="chat_thread_keep", llm_lane="agent")
+    assert plan.error is None and (plan.route, plan.work_class) == ("memory_distill", "memory_distill")
+    assert CFG.classes["memory_distill"].roles == ["agent"] and CFG.routes["memory_distill"].priority == "system"
+    # Why its verb names the lane: on lane background the same route is replaced by the smaller model's.
+    assert _plan("memory_distill", verb="chat_thread_keep", llm_lane="background").route == "metacog_background"
 
 
 def test_a_commission_plans_on_its_own_class_and_gets_what_metacog_gets():

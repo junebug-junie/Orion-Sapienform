@@ -347,6 +347,7 @@ services:
     - public.cabinet_ambient_spike
     - public.causal_geometry_snapshots
     - public.chat_history_log
+    - public.chat_thread_keep
     - public.chat_turn_path
     - public.closet_env_sample
     # read by temporal_self's name_told. orion/prime/intention_sources/turn_promise.py is reached too, and only Hub runs it.
@@ -453,6 +454,16 @@ services:
       at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
       why: the same reach. Only Hub reads the offered win, when it orders the carry.
     tables:
+    # The night pass writes the tellings and one row a night. The outage check keeps one row an outage. Neither runs yet.
+    - name: public.chat_thread_telling
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/threads/store.py
+    - name: public.chat_thread_night
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/memory/threads/store.py
+    - name: public.chat_thread_outage
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/memory/threads/store.py
     - name: public.act_links
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/act_links_sync.py
@@ -1116,6 +1127,11 @@ services:
     - public.causal_geometry_snapshots
     - public.chat_history_log
     - public.chat_stance_belief_log
+    - public.chat_thread
+    - public.chat_thread_keep
+    - public.chat_thread_move
+    - public.chat_thread_night
+    - public.chat_thread_telling
     - public.claude_tool_call_log
     - public.closet_env_sample
     - public.cockpit_turn_sighting
@@ -1754,8 +1770,35 @@ services:
     dsn_from_root_env: false
     # confirmation_loop reads Hub's attention_loop_outcome. SELECT only.
     # grammar_events: orion/memory/consolidation_grammar.py. episode_distill_run: orion/memory/episode/report.py (issue #5152).
-    reads: [public.attention_loop_outcome, public.chat_history_log, public.episode_distill_run, public.episode_memory_referent, public.grammar_events, public.referent_alias]
+    reads: [public.attention_loop_outcome, public.chat_history_log, public.chat_thread_telling, public.chat_turn_path, public.episode_distill_run, public.episode_memory_referent, public.grammar_events, public.referent_alias]
     tables:
+    # Conversation threads. Moves and tellings are only ever added: nobody gets UPDATE or DELETE. The keeper writes, orion-sql-writer
+    # saves what Orion corrects with the dig, and the night pass in orion-durable-runs adds what the keeper missed.
+    - name: public.chat_thread
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/threads/store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/threads/store.py
+      - service: orion-durable-runs
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/threads/store.py
+    - name: public.chat_thread_move
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/threads/store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/threads/store.py
+      - service: orion-durable-runs
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/threads/store.py
+    - name: public.chat_thread_keep
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/memory/threads/store.py
     - name: public.memory_consolidation_windows
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-memory-consolidation/app/window_state.py
@@ -2790,6 +2833,11 @@ services:
     superuser_dsn: false
     reads:
     - public.chat_history_log
+    - public.chat_thread
+    - public.chat_thread_keep
+    - public.chat_thread_move
+    - public.chat_thread_night
+    - public.chat_thread_telling
     - public.chat_turn_path
     - public.curiosity_finding_register
     - public.curiosity_focus_request

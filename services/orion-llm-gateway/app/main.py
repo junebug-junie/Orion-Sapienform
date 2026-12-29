@@ -30,6 +30,7 @@ from .ctx_overflow import CONTEXT_OVERFLOW_ERROR
 from .llm_backend import (
     ChatDispatchPlan,
     RouteTarget,
+    _is_private,
     plan_llm_chat,
     resolve_caller_budget_sec,
     run_llm_chat,
@@ -676,7 +677,7 @@ async def handle_chat(env: BaseEnvelope) -> BaseEnvelope:
     if isinstance(llm_uncertainty, dict):
         meta["llm_uncertainty"] = llm_uncertainty
     meta = {k: v for k, v in meta.items() if v is not None}
-    if _thought_debug_enabled():
+    if _thought_debug_enabled() and not _is_private(body):
         logger.info(
             "THOUGHT_DEBUG_LLM stage=handle_chat_result corr=%s model=%s reasoning_exists=%s reasoning_len=%s content_len=%s reasoning_snippet=%r content_snippet=%r",
             typed_req.correlation_id,
@@ -735,7 +736,7 @@ async def handle_chat(env: BaseEnvelope) -> BaseEnvelope:
         f"corr={typed_req.correlation_id} keys={resp_keys}",
         flush=True,
     )
-    if bus_handle and text:
+    if bus_handle and text and not _is_private(body):      # or the vector store would hold a copy that nothing guards
         doc_id = str(typed_req.correlation_id or env.id)
         try:
             asyncio.create_task(

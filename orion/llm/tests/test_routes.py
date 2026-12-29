@@ -170,3 +170,13 @@ def test_quick_embodied_is_system_only_but_cortex_may_override_with_it():
     assert normalize_llm_route("metacog_perception", allow_system=CORTEX_OVERRIDE_SYSTEM_ROUTES) == "metacog_perception"
     for route in SYSTEM_LLM_ROUTES - CORTEX_OVERRIDE_SYSTEM_ROUTES:
         assert normalize_llm_route(route, allow_system=CORTEX_OVERRIDE_SYSTEM_ROUTES) is None
+
+
+def test_memory_distill_is_open_to_the_thread_keeper_and_to_no_other_verb():
+    """It asks for gpu1 at system priority. Living memory names it too and has always been refused; opening it to every verb would move
+    that work to another model without anybody deciding it."""
+    from orion.llm.routes import CORTEX_OVERRIDE_SYSTEM_ROUTES, override_routes_for
+
+    assert override_routes_for("chat_thread_keep") == CORTEX_OVERRIDE_SYSTEM_ROUTES | {"memory_distill"}
+    for verb in ("memory_use_reading_v1", "chat_general", "", None):
+        assert override_routes_for(verb) == CORTEX_OVERRIDE_SYSTEM_ROUTES

@@ -16,6 +16,8 @@ from app.settings import settings
 from app.concept_relation_readiness import READINESS_STATUS, check_concept_relation_readiness, run_readiness_loop
 from app.confirmation_loop import LOOP_OUTCOME_KIND, handle_loop_outcome, run_confirmation_loop
 from app.episode_shadow import EpisodeShadowStore
+from app.chat_threads import STATUS as CHAT_THREADS_STATUS
+from app.chat_threads import ChatThreadKeeper, start_keeper
 from app.window_state import WindowStore
 from app.worker import ConsolidationSuggestRunner, handle_memory_turn_persisted
 
@@ -31,6 +33,15 @@ _report_task: Optional[asyncio.Task] = None
 _referent_task: Optional[asyncio.Task] = None
 _confirmation_task: Optional[asyncio.Task] = None
 _readiness_task: Optional[asyncio.Task] = None
+_thread_keeper: Optional[ChatThreadKeeper] = None
+_thread_keeper_task: Optional[asyncio.Task] = None
+
+
+def wake_thread_keeper(env: BaseEnvelope, keeper: Optional[ChatThreadKeeper]) -> None:
+    """The threads do not depend on the consolidation switch."""
+    turn_id = env.payload.get("correlation_id") if isinstance(env.payload, dict) else None
+    if keeper is not None and env.kind == "memory.turn.persisted.v1" and turn_id:
+        keeper.wake(str(turn_id))
 
 
 def _cfg() -> ChassisConfig:
@@ -51,6 +62,7 @@ async def lifespan(app: FastAPI):
     global _referent_task
     global _confirmation_task
     global _readiness_task
+    global _thread_keeper, _thread_keeper_task
 
     from orion.postgres.dsn import require_nonempty, with_application_name
 
@@ -93,6 +105,7 @@ async def lifespan(app: FastAPI):
             except Exception:  # noqa: BLE001 -- the ticker's table catch-up retries it
                 logger.exception("memory_confirmation_bus_apply_failed")
             return
+        wake_thread_keeper(env, _thread_keeper)
         if not settings.MEMORY_CONSOLIDATION_ENABLED:
             return
         if env.kind != "memory.turn.persisted.v1":
@@ -107,6 +120,8 @@ async def lifespan(app: FastAPI):
             suggest_runner=suggest_runner,
             episode_store=episode_store,
         )
+
+    _thread_keeper = start_keeper(dsn=dsn, bus=bus_client, settings=settings)
 
     if settings.ORION_BUS_ENABLED:
         bus_hunter = Hunter(
@@ -144,10 +159,17 @@ async def lifespan(app: FastAPI):
     if pg_pool is not None and settings.MEMORY_CONFIRMATION_LOOP_ENABLED:
         _confirmation_task = asyncio.create_task(run_confirmation_loop(pg_pool, settings))
 
+    keeper_stop = asyncio.Event()
+    if _thread_keeper is not None:
+        _thread_keeper_task = asyncio.create_task(_thread_keeper.run_forever(keeper_stop))
+
     app.state.pg_pool = pg_pool
     app.state.bus_hunter = bus_hunter
     yield
 
+    keeper_stop.set()
+    if _thread_keeper_task is not None:
+        _thread_keeper_task.cancel()
     if _retry_task is not None:
         _retry_task.cancel()
     if _classify_retry_task is not None:
@@ -192,5 +214,6 @@ async def health() -> dict:
         "referent_projector": _referent_status(),
         "confirmation_loop_enabled": settings.MEMORY_CONFIRMATION_LOOP_ENABLED,
         "concept_relation": dict(READINESS_STATUS),
-        "degraded": READINESS_STATUS.get("status") == "degraded",
+        "chat_threads": dict(CHAT_THREADS_STATUS),
+        "degraded": READINESS_STATUS.get("status") == "degraded" or CHAT_THREADS_STATUS["state"] == "broken",
     }

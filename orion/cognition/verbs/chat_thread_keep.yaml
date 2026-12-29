@@ -1,0 +1,44 @@
+name: chat_thread_keep
+label: Keep a chat turn's threads
+description: >
+  One call for each saved turn of Juniper's chat: which threads it touched, and what it did to each. The whole prompt is
+  the caller's user message (options.caller_messages_verbatim, built by orion/memory/threads/keeper.py). No recall and no
+  identity block. The caller names route memory_distill on lane agent, because that seat always holds the model that
+  did best in the trial. The background lane would send the call to a smaller model that failed it.
+  Called only by services/orion-memory-consolidation/app/chat_threads.py.
+
+category: ExecutiveControl
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 30000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: chat_thread_keep_verbatim.j2
+
+plan:
+  - name: llm_chat_thread_keep
+    description: One completion. The message comes from the caller.
+    order: 0
+    prompt_template: chat_thread_keep_verbatim.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+physiology:
+  tier: 2
+  family: memory.threads
+  lanes: [agent]
+  deferrable_window_s: 21600

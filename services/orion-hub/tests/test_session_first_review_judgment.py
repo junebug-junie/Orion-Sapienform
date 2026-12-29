@@ -400,7 +400,7 @@ def test_the_public_line_about_an_unposted_review_gives_only_the_short_reason(ke
     body = core.pr_comment_body(thread_id="abc", questions="1. Why 8?", review_number=2, gap_lines=[core.unposted_review_line(1, receipt)])
     assert "(mesh_edge_unavailable). It is on the session thread." in body and "took back" not in body and "key" not in body
     first = {"speaker": "orion", "pr_comment_url": None, "meta": {"review_number": 1, "public_receipt": receipt}}
-    assert "have no key" in core.unposted_first_review_note([first])
+    assert "have no key" in core.unposted_review_note([first])
 
 
 def test_no_questions_plus_a_closing_sentence_is_posted():

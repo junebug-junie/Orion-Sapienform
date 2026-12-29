@@ -126,18 +126,21 @@ def card_free(role: str) -> bool:
         return True
     with urllib.request.urlopen(POOL, timeout=10) as r:
         leases = json.load(r)["leases"]
-    return not any(x["status"] == "granted" and x["role"] == role for x in leases) and not any(
-        x["status"] == "queued" and x["work_class"] in ("chat", "harness", "judge") for x in leases)
+    # Background work may borrow the card for an hour. The pool lets the owner's short call in between two of its calls
+    # (config/gpu_pool.yaml, H7), so only a call that runs now, or a live chat turn, is in the way.
+    return not any(x["status"] == "granted" and x["role"] == role and (
+        x["kind"] != "hold" or not x["holder"].startswith("durable-runs:") or x["holder"].startswith("durable-runs:chat")) for x in leases) and not any(
+        x["status"] == "queued" and x["work_class"] in ("chat", "harness") for x in leases)
 
 
 def wait_for(role: str, limit: float = 1800) -> None:
-    """A live turn goes first. Two free looks, 2 s apart, so a turn between two of its own calls is not cut into."""
+    """A live turn goes first. Two free looks in a row, so a call that is just being placed is not cut into."""
     t0, free = time.monotonic(), 0
     while free < 2:
         free = free + 1 if card_free(role) else 0
         if time.monotonic() - t0 > limit:
             raise SystemExit(f"{role} stayed busy for {limit:.0f} s: stopped")
-        time.sleep(2 if free else 4)
+        time.sleep(0.5 if free else 1)
 
 
 def ask(route: str, prompt: str, *, max_tokens: int, temperature: float, role: str, extra: dict | None = None) -> dict[str, Any]:

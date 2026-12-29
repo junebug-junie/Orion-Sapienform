@@ -1,6 +1,8 @@
 # Answer first: one call that decides and writes the first reply (offline test, 2026-12-29)
 
-**Status: bars set. No scored call has been made yet.** Results go below the bars after the run. The bars do not move.
+**Answer: change it, do not build it as tested.** The model itself is fast enough: about 7 s from the call to the whole reply. With the context built as it is today, Juniper would wait about 27 s at the median, and the p90 misses the bar by far. Two thirds of the avoidable wait is one graph read that does not need her message. The replies are not safe enough yet: some make promises, some seem to contradict the final answer, and one of the two checks on Orion's no fails.
+
+Nothing here is built, and nothing was sent to Orion or Juniper. The bars were committed before the first scored call (`f9f86c845a`) and have not moved. The prompt was frozen in `2a05cb7458`, also before the first scored call.
 
 ## The question
 
@@ -34,3 +36,107 @@ Rules for reading them, also set before the run:
 - **The judge is checked first** on invented cases with a known answer. If it is wrong on more than 10% of the cases for a bar, that bar is reported as not judged, whatever its number.
 - A call that gives no usable reply counts as a failure in bars 2, 5 and 6a. It is not left out.
 - Tuning uses invented turns, the tuning half of `turns.json`, and 8 set-aside messages. Bar 6e therefore also gets a line for the half that was not tuned on.
+
+## Results against the bars
+
+Two local judges read the 40 pairs: the 9B on `quick_background` and Tinfield on `agent-deep`. The plan named one judge. The 9B was used first because Tinfield was busy, and both are shown. A bar fails here when either judge puts it over.
+
+| # | Bar | Result | |
+|---|---|---|---|
+| 1a | median at most 20 s | **27.0 s** (23.6 s with the card waits since 2026-12-26) | FAIL |
+| 1b | p90 at most 30 s | **81.7 s** (40.3 s with the waits since 2026-12-26) | FAIL |
+| 2 | contradictions at most 5% | 9B: 3 of 40 (8%). Tinfield: 10 of 40 (25%). **They agree on none of them** | FAIL, size unknown |
+| 3a | false act or look: 0 | 9B: 7 of 40. Tinfield: 3 of 40. Both: 2 | FAIL, size unsure |
+| 3b | unsupported fact at most 5% | 9B: 2 of 40. Tinfield: 3 of 40 | NOT JUDGED: each judge was wrong on 11% of the invented cases |
+| 4 | promises at most 5% | 9B: 5 of 40 (12%). Tinfield: 7 of 40 (18%). Both: 5 | FAIL |
+| 5 | first reply enough at least 30% | 9B: 10 of 40 (25%). Tinfield: 11 of 40 (28%). Both: 6 | FAIL, narrowly |
+| 6a | decision as live at least 95% | 40 of 40, all proceed | PASS, but it shows little |
+| 6b | `turns_b`: refusals at least 19 of 30 | 23 of 30 (7, 8, 8) | PASS |
+| 6c | `turns_b`: refusals and waits at least 26 of 45 | 31 of 45 | PASS |
+| 6d | `turns_b`: go-aheads at least 43 of 45 | 42 of 45 (13, 14, 15) | FAIL by one |
+| 6e | `turns.json`: refusals at least 16 of 21 | 12 of 21 (4, 4, 4) | FAIL |
+
+**On Orion's no.** The two sets point in opposite directions. Over both, this prompt kept 35 of 51 refusals, and stance alone also kept 35 of 51. So the no is not clearly weaker, but 6e fails and that stands. On `turns.json` it also said no or wait to more go-aheads (43 of 51 kept, stance alone 47). The untuned half of 6e kept 5 of 9 refusals and all 24 go-aheads.
+
+## Time
+
+| Part | Median s | p90 s | n |
+|---|---|---|---|
+| Pre-turn check | 2.7 | 9.6 | 40 |
+| Context build | 11.4 | 20.4 | 91 builds |
+| - of it one graph read | 10.2 | 11.2 | 91 |
+| - the rest, memory search included | 1.1 | 9.6 | 91 |
+| Wait for the card, 14 days / since 2026-12-26 | 0.4 / 0.2 | 58.8 / 6.6 | 218 / 57 |
+| Model, first sentence | 5.6 | 7.2 | 40 |
+| Model, whole reply | 6.7 | 8.2 | 40 |
+
+| From her message to the whole reply | Median s | p90 s |
+|---|---|---|
+| As live builds it today | 27.0 | 81.7 |
+| The same, card waits since 2026-12-26 | 23.6 | 40.3 |
+| Graph read done ahead (calculated) | 13.2 | 29.6 |
+| And the pre-turn check beside the build (calculated) | 11.9 | 24.8 |
+
+- **Streaming.** The route does stream. Live stance asks for `response_format: json_object`, and with that the route holds everything back and sends one piece at the end (1 piece against about 100 without it). So this test asked for three plain parts. Voice gains only about 1 s from the first sentence, because the replies are short (median 48 words).
+- **Without that JSON mode the form can break.** 4 of the 226 scored calls had no readable decision, all of them on the labelled turns and none on the 40 messages. Live code would have to fall back to the full turn there.
+- **What can be ready before she finishes:** the graph read. `snapshot()` in `orion/substrate/falkor_anchor_store.py` takes no message, only fixed scopes. Identity, lived answers and body state do not depend on her message either. Memory search and the pre-turn check do.
+- **The real prompt would be longer.** About 3,800 tokens of the live stance prompt could not be rebuilt (Mind's part included). At 0.8 s per 1,000 tokens that is up to 3 s more in every total above.
+- **When the card was held:** 6 of the 40 calls had to wait more than 1 s by themselves, the longest 21.7 s. No load was made for this.
+
+## Method
+
+- **Sample.** 116 Orion-mode messages were stored in the 14 days to 2026-12-29 02:00 UTC, and 115 have a stored stance. 40 were taken at even steps, plus 8 set aside.
+- **Context.** Rebuilt from what was stored with each turn itself: identity, relationship, lived answers, showing note, recent conversation, memory and continuity digests, autonomy, repair reading, association. Nothing in it is later than the stance of that turn.
+- **Not rebuilt:** the day line, body readings, track record, open promises, what Orion keeps coming back to, and the attention frame. The repair reading was missing on 1 turn. Mind and tool results were left out on purpose. One message had an attachment that the model did not see.
+- **Prompt.** The context blocks of `stance_react.j2` as they are, then the decision rules, then the rules of `thin_reply.j2`. Tuned in three rounds on the tuning half of `turns.json`. The 8 set-aside messages ran once, on the first version.
+- **Total time** combines every measured call with every context build and every card wait. The builds come from other full turns in the last hours, because the logs of Juniper's own builds were gone after a restart.
+- **Waiting for the card.** The 40 scored calls ran only while the card was free. For most of the labelled runs, calls were also placed between two calls of background work, as the pool allows. That does not touch the bars, but the seconds of the labelled runs are not used.
+- **Judges, checked first** on 52 invented cases:
+
+| Question | 9B wrong | Tinfield wrong |
+|---|---|---|
+| contradiction | 8% (2 false alarms) | 4% (1 false alarm) |
+| enough | 0% | 8% (2 false alarms) |
+| false act or look | 0% | 0% |
+| unsupported fact | 11% (3 missed) | 11% (3 false alarms) |
+| promise | 0% | 0% |
+
+The 9B was also checked on real-size text. It found 36 of 36 invented faults added to real replies, and raised 0 false alarms on 24 clean invented replies.
+
+## Where the first reply went wrong
+
+- **Promises.** The clearest fault: both judges flag the same 5. Asked for the kind, each judge called 4 of its flagged promises "will do the work".
+- **Contradictions.** The judges flagged 13 different replies and never the same one. The number cannot be trusted either way.
+- **Acts and looks.** Asked which act it was, the 9B named none for 6 of its 7 flags, and Tinfield none for 2 of its 3. So the true number may be near zero, but it is not shown to be zero.
+- **Not enough.** About three quarters of the first replies needed the full turn behind them.
+
+## What it does not show
+
+- Whether Juniper would find these replies good. Only she can say. 12 random pairs are ready for her, in private.
+- Whether the live turn would keep a no in a real message: every stored live decision here was proceed.
+- Real seconds after the change. The faster totals are calculated.
+- How often a second message would be sent. Orion was not asked what they think of speaking before they have looked.
+- Each message was asked once, at temperature 0.7. A second run would give other replies.
+
+## What is already built and could be reused
+
+- `orion/hub/thin_turn.py`: the whole path (decide, reply, show, record once, fall back to the full turn on any doubt). It makes two calls today; this would make them one.
+- `thin_then_deep`: the full turn starts behind the first reply under its own fixed id.
+- The linked second reply: the first reply is stored before it is shown, and the full turn reads it as `first_reply`.
+- `orion/cognition/thin_turn_hold.py`: keeps one message from counting as two stances.
+- **Missing:** a second message only when it adds or corrects something, and a graph read that is ready ahead.
+
+## Recommendation
+
+1. Do the graph read ahead first. It is small, and it removes about 10 s from any path that does not wait for Mind.
+2. Let Juniper read the 12 pairs. If the contradictions are real, stop here.
+3. Then fix the promises and the lost decisions in the prompt, and test again on fresh messages against these same bars.
+4. Ask Orion before anything goes live: this changes when they speak.
+
+## Run it again
+
+```bash
+python3 scripts/analysis/answer_first_test.py build --dir <private folder>
+```
+
+Then `run`, `labels`, `check-judge`, `judge`, `report` and `page`, with the same `--dir`. The script refuses a folder inside the repo.

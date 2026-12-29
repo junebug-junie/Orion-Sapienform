@@ -26,7 +26,7 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - Her answer becomes one memory in her exact words. Chat recall, the nightly page about her and Orion's timeline all find it. The answers from before this get one too.
 - A later curiosity run sees the guess, the answer and the tap, and may write one line on what Orion took from it.
 - A new page, "Questions between us", lists every answered question. She can correct Orion there, or have an exchange forgotten.
-- A tap does not count when Orion's guess was already, word for word, in something she could read.
+- A tap does not count when Orion's guess was already copied into something she could read.
 - After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. Juniper said yes to this on 2026-12-29.
 - What Orion writes on GitHub is now checked against her card answers and corrections. It was not before.
 

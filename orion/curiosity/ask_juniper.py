@@ -46,6 +46,7 @@ class AskForJuniper:
     guess: str = ""  # what the run thinks she will say; "" = none, or not in the agreed form
     because: str = ""
     rests_on: str = ""
+    written_ms: Optional[int] = None    # when the run wrote it down, by its own note: which model that was hangs on it
 
 
 # The extra ``SET`` lines of a reverie run's :TurnOutcome. Copied unchanged they ask nothing.
@@ -131,7 +132,14 @@ def parse_ask(row: Optional[Mapping[str, Any]]) -> AskForJuniper:
                          known_by=known_by if known_by in KNOWN_BY else None,
                          guess=clean_guess(row.get("ask_guess")),
                          because=_text(row.get("ask_guess_because"), DETAIL_MAX_CHARS),
-                         rests_on=_text(row.get("ask_guess_rests_on"), TOOK_MAX_CHARS))
+                         rests_on=_text(row.get("ask_guess_rests_on"), TOOK_MAX_CHARS), written_ms=_written_ms(row.get("written_at")))
+
+
+def _written_ms(value: Any) -> Optional[int]:
+    from orion.curiosity.worldview import _stamp_ms
+
+    ms = _stamp_ms(value)
+    return ms if ms is not None and 0 < ms < 4_000_000_000_000 else None    # Orion writes it by hand: a wrong one is no time at all
 
 
 def clean_guess(value: Any) -> str:

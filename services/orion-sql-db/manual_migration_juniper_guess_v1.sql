@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
     guess text,
     because text,
     rests_on text,
-    made_at timestamptz,
+    written_at timestamptz,       -- when the run wrote it, by its own note
+    made_at timestamptz,          -- when the card was made
     guess_route text,
     guess_model text,             -- the weights the run's own record names; empty = not certain which model made the guess
     stranger_guess text,
@@ -27,7 +28,7 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
     picked_at timestamptz,
     -- Had Orion's guess been in something she could read before her tap? Copied words only. Set when she taps one of the two.
     seen_before_tap text CHECK (seen_before_tap IN ('yes', 'no', 'not_checked')),
-    tap_removed boolean NOT NULL DEFAULT false,   -- "Forget this" took a tap away with the rest. Not which one.
+    tap_removed boolean NOT NULL DEFAULT false,   -- "Forget this" took a tap on one of the two away with the rest. Not which one.
     took text,
     took_voice text NOT NULL DEFAULT 'orion_thought' CHECK (took_voice = 'orion_thought'),
     took_run_id text,

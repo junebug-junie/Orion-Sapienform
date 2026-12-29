@@ -44,6 +44,9 @@ on:
       - "services/orion-hub/scripts/juniper_guess*.py"
       - "services/orion-hub/tests/test_juniper_*_pg.py"
       - "orion/curiosity/ask_juniper.py"
+      - "orion/curiosity/guess_seen.py"
+      - "orion/curiosity/tests/test_guess_seen.py"
+      - "orion/living_memory/sql.py"
       - "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
       - "services/orion-thought/app/store.py"
       - "services/orion-thought/app/reverie_dice.py"
@@ -105,6 +108,9 @@ on:
       - "services/orion-hub/scripts/juniper_guess*.py"
       - "services/orion-hub/tests/test_juniper_*_pg.py"
       - "orion/curiosity/ask_juniper.py"
+      - "orion/curiosity/guess_seen.py"
+      - "orion/curiosity/tests/test_guess_seen.py"
+      - "orion/living_memory/sql.py"
       - "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
       - "services/orion-thought/app/store.py"
       - "services/orion-thought/app/reverie_dice.py"
@@ -216,6 +222,8 @@ jobs:
             orion/memory/events/tests \
             orion/memory/tests/test_mesh_edge_card_words.py \
             orion/curiosity/tests/test_focus_lifecycle.py \
+            orion/curiosity/tests/test_guess_seen.py \
+            orion/curiosity/tests/test_juniper_guess.py \
             services/orion-memory-consolidation/tests \
             services/orion-memory-consolidation/evals \
             | tee pytest.out

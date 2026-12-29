@@ -53,7 +53,7 @@
     if (detail === "correction_empty") return "Write the correction first.";
     if (status === 422) return "That is too long (" + MAX_CORRECTION + " characters at most).";
     if (status === 404) return "That question no longer exists.";
-    if (status === 503) return "Can't reach the question store right now.";
+    if (status === 503) return "Can't reach the question store right now. Nothing was changed.";
     return "Something went wrong. Nothing was changed.";
   }
 
@@ -143,7 +143,7 @@
     async function act(what, body) {
       if (busy) return;
       busy = true;
-      error.textContent = "";
+      error.textContent = "One moment.";    // a tap is checked before it is answered: up to a few seconds
       const got = await post(fetchFn, id, what, body);
       busy = false;
       if (got.ok) {

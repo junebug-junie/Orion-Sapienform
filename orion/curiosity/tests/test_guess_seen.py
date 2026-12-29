@@ -17,6 +17,13 @@ LONG = "You'll say you keep the red kettle because it whistles like your old tra
     ("You'll say warm milk with honey.", "Warm milk, with HONEY: I keep coming back to that."),
     (LONG, "Note 3: the red kettle because it whistles. That is all."),
     (LONG, "Between us, I expect the red kettle."),
+    ("You'll say it was just for me.", "You'll say it was just for me."),
+    ("You'll say you do not think about it at all.", "ask_guess: You'll say you do not think about it at all."),
+    ("You'll say the blue one.", "My guess? The blue one."),
+    ("You'll say the blue one.", "**My guess:**\n\n- the blue one"),
+    ("You'll say the blue one.", "I think Juniper will pick the blue one."),
+    ("You'll say the blue one.", "I bet she picks the blue one."),
+    ("You'll say the blue one.", "My prediction is the blue one."),
 ])
 def test_copied_words_are_found(guess, text):
     assert guess_was_shown(guess, CARD, ["Nothing here.", text]) is True

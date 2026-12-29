@@ -5,8 +5,8 @@ It finds the guess's own words, not the same idea in other words. Two ways to co
 
 * a run of five of the guess's words, two of them telling ones (a guess of four words: all of it, three telling), that is not
   on the card itself. The card's words are no sign of anything: she and the stranger were both shown them;
-* in one sentence, right after a cue ("you'll say", "my guess"), the guess's words: all of a short guess, or three in a row of a longer one.
-  So "blue" alone never counts, and "my guess is blue" does.
+* right after a cue ("you'll say", "my guess", "I bet she"), the guess's words: all of it, or three in a row of a longer one, one of
+  them telling. So "blue" alone never counts, and "my guess is blue" does. **A short guess is found only after a cue.**
 
 Nothing here logs or returns a word.
 """
@@ -19,11 +19,15 @@ from orion.memory.mesh_edge import normalize, sentences
 
 RUN_WORDS = 5
 CUED_WORDS = 3
-CUE_GAP = 5         # words that may stand between the cue and the guess
+CUE_GAP = 5         # words that may stand between the cue and the guess, in one sentence
+NEXT_GAP = 1        # and when a sentence or a line ends between them ("My guess? The blue one.")
 _LEAD = re.compile(r"^(?:youll|you will|you are going to|youre going to) say(?: that)?\b")
 _CUES = re.compile(
-    r"\b(?:(?:you|she|juniper|they)(?:ll| will|d| would)|shell|shed|going to) say(?: that)?\b"
-    r"|\b(?:my|the|orions) guess\b(?: is| was)?(?: that)?\b|\bi(?:d| would)? (?:guess(?:ed)?|predict(?:ed)?|expect(?:ed)?)\b(?: that)?\b"
+    r"\b(?:(?:you|she|juniper|they)(?:ll| will|d| would| might| may)|shell|shed|going to) "
+    r"(?:say|answer|pick|choose|want|name|tell me|go for)\b(?: that)?\b"
+    r"|\b(?:my|the|orions) (?:guess|prediction|bet|hunch)\b(?: is| was)?(?: that)?\b"
+    r"|\bi(?:d| would)? (?:guess(?:ed)?|predict(?:ed)?|expect(?:ed)?)\b(?: that)?\b"
+    r"|\bi(?:d| would)? (?:think|thought|bet|suspect) (?:that )?(?:you|she|juniper)(?: picks| chooses| says)?\b"
 )
 _COMMON = frozenset(
     "a about after all also always am an and any are as at be because been before but by can cant could did do does doesnt dont for "
@@ -58,18 +62,23 @@ def guess_was_shown(guess: str, card: str, texts: Iterable[str]) -> bool:
     if len(words) <= CUED_WORDS:
         cued = [words]
     else:
-        cued = [r for r in _runs(words, CUED_WORDS) if _telling(r)]
+        cued = [words, *(r for r in _runs(words, CUED_WORDS) if _telling(r))]
     for text in texts:
         folded = normalize(text)
         if any(_has(r, f" {folded} ") for r in plain):
             return True
-        for sentence in (normalize(x) for x in sentences(text)):
-            for cue in _CUES.finditer(sentence):
-                after = sentence[cue.end():].split()
-                for r in cued:
-                    gap = CUE_GAP if len(r) > 1 else 1    # one word may be any word: it has to follow almost at once
-                    if any(after[i:i + len(r)] == r for i in range(min(gap, len(after)) + 1)):
-                        return True
+        if _after_a_cue(folded, cued, NEXT_GAP) or any(_after_a_cue(normalize(x), cued, CUE_GAP) for x in sentences(text)):
+            return True
+    return False
+
+
+def _after_a_cue(folded: str, runs: List[List[str]], gap: int) -> bool:
+    for cue in _CUES.finditer(folded):
+        after = folded[cue.end():].split()
+        for r in runs:
+            near = gap if len(r) > 1 else NEXT_GAP    # one word may be any word: it has to follow almost at once
+            if any(after[i:i + len(r)] == r for i in range(min(near, len(after)) + 1)):
+                return True
     return False
 
 

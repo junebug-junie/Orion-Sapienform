@@ -82,7 +82,7 @@ Each has a default. Silence keeps the design waiting; it is not a yes.
 
 ## Proposed schema / API changes
 
-- New table `juniper_guess`, one row per card: `ask_id`, `guess`, `because`, `rests_on`, `made_at`, `guess_route`, `guess_model`, `stranger_guess`, `stranger_route`, `stranger_model`, `stranger_missing_reason`, `left_is`, `pick`, `picked_at`, `seen_before_tap`, `tap_removed`, `took`, `took_run_id`, `correction`, `forgotten_at`.
+- New table `juniper_guess`, one row per card: `ask_id`, `guess`, `because`, `rests_on`, `written_at`, `made_at`, `guess_route`, `guess_model`, `stranger_guess`, `stranger_route`, `stranger_model`, `stranger_missing_reason`, `left_is`, `pick`, `picked_at`, `seen_before_tap`, `tap_removed`, `took`, `took_run_id`, `correction`, `forgotten_at`.
 - Four optional fields on `:TurnOutcome`: `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, and `ask_took` with the card's id.
 - `episode_memory`: no change. New rows use purpose `about_juniper`, voice `juniper_said`, channel `juniper_card`, evidence kind `orion_ask`. The id is made from the card's id, so a repeat writes nothing twice.
 - `GET /api/asks`: `has_guess` only. `POST /api/asks/{id}/answer` returns the two guesses without names. New: `POST /api/asks/{id}/closer`, `GET /api/asks/between-us`, `POST /api/asks/{id}/forget`, `POST /api/asks/{id}/correct`.
@@ -151,7 +151,7 @@ The trial judges the questions reveries write. A guess is made later, inside the
 - A mark is SHA-256 over a random 32-byte key and the SHA-256 of the run. Postgres draws the key itself at the first Forget. No one sets it, and it is never sent out of the database.
 - Beside a mark stands only how many words its run has. No card id, date, question or topic. Only the filter reads them. A database admin could still match a mark to its card by Postgres's internal transaction number, until one of the rows is rewritten.
 - The filter's load reads whether there are marks and how long their runs are, with the same time limits, and holds the write if that read fails. The marks themselves are not loaded. **This differs from the request to load them:** loaded marks are useless without the key, and Orion's login would then be able to read the key. So each check sends the digests of the outgoing runs to a view, and gets back which places match. If that query fails, the write is held. While she has taken nothing back, no extra query is made.
-- If the marks cannot be kept, the words are erased anyway. The page then tells her that the filter no longer knows these words, and one error line in the log says so without words. This includes the case where the marks tables are missing. If `juniper_guess` itself is missing, Forget fails whole and the page says nothing was changed.
+- If the marks cannot be kept, the words are erased anyway. The page then tells her that the filter no longer knows these words, and one error line in the log says so without words. This includes the case where the marks tables are missing. If `juniper_guess` itself is missing, Forget fails whole, the page says it can't reach the question store and nothing was changed, and Hub logs the error.
 - A correction made at the same moment is either read by Forget and marked, or refused.
 - A hit is called `juniper_taken_back` and never quotes a word.
 
@@ -173,12 +173,12 @@ Any filter that catches every 8-word run has this limit. The other choice is mar
 
 **Could she have read the guess?** At her tap Hub looks for the guess's own words in that run's hop notes, findings, closing text and journal page, and in Orion's chat replies since the card was made.
 
-- Copied means: five words in a row, two of them telling, that are not on the card itself; or, right after a cue like "you'll say" or "my guess", all of a short guess or three words in a row of a longer one. So "blue" alone never counts. Nine invented guesses matched none of 270 real replies from 14 days.
-- Copied: left out and counted apart. The check failed: "not checked", left out too.
+- Copied means: five words in a row, two of them telling, that are not on the card itself; or, right after a cue like "you'll say", "my guess" or "I bet she", all of the guess or three words in a row of a longer one. So "blue" alone never counts, and **a short guess is found only after a cue.** Nine invented guesses matched none of 270 real replies from 14 days.
+- Copied: left out and counted apart. The check failed: "not checked", left out too, and tried again at the next curiosity kickoffs for 14 days.
 - **It finds copied words only.** The same idea in other words passes. It does not read other pages, spoken words, or the raw steps of a run.
 - At the tap she is told nothing. The tally says it.
 
-**A tap that was taken back.** Forget keeps one yes or no: a tap was removed. Not which one, and not whether it had counted. The tally and the look show the number.
+**A tap that was taken back.** Forget keeps one yes or no: a tap was removed. Not which one, and not whether it had counted. "Both", "neither" and a skip leave nothing. The tally and the look show the number.
 
 **The line that stands in for her words.** After Forget the memory reads "Juniper took this answer back.", still with voice `juniper_said`, because the table has no neutral voice. Its status is `retired` with the reason `forgotten`. Every reader was checked. One served it without a label, the texts behind `dig marks` and the reader of replies, and is fixed. So is one hand-run script. Someone who reads the table directly sees the status and the reason beside it.
 

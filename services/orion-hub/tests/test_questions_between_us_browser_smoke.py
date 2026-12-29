@@ -57,7 +57,7 @@ class Api:
             old = next(c for c in self.older if c["ask_id"] == ask_id)
             self.posts.append((what, ask_id))
             old.update({"forgotten": True, "question": None, "answer": None})
-            return send({"ok": True})
+            return send({"ok": True, "marks_kept": False})
         if self.fail_next:
             self.fail_next = False
             return send({"detail": "ask_store_unavailable"}, 503)
@@ -179,6 +179,8 @@ def test_the_page_tap_correct_and_forget_with_a_second_look_first(browser):
     card.get_by_role("button", name="Cancel").click()
     expect(card).to_contain_text("A made-up line.")
     expect(page.locator("#betweenUsRoot")).to_contain_text("Orion was closer in 1 of 1.")
+    expect(page.locator("#betweenUsRoot")).to_contain_text("A pair counts only when the same model made both guesses.")
+    expect(page.locator("#betweenUsRoot")).to_contain_text("0 taps removed by Forget.")
     _fits(page)
 
     card.get_by_role("button", name="Correct this").click()
@@ -196,6 +198,7 @@ def test_the_page_tap_correct_and_forget_with_a_second_look_first(browser):
     card.get_by_role("button", name="Forget this").click()
     card.get_by_role("button", name="Yes, forget it").click()
     expect(card).to_contain_text("Forgotten.")
+    expect(page.get_by_role("alert")).to_have_count(0)
     assert "tin one" not in page.content()
     assert api.posts[-1] == ("forget", {}, "orion-hub")
 
@@ -219,6 +222,7 @@ def test_an_old_exchange_can_still_be_forgotten(browser):
     last.get_by_role("button", name="Forget this").click()
     last.get_by_role("button", name="Yes, forget it").click()
     expect(last).to_contain_text("Forgotten.")
+    expect(page.get_by_role("alert")).to_contain_text("the marks could not be saved")   # nothing else would tell her
     expect(page.locator("[data-between-us]")).to_have_count(5)   # still on the page she had opened
     assert api.posts == [("forget", "old3")]
     _fits(page)

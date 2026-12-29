@@ -8,9 +8,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from test_ask_names_pg import ADMIN_DSN
 from test_juniper_card_memory_pg import ANSWER
-from test_juniper_guess_pg import Bus, ready
+from test_juniper_guess_pg import Bus, _loop, ready
 from test_juniper_guess_routes_pg import HERS, _page, _run
 
+from orion.curiosity.ask_juniper import parse_ask
 from scripts import curiosity_investigation as ci
 from scripts import juniper_guess as jg
 from scripts import juniper_guess_routes
@@ -64,11 +65,12 @@ class Graph:
         return [{"n": 1, "note": n} for n in self.notes] if "(h:Hop)" in cypher else []
 
 
-async def second_guess(pool, bus, monkeypatch, *, written_at=None):
+async def second_guess(pool, bus, monkeypatch, *, written=None):
+    """The stranger's turn as a restarted Hub takes it up: from the row, with nothing handed over."""
     monkeypatch.setattr(jg, "SAME_MODEL_WAIT_SEC", 0)
     monkeypatch.setattr(jg, "RUN_RECORD_WAIT_SEC", 0)
+    await pool.execute("UPDATE juniper_guess SET written_at = $1", written or datetime.now(timezone.utc))
     (waiting,) = await jg.cards_waiting_for_a_stranger(pool)
-    waiting["written_at"] = int(datetime.now(timezone.utc).timestamp() * 1000) if written_at is None else written_at
     return await jg.ask_the_stranger(pool, bus, waiting, route="agent", source=ci.ServiceRef(name="t", version="0", node="t"),
                                      request_channel="req", result_prefix="res")
 
@@ -83,7 +85,8 @@ async def tap(client, monkeypatch, ask_id, graph=None, pick="left"):
 
 def test_one_name_for_one_set_of_weights():
     assert jg.model_name("/models/gguf/Tern-Small-PQ2.gguf") == jg.model_name("tern-small-pq2") == "tern-small-pq2"
-    assert jg.model_name("Qwen9-Big-IQ3-00001-of-00002.gguf") == "qwen9-big-iq3"
+    # The run's record drops ".gguf" before it writes the name, the gateway does not.
+    assert jg.model_name("Qwen9-Big-IQ3-00001-of-00002.gguf") == jg.model_name("Qwen9-Big-IQ3-00001-of-00002") == "qwen9-big-iq3"
     for nothing in (None, "", "<synthetic>", "Active-GGUF-Model", "agent"):
         assert jg.model_name(nothing) is None
 
@@ -144,16 +147,16 @@ def test_nothing_is_swapped_once_she_has_answered(monkeypatch):
     _run(body, monkeypatch)
 
 
-@pytest.mark.parametrize("model, written_at, served", [
+@pytest.mark.parametrize("model, written, served", [
     ("<synthetic>", None, BIG),                # the run's record names no model
-    (BIG, 1_000, BIG),                         # written before the run's last turn began: maybe another model
+    (BIG, datetime(2026, 12, 1, tzinfo=timezone.utc), BIG),                         # written before the run's last turn began: maybe another model
     (BIG, None, "Active-GGUF-Model"),          # the gateway named a placeholder
 ])
-def test_a_model_that_is_not_certain_is_unknown(monkeypatch, model, written_at, served):
+def test_a_model_that_is_not_certain_is_unknown(monkeypatch, model, written, served):
     async def body(pool, client, published):
         ask_id = await ready(pool, run_id=RUN)
         await run_record(pool, model=model)
-        await second_guess(pool, Models(served, served, served), monkeypatch, written_at=written_at)
+        await second_guess(pool, Models(served, served, served), monkeypatch, written=written)
         counts = await tap(client, monkeypatch, ask_id, Graph())
         assert (counts["pairs"], counts["model_unknown"], counts["other_model"]) == (0, 1, 0)
     _run(body, monkeypatch)
@@ -207,12 +210,49 @@ def test_a_check_that_fails_is_not_a_clean_check(monkeypatch, caplog, broken):
     _run(body, monkeypatch)
 
 
+def test_a_check_that_failed_is_made_again_at_the_next_kickoff(monkeypatch):
+    async def body(pool, client, published):
+        ask_id = await ready(pool, run_id=RUN)
+        await run_record(pool)
+        await second_guess(pool, Models(BIG), monkeypatch)
+        assert (await tap(client, monkeypatch, ask_id, Graph(boom=RuntimeError("away"))))["not_checked"] == 1
+        loop = _loop(pool, {})
+        loop._reader = Graph()
+        await loop._take_juniper_answers("b1b1b1")
+        counts = (await _page(client))["counts"]
+        assert (counts["pairs"], counts["not_checked"]) == (1, 0)
+    _run(body, monkeypatch)
+
+
+def test_a_model_already_known_is_not_lost_when_the_record_cannot_be_read_again(monkeypatch):
+    async def body(pool, client, published):
+        await ready(pool, run_id=RUN)
+        await run_record(pool)
+        await pool.execute("UPDATE juniper_guess SET guess_model = $1", BIG)
+        await pool.execute("UPDATE harness_turn_trace SET run_artifact = '{}'")
+        await second_guess(pool, Models(SMALL), monkeypatch)
+        assert await pool.fetchval("SELECT guess_model FROM juniper_guess") == BIG
+    _run(body, monkeypatch)
+
+
+def test_when_the_run_wrote_the_guess_is_kept_and_a_wrong_time_is_none():
+    row = {"ask_juniper": "Which one?", "ask_guess": "You'll say blue."}
+    assert parse_ask(row | {"written_at": 1798539664000}).written_ms == 1798539664000
+    assert parse_ask(row | {"written_at": "2026-12-29T10:21:04Z"}).written_ms == 1798539664000
+    for wrong in (None, "soon", 0, 9e18):
+        assert parse_ask(row | {"written_at": wrong}).written_ms is None
+
+
 def test_a_forgotten_tap_leaves_only_that_one_was_removed(monkeypatch):
     async def body(pool, client, published):
         ask_id = await ready(pool, run_id=RUN)
         await run_record(pool)
         await second_guess(pool, Models(BIG), monkeypatch)
         assert (await tap(client, monkeypatch, ask_id, Graph()))["pairs"] == 1
+        await jg.correct(pool, ask_id, "It is the noise.")
+        await pool.execute("UPDATE orion_ask SET applied_at = now() - interval '1 day'")
+        assert len(await jg.take_news(pool, run_id="c1c1c1")) == 1
+        await jg.confirm_news(pool, run_id="c1c1c1")
         r = await client.post(f"/api/asks/{ask_id}/forget", json={}, headers=HERS)
         assert r.json() == {"ok": True}
         counts = (await _page(client))["counts"]
@@ -223,9 +263,14 @@ def test_a_forgotten_tap_leaves_only_that_one_was_removed(monkeypatch):
     _run(body, monkeypatch)
 
 
-def test_forgetting_one_she_had_not_tapped_removes_no_tap(monkeypatch):
+@pytest.mark.parametrize("pick", [None, "skip", "both"])
+def test_forgetting_one_with_no_side_tapped_removes_no_tap(monkeypatch, pick):
     async def body(pool, client, published):
         ask_id = await ready(pool, run_id=RUN)
+        await run_record(pool)
+        await second_guess(pool, Models(BIG), monkeypatch)
+        if pick:
+            await tap(client, monkeypatch, ask_id, Graph(), pick=pick)
         await client.post(f"/api/asks/{ask_id}/answer", json={"answer": ANSWER})
         await client.post(f"/api/asks/{ask_id}/forget", json={}, headers=HERS)
         assert (await _page(client))["counts"]["taps_removed"] == 0

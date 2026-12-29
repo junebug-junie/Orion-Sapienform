@@ -232,7 +232,7 @@ class Settings(BaseSettings):
     # Understanding Step 1b (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md): each thought asks orion-durable-runs for
     # the standing picture and reads it in place of YOUR LAST READING. On a share of thoughts it is held back, which Orion cannot
     # see. The same key in orion-durable-runs must be on too. false = no call, and the frame as before. Shipped OFF.
-    UNDERSTANDING_REACHES_PRIME_ENABLED: bool = Field(default=False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    UNDERSTANDING_REACHES_PRIME_ENABLED: bool = Field(default=True, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
     # Join 5, step 9d (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md): each thought asks orion-durable-runs
     # for Orion's own words (self:definition story + self:showing:prime) and reads them at the start of the frame. On a share of
     # thoughts they are held back, which Orion cannot see. The same key in orion-durable-runs must be on too. Waits for the step

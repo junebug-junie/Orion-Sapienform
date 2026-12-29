@@ -79,8 +79,8 @@ def test_a_mark_whose_end_was_lost_runs_out(monkeypatch):
     assert not turns.active() and turns.started_since(100.0) and not turns.started_since(100.5)
 
 
-def test_it_ships_off():
-    assert Settings.model_fields["UNDERSTANDING_REACHES_PRIME_ENABLED"].default is False
+def test_it_ships_on():
+    assert Settings.model_fields["UNDERSTANDING_REACHES_PRIME_ENABLED"].default is True
 
 
 def test_off_asks_nothing_and_the_frame_is_the_one_before_the_switch_existed():

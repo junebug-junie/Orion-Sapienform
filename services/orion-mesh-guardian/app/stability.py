@@ -372,6 +372,31 @@ def graph_inflation_alert(graph: str, channel_nodes: int, catalog_size: int) -> 
 DAMAGE_SCAN_FAILURES = 3  # cycles in a row; one restart costs one or two
 
 
+# Logins FalkorDB must have: Orion's own (Hub sets it before each curiosity run) and the explorers'.
+FALKORDB_LOGINS = ("orion_curiosity", "orion_explorer")
+
+
+def falkordb_login_alert(users: list[str]) -> list[StabilityAlert]:
+    """A login that is gone. 2026-12-24 to 12-29 every graph look of the explorers failed and nothing said so
+    (issue #5267). A deploy checks this too; this one also sees a crash, a reboot or a deleted login file."""
+    lost = [name for name in FALKORDB_LOGINS if name not in users]
+    if not lost:
+        return []
+    return [
+        StabilityAlert(
+            key=f"falkordb_login_lost:{','.join(lost)}",
+            subject="falkordb",
+            kind="falkordb_login_lost",
+            severity="error",
+            message=(
+                f"FalkorDB has no login {' or '.join(lost)}, so whoever uses it cannot read the graphs. "
+                f"See Logins in services/orion-falkordb/README.md."
+            ),
+            context={"lost": lost},
+        )
+    ]
+
+
 def damage_unwatched_alert(graph: str, failures: int, error: str) -> list[StabilityAlert]:
     """The damaged-edge scan keeps failing. Silence would read as a healthy graph."""
     if failures < DAMAGE_SCAN_FAILURES:

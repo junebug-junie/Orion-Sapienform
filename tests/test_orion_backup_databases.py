@@ -19,6 +19,7 @@ from scripts.backup.orion_backup_databases import (
     _terminate_stale_pg_dump_backends,
     ORION_FILES_OPTIONAL,
     ORION_FILES_REQUIRED,
+    capture_falkordb,
     capture_orion_files,
     capture_orion_memory,
     capture_postgres,
@@ -451,6 +452,25 @@ def test_run_backup_lock_prevents_concurrent_runs(tmp_path: Path) -> None:
             )
     finally:
         handle.close()
+
+
+@pytest.mark.parametrize("has_logins", [True, False])
+def test_capture_falkordb_takes_the_logins_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_logins: bool) -> None:
+    def fake_run(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        if cmd[1] == "cp":
+            if cmd[2].endswith("users.acl") and not has_logins:
+                return subprocess.CompletedProcess(cmd, 1, b"", b"no such file")
+            Path(cmd[3]).write_bytes(b"x")
+            Path(cmd[3]).chmod(0o644)
+        return subprocess.CompletedProcess(cmd, 0, b"rdb_bgsave_in_progress:0\r\nrdb_last_bgsave_status:ok\r\n".replace(b"\r", b""), b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    log: list[str] = []
+    capture_falkordb(tmp_path / "snap", container="c", data_dir_in_container="/d", log=log)
+    assert (tmp_path / "snap" / "dump.rdb").exists()
+    if has_logins:
+        assert (tmp_path / "snap" / "users.acl").stat().st_mode & 0o777 == 0o600
+    assert any(line.startswith("WARNING") for line in log) is not has_logins
 
 
 def test_capture_stopped_container_tree_copies_and_restarts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -109,6 +109,13 @@ itself is kept for less than a day.
 - A crash that the overflow of issue #5896 did not cause leaves no such mark, and the card says that no reader is named.
 - A restart while this guardian is down is not seen. Compare `docker inspect -f '{{.RestartCount}}'` with the cards.
 
+## FalkorDB logins
+
+Every minute the guardian asks FalkorDB for its logins. If `orion_curiosity` (Orion's own) or `orion_explorer` (the
+explorers') is gone, it raises a `falkordb_login_lost` card that names it. From 2026-12-24 to 12-29 the explorers' login was
+gone, every graph look failed, and nothing said so (issue #5267). It checks that the login exists, not its rule or password:
+`scripts/check_orion_explorer_graph_live.py` does that for `orion_explorer`.
+
 ## Stopped containers (athena)
 
 Added after 2026-10-29: a post-pull rebuild was killed inside `orion-harness-governor up -d --build`.

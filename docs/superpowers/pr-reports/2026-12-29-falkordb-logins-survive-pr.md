@@ -110,15 +110,22 @@ login file deleted, restart                 starts, with FalkorDB's default
 - Finding (low): six places still said that logins die at a restart.
   - Fix: five corrected. `orion/sentience_striving_program/README.md` is a dated record and stays.
 
+- Finding (Orion's first review): outside a deploy, nothing would say that a login is gone.
+  - Fix: the mesh guardian checks every minute and raises a `falkordb_login_lost` card.
+  - Evidence: `services/orion-mesh-guardian/tests/test_falkordb_logins.py`, and the same check run read-only on the live FalkorDB.
+- Finding (Orion's first review): a restore from the nightly backup would lose every login.
+  - Fix: the backup copies `users.acl` too. A missing file is a warning and does not fail the backup.
+  - Evidence: `test_capture_falkordb_takes_the_logins_too`. No real nightly run yet.
+
 ## Restart required
 
-A merge and `git pull` do it all. The pull restarts FalkorDB once, and rebuilds orion-hub because Hub's login rule changed: a chat reply under way is cut off. Loading the graphs took about 36 s on 2026-12-25, and every graph is unavailable during that time.
+A merge and `git pull` do it all. The pull restarts FalkorDB once, rebuilds orion-mesh-guardian for the new check, and rebuilds orion-hub because Hub's login rule changed: a chat reply under way is cut off. Loading the graphs took about 36 s on 2026-12-25, and every graph is unavailable during that time.
 
 ## Risks / concerns
 
 - Severity: low
   - Concern: `users.acl` holds password hashes.
-  - Mitigation: `pre_rebuild.sh` and the documented command leave it readable by root only. The nightly FalkorDB backup copies `dump.rdb`, not this file. The explorers' password is long and random.
+  - Mitigation: `pre_rebuild.sh` and the documented command leave it readable by root only. The nightly backup keeps a copy with the same rights. The explorers' password is long and random.
 - Severity: low
   - Concern: a login changed by hand is lost at a crash unless `ACL SAVE` is run.
   - Mitigation: written in the README and the login's page. A deploy saves it anyway.

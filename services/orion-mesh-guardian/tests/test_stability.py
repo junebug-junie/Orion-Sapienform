@@ -191,6 +191,11 @@ class _FakeRedis:
     async def config_get(self, key: str):
         return {"save": self._save}
 
+    users = ["default", "orion_curiosity", "orion_explorer"]
+
+    async def acl_users(self):
+        return self.users
+
     async def execute_command(self, *args):
         if "count(e.count)" in args[2]:
             if self._empty_edges_read_fine:

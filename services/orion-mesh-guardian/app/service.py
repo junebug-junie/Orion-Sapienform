@@ -36,6 +36,7 @@ from .stability import (
     damage_unwatched_alert,
     damaged_edge_alert,
     falkordb_crash_alert,
+    falkordb_login_alert,
     graph_inflation_alert,
     qualify,
     remote_restart_counts,
@@ -595,6 +596,13 @@ class MeshGuardianService:
             "falkordb", persistence, save_config=await _save_config(self._falkordb), now=now
         )
         info: dict[str, object] = {"bgsave_sec": persistence.get("rdb_current_bgsave_time_sec")}
+        try:
+            users = [u.decode() if isinstance(u, bytes) else str(u) for u in await self._falkordb.acl_users()]
+            alerts += falkordb_login_alert(users)
+            info["logins"] = len(users)
+        except Exception as exc:
+            info["logins"] = f"error:{type(exc).__name__}"
+            logger.warning("stability falkordb-login check failed: %s", exc)
         # Own try: a missing/renamed graph or a query timeout must not discard
         # the snapshot alerts above (the stuck-save detector is the critical one).
         try:

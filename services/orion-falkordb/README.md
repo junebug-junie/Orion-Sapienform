@@ -172,6 +172,10 @@ docker run --rm --entrypoint cp -v /mnt/graphdb/falkordb:/data -v ~/.orion/falko
 
 Going back does not touch the logins: they are in `users.acl`, not in the copy.
 
+Before any version change, check that the new image still has `/var/lib/falkordb/bin/run.sh`, which the compose file
+starts: `docker run --rm --entrypoint ls falkordb/falkordb:<version> /var/lib/falkordb/bin/run.sh`. Without it FalkorDB
+does not start.
+
 ## Logins
 
 FalkorDB reads its logins at start from `users.acl` in the data folder: password hashes only, root can read it. So
@@ -183,8 +187,11 @@ Hub still sets `orion_curiosity` again before each curiosity run, so a changed p
 
 If FalkorDB does not start and its log says "Aborting Redis startup because of ACL errors", `users.acl` is damaged. The
 graphs are not. Move that file away and start FalkorDB: it makes a new one with only `default`. Hub sets
-`orion_curiosity` again by itself. Set `orion_explorer` with `config/falkordb/orion_explorer.acl.md`. The nightly backup
-does not hold `users.acl`.
+`orion_curiosity` again by itself. Set `orion_explorer` with `config/falkordb/orion_explorer.acl.md`. Or put
+back the copy of `users.acl` that the nightly backup keeps beside `dump.rdb`, as root with mode 600.
+
+The mesh guardian looks every minute, and raises a `falkordb_login_lost` card when either login is gone, also after a
+crash or a reboot.
 
 The `default` login still has no password and every right: issue #5268.
 

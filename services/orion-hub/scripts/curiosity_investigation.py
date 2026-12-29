@@ -242,6 +242,8 @@ from orion.curiosity.self_inquiry import (
     resolve_gist_check,
     OpenLivedQuestion,
     ANATOMY_QUESTION_ID,
+    BODY_QUESTION_ID,
+    BODY_RUN_IDS_SQL,
     SELF_BODY_CONCEPT_ID,
     SELF_CONCEPT_ID,
     SELF_NOW_QUESTION_ID,
@@ -4527,7 +4529,7 @@ class CuriosityInvestigation:
         """Record every ``self.now`` sitting's run_id at kickoff (before any refusal or finish).
 
         Used for two guards: (1) excluding refused/unlabeled ``self.now`` graph drafts from
-        ``anatomy.made_of`` priors, and (2) knowing a ``self.now`` run at its finish, so it is closed and never mirrored,
+        ``anatomy.as_one`` priors, and (2) knowing a ``self.now`` run at its finish, so it is closed and never mirrored,
         even if an older ``orion-durable-runs`` dropped ``self_question_id`` and the node omitted
         ``s.question_id``.
         """
@@ -4560,7 +4562,7 @@ class CuriosityInvestigation:
         """Run ids of every known ``self.now`` sitting (mirrored in Postgres OR kicked off in Redis).
 
         Returns ``(run_ids, ok)``. If a configured store fails to answer, logs WARNING and returns
-        ``((), False)`` so ``anatomy.made_of`` declines to pick a prior rather than silently
+        ``((), False)`` so ``anatomy.as_one`` declines to pick a prior rather than silently
         dropping the exclusion guard for that kickoff.
         """
         ids: set[str] = set(self._self_now_run_ids)
@@ -4602,11 +4604,26 @@ class CuriosityInvestigation:
                         ids.add(rid)
         return tuple(sorted(ids)), True
 
+    async def _recorded_body_run_ids(self) -> Optional[tuple[str, ...]]:
+        """Sittings recorded as asking the body question, so an answer whose node left the question id
+        out is still found. None when they could not be read: then only labelled answers are found, and
+        how many answers there are is not known."""
+        pool = self._pool_provider()
+        if pool is None:
+            return ()
+        try:
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(BODY_RUN_IDS_SQL, BODY_QUESTION_ID)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_body_run_ids_read_failed err=%s", exc)
+            return None
+        return tuple(str(r.get("run_id") or "") for r in rows or ())
+
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:
         """The latest body-map definition Orion wrote, and how many exist. One thread hop.
 
         Excludes ``self.now`` nodes (by graph properties, mirrored Postgres run_ids, AND
-        kickoff-recorded Redis run_ids covering refused drafts) so ``anatomy.made_of`` never
+        kickoff-recorded Redis run_ids covering refused drafts) so ``anatomy.as_one`` never
         revises a ``self.now`` answer. Declines to pick a prior if the exclusion list could not
         be built.
         """
@@ -4617,14 +4634,17 @@ class CuriosityInvestigation:
         if not guard_ok:
             logger.warning(
                 "curiosity_self_context_skipped reason=self_now_exclusion_unavailable -- "
-                "declining to pick an anatomy.made_of prior without the self.now exclusion list"
+                "declining to pick an anatomy.as_one prior without the self.now exclusion list"
             )
             return None, None
+        body_run_ids = await self._recorded_body_run_ids()
 
         def _read() -> tuple[Optional[SelfDefinition], Optional[int]]:
             return (
-                read_latest_body_self_definition(reader, exclude_run_ids=exclude_run_ids),
-                read_body_self_definition_count(reader, exclude_run_ids=exclude_run_ids),
+                read_latest_body_self_definition(
+                    reader, exclude_run_ids=exclude_run_ids, body_run_ids=body_run_ids or ()),
+                None if body_run_ids is None else read_body_self_definition_count(
+                    reader, exclude_run_ids=exclude_run_ids, body_run_ids=body_run_ids),
             )
 
         try:
@@ -5609,7 +5629,7 @@ class CuriosityInvestigation:
         # The run id the previous-definition section actually rendered.
         rendered_prior = rendered_definition_run_id(
             latest,
-            shows_definition=shows_previous_definition(graph_enabled=bool(self.graph_enabled), family=picked.family),
+            shows_definition=shows_previous_definition(graph_enabled=bool(self.graph_enabled), question_id=picked.question_id),
         )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the SelfDefinition / HelpRequest teach stays on the

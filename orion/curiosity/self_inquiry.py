@@ -110,9 +110,12 @@ LABEL_SELF_QUESTION_MINT = "SelfQuestionMint"
 # definition appends a new version under this id; "current" is the latest
 # created_at, exactly as that table's own docstring says.
 SELF_CONCEPT_ID = "self:definition"
-# Body-map lineage (evolving self Patch 1, 2026-12-17): anatomy.made_of writes here
+# Body lineage (evolving self Patch 1, 2026-12-17): the body question writes here
 # so self:definition belongs to self.now ("Who am I now, and how have I been showing up?").
 SELF_BODY_CONCEPT_ID = "self:body"
+# The body question since 2026-12-29, and the parts question it replaced. The old id names old
+# answers only; it is never asked (`self_question_pool.RETIRED_QUESTION_IDS`).
+BODY_QUESTION_ID = "anatomy.as_one"
 ANATOMY_QUESTION_ID = "anatomy.made_of"
 SELF_NOW_QUESTION_ID = "self.now"
 SELF_DEFINITION_PRODUCER = "curiosity_self_inquiry"
@@ -130,7 +133,8 @@ SELF_CHANGE_NOTE_CAP = 500
 
 # The standing question, verbatim. It is the invitation, not a prior: Orion
 # forms the priors. Kept here so the prompt and the tests share one string.
-STANDING_QUESTION = "What am I, and what am I made of?"
+STANDING_QUESTION = "How does my body live as one?"
+RETIRED_STANDING_QUESTION = "What am I, and what am I made of?"
 
 _RUN_ID_RE = re.compile(r"^[0-9a-f]{6,32}$")
 
@@ -255,40 +259,52 @@ LATEST_SELF_DEFINITION_CYPHER = (
 
 SELF_DEFINITION_COUNT_CYPHER = f"MATCH (s:{LABEL_SELF_DEFINITION}) RETURN count(s) AS n"
 
-# Body-only definition queries for anatomy.made_of: exclude self.now nodes so the two
-# questions never cross-contaminate priors (missing question_id counts as anatomy.made_of
-# unless self.now-only properties s.still_stands / s.change_note are set, or Hub passes
-# mirrored self.now run_ids via exclude_run_ids).
-def _body_self_definition_where(exclude_run_ids: Sequence[str] = ()) -> str:
-    clauses = [
-        f"coalesce(s.question_id, '{ANATOMY_QUESTION_ID}') <> '{SELF_NOW_QUESTION_ID}'",
-        "s.still_stands IS NULL",
-        "s.change_note IS NULL",
-    ]
+# Definition queries for the body question: only nodes that answered it. An answer to the
+# retired parts question (or one with no question_id) is another question's answer, so it is
+# never handed back to be revised: a parts count revised is a newer parts count. self.now
+# nodes stay out too, by property and by the run_ids Hub passes in exclude_run_ids.
+# `body_run_ids` are the sittings Hub recorded as asking this question: Orion's node may leave the
+# id out, and that answer is still this question's.
+def _quoted_run_ids(run_ids: Sequence[str]) -> str:
     clean_ids: list[str] = []
-    for raw in exclude_run_ids:
+    for raw in run_ids:
         try:
             clean_ids.append(_check_run_id(raw))
         except ValueError:
             continue
-    if clean_ids:
-        quoted = ", ".join(f"'{rid}'" for rid in clean_ids)
-        clauses.append(f"(s.run_id IS NULL OR NOT s.run_id IN [{quoted}])")
+    return ", ".join(f"'{rid}'" for rid in clean_ids)
+
+
+def _body_self_definition_where(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
+    asked_it = f"s.question_id = '{BODY_QUESTION_ID}'"
+    if recorded := _quoted_run_ids(body_run_ids):
+        asked_it = f"({asked_it} OR s.run_id IN [{recorded}])"
+    clauses = [asked_it, "s.still_stands IS NULL", "s.change_note IS NULL"]
+    if excluded := _quoted_run_ids(exclude_run_ids):
+        clauses.append(f"(s.run_id IS NULL OR NOT s.run_id IN [{excluded}])")
     return " AND ".join(clauses)
 
 
-def latest_body_self_definition_cypher(exclude_run_ids: Sequence[str] = ()) -> str:
+# Every finished sitting that was asked the body question, by the durable run's own record.
+BODY_RUN_IDS_SQL = (
+    "SELECT run_id FROM substrate_durable_run_state "
+    "WHERE workflow = 'curiosity.investigate' AND node = 'finish' AND detail->>'self_question_id' = $1 "
+    "ORDER BY generated_at DESC LIMIT 500"
+)
+
+
+def latest_body_self_definition_cypher(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) "
-        f"WHERE {_body_self_definition_where(exclude_run_ids)} "
+        f"WHERE {_body_self_definition_where(exclude_run_ids, body_run_ids)} "
         f"RETURN {_SELF_DEFINITION_FIELDS} ORDER BY s.written_at DESC LIMIT 1"
     )
 
 
-def body_self_definition_count_cypher(exclude_run_ids: Sequence[str] = ()) -> str:
+def body_self_definition_count_cypher(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) "
-        f"WHERE {_body_self_definition_where(exclude_run_ids)} "
+        f"WHERE {_body_self_definition_where(exclude_run_ids, body_run_ids)} "
         "RETURN count(s) AS n"
     )
 
@@ -345,7 +361,7 @@ class SelfDefinition:
     # Orion's own shorter version, written by the fit hop when `text` runs over
     # SELF_DEFINITION_TEXT_CAP. Empty when the answer fits or the hop failed.
     fit_text: str = ""
-    # Which question this node answered: "self.now" or "anatomy.made_of". Empty
+    # Which question this node answered: "anatomy.as_one", or on old nodes "anatomy.made_of" / "self.now". Empty
     # on pre-split nodes; readers treat empty as "anatomy.made_of".
     question_id: str = ""
     # On old self.now nodes only (before 2026-12-24 that sitting wrote one; it writes none now): how they are told apart.
@@ -509,22 +525,22 @@ def read_latest_self_definition(reader: WorldviewReader) -> Optional[SelfDefinit
 
 
 def read_latest_body_self_definition(
-    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()
 ) -> Optional[SelfDefinition]:
-    """The most recent non-``self.now`` definition, for ``anatomy.made_of`` to revise."""
+    """The most recent answer to the body question, for its next sitting to revise."""
     try:
-        rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids))
+        rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids, body_run_ids))
     except WorldviewUnavailable:
         return None
     return build_self_definition(rows[0]) if rows else None
 
 
 def read_body_self_definition_count(
-    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()
 ) -> Optional[int]:
-    """How many non-``self.now`` definitions exist, or None if the graph did not answer."""
+    """How many answers the body question has, or None if the graph did not answer."""
     try:
-        rows = reader.query(body_self_definition_count_cypher(exclude_run_ids))
+        rows = reader.query(body_self_definition_count_cypher(exclude_run_ids, body_run_ids))
     except WorldviewUnavailable:
         return None
     return _as_int((rows[0] if rows else {}).get("n")) or 0
@@ -942,13 +958,14 @@ def normalize_definition_text(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def shows_previous_definition(*, graph_enabled: bool, family: str) -> bool:
+def shows_previous_definition(*, graph_enabled: bool, question_id: str) -> bool:
     """True when the prompt renders the previous self-definition.
 
+    Only the body question does: the stored definition answers it and no other question.
     Lived questions render a lived prior instead. Hub's lineage uses this
     same predicate, so the stored run id is the section the prompt built.
     """
-    return bool(graph_enabled) and family != "lived"
+    return bool(graph_enabled) and question_id == BODY_QUESTION_ID
 
 
 def rendered_definition_run_id(
@@ -1510,8 +1527,7 @@ LEDGER_RETIREMENTS: dict[str, tuple[str, ...]] = {
     "self_knowledge_items": (
         "retired 2026-11: the daily repo/hardware/behavior scan no longer writes here, and "
         "Self Atlas (its clusters and its graph orion_substrate_self) is gone. The last row "
-        "shows when it stopped; old rows stay as history. For what you are made of now, run "
-        "`python -P -m orion.dig body` (your organs, live) or `python -P -m orion.dig inventory now`; "
+        "shows when it stopped; old rows stay as history. For your body now, use the dig commands; "
         "for stance, read chat_stance_belief_log.",
     ),
 }

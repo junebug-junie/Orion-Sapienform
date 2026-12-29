@@ -1,10 +1,12 @@
 """Live eval: does the current-turn probe notice what Juniper shares, and only that?
 
-corr beab81a3: "I'll be pretty busy the next few days with work travel" came back
+corr beab81a3: a line about being away and busy for a few days came back
 from the probe as [] -- nothing for Orion to be curious about. The fix changed the
 probe's prompt/shape (items with a natural follow-up question, plus a
 wants_direct_answer judgement that replaced the policy's regexes). This eval runs
 the real prompt builder and the real parser against a real model and reports:
+
+The first share message is made up. Compare scores only between runs that used the same messages.
 
 - disclosure recall: share-turns that yield >=1 item with a follow-up question
 - false alarms: control turns (tasks, status questions, filler) that yield any item
@@ -61,7 +63,7 @@ from app.settings import settings  # noqa: E402
 # kind: "share" -> should yield an item with a question; "control" -> no items;
 # "mixed" -> a request AND something shared: items expected, direct True.
 _CASES: list[tuple[str, str, str, bool | None]] = [
-    ("tuning", "share", "so far so good. \n\nI'll be pretty busy the next few days with work travel, so won't have much time to do dev on you.", False),
+    ("tuning", "share", "all quiet here. \n\nI'll be tied up most of this week with a choir tour, so there won't be many evenings left to work on you.", False),
     ("tuning", "share", "my sister's coming to stay this weekend", False),
     ("tuning", "share", "finally signed up for that pottery class", False),
     ("tuning", "share", "rough day. my manager and I got into it again", False),

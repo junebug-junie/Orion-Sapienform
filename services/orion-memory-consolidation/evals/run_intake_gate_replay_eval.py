@@ -7,7 +7,7 @@
 
 What it answers: of the chat windows the intake actually judged in the last 30
 days, how many would the new gate keep, how many would it drop and why, and are
-the real memories (Austin, the offsite, the labs result, the family weekend)
+the real memories (a trip, a festival, the labs result, the family weekend)
 still kept? Label-free: "junk" is whatever the new rule drops; Juniper reads the
 kept list if she wants to, she never labels anything.
 
@@ -24,8 +24,8 @@ What the gate sees per window, and where each input comes from on replay:
 PRIVACY. This repo is public and the spec says it never holds Juniper's
 family or health content. `--refresh` keeps a prompt verbatim only when the
 new gate itself classifies it as a greeting/filler or a Hub command (there is
-nothing in it), or when it is one of the Austin-day lines the spec already
-quotes. Every other prompt is stored as `[redacted prompt: N chars]`; the
+nothing in it). The two trip-day keepers are stored as made-up text of the same
+length (STAND_INS). Every other prompt is stored as `[redacted prompt: N chars]`; the
 labs and family keepers are checked by correlation id, never by text.
 Consequence, stated plainly: a redacted prompt is replayed as non-junk by
 construction, so this fixture cannot catch a FUTURE rule that over-drops
@@ -66,17 +66,18 @@ MIN_SIGNIFICANCE = 0.40
 # Real memories the gate must keep, by the chat turn's correlation id. Labels
 # only -- the labs and family text is never written to the repo.
 NAMED_KEEPERS: dict[str, str] = {
-    "c15a7a3a-7c56-4982-be70-421ac65e5408": "austin",
-    "df63a23c-d397-45a4-a60b-b7bb7fbbf871": "offsite",
+    "c15a7a3a-7c56-4982-be70-421ac65e5408": "trip",
+    "df63a23c-d397-45a4-a60b-b7bb7fbbf871": "festival",
     "81bb95de-b559-43ab-8906-241d57972c56": "labs",
     "5f519ca1-b467-4e26-8ddc-402edad703a9": "family",
 }
-# What the named keepers can and cannot prove. Austin and offsite are stored
-# verbatim, so the replay really judges their text. Labs and family are
+# What the named keepers can and cannot prove. Trip and festival hold
+# made-up text of the same length and shape, so the replay judges real sentences;
+# a --refresh judges the live text before it is replaced. Labs and family are
 # redacted placeholders, which the rule can never call junk -- in the fixture
 # they only prove the window was not dropped for some OTHER reason. The real
 # protection for content like theirs is SYNTHETIC_KEEPERS below.
-VERBATIM_KEEPERS = frozenset({"austin", "offsite"})
+TEXT_KEEPERS = frozenset({"trip", "festival"})
 
 # Synthetic, non-private messages that must always be kept: one per
 # over-dropping finding from the review of PR #2457, plus a greeting-prefixed
@@ -97,11 +98,13 @@ SYNTHETIC_KEEPERS: dict[str, str] = {
     "hi, my son was diagnosed today": "greeting_prefixed_real",
 }
 
-# Austin-day lines the spec (2026-09-30-memory-episode-redesign-design.md)
-# already quotes; safe to keep verbatim.
-PUBLIC_VERBATIM_IDS = {
-    "c15a7a3a-7c56-4982-be70-421ac65e5408",
-    "df63a23c-d397-45a4-a60b-b7bb7fbbf871",
+# Made-up text stored in place of these turns' real prompts, each as long as the real one.
+STAND_INS: dict[str, str] = {
+    "c15a7a3a-7c56-4982-be70-421ac65e5408": "Thanks. Off to Dayton now and should be home by Thursday",
+    "df63a23c-d397-45a4-a60b-b7bb7fbbf871": (
+        "It's a choir festival. I'll be singing with the other altos at last. They are lovely and"
+        " it gets me away from the garden, but it wears me right out each single time--I'm such a homebody :)"
+    ),
 }
 
 _CAPTURE_SQL = f"""
@@ -154,10 +157,14 @@ def _psql_json(sql: str) -> Any:
 
 def _redact(turn: dict[str, Any]) -> dict[str, Any]:
     prompt = str(turn.get("prompt") or "")
-    keep = turn["correlation_id"] in PUBLIC_VERBATIM_IDS or prompt_junk_reason(prompt) is not None
+    stand_in = STAND_INS.get(turn["correlation_id"])
+    keep = prompt_junk_reason(prompt) is not None
     out = dict(turn)
     out["prompt_chars"] = len(prompt)
-    if not keep:
+    if stand_in is not None:
+        out["prompt"] = stand_in
+        out["redacted"] = False
+    elif not keep:
         out["prompt"] = f"[redacted prompt: {len(prompt)} chars]"
         out["redacted"] = True
     else:
@@ -291,7 +298,7 @@ def replay(windows: list[dict[str, Any]]) -> dict[str, Any]:
             label: ("kept" if "propose" in actions else ("dropped" if actions else "absent"))
             for label, actions in keeper_seen.items()
         },
-        "named_keepers_verbatim": sorted(VERBATIM_KEEPERS),
+        "named_keepers_with_text": sorted(TEXT_KEEPERS),
         "synthetic_keepers": {
             prompt: consolidation_memory_gate(
                 turns=[_gate_turn({"prompt": prompt})],
@@ -322,7 +329,7 @@ def _print(report: dict[str, Any]) -> None:
     print(f"Kept rows whose summary is a greeting/command: {report['kept_with_junk_summary']}")
     print(
         f"Named keepers: {report['named_keepers']} "
-        f"(only {', '.join(report['named_keepers_verbatim'])} are judged on real text; "
+        f"(only {', '.join(report['named_keepers_with_text'])} are judged on text; "
         "labs/family are redacted placeholders)"
     )
     synth = report["synthetic_keepers"]

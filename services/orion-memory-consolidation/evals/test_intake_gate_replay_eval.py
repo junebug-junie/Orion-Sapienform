@@ -23,8 +23,8 @@ def _report():
 
 def test_real_memories_are_still_kept():
     assert _report()["named_keepers"] == {
-        "austin": "kept",
-        "offsite": "kept",
+        "trip": "kept",
+        "festival": "kept",
         "labs": "kept",
         "family": "kept",
     }
@@ -71,3 +71,14 @@ def test_review_change_is_the_only_new_keep():
     assert report["dropped"] == 6
     kept_prompts = [k["prompts"] for k in report["kept_rows"]]
     assert ["hi", "hey, which queue?"] in kept_prompts
+
+
+def test_a_refresh_stores_the_made_up_text_for_the_two_trip_day_turns():
+    fixture = json.loads(ev.FIXTURE.read_text(encoding="utf-8"))
+    stored = {t["correlation_id"]: t for w in fixture["windows"] for t in w["turns"]
+              if t["correlation_id"] in ev.STAND_INS}
+    assert set(stored) == set(ev.STAND_INS)
+    for cid, turn in stored.items():
+        assert turn["prompt"] == ev.STAND_INS[cid] and turn["prompt_chars"] == len(turn["prompt"])
+        fresh = ev._redact({"correlation_id": cid, "prompt": "a live sentence that must not be stored"})
+        assert fresh["prompt"] == ev.STAND_INS[cid] and fresh["redacted"] is False

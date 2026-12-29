@@ -91,3 +91,25 @@ def test_committed_fixture_has_no_credentials():
     for pattern in (r"ghp_[A-Za-z0-9]{20}", r"sk-[A-Za-z0-9]{20}", r"PGPASSWORD=\S", r"://[^\s:/@$]+:[^\s@$]+@",
                     r"github_pat_[A-Za-z0-9_]{20}"):
         assert not re.search(pattern, text), pattern
+
+
+def test_a_fresh_extract_is_never_written_inside_the_checkout(monkeypatch, tmp_path, rows):
+    """A fresh extract holds private chat, and this repo is public."""
+    import scripts.extract_model_replay_fixture as cli
+
+    before = FIXTURE_PATH.read_bytes()
+    monkeypatch.setattr(cli, "build", lambda: extract.build_tasks(*rows))
+    assert cli.main(["--out", str(FIXTURE_PATH)]) == 2 and FIXTURE_PATH.read_bytes() == before
+    with pytest.raises(SystemExit):
+        cli.main([])                                 # no default target
+    assert cli.main(["--out", str(tmp_path / "t.jsonl")]) == 0
+    assert len(load_tasks(tmp_path / "t.jsonl")) == 30
+
+
+def test_a_stance_prompt_holds_its_own_brief_exactly():
+    """A brief edited without its stance prompt would show the two models different text."""
+    from orion.cognition.prompt_render import prompt_environment
+
+    show = prompt_environment().from_string("{{ m | tojson }}")
+    for t in load_tasks(FIXTURE_PATH):
+        assert show.render(m=t.user_message) in t.stance_prompt, t.task_id

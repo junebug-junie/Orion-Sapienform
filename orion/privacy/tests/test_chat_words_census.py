@@ -66,6 +66,14 @@ def test_totals_leaves_the_file_names_out(repo, capsys):
     assert "one.md" not in out and "messages: 2 matches in 2 files" in out
 
 
+def test_a_skipped_phrase_leaves_the_files_that_match_on_something_else(repo, capsys):
+    assert census.main(["--totals", "--skip-phrase", "Quillville next week"], root=repo) == 0
+    out = capsys.readouterr().out
+    assert "with a match 2" in out and 'with a match on other words than "quillville next week": 1 files' in out
+    assert census.main(["--totals"], root=repo) == 0
+    assert "other words" not in capsys.readouterr().out
+
+
 def test_words_go_to_a_terminal_only(repo, capsys, monkeypatch):
     assert census.main(["--show-words"], root=repo) == 2
     got = capsys.readouterr()

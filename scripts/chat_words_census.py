@@ -14,7 +14,8 @@ database. Matches are not all private: engineering talk and plain greetings coun
     ORION_MESH_EDGE_PG_DSN=... python scripts/chat_words_census.py                  # every tracked file
     ORION_MESH_EDGE_PG_DSN=... python scripts/chat_words_census.py --files list.txt # one path per line, - = stdin
 
-The database address is read from the environment only (any key in mesh_edge.DSN_ENV_KEYS), so it never
+A common line she once pasted can hide the rest: --skip-phrase "orion-athena-sql-db" also prints how many files
+match on other words too. The database address is read from the environment only (any key in mesh_edge.DSN_ENV_KEYS), so it never
 stands in a process list. A public report gets the totals (--totals), not the list of files: the list says
 where to look. --show-words prints the matched words, on a terminal only; it refuses a pipe or a file.
 
@@ -34,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from orion.memory.mesh_edge import DSN_ENV_KEYS, MeshEdgeUnavailable, load_guard  # noqa: E402
+from orion.memory.mesh_edge import DSN_ENV_KEYS, MeshEdgeUnavailable, fold_words, load_guard, normalize  # noqa: E402
 from scripts.check_personal_terms import MAX_BYTES, tracked_files  # noqa: E402
 
 SOURCES = (("chat_message", "messages"), ("chat_paste", "pastes"), ("chat_topic", "topics"))
@@ -66,6 +67,7 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--files", help="file with one path per line, or - for stdin (default: every tracked file)")
     ap.add_argument("--totals", action="store_true", help="leave the per-file lines out")
+    ap.add_argument("--skip-phrase", default="", help="also count the files that match on anything else than this phrase")
     ap.add_argument("--show-words", action="store_true", help="also print the matched words; terminal only")
     args = ap.parse_args(argv)
     if args.show_words and not sys.stdout.isatty():
@@ -95,6 +97,7 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
           f"{' + uncommitted changes' if _git(root, 'status', '--porcelain') else ''}")
     print(f"chat rows {chat.source_rows}  phrases {len(chat.phrases)}  runs {len(chat.shingles)}  "
           f"run length {chat.shingle_n} words")
+    skip = " ".join(fold_words(normalize(args.skip_phrase)))
     total, files_with, not_read = Counter(), Counter(), Counter()
     for rel in files:
         text, why = read_text(root / rel)
@@ -107,6 +110,8 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
         total += found
         files_with.update(found.keys())
         files_with["any"] += 1
+        if skip and any(skip not in words for words in chat.quoted(text, limit=10**6)):
+            files_with["other"] += 1
         if not args.totals:
             print(f"{rel}: " + "  ".join(f"{label} {found[src]}" for src, label in SOURCES if found[src]))
         if args.show_words:
@@ -114,6 +119,8 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
                 print(f"    {words}")
     print(f"files {len(files)}  read {len(files) - sum(not_read.values())}  "
           f"not read {', '.join(f'{k} {n}' for k, n in sorted(not_read.items())) or 0}  with a match {files_with['any']}")
+    if skip:
+        print(f"with a match on other words than \"{skip}\": {files_with['other']} files")
     for src, label in SOURCES:
         print(f"{label}: {total[src]} matches in {files_with[src]} files")
     return 0

@@ -24,6 +24,12 @@ def test_the_writer_starts_before_the_turns_that_hold_wants():
     assert "orion-harness-governor" in order["orion-sql-writer"]
 
 
+def test_whatever_reads_or_saves_a_look_back_starts_before_the_service_that_asks():
+    order = yaml.load((ROOT / "scripts/service_rebuild_paths.yaml").read_text(), _NoRepeats)["start_before"]
+    for first in ("orion-sql-writer", "orion-cortex-orch", "orion-actions", "orion-harness-governor"):
+        assert "orion-durable-runs" in order[first], first
+
+
 def test_the_governor_is_held_until_the_migration_is_in():
     head = (ROOT / "services/orion-sql-db/manual_migration_orion_want_life_v1.sql").read_text().split("\n", 1)[0]
     assert "orion-harness-governor" in head and "orion-sql-writer" in head

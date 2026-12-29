@@ -735,14 +735,23 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   is RATHER NOT SAY and nothing else, or a no to the turn itself (`turn_refused:`), ends that act: it is not asked again, also
   not after 14 days. The turn runs with `require_lookup=False`: looking things up is Orion's choice.
 - **Covered marks** (`app/look_back_marks.py`, table `look_back_open`). While an act is open, `GET /acts/<id>` and Orion's views
-  `orion_scope.grammar_acts` and `orion_scope.act_downstream_use` leave out its outcome value, surprise and used mark. They come back
+  `grammar_acts`, `act_downstream_use`, `curiosity_run_outcomes` (matched by run id), `substrate_action_outcomes` and `temporal_self_event`
+  in `orion_scope` leave out what code graded it with, and say `covered_while_looking_back`. They come back
   when the act is answered or refused (the graph reads the files at every start, failure and end), or at the end of the window. With the table missing the run still asks, and `/health` says
-  `marks_covered: false`. Not covered: `curiosity_run_outcomes.realized_nats`, `substrate_action_outcomes`, `temporal_self_event`.
+  `marks_covered: false`. Services read the raw tables with their own logins and see no cover. `tests/test_look_back_readers_postgres.py`
+  runs every reader that goes through the views against an open act.
+- **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, from the turn's own session
+  record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
+- **The chronology** (`app/look_back_event.py`): one `temporal_self_event` a day, kind `look_back_day`, with the day and the ids of the acts that
+  have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.
 - **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and
   changes nothing. `GET /runs/<id>` shows `look_back`. `GET /look-back/story` serves Hub's "Who am I now?" text, only while
   `LOOK_BACK_IN_STORY` is on there; it is off. `python scripts/report_look_back.py` counts the answers and gives no verdict.
-- **Deploy order:** `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql` first. `look_back.daily` is an additive
-  `DurableWorkflowV1` value: deploy orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
+- **Deploy order:** `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql` first,
+  before the merge (orion-hub and this service are refused without it). `look_back.daily` is an additive `DurableWorkflowV1` value and `look_back_day` an additive
+  kind of the now. `scripts/service_rebuild_paths.yaml` starts orion-sql-writer, orion-actions, orion-cortex-orch and orion-harness-governor
+  before this service. orion-hub, orion-thought and orion-mind start after it for older reasons, so deploy outside 09:00-20:00 Denver
+  time: nothing is asked or written then. An old reader drops the one line it does not know and keeps the rest.
 - **Off:** `LOOK_BACK_ENABLED=false` and restart: no tick, no runs. The answers stay.
 
 ### Every admitted terminal reaches `orion:durable:run:state` (2026-09-28)

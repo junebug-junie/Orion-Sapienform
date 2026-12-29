@@ -20,7 +20,8 @@ lists, no "memorability" rules). It only checks things code can check exactly:
   project or service Juniper never said in the episode, and that none of its own quotes contain,
   is kept but escalated to high stakes ("ungrounded_name") so Juniper is asked. A memory in
   Juniper's voice is grounded only by her own prompts; Orion's reply grounds only Orion's voice. Live case
-  2026-10-06: a memory about her home named another city that only Orion's own reply held. The
+  2026-10-06: "...lives in [home city], not [trip city]" (private detail redacted) took the trip city
+  from Orion's own reply. The
   names come from referent keys (data), never from a word list.
 * **End dates on any purpose need Juniper's words.** A non-follow_up memory keeps ``expires_at``
   only when ``until_quote`` is found in one of her prompts and the date is not before the episode.
@@ -81,7 +82,7 @@ MIN_STATEMENT_WORDS = 6  # "0 statements of 5 words or fewer" (Stage 1 acceptanc
 # The two people in every chat episode: naming them is never an import from outside it.
 PARTICIPANT_REFERENTS = frozenset({"person:juniper", "person:orion"})
 # Kinds whose slug is a name someone says ("millbrook", "hecate"). Event and concept slugs are
-# descriptions the distiller mints ("harbor-festival"), not words anyone said, so they are skipped.
+# descriptions the distiller mints ("[trip city]-offsite"), not words anyone said, so they are skipped.
 NAMED_REFERENT_KINDS = frozenset({"person", "place", "project", "service"})
 MIN_NAME_CHARS = 3
 # Stored as stakes_reason when a statement names something Juniper never said (validator label,

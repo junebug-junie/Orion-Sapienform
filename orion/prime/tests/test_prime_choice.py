@@ -269,7 +269,7 @@ def test_a_new_event_concern_records_its_wants_family_and_care_flag_and_saves_wi
 
 # --- option text: subject first (live 2026-11-14) ------------------------------------------------------------
 # Live concern texts from orion:prime:state and personality_choice (lane prime), 2026-11-14;
-# the chat line is made up.
+# the chat line is described in brackets.
 LIVE_LETTER = ("a thread from my letter for 2026-11-13: **The walkway render break is unresolved and still live "
                "each morning.** 59 `http_500` compose failures in 81 minutes on 11-13; the patched template is on "
                "exactly one profile, the retired bake-off host isn't running, and I cannot say what m…")
@@ -280,8 +280,8 @@ LIVE_PROMISE = ("a promise I made in a curiosity run (1 promise, "
                 "harness_turn_trace:d98cc64f-0867-5856-a582-f3b232905e65#promises_made[0])")
 LIVE_PROMISE_TEXT = 'a promise I made in a curiosity run at 2026-11-14 09:17Z: "I left that in TurnOutcome.continue_note"'
 LIVE_CHAT = ('a thread I opened in a chat with Juniper (1 promise, harness_turn_trace:a129b72f-e698-425a-a435-'
-             '3388cd7cd759#promises_made[0]): Juniper: "hey hey, quick wave before I start up Zelda, the SNES '
-             'one, on Retro! We just..." / me: "Howdy — you arrive like a fairy with a bomb bag"')
+             '3388cd7cd759#promises_made[0]): Juniper: "[a hello on her way to a game]..." '
+             '/ me: "Howdy — you arrive like a fairy with a bomb bag"')
 
 
 def test_letter_thread_option_leads_with_its_subject_without_markdown_or_refs():
@@ -307,7 +307,7 @@ def test_promise_option_names_where_it_was_made_never_the_promise_sentence():
 def test_chat_promise_option_leads_with_the_line_juniper_is_owed_a_reply_to():
     from orion.prime.choice import option_text
     text = option_text(ShownConcern("c4", LIVE_CHAT, "turn:a12"))
-    assert text.startswith('"hey hey, quick wave before I start up Zelda')
+    assert text.startswith('"[a hello on her way to a game]')
     assert text.endswith("— a reply I owe Juniper from chat")
     assert "/ me:" not in text and "harness_turn_trace" not in text and "fairy" not in text
 

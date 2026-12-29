@@ -2177,12 +2177,11 @@ async def concept_atlas_structure(graph: Optional[str] = Query(None)) -> dict[st
         # the most useful part is not thematic grouping but DUPLICATE
         # DETECTION: restricted to associated_with it surfaced
         # ("Rest and support", "Rest and recovery"),
-        # ("Garden and summer chaos", "Garden and watering plans") and
+        # ("[topic] and [theme 1]", "[topic] and [theme 3]") and
         # ("AI Model Transparency", "AI Model Configuration") as their own
         # 2-3 member communities -- near-duplicate concepts the induction
         # pipeline minted separately.
-        # Reconstructed: the "Garden" labels are made up and cannot be looked up or
-        # reproduced; counts and shape as measured.
+        # (Labels in brackets are redacted; counts and shape as measured.)
         #
         # RESTRICTED, because that is the configuration the evidence was
         # gathered under and the difference is not marginal. Re-measured live
@@ -2193,11 +2192,10 @@ async def concept_atlas_structure(graph: Optional[str] = Query(None)) -> dict[st
         #
         # and every duplicate pair named above -- ("Rest and support", "Rest
         # and recovery"), ("AI Model Transparency", "AI Model Configuration"),
-        # ("Garden and summer chaos", "Garden and watering plans") --
+        # ("[topic] and [theme 1]", "[topic] and [theme 3]") --
         # appears ONLY in the restricted run. Running unrestricted and citing
         # the restricted result would be documenting a query this route does
-        # not make. (Reconstructed: the "Garden" labels are made up and cannot be
-        # looked up or reproduced; counts and shape as measured.)
+        # not make. (Labels in brackets are redacted; counts and shape as measured.)
         try:
             communities = [
                 {
@@ -2329,11 +2327,11 @@ def _parse_rel_types(raw: Optional[str]) -> Optional[list[str]]:
 def _resolved_or_candidates(analytics: Any, value: str) -> tuple[Optional[str], list[dict[str, Any]]]:
     """(node_id, candidates). node_id is set only on an unambiguous match.
 
-    Labels are NOT unique here -- "Garden" prefix-matches three distinct
+    Labels are NOT unique here -- "[topic]" prefix-matches three distinct
     concepts live -- so a silent first-match would answer a traversal question
     about a node the caller did not mean. Ambiguity is returned to the caller
-    to resolve, never guessed. (Reconstructed: the "Garden" label is made up and
-    cannot be looked up or reproduced; the count is as measured.)
+    to resolve, never guessed. (The label in brackets is redacted; the count is
+    as measured.)
     """
     matches = analytics.resolve_node(value)
     if not matches:
@@ -2462,10 +2460,9 @@ async def concept_atlas_path(
             # returns the full match list even on a clean resolve, so reporting
             # both made a caller that reads "the first non-empty list" suggest
             # alternatives for the endpoint that was already fine: from="Orion"
-            # (resolved) + to="Garden" (3 matches) rendered
+            # (resolved) + to="[topic]" (3 matches) rendered
             # "did you mean: Orion" and hid the three real ones.
-            # (Reconstructed: "Garden" is made up and cannot be looked up or
-            # reproduced; the counts are as measured.)
+            # (The label in brackets is redacted; the counts are as measured.)
             return {
                 "hops": [],
                 "unresolved": True,

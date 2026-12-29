@@ -41,7 +41,7 @@ _FILLER = frozenset(
 )
 
 # Plain English function words. Deliberately small and boring: content words
-# (queue, Dayton, garden, mom) are never in here.
+# (queue, a city, a family word) are never in here.
 _STOPWORDS = frozenset(
     {
         "a", "an", "the", "and", "or", "but", "if", "then", "so", "to", "of",
@@ -135,7 +135,7 @@ def is_low_info_prompt(prompt: str) -> bool:
 
     Never junk: text with letters these English lists cannot judge
     (non-Latin scripts, accented Latin), and any negation ("I'm not ok").
-    A short *statement* is kept: "I've got the hiccups.", "sleepy".
+    A short *statement* is kept: "[a short line about her mood]" and "sleepy" are real.
     """
     text = str(prompt or "").strip()
     if not text:
@@ -198,7 +198,7 @@ def hub_command_workflow(prompt: str) -> str | None:
             extra = prompt_words[:i] + prompt_words[i + len(alias_words) :]
             break
     # The slack may only be politeness ("please", "now", "hey orion"). Any real
-    # content -- "Do a journal pass about my garden" -- makes it a memory too
+    # content -- "Do a journal pass about my [health matter]" -- makes it a memory too
     # (review of PR #2457).
     if len(extra) <= _COMMAND_SLACK_WORDS and not _content_words(extra) and not _has_unjudgeable_letters(prompt):
         return match.workflow_id

@@ -636,7 +636,7 @@ class OutreachContext:
     curiosity_content_ids: List[str] = field(default_factory=list)
     # Orion's running situation (orion:situation:latest, the situation.update graph): where
     # Juniper is and which away-facts have ended. Enrichment only (not in is_empty()); it is
-    # what stops a two-day-old "I'm in Tulsa" turn from reading as tonight.
+    # what stops a two-day-old "I'm in [trip city]" turn from reading as tonight.
     situation: Optional[Dict[str, Any]] = None
     # Why the situation block is or isn't there ("ok", "no_key", "bus_not_connected", "error:...").
     situation_status: Optional[str] = None
@@ -1269,7 +1269,7 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
 
     turns: List[Tuple[str, str]] = []
     for row in reversed(list(rows)):  # oldest first
-        # Dated (2026-10-09): undated two-day-old turns ("still in Tulsa until Wednesday")
+        # Dated (2026-10-09): undated two-day-old turns ("still in [trip city]")
         # read as tonight and Orion wrote to her as if she were still there.
         age = row.get("age_sec")
         when = f"({_age_phrase(float(age))}) " if age is not None else ""

@@ -193,7 +193,7 @@ def test_prompt_includes_user_text_and_excludes_filler_instruction() -> None:
 
 
 def test_parse_read_carries_direct_answer_and_natural_question() -> None:
-    """corr beab81a3 (2026-09-28): Juniper said she'd be busy with a choir tour.
+    """corr beab81a3 (2026-09-28): Juniper said she'd be busy with [a trip]. The messages below are example text.
     The old probe returned [] -- vague life news had no place in a names/places/
     concrete-plans contract. The read must carry the follow-up a friend would ask."""
     raw = json.dumps(

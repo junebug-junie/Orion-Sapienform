@@ -19,7 +19,7 @@ from app.fusion import (
 from app.profiles import get_profile
 from orion.core.contracts.recall import MemoryItemV1
 
-# Real shape of the live line (session_roundup digests, 2026-12-08): a long prompt, a long reply,
+# Shape of the live line (session_roundup digests, 2026-12-08), with her message made up: a long prompt, a long reply,
 # and the entity named only in the prompt's tail, so the window opens mid-prompt.
 PROMPT = (
     "hi hi, any news from Retro? Sim Earth was left going overnight so a few ages could pass with nobody "

@@ -23,8 +23,8 @@ def _report():
 
 def test_real_memories_are_still_kept():
     assert _report()["named_keepers"] == {
-        "trip": "kept",
-        "festival": "kept",
+        "trip_a": "kept",
+        "trip_b": "kept",
         "redacted_a": "kept",
         "redacted_b": "kept",
     }
@@ -73,12 +73,12 @@ def test_review_change_is_the_only_new_keep():
     assert ["hi", "hey, which queue?"] in kept_prompts
 
 
-def test_a_refresh_stores_the_made_up_text_for_the_two_trip_day_turns():
+def test_a_refresh_stores_the_description_for_the_two_trip_day_turns():
     fixture = json.loads(ev.FIXTURE.read_text(encoding="utf-8"))
     stored = {t["correlation_id"]: t for w in fixture["windows"] for t in w["turns"]
               if t["correlation_id"] in ev.STAND_INS}
     assert set(stored) == set(ev.STAND_INS)
-    assert fixture["source"].endswith(ev._made_up_note(fixture["windows"])) and "2 turns are made up" in fixture["source"]
+    assert fixture["source"].endswith(ev._made_up_note(fixture["windows"])) and "2 turns are described" in fixture["source"]
     assert ev._made_up_note([{"turns": [{"correlation_id": "another"}]}]) == ""
     for cid, turn in stored.items():
         assert turn["prompt"] == ev.STAND_INS[cid] and turn["prompt_chars"] == len(turn["prompt"])
@@ -92,7 +92,7 @@ def test_a_refresh_fails_when_the_live_trip_text_is_dropped(monkeypatch, tmp_pat
 
     windows = json.loads(ev.FIXTURE.read_text(encoding="utf-8"))["windows"]
     live = copy.deepcopy(windows)
-    trip = next(cid for cid, label in ev.NAMED_KEEPERS.items() if label == "trip")
+    trip = next(cid for cid, label in ev.NAMED_KEEPERS.items() if label == "trip_a")
     for w in live:
         if any(t["correlation_id"] == trip for t in w["turns"]):
             w["turns"] = [{**t, "prompt": "hi", "repair_level": 0.0} for t in w["turns"]]

@@ -1,6 +1,6 @@
 {
  "captured_at": "2026-11-15",
- "source": "redis orion:prime:state concerns + personality_choice outreach rows (lane prime chosen/alternative texts are these concerns). Reconstructed: Juniper's line in one concern is made up and cannot be looked up; ids, order and shape as captured",
+ "source": "redis orion:prime:state concerns + personality_choice outreach rows (lane prime chosen/alternative texts are these concerns). Redacted: Juniper's line in one concern is described in brackets; ids, order and shape as captured",
  "concerns": [
   {
    "concern_id": "6c8990127e68eb5a",
@@ -22,7 +22,7 @@
   },
   {
    "concern_id": "d8db9d7b1bba4cf7",
-   "text": "a thread I opened in a chat with Juniper (1 promise, harness_turn_trace:a129b72f-e698-425a-a435-3388cd7cd759#promises_made[0]): Juniper: \"hey hey, quick wave before I start up Zelda, the SNES one, on Retro! We just...\" / me: \"Howdy — you arrive like a fairy with a bomb bag: SNES emulator in the r...",
+   "text": "a thread I opened in a chat with Juniper (1 promise, harness_turn_trace:a129b72f-e698-425a-a435-3388cd7cd759#promises_made[0]): Juniper: \"[a hello on her way to a game]...\" / me: \"Howdy — you arrive like a fairy with a bomb bag: SNES emulator in the r...",
    "event_ref": "turn:a129b72f-e698-425a-a435-3388cd7cd759",
    "promise_text": null
   },

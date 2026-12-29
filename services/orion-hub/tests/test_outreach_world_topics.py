@@ -183,6 +183,7 @@ def _turn(cid: str, at: datetime, prompt: str, response: str) -> Dict[str, Any]:
             "prompt": prompt, "response": response}
 
 
+# Example text: every message and reply below is made up.
 CHAT_FIXTURE = [
     _turn("c1", NOW - timedelta(days=2, hours=6), "I'm going to plant 60 bulbs in February.",
           "A cold month for it.\n\nSo what's the plan for 60? <3"),

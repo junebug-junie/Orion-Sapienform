@@ -39,6 +39,7 @@ T0 = datetime(2026, 9, 28, 12, 26, tzinfo=timezone.utc)
 BRIEF = {"episode_id": "ep-1", "turn_ids": ["c-1", "c-2"], "started_at": T0.isoformat(),
          "ended_at": (T0 + timedelta(hours=3)).isoformat(), "close_reason": "v2:phase_next_day",
          "llm_route": "memory_distill", "timeout_sec": 30.0}
+# Example text: made-up messages, replies and memories.
 ROWS = [
     {"correlation_id": "c-1", "prompt": "Off to Dayton now and should be home by Thursday.",
      "response": "Dayton! Safe travels.", "created_at": T0},

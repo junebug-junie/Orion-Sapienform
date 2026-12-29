@@ -1,12 +1,14 @@
 """Two writer fixes the situation graph depends on (spec 2026-10-07-situation-graph-design.md, section 7).
 
 1. A statement may not name a known person, place, project or service that Juniper never said in
-   the episode and that none of its own quotes contain. Live case 2026-10-06 (c0dc86c8), with made-up places: "Juniper
-   corrected me that she lives in Millbrook, Ohio, not Tulsa." -- its only quote was "our house is in Millbrook,
-   Ohio"; "Tulsa" came from Orion's own reply. Such a memory is kept but asked about.
+   the episode and that none of its own quotes contain. Live case 2026-10-06 (c0dc86c8): "Juniper
+   corrected me that she lives in [home city], not [trip city]." (private detail redacted) -- its only quote
+   named the home city; the trip city came from Orion's own reply. Such a memory is kept but asked about.
 2. A time-bounded fact keeps its end date on any purpose, but only when Juniper's own words naming
-   that period are quoted from her prompt. Live case: "in Tulsa ... until Wednesday" was stored as
+   that period are quoted from her prompt. Live case: "in [trip city] ... until [a weekday]" was stored as
    `happened` with expires_at NULL because the validator kept expiry for follow_ups only.
+
+The turns, statements and replies below are example text: made up, in the shape of those cases.
 """
 
 from __future__ import annotations

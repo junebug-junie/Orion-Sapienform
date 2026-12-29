@@ -444,8 +444,8 @@ test("coverage says nothing about an unavailable payload", () => {
 // --- ambiguity must be shown, never guessed --------------------------------
 
 test("candidate hint lists the real alternatives", () => {
-  // Reconstructed: the "Garden" labels are made up and cannot be looked up or reproduced; the count is as measured.
-  // "Garden" prefix-matches three distinct concepts live; drilling into
+  // The "Garden" labels in these tests are made up. The real label is redacted; the count is as measured.
+  // "[topic]" prefix-matches three distinct concepts live; drilling into
   // whichever came back first would answer a different question than asked.
   const hint = candidateHint({
     available: false,

@@ -1,6 +1,6 @@
 """2026-10-05 (correlation 5063fb71): Juniper was away on a trip and
-mentioned a camera at home. Orion answered as if that camera stood at her
-hotel. The unified-turn Situation block carried a timezone but no place: the Hub adapter hardcoded
+mentioned a camera at home. Orion answered with "whatever [trip city] looks like at
+2 AM from your hotel window" (private detail redacted). The unified-turn Situation block carried a timezone but no place: the Hub adapter hardcoded
 `location_label="Unknown"`, `locality=None`. These tests pin the fix: the Hub
 settings reach the block, and `home_location`/`physical_location` render as
 fixed facts (and stay silent when unconfigured).

@@ -36,7 +36,7 @@ def frame() -> dict:
     }
 
 
-def _situation() -> dict:
+def _situation() -> dict:  # example text
     until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     return {"juniper": {"whereabouts": {"gist": "Juniper is in Tulsa", "valid_until": until,
                                         "until_source": "stated"}}}

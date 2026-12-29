@@ -3388,7 +3388,8 @@ def test_generate_forwards_attachments_on_the_agent_attempt_and_the_fallback(mon
         assert call["payload"]["no_write"] is True
 
 
-# --- 2026-10-09: stale "Tulsa tonight" outreach composed across a restart ----------------------
+# --- 2026-10-09: stale "[trip city] tonight" outreach composed across a restart ----------------
+# The three memory lines are Orion's stored ones, private details in brackets. Juniper's line is restated.
 
 import scripts.endogenous_outreach as _eo_mod  # noqa: E402
 from datetime import datetime as _dt, timedelta as _td, timezone as _tz  # noqa: E402
@@ -3453,10 +3454,10 @@ def _situation(**juniper):
 def test_situation_lines_say_a_trip_has_ended():
     sit = _situation()
     sit["lapsed"] = [{"memory_id": "m", "slot": "whereabouts", "lapsed_at": (_NOW - _td(days=1, hours=11)).isoformat(),
-                      "gist": "Juniper told me she is staying in Tulsa until Wednesday and will drive back home after the quilt fair."}]
+                      "gist": "Juniper told me she is staying in [trip city] for another night and will fly back to home at [time]."}]
     lines = _eo_mod.situation_lines(sit, _NOW, _DENVER)
     assert lines[1] == "- Nothing on record says she is away from home right now."
-    assert lines[2].startswith("- No longer true (ended 35 hours ago): Juniper told me she is staying in Tulsa")
+    assert lines[2].startswith("- No longer true (ended 35 hours ago): Juniper told me she is staying in [trip city]")
 
 
 def test_situation_lines_show_current_whereabouts_with_local_end():
@@ -3476,32 +3477,32 @@ def test_old_ended_trips_and_other_slots_are_not_listed():
 
 def test_prompt_puts_the_situation_before_the_dated_history():
     ctx = OutreachContext(curiosity_summaries=["sustained prediction error on node:x"],
-                          recent_turns=[("Juniper", "(2 days ago) Still in Tulsa until Wednesday.")],
+                          recent_turns=[("Juniper", "(2 days ago) Still in [trip city].")],
                           presence=None, situation=_situation())
     prompt = build_outreach_prompt(ctx, _DENVER)
     assert prompt.index("Where Juniper is right now") < prompt.index("The last thing the two of you said")
-    assert "Juniper: (2 days ago) Still in Tulsa" in prompt
+    assert "Juniper: (2 days ago) Still in [trip city]" in prompt
 
 
 
 def test_whereabouts_past_its_end_is_never_shown_as_current():
     """Review finding: the projection writes only on change; a stale key must not say she is
     still away once the end date passed."""
-    sit = _situation(whereabouts={"gist": "Juniper is in Tulsa for a quilt fair.",
+    sit = _situation(whereabouts={"gist": "Juniper is in [trip city] for [a reason].",
                                   "valid_until": (_NOW - _td(hours=5)).isoformat()})
     lines = _eo_mod.situation_lines(sit, _NOW, _DENVER)
     assert lines[1] == "- Nothing on record says she is away from home right now."
-    assert lines[2] == "- No longer true (ended 5 hours ago): Juniper is in Tulsa for a quilt fair."
+    assert lines[2] == "- No longer true (ended 5 hours ago): Juniper is in [trip city] for [a reason]."
 
 
 def test_what_she_said_recently_is_listed_with_its_age():
     sit = _situation(recent=[
-        {"gist": "Juniper told me she has a 6:15am CDT wakeup for the 9:00am bus home.", "voice": "juniper_said",
+        {"gist": "Juniper told me she has a [time] wakeup for a [time] flight home.", "voice": "juniper_said",
          "valid_from": (_NOW - _td(hours=22)).isoformat()},
         {"gist": "I noted that 12 PRs landed in quick succession.", "voice": "orion_thought",
          "valid_from": (_NOW - _td(hours=2)).isoformat()}])
     lines = _eo_mod.situation_lines(sit, _NOW, _DENVER)
-    assert "- She said 22 hours ago: Juniper told me she has a 6:15am CDT wakeup for the 9:00am bus home." in lines
+    assert "- She said 22 hours ago: Juniper told me she has a [time] wakeup for a [time] flight home." in lines
     assert not any("12 PRs" in line for line in lines)
 
 

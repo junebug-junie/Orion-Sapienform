@@ -274,6 +274,7 @@ def test_rank_caps_lines_outside_the_window_only_when_something_inside_fits():
 
 EARLY_OCT = datetime(2026, 10, 5, 18, 0, tzinfo=timezone.utc)
 HOME_NOW = _rec("home-now", "Juniper lives in the city and works from her office", datetime(2026, 11, 10, tzinfo=timezone.utc))
+# Example text: made up.
 TRIP = _rec("trip", "Juniper was staying at a cottage by the orchard in Tulsa for work", EARLY_OCT,
             invalid_at=datetime(2026, 10, 8, 12, 0, tzinfo=timezone.utc))
 

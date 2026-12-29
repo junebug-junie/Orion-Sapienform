@@ -150,8 +150,8 @@ async def test_twelve_to_forty_eight_hours_reorients_not_unknown() -> None:
     """The 12h-48h dead zone (pinned here earlier as a KNOWN GAP) is closed:
     long_gap now runs to 48 h, so a day-and-a-half of silence reorients
     instead of reading as "as if we just talked". Live 2026-10-20: a 45 h
-    gap rendered continue_directly and Orion asked about a day out
-    two days earlier as if it were that day. 48 h exactly is stale_thread.
+    gap rendered continue_directly and Orion said "hope [day out]
+    was magical today" (private detail redacted) about a day out two days earlier. 48 h exactly is stale_thread.
     """
     store: dict = {}
     for hours in (13, 24, 36, 47, 48):

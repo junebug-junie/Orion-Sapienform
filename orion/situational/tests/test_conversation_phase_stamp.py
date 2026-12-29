@@ -182,8 +182,8 @@ async def test_read_only_stamp_never_writes_the_clock(redis):
 def test_gap_between_12_and_48_hours_is_classified_not_unknown() -> None:
     """Live 2026-10-20: Juniper mentioned a day out at 01:40 MDT
     Sun 10-18 and said hello at 22:52 MDT Mon 10-19 (45 h). The 12-48 h
-    band fell through as "unknown"/continue_directly, and Orion answered as
-    if the day out were that same day."""
+    band fell through as "unknown"/continue_directly, and Orion answered "hope
+    [day out] was magical today" (private detail redacted)."""
     last = datetime(2026, 10, 18, 7, 40, 35, tzinfo=timezone.utc)
     now = datetime(2026, 10, 20, 4, 52, 47, tzinfo=timezone.utc)
     clock = classify_conversation_phase(last, now, TZ)

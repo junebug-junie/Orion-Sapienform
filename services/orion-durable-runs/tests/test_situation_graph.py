@@ -1,6 +1,6 @@
 """situation.update (spec 2026-10-07-situation-graph-design.md, step 2, shadow).
 
-Rows here are synthetic; the trip has the shape of the live 10-05 incident: "in Tulsa until Wednesday"
+Rows here are synthetic; the trip has the shape of the live 10-05 incident: "in [trip city] until [a weekday]"
 was a `happened` memory with a place referent in the location role and, before the v5 writer
 fix, no end date.
 """
@@ -64,7 +64,7 @@ def follow_up(**kw):
 
 
 def test_trip_without_end_date_is_only_recent_never_whereabouts():
-    """Live check 2026-10-07: an evening from an old trip (told on
+    """Live check 2026-10-07: "[an evening out] at the [bar] during the [trip city] trip" (private detail redacted; told on
     10-05, happened a week earlier) became whereabouts under a newest-place rule. Without
     Juniper's own end date a place memory is recent, not where she is."""
     f = facts_from_rows([trip()], T0 + timedelta(hours=44), TTL)

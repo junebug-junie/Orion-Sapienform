@@ -1,7 +1,7 @@
 """Replay of corr beab81a3 through probe -> attention frame -> stance_react.j2.
 
-Live turn (Juniper's message is made up here): "all quiet here. I'll be tied up most of
-this week with a choir tour, so there won't be many evenings left to work on you." Orion replied "Safe travels
+Live turn: Juniper said [she would be away for a few days, with little time to work on Orion]
+(described; the messages in the tests are example text). Orion replied "Safe travels
 ... Catch you on the other side." with no curiosity. On that turn the probe
 returned [], the only open loop was Orion's own "Biometrics prediction error"
 thread, and the stance emitted avoid_open_ended_questions.

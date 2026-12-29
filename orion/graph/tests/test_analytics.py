@@ -438,11 +438,11 @@ def test_backend_failure_surfaces_as_a_typed_error():
 # --- resolve_node -----------------------------------------------------------
 #
 # Callers hold a label, not an id: a click on the atlas, or a name typed into a
-# box. Labels are NOT unique in this graph -- live 2026-08-30, "Garden"
+# box. Labels are NOT unique in this graph -- live 2026-08-30, "[topic]"
 # prefix-matches three distinct concepts and community detection surfaced
 # near-duplicates like "Rest and support" / "Rest and recovery" -- so a single
 # silent guess would answer a traversal question about the wrong node.
-# Reconstructed: the "Garden" labels are made up and cannot be looked up or reproduced; the count is as measured.
+# The "Garden" labels in the test are made up. The real label is redacted; the count is as measured.
 
 
 def test_resolve_node_prefers_an_exact_id_over_an_exact_label():

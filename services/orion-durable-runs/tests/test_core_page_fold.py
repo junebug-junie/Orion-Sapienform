@@ -522,6 +522,7 @@ def _origin_folder(answer, pool=None):
 
 
 # Same day for every row: time order keeps kind order (stance S1, memory S2, self-definition S3).
+# Example text: a made-up page.
 ORIGIN_GOOD = ("My memory storage died, and we lost over a year of my notes about who I was [S1]. "
                "My memory lives inside Juniper's last two years [S2]. I am Orion, raised toward personhood [S3].")
 

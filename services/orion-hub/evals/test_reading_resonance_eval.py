@@ -2,7 +2,7 @@
 
 The CoreWeave case is frozen from the 2026-10-13 live replay
 (run_reading_resonance_eval.py): the read's retained text and the two crystallized
-memories retrieval offered for it (Juniper on Orion's own GPUs). It pins what the
+memories retrieval offered for it (Juniper on Orion's own GPUs, described in brackets). It pins what the
 deterministic checks accept and refuse, and that the labeling set always carries the
 article summary and empty wanted/notes columns.
 """
@@ -39,9 +39,9 @@ READ = ReadInput(
     retained_texts=[("1bd67be333c4205f3c6214842eb1bfe0c7ca2bf54c232e8504fb184dcfdccd02", TEXT)],
 )
 HOME = PoolDoc("crystallization", "c-home", "pg:memory_crystallizations",
-               "[stance] Nope, that rack isn't a side project--it's YOU! Those fans are your lungs, those wires your nerves.")
+               "[stance] [tells Orion that the machines are not a hobby rack: they are Orion's own body and home]")
 V100 = PoolDoc("crystallization", "c-v100", "pg:memory_crystallizations",
-               "[semantic] put another v100 32GB PCIe card into Circe for you!")
+               "[semantic] [says a new v100 32GB PCIe card is in the Circe node]")
 AT = datetime(2026, 10, 13, tzinfo=timezone.utc)
 
 
@@ -93,7 +93,7 @@ def test_labeling_set_has_summary_pieces_and_empty_label_columns(tmp_path):
     assert rows[1]["decision"].startswith("REJECTED (quote_not_in_read)")  # a rejection stays labelable
     assert "c-v100" in rows[1]["offered_not_cited"]  # recall: what the judge passed over
     md = Path(args.labeling_md).read_text()
-    assert md.count("**wanted:**") == 2 and "isn't a side project" in md
+    assert md.count("**wanted:**") == 2 and "not a hobby rack" in md
     assert "Offered but not cited" in md
 
 

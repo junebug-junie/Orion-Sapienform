@@ -11,9 +11,10 @@ from orion.memory.pages.referents import (
 )
 
 ALIASES = [NameAlias("el Coco", "Arturo Sol"), NameAlias("el Coco", "Arturo")]
+# page:juniper v17 as stored, private detail in brackets.
 STORED_V17 = (
     "Juniper uses she/her [person_fact:f1]. The family recently adopted a 3-year-old dog named el Coco, formerly "
-    "Arturo Sol, rescued from a harbor fair, though they also have a dog named el Coco, who is a dog, not a cat "
+    "Arturo Sol, rescued from a [place], though they also have a dog named el Coco, who is a dog, not a cat "
     "[episode_memory:daaa, episode_memory:357b]. Juniper is not a dog person [episode_memory:bdec].\n\n"
     "She loves building things [person_fact:f2]."
 )

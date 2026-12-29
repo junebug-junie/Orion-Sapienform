@@ -95,7 +95,7 @@ class SituationJuniperV1(BaseModel):
     # Current state needs a stated duration: whereabouts / doing only hold facts whose end date
     # Juniper gave (until_source juniper_words). A `happened` memory with no end date is "recent",
     # never current state: occurred_at is when she TOLD Orion, so an old trip retold today would
-    # otherwise read as where she is now (live check 2026-10-07: an evening from an old trip as whereabouts).
+    # otherwise read as where she is now (live check 2026-10-07: an evening on the [trip city] trip as whereabouts).
     whereabouts: Optional[SituationFactV1] = None
     doing: List[SituationFactV1] = Field(default_factory=list, max_length=3)
     waiting_on: List[SituationFactV1] = Field(default_factory=list, max_length=3)

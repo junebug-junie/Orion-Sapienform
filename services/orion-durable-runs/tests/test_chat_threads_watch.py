@@ -181,6 +181,7 @@ def test_only_her_own_chats_count_and_a_finished_row_is_finished():
         await w.said("car", turn_origin="car")
         await w.said("room", meta={"external_room": {"platform": "aitown"}})
         await w.said("empty", prompt="", reply="")
+        await w.said(None)
         for name, outcome, attempts in (("a", "kept", 1), ("b", "nothing", 1), ("c", "failed", 3)):
             await w.said(name)
             await w.kept(name, outcome, attempts=attempts)

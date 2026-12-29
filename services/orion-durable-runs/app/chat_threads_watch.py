@@ -46,7 +46,8 @@ RECENT = timedelta(hours=48)
 WATCH_KEY = "orion:chat_threads:watched_from"
 EVENT_KIND = "chat_threads_outage"
 
-MESSAGES_SQL = SOURCES_SQL + " WHERE created_at >= %(since)s"          # that column is UTC with no zone
+# That column is UTC with no zone. A row with no id is one the keeper never reads, so it must not count here.
+MESSAGES_SQL = SOURCES_SQL + " WHERE created_at >= %(since)s AND correlation_id IS NOT NULL"
 # A durable message whose reply was never saved has no chat row. The run's brief says where it came from, as the saved row would have.
 UNSAVED_SQL = """
 SELECT p.chat_correlation_id AS correlation_id, coalesce(r.request -> 'brief' ->> 'chat_history_source', 'hub_orion') AS source, p.session_id,

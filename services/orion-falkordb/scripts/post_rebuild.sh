@@ -67,6 +67,16 @@ if [ -n "$UP" ] && [ -z "$PIN" ]; then
 elif [ -n "$UP" ] && [ "$VERSION" != "$WANT" ]; then
     RESULT="WRONG VERSION: $VERSION runs, $WANT is pinned. $RESULT"
 fi
+# Every login from before the restart, and the explorer's own when its .env has a password for it.
+if [ -n "$UP" ]; then
+    WANTED="$(cat "$BACKUP_DIR/this-restart.logins" 2>/dev/null || true)"
+    EXPLORER_ENV="${FALKORDB_EXPLORER_ENV:-../orion-explorer/.env}"
+    ! grep -qsE '^EXPLORER_FALKORDB_PASSWORD=.+' "$EXPLORER_ENV" || WANTED="$WANTED orion_explorer"
+    HAVE="$(docker exec "$CONTAINER" redis-cli ACL USERS | tr -d '\r' || true)"
+    GONE=""
+    for login in $WANTED; do grep -qxF -- "$login" <<<"$HAVE" || case " $GONE " in *" $login "*) ;; *) GONE="${GONE:+$GONE }$login" ;; esac; done
+    [ -z "$GONE" ] || RESULT="LOGIN LOST: $GONE. $RESULT See config/falkordb/orion_explorer.acl.md."
+fi
 case "$RESULT" in *LOST* | *"NOT CHECKED"* | "WRONG VERSION"*) SEVERITY=error ;; *) SEVERITY=info ;; esac
 echo "post_rebuild: $RESULT"
 

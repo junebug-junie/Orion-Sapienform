@@ -124,19 +124,30 @@ class PlaceMemory:
         _, d = self.nearest(embedding, model)
         return 1.0 if d is None else clip01(d)
 
+    def forget(self, place_id: str) -> bool:
+        """Drop one place. The caller deletes what is stored."""
+        return self._places.pop(place_id, None) is not None
+
     def observe(self, embedding: Sequence[float], *, model: str, at: datetime, caption: Optional[str] = None,
-                look_sha256: Optional[str] = None) -> PlaceObservation:
-        """Fold one view in. Returns the place it belongs to now, and whether that place is new."""
+                look_sha256: Optional[str] = None, new: bool = False, into: Optional[str] = None,
+                fold: bool = True) -> PlaceObservation:
+        """Fold one view in. Returns the place it belongs to now, and whether that place is new.
+
+        The house map (house_map.py) says which place: new=True makes one, into names one. Without either, the
+        nearest place decides. fold=False counts the visit and leaves what the place looks like alone."""
         vec = _vector(embedding)
         near, d = self.nearest(vec, model)
         novelty = 1.0 if d is None else clip01(d)
-        if near is None or d is None or d > self.threshold:
+        if into is not None:
+            near = self._places[into]
+            d = cosine_distance(vec, near.embedding)
+        if new or near is None or d is None or (into is None and d > self.threshold):
             place = Place(place_id=self._new_id(), first_seen_at=at, last_seen_at=at, visits=1, caption=caption,
                           sample_look_sha256=look_sha256, embedding=vec, embedding_model=model)
             self._places[place.place_id] = place
             return PlaceObservation(place=place, is_new=True, novelty=novelty, distance=d)
         visits = near.visits + 1
-        mean = tuple(c + (x - c) / visits for c, x in zip(near.embedding, vec))
+        mean = tuple(c + (x - c) / visits for c, x in zip(near.embedding, vec)) if fold else near.embedding
         place = replace(near, last_seen_at=max(near.last_seen_at, at), visits=visits, embedding=mean,
                         # The first caption and sample frame stay: they are what the place was first known by.
                         caption=near.caption or caption,

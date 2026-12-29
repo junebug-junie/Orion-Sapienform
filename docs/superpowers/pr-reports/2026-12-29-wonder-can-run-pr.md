@@ -170,8 +170,8 @@ A second subagent review covered the fixes to both of Orion's rounds. It found f
   - Concern: a sitting that fails after it got the GPU still counts as one of the 3 and starts the 4-hour wait. Juniper kept that rule on 2026-12-29.
   - Mitigation: a sitting is retried before it fails, and waiting for quiet costs nothing.
 - Severity: Low
-  - Concern: when an unreadable reply is asked again, the new reply takes the old one's place in `wonder_turn`.
-  - Mitigation: only a reply the sitting could not use is replaced. A no is never asked again when it says "none" on the PICK line or starts a line with "NOT YET". A no in other words is not recognised, and that turn can be asked up to three times.
+  - Concern: a reply that cannot be read is asked again, up to three times in all. The words are kept in `wonder_turn` as turn 101, 102 and so on.
+  - Mitigation: a no is never asked again when it says "none" on the PICK line or starts a line with "NOT YET". A no in other words is not recognised, and that turn can be asked up to three times.
 - Severity: Low
   - Concern: 134 active memories have no date, so they are never drawn as old ones.
   - Mitigation: `remember` can still find them by their words.

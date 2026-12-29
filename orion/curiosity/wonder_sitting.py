@@ -95,7 +95,7 @@ class MemoryWonderStore:
         return self.turns.get((sitting_id, n))
 
     async def save_turn(self, sitting_id: str, n: int, shown: str, reply: str) -> None:
-        self.turns[(sitting_id, n)] = {"shown": shown, "reply": reply}
+        self.turns.setdefault((sitting_id, n), {"shown": shown, "reply": reply})
 
     async def get_sitting(self, sitting_id: str) -> Optional[dict[str, Any]]:
         row = self.sittings.get(sitting_id)
@@ -293,8 +293,7 @@ class PostgresWonderStore:
     async def save_turn(self, sitting_id: str, n: int, shown: str, reply: str) -> None:
         await self.pool.execute(
             "INSERT INTO wonder_turn (sitting_id, n, shown, reply) VALUES ($1, $2, $3, $4) "
-            # Only a turn whose reply could not be read is asked again, and its new reply takes the old one's place.
-            "ON CONFLICT (sitting_id, n) DO UPDATE SET shown = EXCLUDED.shown, reply = EXCLUDED.reply, at = now()",
+            "ON CONFLICT (sitting_id, n) DO NOTHING",
             sitting_id,
             n,
             shown,
@@ -745,7 +744,7 @@ def shown_choices(shown: str, candidates: Sequence[Mapping[str, Any]]) -> list[O
 async def offers_already_shown(store: Any, sitting_id: str) -> list[dict[str, Any]]:
     """The threads this sitting offered in a turn 1 that is saved with a pick, in the order shown. Empty before that."""
     turn1 = await store.get_turn(sitting_id, 1)
-    if not turn1:
+    if not turn1:  # a reply with no pick in it is kept elsewhere (``_turn``)
         return []
     offered = (await store.get_sitting(sitting_id) or {}).get("offered") or []
     if isinstance(offered, str):  # asyncpg hands jsonb back as text
@@ -782,10 +781,10 @@ class WonderSittings:
 
     async def _turn(self, sitting_id: str, n: int, prompt: str, *, allow_living_it: bool = False,
                     read: Optional[Callable[[str], Any]] = None) -> str:
-        """Ask one turn, or give back the reply already saved. ``read`` is the turn's own reader: a reply it can not read is
-        saved, raises, and is asked again by the run's next attempt."""
+        """Ask one turn, or give back the reply already saved. ``read`` is the turn's own reader. A reply it can not read is
+        kept beside the sitting's turns, as n01, n02..., and the turn stays open for the run's next attempt to ask."""
         had = await self.store.get_turn(sitting_id, n)
-        if had and (read is None or _readable(read, had["reply"])):
+        if had:
             return had["reply"]
         if self.is_idle is not None:
             # Section 7: before each turn check Orion is still idle; if not, caller can retry cleanly.
@@ -796,9 +795,13 @@ class WonderSittings:
             reply = await self.ask(f"turn{n}", prompt, n, allow_living_it)
         except TypeError:
             reply = await self.ask(f"turn{n}", prompt)  # type: ignore[call-arg]
-        await self.store.save_turn(sitting_id, n, prompt, reply)
         if read is not None and not _readable(read, reply):
+            aside = n * 100 + 1
+            while await self.store.get_turn(sitting_id, aside):
+                aside += 1
+            await self.store.save_turn(sitting_id, aside, prompt, reply)
             raise w.UnclearReply(f"turn {n} could not be read")
+        await self.store.save_turn(sitting_id, n, prompt, reply)
         return reply
 
     async def _living_it(self, sitting_id: str, stand: Mapping[str, Any]) -> None:
@@ -874,8 +877,7 @@ class WonderSittings:
         def pick_of(reply: str) -> tuple[Any, str]:
             return w.read_pick(reply, n=len(offered))
 
-        turn1 = await self.store.get_turn(sitting_id, 1)
-        if not turn1 or not _readable(pick_of, turn1["reply"]):
+        if not await self.store.get_turn(sitting_id, 1):
             await self.store.save_sitting(
                 {"sitting_id": sitting_id, "kind": "open_out", "unreadable": {"offers": list(offers_unread)}}
             )

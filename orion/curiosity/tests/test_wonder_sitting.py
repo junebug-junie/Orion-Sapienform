@@ -189,6 +189,8 @@ def test_a_reply_that_could_not_be_read_is_asked_again():
     assert ended == ["again", "again", "page"]
     assert asked == ["turn1", "turn1", "turn2", "turn3", "turn3"]
     assert [p["words"] for p in store.pages] == ["A page."]
+    kept = {n: t["reply"] for (_, n), t in store.turns.items()}
+    assert kept[101] == "I would rather look at the sea." and kept[301] == "READY", "Orion's words are kept, never replaced"
 
 
 def _with_a_stand(choices):

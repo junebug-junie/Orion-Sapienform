@@ -7,6 +7,7 @@ section "The first test".
 Export the rows first (one JSON object a line), then run it on that folder with a Python that has numpy:
   dec.jsonl: select row_to_json(t) from (select roam_id, decided_at, look_taken_at, place_id, options
              from body_roam_decision order by decided_at) t
+             (once the map's columns exist, add: place_refused, embedding_model)
   seg.jsonl: select row_to_json(t) from (select roam_id, started_at, ended_at, trace, events
              from embodied_roam_segment order by started_at) t
   python services/orion-body-roam/evals/house_map_replay.py <folder> [runs] [--since 2026-12-30T00:00:00+00:00]
@@ -56,18 +57,35 @@ def way(m, cut=TURN_POWER):
     return "B" if (left + right) / 2 < BACK_POWER else "L" if left - right < -cut else "R" if left - right > cut else "S"
 
 
+def read(folder, name):
+    return [json.loads(line) for line in open(f"{folder}/{name}") if line.strip()]
+
+
+def read_looks(folder, since=None):
+    """{roam: its decision rows}, only roams that began after since."""
+    roams = defaultdict(list)
+    for d in read(folder, "dec.jsonl"):
+        roams[d["roam_id"]].append(d)
+    if since:
+        roams = {r: d for r, d in roams.items() if min(ts(x["decided_at"]) for x in d) >= ts(since)}
+    return roams
+
+
+def left_out(roams):
+    """Looks that name no place are never scored: nobody can say where they were. This counts them, so that the gate's
+    population is seen to shrink. Returns the looks by reason, and the roams that have no other kind."""
+    why = lambda d: "refused" if d.get("place_refused") else "forgotten" if d.get("embedding_model") else "not read"
+    return (Counter(why(d) for looks in roams.values() for d in looks if not d["place_id"]),
+            sum(not any(d["place_id"] for d in looks) for looks in roams.values()))
+
+
 def load(folder, since=None):
-    read = lambda f: [json.loads(line) for line in open(f"{folder}/{f}") if line.strip()]
-    motion, bad, end, roams = defaultdict(list), defaultdict(list), {}, defaultdict(list)
-    for g in read("seg.jsonl"):
+    motion, bad, end, roams = defaultdict(list), defaultdict(list), {}, read_looks(folder, since)
+    for g in read(folder, "seg.jsonl"):
         r, t0 = g["roam_id"], ts(g["started_at"])
         bad[r] += [t0 + e[0] / 1000 for e in g["events"] if e[1] in ("stuck", "blind")]
         motion[r] += [(t0 + m[0] / 1000, m[1], m[2]) for m in g["trace"]]
         end[r] = max(end.get(r, 0), ts(g["ended_at"]))
-    for d in read("dec.jsonl"):
-        roams[d["roam_id"]].append(d)
-    if since:
-        roams = {r: d for r, d in roams.items() if min(ts(x["decided_at"]) for x in d) >= ts(since)}
     steps = []
     for r in sorted(roams, key=lambda r: roams[r][0]["decided_at"]):
         looks = sorted(roams[r], key=lambda d: d["look_taken_at"] or d["decided_at"])
@@ -279,6 +297,9 @@ def main():
     p.add_argument("--since")
     a = p.parse_args()
     steps = load(a.folder, a.since)
+    none, empty = left_out(read_looks(a.folder, a.since))
+    print(f"looks that name no place, not scored: {none['refused']} refused, {none['forgotten']} forgotten, "
+          f"{none['not read']} not read. Roams with no other look: {empty} (they do not count toward the {GATE_ROAMS})")
     if not any(s["next"] for s in steps):
         raise SystemExit("no steps to score")
     sizes = Counter(s["place"] for s in steps).most_common()

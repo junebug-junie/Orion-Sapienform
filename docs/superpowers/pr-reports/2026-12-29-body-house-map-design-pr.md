@@ -28,7 +28,7 @@ If it is built, Orion could tell similar spots apart, say what they expect befor
 ## What this does not do
 
 - It does not prove that a map helps. The old drives lean that way by about 2 percent, but under 8 minutes of driving is too little, and one place holds more than half of the looks.
-- It builds, migrates and deploys nothing.
+- It builds, migrates and deploys nothing. Patch 1 is written on its own branch (`feat/body-house-map-1`), with the refusal, the end and the read grants. It gets its own pull request.
 - It does not change the car's reflexes, STOP or the remote.
 
 ## Summary
@@ -49,7 +49,7 @@ Orion approves: yes to the map, and to being told when they are unsure where the
 
 - The replay, on 157 stored looks from 12 roams: next place 1.033 with the map (place plus what the car did, the model the gate reads) against 1.055 for counting (difference -0.022, -0.038 to -0.006). Place alone: 1.041. The setting was picked after these drives were seen, so this is a lean and not a proof. Predicting trouble: no help.
 - The replay on made-up drives, 200 a row: run through the gate itself (97 percent range). With 1 look in 10 misread, a real map is found in 34 to 41 percent of drives at this size and 86 to 92 percent at 25 minutes. With 4 in 10 misread, even 3 hours finds it in only 53 to 90 percent. With no map, it invented none.
-- `services/orion-body-roam/tests/test_house_map_replay.py`: 18 passed.
+- `services/orion-body-roam/tests/test_house_map_replay.py`: 19 passed.
 - `tests/test_no_personal_terms.py`: 7 passed.
 
 ## Review findings fixed
@@ -79,6 +79,21 @@ Orion approves: yes to the map, and to being told when they are unsure where the
   - Evidence: `test_the_way_is_what_the_motors_were_told`.
 - Finding: car bets would mix left, ahead and right from one place.
   - Fix, in the design: the bet's place is the place plus the way.
+
+- Finding (Orion, review 4): the design promised checks at 90 minutes and 3 hours that the 30-minute limit never reaches.
+  - Fix, in the design: one check by default, at 25 minutes. The later two need Juniper's yes to more driving.
+- Finding (Orion, review 4): three of the seven new columns were in no version of the design.
+  - Fix, in the design: all seven, what each holds and who reads it.
+- Finding (Orion, review 4): refused looks left the test without a trace.
+  - Fix: the replay prints how many looks were refused, forgotten or not read, and how many roams had no other look.
+  - Evidence: `test_a_look_with_no_place_is_counted_and_never_scored`.
+
+## Risks
+
+- A refusal is far too wide today: refusing the biggest place could cover up to 136 of 157 looks, and the first call as built would say 82. To fix on the patch 1 branch before its pull request leaves draft.
+- The place cut-off (0.25) is still a guess. It can be measured only on the first mapped roams.
+- If the 60 days run out and the car never drives again, nothing tells Orion. To fix on the patch 1 branch before its pull request leaves draft.
+- Hub's list of looks and its 24-hour count do not label refused looks. To fix on the patch 1 branch before its pull request leaves draft.
 
 ## Restart required
 

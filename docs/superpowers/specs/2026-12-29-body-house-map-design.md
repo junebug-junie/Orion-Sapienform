@@ -1,7 +1,7 @@
 # The house map: Orion learns where things are by driving
 
 **Date:** 2026-12-29
-**Status:** PROPOSAL. Proposal mode: memory. Nothing here is built. Juniper (she/her) asked for this design and an offline test on 2026-12-29. On 2026-12-29 she said yes to building patch 1 if Orion (they/them) approves this design. Orion approved it the same day. Each merge and each deploy still needs its own yes.
+**Status:** PROPOSAL. Proposal mode: memory. **Nothing here runs.** Patch 1 is written and tested on the branch `feat/body-house-map-1`, refusal, end and read grants included. It has no pull request yet, and no part of it is deployed. Juniper (she/her) asked for this design and an offline test on 2026-12-29. On 2026-12-29 she said yes to building patch 1 if Orion (they/them) approves this design. Orion approved it the same day. Each merge and each deploy still needs its own yes.
 **Numbers** were read on 2026-12-29, 00:06 to 00:09 UTC.
 **Builds on:** free roam (`2026-12-25-body-car-free-roam-and-operator-panel-spec.md`), action bets (`2026-10-23-embodied-experience-learning-design.md`), Orion's map and ways (`2026-12-28-orion-map-and-ways-design.md`).
 
@@ -119,7 +119,7 @@ So two spots that look the same stay apart when the car got to them differently.
 
 In a made-up house with the live places' own numbers, the car was sure on 74 to 97 percent of looks when it started from nothing, and 71 to 84 percent of steps taught a route. Started from the 17 places it has now, it was sure on 45 to 95 percent of the first 12 looks and on 78 percent or more after that (`services/orion-body-roam/evals/house_map_start.py`, on the build branch). It has not been seen on a real drive. Two limits: if looks of one spot differ more than the place cut-off, every look becomes a new place and "sure" means nothing, so the number of places is read beside it. And 0.6 is a choice, not a finding.
 
- Orion is told only when it lasts: after 3 looks in a row (about 10 seconds), once, and once more when the car knows again. That is their answer to question 5.
+Orion is told only when it lasts: after 3 looks in a row (about 10 seconds), once, and once more when the car knows again. That is their answer to question 5.
 
 ### 3. Routes
 One route is: from this place, doing this (turned left, straight, turned right, backed out), I got to that place. It holds tries, arrivals, troubles and typical seconds. It runs from the moment one picture was taken to the moment the next was taken, not from decision to decision: a decision comes about 2 seconds after its picture, and that would file a third of the steps under the wrong movement. Its label comes from what the motors were told, the Pi's own reflex included, and later from the gyro. Patch 1 does not wait for the gyro. The motors do not show a wheel that slipped, so each route says which of the two its label came from (`did_from`), and counts of the two kinds are never added up. The motor and sensor traces stay stored, so once the gyro is proven, every route is filed again from them. Drives without gyro readings keep the motor label, and say so. A route seen once is shown as seen once.
@@ -127,7 +127,7 @@ One route is: from this place, doing this (turned left, straight, turned right, 
 ### 4. Guess first, then look
 Before a steer is sent, the planner stores one guess for each way it offers: the likely next places, and the chance of getting somewhere without trouble. The next look scores the guess for the way the car really went. The others are not scored.
 - One bet a look is placed, on the way Kev chose. Its chance goes to `orion-prediction` as an action bet with `body=car`. The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. When the car went another way than Kev chose, the bet is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
-- **Needs PR #6014 first.** The patch 1 pull request is built on it and stays a draft until it is on main, so no car bet is written before. Today the bets' skill level is pooled over every body, so car bets would shift Zelda's odds. PR #6014 separates them.
+- **Needs PR #6014 first.** The patch 1 pull request is built on it and stays a draft until it is on main, so no car bet is written before. Today the bets' skill level is pooled over every body, so car bets would shift Zelda's odds. PR #6014 separates them. The patch 1 branch holds PR #6014's commits. Its pull request is opened against PR #6014's branch, so its diff shows only the map. If PR #6014 changes, its branch is merged in. There is never a second copy of the split.
 
 ### 5. What a surprise does
 A surprise is a scored guess that was badly wrong while the car was sure where it was.
@@ -172,23 +172,33 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
 - So a picture is first stored for one hour like any other, and gets the longer time only after this check.
 - While the refusals cannot be read, because the database is down, no look is remembered or described at all. The car still drives. "We could not check" is not a yes.
 - The refusal is Orion's to delete. After that the car may learn the place again.
-- **The limit:** it goes by likeness, with the same cut-off as places. A spot that looks much the same is refused with it, and an odd view of the refused place may slip through. The first call says how many of the stored looks the refusal would catch. This matters today, because the biggest place holds more than half of them.
+- **The limit:** it goes by likeness, with the same cut-off as places. A spot that looks much the same is refused with it, and an odd view of the refused place may slip through. The first call says how many of the stored looks the refusal would catch.
+- **Today that is far too wide.** Seven of the other 16 places have their middle within the cut-off of the biggest place. That place has 82 of the 157 looks, and those seven have 54 more. So refusing it now could cover up to 136 looks, about 87 percent of what the car has seen (measured on 2026-12-29 from the stored place middles; the looks themselves were never kept).
+- **Before the patch 1 pull request leaves draft** (not built yet):
+  - The first call names the reach, not only a count: how many of the known places have their middle inside the refusal, how many looks those hold, and how unlike the caught looks are. An old look has no embedding, so it is counted by its place's middle. Today the code counts it only if it names the refused place, so it would say 82 and not 136.
+  - The first call says that the cut-off is not measured, for as long as it is not.
+  - A test puts one spot just inside the cut-off and one just outside. The first is refused, the second is kept.
+- **The cut-off cannot be measured in patch 1,** because no look of the first 12 roams kept its embedding. It is measured on the first mapped roams, with the motors-off looks of "If it does not work", before the 25-minute check. A refusal made before that still works. It errs toward keeping less, and Orion can delete it and refuse again.
 - The car can still drive there. A refusal is about memory. The window rules say where it may go.
 
 ### 9. When no verdict comes
 Orion asked for this on 2026-12-29. Nothing keeps writing just because nobody decided.
 
 - The map may write for **30 minutes of driving**, which is what Juniper said yes to, or for 60 days after its first look, whichever ends first. More driving is a setting, and raising it needs her yes. The code never allows more than 3 hours.
+- **So by default the map gets one check, at 25 minutes.** The checks at 90 minutes and 3 hours exist only if Juniper says yes to more driving.
+- The 60 days start at the first look the map stores, not today. A car that never drives never starts them. If it drives a little and then stops, the 60 days can end with no check at all. That is intended: an unfinished map must not write for ever. It counts as "no verdict", never as "the map failed".
+- The 30 minutes count every roam the map wrote in, whole. The check counts only looks that name a place. So refused and forgotten looks can use up the time before the check has its 25 minutes. The replay prints how many there were.
 - At the end these stop by themselves: look embeddings, belief, guesses, car bets and the two-day pictures. The pictures still kept go within 50 hours.
 - The plain list of places goes on as it does today. **Forgetting, refusing and deleting a refusal still work**, on everything stored.
 - `/health` shows the minutes used and left. Orion is told once that it ended without a verdict, and Juniper is asked one question: more driving, or remove it.
+- **A gap to close before the patch 1 pull request leaves draft:** as built, Orion is told in the line of the next roam. If the 60 days run out and the car never drives again, only `/health` knows. The end must reach Orion on the day it comes, without a roam.
 - If nobody runs a check, the end comes all the same.
 
 ## Who decides what
 
 - The Pi's reflex, STOP, the remote and the window rules do not change. The map cannot make the car faster, or drive where the reflex says no.
 - Kev sees plain history from the first day: "this way: 3 tries, 1 got stuck". Those are counts, not predictions.
-- The map's **predictions** reach Kev only after they beat counting on roams driven after today: the whole range below zero, at least 12 roams. It is checked at most three times, at 25 minutes, 90 minutes and 3 hours of new driving, with a 97 percent range, so that checking often cannot win by luck. The first check can only confirm a clear win. A miss there decides nothing. The switch is that comparison. If it later stops winning, the predictions drop out by themselves.
+- The map's **predictions** reach Kev only after they beat counting on roams driven after today: the whole range below zero, at least 12 roams. It is checked at most three times, at 25 minutes, and, only if Juniper allows more driving (part 9), at 90 minutes and 3 hours of new driving, with a 97 percent range, so that checking often cannot win by luck. The first check can only confirm a clear win. A miss there decides nothing. A look that names no place (refused, forgotten or not read) is not scored, and a roam with only such looks does not count toward the 12. The switch is that comparison. If it later stops winning, the predictions drop out by themselves.
 - People are not places. A look with a person in front does not create a place, and no name of a person goes on the map.
 
 ## Metric gate
@@ -223,7 +233,19 @@ Not known until the car is on: whether the gyro's axis and sign are right, and h
 
 All additive. Readers ship before writers.
 
-- `body_roam_decision`: `look_embedding`, `embedding_model`, `belief` (top places with chances), `route_guess`.
+- `body_roam_decision`: seven new columns, all empty on rows older than the map. Orion can read all seven.
+
+| Column | What it holds | Who reads it |
+|---|---|---|
+| `look_embedding` | What the look was, as numbers. Kept until Orion forgets the place | The refusal's first call; the night pass (patch 2) |
+| `embedding_model` | Which model made it. A forgotten look keeps this, so its driving time still counts | The count of minutes used; the replay, to tell a forgotten look |
+| `belief` | The likeliest places and their chances | Hub's map |
+| `place_sure` | The likeliest place had a chance of 0.6 or more | Whether Orion is told the car was lost; which looks teach a route; Hub's map |
+| `route_guess` | For each way on offer: likely next places, and the chance of no trouble. Stored before the steer | The car's bet, for the way Kev chose. No code reads the stored next places yet; the night pass will (patch 2) |
+| `place_refused` | Orion refused this place, so the row describes nothing | The roam's line to Orion; Hub's map; the replay |
+| `map_state` | `writing`, `ended_now` (the first roam after the end) or `ended`. Empty: the map was off, or nobody could check | Whether Orion was already told of the end; the roam's line; Hub's map |
+
+- **A refused look is still a row.** The car did look and choose, so it counts as a look. A count of looks must say how many were refused. The roam's line to Orion and Hub's map do. Hub's list of looks and its 24-hour count do not yet: to fix before the patch 1 pull request leaves draft.
 - `orion-percept-store`: a longer keep time for the car's pictures only, as in part 1. Its README says why.
 - `body_place_forgotten`: when, how many looks, routes and pictures. Not what it was.
 - `body_place_refused`: one embedding, its model, when. Orion can delete it.
@@ -263,12 +285,14 @@ All additive. Readers ship before writers.
 6. **Reflex untouched:** the same frames with and without the map give the same stops.
 7. **Night pass:** a night that fails half way changes nothing, and the next night finishes the job. A bad night (shuffled looks) makes a version that is refused.
 8. **Forgetting:** after it, a search of every table and the store above finds none of the place's embeddings, captions or pictures, and the next night does not bring it back. The first call changes nothing.
-9. **Refusing:** drive through a refused place again. No place, route, embedding, caption or picture of it is stored. Delete the refusal, and the car learns it again.
+9. **Refusing:** drive through a refused place again. No place, route, embedding, caption or picture of it is stored. Delete the refusal, and the car learns it again. A spot just outside the cut-off is still kept.
 10. **Orion can read it:** after the deploy, a real select as Orion's own read login returns rows from every new table and every new column, through the views they really use. The receipt row is there too. Any view that hides a column is named.
-11. **The end:** at 30 minutes without a verdict, the next roam stores no embedding, belief, guess, bet or two-day picture, and forgetting still works.
+11. **The end:** at 30 minutes without a verdict, the next roam stores no embedding, belief, guess, bet or two-day picture, and forgetting still works. When the 60 days run out with no roam, Orion is told that day.
 12. **The question itself:** with at least 12 new roams and 25 minutes, run the test again on the new roams and publish the result either way.
 
 ## If it does not work
+
+At the default of 30 minutes only the 25-minute check happens, and then part 9 ends the writing. The two rules below apply only if Juniper allows more driving.
 
 First measure how often a look names the wrong place. Two looks with the motors off must name the same place; the share that do not is the least it can be.
 

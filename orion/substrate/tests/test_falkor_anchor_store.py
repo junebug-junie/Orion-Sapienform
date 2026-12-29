@@ -66,6 +66,8 @@ class _ScriptedClient:
         if cypher in (anchor_mod.BEST_CONCEPTS_CYPHER, anchor_mod.OLDEST_CONCEPTS_CYPHER, anchor_mod.NEWEST_NODE_CYPHER):
             return [{"object_id": r["object_id"]} for r in self._responses.get(ANCHOR_NODES_CYPHER, [])
                     if r["anchor_scope"] == params["anchor"]]
+        if cypher == anchor_mod.GRAPH_NODES_CYPHER and cypher not in self._responses:
+            return [{"nodes": len(self._responses.get(ANCHOR_NODES_CYPHER, []))}]
         return list(self._responses.get(cypher, []))
 
 
@@ -305,17 +307,20 @@ def mixed_graph():
     client._r.execute_command("GRAPH.DELETE", graph_name)
 
 
-def _stores(graph_name: str):
+def _anchor_store(graph_name: str) -> FalkorAnchorStanceStore:
     from orion.graph.falkor_client import RedisGraphQueryClient
 
-    cfg = FalkorSubstrateStoreConfig(uri=_FALKOR_URI, graph_name=graph_name)
-    full = FalkorSubstrateStore(cfg)
-    assert full.last_hydrate_ok is True
-    anchor = FalkorAnchorStanceStore(
+    return FalkorAnchorStanceStore(
         read_client=RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name, read_only=True),
-        writer=FalkorSubstrateStore(cfg, client=RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name), hydrate=False),
+        writer=FalkorSubstrateStore(FalkorSubstrateStoreConfig(uri=_FALKOR_URI, graph_name=graph_name),
+                                    client=RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name), hydrate=False),
     )
-    return full, anchor
+
+
+def _stores(graph_name: str):
+    full = FalkorSubstrateStore(FalkorSubstrateStoreConfig(uri=_FALKOR_URI, graph_name=graph_name))
+    assert full.last_hydrate_ok is True
+    return full, _anchor_store(graph_name)
 
 
 @live
@@ -537,6 +542,163 @@ def test_read_error_serves_last_good_snapshot() -> None:
     read.fail = True
     assert store.snapshot() is first
     assert store.snapshot_failed_total == 1
+
+
+def _thirty() -> list[dict]:
+    return [_row(f"o{i}", "orion", i) for i in range(30)] + [_row(f"j{i}", "juniper", 100 + i) for i in range(3)]
+
+
+def _big_graph(rows) -> dict:
+    return {ANCHOR_NODES_CYPHER: rows, anchor_mod.GRAPH_NODES_CYPHER: [{"nodes": 32_324}]}
+
+
+class _ShortReads(_ScriptedClient):
+    """Answers every read, and after ``how`` is set with less than there is."""
+    how = None
+
+    def graph_query(self, cypher, params=None):
+        rows = super().graph_query(cypher, params)
+        if self.how is None or cypher in (anchor_mod.GRAPH_NODES_CYPHER, anchor_mod.KINDS_CYPHER):
+            return rows
+        if self.how == "nothing comes back for the ids":
+            return [] if cypher == ANCHOR_NODES_CYPHER else rows
+        if self.how == "a property has another name":
+            return [{k: v for k, v in row.items() if k != "label"} for row in rows]
+        if self.how == "the kind is spelled another way":
+            return [] if cypher in (anchor_mod.BEST_CONCEPTS_CYPHER, anchor_mod.OLDEST_CONCEPTS_CYPHER) else rows
+        if self.how == "no ids at all":
+            return []
+        if self.how == "a fifth is missing":
+            return [row for row in rows if row["object_id"] % 5] if cypher == ANCHOR_NODES_CYPHER else rows
+        if self.how == "a scope is gone":
+            if cypher == ANCHOR_NODES_CYPHER:
+                return [row for row in rows if row["object_id"] in params["object_ids"]]
+            return [] if (params or {}).get("anchor") == "juniper" else rows
+        assert self.how == "a scope is less than half"
+        return rows[:14] if (params or {}).get("anchor") == "orion" else rows
+
+
+_SHORT = ["nothing comes back for the ids", "a property has another name", "the kind is spelled another way", "no ids at all",
+          "a fifth is missing", "a scope is gone", "a scope is less than half"]
+
+
+@pytest.mark.parametrize("how", _SHORT)
+def test_a_short_read_is_a_failed_read_and_never_the_next_last_good(how, caplog) -> None:
+    read = _ShortReads(_big_graph(_thirty()))
+    store = _store_with(read)
+    good = store.snapshot()
+    read.how = how
+    assert store.snapshot() is good and store.snapshot() is good
+    assert (store.snapshot_calls, store.snapshot_failed_total, store.snapshot_short_total) == (1, 2, 2)
+    assert "error=short_read " in caplog.text and "serving=last_good last_good_age_s=0 ceiling_s=900 failed_total=2 short_total=2" in caplog.text
+    read.how = None
+    assert store.snapshot() is not good and store.snapshot_calls == 2
+
+
+@pytest.mark.parametrize("how", _SHORT[:5])
+def test_a_short_first_read_raises_when_the_graph_is_not_new(how) -> None:
+    read = _ShortReads(_big_graph(_thirty()))
+    read.how = how
+    store = _store_with(read)
+    with pytest.raises(anchor_mod.ShortSnapshotRead):
+        store.snapshot()
+    assert store._last_good is None and store.snapshot_short_total == 1
+
+
+def test_a_small_graph_of_which_nothing_comes_back_is_a_short_read() -> None:
+    read = _ShortReads({ANCHOR_NODES_CYPHER: _thirty()[:3]})
+    read.how = "nothing comes back for the ids"
+    with pytest.raises(anchor_mod.ShortSnapshotRead):
+        _store_with(read).snapshot()
+
+
+def test_a_new_graph_may_be_empty() -> None:
+    store, read = _store()
+    assert store.snapshot().nodes == {} and store.snapshot().nodes == {} and store.snapshot_failed_total == 0
+    read._responses[anchor_mod.GRAPH_NODES_CYPHER] = [{"nodes": anchor_mod.NEW_GRAPH_NODES}]
+    assert store.snapshot().nodes == {}
+    read._responses[anchor_mod.GRAPH_NODES_CYPHER] = [{"nodes": anchor_mod.NEW_GRAPH_NODES + 1}]
+    assert store.snapshot().nodes == {} and store.snapshot_short_total == 1    # the empty one read a moment ago, and it is said
+
+
+def test_a_node_deleted_between_two_reads_is_no_short_read() -> None:
+    rows = _thirty()
+    read = _ScriptedClient(_big_graph(rows))
+    store = _store_with(read)
+    ids = store._snapshot_object_ids()
+    read._responses[ANCHOR_NODES_CYPHER] = rows[anchor_mod.MISSING_NODES:]
+    store._snapshot_object_ids = lambda: ids
+    assert len(store.snapshot().nodes) == len(rows) - anchor_mod.MISSING_NODES and store.snapshot_failed_total == 0
+
+
+def test_world_concepts_of_the_region_read_need_not_come_back() -> None:
+    from orion.substrate.falkor_direct import CONCEPT_RANK_CYPHER
+
+    responses = _big_graph([_row("o1", "orion", 1)])
+    responses[CONCEPT_RANK_CYPHER] = [{"object_id": 1000 + i} for i in range(64)]
+    store, _ = _store(responses)
+    assert list(store.snapshot().nodes) == ["o1"] and store.snapshot_failed_total == 0
+
+
+@pytest.mark.parametrize("why", ["falkor down", "short"])
+def test_the_last_good_read_is_served_only_while_it_is_young(why, monkeypatch, caplog) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(anchor_mod, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]),
+                                                           "perf_counter": staticmethod(lambda: clock[0])}))
+    read = (_FailingAfterFirst if why == "falkor down" else _ShortReads)(_big_graph(_thirty()))
+    store = _store_with(read)
+    good = store.snapshot()
+    read.fail, read.how = True, "no ids at all"
+    clock[0] += anchor_mod.LAST_GOOD_SEC
+    assert store.snapshot() is good and "serving=last_good last_good_age_s=900 " in caplog.text
+    clock[0] += 1
+    for _ in range(2):    # and it stays an honest failure, also at the next turn
+        with pytest.raises((ConnectionError, anchor_mod.ShortSnapshotRead)):
+            store.snapshot()
+    assert "serving=too_old last_good_age_s=901 " in caplog.text
+    # The turn is then built with no beliefs from the graph: the builder says so and passes none on.
+    from orion.cognition import projection_builder
+
+    monkeypatch.setattr(projection_builder, "_UNIFICATION_LAYER", CognitiveUnificationLayer(registry=ProducerRegistryV1(producers=[]), store=store))
+    assert projection_builder.unified_beliefs_for_context({}) is None and "unified_beliefs_for_context_failed" in caplog.text
+    read.fail, read.how = False, None
+    assert store.snapshot() is not good
+
+
+def test_a_scope_that_really_became_smaller_is_taken_as_it_is_after_the_ceiling(monkeypatch, caplog) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(anchor_mod, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]),
+                                                           "perf_counter": staticmethod(lambda: clock[0])}))
+    read = _ShortReads(_big_graph(_thirty()))
+    store = _store_with(read)
+    good = store.snapshot()
+    read.how = "a scope is gone"
+    assert store.snapshot() is good
+    clock[0] += anchor_mod.LAST_GOOD_SEC + 1
+    assert {n.anchor_scope for n in store.snapshot().nodes.values()} == {"orion"}
+    assert "falkor_anchor_snapshot_smaller_accepted short_read scope juniper names 0 concepts, the last good read named 3" in caplog.text
+
+
+@live
+@pytest.mark.parametrize("drift", [
+    "SET n.title = n.label, n.label = NULL", "SET n.name = n.node_id, n.node_id = NULL", "SET n.scope = n.anchor_scope, n.anchor_scope = NULL",
+    "SET n.kind = n.node_kind, n.node_kind = NULL", "SET n.node_kind = 'Concept'"])
+def test_falkor_with_a_renamed_property_is_a_short_read(drift) -> None:
+    from orion.graph.falkor_client import RedisGraphQueryClient
+
+    graph_name, drop = _graph_of([_concept(f"d{i:03d}", "orion") for i in range(anchor_mod.NEW_GRAPH_NODES + 1)])
+    try:
+        store, client = _anchor_store(graph_name), RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name)
+        good = store.snapshot()
+        assert len(good.nodes) == anchor_mod.NEW_GRAPH_NODES + 1
+        client.graph_query(f"MATCH (n:SubstrateNode) {drift}", {})
+        assert store.snapshot() is good and store.snapshot_short_total == 1
+        with pytest.raises(anchor_mod.ShortSnapshotRead):
+            _anchor_store(graph_name).snapshot()
+        client.graph_query("MATCH (n) DELETE n", {})
+        assert _anchor_store(graph_name).snapshot().nodes == {}    # a new graph: nothing in it at all
+    finally:
+        drop()
 
 
 def test_read_error_with_no_good_snapshot_raises() -> None:

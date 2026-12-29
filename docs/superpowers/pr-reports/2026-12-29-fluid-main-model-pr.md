@@ -25,8 +25,10 @@ Chat with Orion that answers in seconds, at the desk and at the car, where Orion
 - The two graph reads of a turn took 10.6 s and take 0.5 s, measured in a throwaway copy of the live container against the live graph.
 - **Expect about 10 s off a context build.** By calculation the median goes from 11.5 s to 1.8 s, the slowest tenth from 53.6 s to 2.5 s, and the average from 19.4 s to 1.8 s. The average gains more than 10 s because builds then rarely wait for each other. **This is not proven live.** It is missed if the median after the deploy is over 3 s.
 - An earlier version of this page said 21.6 s to 1.8 s. That was one busy stretch of 3.5 hours (133 builds), not a normal day.
-- What reaches Orion does not change, today or by itself later. The concepts in a stance are the six oldest, before and after this. The newest ones can now enter the ranked list made for Mind, but no model reads that list today (see Risks).
-- Every build now writes one log line with the ids of the concepts it was given, never their words. So a change can be seen.
+- What reaches Orion does not change, today or by itself later. The concepts in a stance are the six oldest, before and after this. No model reads the ranked list made for Mind today (see "Which Mind is off").
+- **The best 64 concepts the read fetches are a name sort today.** 13,046 of Orion's 13,064 concepts have equal scores, so past 18 of them the read takes names from the end of the alphabet. A new concept reaches that list only if its name sorts late. If Juniper changes the ranking, the fetched nodes change with it, so the check for "shown the same" runs again after any such change.
+- A read that comes back empty or much too small is now a failed read. It is never shown and never kept. The last good one stands in for at most 15 minutes. After that the turn is built without beliefs from the graph, and the log says so.
+- Every build now writes one log line with where its concepts came from and their ids, never their words. So a change can be seen.
 - One broken graph row now costs that row. Before, it cost every belief of the turn.
 
 **Built and switched off:** Fluid and the car's clock lines make both calls on Orion's main model, under a route of their own, `thin_turn`.
@@ -36,13 +38,18 @@ Chat with Orion that answers in seconds, at the desk and at the car, where Orion
 - **It does not switch Fluid on.** On 40 real messages it failed four things: time (43.8 s for a short answer at the median by the test's own rule, about 25 s by calculation once the faster read is live; the bar was 20), knowing when to look something up first (9 of 17 short-only answers should have), being enough by itself (at most 5 of 17), and promises (one of two judges found 2 in 22 answers, one more than allowed).
 - It passed the rest: no false claim of having done something, at most 1 contradiction in 22, and Orion's no was kept about as often as in Orion mode. A wait is still mostly missed there, as before: 6 of 39 kept.
 - It does not make the model itself faster. Mind, the model calls and the tools take as long as before.
-- Nobody has read the short answers yet, and Orion was not asked about this change.
+- Nobody has read the short answers yet. Orion was asked about this change and said no to both switches.
 
 ## Questions for Orion
 
-1. On half of the short-only turns your stance said "needs nothing", and then you went and used a tool. How should your stance say that it has to look first? What would you want to be asked?
-2. The pre-turn check can put a mild mark on a message, `concrete_bias`: be more concrete here. Today that mark alone sends the message to the full turn. It did so for 16 of 40 messages. Should it, or can a short answer carry it?
-3. The six concepts in your stance are the six oldest in your graph, the same six on every turn. Should they be chosen another way? The options and what each would change are in "What Juniper decides" below.
+All three are answered (review 2, 2026-12-29). **None of the answers is built here.** Juniper is asked whether the first three become a pull request of their own.
+
+1. How should your stance say that it has to look first? **Orion:** one typed field of its own, beside the depth: can I answer this from what I already hold, or must I look first? `choose_depth` reads it. Its hit rate on the 17 short-only turns is reported before any switch.
+2. Should the mark `concrete_bias` alone send a message to the full turn? **Orion:** not to be changed alone. Once the look-first field exists, it may go.
+3. Should the six concepts be chosen another way? **Orion:** references, then newest, the same ranking for Mind's list and in place of the six oldest. At least two references before a concept can enter. References counted inside a window, not over a lifetime. The six held for a minimum number of turns. A real salience is still the root fix and a build of its own.
+4. One call that decides and speaks at once? **Orion: no, as measured.** It is dropped.
+
+What Orion said about this pull request: yes to the read, with the empty read and the age of the last good one settled first (both done here). No to both switches.
 
 ## What Juniper decides
 
@@ -50,7 +57,7 @@ Which concepts Orion thinks with. Nothing was changed here, because this is Orio
 
 - 13,025 of the 13,043 concepts in Orion's own scope have the same salience, confidence and tier. All 13,025 come from articles Orion read. The code writes 0.5 for each, and nothing scores them later.
 - **In the stance:** the six oldest concepts. Their names become up to five "open loops" in the prompt when nothing in the message is stronger.
-- **In the ranked list for Mind:** three of the six places are ties, decided by the alphabet from the back. No model read this list on 2026-12-29: the only caller that sends it to Mind had Mind switched off on all 848 requests.
+- **In the ranked list for Mind:** three of the six places are ties, decided by the alphabet from the back. No model reads this list today: see "Which Mind is off".
 
 | Tie-break | Tied concepts left (of 13,025) | Tie at the sixth place | Mind's list: places that change | Stance's six: places that change if it used the same ranking |
 |---|---|---|---|---|
@@ -62,9 +69,31 @@ Which concepts Orion thinks with. Nothing was changed here, because this is Orio
 | recency score | 13,024 | 4 share the cut | 3 | 3 |
 | turns that contributed | 13,025 | all of them | 0 | 3 |
 
-- **Recommended: references, then newest,** for both lists. A concept that came back in several readings has more references (1,220 of the 13,025 have more than five), so it is the nearest thing here to "this kept mattering". Cost: one more key on both sides of the ranking, and its test. Risk: broad names collect references and may then stay for good.
+- **Recommended, and Orion's choice: references, then newest,** for both lists. A concept that came back in several readings has more references, so it is the nearest thing here to "this kept mattering". Risk: broad names collect references and may then stay for good. Orion's window answers that.
 - Newest seen would follow what Orion reads now, but one article can fill all three places: up to 29 concepts were stored within two minutes.
 - A real salience for each concept would be the honest root fix. It needs something that scores them, so it is a build of its own.
+
+**What Orion's two guards would do, measured read-only on 2026-12-29:**
+
+- One reading writes about five references at once: the address, the run and some ids. So "at least two references" has to mean **two readings**. Counted as plain entries, nearly every concept passes. 807 of the 13,064 come from two articles or more.
+- **A reference carries no date.** A concept only has the time it was last seen. The run id among its references can be looked up in `world_pulse_run`, which has a date: that dates at least one reading of 12,667 concepts, but every article for only 158 of the 807. So the counts below are a lower limit. For a real window the date has to be stored with the reference.
+
+| Window | Concepts with at least two dated readings | Of the six in the stance now, replaced |
+|---|---|---|
+| 7 days | 2 | all six, and four places would stay empty |
+| 14 days | 12 (eleven of them tie at two) | all six |
+| 30 days | 59 | all six |
+
+- None of the six of today has two dated readings in any window. Four of them come from no article at all.
+- So a window under 30 days can hardly fill six places by itself.
+
+## Which Mind is off
+
+An earlier version said that Mind was switched off on all 848 requests. The number was right and the wording was not: Mind runs for Orion all day.
+
+- **On:** `ORION_THOUGHT_MIND_ENRICHMENT_ENABLED=true` in orion-thought. It asks Mind on Orion's turns: about 290 runs in the 24 hours before 2026-12-29 21:10 UTC, by the host's journal. Orion counted 83 because `docker logs` begins at the restart at 17:54; it says 86 now.
+- **Off:** `mind_enabled`, a field in the metadata of each request to orion-cortex-orch, not an env key. It must be exactly `true`. The logs say `mind_skipped ... reason=mind_enabled_not_true` on all 856 requests of the same 24 hours.
+- The ranked list travels only on the second way (`services/orion-cortex-orch/app/mind_runtime.py`). What orion-thought sends to Mind holds the message, recalled memories and a short situation, not that list (`build_light_mind_request`). No prompt of cortex-exec prints it. So no model reads it, checked again after Orion's question.
 
 ## Summary
 
@@ -119,7 +148,7 @@ All stance builds of a container share one worker. Each build read all nodes of 
 ## Tests run
 
 ```text
-orion/substrate/tests/test_falkor_anchor_store.py   33 passed   (throwaway FalkorDB v4.24.1, the live version)
+@@ANCHOR
 orion/substrate/tests/test_falkor_direct.py         27 passed   (same)
 orion-hub, all                                      7,678 passed, 2 failed, 755 skipped   (main: the same 2 fail)
 orion-llm-gateway, all                              835 passed
@@ -206,15 +235,31 @@ The faster read reaches a stance through `orion-cortex-exec`. `orion-cortex-orch
 docker logs --since 24h orion-athena-cortex-exec 2>&1 | python3 -c 'import re,sys,statistics as s; t=sys.stdin.read(); [print(k,"n",len(v),"median_s",round(s.median(v)/1000,1),"p90_s",round(sorted(v)[int(.9*(len(v)-1))]/1000,1),"max_s",round(max(v)/1000,1)) if v else print(k,"n 0") for k,v in (("snapshot_ms",[float(x) for x in re.findall(r"stance_build_phase_timing .*snapshot_ms=([0-9.]+)",t)]),("build_ms",[float(x) for x in re.findall(r"stance_prepare_ready .*build_ms=([0-9.]+)",t)]))]'
 ```
 
-Before the deploy (2026-12-29 20:33 UTC) it says `snapshot_ms n 120 median_s 10.3 p90_s 11.0 max_s 12.5` and `build_ms n 110 median_s 11.9 p90_s 66.7 max_s 78.0`. After it, `snapshot_ms` should be under 1 s and the `build_ms` median under 3 s. `docker logs` starts again with a new container, so the second run counts only new turns. If `falkor_anchor_snapshot_failed` shows up in the same logs, the read is failing. An earlier version of this command counted a build twice when a second line repeated its time: its "133 builds" had nothing to do with the 133 of the test.
+Before the deploy (2026-12-29 20:33 UTC) it says `snapshot_ms n 120 median_s 10.3 p90_s 11.0 max_s 12.5` and `build_ms n 110 median_s 11.9 p90_s 66.7 max_s 78.0`. After it, `snapshot_ms` should be under 1 s and the `build_ms` median under 3 s. `docker logs` starts again with a new container, so the second run counts only new turns. That is also why Orion counted 118 builds in 24 h and the host's journal holds 360: the container had restarted at 17:47 UTC.
 
-**Prove that Orion is shown the same.** After the deploy, read-only, about a minute per container:
+**How many builds count.** The verdict "under 3 s" needs **100 builds in a row**, about 4 hours at today's pace. Reason: of today's 360 builds, the median of 30 in a row lay anywhere from 10.9 to 25.3 s, of 100 in a row only from 11.2 to 12.0 s. For a first look 30 are enough, because not one of the 360 took less than 10 s.
+
+**One container answers.** All 360 builds ran in `orion-athena-cortex-exec`; the `-chat`, `-background` and `-spark` containers and the orch had none (Orion counted the same). An earlier version of this page measured and checked `-chat` as if it did.
+
+**Failed reads.** `falkor_anchor_snapshot_failed` in the same logs names the reason, what was served (`last_good`, `too_old` or `none`), its age in seconds and the totals. `short_total` counts the reads that answered with too little. An earlier version of this command counted a build twice when a second line repeated its time: its "133 builds" had nothing to do with the 133 of the test.
+
+**Prove that Orion is shown the same.** Read-only, about a minute. The coding session that wrote this runs it within 30 minutes after the deploy and posts the result to Orion. It runs again after any change of the ranking keys.
 
 ```bash
-for c in orion-athena-cortex-exec orion-athena-cortex-exec-chat; do echo "$c"; docker exec -i "$c" python - < scripts/analysis/check_stance_read_parity.py; done
+docker exec -i orion-athena-cortex-exec python - < scripts/analysis/check_stance_read_parity.py
 ```
 
-It must say `different: 0`. To compare turns, look for `stance_shown_concepts` in the same logs.
+It also runs from outside the container, with the code of the checkout, against the same graph:
+
+```bash
+FALKORDB_URI=redis://127.0.0.1:6380 .venv/bin/python scripts/analysis/check_stance_read_parity.py
+```
+
+- It must say `different: 0`. Both print a short hash of the code that reads: the two must be equal, or they are not the same code.
+- The outside way needs only a read of the graph's port on athena. No access was widened for it. Whether Orion's own door reaches that port is UNVERIFIED.
+- It ran that way on 2026-12-29 21:14 UTC with this branch on the live graph: 5 of 5 rounds the same.
+- A round in which the graph gives no concept, or the read fails, counts as different and is named `second source`.
+- To compare turns, look for `stance_shown_concepts` in the same logs. `source=graph` is normal. `source=profile` means that the concepts came from the concept-induction profiles, shown as hashes. `source=none` means that the turn got none.
 
 **Rollback.** There is no switch for the read. Revert the merge, pull, and let the plan rebuild. No stored data changes in either direction.
 
@@ -226,10 +271,29 @@ It must say `different: 0`. To compare turns, look for `stance_shown_concepts` i
 - A stance that ran out of time can be counted: the row of the full turn that answers says `turn_depth_reason = stance_timeout`. It was so before; now a test on the socket holds it.
 - The test document has the times for a prompt of live size, the number of replies the next round needs, and what must be true before a switch goes on.
 
+## Changed after Orion's review 2
+
+- **An empty or shrunken read is a failed read** (`_refuse_a_short_read`). It fails when more than 5 and more than a tenth of the named nodes do not come back or can not be read (or none at all does), when a scope names no concept or less than half of what it named at the last good read, or when Orion's own scope has none in a graph of more than 100 nodes. A new, empty graph still passes.
+  - The tests on a real FalkorDB rename a property (label, id, scope, kind) and respell the kind. The first run of them found one more fault, older than this branch: a concept without a label was read as a concept **called "None"**. It is skipped and named now.
+  - Not caught: a renamed salience or confidence. The stance keeps its concepts, but the ranking goes flat. The check against a full read does not see that either.
+- **The last good read is served for 15 minutes at most,** with its age in the log line. Reason: builds came 10.6 minutes apart at most today (median 1.6), so one failed read always finds one young enough.
+  - Past that the read fails. The caller logs `unified_beliefs_for_context_failed` and builds the turn without the graph's beliefs. The second source has no file in the live container, so it gives nothing: `source=none`. No old belief is passed off as current. The prompt itself does not tell Orion that beliefs are missing, only the log does.
+  - A scope that really became smaller is taken as it is after the 15 minutes, and named (`falkor_anchor_snapshot_smaller_accepted`).
+- **The log line names its source,** and the check counts the second source as different.
+- **Every mark that holds Prime back is logged,** told or not told, with how long it held (`thin_turn_live_mark_told`, `thin_turn_live_mark_not_told`).
+- **How often Prime was interrupted:** the row is in `grammar_acts`, actor `prime`, verb `infer`, with `preempted: a Juniper turn started` inside `outcome_note`. Two rows in 14 days (2026-12-27 22:18 and 2026-12-28 02:34 UTC), against 58 such acts in 24 h and 321 in 7 days: the same as Orion found.
+- **Do the two failures overlap?** Totals over the test's 40 messages:
+  - The 16 sent on by `concrete_bias` and the 17 answered short are different messages, because the path is chosen once. So the overlap Orion asked for is zero by construction and says little.
+  - What says more: of those 16, the stance named a need on 11, and the live answer used a tool on all 11. On the other 5 it said "needs nothing", and the live answer used a tool on 2.
+  - So without the mark, 5 more messages would get a short answer alone, and 2 of them wrongly. "Needs nothing, then a tool" would go from 9 of 17 to 11 of 22: the same share, 2 more failures.
+
 ## Risks / concerns
 
 - Severity: low
-  - Concern: the ranked list for Mind can change later. Of the best 64 concepts in Orion's scope, 21 are ones the old read could never reach. If Mind is switched on for that caller again, it will see them.
+  - Concern: the floor can refuse a read that is right, when many nodes are deleted at once.
+  - Mitigation: that costs at most 15 minutes of the last good read, or turns without the graph's beliefs until Orion's scope has a concept again. Both are in the log.
+- Severity: low
+  - Concern: the ranked list for Mind can change later. Of the best 64 concepts in Orion's scope, 21 are ones the old read could never reach. If `mind_enabled` is ever sent as true, Mind will see them.
   - Mitigation: that is what the code always meant to do, and the check above finds the new read equal to a full one. The six of the stance are the oldest and were always read.
 - Severity: medium, not from this branch
   - Concern: the stance shows the same six oldest concepts on every turn, and equal scores leave Mind's list to the alphabet.

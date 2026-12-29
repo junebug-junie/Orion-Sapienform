@@ -146,8 +146,10 @@ def _mind_transport() -> Optional[httpx.AsyncBaseTransport]:
     return None
 
 
-async def _tell_mind(turn: ThinTurn, settings: Any, seconds: float) -> None:
-    """Never raises. Under the thin id: the full turn after an escalate marks itself under the message's own."""
+async def _tell_mind(turn: ThinTurn, settings: Any, seconds: float, since: float) -> None:
+    """Never raises. Under the thin id: the full turn after an escalate marks itself under the message's own.
+    One log line per mark, taken or not: a mark not told means Prime was not held back, and ``held_s`` of the last one is what the turn
+    cost Prime (from the first mark, ``since``, to its end)."""
     base = str(getattr(settings, "HUB_MIND_URL", "") or "").rstrip("/")
     if not base:
         return
@@ -159,6 +161,8 @@ async def _tell_mind(turn: ThinTurn, settings: Any, seconds: float) -> None:
         why = f"err={type(exc).__name__}"
     if why:
         logger.warning("thin_turn_live_mark_not_told corr=%s seconds=%s %s", turn.message_id, seconds, why)
+    else:
+        logger.info("thin_turn_live_mark_told corr=%s seconds=%s held_s=%.1f", turn.message_id, seconds, time.monotonic() - since)
 
 
 def _hold_prime_back(turn: ThinTurn, settings: Any) -> Callable[[float], None]:
@@ -167,9 +171,10 @@ def _hold_prime_back(turn: ThinTurn, settings: Any) -> Callable[[float], None]:
     over, left = asyncio.Event(), [0.0]
 
     async def mark() -> None:
-        await _tell_mind(turn, settings, LIVE_MARK_SEC)
+        since = time.monotonic()
+        await _tell_mind(turn, settings, LIVE_MARK_SEC, since)
         await over.wait()
-        await _tell_mind(turn, settings, left[0])
+        await _tell_mind(turn, settings, left[0], since)
 
     def end(seconds: float) -> None:
         left[0] = seconds

@@ -228,7 +228,14 @@ the time, and a true 5% passes 81% of the time. (Exact binomial. A true 3% passe
    Prime's calls ride the main model since 2026-12-26. From then to 2026-12-29 there were 2 in 41 turns of Juniper's. Full turns mark themselves
    already, so Fluid moves the start of the mark forward and does not add a new kind. At her 9 turns a day that is about 1 every 2 days, and about 1 on
    her busiest day (20 turns). 2 is a small count: the true share of turns can be anywhere from 1% to 17%. More messages, sent faster, mean more.
-4. Thin stances that ran out of time are counted too:
+   The row has actor `prime` and verb `infer`.
+4. **The marks themselves are reported per day**, because a mark that was not told means that Prime was not held back, and a mark that was told costs
+   Prime time that the interruptions do not show:
+   `docker logs --since 24h orion-athena-hub 2>&1 | grep -oE 'thin_turn_live_mark_(told|not_told) corr=[^ ]+ seconds=[0-9.]+( held_s=[0-9.]+)?'`.
+   `seconds=130.0` is the start of a turn: count those for the marks per day. The second line of a turn has `seconds=0.0` (or 15.0 after an
+   escalate), and its `held_s` is how long Prime was held. Full turns mark themselves through orion-thought and are not in these lines.
+   With the switches off there are none.
+5. Thin stances that ran out of time are counted too:
    `select client_meta->>'turn_depth_reason', count(*) from chat_history_log where client_meta->>'turn_depth' = 'escalate' group by 1`.
    It is the row of the full turn that answered. The thrown-away stance is stored nowhere as a decision.
 

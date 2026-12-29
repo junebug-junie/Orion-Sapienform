@@ -482,7 +482,17 @@ async def test_prime_steps_back_for_her_short_turn_and_is_let_go_however_it_ends
 
 
 @pytest.mark.asyncio
-async def test_a_mind_that_does_not_answer_costs_the_turn_nothing(stance, mind, monkeypatch):
+async def test_every_mark_is_in_the_log_with_what_it_held(stance, mind, caplog):
+    with caplog.at_level("INFO", logger=thin.logger.name):
+        await _Door().run(_turn(), _Bus())
+        await _marks_sent()
+    told = [r.getMessage() for r in caplog.records if "thin_turn_live_mark" in r.getMessage()]
+    assert len(told) == 2 and told[0].startswith(f"thin_turn_live_mark_told corr={MESSAGE_ID} seconds={thin.LIVE_MARK_SEC} held_s=0.")
+    assert told[1].startswith(f"thin_turn_live_mark_told corr={MESSAGE_ID} seconds=0.0 held_s=")
+
+
+@pytest.mark.asyncio
+async def test_a_mind_that_does_not_answer_costs_the_turn_nothing(stance, mind, monkeypatch, caplog):
     def down(_request):
         raise httpx.ConnectError("down")
 
@@ -490,6 +500,7 @@ async def test_a_mind_that_does_not_answer_costs_the_turn_nothing(stance, mind, 
     out = await _Door().run(_turn(), _Bus())
     await _marks_sent()
     assert out.text == "The short answer."
+    assert caplog.text.count("thin_turn_live_mark_not_told") == 2 and "thin_turn_live_mark_told" not in caplog.text
 
 
 @pytest.mark.asyncio

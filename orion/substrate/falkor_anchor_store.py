@@ -42,7 +42,9 @@ This store answers the same three questions with bounded Cypher reads:
 * lookups by id/identity: single-row Cypher reads; upserts: a
   ``FalkorSubstrateStore(hydrate=False)`` writer (one ``MERGE ... SET``).
 
-Every call reads Falkor: there is no cache to go stale.
+Every call reads Falkor: there is no cache to go stale. A read that fails, or that
+answers with less than there can be (``_refuse_a_short_read``), is never kept: the last
+good one stands in for ``LAST_GOOD_SEC`` with its age in the log, then the read raises.
 
 Not served: legacy ``payload_json`` rows (0 live, see falkor_direct.py), and
 anchor scopes outside ``anchor_scopes`` -- the layer refuses to build beliefs
@@ -119,6 +121,21 @@ KINDS_CYPHER = (
     "MATCH (n:SubstrateNode) WHERE n.anchor_scope IN $anchors AND n.payload_json IS NULL AND n.node_kind <> 'concept' "
     "RETURN n.node_kind AS kind, count(n) AS stored"
 )
+# What a read must bring back to count as good (Orion's review 2 of PR #6061: a blank one passed, and became the last good one).
+# Of the nodes the scoped reads named, more than this many and more than this share not coming back is a short read; below that it is
+# a node deleted between two reads, or one bad row.
+MISSING_NODES = 5
+MISSING_SHARE = 0.1
+# A scope that named this many concepts at the last good read and now names less than half, or none where it had any: the graph does
+# not shrink so between two turns.
+SHRINK_FROM = 10
+# No concept of Orion's own in a graph of more nodes than this is a fault, also at the first read of a process; in a smaller one it is
+# a new graph. 32,324 nodes and 13,064 of those concepts on 2026-12-29.
+NEW_GRAPH_NODES = 100
+GRAPH_NODES_CYPHER = "MATCH (n) RETURN count(n) AS nodes"
+# How long the last good read may stand in for one that failed. Builds came 10.6 minutes apart at most on 2026-12-29 (median 1.6), so a
+# single failed read finds one young enough. Past it the read raises and the turn is built with no beliefs from the graph, never old ones.
+LAST_GOOD_SEC = 900.0
 NODE_ID_BY_IDENTITY_CYPHER = (
     "MATCH (n:SubstrateNode) WHERE n.identity_key = $identity_key AND n.payload_json IS NULL "
     "RETURN n.node_id AS node_id LIMIT 2"
@@ -134,6 +151,10 @@ EDGE_BY_ID_CYPHER = (
 EDGE_ID_BY_IDENTITY_CYPHER = (
     _EDGE_MATCH + "e.identity_key = $identity_key RETURN e.edge_id AS edge_id LIMIT 2"
 )
+
+
+class ShortSnapshotRead(RuntimeError):
+    """Every read answered, and what came back can not be all there is."""
 
 
 class FalkorAnchorStanceStore:
@@ -157,9 +178,12 @@ class FalkorAnchorStanceStore:
         self.snapshot_calls = 0
         self.snapshot_ms_total = 0.0
         self.snapshot_failed_total = 0
-        # Last good read: a Falkor error serves this (as the hydrating store
-        # serves its last good cache) instead of dropping every belief.
+        self.snapshot_short_total = 0
+        # Last good read: a failed or short read serves this for LAST_GOOD_SEC
+        # instead of dropping every belief.
         self._last_good: MaterializedSubstrateGraphState | None = None
+        self._last_good_at = 0.0
+        self._last_good_concepts: dict[str, int] = {}
         self._own_writes: OrderedDict[str, float] = OrderedDict()
         self._own_writes_lock = threading.Lock()
         self._kinds_counted_at: float | None = None
@@ -169,7 +193,8 @@ class FalkorAnchorStanceStore:
 
     # -- reads ---------------------------------------------------------------
 
-    def _snapshot_object_ids(self) -> list[int]:
+    def _snapshot_object_ids(self) -> tuple[set[int], set[int], dict[str, int]]:
+        """The ids to fetch, those of them that must come back, and how many concepts were named per scope."""
         reads: list[tuple[str, dict[str, Any]]] = []
         for anchor in sorted(self.snapshot_anchor_scopes):
             reads += [
@@ -177,7 +202,8 @@ class FalkorAnchorStanceStore:
                 (OLDEST_CONCEPTS_CYPHER, {"anchor": anchor, "limit": SNAPSHOT_CONCEPTS}),
                 (NEWEST_NODE_CYPHER, {"anchor": anchor}),
             ]
-        # World concepts are in this ranking too. The read by id drops them.
+        # World concepts are in this ranking too. The read by id drops them, so what this one names need not come back.
+        region_at = len(reads)
         reads.append((CONCEPT_RANK_CYPHER, {"limit_nodes": CONCEPT_REGION_NODES}))
         since = time.monotonic() - OWN_WRITES_SEC
         with self._own_writes_lock:
@@ -186,8 +212,31 @@ class FalkorAnchorStanceStore:
             reads.append((OWN_WRITES_CYPHER, {"node_ids": own, "anchors": sorted(self.snapshot_anchor_scopes)}))
         # Each is a scan of about 20 ms in Falkor: side by side, not in a row.
         with ThreadPoolExecutor(max_workers=SNAPSHOT_READERS) as pool:
-            rows = pool.map(lambda read: self._query(read[0], read[1], ("object_id",)), reads)
-            return sorted({int(row["object_id"]) for found in rows for row in found})
+            found = [{int(row["object_id"]) for row in rows}
+                     for rows in pool.map(lambda read: self._query(read[0], read[1], ("object_id",)), reads)]
+        concepts = {anchor: len(found[3 * i] | found[3 * i + 1]) for i, anchor in enumerate(sorted(self.snapshot_anchor_scopes))}
+        due = set().union(*(ids for at, ids in enumerate(found) if at != region_at))
+        return due | found[region_at], due, concepts
+
+    def _refuse_a_short_read(self, due: set[int], came: set[int], concepts: dict[str, int]) -> None:
+        """Raise when the reads answered but can not have given a stance what it should hold: a renamed property, another spelling of
+        a kind, a scope gone. Without this such a read passes as calm, blanks the stance, and is kept as the last good one."""
+        missing = len(due - came)
+        if missing and (missing == len(due) or missing > max(MISSING_NODES, MISSING_SHARE * len(due))):
+            raise ShortSnapshotRead(f"short_read {missing} of {len(due)} named nodes did not come back or could not be read")
+        for anchor, had in (self._last_good_concepts if self._last_good is not None else {}).items():
+            now = concepts.get(anchor, 0)
+            if had and (now == 0 or (had >= SHRINK_FROM and now * 2 < had)):
+                said = f"short_read scope {anchor} names {now} concepts, the last good read named {had}"
+                if time.monotonic() - self._last_good_at <= LAST_GOOD_SEC:
+                    raise ShortSnapshotRead(said)
+                # Nothing young enough to serve instead, and the other scopes did answer: raising would take those away too. This is
+                # also how a graph that really became smaller is taken as it is.
+                logger.warning("falkor_anchor_snapshot_smaller_accepted %s", said)
+        if "orion" in concepts and not concepts["orion"]:
+            nodes = int(self._query(GRAPH_NODES_CYPHER, {}, ("nodes",))[0]["nodes"])
+            if nodes > NEW_GRAPH_NODES:
+                raise ShortSnapshotRead(f"short_read no concept in scope orion, in a graph of {nodes} nodes")
 
     def _count_unread_kinds(self) -> None:
         """Say in the log when the graph stores a kind that a stance shows and that no read here asks for (goals, drives, ...).
@@ -211,23 +260,43 @@ class FalkorAnchorStanceStore:
     def snapshot(self) -> MaterializedSubstrateGraphState:
         started = time.perf_counter()
         try:
+            wanted, due, concepts = self._snapshot_object_ids()
             rows = self._query(
                 ANCHOR_NODES_CYPHER,
-                {"object_ids": self._snapshot_object_ids(), "anchors": sorted(self.snapshot_anchor_scopes)},
+                {"object_ids": sorted(wanted), "anchors": sorted(self.snapshot_anchor_scopes)},
                 (*NATIVE_NODE_RETURN_FIELDS, "object_id"),
             )
+            state, came = self._decode_rows(rows)
+            self._refuse_a_short_read(due, came, concepts)
         except Exception as exc:  # noqa: BLE001
-            with self._stats_lock:
-                self.snapshot_failed_total += 1
-            last = self._last_good
-            logger.warning(
-                "falkor_anchor_snapshot_failed error=%s serving=%s failed_total=%d",
-                exc, "last_good" if last is not None else "raise", self.snapshot_failed_total,
-            )
-            if last is None:
-                raise
+            return self._serve_last_good(exc)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        with self._stats_lock:
+            self.snapshot_calls += 1
+            self.snapshot_ms_total += elapsed_ms
+        self._last_good, self._last_good_at, self._last_good_concepts = state, time.monotonic(), concepts
+        self._count_unread_kinds()
+        return state
+
+    def _serve_last_good(self, exc: Exception) -> MaterializedSubstrateGraphState:
+        """The last good read while it is young enough, with its age in the log. Past LAST_GOOD_SEC it is dropped and the error raised:
+        chat_stance then builds the turn with no beliefs from the graph (``unified_beliefs_for_context_failed``)."""
+        with self._stats_lock:
+            self.snapshot_failed_total += 1
+            self.snapshot_short_total += isinstance(exc, ShortSnapshotRead)
+        last, age = self._last_good, time.monotonic() - self._last_good_at
+        serving = "none" if last is None else "last_good" if age <= LAST_GOOD_SEC else "too_old"
+        logger.warning(
+            "falkor_anchor_snapshot_failed error=%s serving=%s last_good_age_s=%s ceiling_s=%d failed_total=%d short_total=%d",
+            exc, serving, "none" if last is None else round(age), LAST_GOOD_SEC, self.snapshot_failed_total, self.snapshot_short_total,
+        )
+        if last is not None and serving == "last_good":
             return last
+        raise exc
+
+    def _decode_rows(self, rows: list[dict[str, Any]]) -> tuple[MaterializedSubstrateGraphState, set[int]]:
         nodes: dict[str, BaseSubstrateNodeV1] = {}
+        came: set[int] = set()
         identity_index: dict[str, str] = {}
         duplicate_identities: set[str] = set()
         for row in rows:
@@ -236,12 +305,15 @@ class FalkorAnchorStanceStore:
             except Exception as exc:  # noqa: BLE001 -- a stored value the model refuses: this row, not every belief of the turn
                 logger.warning("falkor_anchor_snapshot_row_undecodable object_id=%s err=%s", row.get("object_id"), type(exc).__name__)
                 continue
-            if node is None or not node.node_id or node.node_id in nodes:
+            # The codec turns a concept with no label into one called "None", which Orion would read as a concept of theirs.
+            nameless = node is not None and node.node_kind == "concept" and row.get("label") is None
+            if node is None or nameless or not node.node_id or node.node_id in nodes:
                 # Hydration rejects the whole scan on these; one bad row must
                 # not blank the stance, so it is skipped and named instead.
                 logger.warning("falkor_anchor_snapshot_row_skipped object_id=%s", row.get("object_id"))
                 continue
             nodes[node.node_id] = node
+            came.add(int(row["object_id"]))
             identity = str(row.get("identity_key") or "")
             if identity:
                 if identity in identity_index:
@@ -252,16 +324,9 @@ class FalkorAnchorStanceStore:
         for identity in duplicate_identities:
             identity_index.pop(identity, None)
             logger.warning("falkor_anchor_snapshot_duplicate_identity identity_key=%s", identity)
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        with self._stats_lock:
-            self.snapshot_calls += 1
-            self.snapshot_ms_total += elapsed_ms
-        state = MaterializedSubstrateGraphState(
+        return MaterializedSubstrateGraphState(
             nodes=nodes, edges={}, node_identity_index=identity_index, edge_identity_index={},
-        )
-        self._last_good = state
-        self._count_unread_kinds()
-        return state
+        ), came
 
     def query_concept_region(self, *, limit_nodes: int = 32, limit_edges: int = 64) -> SubstrateQueryResultV1:
         nodes_limit = max(1, int(limit_nodes))

@@ -1,22 +1,34 @@
 #!/usr/bin/env python3
-"""Does the small graph read of a stance show what a full read shows? Read-only, on the live graph, with the code a container runs.
+"""Does the small graph read of a stance show what a full read shows? Read-only, on the live graph.
 
-One command, both chat containers (run it in the repo):
+With the code the container runs (every stance is built in orion-athena-cortex-exec: 360 of 360 in 24 h on 2026-12-29):
 
-    for c in orion-athena-cortex-exec orion-athena-cortex-exec-chat; do echo "$c"; docker exec -i "$c" python - < scripts/analysis/check_stance_read_parity.py; done
+    docker exec -i orion-athena-cortex-exec python - < scripts/analysis/check_stance_read_parity.py
+
+From outside, on athena, against the same graph with the code of this checkout (it needs no Docker, only the graph's port):
+
+    FALKORDB_URI=redis://127.0.0.1:6380 python scripts/analysis/check_stance_read_parity.py
+
+The first line prints a short hash of the code that reads, so the two can be told to be the same code.
+Run it after every deploy that touches the read, and again after any change of the ranking: the ranking decides which nodes are fetched.
 
 Each round reads with the container's own store, then every node of the scopes with no limit, then with the store again. It compares the
 concepts a stance is given (the oldest six of a scope) and the ranked list for Mind (node, tier, scores, order). A round where the graph
-itself changed between the two reads of the store does not count. Prints counts and node ids, never a label. The writer raises on any write.
+itself changed between the two reads of the store does not count. A read that gives no concept at all, or fails, sends the stance to its
+second source (the concept-induction profiles, chat_stance.py _concept_summary_from_store): that round is different, whatever the full
+read says, and is also counted by itself. Prints counts and node ids, never a label. The writer raises on any write.
 Exit 0: every round that counts is the same. 1: one differs. 2: no round counts.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import sys
 import warnings
+from pathlib import Path
 
+FALLBACK = "stance falls back"
 ROUNDS = 5
 PAGE = 5000
 
@@ -63,11 +75,22 @@ def shown(store) -> dict[str, list]:
         first: dict[str, str] = {}
         for node in part.concepts:
             first.setdefault(" ".join(str(getattr(node, "label", "")).split())[:80], node.node_id)
-        out[f"stance {name}"] = list(first.values())[:6]
+        out[f"stance {name}"] = [node_id for label, node_id in first.items() if label][:6]
+    if not any(ids for part, ids in out.items() if part.startswith("stance ")):
+        out[FALLBACK] = ["no concept from the graph"]
     return out
 
 
+def small(store) -> dict[str, list]:
+    try:
+        return shown(store)
+    except Exception as exc:  # noqa: BLE001 -- what a turn does with it: no beliefs, so the second source
+        return {FALLBACK: [f"the read failed: {type(exc).__name__}: {exc}"]}
+
+
 def verdict(before: dict, full: dict, after: dict) -> str:
+    if FALLBACK in before or FALLBACK in after:
+        return "fallback"
     if before != after:
         return "moved"
     return "same" if before == full else "differs"
@@ -81,23 +104,30 @@ def main() -> int:
 
     client = lambda: RedisGraphQueryClient(  # noqa: E731
         uri=os.environ["FALKORDB_URI"], graph_name=os.getenv("FALKORDB_SUBSTRATE_GRAPH") or "orion_substrate", read_only=True)
-    print("this container has the small read:", "yes" if hasattr(module, "BEST_CONCEPTS_CYPHER") else "NO, it still runs the old one")
-    count = {"same": 0, "differs": 0, "moved": 0}
+    with open(module.__file__, "rb") as source:
+        code = hashlib.sha256(source.read()).hexdigest()[:12]
+    print("this code has the small read:", "yes" if hasattr(module, "BEST_CONCEPTS_CYPHER") else "NO, it is still the old one", " code:", code)
+    count = {"same": 0, "differs": 0, "moved": 0, "fallback": 0}
     for _ in range(ROUNDS):
-        small = lambda: shown(module.FalkorAnchorStanceStore(read_client=client(), writer=NoWrite()))  # noqa: E731
-        before, full, after = small(), shown(full_store(module, read_client=client(), writer=NoWrite())), small()
+        read = lambda: small(module.FalkorAnchorStanceStore(read_client=client(), writer=NoWrite()))  # noqa: E731
+        before, full, after = read(), shown(full_store(module, read_client=client(), writer=NoWrite())), read()
         said = verdict(before, full, after)
         count[said] += 1
+        if said == "fallback":
+            print("  the stance would use its second source:", (before.get(FALLBACK) or after.get(FALLBACK))[0])
         if said == "differs":
             for part in full:
                 if before.get(part) != full[part]:
                     print("  differs in", part)
                     print("    small:", before.get(part))
                     print("    full: ", full[part])
-    print("rounds the same:", count["same"], " different:", count["differs"], " graph changed meanwhile:", count["moved"])
-    return 1 if count["differs"] else 0 if count["same"] else 2
+    different = count["differs"] + count["fallback"]
+    print("rounds the same:", count["same"], " different:", different, f"(second source: {count['fallback']})",
+          " graph changed meanwhile:", count["moved"])
+    return 1 if different else 0 if count["same"] else 2
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, os.getcwd())
+    # Piped into a container the code is in its working directory; as a file it is this checkout, wherever it is run from.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]) if "__file__" in globals() else os.getcwd())
     raise SystemExit(main())

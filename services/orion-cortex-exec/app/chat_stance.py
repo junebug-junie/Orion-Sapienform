@@ -1627,25 +1627,32 @@ def _concept_buckets(beliefs: UnifiedRelationalBeliefSetV1) -> dict[str, list[tu
 def _log_shown_concepts(ctx: Dict[str, Any], beliefs: UnifiedRelationalBeliefSetV1 | None, concept: dict[str, list[str]] | None) -> None:
     """One line per build with the ids of the concepts this turn was given, never their words, so two turns can be compared.
 
-    ``stance``: the summary the attention frame reads (at most six per bucket, the oldest first). ``projection``: the ranked list
-    for Mind (orion/cognition/projection.py). An id that is no plain token is shown as a hash."""
+    ``source``: where the summary came from. ``graph``: the belief set. ``profile``: the concept-induction profiles, which
+    ``_concept_summary_from_store`` reads when the graph gave no concept; those have no node id, so their labels are shown as hashes.
+    ``none``: the turn was given no concept. ``stance``: the summary the attention frame reads (at most six per bucket, the oldest
+    first). ``projection``: the ranked list for Mind (orion/cognition/projection.py). An id that is no plain token is shown as a hash."""
     try:
+        def hashed(text: str) -> str:
+            return "h-" + hashlib.sha256(text.encode()).hexdigest()[:12]
+
         def plain(node_id: Any) -> str:
             text = str(node_id)
-            return text if re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", text) else "h-" + hashlib.sha256(text.encode()).hexdigest()[:12]
+            return text if re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", text) else hashed(text)
 
+        from_graph = _concept_buckets(beliefs) if beliefs is not None else {}
+        source = "graph" if any(from_graph.values()) else "profile" if any((concept or {}).values()) else "none"
         stance: dict[str, list[str]] = {}
-        for bucket, entries in (_concept_buckets(beliefs) if beliefs is not None else {}).items():
+        for bucket, labels in (concept or {}).items():
             first: dict[str, str] = {}
-            for label, node_id in entries:
+            for label, node_id in from_graph.get(bucket) or []:
                 first.setdefault(label, node_id)
-            stance[bucket] = [plain(first[label]) for label in (concept or {}).get(bucket) or [] if label in first]
+            stance[bucket] = [plain(first[label]) if label in first else hashed(label) for label in labels or []]
         anchors = (ctx.get("chat_cognitive_projection") or {}).get("anchors") or {}
         projection = {name: [plain(item.get("node_id")) for item in part.get("items") or [] if item.get("bucket") == "concept"]
                       for name, part in anchors.items()}
         line = lambda part: ";".join(f"{k}:{','.join(ids)}" for k, ids in part.items() if ids) or "none"  # noqa: E731
-        logger.info("stance_shown_concepts corr=%s stance=%s projection=%s", ctx.get("correlation_id") or ctx.get("trace_id"),
-                    line(stance), line(projection))
+        logger.info("stance_shown_concepts corr=%s source=%s stance=%s projection=%s", ctx.get("correlation_id") or ctx.get("trace_id"),
+                    source, line(stance), line(projection))
     except Exception as exc:  # noqa: BLE001 -- a log line never costs the turn its context
         logger.warning("stance_shown_concepts_failed err=%s", type(exc).__name__)
 

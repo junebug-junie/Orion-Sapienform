@@ -926,11 +926,13 @@ goes through the shared `failed_attempt` policy above (`retrying` -> `retry_wait
 `attempt` counts the current question's failures. A question that spends its budget or fails
 deterministically is recorded as an empty answer naming the error (each answer records its
 own `attempts`), and the run goes on; it fails only when every answer is empty, on
-`workflow_deadline`, or when not one more question fits before the deadline. Live
+`workflow_deadline`, or when not one more question fits before the deadline. A question whose
+time the deadline cut, and that used up what was left, says so on its row
+(`question_interrupted=workflow_deadline: 1s of a 2210s share left`). Live
 cause: run `20261023T180730Z-0842e5` held agent-gpu2 for its whole 8840 s budget on one
 hung question, then failed with every answer lost.
 Deliberately NOT a branch inside `graph.py`'s curiosity pipeline -- self-sense-eval has
-no material/worldview read, no journal, no outreach, and asks four fixed questions
+no material/worldview read, no journal, no outreach, and asks the fixed questions
 instead of one open prompt, so sharing `journal`/`read_turn_result` would have meant
 threading a `line`-conditional through nodes real production investigation runs already
 depend on.
@@ -941,7 +943,7 @@ content-agnostic, so the only wire change needed was additive:
 `CuriosityTurnRequestV1.session_id`, so each question runs under the shared clean
 session `orion.evals.self_sense_runner.SESSION_ID` instead of curiosity's own
 investigation session. `CuriosityRunBriefV1` gained three more additive fields for this
-workflow: `questions` (the four fixed `(key, text)` pairs, Hub's copy of
+workflow: `questions` (the fixed `(key, text)` pairs, Hub's copy of
 `orion.schemas.self_sense.SELF_SENSE_QUESTIONS`), `self_definition_version` and
 `lived_answers` (read by Hub before dispatch, same "Hub does the DB reads, the runner
 just executes" split `material` already uses for investigation).

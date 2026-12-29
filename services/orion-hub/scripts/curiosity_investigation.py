@@ -576,7 +576,7 @@ NAMING_FETCH_TIMEOUT_SEC = 3.0
 _SELF_RECENT_FAMILIES_KEY = "orion:curiosity:self:recent_families"
 _SELF_RECENT_FAMILIES_MAX = 12
 
-# The self-sense eval line: the daily 4-question identity check
+# The self-sense eval line: the daily fixed-question identity check
 # (orion/evals/self_sense_runner.py, orion/schemas/self_sense.py), previously
 # only run by hand (`make eval-self-sense`) and dark for 9+ days before this.
 # A THIRD line in the same loop, own budget, no graph write and no new
@@ -7272,7 +7272,7 @@ class CuriosityInvestigation:
             return await self._run_self_sense_eval(now=now, done_today=done_today)
 
     async def _run_self_sense_eval(self, *, now: datetime, done_today: int) -> Optional[str]:
-        """The four fixed questions, in-process. Held under `_run_lock` by the
+        """The fixed questions, in-process. Held under `_run_lock` by the
         caller. A per-question failure never aborts the run -- it still
         produces a `"none"`-source row per `build_row`'s own contract, and the
         rest still run. Only `asyncio.CancelledError` propagates (Hub going
@@ -7407,6 +7407,7 @@ class CuriosityInvestigation:
                 hydrated_definition_version=(debug or {}).get("self_definition_hydrated_version"),
                 self_definition_status=(debug or {}).get("self_definition_status"),
                 self_definition_read_error=(debug or {}).get("self_definition_read_error"),
+                prompt_felt_lane=(debug or {}).get("prompt_felt_lane"),
             )
             if self._bus is None:
                 failed += 1
@@ -7855,6 +7856,9 @@ class CuriosityInvestigation:
         for key in ("self_definition_status", "self_definition_read_error"):
             if final.get(key):
                 debug[key] = final.get(key)
+        # Self-sense turns only. An empty list means the prompt was read and named nothing.
+        if final.get("prompt_felt_lane") is not None:
+            debug["prompt_felt_lane"] = final.get("prompt_felt_lane")
         return text, debug
 
     # --- the second turn ---------------------------------------------------
@@ -8370,7 +8374,8 @@ class CuriosityInvestigation:
                 # Unused by the self_sense_eval graph (it asks `questions`,
                 # not one `prompt`) but required by the schema -- kept
                 # honest rather than a fabricated investigation-shaped value.
-                prompt="self-sense eval: four fixed questions",
+                # No count: `questions` below is the count. run_story knows this as a placeholder.
+                prompt="self-sense eval",
                 session_id=SELF_SENSE_SESSION_ID,
                 timeout_sec=float(self.timeout_sec),
                 source_tag=_SELF_SENSE_EVAL_TAG,

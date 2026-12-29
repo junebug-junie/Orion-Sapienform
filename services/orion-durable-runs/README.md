@@ -1404,7 +1404,8 @@ Routes (all read Postgres): `GET /temporal-self/frame` (current-day `TemporalSel
 `/temporal-self/arcs/{arc_id}` (one arc by id from any retained day, or 404; the resolver for
 reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{act_id}` (one
 `grammar_acts` row, or 404; reference kind `act`; on a curiosity-replica act `test_before` is null and
-`outcome_note` is one fixed sentence, because that test is blind; the view `orion_scope.grammar_acts` nulls
+`outcome_note` is one fixed sentence, because that test is blind, its answers also leave out how they turned
+out and the numbers worked out from that, and its plan acts are a 404 as they are absent from the view; the view `orion_scope.grammar_acts` nulls
 `test_before` only when it starts with `holdback:`, and shows the note unless a known word from the test is
 left in it; which rule both should follow is an open decision, not a fault in either),
 `/temporal-self/threads` (concern loops raised in conversation with no verdict yet),

@@ -78,11 +78,33 @@ def test_the_two_covered_fields_read_the_same_on_every_replica_act(monkeypatch, 
     reads = [_read_act(monkeypatch, {"actor": actor, "outcome_value": 1.0, "test_before": t, "outcome_note": n})
              for t, n in stored]
     assert all(r == reads[0] for r in reads)
-    assert reads[0]["test_before"] is None and reads[0]["outcome_value"] == 1.0
+    assert reads[0]["test_before"] is None
     printed = "\n".join(KINDS["act"].render(reads[0]))
     assert "not shown here while the curiosity replica test is open" in printed
     assert "why it woke" not in printed  # the fixed sentence never reads as wake data
     assert not any(word in printed for word in ("treated", "control", "holdback", "test_before"))
+
+
+def test_a_replica_answer_reads_the_same_however_it_turned_out(monkeypatch):
+    numbers = [(1.0, 0.1, 0.105, "surprisal"), (0.0, -0.9, 2.303, "surprisal"), (0.0, None, None, None), (None,) * 4]
+    keys = ("outcome_value", "error", "surprise_nats", "surprise_kind")
+    reads = [_read_act(monkeypatch, {"actor": "curiosity.replica.answer", "predicted": 0.9, **dict(zip(keys, n))})
+             for n in numbers]
+    assert all(r == reads[0] for r in reads)
+    assert all(reads[0][k] is None for k in keys) and reads[0]["predicted"] == 0.9
+    reply = _read_act(monkeypatch, {"actor": "curiosity.replica", "outcome_value": 0.0, "error": -0.9})
+    assert (reply["outcome_value"], reply["error"]) == (0.0, -0.9)  # its reply thoughts keep their result
+
+
+def test_a_replica_plan_act_is_not_found_and_reads_like_a_missing_one(monkeypatch):
+    with pytest.raises(HTTPException) as plan:
+        _read_act(monkeypatch, {"actor": "curiosity.replica", "object_ref": "curiosity_replica_plan:p1"})
+    from app import main as app_main
+
+    monkeypatch.setattr(app_main, "_checkpointer_cm", _Pool({}))
+    with pytest.raises(HTTPException) as missing:
+        asyncio.run(app_main.act_by_id(ACT))
+    assert (plan.value.status_code, plan.value.detail) == (404, missing.value.detail)
 
 
 def test_the_lookup_and_the_database_view_cover_the_same_actors():

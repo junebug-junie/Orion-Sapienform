@@ -1,0 +1,69 @@
+"""What the daily look-back run needs from Orion's self directory, and nothing more.
+
+* the day's sheets (``self/look_back/<day>.json``): drawn once, then each first answer is added to its own item;
+* the answers ledger (``self/looked_back.jsonl``): read only, to see which numbers are answered. ``dig look-back write``
+  is the only writer. What comes back from it here is ids and booleans, never Orion's words, except ``story_lines``,
+  which GET /look-back/story serves for the "Who am I now?" text when LOOK_BACK_IN_STORY is on in Hub.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from orion.look_back import core
+from orion.look_back.draw import day_for
+
+
+class LookBackStore:
+    def __init__(self, self_dir: str | Path):
+        self.dir = Path(self_dir)
+
+    def _mounted(self) -> None:
+        if not self.dir.is_dir():
+            # An unmounted directory must never read as "nothing asked yet": the same act would be asked twice.
+            raise FileNotFoundError(f"look-back directory not mounted: {self.dir}")
+
+    async def day(self, fetch: Callable[..., Awaitable[Any]], *, day: date, now: datetime, cover_until: datetime,
+                  save: bool) -> tuple[core.LookBackDayV1, bool]:
+        self._mounted()
+        return await day_for(fetch, self.dir, day=day, now=now, cover_until=cover_until, save=save)
+
+    def item(self, day: date, n: int) -> core.DayItemV1:
+        self._mounted()
+        drawn = core.load_day(self.dir, day)
+        found = next((i for i in drawn.items if i.n == n), None) if drawn else None
+        if found is None:
+            raise FileNotFoundError(f"no sheet {n} for {day}")
+        return found
+
+    def firsts(self, day: date) -> set[int]:
+        self._mounted()
+        drawn = core.load_day(self.dir, day)
+        return {i.n for i in drawn.items if i.first is not None} if drawn else set()
+
+    def save_first(self, day: date, n: int, *, text: str, model: str) -> None:
+        """Keep Orion's first answer. One that is already there stays: it was given before anything was looked up."""
+        with core.ledger_lock(self.dir):
+            drawn = core.load_day(self.dir, day)
+            if drawn is None or not any(i.n == n for i in drawn.items):
+                raise FileNotFoundError(f"no sheet {n} for {day}")
+            first = core.FirstAnswerV1(text=text.strip(), worth=core.first_grade(text), model=model,
+                                       at=datetime.now(timezone.utc).isoformat())
+            items = [i.model_copy(update={"first": first}) if i.n == n and i.first is None else i for i in drawn.items]
+            core.save_day(self.dir, drawn.model_copy(update={"items": items}))
+
+    def answered(self, day: date) -> dict[int, str]:
+        """number -> the id of its saved answer."""
+        self._mounted()
+        return {a.n: a.answer_id for a in core.load_answers(self.dir)[0] if a.day == day.isoformat()}
+
+    def story_lines(self, since: datetime, until: datetime) -> list[dict[str, str]]:
+        self._mounted()
+        out = []
+        for a in core.load_answers(self.dir)[0]:
+            at = datetime.fromisoformat(a.written_at)
+            text = core.story_line(a) if since <= at < until else None
+            if text:
+                out.append({"at": a.written_at, "ref": f"looked_back:{a.answer_id}", "label": f"looked back at {a.act_name}", "text": text})
+        return out

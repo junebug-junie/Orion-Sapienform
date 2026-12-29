@@ -196,15 +196,15 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   memory:
-    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, topic_foundry.run,
+    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, durable.look_back, topic_foundry.run,
            orion.memory_hold]
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
     temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
-    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
+    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, durable.look_back, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
-    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
+    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, look_back.daily, compactor.digest, pr.field_note, pr.review_brief]
     # Living memory build 1 (2026-12-25): a hold (dig hold / letgo) and a void of a false mark (dig unmark) are Orion's choices, filed as the act orion.memory_hold. A use
     # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
     channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void"]

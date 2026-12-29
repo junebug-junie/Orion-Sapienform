@@ -115,6 +115,7 @@ path of a file with the full result; read only what you need from that file.
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
   body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
+  look-back [<date>]     your "was it worth doing?" answers. `look-back choose <act id>`: be asked about one act. `look-back help`: forms.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
@@ -3195,6 +3196,37 @@ def cmd_project(args: list[str], out: Out, runner=None) -> str:
 
 
 # One dig command per reference kind (orion/refs.py KINDS); orion/dig/tests/test_refs_contract.py checks the match.
+def cmd_look_back(args: list[str], out: Out, find=None) -> str:
+    """`look-back`: Orion's own "was it worth doing?" answers: read, save today's, or choose an act (orion/dig/look_back.py)."""
+    from orion import refs
+    from orion.dig import look_back as lb
+    from orion.look_back.core import LookBackError
+
+    def ledger_row(act_id: str) -> dict:
+        try:
+            res = refs.resolve(refs.RefV1(kind="act", id=act_id))
+        except refs.ValidationError as exc:
+            raise LookBackError(refs.error_words(exc)) from exc
+        if not res.ok:
+            raise LookBackError(res.error or f"act {act_id}: not found")
+        return res.data
+
+    if args == ["help"]:
+        return lb.FORMS
+    today = datetime.now(ZONE).date()
+    try:
+        if args[:1] == ["write"]:
+            return lb.write(args[1:], home=home(), today=today)
+        if args[:1] == ["choose"]:
+            return lb.choose(args[1:], home=home(), today=today, find=find or ledger_row)
+        if len(args) > 1 or (args and not lb.is_day(args[0])):
+            raise LookBackError(lb.FORMS)
+        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home())
+    except LookBackError as exc:
+        raise DigError(f"look-back: {exc}") from exc
+    return capped(lines, tail=f"in full: {out.write('look-back', full)}")
+
+
 REF_COMMANDS = ("arc", "act")
 
 
@@ -3351,6 +3383,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_wonder(a, out)
         elif ns.command == "body-answers" and len(a) <= 1:
             text = cmd_body_answers(a[0] if a else None, out)
+        elif ns.command == "look-back":
+            text = cmd_look_back(a, out)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
         elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):

@@ -70,6 +70,7 @@ ORDER BY runs.run_id
 WORKFLOWS = {
     "pr.field_note": ("durable.pr_field_note", 24.0, 20, "notes"),          # field-notes acceptance check 6
     "reminiscence.episode": ("durable.reminiscence", 1.0, 7, "episodes"),   # reminiscence design section 7
+    "look_back.daily": ("durable.look_back", 1.0, 7, "days"),
 }
 
 

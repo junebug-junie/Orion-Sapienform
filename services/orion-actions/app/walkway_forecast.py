@@ -53,6 +53,7 @@ from typing import Any, Awaitable, Callable, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.journaler import JournalTriggerV1
+from orion.text_fit import fit_to_budget
 from orion.vision.walkway_rollup import (
     LIVING_KINDS,
     RANGE_KINDS,
@@ -83,6 +84,29 @@ WATCH_LOOKBACK_DAYS = 14
 # Expectations older than this are stale fits; the reducer re-emits nightly.
 FORECAST_FRESH_DAYS = 14
 MAX_LINES = 12
+
+# The grade seed carries one item per expectation the day made, so its size
+# follows the street. The smallest seat journal.compose can land on (circe
+# `fast`) holds 32,768 tokens for the prompt AND the reply, and cortex-exec asks
+# for 8,000 of reply (LLM_CHAT_GENERAL_MAX_TOKENS, executor.py
+# "general_max_tokens_journal_compose"). The seat does not reserve them: a longer
+# prompt still runs, with less room to answer. Measured by rebuilding the nights of 2026-12-14..28 from
+# their rows and dividing by the tokens the seats counted: 2.23-2.28 characters
+# per token for the whole prompt, about 2.1 for the seed alone (hex names like
+# "vehicle #1b9205" tokenise badly). At a cautious 2.0, the 24,768 tokens left
+# for the prompt are 49,500 characters. The template's own text takes under 5,000
+# of those and prints the seed once; cortex-exec holds seed plus memory digest to
+# 44,000 (executor.bound_grade_digest).
+# 40,000 fits, and is above every one of those nights (30,133-37,672), so a
+# night like them is not trimmed at all.
+GRADE_SEED_MAX_CHARS = 40_000
+GRADE_SEED_MAX_ROWS = 100
+GRADE_SEED_MAX_NAMES_PER_LINE = 60
+GRADE_SEED_MAX_CALIBRATION = 60
+# Only used by the last tier, where the surviving prose is fitted so that a day
+# naming things at length cannot outgrow the budget either.
+GRADE_SEED_LINE_MAX_CHARS = 400
+GRADE_SEED_NAME_MAX_CHARS = 60
 
 _EXPECTATION_COLUMNS = (
     "expectation_id, subject_key, subject_label, day_kind, window_start, "
@@ -297,6 +321,148 @@ def build_forecast_seed(
 # ---------------------------------------------------------------------------
 
 
+def _spread(items: list[Any], cap: int) -> list[Any]:
+    """At most ``cap`` items, evenly spaced over the list, first and last kept.
+
+    The rows are in time order, so a shortened day keeps its morning, its middle
+    and its evening, instead of only one end of it.
+    """
+    if len(items) <= cap:
+        return list(items)
+    if cap <= 1:
+        return list(items[:cap])
+    step = (len(items) - 1) / (cap - 1)
+    return [items[round(i * step)] for i in range(cap)]
+
+
+# In a trimmed seed's line when it does not name everything. The compose prompt quotes these words.
+_PARTIAL_NAMES = "only some named here"
+
+
+def _grade_lines(
+    graded: list[dict[str, Any]],
+    pending: list[dict[str, Any]],
+    *,
+    names_cap: int | None = None,
+    partial: bool = False,
+) -> list[str]:
+    """One line per verdict word, plus what is still open.
+
+    ``names_cap`` is for a trimmed seed: past the cap a line starts with the
+    day's true count for that word and names some of them. The count is the total,
+    never "+12 more": the draft guard admits every number in a line, so a leftover
+    count could be repeated as the day's. It stands first so that cutting a long
+    line (``partial``: every line will be cut) cannot remove it.
+    """
+
+    def _line(word: str, names: list[str]) -> str:
+        if partial or (names_cap is not None and len(names) > names_cap):
+            return f"{word} ({len(names)} in all, {_PARTIAL_NAMES}): " + "; ".join(_spread(names, names_cap or len(names)))
+        return f"{word}: " + "; ".join(names)
+
+    lines: list[str] = []
+    for word in ("confirmed", "disconfirmed", "unscored"):
+        names = [
+            g["subject"] + (f" (around {g['around']})" if g.get("around") else "")
+            for g in graded
+            if g["verdict"] == word
+        ]
+        if names:
+            lines.append(_line(word, names))
+    if pending:
+        lines.append(_line("not scored yet", [p["subject"] for p in pending]))
+    return lines
+
+
+def _grade_seed_chars(seed: dict[str, Any]) -> int:
+    return len(json.dumps(seed, sort_keys=True, default=str))
+
+
+def _bounded_grade_seed(seed: dict[str, Any]) -> dict[str, Any]:
+    """Shrink the grade seed to ``GRADE_SEED_MAX_CHARS``, least-used detail first.
+
+    Three tiers, stopped at the first that fits, so an ordinary day comes through
+    whole: drop the per-row ids and windows no journal sentence quotes; keep rows
+    and names spread evenly over the day, with each line's true count; drop
+    the per-row detail entirely and fit the surviving prose, leaving the line
+    summary and the day's totals. Every tier that drops something says so in
+    ``seed_trimmed``. How many rows were KEPT is never written in the seed:
+    ``guard_walkway_draft`` admits every number the seed holds, so an entry could
+    repeat it as a fact about the street. ``grade_seed_note`` puts it on the act.
+    """
+    # GRADE_SQL orders by window_start alone, so rows sharing a window can arrive
+    # in any order and each nightly retry could keep a different tied handful.
+    # (window_from is the local HH:MM, and all the rows are from one local day.)
+    def _in_day_order(rows: Any) -> list[dict[str, Any]]:
+        return sorted(rows or [], key=lambda r: (str(r.get("window_from") or ""), str(r.get("subject") or "")))
+
+    graded = _in_day_order(seed.get("graded"))
+    pending = _in_day_order(seed.get("not_scored_yet"))
+    out: dict[str, Any] = {**seed, "graded_rows": len(graded), "not_scored_yet_rows": len(pending)}
+    if _grade_seed_chars(out) <= GRADE_SEED_MAX_CHARS:
+        return out
+
+    def _slim(row: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in row.items() if k not in ("expectation_id", "window_from", "window_to")}
+
+    out["graded"] = [_slim(row) for row in graded]
+    out["not_scored_yet"] = [_slim(row) for row in pending]
+    out["seed_trimmed"] = "row_ids_and_windows_dropped"
+    if _grade_seed_chars(out) <= GRADE_SEED_MAX_CHARS:
+        return out
+
+    out["graded"] = [_slim(row) for row in _spread(graded, GRADE_SEED_MAX_ROWS)]
+    out["not_scored_yet"] = [_slim(row) for row in _spread(pending, GRADE_SEED_MAX_ROWS)]
+    out["lines"] = _grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE)
+    # Calibration rows are one per subject and have no place in the day, so
+    # "spread over the day" means nothing here: keep the best evidenced.
+    out["calibration_last_14_days"] = sorted(
+        seed.get("calibration_last_14_days") or [],
+        key=lambda c: (
+            -(int(c.get("confirmed") or 0) + int(c.get("disconfirmed") or 0)),
+            str(c.get("subject") or ""),
+        ),
+    )[:GRADE_SEED_MAX_CALIBRATION]
+    out["seed_trimmed"] = "row_ids_dropped_rows_capped_names_counted"
+    if _grade_seed_chars(out) <= GRADE_SEED_MAX_CHARS:
+        return out
+
+    # Subject labels are free text of no fixed length, and both the line summary
+    # and the calibration list are built out of them, so the prose is fitted too:
+    # the budget is a promise about the compose prompt, not a tendency.
+    del out["graded"], out["not_scored_yet"]
+    out["lines"] = [
+        fit_to_budget(line, GRADE_SEED_LINE_MAX_CHARS)
+        for line in _grade_lines(graded, pending, names_cap=GRADE_SEED_MAX_NAMES_PER_LINE, partial=True)
+    ]
+    out["calibration_last_14_days"] = [
+        {**row, "subject": fit_to_budget(str(row.get("subject") or ""), GRADE_SEED_NAME_MAX_CHARS)}
+        for row in out["calibration_last_14_days"]
+    ]
+    out["seed_trimmed"] = "per_row_detail_dropped_prose_fitted"
+    return out
+
+
+def grade_seed_note(trigger: Any) -> str:
+    """How whole the night's seed was, for the act's outcome note ("" for other kinds).
+
+    ``seed=whole rows=92/92``, or ``seed=<seed_trimmed> rows=200/600``: rows with
+    their own detail in the seed, over rows the day had. The last tier has no rows
+    of its own, so it gives the day's totals: ``day_graded=600 day_not_scored_yet=0``.
+    """
+    if getattr(trigger, "trigger_kind", None) != "walkway_grade":
+        return ""
+    try:
+        seed = json.loads(trigger.prompt_seed or "")
+        tier = seed.get("seed_trimmed") or "whole"
+        if "graded" not in seed:
+            return f"seed={tier} day_graded={seed['graded_rows']} day_not_scored_yet={seed['not_scored_yet_rows']}"
+        kept = len(seed["graded"]) + len(seed["not_scored_yet"])
+        return f"seed={tier} rows={kept}/{seed['graded_rows'] + seed['not_scored_yet_rows']}"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "seed=unreadable"
+
+
 def build_grade_seed(
     rows: Iterable[dict[str, Any]],
     calibration_rows: Iterable[dict[str, Any]],
@@ -304,7 +470,13 @@ def build_grade_seed(
     day: date,
     tz: ZoneInfo,
 ) -> dict[str, Any] | None:
-    """Today's expectations with their verdicts. None when there were none."""
+    """Today's expectations with their verdicts. None when there were none.
+
+    The seed is bounded to ``GRADE_SEED_MAX_CHARS``: it carries one item per
+    expectation the day made, so on a busy street it grew until the compose
+    prompt exceeded the smallest seat journal.compose can land on and the entry
+    was never written. An ordinary day is returned whole; see ``_bounded_grade_seed``.
+    """
     graded: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
     for row in rows:
@@ -328,13 +500,7 @@ def build_grade_seed(
     if not graded and not pending:
         return None
 
-    lines: list[str] = []
-    for word in ("confirmed", "disconfirmed", "unscored"):
-        names = [g["subject"] + (f" (around {g['around']})" if g["around"] else "") for g in graded if g["verdict"] == word]
-        if names:
-            lines.append(f"{word}: " + "; ".join(names))
-    if pending:
-        lines.append("not scored yet: " + "; ".join(p["subject"] for p in pending))
+    lines = _grade_lines(graded, pending)
 
     calibration: list[dict[str, Any]] = []
     for row in calibration_rows:
@@ -357,14 +523,16 @@ def build_grade_seed(
             }
         )
 
-    return {
-        "kind": "walkway_grade",
-        "for_date": day.isoformat(),
-        "graded": graded,
-        "not_scored_yet": pending,
-        "calibration_last_14_days": calibration,
-        "lines": lines,
-    }
+    return _bounded_grade_seed(
+        {
+            "kind": "walkway_grade",
+            "for_date": day.isoformat(),
+            "graded": graded,
+            "not_scored_yet": pending,
+            "calibration_last_14_days": calibration,
+            "lines": lines,
+        }
+    )
 
 
 # ---------------------------------------------------------------------------

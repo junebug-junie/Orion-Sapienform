@@ -227,7 +227,7 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
     if url and not is_public(url):
         return 0
     try:
-        from orion.memory.mesh_edge import CHAT_SOURCES, load_guard, with_this_turn
+        from orion.memory.mesh_edge import CHAT_SOURCES, MeshEdgeUnavailable, load_guard, with_this_turn
         from orion.privacy.public_text import load_terms
 
         refs = [tuple(line.split()) for line in (stdin or sys.stdin).read().splitlines() if line.strip()]
@@ -240,7 +240,7 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
         found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url, chat=guard.chat,
                               cards=guard.cards)
     except Exception as exc:  # noqa: BLE001 -- a check that breaks must not let the push through
-        why = str(exc) if isinstance(exc, Unreadable) else type(exc).__name__
+        why = str(exc) if isinstance(exc, (Unreadable, MeshEdgeUnavailable)) else type(exc).__name__
         _note("unchecked")
         sys.stderr.write(f"{MARKER} Push refused: it could not be checked for private words ({why}), and GitHub is "
                          "public. Say that it was held and why.\n")

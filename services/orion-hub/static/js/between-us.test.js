@@ -4,8 +4,12 @@ const page = require('./between-us.js');
 const asks = require('./vision-asks.js');
 
 test('only taps on one of the two are counted, and the rest are named', () => {
-  const [first, rest, left_out, removed, look] = page.countLines({ orion: 3, stranger: 2, pairs: 5, both: 1, neither: 0, skipped: 2, no_stranger: 1,
-    not_tapped: 4, other_model: 2, model_unknown: 1, seen: 3, not_checked: 1, taps_removed: 2 }, 40);
+  const [first, models, rest, left_out, removed, look] = page.countLines({ orion: 3, stranger: 2, pairs: 5, both: 1, neither: 0, skipped: 2, no_stranger: 1,
+    not_tapped: 4, other_model: 2, model_unknown: 1, seen: 3, not_checked: 1, taps_removed: 2 }, 40, [{ model: 'tern-small', pairs: 4 }, { model: 'wren-big', pairs: 1 }]);
+  assert.equal(models, 'Counted pairs by the model that made both guesses: tern-small 4, wren-big 1.');
+  assert.match(look, /does not read GitHub itself, AI Town/);
+  assert.match(look, /more often than luck would give\. That may be because they know you, or because a whole run/);
+  assert.doesNotMatch(look, /means they know you/);
   assert.equal(left_out, "Tapped but not counted: 2 not the same model, 1 model unknown, 3 where Orion's guess was already in something you could read, " +
     "1 where that could not be checked.");
   assert.equal(removed, '2 taps removed by Forget.');

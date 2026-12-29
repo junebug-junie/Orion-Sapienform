@@ -208,6 +208,30 @@ def test_a_missing_view_is_refused_until_it_is_live(world):
     assert world.trees() == 1                                             # no temporary checkout is left behind
 
 
+def test_a_service_on_orions_own_read_login_is_refused_too_and_does_not_come_up_without_its_view(world):
+    """The harness governor (PR #6038): no login file of its own, so nothing looked at the views it reads. It starts before Hub, so
+    the pull would have replaced it, and its privacy filter would have held every GitHub write."""
+    reader = {"writer": False, "current_role": "orion_readonly", "reads": ["public.base", VIEW]}
+    world.push("feat", {REG: registry(**{"orion-hub": HUB, "orion-mind": reader}), "services/orion-mind/app.py": "x = 1\n", **view_file()}, 7)
+    said = world.ready()
+    assert f"orion-mind: the view {VIEW} is not in the database" in said and "--ask-juniper --pr 7" in said
+
+    def gate():
+        r = subprocess.run([sys.executable, "scripts/check_service_role_ready.py", "--service", "orion-mind"], cwd=world.dev, env=world.env,
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    rc, out = gate()
+    assert rc == 1 and f"SELECT on {VIEW} (the view is not in the database): apply scripts/sql/2026-12-25_asks.sql" in out
+    world.sql(f"CREATE SCHEMA orion_scope; CREATE VIEW {VIEW} AS SELECT id FROM base")
+    assert gate()[0] == 1 and f"orion_readonly may not read the view {VIEW}" in world.ready()
+    world.sql(f"GRANT SELECT ON {VIEW} TO orion_readonly")
+    assert gate()[0] == 0 and world.ready() == ""
+    world.env["ORION_PG_PORT"] = "1"
+    rc, out = gate()
+    assert rc == 2 and "UNKNOWN" in out
+
+
 def test_a_missing_login_is_refused_and_says_what_must_come_first(world):
     roam = {"current_role": "orion_body_roam", "reads": ["public.base", "public.marks", VIEW]}
     world.push("feat", {REG: registry(**{"orion-hub": HUB, "orion-body-roam": roam}), MIGRATION: ADDITIVE, **view_file(),

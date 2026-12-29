@@ -917,16 +917,16 @@ class GitHubCommenter:
 
         try:
             guard = await asyncio.to_thread(self._guard_loader or load_guard)
-        except MeshEdgeUnavailable:
-            return [], "mesh_edge_unavailable"
+        except MeshEdgeUnavailable as exc:   # its words are plain, and name no words of hers
+            return [], f"mesh_edge_unavailable: {exc}"
         try:
             hashes = self._hashes_loader()
         except (OSError, ValueError) as exc:
             return [], f"private_names_unavailable:{type(exc).__name__}"
         try:   # off the loop: the guard asks Postgres about words Juniper took back
             hits = await asyncio.to_thread(guard.find, "\n".join(texts))   # as written: a name taken out first would hide a quoted sentence
-        except MeshEdgeUnavailable:
-            return [], "mesh_edge_unavailable"
+        except MeshEdgeUnavailable as exc:   # its words are plain, and name no words of hers
+            return [], f"mesh_edge_unavailable: {exc}"
         if hits:
             return [], f"mesh_edge_leak:{len(hits)}"
 
@@ -938,8 +938,8 @@ class GitHubCommenter:
             safe, left = await asyncio.to_thread(without_chat)
             if left:
                 return [], "chat_words_not_removed"
-        except MeshEdgeUnavailable:
-            return [], "chat_words_unavailable"
+        except MeshEdgeUnavailable as exc:
+            return [], f"chat_words_unavailable: {exc}"
         copies = [leave_names_out(t, hashes, guard.names) for t, _ in safe]
         held, chat = sum(n for _, n in copies), sum(len(h) for _, h in safe)
         if held or chat:

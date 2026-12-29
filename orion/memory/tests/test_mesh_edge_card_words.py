@@ -34,7 +34,7 @@ def _fake(monkeypatch, cards):
         def __exit__(self, *exc):
             return False
 
-        def execute(self, sql):
+        def execute(self, sql, args=None):
             if sql == mesh_edge.CARD_WORDS_SQL:
                 if isinstance(cards, Exception):
                     raise cards
@@ -70,8 +70,45 @@ def test_no_guard_at_all_when_the_cards_cannot_be_read(monkeypatch):
 def test_only_what_no_run_covers_is_marked_whole():
     link = "See https://example.org/kettle/one for the lid."
     runs = mesh_edge.runs_to_mark([ANSWER, "The tin one always stays shut.", "Too short to mark.", link])
-    assert sorted(n for _, n in runs) == [6] + [8] * 6 + [9]     # a link cuts its sentence up, so that one is marked whole
-    assert runs == sorted(runs) and mesh_edge.runs_to_mark(["Too short to mark."]) == []
+    assert len(runs) == 6 + 1 + 1 and runs == sorted(runs) and mesh_edge.runs_to_mark(["Too short to mark."]) == []
+
+
+def _finds(taken_back, text):
+    marks = set(mesh_edge.runs_to_mark([taken_back]))
+    guard = mesh_edge.MeshEdgeGuard(taken_back=mesh_edge.TakenBack(lambda ds: [i for i, d in enumerate(ds, 1) if d in marks]))
+    return bool(guard.find(text))
+
+
+def test_every_mark_is_six_to_eight_words_and_a_sentence_cut_up_by_a_link_still_has_one(monkeypatch):
+    monkeypatch.setenv(mesh_edge.SHINGLE_WORDS_ENV_KEY, "5")      # what is stored does not follow the setting of the day
+    link = "https://example.org/kettle/one/two/three/four"
+    for said in (ANSWER, "The tin one always stays shut.", "The tin one always stays shut now.", "The tin one always stays shut for now.",
+                 f"I loved that small pot {link} and nobody else did.", f"She kept it near {link} for me."):
+        assert _finds(said, f"Fix the cap. {said} Then the tests.") and not _finds(said, "Fix the cap of the kettle page, then run all of the tests.")
+    # A mark of a link alone would hold every write that names it.
+    assert mesh_edge.runs_to_mark([f"Look at {link} now."]) == []
+    assert not _finds(f"She kept it near {link} for me.", f"See {link} for the page and more.")
+
+
+@pytest.mark.parametrize("name, code, text, want", [
+    ("UndefinedTable", "42P01", 'relation "orion_scope.juniper_card_words" does not exist', "the card-words view (orion_scope.juniper_card_words) is not in the database: apply scripts/sql/"),
+    ("UndefinedTable", "42P01", 'relation "person" does not exist\nLINE 1: SELECT secret', "person is not in the database"),
+    ("InsufficientPrivilege", "42501", "permission denied for view taken_back_match", "this login may not read taken_back_match: apply scripts/sql/"),
+    ("InsufficientPrivilege", "42501", "permission denied for table person", "this login may not read person"),
+    ("UndefinedColumn", "42703", "column secret", "another version than this code"),
+    ("LockNotAvailable", "55P03", "canceling statement due to lock timeout", "was locked by other work for more than 2 seconds"),
+    ("QueryCanceled", "57014", "canceling statement due to statement timeout", "took longer than 8 seconds"),
+    ("OperationalError", None, "connection to server at secret failed", "did not answer or refused the connection"),
+    ("AdminShutdown", "57P01", "terminating connection", "did not answer or refused the connection"),
+    ("DataError", "22023", "secret", "the read failed (DataError)"),
+    ("ModuleNotFoundError", None, "No module named psycopg2", "no Postgres driver"),
+])
+def test_each_way_a_read_fails_has_its_own_plain_reason_and_every_one_holds_the_write(monkeypatch, caplog, name, code, text, want):
+    exc = ModuleNotFoundError(text) if name.startswith("Module") else type(name, (Exception,), {"pgcode": code})(text)
+    with caplog.at_level("WARNING"), pytest.raises(mesh_edge.MeshEdgeUnavailable) as err:
+        _fake(monkeypatch, exc)
+    assert want in str(err.value) and want in caplog.text and f"err={name}" in caplog.text
+    assert "secret" not in str(err.value) and "secret" not in caplog.text
 
 
 def test_the_load_log_counts_the_card_words_and_holds_none(monkeypatch, caplog):
@@ -83,7 +120,7 @@ def test_the_load_log_counts_the_card_words_and_holds_none(monkeypatch, caplog):
 
 
 @pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
-@pytest.mark.parametrize("locked", ["self_concept_history", "juniper_guess", "juniper_taken_back_mark"])
+@pytest.mark.parametrize("locked", ["self_concept_history", "juniper_guess", "juniper_taken_back_mark", "juniper_taken_back_key"])
 def test_a_locked_table_ends_the_load_in_seconds_and_nothing_leaves(monkeypatch, locked):
     """Without a limit the load waited for as long as the lock was held, and every writer with it."""
     psycopg2 = pytest.importorskip("psycopg2")
@@ -115,7 +152,7 @@ def test_a_locked_table_ends_the_load_in_seconds_and_nothing_leaves(monkeypatch,
         assert mesh_edge.load_guard(dsn, ttl_sec=0).card_words == 1     # the control: unlocked, it loads
         c.execute(f"LOCK TABLE {locked} IN ACCESS EXCLUSIVE MODE")
         started = time.monotonic()
-        with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="LockNotAvailable"):
+        with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="was locked by other work for more than 2 seconds"):
             mesh_edge.load_guard(dsn, ttl_sec=0)
         assert time.monotonic() - started < 6
         with pytest.raises(mesh_edge.MeshEdgeUnavailable):
@@ -134,7 +171,7 @@ def test_every_role_that_loads_the_filter_is_granted_the_view():
 
     services = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())["services"]
     body = "\n".join(l for l in VIEW_SQL.read_text().splitlines() if not l.lstrip().startswith("--"))
-    for view in ("juniper_card_words", "taken_back_lengths", "taken_back_match"):
+    for view in ("juniper_card_words", "taken_back_match"):
         granted = set(re.findall(rf"GRANT SELECT ON orion_scope\.{view} TO (\w+);", body))
         for name in ("orion-hub", "orion-harness-governor"):
             assert f"orion_scope.{view}" in services[name]["reads"]
@@ -198,7 +235,7 @@ def test_orions_own_login_reads_the_words_and_not_the_table():
         c.execute("RESET ROLE")
         with pytest.raises(psycopg2.errors.DependentObjectsStillExist):   # why the rollback notes name an order
             c.execute("DROP TABLE juniper_guess")
-        c.execute("DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words, orion_scope.taken_back_lengths, orion_scope.taken_back_match")
+        c.execute("DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words, orion_scope.taken_back_match")
         c.execute("DROP TABLE juniper_guess, juniper_taken_back_mark, juniper_taken_back_key")
     finally:
         db.close()

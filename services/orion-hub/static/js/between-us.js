@@ -26,12 +26,15 @@
 
   // The tally in words. Only taps on one of the two are counted; the rest are named beside it.
   // No tally (guessing is switched off): no lines.
-  function countLines(counts, lookAt) {
+  function countLines(counts, lookAt, models) {
     if (!counts) return [];
     const c = counts;
     const n = function (k) { return Number(c[k]) || 0; };
     const lines = [];
     lines.push(n("pairs") ? "Orion was closer in " + n("orion") + " of " + n("pairs") + "." : "No pair has been counted yet.");
+    if (models && models.length) {
+      lines.push("Counted pairs by the model that made both guesses: " + models.map(function (m) { return m.model + " " + (Number(m.pairs) || 0); }).join(", ") + ".");
+    }
     lines.push("Not counted: both close " + n("both") + ", neither " + n("neither") + ", skipped " + n("skipped") +
       ", no second guess " + n("no_stranger") + ", not tapped yet " + n("not_tapped") + ".");
     lines.push("Tapped but not counted: " + n("other_model") + " not the same model, " + n("model_unknown") + " model unknown, " +
@@ -40,8 +43,11 @@
     lines.push(removed);
     if (lookAt) {
       lines.push("The stranger has none of Orion's memories. A pair counts only when the same model made both guesses. " +
-        "The check of what you could read finds copied words, not the same idea in other words. The one look is at " + lookAt +
-        " counted pairs, with " + removed.replace(".", "") + ": 26 or more for Orion means they know you better than a stranger does.");
+        "The check of what you could read finds copied words, not the same idea in other words. It reads that run's own notes and text, and what Orion " +
+        "wrote in chat, messages, letters, journals, their pages, their wiki, dreams and daydreams, and work sessions with Claude. It does not read " +
+        "GitHub itself, AI Town, other rooms, pictures, the notes of other runs, or the steps a run shows while it works. The one look is at " + lookAt +
+        " counted pairs, with " + removed.replace(".", "") + ": 26 or more for Orion means their guess was closer more often than luck would give. " +
+        "That may be because they know you, or because a whole run stood behind their guess and one short call behind the stranger's.");
     }
     return lines;
   }
@@ -225,7 +231,7 @@
     let pages = 1;   // how many pages of older questions she has opened
     // Every opened page again, so a change on an old one is drawn in its place. null and a line when one cannot be read.
     async function load() {
-      const all = { cards: [], more: false, counts: null, look_at: 0 };
+      const all = { cards: [], more: false, counts: null, look_at: 0, models: [] };
       const seen = {};
       let read = 0;
       for (let i = 0; i < pages; i++) {
@@ -237,7 +243,7 @@
         // An answer given between two reads moves the rest one down: the same question must not stand here twice.
         cards.forEach(function (c) { if (!seen[c.ask_id]) { seen[c.ask_id] = true; all.cards.push(c); } });
         all.more = body.more === true;
-        if (!i) { all.counts = body.counts; all.look_at = body.look_at; }
+        if (!i) { all.counts = body.counts; all.look_at = body.look_at; all.models = body.models; }
         if (!all.more) break;
       }
       return { data: all };
@@ -265,7 +271,7 @@
         root.appendChild(el(doc, "p", "", "Nothing yet. A question you answer shows up here."));
         return;
       }
-      countLines(data.counts, data.look_at).forEach(function (text, i) { root.appendChild(el(doc, "p", i ? "quiet" : "", text)); });
+      countLines(data.counts, data.look_at, data.models).forEach(function (text, i) { root.appendChild(el(doc, "p", i ? "quiet" : "", text)); });
       cards.forEach(function (card) { root.appendChild(renderCard(doc, card, fetchFn, refresh, drafts)); });
       if (data.more) {
         const older = button(doc, "Show older questions", "older");

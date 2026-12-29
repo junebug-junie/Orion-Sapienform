@@ -5,7 +5,7 @@
 -- Orion reads it through orion_scope.juniper_guess, a separate file: this auto-apply list takes no GRANT and no VIEW.
 -- Rollback, in this order. Another order fails, or holds every GitHub write and every consult Hub sends to Claude:
 --   1. the code: Hub and the harness governor go back to a version that does not read orion_scope.juniper_card_words;
---   2. the views: DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words, orion_scope.taken_back_lengths,
+--   2. the views: DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words,
 --      orion_scope.taken_back_match;
 --   3. the tables: DROP TABLE juniper_guess, juniper_taken_back_mark, juniper_taken_back_key;
 --      (this erases the guesses and her corrections; and words she took back are then no longer kept off GitHub)
@@ -18,9 +18,12 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
     made_at timestamptz,          -- when the card was made
     guess_route text,
     guess_model text,             -- the weights the run's own record names; empty = not certain which model made the guess
+    guess_run_sec double precision,   -- how long that run took, and its steps, when its record says so. The stranger has no run:
+    guess_run_steps integer,          -- so a win for Orion can come from the work, and not only from knowing her
     stranger_guess text,
     stranger_route text,
     stranger_model text,          -- the weights the gateway named in its reply
+    stranger_sec double precision,    -- the one call that made the guess kept here, waiting for a GPU included
     stranger_missing_reason text,
     stranger_at timestamptz,
     left_is text CHECK (left_is IN ('orion', 'stranger')),
@@ -28,6 +31,8 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
     picked_at timestamptz,
     -- Had Orion's guess been in something she could read before her tap? Copied words only. Set when she taps one of the two.
     seen_before_tap text CHECK (seen_before_tap IN ('yes', 'no', 'not_checked')),
+    seen_sources jsonb,           -- how many texts of each kind that check read. Counts, no words
+    seen_tried_at timestamptz,    -- the last time that check was tried and could not be made
     tap_removed boolean NOT NULL DEFAULT false,   -- "Forget this" took a tap on one of the two away with the rest. Not which one.
     took text,
     took_voice text NOT NULL DEFAULT 'orion_thought' CHECK (took_voice = 'orion_thought'),
@@ -50,8 +55,7 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
 -- over the key and the SHA-256 of one run of her words. No column says which card it came from, or when. (A database admin could still
 -- match the rows' internal transaction number with the card's own row, until one of them is rewritten.)
 CREATE TABLE IF NOT EXISTS juniper_taken_back_mark (
-    mark bytea PRIMARY KEY CHECK (octet_length(mark) = 32),
-    words smallint NOT NULL CHECK (words > 0)   -- how many words the run has: the filter has to know what to compare
+    mark bytea PRIMARY KEY CHECK (octet_length(mark) = 32)
 );
 -- One row, made by the first Forget. The key is drawn in here from the server's strong random source and is never sent out.
 -- Without it every mark is useless, and the filter then holds every write.

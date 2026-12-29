@@ -182,14 +182,14 @@ def _fake_psycopg2(monkeypatch, *, denied_table: str):
         def __exit__(self, *exc):
             return False
 
-        def execute(self, sql):
+        def execute(self, sql, args=None):
             if denied_table in sql:
                 raise _PermissionDenied(f"permission denied for table {denied_table}")
             if "self_concept_history" in sql:
                 self.rows = [{"concept_id": "page:juniper", "content": SENTENCE}]
             elif "display_name AS text FROM person WHERE" in sql:
                 self.rows = [{"text": "Quillon"}]
-            elif "taken_back_lengths" in sql:
+            elif "taken_back_match" in sql:
                 self.rows = []
             else:
                 self.rows = [{"source": "episode_memory:1", "text": "A lived memory sentence with enough words."}]
@@ -233,7 +233,7 @@ def test_fake_driver_control_loads_a_working_guard(monkeypatch):
 
 
 @pytest.mark.parametrize("denied_table", ["self_concept_history", "episode_memory", "memory_crystallizations",
-                                          "person_fact", "person", "juniper_card_words", "taken_back_lengths"])
+                                          "person_fact", "person", "juniper_card_words", "taken_back_match"])
 def test_readonly_role_missing_a_grant_refuses_the_write(monkeypatch, denied_table):
     """Issue #3567: the DSN is now orion_readonly. If any guarded table is not granted to it, the
     guard cannot load and a clean GitHub write is refused (fail closed), never let through."""

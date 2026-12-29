@@ -1052,7 +1052,7 @@ services:
     current_role: orion_readonly
     read_ref: orion/memory/mesh_edge.py
     reads: [public.self_concept_history, public.episode_memory, public.memory_crystallizations, public.person_fact,
-      public.person, orion_scope.juniper_card_words, orion_scope.taken_back_lengths, orion_scope.taken_back_match]
+      public.person, orion_scope.juniper_card_words, orion_scope.taken_back_match]
     dsn_env_keys: [ORION_MESH_EDGE_PG_DSN]
     superuser_dsn: false
   orion-hub:
@@ -1103,7 +1103,6 @@ services:
     - orion_scope.reading_comparison
     - orion_scope.scout_look
     - orion_scope.substrate_action_outcomes
-    - orion_scope.taken_back_lengths
     - orion_scope.taken_back_match
     - orion_scope.temporal_self_event
     - orion_scope.thought_decision

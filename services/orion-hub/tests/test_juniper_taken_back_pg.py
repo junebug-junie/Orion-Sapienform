@@ -61,20 +61,20 @@ def test_what_she_took_back_is_still_held_and_nothing_stored_says_it(monkeypatch
         caplog.set_level("INFO")
         await _ready(pool)
         assert await jg.correct(pool, "c1", FIRST) == "ok" and await jg.correct(pool, "c1", LAST) == "ok"
-        assert (await _guard(pool)).taken_back is None      # nothing taken back: no extra query for a check
+        assert (await _guard(pool)).find(SAID.replace("green", "tall")) != []      # still her live words, and nothing taken back yet
         assert await jg.forget(pool, "c1") == "ok"
 
         stored = (await _every_word_in_the_database(pool)).lower()
         assert [w for w in WORDS if w in stored] == []
         marks = await pool.fetch("SELECT to_jsonb(m) AS m, mark FROM juniper_taken_back_mark m")
         assert marks and set(await pool.fetchval("SELECT array_agg(attname::text) FROM pg_attribute WHERE attnum > 0 AND attrelid = "
-                                                 "'juniper_taken_back_mark'::regclass")) == {"mark", "words"}
-        plain = {hashlib.sha256(d.encode()).digest() for d, _ in mesh_edge.runs_to_mark([SAID, FIRST, LAST])}
-        plain |= {bytes.fromhex(d) for d, _ in mesh_edge.runs_to_mark([SAID, FIRST, LAST])}
+                                                 "'juniper_taken_back_mark'::regclass")) == {"mark"}
+        plain = {hashlib.sha256(d.encode()).digest() for d in mesh_edge.runs_to_mark([SAID, FIRST, LAST])}
+        plain |= {bytes.fromhex(d) for d in mesh_edge.runs_to_mark([SAID, FIRST, LAST])}
         assert not plain & {bytes(r["mark"]) for r in marks}   # without the key a mark cannot be made from the words
 
         guard = await _guard(pool)
-        assert guard.card_words == 0 and guard.taken_back.lengths == (6, 8)
+        assert guard.card_words == 0
         for text in (SAID, FIRST, LAST, "The tin one always stays shut!", "We kept it: <b>the green kettle because it whistles in two notes at</b> dawn."):
             said = _held(guard, text)
             assert guard.public_hits(text) and guard.cards.find(text)
@@ -99,17 +99,19 @@ def test_orions_login_gets_yes_or_no_and_neither_the_marks_nor_the_key(monkeypat
         assert len(key) == 32 and await pool.fetchval("SELECT count(*) FROM juniper_taken_back_key") == 1
         with pytest.raises(asyncpg.UniqueViolationError):
             await pool.execute("INSERT INTO juniper_taken_back_key DEFAULT VALUES")
-        yes = next(d for d, n in mesh_edge.runs_to_mark([SAID]) if n == 8)
+        yes = mesh_edge.run_digest(mesh_edge.fold_words("the tin one always stays shut"))
+        assert yes in mesh_edge.runs_to_mark([SAID])
         async with pool.acquire() as conn:
             await conn.execute("SET ROLE orion_readonly")
             for table in ("juniper_taken_back_mark", "juniper_taken_back_key"):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await conn.fetch(f"SELECT * FROM public.{table}")
             assert await conn.fetch("SELECT * FROM orion_scope.taken_back_match") == []      # nothing asked
-            assert [dict(r) for r in await conn.fetch(mesh_edge.TAKEN_BACK_LENGTHS_SQL)] == [
-                {"words": 6, "keyed": True}, {"words": 8, "keyed": True}]
             await conn.execute("SELECT set_config('orion.taken_back_ask', $1, false)", "00" * 32 + "," + yes)
             assert [dict(r) for r in await conn.fetch("SELECT * FROM orion_scope.taken_back_match")] == [{"n": 2}]
+            for many, want in ((mesh_edge.ASK_AT_ONCE, [{"n": mesh_edge.ASK_AT_ONCE}]), (mesh_edge.ASK_AT_ONCE + 1, [{"n": 0}])):
+                await conn.execute("SELECT set_config('orion.taken_back_ask', $1, false)", ",".join(["00" * 32] * (many - 1) + [yes]))
+                assert [dict(r) for r in await conn.fetch("SELECT * FROM orion_scope.taken_back_match")] == want     # one too many: no answer
             await conn.execute("RESET ROLE")
     _run(body, monkeypatch)
 
@@ -136,7 +138,7 @@ def test_marks_that_cannot_be_kept_never_stop_forget(monkeypatch, caplog):
         caplog.set_level("INFO")
         await _ready(pool)
         await jg.correct(pool, "c1", FIRST)
-        await pool.execute("ALTER TABLE juniper_taken_back_mark ADD CONSTRAINT boom CHECK (words < 0)")
+        await pool.execute("ALTER TABLE juniper_taken_back_mark ADD CONSTRAINT boom CHECK (length(mark) < 0)")
         assert await jg.forget(pool, "c1") == "ok_unmarked"    # the page tells her (test_juniper_guess_counts_pg.py)
         stored = (await _every_word_in_the_database(pool)).lower()
         assert [w for w in WORDS if w in stored] == [] and await pool.fetchval("SELECT count(*) FROM juniper_taken_back_mark") == 0
@@ -207,15 +209,31 @@ def test_a_check_that_cannot_ask_holds_the_write(monkeypatch):
         await pool.execute("REVOKE SELECT ON orion_scope.taken_back_match FROM orion_readonly")
         assert guard.chat is not None and not guard.chat_unread
         for call in (guard.find, guard.redact, guard.public_hits, guard.redact_public, guard.cards.find):
-            with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="InsufficientPrivilege") as err:
+            with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="this login may not read taken_back_match: apply scripts/sql/2026-12-29") as err:
                 call("Words that are perfectly fine to post.")
             assert err.value.__cause__ is None
-        await pool.execute("DELETE FROM juniper_taken_back_key")      # marks nothing can match any more
+        await pool.execute("GRANT SELECT ON orion_scope.taken_back_match TO orion_readonly; DELETE FROM juniper_taken_back_key")      # marks nothing can match any more
+        with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="no key"):
+            guard.find("Words that are perfectly fine to post.")
         with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="no key"):
             await _guard(pool)
-        await pool.execute("DROP VIEW orion_scope.taken_back_lengths")
-        with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="UndefinedTable"):
+    _run(body, monkeypatch)
+
+
+@pytest.mark.parametrize("view, name", [("juniper_card_words", "the card-words view"), ("taken_back_match", "the view of what Juniper took back")])
+def test_a_missing_view_is_named_with_the_file_that_makes_it(monkeypatch, caplog, view, name):
+    async def body(pool, client, published):
+        await _ready(pool)
+        guard = await _guard(pool)
+        await pool.execute(f"DROP VIEW orion_scope.{view}")
+        want = f"{name} (orion_scope.{view}) is not in the database: apply {mesh_edge.VIEWS_SQL_FILE}"
+        with caplog.at_level("WARNING"), pytest.raises(mesh_edge.MeshEdgeUnavailable) as err:
             await _guard(pool)
+        assert str(err.value) == want and f"why={want}" in caplog.text and "err=UndefinedTable" in caplog.text
+        assert (REPO_ROOT / mesh_edge.VIEWS_SQL_FILE).is_file()
+        if view == "taken_back_match":      # it went away after the load
+            with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="what she took back could not be checked: the view"):
+                guard.find("Words that are perfectly fine to post.")
     _run(body, monkeypatch)
 
 
@@ -227,6 +245,14 @@ def test_a_long_text_is_checked_quickly(monkeypatch):
         await jg.forget(pool, "c1")
         guard = await _guard(pool)
         started = time.monotonic()
-        assert guard.find(" ".join(f"word{i}" for i in range(20_000)) + " " + SAID)
-        assert time.monotonic() - started < 3
+        # A hundred and twenty questions. The marked run is in the last one, and its place in the text is still right.
+        text = " ".join(f"word{i}" for i in range(20_000)) + " " + SAID
+        safe, hits = guard.redact(text)
+        assert hits and "word19999" not in safe and "word1 " not in safe and guard.find(f"{text.split(' word10000')[0]}") == []
+        assert time.monotonic() - started < 9
+        assert "word3 " in guard.redact("word1 word2 word3 word4. " * 900 + SAID)[0]
     _run(body, monkeypatch)
+
+
+def test_the_number_the_view_answers_is_the_number_the_filter_sends():
+    assert VIEW_SQL.count(f"> {mesh_edge.ASK_AT_ONCE} ") == VIEW_SQL.count(f"<= {mesh_edge.ASK_AT_ONCE}\n") == 1

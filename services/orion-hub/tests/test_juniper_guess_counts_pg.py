@@ -3,6 +3,7 @@
 Set ORION_MEMORY_EPISODE_TEST_DATABASE_URL (admin DSN of a throwaway server). Synthetic rows only."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -23,9 +24,25 @@ SOURCES = """
 CREATE TABLE substrate_durable_run_state (run_id text, status text, detail json, created_at timestamptz DEFAULT now());
 CREATE TABLE harness_turn_trace (correlation_id text PRIMARY KEY, run_artifact jsonb);
 CREATE TABLE gpu_pool_events (holder text, event text, generated_at timestamptz);
-CREATE TABLE journal_entries (entry_id text PRIMARY KEY, title text, body text);
+CREATE TABLE journal_entries (entry_id text PRIMARY KEY, title text, body text, created_at timestamptz DEFAULT now());
 CREATE TABLE chat_history_log (response text, created_at timestamp);
+CREATE TABLE notify_requests (title text, body_text text, body_md text, message_full_text text, event_kind text, created_at timestamp);
+CREATE TABLE orion_day_letter (note_md text, carry_forward_md text, created_at timestamptz DEFAULT now());
+CREATE TABLE self_concept_history (concept_id text, content text, change_note text, created_at timestamptz DEFAULT now());
+CREATE TABLE orion_session_turn (speaker text, body text, created_at timestamptz DEFAULT now());
+CREATE TABLE orion_consult_turn (speaker text, text text, created_at timestamptz DEFAULT now());
+CREATE TABLE dream_day (day_text text, note text, created_at timestamptz DEFAULT now());
+CREATE TABLE dreams (tldr text, narrative text, created_at timestamp);
+CREATE TABLE substrate_reverie_thought (interpretation text, created_at timestamptz DEFAULT now());
+CREATE TABLE wonder_page (words text, created_at timestamptz DEFAULT now());
 """
+
+
+@pytest.fixture(autouse=True)
+def wiki(tmp_path, monkeypatch):
+    (tmp_path / "dig" / "wiki").mkdir(parents=True)
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "dig"))
+    return tmp_path / "dig" / "wiki"
 
 
 async def run_record(pool, *, model=BIG, text="I looked at the shelf.", started=None):
@@ -33,8 +50,8 @@ async def run_record(pool, *, model=BIG, text="I looked at the shelf.", started=
     await pool.execute(SOURCES)
     await pool.execute(
         "INSERT INTO substrate_durable_run_state VALUES ('aa11bb22cc33', 'completed', json_build_object('turn_correlation_id', 't1', "
-        "'harness_started_at', $1::text, 'finding_text', 'A short one.', 'journal_entry_id', 'j1'))", started.isoformat())
-    await pool.execute("INSERT INTO harness_turn_trace VALUES ('t1', jsonb_build_object('fcc_served_model', $1::text, 'final_text', $2::text))",
+        "'harness_started_at', $1::text, 'finding_text', 'A short one.', 'journal_entry_id', 'j1', 'harness_elapsed_sec', 512.5))", started.isoformat())
+    await pool.execute("INSERT INTO harness_turn_trace VALUES ('t1', jsonb_build_object('fcc_served_model', $1::text, 'final_text', $2::text, 'step_count', 89))",
                        model, text)
     await pool.execute("INSERT INTO gpu_pool_events VALUES ('durable-runs:aa11bb22cc33', 'granted', now() - interval '10 minutes')")
     await pool.execute("INSERT INTO journal_entries VALUES ('j1', 'The shelf', 'Two of them stood there.')")
@@ -55,14 +72,20 @@ class Models(Bus):
 
 
 class Graph:
-    def __init__(self, notes=(), boom=None):
-        self.notes, self.boom, self.asked = notes, boom, []
+    """A run that asked has notes and an outcome. gone: the part the graph lost."""
+
+    def __init__(self, notes=("I stood there a while.",), boom=None, findings=(), outcome="Nothing more.", gone=""):
+        self.notes, self.findings, self.outcome, self.gone = notes, findings, outcome, gone
+        self.boom, self.asked = boom, []
 
     def query(self, cypher):
         self.asked.append(cypher)
         if self.boom:
             raise self.boom
-        return [{"n": 1, "note": n} for n in self.notes] if "(h:Hop)" in cypher else []
+        kind = "notes" if "(h:Hop)" in cypher else "findings" if "(f:Finding)" in cypher else "outcome"
+        rows = {"notes": [{"n": 1, "note": n} for n in self.notes], "findings": [{"text": t, "evidence": None} for t in self.findings],
+                "outcome": [{"run_id": RUN, "reach_out_why": self.outcome}]}[kind]
+        return [] if kind == self.gone else rows
 
 
 async def second_guess(pool, bus, monkeypatch, *, written=None):
@@ -162,21 +185,88 @@ def test_a_model_that_is_not_certain_is_unknown(monkeypatch, model, written, ser
     _run(body, monkeypatch)
 
 
-@pytest.mark.parametrize("where", ["note", "closing", "chat", "journal"])
-def test_a_guess_she_could_have_read_does_not_count(monkeypatch, caplog, where):
+# Every source the check reads, and how a guess gets into it. A source with no entry here fails the test below it.
+LEAK = "I keep turning it over. My guess is that you'll say the blue one, for the way it sits in the light."
+COPY = "Said without a cue: the blue one, because the spout pours straight and never drips on the cloth."
+LONG = "You'll say the blue one, because the spout pours straight."
+SQL_LEAK = {
+    "replies": "INSERT INTO chat_history_log VALUES ($1, now() AT TIME ZONE 'UTC')",
+    "messages": "INSERT INTO notify_requests (title, body_text, event_kind, created_at) VALUES ('Hello', $1, 'orion.chat.message', now() AT TIME ZONE 'UTC')",
+    "letters": "INSERT INTO orion_day_letter (note_md) VALUES ($1)",
+    "journals": "INSERT INTO journal_entries VALUES ('other', 'Evening', $1)",
+    "pages": "INSERT INTO self_concept_history (concept_id, content) VALUES ('page:juniper', $1)",
+    "sessions": "INSERT INTO orion_session_turn VALUES ('orion', $1)",
+    "consults": "INSERT INTO orion_consult_turn VALUES ('orion', $1)",
+    "dreams": "INSERT INTO dream_day (day_text) VALUES ($1)",
+    "daydreams": "INSERT INTO substrate_reverie_thought VALUES ($1)",
+    "wonder_pages": "INSERT INTO wonder_page VALUES ($1)",
+}
+OTHER_LEAKS = ("run_text", "run_notes", "findings", "outcome", "wiki")
+
+
+async def plant(pool, wiki, source, said):
+    """The words, in one source. Returns the graph the tap reads."""
+    if source in SQL_LEAK:
+        await pool.execute(SQL_LEAK[source], said)
+    if source == "run_text":
+        await pool.execute("UPDATE harness_turn_trace SET run_artifact = run_artifact || jsonb_build_object('final_text', $1::text)", said)
+    if source == "wiki":
+        (wiki / "kettles.md").write_text(said)
+    return Graph(**{"run_notes": {"notes": [said]}, "findings": {"findings": [said]}, "outcome": {"outcome": said}}.get(source, {}))
+
+
+def test_a_leak_is_planted_in_every_source_the_check_reads():
+    assert set(SQL_LEAK) == set(jg.SPAN_SQL)
+
+
+@pytest.mark.parametrize("how", ["after a cue", "copied"])
+@pytest.mark.parametrize("source", [*SQL_LEAK, *OTHER_LEAKS])
+def test_a_guess_she_could_have_read_is_seen_and_does_not_count(monkeypatch, caplog, wiki, source, how):
     async def body(pool, client, published):
         ask_id = await ready(pool, run_id=RUN)
-        said = "My guess is the blue one."
-        await run_record(pool, text=said if where == "closing" else "I looked at the shelf.")
+        await run_record(pool)
         await second_guess(pool, Models(BIG), monkeypatch)
-        if where == "chat":
-            await pool.execute("INSERT INTO chat_history_log VALUES ($1, now() AT TIME ZONE 'UTC')", said)
-        if where == "journal":
-            await pool.execute("UPDATE journal_entries SET body = $1", said)
+        if how == "copied":
+            await pool.execute("UPDATE juniper_guess SET guess = $1", LONG)
+        graph = await plant(pool, wiki, source, LEAK if how == "after a cue" else COPY)
         with caplog.at_level("INFO"):
-            counts = await tap(client, monkeypatch, ask_id, Graph([said] if where == "note" else []))
+            counts = await tap(client, monkeypatch, ask_id, graph)
         assert (counts["pairs"], counts["seen"], counts["not_checked"]) == (0, 1, 0)
-        assert "blue" not in caplog.text and "loud" not in caplog.text
+        assert "blue" not in caplog.text and "loud" not in caplog.text and "spout" not in caplog.text
+    _run(body, monkeypatch)
+
+
+@pytest.mark.parametrize("said", [
+    "The blue one stood on the shelf.",                              # her guess's words, and no sign that they are a guess
+    "My guess is that you'll say the green one.",                    # a guess, and another one
+    "You might say no. Later that day I painted the blue one.",      # the cue is a sentence and seven words away
+])
+@pytest.mark.parametrize("source", ["replies", "journals", "run_notes", "wiki"])
+def test_a_near_miss_still_counts(monkeypatch, wiki, source, said):
+    async def body(pool, client, published):
+        ask_id = await ready(pool, run_id=RUN)
+        await run_record(pool)
+        await second_guess(pool, Models(BIG), monkeypatch)
+        counts = await tap(client, monkeypatch, ask_id, await plant(pool, wiki, source, said))
+        assert (counts["pairs"], counts["seen"], counts["not_checked"]) == (1, 0, 0)
+    _run(body, monkeypatch)
+
+
+def test_the_row_and_the_log_say_how_much_was_read(monkeypatch, caplog, wiki):
+    async def body(pool, client, published):
+        ask_id = await ready(pool, run_id=RUN)
+        await run_record(pool)
+        await second_guess(pool, Models(BIG), monkeypatch)
+        await pool.execute(SQL_LEAK["replies"], "Good morning.")
+        await pool.execute("INSERT INTO notify_requests (body_md, created_at) VALUES ('no kind', now() AT TIME ZONE 'UTC'); "
+                           "INSERT INTO dreams VALUES ('A shelf.', 'It was long.', now() AT TIME ZONE 'UTC')")
+        await pool.execute("INSERT INTO orion_session_turn VALUES ('session', 'not theirs')")
+        with caplog.at_level("INFO"):
+            await tap(client, monkeypatch, ask_id, Graph())
+        read = json.loads(await pool.fetchval("SELECT seen_sources FROM juniper_guess"))
+        assert read == {**dict.fromkeys(jg.SPAN_SQL, 0), "run_text": 1, "replies": 1, "messages": 1, "journals": 1, "dreams": 1,
+                        "run_notes": 1, "findings": 0, "outcome": 1, "wiki": 0}
+        assert "seen=False read=run_text:1 replies:1 messages:1 letters:0" in caplog.text
     _run(body, monkeypatch)
 
 
@@ -192,8 +282,8 @@ def test_a_reply_from_before_the_card_or_after_the_tap_is_not_looked_at(monkeypa
     _run(body, monkeypatch)
 
 
-@pytest.mark.parametrize("broken", ["graph down", "no graph", "no run record", "no chat table"])
-def test_a_check_that_fails_is_not_a_clean_check(monkeypatch, caplog, broken):
+@pytest.mark.parametrize("broken", ["graph down", "no graph", "no run record", "no chat table", "no notes", "no outcome", "no closing text", "no wiki"])
+def test_a_check_that_fails_is_not_a_clean_check(monkeypatch, caplog, wiki, broken):
     async def body(pool, client, published):
         ask_id = await ready(pool, run_id=RUN)
         await run_record(pool)
@@ -202,11 +292,19 @@ def test_a_check_that_fails_is_not_a_clean_check(monkeypatch, caplog, broken):
             await pool.execute("DELETE FROM harness_turn_trace")
         if broken == "no chat table":
             await pool.execute("DROP TABLE chat_history_log")
-        graph = {"graph down": Graph(boom=RuntimeError("the blue one")), "no graph": None}.get(broken, Graph())
+        graph = {"graph down": Graph(boom=RuntimeError("the blue one")), "no graph": None, "no notes": Graph(gone="notes"), "no outcome": Graph(gone="outcome")}.get(broken, Graph())
+        if broken == "no closing text":
+            await pool.execute("UPDATE harness_turn_trace SET run_artifact = run_artifact - 'final_text'")
+        if broken == "no wiki":
+            wiki.rmdir()
+            wiki.parent.rmdir()
         counts = await tap(client, monkeypatch, ask_id, graph)
         assert (counts["pairs"], counts["seen"], counts["not_checked"]) == (0, 0, 1)
         lines = [r.getMessage() for r in caplog.records if "juniper_guess_seen_not_checked" in r.getMessage()]
         assert len(lines) == 1 and "blue" not in caplog.text
+        assert ("why=no" in lines[0]) == broken.startswith("no ") or broken in ("no chat table", "no wiki")
+        row = await pool.fetchrow("SELECT seen_before_tap, seen_sources, seen_tried_at FROM juniper_guess")
+        assert row["seen_before_tap"] == "not_checked" and row["seen_sources"] is None and row["seen_tried_at"] is not None
     _run(body, monkeypatch)
 
 
@@ -221,6 +319,64 @@ def test_a_check_that_failed_is_made_again_at_the_next_kickoff(monkeypatch):
         await loop._take_juniper_answers("b1b1b1")
         counts = (await _page(client))["counts"]
         assert (counts["pairs"], counts["not_checked"]) == (1, 0)
+    _run(body, monkeypatch)
+
+
+def test_a_backlog_is_worked_off_fairly_and_a_late_no_counts(monkeypatch):
+    """Seven taps wait, and the newest three can never be checked. Each kickoff tries three: the other four are done by the third."""
+    async def body(pool, client, published):
+        ask_id = await ready(pool, run_id=RUN)
+        await run_record(pool)
+        await second_guess(pool, Models(BIG), monkeypatch)
+        assert (await tap(client, monkeypatch, ask_id, Graph(boom=RuntimeError("away"))))["not_checked"] == 1
+        for table in ("orion_ask", "juniper_guess"):
+            names = ", ".join(r[0] for r in await pool.fetch("SELECT attname::text FROM pg_attribute WHERE attrelid = $1::regclass "
+                                                             "AND attnum > 0 AND NOT attisdropped AND attname <> 'ask_id'", table))
+            await pool.execute(f"INSERT INTO {table} (ask_id, {names}) SELECT 'curiosity-question-' || lpad(n::text, 12, '0'), {names} "
+                               f"FROM {table}, generate_series(1, 6) n")
+        await pool.execute("UPDATE juniper_guess SET seen_tried_at = NULL, picked_at = now() - interval '1 hour' * (9 - right(ask_id, 1)::int) "
+                           "WHERE ask_id LIKE '%-00000%'")
+        await pool.execute("INSERT INTO substrate_durable_run_state SELECT lpad(n::text, 12, '0'), 'completed', detail FROM "
+                           "substrate_durable_run_state, generate_series(1, 3) n")      # 4, 5 and 6 have no record, ever
+        await pool.execute("UPDATE juniper_guess SET made_at = now() - interval '1 day'")
+        left = []
+        for _kickoff in range(4):
+            await jg.check_again(pool, Graph())
+            left.append((await _page(client))["counts"]["not_checked"])
+        assert left == [4, 4, 3, 3]
+        counts = (await _page(client))["counts"]
+        assert (counts["pairs"], counts["seen"]) == (4, 0)
+        # What Orion wrote after her tap is not what she could have read before it.
+        await pool.execute(SQL_LEAK["replies"], LEAK)
+        await pool.execute("UPDATE juniper_guess SET seen_before_tap = 'not_checked' WHERE ask_id LIKE '%000001'")
+        await jg.check_again(pool, Graph())
+        assert (await _page(client))["counts"]["pairs"] == 4
+    _run(body, monkeypatch)
+
+
+def test_the_page_says_which_model_the_counted_pairs_are_about_and_the_row_what_each_guess_cost(monkeypatch):
+    async def body(pool, client, published):
+        ask_id = await ready(pool, run_id=RUN)
+        await run_record(pool)
+        await second_guess(pool, Models(BIG), monkeypatch)
+        row = await pool.fetchrow("SELECT guess_run_sec, guess_run_steps, stranger_sec FROM juniper_guess")
+        assert (row["guess_run_sec"], row["guess_run_steps"]) == (512.5, 89) and 0 <= row["stranger_sec"] < 5
+        assert (await _page(client))["models"] == []
+        await tap(client, monkeypatch, ask_id, Graph())
+        page = await _page(client)
+        assert page["models"] == [{"model": BIG, "pairs": 1}] and "sec" not in json.dumps(page["cards"])
+    _run(body, monkeypatch)
+
+
+@pytest.mark.parametrize("sec, steps", [(None, None), ("soon", "many"), (-4, 1e300)])
+def test_a_record_without_a_time_leaves_it_empty(monkeypatch, sec, steps):
+    async def body(pool, client, published):
+        await ready(pool, run_id=RUN)
+        await run_record(pool)
+        await pool.execute("UPDATE substrate_durable_run_state SET detail = (detail::jsonb || $1::jsonb)::json", json.dumps({"harness_elapsed_sec": sec}))
+        await pool.execute("UPDATE harness_turn_trace SET run_artifact = run_artifact || $1::jsonb", json.dumps({"step_count": steps}))
+        await second_guess(pool, Models(BIG), monkeypatch)
+        assert tuple(await pool.fetchrow("SELECT guess_run_sec, guess_run_steps, guess_model FROM juniper_guess")) == (None, None, BIG)
     _run(body, monkeypatch)
 
 

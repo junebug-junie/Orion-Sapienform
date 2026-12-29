@@ -41,13 +41,15 @@ is not a leak of anything. So a short card answer ("The blue one, always.") is n
 author in the loop to rewrite (the Claude consult send, issue #3541).
 
 **Words she took back** (2026-12-29). Forget keeps a mark of each run of ``SHINGLE_WORDS`` words, or of a whole shorter sentence
-of ``MIN_WORDS`` or more: the same runs as above, so a shorter sentence gets none. A mark is SHA-256 over a random 32-byte key and
-the SHA-256 of the run. The key is made inside Postgres at the first Forget and never leaves it. This module reads two views:
-``taken_back_lengths`` (which run lengths have marks, in the load) and ``taken_back_match`` (which of the digests this session put
-in ``orion.taken_back_ask`` are marked, one short query for each check, and only once something was taken back). A check that
-cannot run raises ``MeshEdgeUnavailable``. A mark alone gives no words, but **the marks can be used to work them out**: the match view
-says yes or no about any run, and neighbouring runs share all words but one. So a reader who already has seven words in a row can
-try likely eighth words, and go on from there. That reader is Orion's own login, Hub's, a database admin, or whoever holds a full
+of ``MIN_WORDS`` or more: the same runs as above, so a shorter sentence gets none. A long sentence that links cut up gets one mark, of
+its run with the most words outside a link. So every mark is 6, 7 or 8 words long (``MARK_WORDS``), and no view has to tell. A mark is
+SHA-256 over a random 32-byte key and the SHA-256 of the run. The key is made inside Postgres at the first Forget and never leaves it.
+This module reads one view, ``taken_back_match``: which of the digests this session put in ``orion.taken_back_ask`` are marked. It
+answers ``ASK_AT_ONCE`` digests at a time and refuses a longer list, so a long text is asked about in parts, on one connection. A check
+that cannot run raises ``MeshEdgeUnavailable``, with the reason in plain words (``why_not``). A mark alone gives no words, but **the
+marks can be used to work them out**: the view says yes or no about any run, and neighbouring runs share all words but one. So a
+reader who already has seven words in a row can try likely eighth words, and go on from there. The limit on one list only slows that:
+nothing stops many queries in a row. That reader is Orion's own login, Hub's, a database admin, or whoever holds a full
 backup; the last three can reach the key too. Nobody outside the house can ask. Any filter that catches every run has this limit.
 
 Failure mode is closed: a writer that cannot load the guarded text must refuse, not send
@@ -107,10 +109,18 @@ CARD_WORDS_SQL = ("SELECT 'juniper_card:' || ask_id || ':' || kind AS source, wo
                   "FROM orion_scope.juniper_card_words")
 
 # Marks of what she took back (same file). The key and the marks themselves are in tables no view shows.
-TAKEN_BACK_LENGTHS_SQL = "SELECT words, keyed FROM orion_scope.taken_back_lengths ORDER BY words"
 TAKEN_BACK_ASK_SQL = "SELECT set_config('orion.taken_back_ask', %s, false)"
 TAKEN_BACK_MATCH_SQL = "SELECT n FROM orion_scope.taken_back_match"
 TAKEN_BACK_SOURCE = "juniper_taken_back"
+MARK_WORDS = (6, 7, 8)      # every mark is a run of this many words (``runs_to_mark``), so no view has to say how long they are
+# The view answers no longer list: the same number is in its SQL. Measured 2026-12-29 on 3,743 real outgoing texts: a median comment
+# has 1,700 runs and the longest pull request 21,000, which is 42 questions and 0.3 seconds. Fewer at once costs time (100: 1.2 seconds).
+ASK_AT_ONCE = 500
+LIST_TOO_LONG, MARKS_WITHOUT_KEY = 0, -1    # what the view gives instead of a place
+TOLD_PROSE_WORDS = 3
+# Which file makes a view this check needs, for the reason a held write is given.
+VIEWS_SQL_FILE = "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
+OWN_VIEWS = {"orion_scope.juniper_card_words": "the card-words view", "orion_scope.taken_back_match": "the view of what Juniper took back"}
 
 # Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
 # ``PUBLIC_NAMES`` (orion/privacy/public_text.py) is the one place that says which names are public, so a second row with
@@ -247,28 +257,74 @@ def prose_segments(sentence: str) -> List[List[str]]:
     return [seg for seg in segments if seg]
 
 
+def why_not(exc: BaseException) -> str:
+    """Why a read of this check failed, in plain words, for the log and for whoever's write is held. Only names of tables and
+    views are taken from the driver's text: the rest of it can quote a query."""
+    code, text = getattr(exc, "pgcode", None), str(exc)
+    if code == "42P01" or code == "3F000":
+        name = m[1] if (m := re.search(r'relation "([\w.]+)" does not exist', text)) else "a table or view it reads"
+        if name in OWN_VIEWS:
+            return f"{OWN_VIEWS[name]} ({name}) is not in the database: apply {VIEWS_SQL_FILE}"
+        return f"{name} is not in the database"
+    if code == "42703":
+        return "a table or view it reads is another version than this code: a column is missing"
+    if code == "42501":
+        name = m[2] if (m := re.search(r"permission denied for (table|view|schema|relation) (\w+)", text)) else "a table or view it needs"
+        file = f": apply {VIEWS_SQL_FILE}" if f"orion_scope.{name}" in OWN_VIEWS else ""
+        return f"this login may not read {name}{file}"
+    if code == "55P03":
+        return "a table it reads was locked by other work for more than 2 seconds"
+    if code == "57014":
+        return "the database took longer than 8 seconds to answer"
+    if code is None and type(exc).__name__ == "OperationalError" or str(code)[:2] in ("08", "53", "57"):
+        return "the database did not answer or refused the connection"
+    if isinstance(exc, ImportError):
+        return "this service has no Postgres driver"
+    return f"the read failed ({type(exc).__name__})"
+
+
 def run_digest(words: Sequence[str]) -> str:
     """What the database is given for one run of folded words. Not a mark: the key is added there."""
     return hashlib.sha256(" ".join(words).encode()).hexdigest()
 
 
-def runs_to_mark(texts: Iterable[str]) -> List[tuple[str, int]]:
-    """(digest, number of words) for every run the filter would match on in ``texts``, sorted, so their order in the text is lost.
-    A whole sentence is added only where it holds no such run: too short, or cut up by a link."""
-    guard = MeshEdgeGuard.from_texts((("", t) for t in texts), shingle_n=shingle_words() or SHINGLE_WORDS)
-    whole = [p for p in guard.phrases if not any(f" {s} " in f" {p} " for s in guard.shingles)]
-    return sorted((run_digest(run.split()), len(run.split())) for run in {*guard.shingles, *whole})
+def _best_run(sentence: str) -> Optional[str]:
+    """For a long sentence that links cut up: its one run of SHINGLE_WORDS words with the most words outside a link, the first of
+    those. None when hardly any word is outside one: a mark of the link alone would hold every write that names the link."""
+    words: List[str] = []
+    prose: List[bool] = []
+    for tok in _TOKEN.findall(sentence):
+        new = fold_words(normalize(tok))
+        words += new
+        prose += [not _POINTER_TOKEN.search(tok)] * len(new)
+    whole, n = f" {' '.join(fold_words(normalize(sentence)))} ", SHINGLE_WORDS
+    runs = [(sum(prose[i:i + n]), -i) for i in range(len(words) - n + 1) if f" {' '.join(words[i:i + n])} " in whole]
+    count, at = max(runs, default=(0, 0))
+    return " ".join(words[-at:n - at]) if count >= TOLD_PROSE_WORDS else None
+
+
+def runs_to_mark(texts: Iterable[str]) -> List[str]:
+    """The digest of every run to mark in ``texts``, sorted, so their order in the text is lost. Each is MARK_WORDS words long, whatever
+    ORION_MESH_EDGE_SHINGLE_WORDS says today: a run of SHINGLE_WORDS words, or a sentence that is too short to hold one."""
+    texts = list(texts)
+    runs = set(MeshEdgeGuard.from_texts((("", t) for t in texts), shingle_n=SHINGLE_WORDS).shingles)
+    for sentence in (s for t in texts for s in sentences(t)):
+        whole = fold_words(normalize(sentence))
+        if len(whole) < MIN_WORDS or any(len(seg) >= SHINGLE_WORDS for seg in prose_segments(sentence)):
+            continue
+        run = " ".join(whole) if len(whole) <= SHINGLE_WORDS else _best_run(sentence)
+        runs |= {run} if run else set()
+    return sorted(run_digest(run.split()) for run in runs)
 
 
 @dataclass(frozen=True)
 class TakenBack:
     """Which runs of an outgoing text she took back. ``ask`` gets their digests and gives the places (from 1) that are marked."""
 
-    lengths: tuple[int, ...]
     ask: Callable[[List[str]], Iterable[int]]
 
     def spans(self, folded: Sequence[str]) -> List[tuple[int, int]]:
-        spots = [(i, n) for n in self.lengths for i in range(len(folded) - n + 1)]
+        spots = [(i, n) for n in MARK_WORDS for i in range(len(folded) - n + 1)]
         return [spots[k - 1] for k in self.ask([run_digest(folded[i:i + n]) for i, n in spots])] if spots else []
 
 
@@ -289,7 +345,7 @@ class MeshEdgeGuard:
     # for. ``chat_unread`` says why they could not be loaded; only the GitHub writers are held then.
     chat: Optional["MeshEdgeGuard"] = None
     chat_unread: str = ""
-    taken_back: Optional[TakenBack] = None   # None: she has taken nothing back
+    taken_back: Optional[TakenBack] = None   # None: not loaded from the database (a test, the wiki part)
     # Her card answers, corrections and what she took back, alone, for the push check (orion/privacy/pre_push.py). ``find`` has them too.
     cards: Optional["MeshEdgeGuard"] = None
     card_words: int = 0   # rows read from orion_scope.juniper_card_words, for the load log
@@ -504,22 +560,30 @@ def _reader(dsn: str) -> Iterator[Any]:
         conn.close()
 
 
+def _marked(cur: Any) -> List[int]:
+    cur.execute(TAKEN_BACK_MATCH_SQL)
+    places = [int(r["n"]) for r in cur.fetchall()]
+    if MARKS_WITHOUT_KEY in places:   # marks nothing can match any more
+        raise MeshEdgeUnavailable("the marks of what she took back have no key")
+    if LIST_TOO_LONG in places:
+        raise MeshEdgeUnavailable("the view of what she took back refused the list: it was too long")
+    return places
+
+
 def _ask_marks(dsn: str, digests: List[str]) -> List[int]:
+    found: List[int] = []
     try:
         with _reader(dsn) as cur:
-            cur.execute(TAKEN_BACK_ASK_SQL, (",".join(digests),))
-            cur.execute(TAKEN_BACK_MATCH_SQL)
-            return [int(r["n"]) for r in cur.fetchall()]
+            for start in range(0, len(digests), ASK_AT_ONCE):
+                cur.execute(TAKEN_BACK_ASK_SQL, (",".join(digests[start:start + ASK_AT_ONCE]),))
+                found += [start + n for n in _marked(cur)]
+        return found
+    except MeshEdgeUnavailable:
+        raise
     except Exception as exc:  # noqa: BLE001 -- not checked is not clean. No "from": the driver's text can hold the digests
-        raise MeshEdgeUnavailable(f"what she took back could not be checked: {type(exc).__name__}") from None
-
-
-def _load_taken_back(cur: Any, dsn: str) -> Optional[TakenBack]:
-    cur.execute(TAKEN_BACK_LENGTHS_SQL)
-    rows = cur.fetchall()
-    if any(not r["keyed"] for r in rows):   # marks nothing can match any more
-        raise MeshEdgeUnavailable("the marks of what she took back have no key")
-    return TakenBack(tuple(int(r["words"]) for r in rows), partial(_ask_marks, dsn)) if rows else None
+        why = why_not(exc)
+        logger.warning("mesh_edge_taken_back_not_checked err=%s why=%s", type(exc).__name__, why)
+        raise MeshEdgeUnavailable(f"what she took back could not be checked: {why}") from None
 
 
 def _load_sync(dsn: str) -> MeshEdgeGuard:
@@ -533,15 +597,17 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
         cur.execute(CARD_WORDS_SQL)
         cards = [(str(r["source"]), str(r["text"] or "")) for r in cur.fetchall()]
         items.extend(cards)
-        # After her live words: a Forget between the two reads is then seen here. The other way round it would be in neither.
-        taken_back = _load_taken_back(cur, dsn)
+        # Asked about nothing, to learn at the load, not at the first long text, that the view is missing or the key is gone.
+        # The marks themselves are asked for with each text, after her live words were read: a Forget between the two is seen there.
+        _marked(cur)
+        taken_back = TakenBack(partial(_ask_marks, dsn))
         cur.execute(PERSON_NAMES_SQL)
         labels = [str(r["text"] or "") for r in cur.fetchall()]
         chat, chat_unread = None, ""
         try:
             chat = _load_chat(cur)
         except Exception as exc:  # noqa: BLE001 -- email and the consult do not need it; GitHub writes are held
-            chat_unread = str(exc) if isinstance(exc, MeshEdgeUnavailable) else f"chat words not read: {type(exc).__name__}"
+            chat_unread = str(exc) if isinstance(exc, MeshEdgeUnavailable) else f"chat words not read: {why_not(exc)}"
             logger.warning("mesh_edge_chat_unread why=%s", chat_unread)
     guard = MeshEdgeGuard.from_texts(items)
     guard.card_words = len(cards)
@@ -717,11 +783,11 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
     try:
         guard = _load_sync(dsn)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("mesh_edge_guard_load_failed err=%s load_ms=%d", type(exc).__name__,
-                       (time.monotonic() - started) * 1000)
+        why = str(exc) if isinstance(exc, MeshEdgeUnavailable) else why_not(exc)
+        logger.warning("mesh_edge_guard_load_failed err=%s load_ms=%d why=%s", type(exc).__name__, (time.monotonic() - started) * 1000, why)
         if isinstance(exc, MeshEdgeUnavailable):
             raise
-        raise MeshEdgeUnavailable(f"mesh-edge guard load failed: {type(exc).__name__}") from exc
+        raise MeshEdgeUnavailable(why) from exc
     # card_words=0 after she has answered a card means the view hides rows: its words are then not guarded.
     # Size and cost of every (re)load, so growth of the guarded set is visible (thread cf5d4218097a).
     logger.info("mesh_edge_guard_loaded rows=%d sentences=%d phrases=%d shingles=%d load_ms=%d card_words=%d",

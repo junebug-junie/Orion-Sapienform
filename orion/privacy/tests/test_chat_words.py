@@ -88,8 +88,8 @@ def test_a_push_is_held_for_a_message_and_for_prose_but_not_for_code(monkeypatch
 
 def test_a_push_is_held_for_card_words_and_for_what_she_took_back_without_saying_them(monkeypatch):
     live, gone = "I keep the green kettle because it whistles in two notes", "The tin one always stays shut up there"
-    marked = {d for d, _ in mesh_edge.runs_to_mark([gone])}
-    asked = mesh_edge.TakenBack((8,), lambda digests: [i for i, d in enumerate(digests, 1) if d in marked])
+    marked = set(mesh_edge.runs_to_mark([gone]))
+    asked = mesh_edge.TakenBack(lambda digests: [i for i, d in enumerate(digests, 1) if d in marked])
     cards = MeshEdgeGuard.from_texts([("juniper_card:c1:answer", live)])
     cards.taken_back = asked
     monkeypatch.setattr(pre_push, "_public_refs", lambda *a: [])
@@ -109,13 +109,13 @@ def test_a_push_is_held_for_card_words_and_for_what_she_took_back_without_saying
     def down(digests):
         raise MeshEdgeUnavailable("no database")
     with pytest.raises(MeshEdgeUnavailable):        # main() refuses the push on any exception
-        pushed(f"docs: {gone}", cards=MeshEdgeGuard(taken_back=mesh_edge.TakenBack((8,), down)))
+        pushed(f"docs: {gone}", cards=MeshEdgeGuard(taken_back=mesh_edge.TakenBack(down)))
 
 
 def test_a_check_that_fails_after_the_load_holds_every_github_writer():
     def down(digests):
         raise MeshEdgeUnavailable("what she took back could not be checked")
-    g = guard(taken_back=mesh_edge.TakenBack((8,), down))
+    g = guard(taken_back=mesh_edge.TakenBack(down))
     text = "A perfectly ordinary comment about the size of the cap."
     assert "could not be checked" in hook.decide(_bash(f"gh pr comment 5 --body '{text}'"), guard_loader=lambda: g)
     with pytest.raises(MeshEdgeUnavailable):
@@ -226,7 +226,7 @@ def _database(monkeypatch, rows):
         def __exit__(self, *exc):
             return False
 
-        def execute(self, sql):
+        def execute(self, sql, args=None):
             self.rows = rows.get(sql, [])
             if isinstance(self.rows, Exception):
                 raise self.rows

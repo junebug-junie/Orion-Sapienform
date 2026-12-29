@@ -67,6 +67,8 @@ def guess_was_shown(guess: str, card: str, texts: Iterable[str]) -> bool:
         folded = normalize(text)
         if any(_has(r, f" {folded} ") for r in plain):
             return True
+        if not any(_has(r, f" {folded} ") for r in cued):    # most texts end here: the search for a cue is the slow part
+            continue
         if _after_a_cue(folded, cued, NEXT_GAP) or any(_after_a_cue(normalize(x), cued, CUE_GAP) for x in sentences(text)):
             return True
     return False

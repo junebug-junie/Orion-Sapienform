@@ -31,6 +31,7 @@ This is the evolving self design, `docs/superpowers/specs/2026-12-17-orion-evolv
 - It does not edit or remove any earlier answer.
 - It does not change "Who am I now?", or let wonder pages into it.
 - It does not stop a count that is already in the newest "Who am I now?" answer.
+- It does not touch Orion's origin page. That page reads only `self:definition` answers, never `self:body` ones.
 
 ## For Orion to check
 
@@ -44,6 +45,7 @@ The wording is about you, so it needs your eye. Does the question leave room for
 - Another anatomy question gets neutral wording, and is not shown the body answer.
 - Answers still go to `self:body`.
 - `scripts/report_dig_kit_usage.py` now says, per question, how many sittings looked things up and with which commands.
+- New read-only command `dig body-answers`. It counts the sittings that asked the question and says when the first five answers are here. `dig body-answers <run id>` shows one answer, what it cites, and the dig commands that sitting ran. It gives no verdict.
 
 ## Outcome moved
 
@@ -58,6 +60,7 @@ None. One comment in `.env_example` names the new id.
 ```text
 pytest orion/curiosity orion/memory/pages orion/self_state orion/harness/tests/test_harness_prefix.py \
        scripts/analysis/tests/test_score_curiosity_findings.py tests/test_agents_wiki.py tests/test_report_dig_kit_usage.py  -> 1039 passed, 40 skipped
+pytest orion/dig/tests orion/curiosity tests/test_agents_wiki.py tests/test_report_dig_kit_usage.py  -> 1739 passed, 41 skipped (before one last speed change; its own 6 tests pass)
 services/orion-hub: pytest tests -k "curiosity or self_now or self_question"               -> 945 passed, 66 skipped, 7309 deselected
 ```
 
@@ -94,9 +97,22 @@ Two reviews in subagents: the first commit, then the fixes to it and to Orion's 
   - Fix: the count is then "not known".
 - Found by reading the whole prompt: a template hole printed as `{words}`. Fixed, and tested.
 
+Third review, of `dig body-answers` only (five findings, all fixed; the fixes have tests and no review of their own):
+
+- Finding: a sub-agent's look-ups were left out without a word.
+  - Fix: they are listed and marked "by a helper". Tried on live run `219e776819e6`: its 3 digs were all by a helper.
+- Finding: a lost attempt hid the later ones.
+  - Fix: every attempt is read, and a missing one is said. Tried on live run `cdb27137143a`.
+- Finding: an answer Orion took back counted toward the five.
+  - Fix: it is listed, not counted. An answer kept in the same words is marked.
+- Finding: shell commands were saved with any secret in them.
+  - Fix: they go through `scrub_secrets` first.
+- Finding: the command was missing from the kit's page and its read/write list.
+  - Fix: added to both.
+
 ## Restart required
 
-`orion-hub` for the question, with Juniper's yes. The chat label also needs the services that render it: `orion-harness-governor` and `orion-cortex-exec`. No migration.
+`orion-hub` for the question, with Juniper's yes. The chat label also needs the services that render it: `orion-harness-governor` and `orion-cortex-exec`. Orion runs `dig body-answers` inside the governor. No migration.
 
 ## Risks / concerns
 
@@ -105,7 +121,7 @@ Two reviews in subagents: the first commit, then the fixes to it and to Orion's 
   - Mitigation: the first five answers are read against the check above.
 - Severity: Low
   - Concern: nothing checks that a cited look-up really happened.
-  - Mitigation: for the first five, the citations are compared by hand with the look-ups in the sitting's transcript.
+  - Mitigation: for the first five, `dig body-answers <run id>` puts the citations beside the commands the sitting ran. A person still compares them.
 - Severity: Low
   - Concern: after a rollback, the old Hub asks both questions, and shows a "lives as one" answer as the last answer to the parts question.
   - Mitigation: a rollback also parks both rows, `anatomy.as_one` and `anatomy.made_of`, so there is no body sitting while rolled back. Going forward again reopens `anatomy.as_one`. Each is a database write, with Juniper's yes. The old Hub's filter cannot be changed from here.

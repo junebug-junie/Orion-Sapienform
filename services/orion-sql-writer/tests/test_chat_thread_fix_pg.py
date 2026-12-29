@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import logging
 import os
 import sys
@@ -240,8 +241,10 @@ def test_what_is_not_a_fix_of_orions_is_refused_without_its_words(monkeypatch, p
 def test_the_writer_is_subscribed_and_agrees_with_the_dig():
     from app.settings import Settings
 
-    stale = Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=["orion:chat:history:log"])
-    assert R.CHANNEL in stale.effective_subscribe_channels and f'"{R.CHANNEL}"' in (SERVICE / ".env_example").read_text(encoding="utf-8")
+    # settings.py forces the channel in. .env_example does not list it, so the template itself is tried too.
+    line = next(x for x in (SERVICE / ".env_example").read_text(encoding="utf-8").splitlines() if x.startswith("SQL_WRITER_SUBSCRIBE_CHANNELS="))
+    for listed in (["orion:chat:history:log"], json.loads(line.split("=", 1)[1])):
+        assert R.CHANNEL in Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=listed).effective_subscribe_channels
     assert F.KIND == R.KIND and _worker()._write_family_for_kind(R.KIND) == "chat_thread_move"
     assert F.without_words({"moves": SECRET, "fix_id": 1})["moves"] == [] and SECRET not in str(F.without_words(a_fix({})))
     assert ThreadFixV1.model_validate(a_fix({})).moves[0].because == SECRET

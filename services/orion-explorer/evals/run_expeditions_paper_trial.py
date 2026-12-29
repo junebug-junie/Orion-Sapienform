@@ -22,6 +22,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 from collections import Counter
@@ -38,7 +39,7 @@ import expeditions_records as lib  # noqa: E402
 from orion.core.llm_json import parse_json_object  # noqa: E402
 from orion.curiosity.finding_bet import Expected, parse_expected  # noqa: E402
 from orion.exploration import expedition as rules  # noqa: E402
-from orion.exploration.investigation import (OPEN_AT_ONCE, OPTIONS_SHOWN, ROUNDS_MAX, Unusable, WORDS_SHOWN, _line, _numbers,  # noqa: E402
+from orion.exploration.investigation import (IN_TEXT, OPEN_AT_ONCE, OPTIONS_SHOWN, ROUNDS_MAX, Unusable, WORDS_SHOWN, _line, _numbers,  # noqa: E402
                                              _parsed, _said)
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -50,6 +51,10 @@ PLACES_SHOWN, TESTS_EACH, READINGS_MAX = 12, 4, 6
 CHECKER_CALLS = ROUNDS_MAX + 1
 TEMPERATURE, MAX_TOKENS, READER_TOKENS, CALL_SEC = 0.3, 1200, 300, 120.0
 FLIPS = 100_000
+UNUSABLE_MAX, JUDGE_AFTER = 0.15, 20    # a card with more unusable steps than this share, after this many steps, ends the run unscored
+PROTOCOL = ROOT / "docs/superpowers/specs/2026-12-29-explorer-expeditions-paper-trial-protocol.md"
+CODE = [Path(__file__).resolve(), Path(lib.__file__).resolve(), *(ROOT / p for p in ("orion/exploration/expedition.py", "orion/exploration/investigation.py",
+                                                                                      "orion/curiosity/finding_bet.py", "orion/core/llm_json.py"))]
 UTC = timezone.utc
 
 
@@ -65,6 +70,8 @@ class Calls:
 
     def __init__(self, where: Path, send: Callable[..., tuple[str, str]], now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
         self.where, self.send, self.now, self.made = where, send, now, 0
+        self.steps: Counter[str] = Counter()
+        self.unusable: Counter[str] = Counter()
 
     def ask(self, step: str, lane: str, prompt: str, max_tokens: int = MAX_TOKENS) -> str:
         path = self.where / f"{step}.json"
@@ -90,11 +97,13 @@ class Calls:
     def tried(self, step: str, lane: str, build: Callable[[Optional[str]], str], read: Callable[[str], Any], max_tokens: int = MAX_TOKENS) -> Any:
         """One step with one more try, as investigations do it. None when both answers were unusable."""
         problem = None
+        self.steps[lane] += 1
         for n in (1, 2):
             try:
                 return read(self.ask(f"{step}-{n}", lane, build(problem), max_tokens))
             except Unusable as exc:
                 problem = str(exc)
+        self.unusable[lane] += 1
         return None
 
 
@@ -110,11 +119,26 @@ class Pool:
 
     LANES = ("fast", "agent", "agent-gpu2", "agent-deep")
 
-    def __init__(self, pool: str, *, wait_sec: float = 30.0, give_up_sec: float = 3 * 3600.0) -> None:
+    def __init__(self, pool: str, *, wait_sec: float = 30.0, give_up_sec: float = 3 * 3600.0, models: Optional[dict[str, str]] = None,
+                 on_model: Callable[[dict[str, str]], None] = lambda _: None) -> None:
         from orion.gpu_pool.config import load_pool_config
 
+        self.on_model = on_model
         self.pool, self.wait_sec, self.give_up_sec, self.cfg = pool, wait_sec, give_up_sec, load_pool_config(ROOT / "config/gpu_pool.yaml")
-        self.waited = 0.0
+        self.waited, self.models = 0.0, dict(models or {})
+
+    def said(self, lane: str, reply: dict[str, Any]) -> tuple[str, str]:
+        """The answer and the model. A lane keeps its model for the whole run, and two lanes never have the same one. An empty answer means a broken card."""
+        choice, model = reply["choices"][0], str(reply.get("model") or "")
+        text = str(choice["message"].get("content") or "").strip()
+        if not text:
+            raise Stop(f"{lane}: the model said nothing ({choice.get('finish_reason')})")
+        if not model or self.models.get(lane, model) != model or any(m == model for x, m in self.models.items() if x != lane):
+            raise Stop(f"{lane}: the model is {model or 'not named'}, and the run has {self.models}")
+        if lane not in self.models:
+            self.models[lane] = model
+            self.on_model(dict(self.models))
+        return (text if choice.get("finish_reason") != "length" else "(cut off)"), model
 
     def busy(self, lane: str) -> Optional[str]:
         """Why not now. Operator work is last in line, so it does not even ask while anybody's work waits for the card or fills it. An unread pool is a no."""
@@ -153,8 +177,7 @@ class Pool:
                     got = gateway_call(lane, body, holder="operator:expeditions-paper-trial", timeout_sec=CALL_SEC + 90)
                     if got.status_code == 200:
                         self.waited += time.monotonic() - since
-                        reply = got.json()
-                        return str(reply["choices"][0]["message"].get("content") or ""), str(reply.get("model") or "")
+                        return self.said(lane, got.json())
                     why = f"http {got.status_code}"
                     broken += got.status_code not in (429, 503)
                 except httpx.HTTPError as exc:
@@ -271,11 +294,14 @@ def checker(q: Question, name: str, lane: str, calls: Calls, budget: int) -> dic
 
     def end(text: str) -> float:
         got = _parsed(text)
-        for k in ("for", "against"):
-            if bad := [n for n in _numbers(got.get(k), "R", k) if not 1 <= n <= len(opened)]:
-                raise Unusable(f"{k} cites R{bad[0]}, which was not opened")
+        cited = {k: _numbers(got.get(k), "R", k) for k in ("for", "against")}
+        in_words = [int(m.group(1)) for m in re.finditer(IN_TEXT, _said(got, "claim")) if m.group(1)]
+        if bad := [n for n in (*cited["for"], *cited["against"], *in_words) if not 1 <= n <= len(opened)]:
+            raise Unusable(f"it cites R{bad[0]}, which was not opened")
         if got.get("verdict") not in ("yes", "no", "unclear"):
             raise Unusable("verdict is not yes, no or unclear")
+        if opened and ((got["verdict"] == "yes" and not cited["for"]) or (got["verdict"] == "no" and not (cited["for"] or cited["against"]))):
+            raise Unusable(f'"{got["verdict"]}" needs the record it rests on')
         agrees(got["verdict"], chance(got))
         return chance(got)
 
@@ -293,18 +319,16 @@ def checker(q: Question, name: str, lane: str, calls: Calls, budget: int) -> dic
     return {"lane": lane, "p": p, "used": used + 1, "opened": len(opened)}
 
 
-def shares(n: int) -> list[int]:
-    """n calls as checkers of 4 calls, or of 3 where 4 does not fit. Every n from 6 up works."""
-    fours = next(f for f in range(n // 4, -1, -1) if (n - 4 * f) % 3 == 0)
-    return [4] * fours + [3] * ((n - 4 * fours) // 3)
+def size(left: int) -> int:
+    """How many of the calls that are left the next checker may use: 4, as built, unless that would leave one call that no checker can use."""
+    return {5: 3, 3: 3}.get(left, min(left, CHECKER_CALLS))
 
 
 def way_two(q: Question, lanes: tuple[str, str], calls: Calls, budget: int) -> dict[str, Any]:
     """Whole checkers, one after the other and blind to each other, until the calls of way 3 are used. The lanes take turns."""
     turn, got, left = coin(q.run_id, "checker"), [], budget
-    while left >= 3 or not got:
-        size = shares(left)[0] if left >= 6 else min(left, CHECKER_CALLS)
-        got.append(checker(q, f"two-{len(got) + 1}", lanes[(turn + len(got)) % 2], calls, size))
+    while left >= 2:
+        got.append(checker(q, f"two-{len(got) + 1}", lanes[(turn + len(got)) % 2], calls, size(left)))
         left -= got[-1]["used"]
     odds = [logit(0.5 if c["p"] is None else c["p"]) for c in got]
     return {"p": held(1 / (1 + math.exp(-sum(odds) / len(odds)))), "first": held(0.5 if got[0]["p"] is None else got[0]["p"]),
@@ -459,6 +483,8 @@ def way_three(q: Question, lanes: tuple[str, str], calls: Calls, *, swap: bool =
                 raise Unusable("answer is not yes, no or unclear")
             if got["answer"] != "unclear" and not rules.quoted(got.get("quote"), record["words"]):
                 raise Unusable("the quote is not in the record")
+            if got["answer"] != "unclear" and rules.quoted(got["quote"], record["label"]):
+                raise Unusable("the quote is only the record's title")
             return got["answer"]
 
         said = calls.tried(f"three-read-{t.test_id}", reader, lambda problem: again("\n".join([READER % (record["words"], what["ask"]), ONE_OBJECT]), problem), answer,
@@ -472,7 +498,8 @@ def way_three(q: Question, lanes: tuple[str, str], calls: Calls, *, swap: bool =
     for t in trip.tests:
         if t.outcome:
             even = rules.update(even, t.red, t.blue, t.outcome)
-    return {"p": held(final), "start": held(start), "even": held(even if yes_is_red else 1 - even), "calls": used, "ending": trip.ending(), "tests": len(tests),
+    ending = "nothing_to_open" if not places else "no_usable_guess" if not tests or trip.tests[0].guessed_at is None else trip.ending()
+    return {"p": held(final), "start": held(start), "even": held(even if yes_is_red else 1 - even), "calls": used, "ending": ending, "tests": len(tests),
             "opened": read, "graded": len(trip.graded), "unusable": unusable, "first_says": one["answer"], "first_lane": first,
             "outcomes": {t.test_id: t.outcome for t in trip.tests if t.outcome}}
 
@@ -509,13 +536,50 @@ def base_rate(hits: list[bool]) -> list[float]:
     return [held((sum(hits) - h) / (len(hits) - 1)) for h in hits]
 
 
-def flip_test(diffs: list[float], clusters: list[int], *, flips: int = FLIPS, seed: str = SEED) -> float:
+def auc(ps: list[float], hits: list[bool]) -> float:
+    """How often a bet that came true got the higher chance of the two. How sure the numbers are does not matter."""
+    yes, no = [p for p, h in zip(ps, hits) if h], [p for p, h in zip(ps, hits) if not h]
+    return sum((a > b) + 0.5 * (a == b) for a in yes for b in no) / (len(yes) * len(no))
+
+
+def rescaled(ps: list[float], hits: list[bool], clusters: list[int]) -> list[float]:
+    """Each chance after a fit of (shift, stretch) in log odds on the bets of every OTHER cluster. It takes away what comes only from being too sure or not sure
+    enough. A weak pull toward "no change" keeps the fit finite."""
+    pull, fits = 0.01, {}
+
+    def fit(rows: list[tuple[float, bool]]) -> tuple[float, float]:
+        def cost(a: float, b: float) -> float:
+            z = [(a + b * x) * (1 if h else -1) for x, h in rows]
+            return sum(math.log1p(math.exp(-v)) if v > -30 else -v for v in z) + pull * (a * a + (b - 1) ** 2) / 2
+
+        a, b = 0.0, 1.0
+        for _ in range(100):
+            ga, gb, haa, hab, hbb = -pull * a, pull * (1 - b), pull, 0.0, pull
+            for x, h in rows:
+                q = 1 / (1 + math.exp(-max(-30.0, min(30.0, a + b * x))))
+                w = q * (1 - q)
+                ga, gb, haa, hab, hbb = ga + (h - q), gb + (h - q) * x, haa + w, hab + w * x, hbb + w * x * x
+            det, step, now = haa * hbb - hab * hab, 1.0, cost(a, b)
+            da, db = (hbb * ga - hab * gb) / det, (haa * gb - hab * ga) / det
+            while step > 1e-6 and cost(a + step * da, b + step * db) > now:
+                step /= 2
+            a, b = a + step * da, b + step * db
+            if abs(step * da) + abs(step * db) < 1e-9:
+                break
+        return a, b
+
+    for c in set(clusters):
+        fits[c] = fit([(logit(p), h) for p, h, k in zip(ps, hits, clusters) if k != c])
+    return [held(1 / (1 + math.exp(-(fits[c][0] + fits[c][1] * logit(p))))) for p, c in zip(ps, clusters)]
+
+
+def flip_test(diffs: list[float], clusters: list[int], *, flips: Optional[int] = None, seed: str = SEED) -> float:
     """Two-sided paired permutation test. The sign of a whole cluster is turned at once, because bets in one cluster can come out alike."""
     sums: dict[int, float] = {}
     for d, c in zip(diffs, clusters, strict=True):
         sums[c] = sums.get(c, 0.0) + d
     got, rng = list(sums.values()), random.Random(seed)
-    seen, n = abs(sum(got)), len(got)
+    seen, n, flips = abs(sum(got)), len(got), flips or FLIPS
     hits = 0
     for _ in range(flips):
         bits = rng.getrandbits(n)
@@ -533,7 +597,6 @@ def clusters_of(bets: list[dict[str, Any]]) -> list[int]:
         return i
 
     def bones(sql: str) -> str:
-        import re
         return re.sub(r"\d+", "0", " ".join(sql.lower().replace("public.", "").split()))
 
     for i, a in enumerate(bets):
@@ -616,18 +679,26 @@ def build_library(only: list[str]) -> dict[str, Any]:
 
 def run(ids: list[str], lanes: tuple[str, str], where: Path, send: Callable[..., tuple[str, str]]) -> dict[str, Any]:
     """Way 3 first, because its calls are way 2's budget. Neither sees anything of the other."""
-    out = {}
+    out, steps, lost = {}, Counter(), Counter()
     for run_id in ids:
         path = where / "results" / f"{run_id}.json"
         if not path.exists():
             began, calls, q = time.monotonic(), Calls(where / "calls" / run_id, send), Question.load(run_id)
             three = way_three(q, lanes, calls)
             two = way_two(q, lanes, calls, three["calls"])
-            save(path, {"run_id": run_id, "two": two, "three": three, "sent": calls.made, "seconds": round(time.monotonic() - began, 1),
+            save(path, {"run_id": run_id, "two": two, "three": three, "steps": calls.steps, "lost": calls.unusable, "sent": calls.made, "seconds": round(time.monotonic() - began, 1),
                         "waited": round(getattr(send, "waited", 0.0), 1)})
         out[run_id] = json.loads(path.read_text())
+        steps.update(out[run_id]["steps"])
+        lost.update(out[run_id]["lost"])
+        if bad := [x for x in lanes if steps[x] >= JUDGE_AFTER and lost[x] > UNUSABLE_MAX * steps[x]]:
+            raise Stop(f"{bad[0]}: {lost[bad[0]]} of {steps[bad[0]]} steps gave no usable answer. This card can not do the work, so nothing is scored")
         print(json.dumps({"run_id": run_id, "calls": [out[run_id]["two"]["calls"], out[run_id]["three"]["calls"]], "ending": out[run_id]["three"]["ending"]}), flush=True)
     return out
+
+
+def losses_mean(losses: dict[str, list[float]], way: str) -> float:
+    return sum(losses[way]) / len(losses[way])
 
 
 def verdict(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -636,7 +707,10 @@ def verdict(rows: list[dict[str, Any]]) -> dict[str, Any]:
     ways = {"stated": [r["stated_p"] for r in rows], "base_rate": base, "one_checker": [r["two"]["p"] for r in rows], "rivals": [r["three"]["p"] for r in rows],
             "one_checker_first_only": [r["two"]["first"] for r in rows], "rivals_before_opening": [r["three"]["start"] for r in rows],
             "rivals_from_even": [r["three"]["even"] for r in rows], "earlier_windows_no_model": [r["earlier"] for r in rows]}
-    losses = {k: [loss(p, r["hit"]) for p, r in zip(ps, rows)] for k, ps in ways.items()}
+    hits = [r["hit"] for r in rows]
+    for k in ("one_checker", "rivals"):
+        ways[f"{k}_rescaled"] = rescaled(ways[k], hits, clusters)
+    losses = {k: [loss(p, h) for p, h in zip(ps, hits)] for k, ps in ways.items()}
 
     def against(a: str, b: str) -> dict[str, Any]:
         d = [x - y for x, y in zip(losses[a], losses[b])]
@@ -644,16 +718,39 @@ def verdict(rows: list[dict[str, Any]]) -> dict[str, Any]:
         return {"nats_a_bet": round(mean, 4), "p": round(p, 5), "beats": mean < 0 and p < 0.05}
 
     pairs = {"rivals_vs_one_checker": against("rivals", "one_checker"), "rivals_vs_stated": against("rivals", "stated"),
-             "one_checker_vs_stated": against("one_checker", "stated"), "stated_vs_base_rate": against("stated", "base_rate")}
+             "one_checker_vs_stated": against("one_checker", "stated"), "stated_vs_base_rate": against("stated", "base_rate"),
+             "rivals_vs_base_rate": against("rivals", "base_rate"), "one_checker_vs_base_rate": against("one_checker", "base_rate"),
+             "rivals_vs_one_checker_rescaled": against("rivals_rescaled", "one_checker_rescaled")}
+    won = pairs["rivals_vs_one_checker"]["beats"]
     return {"bets": len(rows), "clusters": len(set(clusters)), "loss": {k: round(sum(v) / len(v), 4) for k, v in losses.items()}, "tests": pairs,
-            "rivals_earn_their_place": pairs["rivals_vs_one_checker"]["beats"],
+            "auc": {k: round(auc(ways[k], hits), 3) for k in ("stated", "one_checker", "rivals", "earlier_windows_no_model")},
+            "rivals_earn_their_place": won,
+            "but_only_less_sure": won and not (losses_mean(losses, "rivals") < losses_mean(losses, "base_rate") and pairs["rivals_vs_one_checker_rescaled"]["nats_a_bet"] < 0),
             "stop_and_ask_juniper": not (pairs["rivals_vs_stated"]["beats"] or pairs["one_checker_vs_stated"]["beats"]),
             "endings": dict(Counter(r["three"]["ending"] for r in rows)), "unusable": [sum(r[w]["unusable"] for r in rows) for w in ("two", "three")],
-            "calls": [sum(r[w]["calls"] for r in rows) for w in ("two", "three")]}
+            "calls": [sum(r[w]["calls"] for r in rows) for w in ("two", "three")],
+            "bets_where_the_checker_got_fewer_calls": sum(r["two"]["calls"] < r["three"]["calls"] for r in rows)}
+
+
+def code_now() -> str:
+    return hashlib.sha256(b"".join(p.read_bytes() for p in (*CODE, FREEZE))).hexdigest()
+
+
+def changed_records(frozen: dict[str, Any]) -> list[str]:
+    return [i for i in [b["run_id"] for b in frozen["bets"]]
+            if hashlib.sha256((HOME / "library" / f"{i}.json").read_bytes()).hexdigest() != frozen["library"][i]["sha256"]]
+
+
+def chosen_lanes(protocol: Path = PROTOCOL) -> Optional[list[str]]:
+    """The cards the protocol names for the scored run, or None while it says they are not chosen."""
+    m = re.search(r"^Cards for the scored run: `([a-z0-9-]+)` and `([a-z0-9-]+)`\.$", protocol.read_text(encoding="utf-8"), re.M)
+    return list(m.groups()) if m else None
 
 
 def score(where: Path) -> dict[str, Any]:
     frozen = json.loads(FREEZE.read_text())
+    if json.loads((where / "setup.json").read_text())["code"] != code_now() or changed_records(frozen):
+        raise SystemExit("the code, the frozen list or the records are not those of the run")
     rows = []
     for b in frozen["bets"]:
         path = where / "results" / f"{b['run_id']}.json"
@@ -670,8 +767,8 @@ def power(tries: int = 300, flips: int = 999) -> dict[str, Any]:
     toward the truth by ``shift`` in log odds, with noise of their own of size ``noise``."""
     rows = json.loads(FREEZE.read_text())["bets"]
     out, rng = [], random.Random(SEED + ":power")
-    for noise in (0.5, 1.0, 2.0):
-        for shift in (0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.5, 2.0, 3.0):
+    for noise in (0.5, 1.0, 2.0, 3.0, 4.0):
+        for shift in (0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0):
             seen, gain = 0, 0.0
             for _ in range(tries):
                 d = []
@@ -691,6 +788,23 @@ def committed(path: Path) -> bool:
     done = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%H", "--", str(path)], capture_output=True, text=True, check=True).stdout.strip()
     dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--", str(path)], capture_output=True, text=True, check=True).stdout.strip()
     return bool(done) and not dirty
+
+
+def refusal(a: argparse.Namespace, frozen: dict[str, Any]) -> Optional[str]:
+    """Why this run may not start."""
+    if a.scored and len(set(a.lanes)) == 1:
+        return "the rivals need two different cards"
+    if not a.scored:
+        return "a dry run takes at most 3 bets, and none that will be scored" if len(a.dry) > 3 or set(a.dry) & {r["run_id"] for r in frozen["bets"]} else None
+    if os.environ.get("EXPEDITIONS_SCORED_RUN") != "yes":
+        return "the scored run needs EXPEDITIONS_SCORED_RUN=yes"
+    if chosen_lanes() != list(a.lanes):
+        return "the protocol does not name these cards for the scored run"
+    if loose := [p.name for p in (PROTOCOL, FREEZE, *CODE) if not committed(p)]:
+        return f"not committed: {loose}"
+    if other := changed_records(frozen):
+        return f"the records of {other[0]} are not the frozen ones"
+    return None
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -714,27 +828,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         if bool(a.dry) == a.scored:
             ap.error("say --dry <ids> or --scored")
-        if len(set(a.lanes)) == 1 and a.scored:
-            ap.error("the rivals need two different cards")
         frozen = json.loads(FREEZE.read_text())
         where = HOME / ("scored" if a.scored else "dry")
         ids = [r["run_id"] for r in frozen["bets"]] if a.scored else a.dry
-        if a.dry and (len(a.dry) > 3 or set(a.dry) & {r["run_id"] for r in frozen["bets"]}):
-            ap.error("a dry run takes at most 3 bets, and none that will be scored")
-        if a.scored:
-            protocol = ROOT / "docs/superpowers/specs/2026-12-29-explorer-expeditions-paper-trial-protocol.md"
-            if os.environ.get("EXPEDITIONS_SCORED_RUN") != "yes" or not all(map(committed, (protocol, FREEZE, Path(__file__), Path(lib.__file__)))):
-                ap.error("the scored run needs EXPEDITIONS_SCORED_RUN=yes, and the protocol, the frozen list and the code committed")
-            for run_id, known in frozen["library"].items():
-                if hashlib.sha256((HOME / "library" / f"{run_id}.json").read_bytes()).hexdigest() != known["sha256"]:
-                    ap.error(f"the records of {run_id} are not the frozen ones")
-        setup = where / "setup.json"
+        if no := refusal(a, frozen):
+            ap.error(no)
+        setup, now = where / "setup.json", {"lanes": list(a.lanes), "code": code_now()}
         if not setup.exists():
-            save(setup, {"lanes": list(a.lanes), "at": datetime.now(UTC).isoformat()})
-        if json.loads(setup.read_text())["lanes"] != list(a.lanes):
-            ap.error("this run began on other lanes")
+            save(setup, {**now, "at": datetime.now(UTC).isoformat(), "models": {}})
+        began = json.loads(setup.read_text())
+        if {k: began[k] for k in now} != now:
+            ap.error("this run began on other cards or with other code")
+        pool = Pool(a.pool, give_up_sec=a.give_up_sec, models=began["models"], on_model=lambda m: save(setup, {**began, "models": m}))
         try:
-            run(ids, tuple(a.lanes), where, Pool(a.pool, give_up_sec=a.give_up_sec))
+            run(ids, tuple(a.lanes), where, pool)
         except Stop as exc:
             print(f"stopped: {exc}", file=sys.stderr)
             return 3

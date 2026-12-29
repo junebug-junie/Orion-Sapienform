@@ -239,8 +239,8 @@ def measure(bet: dict[str, Any], back: int, read: Callable[[str], list[dict]] = 
         raise NoRecord("it is not one number")
     value = next(iter(rows[0].values()))
     value = None if value is None else float(value)
-    label = f"The same number the question asks for, as it stood at {_when(until)}" + ("" if look is None else " (its times moved back to match)")
-    said = f"{label}: " + ("no value" if value is None else f"{value:.10g}") + (" (the table had no rows yet)" if empty else "")
+    label = f"The same number the question asks for, counted up to {_when(until)}" + ("" if look is None else " (its times moved back to match)")
+    said = f"{label}: " + ("no value" if value is None else f"{value:.10g}") + (" (the table held no rows)" if empty else "")
     return Record("measure", label, said, value, _t(until))
 
 
@@ -262,6 +262,10 @@ def newest(table: str, bet: dict[str, Any], read: Callable[[str], list[dict]] = 
                 f"ORDER BY {main} DESC LIMIT {NEWEST}")
     if not rows:
         raise NoRecord(f"{table}: no row before the bet is left")
+    gone = read(f"SELECT count(*) AS n FROM {source} WHERE {main} >= '{_t(_parse(str(rows[-1]['at']).replace(' ', 'T')))}'::timestamptz AND {main} <= "
+                f"'{_t(placed)}'::timestamptz AND NOT ({dated(table, placed, placed)})")[0]["n"]
+    if gone:        # the list would look older than the table was
+        raise NoRecord(f"{table}: some of its newest rows were changed after the bet")
     label = f"The {len(rows)} newest rows of the table {table} before {_when(placed)}"
     return Record("newest", label, "\n".join([label, *(r["words"] for r in rows)]), None, _t(placed))
 

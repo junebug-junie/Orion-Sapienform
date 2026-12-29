@@ -31,7 +31,7 @@ None of these behaviors is verified on the running system until merge and deploy
 
 ## Orion's review
 
-Orion conditionally approved the capability in [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6017#issuecomment-8172353945) pending answers and fixes for word-cap pressure, core-page link resolution/linting, core-vs-scratch slug collisions, number/date backing inside slugs, and personal-terms screening on core-page slugs; all five fixes landed in this PR (along with Hub link-status rendering and `orion-durable-runs` denylist packaging).
+Orion approved the direction in [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6017#issuecomment-8172353945) and [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6017#issuecomment-8174052253). Round 1 added `MAX_WIKI_LINKS = 5`, cuttable-link `over_cap` retry guidance, `CORE_PAGE_SLUGS` namespace reservation, full number/date backing inside slugs, `personal_terms.sha256` slug screening, and Hub read-only link resolution/UI display; round 2 added the `CORE_PAGE_WIKI_LINKS_ENABLED` kill-switch, live `ORION_DIG_NOW_ROOT` denylist lookup, distinct `archived`/`stale` scratch link states, `wiki_links` count persisted in `memory_page_fold_guard.detail`, and a live read-only 3-attempt dry-run of `page:lately`.
 
 ## What this does not do
 
@@ -66,23 +66,22 @@ Orion conditionally approved the capability in [review 1/3](https://github.com/j
 ## Files changed
 
 - `orion/dig/wiki.py`: define `CORE_PAGE_SLUGS`, reserve top-level core page ids in `_check_slug()`, and treat `CORE_PAGE_SLUGS` as core links (not `missing`) in `open_page()`, `shelf_page()`, and `shelf_version()`.
-- `orion/memory/pages/fold.py`: import scratch-wiki slug grammar/reservations/`CORE_PAGE_SLUGS`; add `MAX_WIKI_LINKS = 5`, `is_valid_wiki_slug`, `count_wiki_links`, `extract_wiki_links`, `resolve_wiki_links`, `invalid_wiki_links`, `strip_wiki_links`, `wiki_link_rule`; tighten `_HANDLE_GROUP`/`_STORED_CITE`; validate links, link cap, in-quote links, and `personal_terms.sha256` denylist (fail-closed) in `check_page`; keep numbers/dates inside `[[slug]]` checked against cited records; add count-only `wiki_links` to `PageCheck.as_dict()`; add generic retry notes (including cuttable links on `over_cap`).
-- `orion/memory/pages/juniper.py`: add `wiki_link_rule()` to `_FOLD_RULES`.
-- `orion/memory/pages/origin.py`: add `wiki_link_rule()` to `_FOLD_RULES`; strip valid `[[slug]]` before `_LOSS_STATED` check.
-- `orion/memory/pages/lately.py`: add `wiki_link_rule()` to `_FOLD_RULES`.
+- `orion/memory/pages/fold.py`: import scratch-wiki slug grammar/reservations/`CORE_PAGE_SLUGS`; add `MAX_WIKI_LINKS = 5`, `is_valid_wiki_slug`, `count_wiki_links`, `extract_wiki_links`, `resolve_wiki_links` (supporting `core`/`scratch`/`archived`/`stale`/`missing`/`unchecked`), `invalid_wiki_links`, `strip_wiki_links`, `wiki_link_rule`; tighten `_HANDLE_GROUP`/`_STORED_CITE`; validate links, link cap (including `max_wiki_links=0` kill-switch), in-quote links, and `personal_terms.sha256` denylist (preferring live read-only `ORION_DIG_NOW_ROOT`, falling back to image copy, fail-closed when links are present) in `check_page`; keep numbers/dates inside `[[slug]]` checked against cited records; add count-only `wiki_links` to `PageCheck.as_dict()`; add generic retry notes (including cuttable links on `over_cap` and turned-off message when `max_wiki_links == 0`).
+- `orion/memory/pages/juniper.py`: add `wiki_link_rule()` gated by `allow_wiki_links: bool = True`; pass `check_page` directly on `FOLD_SPEC`.
+- `orion/memory/pages/origin.py`: add `wiki_link_rule()` gated by `allow_wiki_links: bool = True`; accept `max_wiki_links` on `check_origin_page`; strip valid `[[slug]]` before `_LOSS_STATED` check.
+- `orion/memory/pages/lately.py`: add `wiki_link_rule()` gated by `allow_wiki_links: bool = True`; accept `max_wiki_links` on `check_lately_page`.
 - `orion/memory/pages/referents.py`: strip valid `[[slug]]` before referent mention checks in `prompt_current` and `apply_referent_check`.
-- `orion/memory/pages/guard.py`: add `_veto_claim_words` stripping valid `[[slug]]` on stored claims in `veto_gates` and `veto_check` so dropping a link cannot bypass a claim veto.
-- `orion/memory/pages/page_view.py`: expose read-only `wiki_links` and resolved `wiki_link_status` (`core`/`scratch`/`missing`/`unchecked`) per version.
+- `orion/memory/pages/guard.py`: add `_veto_claim_words` stripping valid `[[slug]]` on stored claims in `veto_gates` and `veto_check`; persist integer `wiki_links` count on `GuardReport` (`detail()` and `summary()`, stored in `memory_page_fold_guard.detail`).
+- `orion/memory/pages/page_view.py`: expose read-only `wiki_links`, resolved `wiki_link_status` (`core`/`scratch`/`archived`/`stale`/`missing`/`unchecked`), and `guard.wiki_links` per version.
 - `orion/memory/pages/evals/origin_history.py`: tighten `_STORED_GROUP` lookarounds and strip valid `[[slug]]` before `_LOSS_STATED`.
 - `orion/memory/mesh_edge.py`: tighten `_CITE` lookarounds so double brackets are never confused with stored cites.
-- `services/orion-durable-runs/Dockerfile`: copy `config/privacy/personal_terms.sha256` into `/app/config/privacy/personal_terms.sha256`.
-- `services/orion-hub/scripts/memory_page_routes.py`: read live scratch slugs read-only via `shelf_list()` to populate `wiki_link_status` (degrading cleanly with `wiki_shelf_unavailable`).
-- `services/orion-hub/static/js/memory-pages.js`: render resolved `[data-wiki-links]` chips (`core`/`scratch`/`missing`/`unchecked`) using strictly `textContent`.
-- `orion/memory/pages/tests/test_core_page_wiki_links.py`: 19 unit tests covering Swing 4 Check 21, grammar & `CORE_PAGE_SLUGS` parity, link cap, personal-terms screening, malformed/reserved/adjacent brackets, quote/number/date/referent/veto/loss/mesh-edge/resolution interactions.
-- `services/orion-durable-runs/tests/test_core_page_fold.py`: end-to-end `CorePageFolder` test for publishing `[[slug]]`, count-only `with_text=False`, and sanitized retry notes (`over_cap`, `invalid_wiki_link`, `wiki_link_in_quote`).
-- `services/orion-hub/tests/test_memory_page_routes.py` & `test_memory_pages_ui.py`: route + JS DOM tests for live `wiki_link_status` resolution and degraded shelf handling.
+- `services/orion-durable-runs/app/settings.py`, `.env_example`, `docker-compose.yml`, `app/core_page_fold.py`, `Dockerfile`, `README.md`: add `CORE_PAGE_WIKI_LINKS_ENABLED=true` rollback switch, wire `allow_wiki_links` into `CorePageFolder._tick()`, and copy `config/privacy/personal_terms.sha256` into the image as fallback.
+- `services/orion-hub/scripts/memory_page_routes.py`: read live scratch states (`scratch`/`archived`/`stale`) read-only via `shelf_list()` only when a core page has non-core `[[slug]]` links (degrading cleanly with `wiki_shelf_unavailable`).
+- `services/orion-hub/static/js/memory-pages.js`: render resolved `[data-wiki-links]` chips (`core`/`scratch`/`archived`/`stale`/`missing`/`unchecked`) using strictly `textContent`.
+- `orion/memory/pages/tests/test_core_page_wiki_links.py`: 22 unit tests covering Swing 4 Check 21, grammar & `CORE_PAGE_SLUGS` parity, link cap, `CORE_PAGE_WIKI_LINKS_ENABLED=false`, live `ORION_DIG_NOW_ROOT` denylist override, personal-terms screening, malformed/reserved/adjacent brackets, quote/number/date/referent/veto/loss/mesh-edge/resolution/guard-count interactions.
+- `services/orion-durable-runs/tests/test_core_page_fold.py`: end-to-end `CorePageFolder` tests for publishing `[[slug]]`, `CORE_PAGE_WIKI_LINKS_ENABLED=false` rollback, `memory_page_fold_guard.detail.wiki_links`, count-only `with_text=False`, and sanitized retry notes.
+- `services/orion-hub/tests/test_memory_page_routes.py` & `test_memory_pages_ui.py`: route + JS DOM tests for live `wiki_link_status` (`core`/`scratch`/`archived`/`stale`/`missing`/`unchecked`), core-only skip gate, and degraded shelf handling.
 - `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md`: document Swing 4 under "As built".
-- `services/orion-durable-runs/README.md`: update `check_page` bullet to document optional `[[slug]]` link checks.
 
 ## Schema / bus / API changes
 
@@ -94,11 +93,11 @@ Orion conditionally approved the capability in [review 1/3](https://github.com/j
 
 ## Env/config changes
 
-- Added keys: none.
+- Added keys: `CORE_PAGE_WIKI_LINKS_ENABLED=true` in `services/orion-durable-runs/` (`settings.py`, `.env_example`, `docker-compose.yml`, `README.md`, synced to local `.env`).
 - Removed keys: none.
 - Renamed keys: none.
-- `.env_example` updated: not applicable (no env keys touched).
-- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys <service>`, and `--check` exits 0: `python3 scripts/sync_local_env_from_example.py --check` exited 0 (0 keys added/changed).
+- `.env_example` updated: `services/orion-durable-runs/.env_example`.
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys <service>`, and `--check` exits 0: `python3 scripts/sync_local_env_from_example.py --all-keys orion-durable-runs` and `--check` exited 0.
 - skipped keys requiring operator action: none.
 
 ## Tests run
@@ -109,26 +108,31 @@ PYTHONPATH=.:services/orion-durable-runs .venv/bin/python -m pytest \
   services/orion-durable-runs/tests/test_core_page_fold.py \
   orion/memory/tests/test_mesh_edge.py \
   orion/dig/tests/test_wiki.py -q
--> 368 passed in 30.60s
+-> 372 passed in 40.54s
 
-PYTHONPATH=.:services/orion-hub .venv/bin/python -m pytest \
+ORION_DIG_HOME=/tmp/definitely-missing-fcc-dir PYTHONPATH=.:services/orion-hub .venv/bin/python -m pytest \
   services/orion-hub/tests/test_memory_page_routes.py \
   services/orion-hub/tests/test_memory_pages_ui.py \
   services/orion-hub/tests/test_wiki_routes.py -q
--> 30 passed in 1.58s
+-> 30 passed in 1.60s
 
 PYTHONPATH=.:services/orion-cortex-exec .venv/bin/python -m pytest \
   services/orion-cortex-exec/tests/*grounding* \
   services/orion-cortex-exec/tests/*core_page* -q
--> 53 passed in 1.12s
+-> 53 passed in 1.18s
 
+.venv/bin/python scripts/sync_local_env_from_example.py --all-keys orion-durable-runs
 .venv/bin/python scripts/sync_local_env_from_example.py --check
 -> exit 0 (ok for HEAD)
 ```
 
 ## Evals run
 
-Pure unit tests for all core-page evals (`test_guard_drift_eval.py`, `test_juniper_facts_eval.py`, `test_lately_coverage_eval.py`, `test_origin_history_eval.py`, `test_origin_qa_eval.py`, `test_veto_match_eval.py`) ran and passed inside `orion/memory/pages/tests/` (included in the 365 passed above). No live LLM fold dry-run was executed on this branch (`UNVERIFIED` live model emission of `[[slug]]` until merge and deploy).
+- Pure unit tests for all core-page evals (`test_guard_drift_eval.py`, `test_juniper_facts_eval.py`, `test_lately_coverage_eval.py`, `test_origin_history_eval.py`, `test_origin_qa_eval.py`, `test_veto_match_eval.py`) ran and passed inside `orion/memory/pages/tests/` (included in the 372 passed above).
+- Live read-only 3-attempt dry-run of `page:lately` against live Postgres + `memory_distill` (`qwen3.8-flash-next-iq3_s`) with `wiki_link_rule()` in the prompt (`scripts/core_page_dry_run.py --page lately --attempts 3 --no-page`, writes nothing, page text withheld):
+  - `sources=286` (`260 episode_memory`, `26 chat_history_log`), `current_version=25`.
+  - Attempt 1: `ok=false`, `word_count=384`, `sentence_count=12`, `refs=19`, `wiki_links=1`, `errors=["over_cap: 384 words > 350"]` (emitted 1 valid `[[slug]]` link with zero link/quote/number/denylist errors).
+  - Attempt 2: `ok=true`, `word_count=286`, `sentence_count=8`, `refs=12`, `wiki_links=0`, `errors=[]` (followed the `over_cap` retry note, dropped the optional link, and passed on attempt 2 of 3; attempt 3 not needed).
 
 ## Docker/build/smoke checks
 
@@ -172,8 +176,8 @@ scripts/rebuild_services_from_git_diff.sh --services orion-durable-runs,orion-hu
 ## Risks / concerns
 
 - Severity: Low
-- Concern: Live model emission of `[[slug]]` under `wiki_link_rule()` (and whether Strata stays inside `WORD_CAP = 350` on `page:lately`) is `UNVERIFIED` until a live dry-run or the first nightly fold after deploy.
-- Mitigation: `MAX_WIKI_LINKS = 5` bounds link overhead, `over_cap` retry notes explicitly instruct dropping optional `[[slug]]` links first, numbers/dates inside slugs stay checked, personal-terms screening fails closed on slugs, and Hub's Memory Pages UI surfaces both `latest_attempt.error_kinds` and resolved `wiki_link_status` (`core`/`scratch`/`missing`).
+- Concern: Already-published `self_concept_history` rows are append-only and not retroactively re-screened if `personal_terms.sha256` later grows; live deployment of `orion-durable-runs`, `orion-hub`, `orion-cortex-exec`, and `orion-harness-governor` remains `UNVERIFIED` until merge and deploy.
+- Mitigation: `CORE_PAGE_WIKI_LINKS_ENABLED=false` provides an immediate rollback without rebuilding; `_wiki_link_denylist()` reads the live read-only `ORION_DIG_NOW_ROOT` mount so denylist additions take effect on the next fold (blocking the slug from carrying forward), Juniper can veto and refold immediately if needed, and `MeshEdgeGuard` guards every core-page version at outbound edges.
 
 ## PR link
 

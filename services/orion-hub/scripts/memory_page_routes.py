@@ -168,9 +168,9 @@ async def list_pages(request: Request) -> dict[str, Any]:
     return {"ok": True, "pages": pages, "notes": notes}
 
 
-def _read_scratch_slugs(notes: list[str]) -> set[str] | None:
-    """Read-only list of live scratch wiki slugs for resolving core-page [[slug]] links.
-    Never writes .opens.jsonl; returns None plus a note if the wiki folder is unreadable."""
+def _read_scratch_states(notes: list[str]) -> dict[str, str] | None:
+    """Read-only map of live scratch wiki slugs -> 'scratch' | 'archived' | 'stale' for resolving
+    core-page [[slug]] links. Never writes .opens.jsonl; returns None plus a note if unreadable."""
     try:
         listing = scratch_wiki.shelf_list()
     except Exception as exc:  # noqa: BLE001 -- degraded shelf must not block core-page view
@@ -178,8 +178,19 @@ def _read_scratch_slugs(notes: list[str]) -> set[str] | None:
         notes.append("wiki_shelf_unavailable")
         return None
     if not listing.get("wiki_dir_present"):
-        return set()
-    return {str(p["slug"]) for p in listing.get("pages") or () if p.get("slug")}
+        return {}
+    states: dict[str, str] = {}
+    for p in listing.get("pages") or ():
+        slug = p.get("slug")
+        if not slug:
+            continue
+        if p.get("stale"):
+            states[str(slug)] = "stale"
+        elif p.get("archived"):
+            states[str(slug)] = "archived"
+        else:
+            states[str(slug)] = "scratch"
+    return states
 
 
 @router.get("/{slug}")
@@ -209,12 +220,12 @@ async def get_page(slug: str, request: Request) -> dict[str, Any]:
         for r in rows
         for link in extract_wiki_links(render_text(str(r.get("content") or "")))
     )
-    scratch_slugs = _read_scratch_slugs(notes) if needs_scratch else None
+    scratch_states = _read_scratch_states(notes) if needs_scratch else None
     view = page_view(key, rows, guard_rows=guards, reviews=reviews, anchor_rows=anchor_rows,
                      # A reviewable page anchors only on fold versions, even when it has none yet (every
                      # button then refuses, as the POST does); page:anchor lists all of its versions.
                      fold_versions=fold_versions if key in REVIEWABLE else (fold_versions or None),
-                     truncated=truncated, vetoes=vetoes, scratch_slugs=scratch_slugs)
+                     truncated=truncated, vetoes=vetoes, scratch_states=scratch_states)
     view["ok"] = True
     view["notes"] = notes
     return view

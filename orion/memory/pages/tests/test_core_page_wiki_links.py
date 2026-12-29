@@ -622,3 +622,69 @@ def test_core_page_slug_resolution_and_scratch_wiki_namespace_reservation(tmp_pa
     assert "missing: origin" not in opened
     shelf = scratch_wiki.shelf_page("notes/origin", environ=env)
     assert shelf["missing"] == ["unwritten"]
+
+
+def test_resolve_wiki_links_distinguishes_archived_and_stale_and_guard_records_link_count():
+    """Orion review 2/3 Q5 & Q6: stale/archived scratch states stay distinct and GuardReport records wiki_links."""
+    from orion.memory.pages.guard import PageVersion, guard_report
+
+    resolved = resolve_wiki_links(
+        ["lately", "live-note", "old-note", "bad-note", "missing-note"],
+        scratch_states={"live-note": "scratch", "old-note": "archived", "bad-note": "stale"},
+    )
+    assert resolved == [
+        {"slug": "lately", "target": "core"},
+        {"slug": "live-note", "target": "scratch"},
+        {"slug": "old-note", "target": "archived"},
+        {"slug": "bad-note", "target": "stale"},
+        {"slug": "missing-note", "target": "missing"},
+    ]
+
+    v1 = PageVersion(version=1, content="Juniper uses she/her [person_fact:f1].", created_at=T)
+    v2 = PageVersion(
+        version=2,
+        content="Juniper uses she/her, see [[lately]] and [[walkway-at-dusk]] [person_fact:f1].",
+        created_at=T,
+    )
+    rep = guard_report("page:juniper", v2, [v1])
+    assert rep.wiki_links == 2
+    assert rep.detail()["wiki_links"] == 2
+    assert rep.summary()["wiki_links"] == 2
+
+
+def test_denylist_prefers_live_orion_dig_now_root_over_image_copy(tmp_path: Path, monkeypatch):
+    """Orion review 2/3 Q2: host ORION_DIG_NOW_ROOT denylist overrides image copy and reloads on mtime."""
+    deny = tmp_path / "config" / "privacy" / "personal_terms.sha256"
+    deny.parent.mkdir(parents=True)
+    h1 = hashlib.sha256(b"zzlivehostterm").hexdigest()
+    deny.write_text(f"{h1}\n", encoding="utf-8")
+    monkeypatch.setenv("ORION_DIG_NOW_ROOT", str(tmp_path))
+    monkeypatch.setattr(fold, "_WIKI_DENYLIST_CACHE", None)
+
+    page = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook, see [[zzlivehostterm]] [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    rejected = check_page(page, _handles())
+    assert not rejected.ok
+    assert rejected.errors == ["personal_term_wiki_link: 1 slug(s)"]
+
+
+def test_allow_wiki_links_false_omits_prompt_rule_and_rejects_links_with_clear_retry_note():
+    """Orion review 2/3 Q3: CORE_PAGE_WIKI_LINKS_ENABLED=false disables link rule and rejects links."""
+    rule = wiki_link_rule()
+    assert rule not in juniper.build_fold_prompt(_sources(), allow_wiki_links=False)
+    assert rule not in origin.build_fold_prompt(_sources(), allow_wiki_links=False)
+    assert rule not in lately.build_fold_prompt(_sources(), today=date(2026, 12, 28), allow_wiki_links=False)
+
+    linked = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook, see [[lately]] [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    off = check_page(linked, _handles(), max_wiki_links=0)
+    assert not off.ok
+    assert any(e.startswith("too_many_wiki_links: 1 > 0") for e in off.errors)
+    note = retry_note(off.errors)
+    assert note is not None and "currently turned off" in note

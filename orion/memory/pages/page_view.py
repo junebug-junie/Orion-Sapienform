@@ -107,7 +107,8 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
             # Her verified words were unreadable at this fold: quote_not_hers could not be judged.
             "her_words_unchecked": bool((d.get("pins") or {}).get("fallback")),
             "shrink_run": d.get("shrink_run"),
-            "shrink_reasons": d.get("shrink_reasons") or [], "previous": _c("previous"),
+            "shrink_reasons": d.get("shrink_reasons") or [], "wiki_links": d.get("wiki_links"),
+            "previous": _c("previous"),
             "fixed_anchor": _c("fixed_anchor"), "rolling_anchor": _c("rolling_anchor"),
             "missing_claim_refs": [m.get("refs") for m in ((d.get("fixed_anchor") or {}).get("claims_missing") or [])]}
 
@@ -142,7 +143,8 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
               reviews: Iterable[Mapping[str, Any]] = (), anchor_rows: Iterable[Mapping[str, Any]] = (),
               fold_versions: Sequence[int] | None = None, truncated: bool = False,
               vetoes: Iterable[Mapping[str, Any]] = (),
-              scratch_slugs: Collection[str] | None = None) -> dict[str, Any]:
+              scratch_slugs: Collection[str] | None = None,
+              scratch_states: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The listed versions of one page, oldest first. ``rows``: self_concept_history (version, content,
     created_at, produced_by), the newest MAX_VERSIONS. ``anchor_rows``: rows fetched only so the anchor
     has text (an anchor older than the window); they are not listed. ``fold_versions``: every version
@@ -185,7 +187,9 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
             "version": v, "created_at": _iso(r.get("created_at")), "produced_by": r.get("produced_by"),
             "chars": len(rendered), "cites": len(page_refs(content)),
             "wiki_links": links,
-            "wiki_link_status": resolve_wiki_links(links, scratch_slugs=scratch_slugs),
+            "wiki_link_status": resolve_wiki_links(
+                links, scratch_slugs=scratch_slugs, scratch_states=scratch_states
+            ),
             "sentences": veto_marks([_sentence(s, i) for i, s in enumerate(page_sentences(content))], v, veto_list),
             "has_veto": None,   # set below from the marks
             "quotes": pinned_quotes(content),

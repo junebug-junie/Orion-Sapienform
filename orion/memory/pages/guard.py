@@ -64,8 +64,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
 from orion.memory.pages.fold import (
-    _STORED_CITE, PERSON_FACT_KIND, CurrentPage, _clean, _norm, quoted_spans, render_text, split_sentences,
-    strip_wiki_links,
+    _STORED_CITE, PERSON_FACT_KIND, CurrentPage, _clean, _norm, extract_wiki_links, quoted_spans, render_text,
+    split_sentences, strip_wiki_links,
 )
 
 GUARD_VERSION = 1
@@ -600,11 +600,14 @@ class GuardReport:
     veto_fallback: int = 0
     # The same fallback also left out this many sentences citing a removed person fact (``drop_removed``).
     veto_fallback_removed_facts: int = 0
+    # Valid [[slug]] wiki links on this version (count only; persisted in memory_page_fold_guard.detail).
+    wiki_links: int = 0
 
     def detail(self) -> dict[str, Any]:
         """What the guard row stores (refs and sentence indexes, never page text)."""
         return {
             "guard_version": GUARD_VERSION,
+            "wiki_links": self.wiki_links,
             "previous": self.previous.as_dict() if self.previous else None,
             "fixed_anchor": self.fixed_anchor.as_dict() if self.fixed_anchor else None,
             "fixed_anchor_kind": self.fixed_anchor_kind,
@@ -628,7 +631,8 @@ class GuardReport:
                 "version": c.version, "change_pct": c.change_pct, "similarity": round(c.similarity, 3),
                 "cites_lost": len(c.cites_dropped_uncorrected), "cites_recited": len(c.cites_recited),
                 "claims_missing": len(c.claims_missing)}
-        return {"version": self.version, "flags": list(self.flags), "previous": _c(self.previous),
+        return {"version": self.version, "flags": list(self.flags), "wiki_links": self.wiki_links,
+                "previous": _c(self.previous),
                 "fixed_anchor": _c(self.fixed_anchor), "fixed_anchor_kind": self.fixed_anchor_kind,
                 "anchor_moved": self.anchor_moved, "rolling_anchor": _c(self.rolling_anchor), "shrink_run": self.shrink_run}
 
@@ -791,7 +795,12 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     records = records or {}
     judged_at = judged_at or new.created_at
     past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
-    report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
+    report = GuardReport(
+        concept_id=concept_id,
+        version=new.version,
+        pins=pins,
+        wiki_links=len(extract_wiki_links(render_text(new.content))),
+    )
     if pins:
         # Only a quote that actually left the page raises the flag (once, on that fold): an unpinned
         # quote the model kept is still on the page, and next night it is a candidate again.

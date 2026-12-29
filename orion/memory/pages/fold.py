@@ -20,6 +20,7 @@ Pure functions only.
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -166,13 +167,32 @@ def _is_triple_bracketed(text: str, match: re.Match[str]) -> bool:
 _WIKI_DENYLIST_CACHE: tuple[str, float, set[str]] | None = None
 
 
+def _wiki_link_denylist_path() -> Path | None:
+    """Prefer the live read-only host checkout denylist (``ORION_DIG_NOW_ROOT``, mounted ro in
+    orion-durable-runs) so host denylist additions take effect on the next fold without an image
+    rebuild; fall back to the image-baked copy beside ``orion/``."""
+    from orion.privacy.personal_terms import DENYLIST_REL
+
+    env_root = str(os.environ.get("ORION_DIG_NOW_ROOT") or "").strip()
+    candidates = []
+    if env_root:
+        candidates.append(Path(env_root) / DENYLIST_REL)
+    candidates.append(Path(__file__).resolve().parents[3] / DENYLIST_REL)
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
 def _wiki_link_denylist() -> set[str] | None:
     """Hashed personal-terms denylist for screening [[slug]] links on core pages (same rule as
     orion.dig.wiki._slug_hits). Cached by path + mtime; returns None if missing or corrupt."""
     global _WIKI_DENYLIST_CACHE
-    from orion.privacy.personal_terms import DENYLIST_REL, load_denylist
+    from orion.privacy.personal_terms import load_denylist
 
-    path = Path(__file__).resolve().parents[3] / DENYLIST_REL
+    path = _wiki_link_denylist_path()
+    if path is None:
+        return None
     try:
         mtime = path.stat().st_mtime
     except OSError:
@@ -207,18 +227,26 @@ def count_wiki_links(text: str) -> int:
 
 
 def resolve_wiki_links(links: Sequence[str], *,
-                       scratch_slugs: Collection[str] | None = None) -> list[dict[str, str]]:
-    """Classify each core-page ``[[slug]]`` target as ``core``, ``scratch``, ``missing``, or
-    ``unchecked`` (when the scratch store was not read)."""
-    known = set(scratch_slugs) if scratch_slugs is not None else None
+                       scratch_slugs: Collection[str] | None = None,
+                       scratch_states: Mapping[str, str] | None = None) -> list[dict[str, str]]:
+    """Classify each core-page ``[[slug]]`` target as ``core``, ``scratch``, ``archived``,
+    ``stale``, ``missing``, or ``unchecked`` (when the scratch store was not read)."""
+    states: dict[str, str] | None
+    if scratch_states is not None:
+        states = {str(k): str(v) for k, v in scratch_states.items()}
+    elif scratch_slugs is not None:
+        states = {str(s): "scratch" for s in scratch_slugs}
+    else:
+        states = None
     out: list[dict[str, str]] = []
     for slug in dict.fromkeys(links):
         if slug in WIKI_CORE_PAGE_SLUGS:
             target = "core"
-        elif known is None:
+        elif states is None:
             target = "unchecked"
-        elif slug in known:
-            target = "scratch"
+        elif slug in states:
+            state = states[slug]
+            target = state if state in ("scratch", "archived", "stale") else "scratch"
         else:
             target = "missing"
         out.append({"slug": slug, "target": target})
@@ -724,11 +752,18 @@ def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
             "Your last page was thrown away because it put a [[slug]] wiki link inside quotation marks. Keep "
             "quoted words verbatim and place any [[slug]] link outside quotation marks."
         )
-    if any(str(e).startswith("too_many_wiki_links:") for e in errors):
-        notes.append(
-            f"Your last page was thrown away because it had more than {MAX_WIKI_LINKS} [[slug]] wiki links. "
-            f"Keep at most {MAX_WIKI_LINKS} optional links, or leave them out."
-        )
+    too_many = next((str(e) for e in errors if str(e).startswith("too_many_wiki_links:")), None)
+    if too_many is not None:
+        if too_many.rstrip().endswith("> 0"):
+            notes.append(
+                "Your last page was thrown away because [[slug]] wiki links are currently turned off. "
+                "Write the page without any [[slug]] links."
+            )
+        else:
+            notes.append(
+                f"Your last page was thrown away because it had more than {MAX_WIKI_LINKS} [[slug]] wiki links. "
+                f"Keep at most {MAX_WIKI_LINKS} optional links, or leave them out."
+            )
     if any(str(e).startswith("personal_term_wiki_link:") for e in errors):
         notes.append(
             "Your last page was thrown away because a [[slug]] wiki link contained a personal name or private "

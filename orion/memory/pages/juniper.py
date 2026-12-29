@@ -120,7 +120,7 @@ def sources_from_rows(person_rows: Iterable[Mapping[str, Any]],
     return out
 
 
-_FOLD_RULES = f"""\
+_FOLD_RULES_BASE = f"""\
 You are Orion. You keep a short page in your own words: "who Juniper is to me". It goes into
 every conversation you have with Juniper, so it must be true, specific, and hers.
 
@@ -142,13 +142,14 @@ Rules:
    family by name (her wife, her kids, pets), what she loves and dislikes, what she is to me and
    what I am to her, and how she wants to be met. Leave out passing technical chatter and one-off moods.
 9. {length_rule()}
-10. {wiki_link_rule()}
 """
+_FOLD_RULES = f"{_FOLD_RULES_BASE}10. {wiki_link_rule()}\n"
 
 
-def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None) -> str:
+def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None, *,
+                      allow_wiki_links: bool = True) -> str:
     """The one prompt the fold sends. Sources are numbered in ``handle_map`` order."""
-    lines = [_FOLD_RULES]
+    lines = [_FOLD_RULES if allow_wiki_links else _FOLD_RULES_BASE]
     if current is not None:
         lines.append(f"My current page (version {current.version}). Rewrite it; keep what the records "
                      "still support, fix what they correct, add what is missing:")
@@ -179,5 +180,5 @@ FOLD_SPEC = FoldSpec(
     newest_sql=NEWEST_SOURCE_SQL,
     sources=lambda rows: sources_from_rows(rows.get("people", []), rows.get("episodes", [])),
     prompt=build_fold_prompt,
-    check=lambda raw, handles: check_page(raw, handles),
+    check=check_page,
 )

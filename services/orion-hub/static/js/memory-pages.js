@@ -255,6 +255,8 @@
     const cls = {
       core: "text-sky-300",
       scratch: "text-emerald-300",
+      archived: "text-gray-400",
+      stale: "text-rose-300",
       missing: "text-amber-300",
       unchecked: "text-gray-400",
     };

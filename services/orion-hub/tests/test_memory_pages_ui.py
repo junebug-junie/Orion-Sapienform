@@ -428,11 +428,11 @@ def test_version_detail_renders_resolved_wiki_links_with_text_content_only() -> 
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
-    linked = "Juniper uses she/her [person_fact:f1]. See [[lately]], [[walkway-at-dusk]], and [[unwritten-note]] [episode_memory:m1]."
+    linked = "Juniper uses she/her [person_fact:f1]. See [[lately]], [[walkway-at-dusk]], [[old-note]], [[bad-note]], and [[unwritten-note]] [episode_memory:m1]."
     view = page_view(
         "juniper",
         [{"version": 1, "content": linked, "created_at": T0, "produced_by": "core_page_fold"}],
-        scratch_slugs={"walkway-at-dusk"},
+        scratch_states={"walkway-at-dusk": "scratch", "old-note": "archived", "bad-note": "stale"},
     )
     view.update(ok=True, notes=[], truncated=False)
     dom = DRIVER.split("const PAGE = __PAGE__;")[0]
@@ -452,9 +452,11 @@ def test_version_detail_renders_resolved_wiki_links_with_text_content_only() -> 
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
-    assert out["count"] == "3"
+    assert out["count"] == "5"
     assert out["chips"] == [
         ["core", "[[lately]] (core)"],
         ["scratch", "[[walkway-at-dusk]] (scratch)"],
+        ["archived", "[[old-note]] (archived)"],
+        ["stale", "[[bad-note]] (stale)"],
         ["missing", "[[unwritten-note]] (missing)"],
     ]

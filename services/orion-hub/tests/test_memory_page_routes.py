@@ -295,17 +295,24 @@ def test_a_veto_with_no_veto_table_says_the_table_is_missing(monkeypatch):
 def test_get_page_resolves_wiki_links_against_read_only_scratch_shelf(monkeypatch):
     linked = [
         {"version": 1,
-         "content": "Juniper uses she/her, see [[lately]], [[walkway-at-dusk]], and [[unwritten]] [episode_memory:m1].",
+         "content": "Juniper uses she/her, see [[lately]], [[walkway-at-dusk]], [[old-note]], [[bad-note]], and [[unwritten]] [episode_memory:m1].",
          "created_at": T0, "produced_by": "core_page_fold"},
     ]
     monkeypatch.setattr(sys.modules[__name__], "ROWS", linked)
     monkeypatch.setattr(mp.scratch_wiki, "shelf_list", lambda: {
-        "wiki_dir_present": True, "pages": [{"slug": "walkway-at-dusk"}],
+        "wiki_dir_present": True,
+        "pages": [
+            {"slug": "walkway-at-dusk", "archived": False, "stale": False},
+            {"slug": "old-note", "archived": True, "stale": False},
+            {"slug": "bad-note", "archived": True, "stale": True},
+        ],
     })
     page = run(mp.get_page("juniper", _req(FakePool())))
     assert page["versions"][0]["wiki_link_status"] == [
         {"slug": "lately", "target": "core"},
         {"slug": "walkway-at-dusk", "target": "scratch"},
+        {"slug": "old-note", "target": "archived"},
+        {"slug": "bad-note", "target": "stale"},
         {"slug": "unwritten", "target": "missing"},
     ]
     assert "wiki_shelf_unavailable" not in page["notes"]
@@ -320,5 +327,20 @@ def test_get_page_resolves_wiki_links_against_read_only_scratch_shelf(monkeypatc
     assert degraded["versions"][0]["wiki_link_status"] == [
         {"slug": "lately", "target": "core"},
         {"slug": "walkway-at-dusk", "target": "unchecked"},
+        {"slug": "old-note", "target": "unchecked"},
+        {"slug": "bad-note", "target": "unchecked"},
         {"slug": "unwritten", "target": "unchecked"},
+    ]
+
+    # Core-only links (or zero links) do not touch shelf_list at all, even when shelf_list would raise.
+    core_only = [
+        {"version": 1, "content": "Juniper uses she/her, see [[lately]] and [[origin]] [episode_memory:m1].",
+         "created_at": T0, "produced_by": "core_page_fold"},
+    ]
+    monkeypatch.setattr(sys.modules[__name__], "ROWS", core_only)
+    out_core = run(mp.get_page("juniper", _req(FakePool())))
+    assert "wiki_shelf_unavailable" not in out_core["notes"]
+    assert out_core["versions"][0]["wiki_link_status"] == [
+        {"slug": "lately", "target": "core"},
+        {"slug": "origin", "target": "core"},
     ]

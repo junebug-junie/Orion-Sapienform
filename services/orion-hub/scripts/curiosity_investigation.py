@@ -611,6 +611,8 @@ SELF_NOW_VERB = "self_now_turn"
 SELF_NOW_MAX_TOKENS = 2000
 SELF_NOW_ASK_TIMEOUT_SEC = 580.0
 SELF_NOW_MIN_ASK_SEC = 30.0
+WONDER_ORPHAN_DURABLE_MIN, WONDER_ORPHAN_IN_PROCESS_MIN = 390, 30  # when an open sitting nobody runs is called failed
+WONDER_JUNIPER_QUIET_SEC = 300.0  # no wonder turn starts within 5 minutes of a message from Juniper
 SELF_NOW_LANDED_POLLS = 40
 # Under REREAD_LOST_AFTER, so a second reading that found no seat has ended before the next one is sent.
 SELF_NOW_REREAD_DEADLINE_SEC = 4 * 3600.0
@@ -3256,7 +3258,11 @@ class CuriosityInvestigation:
                 return took
 
         if not asked_for:
-            took = await self.tick_wonder(now=now)
+            try:
+                took = await self.tick_wonder(now=now)
+            except Exception:  # noqa: BLE001 -- a fault in this line must not end the tick for the lines after it
+                logger.exception("wonder_tick_failed")
+                took = "wonder_tick_failed"
             if took is None or took == "dispatched":
                 return took
 
@@ -5049,11 +5055,19 @@ class CuriosityInvestigation:
         level = self._arousal_level(self.arousal_self_inquiry_enabled, now)
         if level in ("strained", "engaged"):
             return False
-        # Also verify Juniper is not actively chatting right now.
-        idle_sec = self._idle_seconds(now) if hasattr(self, "_idle_seconds") else None
-        if idle_sec is not None and idle_sec < min(float(self.min_idle_sec), 300.0):
+        # Juniper is talking right now: the same clock Orion's unasked messages wait on. None is "no database" or "no
+        # message found", which that read does not tell apart, so it is unknown, and unknown is not idle.
+        from scripts.endogenous_outreach import _seconds_since_juniper_spoke
+
+        try:
+            spoke_ago = await asyncio.to_thread(_seconds_since_juniper_spoke)
+        except Exception as exc:  # noqa: BLE001 -- unknown is not idle, and a failed read must not end curiosity's tick
+            logger.warning("wonder_idle_unread err=%s", exc)
             return False
-        return True
+        if spoke_ago is None:
+            logger.warning("wonder_idle_unread err=no_clock")
+            return False
+        return spoke_ago >= WONDER_JUNIPER_QUIET_SEC
 
     async def tick_wonder(self, *, now: Optional[datetime] = None) -> Optional[str]:
         """One wonder decision. Returns a block reason, None if it ran, or 'dispatched'."""
@@ -5087,7 +5101,7 @@ class CuriosityInvestigation:
         # landing before the migration or governor upgrade skips cleanly without damaging the curiosity tick.
         gov_url = str(
             getattr(self, "governor_health_url", "")
-            or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://orion-athena-harness-governor:7156")
+            or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://127.0.0.1:7156")
         )
         if not await governor_supports_wonder_binding(gov_url):
             logger.info("wonder_skipped reason=governor_lacks_wonder_binding url=%s", gov_url)
@@ -5100,25 +5114,27 @@ class CuriosityInvestigation:
 
         try:
             # Recover an orphaned mid-sitting row left open by a Hub restart (no active sitting token in this Hub
-            # process and started > 30 min ago), instead of holding the line queued for 6 hours.
+            # process), instead of holding the line queued. A durable run resumes its own sitting after a restart or
+            # while it waits for quiet, for as long as its 6 hours last, so only one older than that is orphaned.
             from scripts.wonder_hands_backend import has_active_sitting_token
 
             stale_rows = await pool.fetch(
                 "SELECT sitting_id FROM wonder_sitting WHERE started_at IS NOT NULL "
                 "AND finished_at IS NULL AND outcome IS NULL "
-                "AND started_at < now() - interval '30 minutes'"
+                "AND started_at < now() - make_interval(mins => $1)",
+                WONDER_ORPHAN_DURABLE_MIN if self.kickoff_via_cortex else WONDER_ORPHAN_IN_PROCESS_MIN,
             )
             for sr in stale_rows or []:
                 stale_id = str(sr["sitting_id"])
                 if not has_active_sitting_token(stale_id):
                     await pool.execute(
                         "UPDATE wonder_sitting SET finished_at = $2, outcome = 'failed', "
-                        "outcome_reason = 'hub_restarted_mid_sitting' "
+                        "outcome_reason = 'no_run_came_back' "
                         "WHERE sitting_id = $1 AND finished_at IS NULL AND outcome IS NULL",
                         stale_id,
                         now,
                     )
-                    logger.warning("wonder_stale_sitting_recovered sitting_id=%s reason=hub_restarted_mid_sitting", stale_id)
+                    logger.warning("wonder_stale_sitting_recovered sitting_id=%s reason=no_run_came_back", stale_id)
 
             # One sitting open/queued at a time.
             active = await pool.fetchval(
@@ -5156,9 +5172,10 @@ class CuriosityInvestigation:
                 )
                 quiet_due = await store.find_quiet_due_threads(now)
                 if not has_answered_card and not quiet_due:
-                    tensions = await gather_live_tensions(pool, now=now)
+                    unread: list[str] = []
+                    tensions = await gather_live_tensions(pool, now=now, unread=unread)
                     if not tensions:
-                        return await _mark("no_tension")
+                        return await _mark("sources_unread" if unread else "no_tension")
         except Exception as exc:  # noqa: BLE001
             if _is_missing_relation(exc):
                 logger.warning("wonder_skipped reason=tables_missing err=%s", exc)
@@ -5212,15 +5229,17 @@ class CuriosityInvestigation:
         return None
 
     async def _wonder_turn(self, request: CuriosityTurnRequestV1, *, received: float) -> str:
-        from scripts.wonder_run import execute_wonder_sitting_run
+        from scripts.wonder_run import execute_wonder_sitting_run, only_attempt
 
         pool = self._pool_provider()
         if pool is None:
             raise RuntimeError("no postgres pool")
         left = max(60.0, request.timeout_sec - (time.monotonic() - received))
-        hub_url = str(os.environ.get("ORION_WONDER_HUB_URL") or "http://orion-athena-hub:8080")
+        # Hub as the governor's container sees it (HUB_CURIOSITY_SANDBOX_HUB_URL). Hub is on the host network, so it has no
+        # container name: with one here every hand answers "could not reach Hub" and the sitting holds nothing of Orion's life.
+        hub_url = self.hub_url
         durable_url = str(getattr(self, "durable_runs_url", "") or os.environ.get("HUB_CURIOSITY_DURABLE_RUNS_URL", ""))
-        status = await execute_wonder_sitting_run(
+        status = await only_attempt(request.run_id, execute_wonder_sitting_run(
             pool=pool,
             bus=self._bus,
             source_ref=self._source_ref,
@@ -5232,9 +5251,10 @@ class CuriosityInvestigation:
             timeout_sec=left,
             gpu_lease=request.gpu_lease,
             is_idle=self._wonder_is_idle,
-        )
+            turn_corr=request.correlation_id,
+        ))
         self._wonder_last_monotonic = time.monotonic()
-        if status not in ("no_tension", "gave_up_waiting"):
+        if status not in ("no_tension", "sources_unread", "gave_up_waiting"):
             self._wonder_done_today += 1
         return status
 
@@ -5257,7 +5277,10 @@ class CuriosityInvestigation:
             never_started = row["started_at"] is None
             outcome = "gave_up_waiting" if never_started else "failed"
             await pool.execute(
-                "UPDATE wonder_sitting SET finished_at = $2, outcome = $3, outcome_reason = $4 "
+                # What Orion finished stands, even when the run then failed: a position or page of theirs is not a failure.
+                "UPDATE wonder_sitting s SET finished_at = $2, outcome_reason = $4, outcome = CASE "
+                "WHEN EXISTS (SELECT 1 FROM wonder_stand w WHERE w.sitting_id = s.sitting_id) THEN 'stand' "
+                "WHEN EXISTS (SELECT 1 FROM wonder_page p WHERE p.sitting_id = s.sitting_id) THEN 'page' ELSE $3 END "
                 "WHERE sitting_id = $1 AND outcome IS NULL",
                 run_id,
                 now,

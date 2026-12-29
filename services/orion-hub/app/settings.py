@@ -1444,7 +1444,7 @@ class Settings(BaseSettings):
         default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
     )
     HARNESS_GOVERNOR_HEALTH_URL: str = Field(
-        default="http://orion-athena-harness-governor:7156",
+        default="http://127.0.0.1:7156",  # Hub is on the host network: container names do not resolve here
         alias="HARNESS_GOVERNOR_HEALTH_URL",
     )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):

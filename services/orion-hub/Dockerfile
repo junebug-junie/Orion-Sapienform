@@ -82,6 +82,10 @@ COPY config/gpu_pool.yaml /app/config/gpu_pool.yaml
 # The experiment hold on world pulse reading (orion/world_pulse_read/run_cap_hold.py). Without it, no key is obeyed.
 COPY config/physiology/run_cap_overrides.yaml /app/config/physiology/run_cap_overrides.yaml
 COPY config/projects /app/config/projects
+# Wonder sittings: the questions Orion can be offered, and the voices and challenges (orion/curiosity/wonder_sitting.py,
+# wonder_anchors.py). Without them the wonder step raises inside curiosity's tick, and the lines after it do not run.
+COPY config/curiosity /app/config/curiosity
+RUN python3 -c "from orion.curiosity.wonder_sitting import THREADS_PATH; from orion.curiosity.wonder_anchors import load_anchors; assert THREADS_PATH.exists() and load_anchors()['voices']"
 # Orion's own pronouns line in WHO YOU ARE (orion/harness/prefix.py -> orion/person_model/person.py, which
 # resolves people.yaml as /app/config/person_model/people.yaml). Without the file the line is left out of every turn.
 COPY config/person_model/people.yaml /app/config/person_model/people.yaml

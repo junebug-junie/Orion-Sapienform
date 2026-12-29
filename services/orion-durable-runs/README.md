@@ -165,6 +165,11 @@ model calls: it is busy, restarting, or shedding heat. The run waits 15 s, doubl
 (`debug.model_answered`): running it again repeats work. Hub's page text uses the same test.
 `DURABLE_RUNS_LISTENER_WAIT_MAX_TRIES=0` turns this wait off too.
 
+A wonder sitting that finds Juniper talking (or the body busy) before a turn also waits without spending an attempt: 5 minutes at
+a time, with the GPU handed back, until its deadline (`quiet_waits`, `last_error` `quiet_wait:N/100`). Its saved turns are never
+asked again. Hub going away in the middle of one is waited out too, up to 3 times (`WONDER_IN_FLIGHT_RESENDS`). Any other fault,
+or a reply that could not be read, gets the ordinary `DURABLE_RUNS_RETRY_MAX_ATTEMPTS`.
+
 Eval: `evals/deploy_window_listener_wait.py` (16 readings unheard for a deploy window: all 16 fail
 with the wait off, all 16 complete with it on, no attempt spent; plus a Hub that vanishes
 mid-turn: those readings are re-sent and complete, at most 2 re-sends each). Mutation eval:

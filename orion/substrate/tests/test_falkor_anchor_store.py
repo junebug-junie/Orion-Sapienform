@@ -66,6 +66,9 @@ class _ScriptedClient:
         if cypher in (anchor_mod.BEST_CONCEPTS_CYPHER, anchor_mod.OLDEST_CONCEPTS_CYPHER, anchor_mod.NEWEST_NODE_CYPHER):
             return [{"object_id": r["object_id"]} for r in self._responses.get(ANCHOR_NODES_CYPHER, [])
                     if r["anchor_scope"] == params["anchor"]]
+        if cypher == anchor_mod.CONCEPT_COUNTS_CYPHER:
+            scopes = [r["anchor_scope"] for r in self._responses.get(ANCHOR_NODES_CYPHER, []) if r["node_kind"] == "concept"]
+            return [{"anchor": scope, "concepts": scopes.count(scope)} for scope in sorted(set(scopes))]
         if cypher == anchor_mod.GRAPH_NODES_CYPHER and cypher not in self._responses:
             return [{"nodes": len(self._responses.get(ANCHOR_NODES_CYPHER, []))}]
         return list(self._responses.get(cypher, []))
@@ -102,6 +105,8 @@ def test_snapshot_is_one_bounded_read_with_no_page_scan() -> None:
     # Every read of ids has a limit, so FalkorDB's 10,000-row cap can not cut one short unseen. Then one read by id.
     *ids, (rows_cypher, rows_params), (kinds_cypher, _) = read.calls
     assert kinds_cypher == anchor_mod.KINDS_CYPHER    # once an hour, see below
+    [counts] = [c for c, _ in ids if c == anchor_mod.CONCEPT_COUNTS_CYPHER]    # one row per scope
+    ids = [(c, p) for c, p in ids if c != counts]
     assert len(ids) == 3 * len(DEFAULT_STANCE_ANCHOR_SCOPES) + 1 and all("LIMIT" in c for c, _ in ids)
     assert "world" not in {p.get("anchor") for _, p in ids}
     assert rows_cypher == ANCHOR_NODES_CYPHER and rows_params["object_ids"] == [3, 9]
@@ -545,7 +550,8 @@ def test_read_error_serves_last_good_snapshot() -> None:
 
 
 def _thirty() -> list[dict]:
-    return [_row(f"o{i}", "orion", i) for i in range(30)] + [_row(f"j{i}", "juniper", 100 + i) for i in range(3)]
+    return [_row(f"o{i}", "orion", i) for i in range(30)] + [_row(f"j{i}", "juniper", 100 + i) for i in range(anchor_mod.SHRINK_FROM)] + [
+        _row("c0", "claude", 201)]
 
 
 def _big_graph(rows) -> dict:
@@ -565,21 +571,24 @@ class _ShortReads(_ScriptedClient):
         if self.how == "a property has another name":
             return [{k: v for k, v in row.items() if k != "label"} for row in rows]
         if self.how == "the kind is spelled another way":
-            return [] if cypher in (anchor_mod.BEST_CONCEPTS_CYPHER, anchor_mod.OLDEST_CONCEPTS_CYPHER) else rows
+            return [] if cypher in (anchor_mod.BEST_CONCEPTS_CYPHER, anchor_mod.OLDEST_CONCEPTS_CYPHER, anchor_mod.CONCEPT_COUNTS_CYPHER) else rows
         if self.how == "no ids at all":
             return []
         if self.how == "a fifth is missing":
             return [row for row in rows if row["object_id"] % 5] if cypher == ANCHOR_NODES_CYPHER else rows
-        if self.how == "a scope is gone":
+        if self.how == "a small scope can not be read":
+            return [row for row in rows if row["object_id"] != 201] if cypher == ANCHOR_NODES_CYPHER else rows
+        if self.how in ("a scope is gone", "a scope of one is gone"):
+            gone = "juniper" if self.how == "a scope is gone" else "claude"
             if cypher == ANCHOR_NODES_CYPHER:
                 return [row for row in rows if row["object_id"] in params["object_ids"]]
-            return [] if (params or {}).get("anchor") == "juniper" else rows
-        assert self.how == "a scope is less than half"
-        return rows[:14] if (params or {}).get("anchor") == "orion" else rows
+            return [] if (params or {}).get("anchor") == gone else [row for row in rows if row.get("anchor") != gone]
+        assert self.how == "a scope holds less than half"    # and still names as many as it did: the reads have a limit
+        return [dict(row, concepts=14) if row.get("anchor") == "orion" else row for row in rows]
 
 
 _SHORT = ["nothing comes back for the ids", "a property has another name", "the kind is spelled another way", "no ids at all",
-          "a fifth is missing", "a scope is gone", "a scope is less than half"]
+          "a fifth is missing", "a small scope can not be read", "a scope is gone", "a scope holds less than half"]
 
 
 @pytest.mark.parametrize("how", _SHORT)
@@ -595,7 +604,7 @@ def test_a_short_read_is_a_failed_read_and_never_the_next_last_good(how, caplog)
     assert store.snapshot() is not good and store.snapshot_calls == 2
 
 
-@pytest.mark.parametrize("how", _SHORT[:5])
+@pytest.mark.parametrize("how", _SHORT[:6])
 def test_a_short_first_read_raises_when_the_graph_is_not_new(how) -> None:
     read = _ShortReads(_big_graph(_thirty()))
     read.how = how
@@ -675,8 +684,33 @@ def test_a_scope_that_really_became_smaller_is_taken_as_it_is_after_the_ceiling(
     read.how = "a scope is gone"
     assert store.snapshot() is good
     clock[0] += anchor_mod.LAST_GOOD_SEC + 1
-    assert {n.anchor_scope for n in store.snapshot().nodes.values()} == {"orion"}
-    assert "falkor_anchor_snapshot_smaller_accepted short_read scope juniper names 0 concepts, the last good read named 3" in caplog.text
+    assert {n.anchor_scope for n in store.snapshot().nodes.values()} == {"orion", "claude"}
+    assert "falkor_anchor_snapshot_smaller_accepted short_read scope juniper holds 0 concepts, at the last good read 10" in caplog.text
+
+
+def test_one_deleted_concept_does_not_cost_the_other_scopes_their_read(caplog) -> None:
+    """Live, the scopes claude and relationship hold one concept each."""
+    read = _ShortReads(_big_graph(_thirty()))
+    store = _store_with(read)
+    store.snapshot()
+    read.how = "a scope of one is gone"
+    assert len(store.snapshot().nodes) == 40 and store.snapshot_failed_total == 0
+    store.snapshot()
+    assert caplog.text.count("smaller_accepted short_read scope claude holds 0 concepts, at the last good read 1") == 1
+
+
+@live
+def test_falkor_sees_a_big_scope_lose_most_of_its_concepts() -> None:
+    from orion.graph.falkor_client import RedisGraphQueryClient
+
+    graph_name, drop = _graph_of([_concept(f"b{i:03d}", "orion") for i in range(300)])
+    try:
+        store, client = _anchor_store(graph_name), RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name)
+        good = store.snapshot()
+        client.graph_query("MATCH (n:SubstrateNode) WHERE n.node_id >= 'b140' DELETE n", {})
+        assert store.snapshot() is good and store.snapshot_short_total == 1    # the reads still name 128, as many as before
+    finally:
+        drop()
 
 
 @live

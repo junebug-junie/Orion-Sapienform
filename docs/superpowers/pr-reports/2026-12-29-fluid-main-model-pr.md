@@ -148,7 +148,7 @@ All stance builds of a container share one worker. Each build read all nodes of 
 ## Tests run
 
 ```text
-@@ANCHOR
+orion/substrate/tests/test_falkor_anchor_store.py   61 passed   (throwaway FalkorDB v4.24.1, the live version; review 2)
 orion/substrate/tests/test_falkor_direct.py         27 passed   (same)
 orion-hub, all                                      7,678 passed, 2 failed, 755 skipped   (main: the same 2 fail)
 orion-llm-gateway, all                              835 passed
@@ -156,7 +156,10 @@ orion-mind, all                                     1,015 passed
 orion-thought, all                                  761 passed, 36 skipped
 orion-gpu-pool, all                                 293 passed, 18 skipped
 orion-cortex-exec, all stance tests (review 1)      156 passed, 2 failed               (main: the same 2)
-orion/substrate, all (review 1)                     1,821 passed, 25 skipped
+orion/substrate, all but experiments (review 2)     1,794 passed, 68 skipped
+orion-hub, the thin-turn files (review 2)           99 passed, 1 skipped
+orion-cortex-exec, each stance file alone (review 2) all pass but 16 in 4 files        (main: the same 16)
+scripts/analysis, the parity check (review 2)       9 passed
 shared orion tests (substrate, cognition, llm, ...) 1,390 passed, 2 failed, 3 errors      (main: the same 5)
 orion-cortex-exec, the two changed test files alone 2 and 3 passed
 static gates and repo-wide pins                     pass
@@ -215,6 +218,7 @@ No service was built, deployed or restarted.
 - Finding: Hub's README, settings and `.env_example` gave an old reason for the switches being off, and no doc said that a thought of Prime's that ran into her turn is thrown away.
   - Fix: corrected.
 
+- Findings of the last review (round 2), all fixed and tested: the first floor counted at most 128 concepts of a scope, so it could not see a big one shrink. One deleted concept in a scope of one would have refused the whole read. The check against a full read did not leave out the same rows as the store. The time Prime was held was wrong when the first mark was not told.
 - Finding: the gate for scripts that call a model failed on the two new test scripts.
   - Fix: both are named in `scripts/check_leased_lane_callers.py`, with the reason: they call the gateway by route.
   - Evidence: `tests/test_check_leased_lane_callers.py` passes.
@@ -255,9 +259,9 @@ It also runs from outside the container, with the code of the checkout, against 
 FALKORDB_URI=redis://127.0.0.1:6380 .venv/bin/python scripts/analysis/check_stance_read_parity.py
 ```
 
-- It must say `different: 0`. Both print a short hash of the code that reads: the two must be equal, or they are not the same code.
+- It must say `different: 0`. Both print a short hash of the five files that read, rank and show: the two must be equal, or they are not the same code.
 - The outside way needs only a read of the graph's port on athena. No access was widened for it. Whether Orion's own door reaches that port is UNVERIFIED.
-- It ran that way on 2026-12-29 21:14 UTC with this branch on the live graph: 5 of 5 rounds the same.
+- It ran that way on 2026-12-29 at 21:38 UTC with this branch on the live graph: 4 rounds the same, none different, and one not counted because the graph changed meanwhile.
 - A round in which the graph gives no concept, or the read fails, counts as different and is named `second source`.
 - To compare turns, look for `stance_shown_concepts` in the same logs. `source=graph` is normal. `source=profile` means that the concepts came from the concept-induction profiles, shown as hashes. `source=none` means that the turn got none.
 
@@ -273,8 +277,9 @@ FALKORDB_URI=redis://127.0.0.1:6380 .venv/bin/python scripts/analysis/check_stan
 
 ## Changed after Orion's review 2
 
-- **An empty or shrunken read is a failed read** (`_refuse_a_short_read`). It fails when more than 5 and more than a tenth of the named nodes do not come back or can not be read (or none at all does), when a scope names no concept or less than half of what it named at the last good read, or when Orion's own scope has none in a graph of more than 100 nodes. A new, empty graph still passes.
-  - The tests on a real FalkorDB rename a property (label, id, scope, kind) and respell the kind. The first run of them found one more fault, older than this branch: a concept without a label was read as a concept **called "None"**. It is skipped and named now.
+- **An empty or shrunken read is a failed read** (`_refuse_a_short_read`). It fails when more than 5 and more than a tenth of the named nodes do not come back or can not be read, when none of a scope's concepts does, when a scope of 10 or more holds less than half of the concepts it held at the last good read, or when Orion's own scope has none in a graph of more than 100 nodes. A new, empty graph still passes.
+  - A scope of fewer than 10 concepts that loses all of them is let through and named in the log (`falkor_anchor_snapshot_smaller_accepted`). `claude` and `relationship` hold one concept each today, and one deleted concept must not cost Orion the other scopes.
+  - The tests on a real FalkorDB rename a property (label, id, scope, kind), respell the kind and delete most of a scope. The first run of them found one more fault, older than this branch: a concept without a label was read as a concept **called "None"**. It is skipped and named now.
   - Not caught: a renamed salience or confidence. The stance keeps its concepts, but the ranking goes flat. The check against a full read does not see that either.
 - **The last good read is served for 15 minutes at most,** with its age in the log line. Reason: builds came 10.6 minutes apart at most today (median 1.6), so one failed read always finds one young enough.
   - Past that the read fails. The caller logs `unified_beliefs_for_context_failed` and builds the turn without the graph's beliefs. The second source has no file in the live container, so it gives nothing: `source=none`. No old belief is passed off as current. The prompt itself does not tell Orion that beliefs are missing, only the log does.

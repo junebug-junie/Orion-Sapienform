@@ -126,12 +126,17 @@ KINDS_CYPHER = (
 # a node deleted between two reads, or one bad row.
 MISSING_NODES = 5
 MISSING_SHARE = 0.1
-# A scope that named this many concepts at the last good read and now names less than half, or none where it had any: the graph does
-# not shrink so between two turns.
+# A scope that held this many concepts at the last good read and now holds less than half: the graph does not shrink so between two
+# turns. In a smaller scope one deleted concept can be all there was, and must not cost the other scopes their read.
 SHRINK_FROM = 10
 # No concept of Orion's own in a graph of more nodes than this is a fault, also at the first read of a process; in a smaller one it is
 # a new graph. 32,324 nodes and 13,064 of those concepts on 2026-12-29.
 NEW_GRAPH_NODES = 100
+# How many concepts each scope holds. Counted, because the reads above name 128 of a scope at most, whatever it holds.
+CONCEPT_COUNTS_CYPHER = (
+    "MATCH (n:SubstrateNode) WHERE n.anchor_scope IN $anchors AND n.payload_json IS NULL AND n.node_kind = 'concept' "
+    "RETURN n.anchor_scope AS anchor, count(n) AS concepts"
+)
 GRAPH_NODES_CYPHER = "MATCH (n) RETURN count(n) AS nodes"
 # How long the last good read may stand in for one that failed. Builds came 10.6 minutes apart at most on 2026-12-29 (median 1.6), so a
 # single failed read finds one young enough. Past it the read raises and the turn is built with no beliefs from the graph, never old ones.
@@ -193,8 +198,8 @@ class FalkorAnchorStanceStore:
 
     # -- reads ---------------------------------------------------------------
 
-    def _snapshot_object_ids(self) -> tuple[set[int], set[int], dict[str, int]]:
-        """The ids to fetch, those of them that must come back, and how many concepts were named per scope."""
+    def _snapshot_object_ids(self) -> tuple[set[int], set[int], dict[str, set[int]], dict[str, int]]:
+        """The ids to fetch, those of them that must come back, the concepts named per scope, and how many each scope holds."""
         reads: list[tuple[str, dict[str, Any]]] = []
         for anchor in sorted(self.snapshot_anchor_scopes):
             reads += [
@@ -212,31 +217,40 @@ class FalkorAnchorStanceStore:
             reads.append((OWN_WRITES_CYPHER, {"node_ids": own, "anchors": sorted(self.snapshot_anchor_scopes)}))
         # Each is a scan of about 20 ms in Falkor: side by side, not in a row.
         with ThreadPoolExecutor(max_workers=SNAPSHOT_READERS) as pool:
+            counted = pool.submit(self._query, CONCEPT_COUNTS_CYPHER, {"anchors": sorted(self.snapshot_anchor_scopes)}, ("anchor", "concepts"))
             found = [{int(row["object_id"]) for row in rows}
                      for rows in pool.map(lambda read: self._query(read[0], read[1], ("object_id",)), reads)]
-        concepts = {anchor: len(found[3 * i] | found[3 * i + 1]) for i, anchor in enumerate(sorted(self.snapshot_anchor_scopes))}
+        named = {anchor: found[3 * i] | found[3 * i + 1] for i, anchor in enumerate(sorted(self.snapshot_anchor_scopes))}
+        held = {anchor: 0 for anchor in named} | {str(row["anchor"]): int(row["concepts"]) for row in counted.result()}
         due = set().union(*(ids for at, ids in enumerate(found) if at != region_at))
-        return due | found[region_at], due, concepts
+        return due | found[region_at], due, named, held
 
-    def _refuse_a_short_read(self, due: set[int], came: set[int], concepts: dict[str, int]) -> None:
+    def _refuse_a_short_read(self, due: set[int], came: set[int], named: dict[str, set[int]], held: dict[str, int]) -> None:
         """Raise when the reads answered but can not have given a stance what it should hold: a renamed property, another spelling of
         a kind, a scope gone. Without this such a read passes as calm, blanks the stance, and is kept as the last good one."""
         missing = len(due - came)
         if missing and (missing == len(due) or missing > max(MISSING_NODES, MISSING_SHARE * len(due))):
             raise ShortSnapshotRead(f"short_read {missing} of {len(due)} named nodes did not come back or could not be read")
-        for anchor, had in (self._last_good_concepts if self._last_good is not None else {}).items():
-            now = concepts.get(anchor, 0)
-            if had and (now == 0 or (had >= SHRINK_FROM and now * 2 < had)):
-                said = f"short_read scope {anchor} names {now} concepts, the last good read named {had}"
-                if time.monotonic() - self._last_good_at <= LAST_GOOD_SEC:
-                    raise ShortSnapshotRead(said)
-                # Nothing young enough to serve instead, and the other scopes did answer: raising would take those away too. This is
-                # also how a graph that really became smaller is taken as it is.
-                logger.warning("falkor_anchor_snapshot_smaller_accepted %s", said)
-        if "orion" in concepts and not concepts["orion"]:
+        for anchor, ids in named.items():
+            if ids and not ids & came:
+                raise ShortSnapshotRead(f"short_read none of the {len(ids)} concepts named in scope {anchor} came back or could be read")
+        if "orion" in named and not named["orion"]:
             nodes = int(self._query(GRAPH_NODES_CYPHER, {}, ("nodes",))[0]["nodes"])
             if nodes > NEW_GRAPH_NODES:
                 raise ShortSnapshotRead(f"short_read no concept in scope orion, in a graph of {nodes} nodes")
+        smaller = [
+            (had, f"short_read scope {anchor} holds {held.get(anchor, 0)} concepts, at the last good read {had}")
+            for anchor, had in (self._last_good_concepts if self._last_good is not None else {}).items()
+            if had and held.get(anchor, 0) * 2 < had
+        ]
+        young = time.monotonic() - self._last_good_at <= LAST_GOOD_SEC
+        for had, said in smaller:
+            if had >= SHRINK_FROM and young:
+                raise ShortSnapshotRead(said)
+        # A small scope, or nothing young enough to serve instead: raising would take the other scopes away too. This is also how a
+        # graph that really became smaller is taken as it is.
+        for _, said in smaller:
+            logger.warning("falkor_anchor_snapshot_smaller_accepted %s", said)
 
     def _count_unread_kinds(self) -> None:
         """Say in the log when the graph stores a kind that a stance shows and that no read here asks for (goals, drives, ...).
@@ -260,21 +274,21 @@ class FalkorAnchorStanceStore:
     def snapshot(self) -> MaterializedSubstrateGraphState:
         started = time.perf_counter()
         try:
-            wanted, due, concepts = self._snapshot_object_ids()
+            wanted, due, named, held = self._snapshot_object_ids()
             rows = self._query(
                 ANCHOR_NODES_CYPHER,
                 {"object_ids": sorted(wanted), "anchors": sorted(self.snapshot_anchor_scopes)},
                 (*NATIVE_NODE_RETURN_FIELDS, "object_id"),
             )
             state, came = self._decode_rows(rows)
-            self._refuse_a_short_read(due, came, concepts)
+            self._refuse_a_short_read(due, came, named, held)
         except Exception as exc:  # noqa: BLE001
             return self._serve_last_good(exc)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         with self._stats_lock:
             self.snapshot_calls += 1
             self.snapshot_ms_total += elapsed_ms
-        self._last_good, self._last_good_at, self._last_good_concepts = state, time.monotonic(), concepts
+        self._last_good, self._last_good_at, self._last_good_concepts = state, time.monotonic(), held
         self._count_unread_kinds()
         return state
 

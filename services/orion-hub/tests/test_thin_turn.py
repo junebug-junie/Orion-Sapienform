@@ -492,6 +492,25 @@ async def test_every_mark_is_in_the_log_with_what_it_held(stance, mind, caplog):
 
 
 @pytest.mark.asyncio
+async def test_a_first_mark_not_told_is_no_time_held_and_an_escalate_adds_its_seconds(stance, mind, monkeypatch, caplog):
+    calls = []
+
+    def first_down(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ConnectError("down")
+        return httpx.Response(200, json={"live": True})
+
+    monkeypatch.setattr(thin, "_mind_transport", lambda: httpx.MockTransport(first_down))
+    stance.thought = _thought(needs=["look"])
+    with caplog.at_level("INFO", logger=thin.logger.name):
+        await _Door().run(_turn(), _Bus())
+        await _marks_sent()
+    assert caplog.text.count("thin_turn_live_mark_not_told") == 1
+    assert f"thin_turn_live_mark_told corr={MESSAGE_ID} seconds=15.0 held_s=15.0" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_mind_that_does_not_answer_costs_the_turn_nothing(stance, mind, monkeypatch, caplog):
     def down(_request):
         raise httpx.ConnectError("down")

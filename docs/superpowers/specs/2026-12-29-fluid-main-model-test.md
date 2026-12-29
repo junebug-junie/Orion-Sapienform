@@ -233,7 +233,8 @@ the time, and a true 5% passes 81% of the time. (Exact binomial. A true 3% passe
    Prime time that the interruptions do not show:
    `docker logs --since 24h orion-athena-hub 2>&1 | grep -oE 'thin_turn_live_mark_(told|not_told) corr=[^ ]+ seconds=[0-9.]+( held_s=[0-9.]+)?'`.
    `seconds=130.0` is the start of a turn: count those for the marks per day. The second line of a turn has `seconds=0.0` (or 15.0 after an
-   escalate), and its `held_s` is how long Prime was held. Full turns mark themselves through orion-thought and are not in these lines.
+   escalate), and its `held_s` is how long Prime was held, those 15 s included. It is 0 when the start was
+   not told. If the second one is not told, the first one runs out after 130 s. Full turns mark themselves through orion-thought and are not in these lines.
    With the switches off there are none.
 5. Thin stances that ran out of time are counted too:
    `select client_meta->>'turn_depth_reason', count(*) from chat_history_log where client_meta->>'turn_depth' = 'escalate' group by 1`.

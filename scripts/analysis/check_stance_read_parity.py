@@ -45,14 +45,12 @@ def full_store(module, **kw):
 
     class Full(module.FalkorAnchorStanceStore):
         def snapshot(self):
-            nodes, after = {}, -1
+            nodes, after = {}, -1    # rows are taken and left out by the store's own rules
             while True:
                 rows = self._query(every, {"anchors": sorted(self.snapshot_anchor_scopes), "after": after},
                                    (*module.NATIVE_NODE_RETURN_FIELDS, "object_id"))
-                for row in rows:
-                    node = module.decode_node(row)
-                    if node is not None:
-                        nodes.setdefault(node.node_id, node)
+                for node_id, node in self._decode_rows(rows)[0].nodes.items():
+                    nodes.setdefault(node_id, node)    # the first pages stay first: a stance takes the oldest
                 if len(rows) < PAGE:
                     return module.MaterializedSubstrateGraphState(nodes=nodes, edges={}, node_identity_index={}, edge_identity_index={})
                 after = int(rows[-1]["object_id"])
@@ -104,8 +102,12 @@ def main() -> int:
 
     client = lambda: RedisGraphQueryClient(  # noqa: E731
         uri=os.environ["FALKORDB_URI"], graph_name=os.getenv("FALKORDB_SUBSTRATE_GRAPH") or "orion_substrate", read_only=True)
-    with open(module.__file__, "rb") as source:
-        code = hashlib.sha256(source.read()).hexdigest()[:12]
+    from orion.cognition import projection
+    from orion.substrate import falkor_codec, falkor_direct
+    from orion.substrate.relational import layer
+
+    # Every file that decides which concepts are read, how they rank and what is shown.
+    code = hashlib.sha256(b"".join(Path(m.__file__).read_bytes() for m in (module, falkor_direct, falkor_codec, layer, projection))).hexdigest()[:12]
     print("this code has the small read:", "yes" if hasattr(module, "BEST_CONCEPTS_CYPHER") else "NO, it is still the old one", " code:", code)
     count = {"same": 0, "differs": 0, "moved": 0, "fallback": 0}
     for _ in range(ROUNDS):

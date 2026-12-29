@@ -165,7 +165,12 @@ The CI job `notify-durable-messages` failed on 78ca5421f9 because its git fetch 
 For Orion's third review (the check moved into Hub, the switch, re-asking, the consent gate):
 
 ```text
-@@R3@@
+Hub, full suite: 2 failed, 7940 passed, 534 skipped (the same two as on origin/main)
+orion/curiosity memory privacy fcc sky_trail living_memory dig notify session_threads harness, and the role, registry and notify tests: 8089 passed, 10 skipped
+Ready-to-pull, read-grant and GitHub draft-gate tests: 239 passed
+Page in Firefox and WebKit (Playwright container): 12 passed
+orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
+Both SQL files applied twice on a throwaway Postgres; orion_readonly may read the two views and none of the four marks tables
 ```
 
 Read-only on the live database, 2026-12-29: of 72 finished runs that could ask, 55 were served by Qwen, 9 by Bonsai, 4 by hecate's model, and 4 records name none. Nine invented guesses matched none of 270 real chat replies. Against 14 days of every source now read, six of the nine matched nothing and three plain ones matched one text each.
@@ -288,6 +293,24 @@ Fifth review, after Orion's second round, four findings, all fixed:
 Found while building the fifth round, by running the reads against the live database: a time range written in a way Postgres refuses, a speaker name with a capital in the consults table, and a daydream table nothing has written to since November. All three would have read nothing or failed. Also fixed: a test table in orion-durable-runs without a column this change reads, which failed one CI job.
 
 Found while testing the second round: a tap within a day of a correction that had been told was held back for up to 24 hours. It is now told at the next run.
+
+Sixth review, after Orion's third round, nine findings. All fixed or, for the row count, written in the design:
+
+- Finding: a consult blanked only the sentence that matched, and Orion can read the rest, so many guesses in one text named the right one.
+  - Fix: a text that repeats what she took back is withheld whole, and Hub's own held answers count toward the daily limit.
+  - Evidence: `test_a_consult_with_many_guesses_in_it_does_not_say_which_was_right`
+- Finding: many asks at once got past the limit of 10 held answers.
+  - Fix: asks are counted and answered one at a time.
+  - Evidence: `test_many_at_once_do_not_get_past_the_limit`
+- Finding: a text too long for the limit used up the day for the others.
+  - Fix: a refused ask is not charged, and a text over 60,000 words is refused before it is sent.
+  - Evidence: `test_a_refused_text_leaves_the_day_open_for_the_others`
+- Finding: a question that came up again after Forget was stored in its new words.
+  - Fix: the row keeps no words of it.
+  - Evidence: `test_a_question_she_took_back_is_not_asked_again_and_the_run_is_not_told_why`
+- Finding: the page added Hub's own checks to the others; very short questions were marked by a single word; the draft gate passed `#71` and links; Claude Code's own hook limit could have let a slow check through.
+  - Fix: each corrected. The hook now has a limit of 180 seconds, and one text waits at most about 40 for Hub.
+  - Evidence: `between-us.test.js`, `test_mesh_edge_hook.py`, `test_orion_session_thread_hooks.py`
 
 ## Restart required
 

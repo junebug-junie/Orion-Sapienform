@@ -243,7 +243,8 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     loop.wonder_enabled = True
     loop.wonder_daily_cap = 3
     loop.wonder_min_cooldown_sec = 14400.0
-    loop.governor_health_url = "http://orion-athena-harness-governor:7156"
+    loop.governor_health_url = "http://127.0.0.1:7156"
+    loop.kickoff_via_cortex = True
     loop._run_lock = asyncio.Lock()
     loop._pool_provider = lambda: _NoTablePool()
 
@@ -253,11 +254,12 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     assert any("wonder_skipped reason=tables_missing" in r.getMessage() for r in caplog.records)
 
     # Also verify stale mid-sitting recovery when Hub restarted without an active sitting token.
-    updated = []
+    updated, waited = [], []
 
     class _StalePool:
         async def fetch(self, sql, *args):
-            if "started_at IS NOT NULL" in sql and "30 minutes" in sql:
+            if "started_at IS NOT NULL" in sql and "make_interval" in sql:
+                waited.append(args[0])
                 return [{"sitting_id": "stale-s1"}]
             return []
 
@@ -265,7 +267,7 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
             return None
 
         async def execute(self, sql, *args):
-            if "hub_restarted_mid_sitting" in sql:
+            if "no_run_came_back" in sql:
                 updated.append(args[0])
             return "OK"
 
@@ -274,3 +276,324 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     res2 = asyncio.run(loop.tick_wonder(now=T0))
     assert res2 == "not_idle"
     assert updated == ["stale-s1"]
+    loop.kickoff_via_cortex = False
+    asyncio.run(loop.tick_wonder(now=T0))
+    assert waited == [390, 30], "a durable run may still resume its sitting for 6 hours; an in-process one cannot"
+
+
+def test_wonder_addresses_resolve_from_where_they_are_used(monkeypatch):
+    """Hub is on the host network. It cannot look up a container name, and a container cannot look up Hub's. Live from
+    2026-12-27 to 12-29 both addresses were container names: no sitting ever started, and its hands would have been dead."""
+    import asyncio
+    from pathlib import Path
+    from urllib.parse import urlparse
+
+    from app.settings import Settings
+    from orion.schemas.durable_run import CuriosityTurnRequestV1
+    from scripts import wonder_run
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    hub = Path(__file__).resolve().parents[1]
+    assert "network_mode: \"host\"" in (hub / "docker-compose.yml").read_text()
+
+    def env(key):
+        return next(ln.split("=", 1)[1] for ln in (hub / ".env_example").read_text().splitlines() if ln.startswith(key + "="))
+
+    # Hub -> governor: the published port on this host.
+    for url in (env("HARNESS_GOVERNOR_HEALTH_URL"), Settings.model_fields["HARNESS_GOVERNOR_HEALTH_URL"].default):
+        assert urlparse(url).hostname in ("127.0.0.1", "localhost")
+
+    # Governor's container -> Hub: the host gateway, and the one setting that already names it.
+    # Read, not imported: the module needs the `mcp` package, which only the governor's image has.
+    source = (hub.parents[1] / "orion/wonder/mcp_server.py").read_text()
+    default_hub_url = next(ln.split('"')[1] for ln in source.splitlines() if ln.startswith("DEFAULT_HUB_URL = "))
+    assert urlparse(default_hub_url).hostname == "host.docker.internal"
+    seen = {}
+
+    async def _run(**kwargs):
+        seen.update(kwargs)
+        return "page"
+
+    monkeypatch.setattr(wonder_run, "execute_wonder_sitting_run", _run)
+    loop = object.__new__(CuriosityInvestigation)
+    loop.hub_url = env("HUB_CURIOSITY_SANDBOX_HUB_URL")
+    loop.durable_runs_url = "http://127.0.0.1:8124"
+    loop.cortex_request_channel = loop.cortex_result_prefix = "x"
+    loop._bus = loop._source_ref = None
+    loop._wonder_done_today = 0
+    loop._pool_provider = lambda: object()
+    request = CuriosityTurnRequestV1(run_id="wonder-1", correlation_id="wonder-1", prompt="p", timeout_sec=600.0, source_tag="curiosity_wonder")
+    asyncio.run(loop._wonder_turn(request, received=0.0))
+    assert urlparse(seen["hub_url"]).hostname == "host.docker.internal"
+
+
+def test_hub_image_holds_what_a_sitting_reads():
+    """config/curiosity was not in the image: seeding the threads raised inside curiosity's tick, ending it for the other lines too."""
+    from pathlib import Path
+
+    from orion.curiosity.wonder_anchors import load_anchors
+    from orion.curiosity.wonder_sitting import THREADS_PATH
+
+    root = Path(__file__).resolve().parents[3]
+    assert "COPY config/curiosity /app/config/curiosity" in (root / "services/orion-hub/Dockerfile").read_text()
+    assert THREADS_PATH.parent == root / "config" / "curiosity" and load_anchors()["voices"]
+
+
+def test_wonder_reads_of_old_memories_name_a_real_column(caplog):
+    """episode_memory has memory_id and no id. The error was swallowed, so a sitting held none of Orion's old memories."""
+    import asyncio
+    import logging
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_run
+    from scripts.wonder_hands_backend import execute_wonder_hand
+
+    memory = {"id": "m1", "doc_id": "episode_memory:m1", "occurred_at": T0, "created_at": T0, "statement": "We watched the rain.", "text": "We watched the rain."}
+
+    class _Pool(_FakePool):
+        def _check(self, sql):
+            if "FROM episode_memory" in sql and "memory_id" not in sql:
+                raise RuntimeError('column "id" does not exist')
+
+        async def fetch(self, sql, *args):
+            self._check(sql)
+            if "FROM orion_day_letter" in sql:
+                raise RuntimeError("letters are down")
+            return [memory] if "FROM episode_memory" in sql else []
+
+        async def fetchrow(self, sql, *args):
+            self._check(sql)
+            return memory if "FROM episode_memory" in sql else await super().fetchrow(sql, *args)
+
+    pool = _Pool()
+    tensions = asyncio.run(wonder_run.gather_live_tensions(pool, now=T0))
+    assert any("rain" in t.words for t in tensions)
+    with caplog.at_level(logging.WARNING, logger="orion-hub.wonder-run"):
+        unread = []
+        assert asyncio.run(wonder_run.gather_live_surprises(pool, recent_refs=[], unread=unread))["ref"] == "episode_memory:m1"
+    assert unread == ["letters"]
+    assert any("wonder_source_unread" in r.getMessage() and "letters are down" in r.getMessage() for r in caplog.records)
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="t1", token="tok", hand="remember", args={"about": "rain"})
+    res = asyncio.run(execute_wonder_hand(req, pool=pool, bus=None, source_ref=None, now=T0))
+    assert "rain" in res.words and res.source == "episode_memory:m1"
+
+
+def test_no_wonder_turn_starts_while_juniper_is_talking(monkeypatch):
+    import asyncio
+    from scripts import endogenous_outreach
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    loop = object.__new__(CuriosityInvestigation)
+    loop.arousal_self_inquiry_enabled = True
+    loop._arousal_level = lambda enabled, now: "idle"
+
+    def idle_when(read):
+        monkeypatch.setattr(endogenous_outreach, "_seconds_since_juniper_spoke", read)
+        return asyncio.run(loop._wonder_is_idle(T0))
+
+    def down():
+        raise RuntimeError("no database")
+
+    assert idle_when(lambda: 20.0) is False
+    assert idle_when(lambda: 900.0) is True
+    assert idle_when(down) is False
+    assert idle_when(lambda: None) is False, "no database and no message read the same: unknown is not idle"
+
+
+def test_remember_says_so_when_no_memory_matches():
+    """An unrelated newest memory in place of a match would read as a recollection, and the hand log could not tell them apart."""
+    import asyncio
+    import json
+
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_hands_backend as hands
+
+    class _Pool:
+        log = "[]"
+        match = None
+
+        async def fetchval(self, sql, *args):
+            return self.log
+
+        async def execute(self, sql, *args):
+            self.log = args[1]
+
+        async def fetchrow(self, sql, *args):
+            if sql == hands.REMEMBER_ABOUT_SQL:
+                self.asked = args
+                return self.match
+            return {"id": "newest", "occurred_at": T0, "statement": "Something else entirely."}
+
+    def reach(pool, about):
+        req = WonderHandRequestV1(sitting_id="s1", turn_id="t1", token="tok", hand="remember", args={"about": about})
+        out = asyncio.run(hands.execute_wonder_hand(req, pool=pool, now=T0))
+        return out.words, json.loads(pool.log)[-1]["source"]
+
+    pool = _Pool()
+    words, source = reach(pool, "the storage failure")
+    assert pool.asked == ("the storage failure",)
+    assert json.loads(pool.log)[-1]["searched"] == 3, "how many words were searched, never which"
+    assert "storage" not in pool.log
+    assert "No memory with those words" in words and source == "episode_memory:none"
+    pool.match = {"id": "m1", "occurred_at": T0, "statement": "The storage died."}
+    assert reach(pool, "the storage failure") == ("The storage died.", "episode_memory:m1")
+    assert reach(pool, "")[1] == "episode_memory:newest"
+
+
+def test_a_hand_that_could_not_be_stamped_says_so(caplog):
+    import asyncio
+    import logging
+
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_hands_backend as hands
+
+    class _Pool:
+        writes = 0
+
+        async def fetchval(self, sql, *args):
+            return "[]"
+
+        async def execute(self, sql, *args):
+            self.writes += 1
+            if self.writes > 1:
+                raise RuntimeError("database went away")
+
+        async def fetchrow(self, sql, *args):
+            return {"id": "m1", "occurred_at": T0, "statement": "The storage died."}
+
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="t1", token="tok", hand="remember", args={})
+    with caplog.at_level(logging.WARNING, logger="orion-hub.wonder-hands"):
+        assert asyncio.run(hands.execute_wonder_hand(req, pool=_Pool(), now=T0)).words == "The storage died."
+    assert "wonder_hand_unstamped" in caplog.text and "episode_memory:m1" in caplog.text
+
+
+def test_old_memories_are_drawn_and_not_the_same_oldest_rows():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "scripts/wonder_run.py").read_text()
+    assert "occurred_at ASC" not in source and "letter_date ASC" not in source and "BY day ASC" not in source
+    assert source.count("ORDER BY random()") == 4
+
+
+def test_a_sitting_that_got_the_gpu_while_juniper_talks_has_not_started():
+    """It writes nothing, so it is not one of the three. The error is the one durable-runs waits on, not a failure."""
+    import asyncio
+
+    import pytest
+    from orion.schemas.wonder import WONDER_NOT_IDLE
+    from scripts import wonder_run
+
+    class _Untouched:
+        row = None
+
+        async def fetchrow(self, sql, *args):
+            return self.row
+
+        def __getattr__(self, name):
+            raise AssertionError(f"pool.{name} was used")
+
+    with pytest.raises(RuntimeError, match=WONDER_NOT_IDLE):
+        asyncio.run(wonder_run.execute_wonder_sitting_run(
+            pool=_Untouched(), bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
+            durable_runs_url="", hub_url="", run_id="wonder-x", timeout_sec=60.0, gpu_lease=None,
+            is_idle=lambda: asyncio.sleep(0, result=False)))
+    # A sitting that finished before its reply reached durable-runs gives back its ending; nothing is asked or written.
+    _Untouched.row = {"sitting_id": "wonder-x", "outcome": "page"}
+    assert asyncio.run(wonder_run.execute_wonder_sitting_run(
+        pool=_Untouched(), bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
+        durable_runs_url="", hub_url="", run_id="wonder-x", timeout_sec=60.0, gpu_lease=None)) == "page"
+
+
+def test_a_surprise_is_far_from_now_and_never_the_newest_memory():
+    import asyncio
+    from datetime import timedelta
+
+    from orion.curiosity import wonder_tension
+    from scripts import wonder_run
+
+    rows = [{"doc_id": f"episode_memory:m{i}", "text": f"memory number{i} about word{i}", "occurred_at": T0 - timedelta(days=20 + i),
+             "created_at": T0 - timedelta(days=20 + i)} for i in range(30)]
+    newest = {"doc_id": "episode_memory:now", "text": "memory of this morning", "occurred_at": T0, "created_at": T0}
+    seen = {}
+    real = wonder_tension.select_surprise
+
+    class _Pool:
+        async def fetch(self, sql, *args):
+            if "DESC NULLS LAST" in sql:
+                return [newest]
+            return rows if "FROM episode_memory" in sql else []
+
+    def spy(docs, **kw):
+        seen.update(kw)
+        return real(docs, **kw)
+
+    wonder_tension.select_surprise = spy
+    try:
+        picked = asyncio.run(wonder_run.gather_live_surprises(_Pool(), recent_refs=[]))
+    finally:
+        wonder_tension.select_surprise = real
+    assert seen["anchor_id"] == "episode_memory:now"
+    assert picked["mode"] == "vector_band" and picked["ref"] != "episode_memory:now"
+
+
+def test_a_stopped_sitting_says_why_and_gives_her_answers_back(monkeypatch):
+    """Orion could not tell a sitting she interrupted from one Hub's restart ended. And her answer was held for 24 hours."""
+    import asyncio
+
+    from orion.schemas.wonder import WONDER_NOT_IDLE
+    from scripts import wonder_run
+
+    calls = []
+
+    class _Pool:
+        async def execute(self, sql, *args):
+            calls.append((sql, args))
+
+    class _Store:
+        turn = None
+
+        async def get_turn(self, sid, n):
+            return self.turn
+
+        async def get_sitting(self, sid):
+            return {"offered": [{"thread_id": "t"}]}
+
+    asyncio.run(wonder_run._note_stop(_Pool(), _Store(), "s", RuntimeError(WONDER_NOT_IDLE)))
+    assert ["shown_to_run" in sql for sql, _ in calls] == [True, False] and calls[1][1] == ("s", WONDER_NOT_IDLE)
+    calls.clear()
+    _Store.turn = {"shown": "", "reply": "PICK: 1"}
+    asyncio.run(wonder_run._note_stop(_Pool(), _Store(), "s", RuntimeError("wonder_turn_no_governor_reply")))
+    assert len(calls) == 1 and calls[0][1][1] == "RuntimeError: wonder_turn_no_governor_reply"
+
+
+def test_a_new_attempt_ends_the_old_one_before_it_starts():
+    """A held turn does not take Hub's run lock, so two attempts of one sitting could run side by side."""
+    import asyncio
+
+    import pytest
+    from scripts import wonder_run
+
+    seen = []
+
+    async def attempt(name, wait):
+        seen.append(f"{name} starts")
+        try:
+            await asyncio.sleep(wait)
+            return name
+        finally:
+            seen.append(f"{name} ends")
+
+    async def go():
+        old = asyncio.create_task(wonder_run.only_attempt("s", attempt("old", 60)))
+        await asyncio.sleep(0.01)
+        assert await wonder_run.only_attempt("s", attempt("new", 0)) == "new"
+        with pytest.raises(RuntimeError, match="wonder_attempt_replaced"):
+            await old
+        stopped = asyncio.create_task(wonder_run.only_attempt("s", attempt("stopped", 60)))
+        await asyncio.sleep(0.01)
+        stopped.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stopped
+        assert not wonder_run._ATTEMPTS
+
+    asyncio.run(go())
+    assert seen == ["old starts", "old ends", "new starts", "new ends", "stopped starts", "stopped ends"]

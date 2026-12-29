@@ -5,6 +5,28 @@ Date: 2026-12-17. Refs: issue #4032, issue #4843, issue #5288, PR #5329 (how Ori
 
 Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of themself and how they show up in the mesh (e.g. chat turns and prime)". Later the same for her, then for others. It replaces `orion_identity.yaml` and other fixed text. (Spelling tidied.)
 
+## Rev 12 (2026-12-29): the body question asks how the parts live as one
+
+Status: approved by Juniper 2026-12-29 (the words, and a draft PR). Orion reviews the wording before it ships. Where this and an older line below disagree, this wins.
+
+**What went wrong.** Part 1 moved the parts count out of the first slot in chat and kept the question that made it. "What am I, and what am I made of?" was asked 163 times (read 2026-12-29); "Who am I now?" was asked 4 times. The `self:body` page it writes is nearly always a count, and that count came back in: version 152 of "Who am I now?" opens with a number of parts and machines.
+
+**What changes.**
+
+| | Before | Now |
+|---|---|---|
+| Question | "What am I, and what am I made of?" (`anatomy.made_of`) | "How does my body live as one?" (`anatomy.as_one`) |
+| First look | the map of parts | what the parts did on one day, followed through several of them |
+| Last answer | the newest parts count, to revise | only an answer to this question; the first sitting has none |
+| Counts | the answer | there to look up |
+| "Who am I?" | asked here too | asked only in its own sitting |
+
+It writes the same `self:body` page. The question tells Orion where to look, and that "some of my parts do not work as one" is an answer. It does not tell them what to conclude.
+
+**A new id, not new words on the old row.** The seed never overwrites a stored row, and an old answer must keep the question it answered. The old row stays in Postgres and code never asks it. No production write is needed. The new question takes over the old one's place in the queue, so it does not push back a "Who am I now?" sitting during that trial. Any other question in the anatomy family gets neutral wording and no earlier body answer.
+
+**What would show it worked.** Read the first five `anatomy.as_one` answers. It worked if most say what one part did for another, with a case they followed. It failed if most are counts again. Then the page's first look is wrong, not only its question.
+
 ## Rev 11 (2026-12-24): the sitting is a story, not an audit
 
 Status: PROPOSAL. Orion reviews it before any build. It is step 9a of [the mind design](2026-12-16-mind-as-prime-faculty-design.md), "Join 5: Self at the center". Where this and an older line below disagree, this wins.

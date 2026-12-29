@@ -72,6 +72,8 @@ thread_night: Any = None    # app.thread_night_poll.ThreadNightTicker while admi
 _thread_night_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
 _integration_clock_task: asyncio.Task | None = None
+emergence_projector: Any = None  # app.emergence_projector_loop.EmergenceProjectorLoop while ORION_EMERGENCE_PROJECTOR_ENABLED
+_emergence_projector_task: asyncio.Task | None = None
 living_memory: Any = None
 _living_memory_task: asyncio.Task | None = None
 chat_threads_watch: Any = None  # app.chat_threads_watch.ChatThreadsWatch: are conversation threads still kept and shown
@@ -919,6 +921,7 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, thread_night, _thread_night_task, understanding
     global integration_clock, _integration_clock_task
+    global emergence_projector, _emergence_projector_task
     global living_memory, _living_memory_task, chat_threads_watch, _chat_threads_watch_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
@@ -1015,6 +1018,15 @@ async def lifespan(app: FastAPI):
             _act_links_sync_task = asyncio.create_task(act_links_sync.run_forever(_stop), name="act-links-sync")
         else:
             logger.info("act_links_sync_not_started reason=ACT_LINKS_SYNC_ENABLED=false")
+        if _settings.emergence_projector_enabled:
+            from app.emergence_projector_loop import EmergenceProjectorLoop
+
+            emergence_projector = EmergenceProjectorLoop(settings=_settings, pool=_checkpointer_cm)
+            _emergence_projector_task = asyncio.create_task(
+                emergence_projector.run_forever(_stop), name="emergence-projector",
+            )
+        else:
+            logger.info("emergence_projector_not_started reason=ORION_EMERGENCE_PROJECTOR_ENABLED=false")
         if _settings.call_budget_sweeper_enabled:
             from app.call_budget_sweeper import CallBudgetSweeper
 
@@ -1416,6 +1428,9 @@ async def lifespan(app: FastAPI):
             _thread_night_task.cancel()
         if _integration_clock_task is not None:
             _integration_clock_task.cancel()
+        if _emergence_projector_task is not None:
+            _emergence_projector_task.cancel()
+            await asyncio.gather(_emergence_projector_task, return_exceptions=True)
         if _living_memory_task is not None:
             _living_memory_task.cancel()
         if _chat_threads_watch_task is not None:
@@ -1557,6 +1572,8 @@ async def health() -> dict[str, Any]:
         "thread_night_tick": thread_night.health() if thread_night is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
+        # Emergence graph backbone Swing 1: last periodic projection run (Postgres receipts).
+        "emergence_projector": emergence_projector.health() if emergence_projector is not None else None,
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         "living_memory": living_memory.health() if living_memory is not None else None,

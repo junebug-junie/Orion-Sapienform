@@ -889,6 +889,16 @@
           "keywords": ["wonder", "wondering", "pages", "threads", "withdraw", "close"],
           "covers": {"dig": ["wonder"]},
           "source": "orion/dig/wonder.py; orion/dig/__main__.py:cmd_wonder"
+        },
+        {
+          "id": "body-answers",
+          "title": "How your body lives as one",
+          "description": "Orion lists their answers to \"How does my body live as one?\" and opens one beside what that sitting really looked up. It says when the first five are there to read together.",
+          "message": "What have you answered about how your body lives as one? Please show me your answers so far, and what you looked up for each.",
+          "hint": "(dig: `python -P -m orion.dig body-answers`)",
+          "keywords": ["body", "whole", "as one", "answers", "first five"],
+          "covers": {"dig": ["body-answers"]},
+          "source": "orion/dig/body_answers.py; orion/dig/__main__.py:cmd_body_answers"
         }
       ]
     },

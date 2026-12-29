@@ -401,7 +401,7 @@ tr:last-child td { border-bottom: none; }
       Three kinds of sitting run under one lock, each with its own daily cap.
       <b>World question</b>: tests a belief about the world or the substrate in up to five hops.
       <b>Self question</b>: the same shape, aimed at a standing "what am I" question.
-      <b>Self-sense check</b>: five fixed questions, scored; no investigation.
+      <b>Self-sense check</b>: the fixed questions, scored; no investigation.
       Counts come from the same Redis keys the loop reads.
     </p>
     <div class="tiles" id="tiles"></div>
@@ -1003,7 +1003,7 @@ function renderStory(d) {
   const selfSenseEmpty = run.self_sense && run.self_sense.questions_recorded > run.self_sense.questions_answered
     ? ` (${run.self_sense.questions_recorded - run.self_sense.questions_answered} empty)` : "";
   const selfSense = run.self_sense
-    ? `<div class="dim" style="font-size:12px;margin-top:8px">${run.self_sense.questions_scored} of ${run.self_sense.questions_expected} questions scored${selfSenseEmpty}` +
+    ? `<div class="dim" style="font-size:12px;margin-top:8px">${run.self_sense.questions_expected == null ? `${run.self_sense.questions_scored} questions scored (how many were asked is unknown)` : `${run.self_sense.questions_scored} of ${run.self_sense.questions_expected} questions scored`}${selfSenseEmpty}` +
       `${run.self_sense.self_definition_version ? ` · against self-definition v${run.self_sense.self_definition_version}` : ""}</div>`
     : (run.line === "self_sense_eval" ? `<p class="none">No scores were recorded for this check.</p>` : "");
 

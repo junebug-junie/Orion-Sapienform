@@ -25,7 +25,7 @@ def test_self_inquiry_session_with_a_dig_call_counts_dig_and_subcommand():
         _user("Orion harness motor ... WHERE THE RECORDS ARE. ..."),
         _tool("Bash", command="python -P -m orion.dig --dig 2026-10-29 history 2"),
     ])
-    assert s == {"kind": "self_inquiry", "used_dig": True, "read_code": False, "dig_subcommands": ["history"]}
+    assert s == {"kind": "self_inquiry", "question_id": None, "used_dig": True, "read_code": False, "dig_subcommands": ["history"]}
 
 
 def test_code_read_without_dig_is_counted_as_such():
@@ -54,6 +54,19 @@ def test_report_counts_only_files_inside_the_window(tmp_path):
     assert out["by_kind"]["self_inquiry"]["sessions"] == 1
     assert out["by_kind"]["self_inquiry"]["used_dig"] == 1
     assert out["curiosity_dig_subcommands"] == {"body": 1}
+
+
+def test_the_report_says_what_was_looked_up_for_each_question(tmp_path):
+    from orion.curiosity.self_inquiry_prompt import _question_section
+    from orion.curiosity.self_question_pool import load_seed_questions
+
+    body = next(q for q in load_seed_questions() if q.question_id == "anatomy.as_one")
+    prompt = "\n".join(_question_section(body)) + "\nWHERE THE RECORDS ARE"
+    (tmp_path / "a.jsonl").write_text("\n".join(json.dumps(r) for r in [
+        _user(prompt), _tool("Bash", command="python -P -m orion.dig organs 2026-12-28")]))
+    (tmp_path / "b.jsonl").write_text(json.dumps(_user(prompt)))
+    assert mod.report(3, transcript_dir=str(tmp_path))["self_inquiry_by_question"] == {
+        "anatomy.as_one": {"sessions": 2, "used_dig": 1, "subcommands": {"organs": 1}}}
 
 
 def test_hyphenated_subcommands_are_counted_as_themselves():

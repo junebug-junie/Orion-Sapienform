@@ -447,7 +447,7 @@ async def test_when_a_sitting_may_be_held() -> None:
     from orion.curiosity.self_question_pool import SelfQuestion
 
     sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
-    other = SelfQuestion("anatomy.made_of", "Parts?", "anatomy", True, "juniper", "open", 0, None, words_by="juniper")
+    other = SelfQuestion("anatomy.as_one", "Parts?", "anatomy", True, "juniper", "open", 0, None, words_by="juniper")
     async with _database() as db:
         loop = _loop(db)
 

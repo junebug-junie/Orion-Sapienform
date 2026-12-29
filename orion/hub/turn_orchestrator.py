@@ -57,6 +57,7 @@ from orion.schemas.harness_finalize import (
     HarnessRunV1,
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
+from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
     PreTurnAppraisalOptionsV1,
     PreTurnAppraisalRequestV1,
@@ -622,6 +623,7 @@ def _success_frames(
     fcc_model_label: str | None = None,
     mode_tag: str = "orion",
     retain_fetch_text: bool = False,
+    prompt_felt_lane: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     frames: list[dict[str, Any]] = []
     if run.substrate_appraisal is not None:
@@ -703,8 +705,25 @@ def _success_frames(
         final_frame["recall_debug"] = run.recall_debug
     if run.memory_digest:
         final_frame["memory_digest"] = run.memory_digest
+    if prompt_felt_lane is not None:
+        final_frame["prompt_felt_lane"] = prompt_felt_lane
     frames.append(final_frame)
     return frames
+
+
+def _prompt_felt_lane(session_id: str | None, prompt: str) -> list[str] | None:
+    """The felt-lane records a self-sense turn's own prompt already names, so the eval row can tell
+    a looked-up name from an echo (PR #6023, Orion's review 2). None for any other turn, and when
+    the prompt could not be built or the scorer could not be loaded: nobody looked. Never raises."""
+    if session_id != SELF_SENSE_SESSION_ID or not prompt:
+        return None
+    try:
+        from orion.evals.self_sense import felt_lane_records
+
+        return list(felt_lane_records(prompt))
+    except Exception:  # noqa: BLE001 -- a note on an eval row never costs the turn
+        logger.warning("prompt_felt_lane_unread", exc_info=True)
+        return None
 
 
 async def _run_pre_turn_appraisal(
@@ -2133,6 +2152,7 @@ async def _execute_unified_turn_body(
     )
     if cockpit_run_holder is not None:
         cockpit_run_holder["motor_boot_recorded"] = True
+    prompt_felt_lane = _prompt_felt_lane(session_id, motor_boot_prompt)
     # Hub's "what is running right now" surface (orion/hub/runtime_activity.py):
     # the turn is *queued* on its governor lane from here until the first
     # harness step arrives, and finished when this RPC returns or is torn
@@ -2284,6 +2304,7 @@ async def _execute_unified_turn_body(
                 fcc_model_label=resolved_model_label,
                 mode_tag=mode_tag,
                 retain_fetch_text=reading_only,
+                prompt_felt_lane=prompt_felt_lane,
             ), client_meta),
         ], staged_attachments if staging_attempted else None), shown_pictures),
             run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
@@ -2321,6 +2342,7 @@ async def _execute_unified_turn_body(
         fcc_model_label=resolved_model_label,
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
+        prompt_felt_lane=prompt_felt_lane,
     ), client_meta), staged_attachments if staging_attempted else None), shown_pictures),
         run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
 

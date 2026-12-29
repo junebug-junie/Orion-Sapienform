@@ -283,8 +283,8 @@ def test_parked_row_is_excluded_from_pick_after_operator_park() -> None:
                 "last_asked_at": None,
             },
             {
-                "question_id": "anatomy.made_of",
-                "text": "What am I made of?",
+                "question_id": "anatomy.as_one",
+                "text": "How does my body live as one?",
                 "family": "anatomy",
                 "pinned": True,
                 "minted_by": "juniper",
@@ -297,7 +297,7 @@ def test_parked_row_is_excluded_from_pick_after_operator_park() -> None:
     assert asyncio.run(_park_question(conn, "lived.who_matters"))
     pool = merge_seed_with_rows([], list(conn.questions.values()))
     picked = pick_question(pool=pool, recent_families=[], now=datetime(2026, 9, 18, tzinfo=timezone.utc))
-    assert picked.question_id == "anatomy.made_of"
+    assert picked.question_id == "anatomy.as_one"
 
 
 def test_remint_upsert_preserves_parked_status_and_pick_excludes() -> None:
@@ -315,8 +315,8 @@ def test_remint_upsert_preserves_parked_status_and_pick_excludes() -> None:
                 "last_asked_at": datetime(2026, 9, 10, tzinfo=timezone.utc),
             },
             {
-                "question_id": "anatomy.made_of",
-                "text": "What am I made of?",
+                "question_id": "anatomy.as_one",
+                "text": "How does my body live as one?",
                 "family": "anatomy",
                 "pinned": True,
                 "minted_by": "juniper",
@@ -351,7 +351,7 @@ def test_remint_upsert_preserves_parked_status_and_pick_excludes() -> None:
         recent_families=[],
         now=datetime(2026, 9, 18, tzinfo=timezone.utc),
     )
-    assert picked.question_id == "anatomy.made_of"
+    assert picked.question_id == "anatomy.as_one"
 
 
 def test_merge_includes_orion_minted_rows_not_in_seed() -> None:

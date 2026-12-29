@@ -54,11 +54,7 @@ CREATE INDEX IF NOT EXISTS idx_emergence_sighting_invariant_seen ON public.emerg
 CREATE INDEX IF NOT EXISTS idx_emergence_sighting_domain_seen ON public.emergence_sighting (domain_kind, last_seen_at DESC);
 CREATE INDEX IF NOT EXISTS idx_emergence_sighting_seed ON public.emergence_sighting (seed_ref);
 
--- Explicit closed-door enforcement: orion_readonly stays closed on both tables.
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly') THEN
-        REVOKE ALL ON public.emergence_projector_run, public.emergence_sighting FROM orion_readonly;
-    END IF;
-END
-$$;
+COMMENT ON TABLE public.emergence_projector_run IS
+    'Emergence graph Swing 1 projector run receipts. NOT granted to orion_readonly — stays closed (locked door).';
+COMMENT ON TABLE public.emergence_sighting IS
+    'Emergence graph Swing 1 structural invariant sightings. NOT granted to orion_readonly — stays closed (locked door).';

@@ -22,7 +22,7 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 - Anyone with host read access can run `python -P -m orion.emergence.replay --days 30` to build a 30-day read-only designed-vs-observed graph across Orion's surfaces in ~3.5 seconds and inspect six structural invariants (`topology_divergence`, `cross_surface_bridge`, `unprompted_drilldown`, `diachronic_reach`, `self_modeling_cycle`, and `counter_envelope_motif`), each reporting both the deterministic scaffolding account and the observed surplus.
 - After migration and deploy, `orion-durable-runs` periodically projects the rolling 30-day window into an isolated FalkorDB graph (`orion_emergence`) and writes canonical receipts into `public.emergence_projector_run` and `public.emergence_sighting` (exposing the latest tick under `GET /health` → `emergence_projector`).
 - The Sentience Striving Program manifest (`orion/sentience_striving_program/instruments.yaml`) now tracks `emergence_graph_backbone` under Outcome O3.
-- Both new Postgres tables are explicitly revoked from `orion_readonly` and registered in `orion/blind_registry.py` (`emergence_locked_door`), keeping the door locked until Swing 2.
+- Both new Postgres tables have no `orion_readonly` grant, carry `COMMENT ON TABLE` closed-door notices, and are registered in `orion/blind_registry.py` (`emergence_locked_door`), keeping the door locked until Swing 2.
 
 ## What this does not do
 

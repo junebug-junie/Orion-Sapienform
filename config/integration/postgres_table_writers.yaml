@@ -517,6 +517,10 @@ services:
       - service: orion-memory-consolidation
         privileges: [INSERT, UPDATE, SELECT]
         ref: orion/memory/episode/confirmation.py
+      - service: orion-hub
+        # Her answer to one of Orion's own question cards, written where she answers it: no distiller sees a card.
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/memory/episode/card_answer.py
     - name: public.episode_memory_event
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/store.py
@@ -525,6 +529,10 @@ services:
       - service: orion-memory-consolidation
         privileges: [INSERT, SELECT]
         ref: orion/memory/episode/confirmation.py
+      - service: orion-hub
+        # Her answer to one of Orion's own question cards, written where she answers it: no distiller sees a card.
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/episode/card_answer.py
     - name: public.episode_memory_evidence
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/store.py
@@ -533,6 +541,10 @@ services:
       - service: orion-memory-consolidation
         privileges: [INSERT, SELECT]
         ref: orion/memory/episode/confirmation.py
+      - service: orion-hub
+        # Her answer to one of Orion's own question cards, written where she answers it: no distiller sees a card.
+        privileges: [INSERT, DELETE, SELECT]
+        ref: orion/memory/episode/card_answer.py
     - name: public.episode_memory_referent
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/episode/store.py

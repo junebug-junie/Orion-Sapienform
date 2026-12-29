@@ -197,6 +197,21 @@ async def take_answers(pool: Any, *, run_id: str) -> List[Dict[str, Any]]:
     return sorted(rows, key=lambda r: r["created_at"])
 
 
+async def remember_card_answers(pool: Any) -> int:
+    """Give every answered card of either kind its memory, unless the switch is off. Called when she answers and when a run
+    starts. Never raises: her answer is on the card already, and the next call finds it again."""
+    from orion.memory.episode.card_answer import remember_answers
+    from scripts.settings import settings
+
+    if not settings.HUB_ASK_ANSWER_MEMORY_ENABLED:
+        return 0
+    try:
+        return await remember_answers(pool)
+    except Exception as exc:  # noqa: BLE001 -- an error text could quote her: the type only
+        logger.warning("juniper_card_memory_failed err=%s", type(exc).__name__)
+        return 0
+
+
 async def recent_cards(pool: Any, *, but: Sequence[str] = ()) -> List[Dict[str, Any]]:
     """Orion's own cards of the last EARLIER_DAYS, newest first, without any words. ``but``: shown in full just above."""
     return [dict(r) for r in await pool.fetch(RECENT_CARDS_SQL, ASK_KIND, NO_QUESTION, EARLIER_DAYS, list(but))]

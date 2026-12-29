@@ -2306,8 +2306,9 @@ class CuriosityInvestigation:
         if not run_id or pool is None:
             return ()
         try:
-            from scripts.curiosity_ask_juniper import runs_without_a_card, take_answers
+            from scripts.curiosity_ask_juniper import remember_card_answers, runs_without_a_card, take_answers
 
+            await remember_card_answers(pool)  # an answer whose memory was not written when she gave it
             if self.ask_juniper_enabled:
                 for missed in await runs_without_a_card(pool):
                     await self._ask_juniper(missed)

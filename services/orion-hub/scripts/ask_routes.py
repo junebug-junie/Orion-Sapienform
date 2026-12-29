@@ -78,6 +78,7 @@ from pydantic import BaseModel, Field
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity.ask_juniper import ASK_KIND
+from orion.memory.episode.card_answer import CARD_KINDS
 from orion.memory.episode.confirmation import (
     MAX_NOTE_CHARS,
     RESOLUTION_ASK_STATUS,
@@ -91,6 +92,7 @@ from orion.memory.episode.confirmation import (
 from orion.schemas.ask import OrionAskAnsweredV1
 from orion.schemas.attention_salience import AttentionLoopOutcomeV1
 from scripts import eval_label_review as elr
+from scripts.curiosity_ask_juniper import remember_card_answers
 
 try:
     from asyncpg.exceptions import (
@@ -122,6 +124,8 @@ MAX_ANSWER_CHARS = 500
 # "Orion wants to know" (scripts/curiosity_ask_juniper.py): a real answer needs room, and Orion is shown her
 # exact words, so line breaks and capitals are kept.
 CURIOSITY_QUESTION_KIND = ASK_KIND
+# Both kinds of question Orion asks her for themselves: her words are kept as typed and become a memory.
+OWN_QUESTION_KINDS = CARD_KINDS
 MAX_LONG_ANSWER_CHARS = 2000
 MAX_LIST = 50
 
@@ -167,7 +171,7 @@ ANSWER_BLOCKED_KINDS = tuple(RESOLVABLE_KINDS) + (EVAL_LABEL_REVIEW_KIND,)
 CLOSE_ASK_SQL = """
 UPDATE orion_ask
 SET status = $2, answer = $3::text, answered_at = now(),
-    answer_detail = CASE WHEN source_kind = 'curiosity_question' THEN answer_detail ELSE $7::jsonb END
+    answer_detail = CASE WHEN source_kind IN ('curiosity_question', 'wonder_question') THEN answer_detail ELSE $7::jsonb END
 WHERE ask_id = $1
   AND status = 'open'
   AND (expires_at IS NULL OR expires_at > now())
@@ -602,7 +606,7 @@ async def _close_ask(
             async with conn.transaction():
                 if exact_answer is not None and (exact_answer != answer or len(exact_answer) > MAX_ANSWER_CHARS):
                     kind = await conn.fetchval("SELECT source_kind FROM orion_ask WHERE ask_id = $1", ask_id)
-                    if kind == CURIOSITY_QUESTION_KIND:
+                    if kind in OWN_QUESTION_KINDS:
                         answer = exact_answer
                     elif answer is not None and len(answer) > MAX_ANSWER_CHARS:
                         raise HTTPException(status_code=422, detail="answer_too_long")
@@ -648,6 +652,8 @@ async def _close_ask(
 
     event = _event_from_row(row, (detail or {}).get("names"))
     published = await _publish_answered(event)
+    if new_status == "answered" and row["source_kind"] in OWN_QUESTION_KINDS:
+        await remember_card_answers(pool)  # never raises: her answer is stored, and the next pass finds it again
     logger.info(
         "ask_closed ask_id=%s status=%s source_kind=%s source_ref=%s names=%d pictures=%d dont_know=%s "
         "why_chars=%d published=%s",

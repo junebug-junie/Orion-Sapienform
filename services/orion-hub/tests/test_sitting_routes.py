@@ -922,7 +922,7 @@ def test_a_who_card_tells_orion_who_it_was_and_never_a_name_orion_may_not_read(c
 @needs_pg
 @pytest.mark.parametrize("pictures, told", [
     (("p-ana", "p-ana", "p-ana"), ("named", ["Ana"], False)),
-    (("p-bo", "p-ana", "p-bo"), ("mixed", ["Bo", "Ana"], False)),
+    (("p-bo", "p-ana", "p-ana"), ("mixed", ["Bo", "Ana"], False)),
     (("p-bo", "stranger", "p-bo"), ("mixed", ["Bo"], True)),
     (("+mail carrier", "p-ana", "p-ana"), ("mixed", ["Ana"], True)),
     (("+mail carrier", "+Mail Carrier", "+mail carrier"), ("named", ["Mail Carrier"], False)),
@@ -937,7 +937,7 @@ def test_what_a_card_answered_picture_by_picture_tells_orion(pictures, told) -> 
         await _unnamed(pool, crops=[await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(3)])
         (card,) = (await _start(client))["cards"]
         answer = _each(card, *pictures)
-        for sent in (answer["pictures"], answer["pictures"][::-1]):                       # the order of the card, not of the message
+        for sent in (answer["pictures"][::-1], answer["pictures"]):                       # the order of the card, not of the message
             assert (await _answer(client, card["check_id"], "mixed", pictures=sent)).status_code == 200
         assert await _told(pool) == ([(*told, True)] if told else [])
         if len(set(pictures)) == 1 and pictures[0] == "p-ana":                            # one answer for the whole card says the same

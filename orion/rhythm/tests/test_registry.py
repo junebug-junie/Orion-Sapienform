@@ -411,6 +411,10 @@ def test_readonly_grant_covers_measurable_sources(repo_root: Path):
     tables.discard("temporal_self_event")
     # request holds whole prompts. The column grant is the 2026-12-09 file (issue #4914).
     tables.discard("durable_admission_runs")
+    # Column by column, and only after the threads migration, in its own file (conversation threads).
+    threads = (repo_root / "scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql").read_text()
+    assert "ON public.chat_thread_night TO orion_readonly;" in threads
+    tables.discard("chat_thread_night")
     for table in sorted(tables):
         assert f"GRANT SELECT ON public.{table} TO orion_readonly;" in grant
     assert "GRANT SELECT ON public.durable_admission_runs TO orion_readonly;" not in grant

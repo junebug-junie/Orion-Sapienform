@@ -9,13 +9,15 @@ Export the rows first (one JSON object a line), then run it on that folder with 
              from body_roam_decision order by decided_at) t
   seg.jsonl: select row_to_json(t) from (select roam_id, started_at, ended_at, trace, events
              from embodied_roam_segment order by started_at) t
-  python services/orion-body-roam/evals/house_map_replay.py <folder> [runs]
+  python services/orion-body-roam/evals/house_map_replay.py <folder> [runs] [--since 2026-12-30T00:00:00+00:00]
+--since takes only roams that began after that moment: the gate reads new roams only.
 Keep the export out of the repo: "options" names things seen in a private home. Nothing here prints them.
 """
+import argparse
 import json
 import math
-import sys
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 
 import numpy as np
@@ -26,18 +28,35 @@ import numpy as np
 # picked, so they cannot count as its proof.
 K_FIXED = 64
 K_ALL = (4, 16, 64)
+# The gate, fixed on 2026-12-29 before any new roam. The gated model is "place + what the car did", because routes
+# are stored by both. It wins when its whole 97 percent range is below zero, on 12 or more new roams. It is read at
+# most three times: after 25, 90 and 180 minutes of new driving.
+GATE_MODEL, GATE_RANGE, GATE_ROAMS, GATE_MINUTES = 2, 97, 12, (25, 90, 180)
 NEW = "NEW"  # "a place not seen before": both sides may predict it, and both learn how often it happens
 # Counting = with some chance nothing changed, else any place in proportion to how often it is seen. It learns
 # that chance. A big place is seen twice in a row more often, and that alone must not look like a map.
 STAY = np.linspace(0, 0.95, 20)
-TURN_POWER = 15  # mean left minus right motor power that counts as a turn
+# Mean left minus right motor power, over the time the motors ran, that counts as a turn; and the mean forward power
+# under which the car is backing. Fixed on 2026-12-29 with the sweep printed below.
+TURN_POWER, BACK_POWER = 15, -15
+TURN_SWEEP = (5, 10, 15, 25, 40, 60, 100)
+WAYS = ("L", "S", "R")
 
 
 def ts(s):
     return datetime.fromisoformat(s).timestamp()
 
 
-def load(folder):
+def way(m, cut=TURN_POWER):
+    """What the motors were told between two looks. Samples with the motors off do not water a turn down."""
+    m = [x for x in m if x[0] or x[1]]
+    if not m:
+        return "N"
+    left, right = np.mean(m, 0)
+    return "B" if (left + right) / 2 < BACK_POWER else "L" if left - right < -cut else "R" if left - right > cut else "S"
+
+
+def load(folder, since=None):
     read = lambda f: [json.loads(line) for line in open(f"{folder}/{f}") if line.strip()]
     motion, bad, end, roams = defaultdict(list), defaultdict(list), {}, defaultdict(list)
     for g in read("seg.jsonl"):
@@ -47,6 +66,8 @@ def load(folder):
         end[r] = max(end.get(r, 0), ts(g["ended_at"]))
     for d in read("dec.jsonl"):
         roams[d["roam_id"]].append(d)
+    if since:
+        roams = {r: d for r, d in roams.items() if min(ts(x["decided_at"]) for x in d) >= ts(since)}
     steps = []
     for r in sorted(roams, key=lambda r: roams[r][0]["decided_at"]):
         looks = sorted(roams[r], key=lambda d: d["look_taken_at"] or d["decided_at"])
@@ -55,12 +76,11 @@ def load(folder):
             a, b = at[i], at[i + 1] if i + 1 < len(looks) else end.get(r, 0)
             if b <= a or not d["place_id"]:
                 continue
-            m = [x[1] - x[2] for x in motion[r] if a <= x[0] < b]
-            turn = float(np.mean(m)) if m else 0.0
+            m = [x[1:] for x in motion[r] if a <= x[0] < b]
             ahead = next((o for o in d["options"] if o["option_id"] == "ahead"), {})
             steps.append(dict(
                 roam=r, place=d["place_id"], next=looks[i + 1]["place_id"] if i + 1 < len(looks) else None,
-                did="L" if turn < -TURN_POWER else "R" if turn > TURN_POWER else "S",
+                did=way(m), motors=m,
                 trouble=any(a < t <= b for t in bad[r]), free=ahead.get("free"), seconds=b - a))
     return steps
 
@@ -96,15 +116,15 @@ def score(moves, k):
     return np.array(out, float)
 
 
-def spread(diff, roam, rng, draws=2000):
-    """Mean difference and its 90 percent range, by resampling whole roams."""
+def spread(diff, roam, rng, draws=2000, share=90):
+    """Mean difference and its range (90 percent, or share), by resampling whole roams."""
     ids = {r: i for i, r in enumerate(dict.fromkeys(roam))}
     idx = np.array([ids[r] for r in roam])
     total, n = np.bincount(idx, diff, len(ids)), np.bincount(idx, minlength=len(ids))
     pick = rng.integers(len(ids), size=(draws, len(ids)))
     size = n[pick].sum(1)
     b = total[pick].sum(1)[size > 0] / size[size > 0]
-    return diff.mean(), *np.percentile(b, [5, 95])
+    return diff.mean(), *np.percentile(b, [50 - share / 2, 50 + share / 2])
 
 
 def show(name, base, other, roam, rng):
@@ -124,6 +144,28 @@ def next_place(steps, rng):
             show(f"{name}: did it move", o[:, 1], o[:, 3 * j + 1], roam, rng)
             show(f"{name}: where to, when moved", o[moved, 2], o[moved, 3 * j + 2], roam[moved], rng)
     return moves
+
+
+def gate(steps, rng):
+    """The one number that may open the map's predictions to Kev."""
+    moves = [(s["roam"], s["place"], s["did"], s["next"]) for s in steps if s["next"]]
+    roam, minutes = [m[0] for m in moves], sum(s["seconds"] for s in steps) / 60
+    o = score(moves, K_FIXED)
+    d, lo, hi = spread(o[:, 3 * GATE_MODEL] - o[:, 0], roam, rng, 20000, GATE_RANGE)
+    enough = len(set(roam)) >= GATE_ROAMS and minutes >= GATE_MINUTES[0]
+    print(f"== the gate: place + what the car did, K={K_FIXED}: {d:+.4f} ({GATE_RANGE}% {lo:+.4f} to {hi:+.4f}), "
+          f"{len(set(roam))} roams, {minutes:.1f} min: "
+          + ("not enough driving to read it" if not enough else "WON" if hi < 0 else "not won"))
+
+
+def turn_sweep(steps, rng):
+    """Does the result hang on where a turn begins? Same steps, other cuts."""
+    print(f"== the turn cut, K={K_FIXED} (fixed at {TURN_POWER}): share of ways, and the gated model against counting")
+    for cut in TURN_SWEEP:
+        moves = [(s["roam"], s["place"], way(s["motors"], cut), s["next"]) for s in steps if s["next"]]
+        n, o = Counter(m[2] for m in moves), score(moves, K_FIXED)
+        d, lo, hi = spread(o[:, 6] - o[:, 0], [m[0] for m in moves], np.random.default_rng(0))
+        print(f"  cut {cut:>3}  " + " ".join(f"{w} {n[w]:>3}" for w in "LSRBN") + f"   {d:+.3f} ({lo:+.3f} to {hi:+.3f})")
 
 
 def trouble(steps, rng, k=K_FIXED):
@@ -171,23 +213,38 @@ def made_up_house(size, stay, rng):
     return P
 
 
-def planted(size, stay, lengths, looks, misread, real_map, rng):
+def planted(size, stay, lengths, looks, misread, real_map, rng, ways=(1, 1, 1), wrong_way=1.0):
     """A made-up drive. The car walks the house; each LOOK is taken for some other place with chance misread.
-    With real_map False there are no routes: where it goes does not depend on where it is."""
+    With real_map False there are no routes: where it goes does not depend on where it is.
+    Each neighbour of a place lies one way from it (left, straight or right). The step is filed under that way, or,
+    with chance wrong_way and on every step that goes nowhere, under a way drawn from the real shares (ways).
+    wrong_way 1: the way says nothing, which is the hardest case for a map keyed by it."""
     P = made_up_house(size, stay, rng) if real_map else None
+    share = np.array(ways, float).cumsum() / sum(ways)
+    lies = None if P is None else [{int(j): int(w) for j, w in zip(np.flatnonzero(P[i]), (np.arange(len(P)) + rng.integers(3)) % 3)}
+                                   for i in range(len(P))]
     n, cum, moves, roam = len(size), None if P is None else P.cumsum(1), [], 0
     big = size.cumsum()
     draw = lambda c: min(int(np.searchsorted(c, rng.random())), n - 1)
     while len(moves) < looks:
-        at, seen = draw(big), None
+        at, seen, did = draw(big), None, None
         for _ in range(int(rng.choice(lengths)) + 1):
             read = draw(big) if rng.random() < misread else at
             if seen is not None and len(moves) < looks:
-                moves.append((roam, seen, "S", read))
-            seen = read
+                moves.append((roam, seen, did, read))
+            seen, was = read, at
             at = draw(cum[at]) if real_map else (at if rng.random() < stay else draw(big))
+            known = real_map and at != was and rng.random() >= wrong_way
+            did = WAYS[lies[was][at] if known else min(int(np.searchsorted(share, rng.random())), 2)]
         roam += 1
     return moves
+
+
+def one_drive(job):
+    size, stay, lengths, looks, misread, real_map, ways, wrong_way, t = job
+    drive = planted(size, stay, lengths, looks, misread, real_map, np.random.default_rng([t, looks]), ways, wrong_way)
+    o, roam = score(drive, K_FIXED), [m[0] for m in drive]
+    return [spread(o[:, 3 * j] - o[:, 0], roam, np.random.default_rng(t), 2000, GATE_RANGE)[2] < 0 for j in (1, 2)]
 
 
 def power(moves, seconds, runs):
@@ -195,32 +252,45 @@ def power(moves, seconds, runs):
     size /= size.sum()
     stay = float(np.mean([m[1] == m[3] for m in moves]))
     lengths = list(Counter(m[0] for m in moves).values())
-    print(f"== could this test see a map? Share of {runs} made-up drives where the whole 90% range is below zero")
-    print(f"   {len(size)} places, the biggest {size[0]:.0%} of looks, stays put {stay:.0%}, {seconds:.1f} s a look")
-    for real_map in (True, False):
-        for misread in ((0.0, 0.1, 0.2, 0.4) if real_map else (0.0,)):
-            for looks in (len(moves), 450, 900, 1800, 3600):
-                won = Counter()
-                for t in range(runs):
-                    drive = planted(size, stay, lengths, looks, misread, real_map, np.random.default_rng([t, looks]))
-                    for k in K_ALL:
-                        o = score(drive, k)
-                        won[k] += spread(o[:, 3] - o[:, 0], [m[0] for m in drive], np.random.default_rng(t), 500)[2] < 0
-                what = f"misread {misread:.0%}" if real_map else "NO MAP (false finds)"
-                print(f"  {what:<21} {looks:>5} looks {looks * seconds / 60:>4.0f} min  " + "  ".join(f"K={k} {won[k] / runs:>4.0%}" for k in K_ALL), flush=True)
+    n = Counter(m[2] for m in moves)
+    ways = [n[w] for w in WAYS]
+    drives = [len(moves)] + [round(m * 60 / seconds) for m in (GATE_MINUTES[0], 45, *GATE_MINUTES[1:])]
+    print(f"== could the gate see a map? Share of {runs} made-up drives where the whole {GATE_RANGE}% range is below zero, K={K_FIXED}")
+    print(f"   {len(size)} places, the biggest {size[0]:.0%} of looks, stays put {stay:.0%}, {seconds:.1f} s a look, ways L/S/R {ways}")
+    print("   place = place alone; gated = place + what the car did")
+    cases = [(True, mis, wrong) for wrong in (0.25, 1.0) for mis in (0.0, 0.1, 0.2, 0.4)] + [(False, 0.0, 1.0)]
+    with ProcessPoolExecutor() as pool:
+        for real_map, misread, wrong in cases:
+            what = (f"misread {misread:.0%}, " + ("way says nothing" if wrong == 1 else f"way wrong {wrong:.0%}")
+                    if real_map else "NO MAP (false finds)")
+            line = []
+            for looks in drives:
+                won = np.mean(list(pool.map(one_drive, [(size, stay, lengths, looks, misread, real_map, ways, wrong, t)
+                                                        for t in range(runs)], chunksize=5)), 0)
+                line.append(f"{looks * seconds / 60:.0f} min {won[0]:>4.0%} / {won[1]:>4.0%}")
+            print(f"  {what:<32} " + "   ".join(line), flush=True)
 
 
 def main():
     rng = np.random.default_rng(0)
-    steps = load(sys.argv[1])
+    p = argparse.ArgumentParser()
+    p.add_argument("folder")
+    p.add_argument("runs", nargs="?", type=int, default=100)
+    p.add_argument("--since")
+    a = p.parse_args()
+    steps = load(a.folder, a.since)
+    if not any(s["next"] for s in steps):
+        raise SystemExit("no steps to score")
     sizes = Counter(s["place"] for s in steps).most_common()
     print(f"{len(steps)} steps, {len(set(s['roam'] for s in steps))} roams, {len(sizes)} places, biggest {sizes[0][1]}, "
           f"{sum(s['seconds'] for s in steps) / 60:.1f} min")
     moves = next_place(steps, rng)
+    gate(steps, rng)
+    turn_sweep(steps, rng)
     trouble(steps, rng)
     routes = Counter((m[1], m[3]) for m in moves if m[1] != m[3])
     print(f"routes {len(routes)}, driven twice or more {sum(v > 1 for v in routes.values())}")
-    power(moves, float(np.median([s["seconds"] for s in steps])), int(sys.argv[2]) if len(sys.argv) > 2 else 100)
+    power(moves, float(np.median([s["seconds"] for s in steps])), a.runs)
 
 
 if __name__ == "__main__":

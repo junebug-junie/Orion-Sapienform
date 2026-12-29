@@ -14,7 +14,8 @@
 --      read a table it names.
 --   3. That pull request (branch feat/threads-block) is merged and live, and a dry run refuses an invented thread quote.
 --   4. Only then the keeper is switched on, and the first words arrive.
--- Applied with the keeper already on and the guard not live, Orion could read titles and reasons that nothing guards.
+-- Step 4 can not come first: the keeper refuses to start while its own code has no guard for these tables and no outage check
+-- (what_is_missing, services/orion-memory-consolidation/app/chat_threads.py). So at step 2 there is no word to read.
 -- Not in GRANT_FILES of scripts/check_orion_readonly_blind_live.py until applied: earlier, the next deploy fails grant_missing.
 BEGIN;
 SET LOCAL lock_timeout = '10s';

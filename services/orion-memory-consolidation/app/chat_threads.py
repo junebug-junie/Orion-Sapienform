@@ -21,6 +21,7 @@ Logs hold ids and counts, never words from a chat, and never an error's message,
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import logging
 import re
@@ -37,6 +38,7 @@ import asyncpg
 from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.gpu_pool.shed_backoff import ShedBackoff, gateway_error_reason
+from orion.memory import mesh_edge
 from orion.memory.threads import store
 from orion.memory.threads.checks import Turn, Unreadable
 from orion.memory.threads.embed import HostEmbed
@@ -454,6 +456,27 @@ def _word(exc: Exception) -> str:
 def _sqlstate(exc: Exception) -> str:
     state = getattr(exc, "sqlstate", None)
     return f":{state}" if state else ""
+
+
+def what_is_missing() -> list[str]:
+    """What has to be in the code before the first word of a chat is kept. Both come with the same later pull request (PR #6037), so until that is
+    merged and this service is built from it, the switch alone starts nothing. It looks at this service's own copy: that the Hub runs the same one
+    is a step of the switch-on."""
+    guarded = set(getattr(mesh_edge, "THREAD_TABLES", ()))
+    missing = [] if {"chat_thread", "chat_thread_move", "chat_thread_keep"} <= guarded else ["leak_guard"]
+    return missing if importlib.util.find_spec("orion.memory.threads.outage") else [*missing, "outage_check"]
+
+
+def start_keeper(*, dsn: str, bus: Any, settings: Any) -> Optional[ChatThreadKeeper]:
+    """The keeper, or None when it is switched off or may not start yet. The second one is loud: somebody switched it on."""
+    if not settings.CHAT_THREADS_KEEP_ENABLED:
+        return None
+    if missing := what_is_missing():
+        what = f"not started, missing: {', '.join(missing)}"
+        logger.error("chat_threads_keeper_refused %s", what)
+        STATUS.update(enabled=True, state="broken", last_problem=what, last_problem_at=datetime.now(timezone.utc).isoformat())
+        return None
+    return build_keeper(dsn=dsn, bus=bus, settings=settings)
 
 
 def build_keeper(*, dsn: str, bus: Any, settings: Any) -> ChatThreadKeeper:

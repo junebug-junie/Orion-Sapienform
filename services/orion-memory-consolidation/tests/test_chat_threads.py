@@ -189,6 +189,29 @@ def test_the_switch_is_off_in_every_place_that_sets_it():
     assert "jinja2" in (SERVICE_ROOT / "requirements.txt").read_text(encoding="utf-8")      # the keeper's prompt is a template
 
 
+@pytest.mark.parametrize("guarded, outage, missing", [
+    ((), None, ["leak_guard", "outage_check"]), (("chat_thread", "chat_thread_move"), object(), ["leak_guard"]),
+    (("chat_thread", "chat_thread_move", "chat_thread_keep"), None, ["outage_check"]), (("chat_thread", "chat_thread_move", "chat_thread_keep"), object(), [])])
+def test_the_switch_starts_nothing_before_the_guard_and_the_outage_check_are_there(monkeypatch, caplog, guarded, outage, missing):
+    threads = _app("app.chat_threads")
+    monkeypatch.setattr(threads.mesh_edge, "THREAD_TABLES", guarded, raising=False)
+    monkeypatch.setattr(threads.importlib.util, "find_spec", lambda name: outage)
+    monkeypatch.setattr(threads, "build_keeper", lambda **_: "the keeper")
+    threads.STATUS.update(state="off", last_problem=None)
+    assert threads.start_keeper(dsn="", bus=None, settings=SimpleNamespace(CHAT_THREADS_KEEP_ENABLED=False)) is None and threads.STATUS["state"] == "off"
+    got = threads.start_keeper(dsn="", bus=None, settings=SimpleNamespace(CHAT_THREADS_KEEP_ENABLED=True))
+    assert threads.what_is_missing() == missing
+    if missing:
+        assert got is None and threads.STATUS["state"] == "broken" and all(m in threads.STATUS["last_problem"] and m in caplog.text for m in missing)
+    else:
+        assert got == "the keeper" and threads.STATUS["state"] == "off"
+
+
+def test_the_service_starts_the_keeper_only_through_that_check():
+    source = (SERVICE_ROOT / "app/main.py").read_text(encoding="utf-8")
+    assert "_thread_keeper = start_keeper(" in source and "build_keeper" not in source
+
+
 def test_the_health_page_shows_a_keeper_that_is_broken():
     main = _app("app.main")
     main.CHAT_THREADS_STATUS.update(state="broken", last_problem="NotReached")

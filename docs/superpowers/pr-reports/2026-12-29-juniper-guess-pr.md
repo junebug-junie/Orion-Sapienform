@@ -173,7 +173,22 @@ Second review, ten findings, all fixed:
   - Fix: said below, and the load log carries `card_words=N`.
   - Evidence: `test_the_load_log_counts_the_card_words_and_holds_none`
 
-Found while testing these: a tap within a day of a correction that had been told was held back for up to 24 hours. It is now told at the next run.
+Third review, of the one-way marks, four findings:
+
+- Finding: the marks answer yes or no, so a sentence can be worked out word by word from part of it. The page said nobody could.
+  - Fix: the page, the design, the code and the SQL file now say who could. The marks themselves are as asked, so this waits for Juniper (see Risks).
+  - Evidence: the wording test in `test_questions_between_us_browser_smoke.py`
+- Finding: a `git push` was not checked against her card words or the marks.
+  - Fix: the push hook checks messages, names of branches, tags and files, and Markdown and text files.
+  - Evidence: `test_a_push_is_held_for_card_words_and_for_what_she_took_back_without_saying_them`
+- Finding: the test of a failing check did not use the GitHub path.
+  - Fix: it does now, and each GitHub writer has a test with a check that fails after the load.
+  - Evidence: `test_a_check_that_cannot_ask_holds_the_write`, `test_a_check_that_fails_after_the_load_holds_every_github_writer`
+- Finding: a database admin can still match a mark to its card for a while.
+  - Fix: said in the SQL file and the design.
+  - Evidence: none, wording only.
+
+Found while testing the second round: a tap within a day of a correction that had been told was held back for up to 24 hours. It is now told at the next run.
 
 ## Restart required
 

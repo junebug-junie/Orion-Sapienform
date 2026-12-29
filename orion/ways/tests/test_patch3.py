@@ -84,7 +84,9 @@ def test_post_tool_use_hook_fires_once_per_slug_and_skips_helpers(tmp_path: Path
     assert hook_entry("python3")["matcher"] == "Bash|Read"
 
 
-def test_chat_start_reminder_max_two_lines_titles_only_and_switches_off(tmp_path: Path) -> None:
+def test_chat_start_reminder_max_two_lines_titles_only_and_switches_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import orion.fcc.map_reminder_hook as mrh
+    monkeypatch.setattr(mrh, "DEFAULT_STATE_DIR", tmp_path / "state")
     root = tmp_path / "wiki"
     _seed_clean_way(root, "w1", "First way title", ref="pr:6014")
     _seed_clean_way(root, "w2", "Second way title", ref="pr:6014")

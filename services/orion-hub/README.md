@@ -718,8 +718,9 @@ can not know about an earlier submit. Table: `services/orion-sql-db/manual_migra
 
 ### 4.0d The thin turn: Fluid and the car's clock lines (`HUB_THIN_TURN_DESK_ENABLED`, `HUB_THIN_TURN_CAR_ENABLED`)
 
-A short reply in seconds, from Orion, with a real stance and a working no. Both switches ship **false**: on the turns Orion
-labelled, the live stance caught 0 of 8 waits and 4 of 7 refusals.
+A short reply in seconds, from Orion, with a real stance and a working no. Both switches ship **false**: in the test of
+2026-12-29 a reply took about 25 s, and half of the short-only turns should have looked something up first
+(`docs/superpowers/specs/2026-12-29-fluid-main-model-test.md`).
 
 **The path** (`orion/hub/thin_turn.py`, one module for both doors). Stance on the `thin_turn` route, which is Orion's main model at chat priority, then one of three:
 
@@ -735,7 +736,8 @@ and the speaker is free. If Orion's longer answer changes the first, the first b
 
 **One slot.** The main model answers one call at a time and never cuts one short. A short turn waits for the call that is running:
 a step of the deeper turn, a thought of Prime's, or background work. Hub marks her short turn at orion-mind (`POST /turns/live`), so
-Prime starts nothing new in front of it. The mark ends with the short path, on every exit.
+Prime starts nothing new in front of it. The mark ends with the short path, on every exit; after an escalate it stays 15 s, until the full
+turn has set its own.
 
 **It can not move the car.** The path has no motor and is not in `live_turns`. The deep turn behind a reply is refused
 a move, a roam start and a new aim for a roam too, with that reason. It can stop a roam, and it has every other right of her chat

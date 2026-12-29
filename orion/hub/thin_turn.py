@@ -15,7 +15,8 @@ services that work on the stance hold what they would store as Orion's until ``_
 itself this module publishes, a no before it is shown. Anything that fails, times out or is unclear escalates. Only a chosen
 refuse is Orion's no; a failed stance is not.
 The main model answers one call at a time and never cuts one short. So orion-mind is told that a turn of hers is on
-(``POST /turns/live``), and Orion Prime starts no thought until this path is done.
+(``POST /turns/live``), and Orion Prime starts no thought until this path is done. A thought that was already running keeps the
+card, and orion-mind throws its result away.
 This path has no motor and no entry in ``live_turns``, so it can not move the car.
 """
 
@@ -33,7 +34,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 import httpx
 from pydantic import ValidationError
 
-from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND
+from orion.cognition.thin_turn_hold import THIN_STANCE_WAIT_SEC, THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND
 from orion.harness.finalize import sensitive_turn_reason
 from orion.harness.prefix import format_recent_turns
 from orion.harness.repair import map_repair_pressure_contract
@@ -55,16 +56,17 @@ logger = logging.getLogger("orion.hub.thin_turn")
 EXEC_REQUEST_CHANNEL = "orion:cortex:exec:request:chat"
 EXEC_RESULT_PREFIX = "orion:exec:result"
 THOUGHT_ARTIFACT_CHANNEL = "orion:thought:artifact"
-# The pre-turn check and the stance together. After this the unified turn answers.
-# From docs/superpowers/specs/2026-12-29-fluid-main-model-test.md: the shortest multiple of 5 s that at most 5% of the turns pass.
+# THIN_STANCE_WAIT_SEC, 60 s: the pre-turn check, the context and the stance call together. After it the unified turn answers.
+# Both from docs/superpowers/specs/2026-12-29-fluid-main-model-test.md: the shortest multiple of 5 s that at most 5% of the turns pass.
 # Usually it is 17 s and 7 s. The rest is a card that somebody else has: the full turn would wait for the same card.
-THIN_STANCE_WAIT_SEC = 60.0    # the pre-turn check, the context and the stance call
 THIN_REPLY_WAIT_SEC = 60.0
 THIN_REPLY_MAX_TOKENS = 220
 LIVE_TURN_ROUTE = "/turns/live"    # orion-mind
 LIVE_MARK_TIMEOUT_SEC = 2.0
 # Both waits, and time to start the deeper turn. A mark whose end is lost runs out by itself.
 LIVE_MARK_SEC = THIN_STANCE_WAIT_SEC + THIN_REPLY_WAIT_SEC + 10.0
+# After an escalate her turn goes on: the full turn marks itself, but only after its own pre-turn check (3 s, p90 6 s).
+LIVE_MARK_ESCALATED_SEC = 15.0
 RECENT_MESSAGES = 8    # the last four turns
 RECENT_MESSAGE_MAX_CHARS = 400
 MEMORY_MAX_CHARS = 1200
@@ -159,19 +161,24 @@ async def _tell_mind(turn: ThinTurn, settings: Any, seconds: float) -> None:
         logger.warning("thin_turn_live_mark_not_told corr=%s seconds=%s %s", turn.message_id, seconds, why)
 
 
-def _hold_prime_back(turn: ThinTurn, settings: Any) -> Callable[[], None]:
-    """Mark the turn beside its first step, never waited for. The returned call ends the mark, after the start has landed."""
-    over = asyncio.Event()
+def _hold_prime_back(turn: ThinTurn, settings: Any) -> Callable[[float], None]:
+    """Mark the turn beside its first step, never waited for. The returned call sets what is left of the mark in seconds
+    (0: it is over), after the start has landed."""
+    over, left = asyncio.Event(), [0.0]
 
     async def mark() -> None:
         await _tell_mind(turn, settings, LIVE_MARK_SEC)
         await over.wait()
-        await _tell_mind(turn, settings, 0)
+        await _tell_mind(turn, settings, left[0])
+
+    def end(seconds: float) -> None:
+        left[0] = seconds
+        over.set()
 
     task = asyncio.create_task(mark(), name=f"thin-turn-live-{turn.message_id}")
     _MARKS.add(task)
     task.add_done_callback(_MARKS.discard)
-    return over.set
+    return end
 
 
 def choose_depth(
@@ -315,12 +322,16 @@ async def run_thin_turn(
     deeper turn and says whether it did; without it a turn that needs a tool or memory escalates. ``stopped()``: she took
     the message back."""
     # A clock line is Orion's own: it is no turn of hers, and Prime does not step back for it.
-    done = (lambda: None) if turn.clock_line else _hold_prime_back(turn, settings)
+    done = (lambda _seconds: None) if turn.clock_line else _hold_prime_back(turn, settings)
+    left = 0.0
     try:
-        return await _run_thin_turn(turn, bus=bus, settings=settings, show=show, start_deep=start_deep, stopped=stopped,
-                                    send_hops=send_hops)
+        outcome = await _run_thin_turn(turn, bus=bus, settings=settings, show=show, start_deep=start_deep, stopped=stopped,
+                                       send_hops=send_hops)
+        if outcome.escalates:
+            left = LIVE_MARK_ESCALATED_SEC
+        return outcome
     finally:
-        done()
+        done(left)
 
 
 async def _run_thin_turn(

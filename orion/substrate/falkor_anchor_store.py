@@ -23,10 +23,17 @@ This store answers the same three questions with bounded Cypher reads:
   (``RESULTSET_SIZE``), so the newest 6,631 could never reach a stance and
   nothing said so. The readers of a stance's beliefs keep six concepts by rank
   (``orion/cognition/projection.py``) or the first six by age (``chat_stance.py
-  _project_concepts_from_beliefs``), so per scope this reads the best
+  _project_concept_from_beliefs``), so per scope this reads the best
   ``SNAPSHOT_CONCEPTS`` in the projection's own order, the oldest
   ``SNAPSHOT_CONCEPTS``, the newest node of any kind (the layer's staleness
   check), and whatever this process wrote in the last ``OWN_WRITES_SEC``.
+  Across all scopes it also reads the concepts the layer's concept_induction
+  producer re-reads (the best ``CONCEPT_REGION_NODES`` of the graph): the layer
+  shows the stored copy of those, and one it can not find here it would show
+  as a copy with a better tier, which then wins every tie.
+  Goals, drives, tensions, snapshots, events and hypotheses are not asked for:
+  the codec stores none of them (falkor_codec.py ``decode_node``). A test holds
+  that; a kind that becomes durable needs a read of its own here.
 * ``query_concept_region``: ``FalkorDirectConceptStore.read_concept_region``,
   whose equivalence with the hydrated cache is proved in
   ``orion/substrate/tests/test_falkor_direct.py``.
@@ -53,7 +60,7 @@ from urllib.parse import urlparse
 from orion.core.schemas.cognitive_substrate import BaseSubstrateNodeV1, SubstrateEdgeV1
 from orion.graph.falkor_client import FalkorGraphClient, RedisGraphQueryClient
 from orion.substrate.falkor_codec import decode_edge, decode_node
-from orion.substrate.falkor_direct import FalkorDirectConceptStore
+from orion.substrate.falkor_direct import CONCEPT_RANK_CYPHER, FalkorDirectConceptStore, _confidence, _salience
 from orion.substrate.falkor_store import (
     NATIVE_EDGE_RETURN_FIELDS,
     NATIVE_NODE_RETURN_FIELDS,
@@ -74,15 +81,18 @@ DEFAULT_STANCE_ANCHOR_SCOPES: tuple[str, ...] = ("orion", "juniper", "claude", "
 # Concepts read per scope, by rank and again by age. The readers keep six of each.
 SNAPSHOT_CONCEPTS = 64
 SNAPSHOT_READERS = 5
+# What orion/substrate/relational/adapters/concept_induction_ctx.py asks query_concept_region for.
+CONCEPT_REGION_NODES = 64
 # A node this process wrote is in every snapshot for this long, however low it ranks: a turn's second snapshot must
 # show what the turn's own producers just wrote.
 OWN_WRITES_SEC = 120.0
 OWN_WRITES_MAX = 256
 
 _SCOPE_CONCEPTS = "MATCH (n:SubstrateNode) WHERE n.anchor_scope = $anchor AND n.payload_json IS NULL AND n.node_kind = 'concept' "
-# The order of orion/cognition/projection.py _rank_items (a missing tier ranks as 99), then the older node.
+# The order of orion/cognition/projection.py _rank_items (a missing tier ranks as 99), then the older node. It ranks decoded
+# nodes, and a stored confidence of 0 or none decodes to 0.5: hence falkor_direct's own expressions.
 BEST_CONCEPTS_CYPHER = (
-    _SCOPE_CONCEPTS + "WITH id(n) AS object_id, coalesce(n.salience, 0.0) AS s, coalesce(n.confidence, 0.0) AS c, "
+    _SCOPE_CONCEPTS + f"WITH id(n) AS object_id, {_salience('n')} AS s, {_confidence('n')} AS c, "
     "CASE WHEN coalesce(n.provenance_tier_rank, 0) = 0 THEN 99 ELSE n.provenance_tier_rank END AS t, n.label AS l "
     "RETURN object_id ORDER BY s DESC, c DESC, t ASC, l DESC, object_id ASC LIMIT $limit"
 )
@@ -157,6 +167,8 @@ class FalkorAnchorStanceStore:
                 (OLDEST_CONCEPTS_CYPHER, {"anchor": anchor, "limit": SNAPSHOT_CONCEPTS}),
                 (NEWEST_NODE_CYPHER, {"anchor": anchor}),
             ]
+        # World concepts are in this ranking too. The read by id drops them.
+        reads.append((CONCEPT_RANK_CYPHER, {"limit_nodes": CONCEPT_REGION_NODES}))
         since = time.monotonic() - OWN_WRITES_SEC
         with self._own_writes_lock:
             own = [node_id for node_id, at in self._own_writes.items() if at >= since]
@@ -190,7 +202,11 @@ class FalkorAnchorStanceStore:
         identity_index: dict[str, str] = {}
         duplicate_identities: set[str] = set()
         for row in rows:
-            node = decode_node(row)
+            try:
+                node = decode_node(row)
+            except Exception as exc:  # noqa: BLE001 -- a stored value the model refuses: this row, not every belief of the turn
+                logger.warning("falkor_anchor_snapshot_row_undecodable object_id=%s err=%s", row.get("object_id"), type(exc).__name__)
+                continue
             if node is None or not node.node_id or node.node_id in nodes:
                 # Hydration rejects the whole scan on these; one bad row must
                 # not blank the stance, so it is skipped and named instead.
@@ -202,8 +218,8 @@ class FalkorAnchorStanceStore:
                 if identity in identity_index:
                     duplicate_identities.add(identity)
                 identity_index[identity] = node.node_id
-        # Same rule as get_node_id_by_identity: an ambiguous identity resolves
-        # to nothing, in both paths.
+        # As get_node_id_by_identity: an ambiguous identity resolves to nothing. Only for twins that were both read, so ask
+        # the store and not this index whether an identity is ambiguous. Nothing reads this index today.
         for identity in duplicate_identities:
             identity_index.pop(identity, None)
             logger.warning("falkor_anchor_snapshot_duplicate_identity identity_key=%s", identity)

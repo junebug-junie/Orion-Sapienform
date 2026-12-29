@@ -99,18 +99,38 @@ def test_snapshot_is_one_bounded_read_with_no_page_scan() -> None:
     assert snap.node_identity_index == {"concept:o1": "o1", "concept:j1": "j1"}
     # Every read of ids has a limit, so FalkorDB's 10,000-row cap can not cut one short unseen. Then one read by id.
     *ids, (rows_cypher, rows_params) = read.calls
-    assert len(ids) == 3 * len(DEFAULT_STANCE_ANCHOR_SCOPES) and all("LIMIT" in c for c, _ in ids)
-    assert "world" not in {p["anchor"] for _, p in ids}
+    assert len(ids) == 3 * len(DEFAULT_STANCE_ANCHOR_SCOPES) + 1 and all("LIMIT" in c for c, _ in ids)
+    assert "world" not in {p.get("anchor") for _, p in ids}
     assert rows_cypher == ANCHOR_NODES_CYPHER and rows_params["object_ids"] == [3, 9]
     assert "world" not in rows_params["anchors"]
     assert "LIMIT $page_size" not in ANCHOR_NODES_CYPHER
     assert store.snapshot_calls == 1 and store.snapshot_ms_total >= 0.0
 
 
-def test_bad_row_is_skipped_not_fatal() -> None:
-    bad = dict(_row("x", "orion", 1), node_kind="nonsense")
+@pytest.mark.parametrize("wrong", [{"node_kind": "nonsense"}, {"observed_at": "not a time"}, {"evidence_refs_json": "{"}, {"label": ""}])
+def test_bad_row_is_skipped_not_fatal(wrong) -> None:
+    bad = dict(_row("x", "orion", 1), **wrong)
     store, _ = _store({ANCHOR_NODES_CYPHER: [bad, _row("o1", "orion", 2)]})
     assert list(store.snapshot().nodes) == ["o1"]
+
+
+def test_a_write_is_asked_for_while_it_is_fresh_and_the_list_has_a_limit(monkeypatch) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(anchor_mod, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]),
+                                                           "perf_counter": staticmethod(lambda: clock[0])}))
+    store, read = _store()
+    for i in range(anchor_mod.OWN_WRITES_MAX + 1):
+        store.upsert_node(identity_key=f"concept:w{i}", node=_concept(f"w{i}", "orion"))
+
+    def asked() -> list[str]:
+        read.calls.clear()
+        store.snapshot()
+        return [n for cypher, params in read.calls if cypher == anchor_mod.OWN_WRITES_CYPHER for n in params["node_ids"]]
+
+    assert asked() == [f"w{i}" for i in range(1, anchor_mod.OWN_WRITES_MAX + 1)]    # the oldest one made room
+    clock[0] += anchor_mod.OWN_WRITES_SEC + 1
+    store.upsert_node(identity_key="concept:late", node=_concept("late", "orion"))
+    assert asked() == ["late"]
 
 
 def test_world_scope_is_refused() -> None:
@@ -157,6 +177,57 @@ def test_a_write_of_this_process_is_asked_for_by_id_in_the_next_snapshot() -> No
     store.snapshot()
     [(_, params)] = [call for call in read.calls if call[0] == anchor_mod.OWN_WRITES_CYPHER]
     assert params["node_ids"] == ["o9"]
+
+
+def test_concepts_are_the_only_kind_the_graph_stores_that_a_stance_shows() -> None:
+    """The snapshot asks for concepts only. A goal or a tension that becomes durable would be left out without a word."""
+    import typing
+
+    from orion.core.schemas.cognitive_substrate import SubstrateNodeKindV1
+    from orion.substrate.falkor_codec import decode_node
+
+    shown = {"concept", "hypothesis", "tension", "goal", "drive", "state_snapshot", "event"}    # layer.py, AnchorBeliefSliceV1
+    kinds = set(typing.get_args(SubstrateNodeKindV1))
+    assert shown <= kinds
+
+    def stored(kind: str) -> bool:
+        try:
+            return decode_node(dict(_row("x", "orion", 1), node_kind=kind)) is not None
+        except Exception:  # noqa: BLE001 -- the codec knows the kind and wants more columns
+            return True
+
+    assert {k for k in shown if stored(k)} == {"concept"}
+
+
+def test_the_snapshot_reads_as_many_region_concepts_as_the_adapter_asks_for() -> None:
+    from orion.substrate.relational.adapters.concept_induction_ctx import map_concept_induction_ctx_to_substrate
+
+    asked: list[int] = []
+
+    class _Region:
+        def query_concept_region(self, *, limit_nodes, limit_edges):
+            asked.append(limit_nodes)
+
+    map_concept_induction_ctx_to_substrate({}, store=_Region())
+    assert asked and asked[0] <= anchor_mod.CONCEPT_REGION_NODES
+
+
+@pytest.mark.parametrize("fails", ["BEST_CONCEPTS_CYPHER", "OLDEST_CONCEPTS_CYPHER", "NEWEST_NODE_CYPHER", "CONCEPT_RANK_CYPHER", "ANCHOR_NODES_CYPHER"])
+def test_one_failed_read_is_a_failed_snapshot_never_a_partial_one(fails) -> None:
+    store, read = _store({ANCHOR_NODES_CYPHER: [_row("o1", "orion", 3), _row("j1", "juniper", 9)]})
+    good, whole = store.snapshot(), read.graph_query
+
+    def one_down(cypher, params=None):
+        if cypher == getattr(anchor_mod, fails) and params.get("anchor", "juniper") == "juniper":
+            raise ConnectionError("down")
+        return whole(cypher, params)
+
+    read.graph_query = one_down
+    assert store.snapshot() is good and store.snapshot_failed_total == 1
+    fresh, read = _store({ANCHOR_NODES_CYPHER: [_row("o1", "orion", 3)]})
+    whole, read.graph_query = read.graph_query, one_down
+    with pytest.raises(ConnectionError):
+        fresh.snapshot()
 
 
 # ── equivalence lane: real throwaway FalkorDB ───────────────────────────────
@@ -277,6 +348,85 @@ def test_a_crowded_scope_shows_what_a_full_read_would_show(crowded_graph) -> Non
     best, first = _shown(anchor)
     assert (best, first) == _shown(full)
     assert best[0] == "c399" and first == [f"c00{i}" for i in range(6)]
+
+
+def _graph_of(concepts):
+    from orion.graph.falkor_client import RedisGraphQueryClient
+
+    graph_name = f"test_falkor_anchor_{uuid.uuid4().hex[:10]}"
+    client = RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name)
+    writer = FalkorSubstrateStore(FalkorSubstrateStoreConfig(uri=_FALKOR_URI, graph_name=graph_name), client=client, hydrate=False)
+    for node in concepts:
+        writer.upsert_node(identity_key=f"concept:{node.node_id}", node=node)
+    return graph_name, lambda: client._r.execute_command("GRAPH.DELETE", graph_name)
+
+
+def _mind_items(store, producers):
+    from orion.cognition.projection import project_unified_beliefs_for_mind
+
+    layer = CognitiveUnificationLayer(registry=ProducerRegistryV1(producers=producers(store)), store=store)
+    beliefs = layer.beliefs_for_stance(anchors=("orion",), ctx={})
+    return [(i.node_id, i.tier_rank) for i in project_unified_beliefs_for_mind(beliefs).anchors["orion"].items]
+
+
+@live
+def test_a_reread_concept_is_shown_once_with_its_stored_values() -> None:
+    """The live graph's shape: thousands of concepts with one salience. The ranked ones are the last by label, the ones that
+    concept_induction re-reads are the first by age, and older quiet ones fill the read by age."""
+    from orion.substrate.relational.adapters.concept_induction_ctx import map_concept_induction_ctx_to_substrate
+    from orion.substrate.relational.registry import CONCEPT_INDUCED_EPHEMERAL, ProducerEntryV1
+
+    def producers(store):
+        return [ProducerEntryV1(
+            producer_id="concept_induction", trust_tier=CONCEPT_INDUCED_EPHEMERAL, anchor_scopes=("orion",), freshness_ttl_sec=0,
+            pull_on_cold=True, adapter_fn=lambda ctx: map_concept_induction_ctx_to_substrate(ctx, store=store))]
+
+    graph_name, drop = _graph_of([_concept(f"q{i:03d}", "orion", s=0.0) for i in range(80)]
+                                 + [_concept(f"t{i:03d}", "orion", s=0.5) for i in range(300)])
+    try:
+        full, anchor = _stores(graph_name)
+        want = _mind_items(full, producers)
+        assert want == [(f"t{i}", None) for i in range(299, 293, -1)]
+        assert _mind_items(anchor, producers) == want
+    finally:
+        drop()
+
+
+@live
+def test_the_newest_node_of_a_scope_is_read_whatever_its_kind() -> None:
+    """The layer's first staleness check after a restart asks how old the newest node of the scope is."""
+    from datetime import timedelta
+
+    at = lambda n: SubstrateTemporalWindowV1(observed_at=_NOW + timedelta(hours=n))  # noqa: E731
+    newest = EvidenceNodeV1(node_id="ev", evidence_type="chat_turn", content_ref="turn:1", anchor_scope="orion", temporal=at(500),
+                            signals=_signals(0.0), provenance=_prov())
+    concepts = [_concept(f"c{i:03d}", "orion").model_copy(update={"temporal": at(i)}) for i in range(150)]
+    graph_name, drop = _graph_of([*concepts[:75], newest, *concepts[75:]])
+    try:
+        full, anchor = _stores(graph_name)
+        got = anchor.snapshot().nodes
+        assert "ev" in got and len(got) < len(full.snapshot().nodes)
+        assert max(n.temporal.observed_at for n in got.values()) == at(500).observed_at
+    finally:
+        drop()
+
+
+@live
+def test_a_concept_without_a_confidence_ranks_as_it_is_shown() -> None:
+    def _with(node_id, confidence):
+        node = _concept(node_id, "orion")
+        return node.model_copy(update={"signals": node.signals.model_copy(update={"confidence": confidence})})
+
+    # The world concepts fill concept_induction's own ranking, so only the ranking of the scope can find "b".
+    graph_name, drop = _graph_of([_concept(f"w{i:03d}", "world", s=1.0) for i in range(70)]
+                                 + [_with(f"a{i:03d}", 0.3) for i in range(100)] + [_with("b", 0.0)]
+                                 + [_with(f"c{i:03d}", 0.3) for i in range(100)])
+    try:
+        full, anchor = _stores(graph_name)
+        want = _mind_items(full, lambda _store: [])
+        assert want[0][0] == "b" and _mind_items(anchor, lambda _store: []) == want
+    finally:
+        drop()
 
 
 @live

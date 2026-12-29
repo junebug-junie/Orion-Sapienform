@@ -475,7 +475,9 @@ async def test_prime_steps_back_for_her_short_turn_and_is_let_go_however_it_ends
         await door.run(_turn(), bus, **kw)
     await _marks_sent()
     thin_id = thin._rpc_correlation_id(MESSAGE_ID)
-    assert mind == [(thin_id, thin.LIVE_MARK_SEC), (thin_id, 0)]    # not the message's id: an escalated turn marks itself there
+    # An escalated turn is still hers: the mark covers the seconds until the full turn sets its own, under the message's id.
+    left = thin.LIVE_MARK_ESCALATED_SEC if how in ("escalate", "reply_fails", "stance_fails") else 0
+    assert mind == [(thin_id, thin.LIVE_MARK_SEC), (thin_id, left)] and 0 < thin.LIVE_MARK_ESCALATED_SEC <= 30
     assert thin.LIVE_MARK_SEC > thin.THIN_STANCE_WAIT_SEC + thin.THIN_REPLY_WAIT_SEC
 
 

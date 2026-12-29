@@ -114,7 +114,7 @@ the 9 the live turn also did something, such as saving or sending. The reply had
   The pool test plays it through; live, a call of this test waited 21 s and then went before a waiting thought of Prime's.
 - **Behind a deeper turn:** 89% of that turn is a call on this card. A message that comes in the middle of one waits 15 s more at the
   median and 48 s at the p90. Add that to the times above. So talk goes on while Orion looks, but slowly.
-- **Behind Prime:** 9 s and 17 s. Hub's new mark keeps Prime from starting, not from finishing.
+- **Behind Prime:** 9 s and 17 s. Hub's new mark keeps Prime from starting, not from finishing. The result of a thought that ran into her turn is thrown away.
 - **Behind background work:** 21 s and 96 s. Two single calls today took 167 s and 180 s.
 - **The deeper turn's cached prompt mostly survives.** After 1 other call in between, 131 of 137 later steps still had over 90% of it. After 2,
   19 of 27. After 3 to 5, 7 of 18. After 6 or more, 1 of 26. A step that lost it reads about 48,000 tokens again, roughly 40 s. One
@@ -123,7 +123,8 @@ the 9 the live turn also did something, such as saving or sending. The reply had
 ## The time limits
 
 By the rule set before the run: 60 s for the stance (4% of the turns pass it) and 60 s for the reply. The old ones were 20 s and 8 s. With
-them 25% of the stances and 37% of the replies would be thrown away. A limit saves no time here, because the full turn waits for the same card.
+them 25% of the stances and 37% of the replies would be thrown away. A limit saves no time here, because the full turn waits for the same card. The review
+added one thing: the gateway now drops a stance about when Hub gives up on it. Before, it stayed in the queue in front of the full turn's.
 
 ## Rules for reading them
 

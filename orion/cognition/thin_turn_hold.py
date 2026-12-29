@@ -29,6 +29,9 @@ logger = logging.getLogger("orion.cognition.thin_turn_hold")
 
 THIN_TURN_KEPT_CHANNEL = "orion:thin_turn:kept"
 THIN_TURN_KEPT_KIND = "thin.turn.kept.v1"
+# How long Hub waits for a thin stance, from her message on (orion/hub/thin_turn.py says where the number comes from). It is
+# here because orion-thought hands it to the gateway: a stance nobody waits for must not take the card from the full turn.
+THIN_STANCE_WAIT_SEC = 60.0
 # Well past the longest thin turn: both waits in orion/hub/thin_turn.py and the deeper turn's start. A test holds the two apart.
 HOLD_SEC = 300.0
 MAX_TURNS = 256

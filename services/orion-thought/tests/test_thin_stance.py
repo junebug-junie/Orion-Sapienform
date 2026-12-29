@@ -8,6 +8,7 @@ import pytest
 
 from app import intent_head_start as hs
 from app.bus_listener import build_stance_react_context, run_stance_react
+from orion.cognition.thin_turn_hold import THIN_STANCE_WAIT_SEC
 from test_intent_head_start import Turn
 from test_stance_context_llm_route import _request
 from test_stance_prompt_renders_coloring import _render
@@ -44,6 +45,9 @@ def _turn(monkeypatch):
 def test_the_route_changes_the_lane_and_nothing_the_model_reads():
     """Check 0c: Orion decides from the same words on both routes, so a no at the short door is the same no."""
     unified, thin = build_stance_react_context(_request()), build_stance_react_context(_request(llm_route="thin_turn"))
-    assert {k: v for k, v in thin.items() if k not in unified or unified[k] != v} == {"llm_route": "thin_turn"}
+    # The second one is the gateway's limit: a call Hub no longer waits for must not take the card from the full turn.
+    assert {k: v for k, v in thin.items() if k not in unified or unified[k] != v} == {
+        "llm_route": "thin_turn", "gateway_read_timeout_sec": THIN_STANCE_WAIT_SEC}
+    assert "gateway_read_timeout_sec" not in build_stance_react_context(_request(llm_route="agent"))
     drop = {"user_message", "stance_inputs", "association"}
     assert _render(**{k: v for k, v in thin.items() if k in drop}) == _render(**{k: v for k, v in unified.items() if k in drop})

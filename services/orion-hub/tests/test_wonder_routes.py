@@ -243,7 +243,7 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     loop.wonder_enabled = True
     loop.wonder_daily_cap = 3
     loop.wonder_min_cooldown_sec = 14400.0
-    loop.governor_health_url = "http://orion-athena-harness-governor:7156"
+    loop.governor_health_url = "http://127.0.0.1:7156"
     loop._run_lock = asyncio.Lock()
     loop._pool_provider = lambda: _NoTablePool()
 
@@ -274,3 +274,47 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     res2 = asyncio.run(loop.tick_wonder(now=T0))
     assert res2 == "not_idle"
     assert updated == ["stale-s1"]
+
+
+def test_wonder_addresses_resolve_from_where_they_are_used(monkeypatch):
+    """Hub is on the host network. It cannot look up a container name, and a container cannot look up Hub's. Live from
+    2026-12-27 to 12-29 both addresses were container names: no sitting ever started, and its hands would have been dead."""
+    import asyncio
+    from pathlib import Path
+    from urllib.parse import urlparse
+
+    from app.settings import Settings
+    from orion.schemas.durable_run import CuriosityTurnRequestV1
+    from orion.wonder import mcp_server
+    from scripts import wonder_run
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    hub = Path(__file__).resolve().parents[1]
+    assert "network_mode: \"host\"" in (hub / "docker-compose.yml").read_text()
+
+    def env(key):
+        return next(ln.split("=", 1)[1] for ln in (hub / ".env_example").read_text().splitlines() if ln.startswith(key + "="))
+
+    # Hub -> governor: the published port on this host.
+    for url in (env("HARNESS_GOVERNOR_HEALTH_URL"), Settings.model_fields["HARNESS_GOVERNOR_HEALTH_URL"].default):
+        assert urlparse(url).hostname in ("127.0.0.1", "localhost")
+
+    # Governor's container -> Hub: the host gateway, and the one setting that already names it.
+    assert urlparse(mcp_server.DEFAULT_HUB_URL).hostname == "host.docker.internal"
+    seen = {}
+
+    async def _run(**kwargs):
+        seen.update(kwargs)
+        return "page"
+
+    monkeypatch.setattr(wonder_run, "execute_wonder_sitting_run", _run)
+    loop = object.__new__(CuriosityInvestigation)
+    loop.hub_url = env("HUB_CURIOSITY_SANDBOX_HUB_URL")
+    loop.durable_runs_url = "http://127.0.0.1:8124"
+    loop.cortex_request_channel = loop.cortex_result_prefix = "x"
+    loop._bus = loop._source_ref = None
+    loop._wonder_done_today = 0
+    loop._pool_provider = lambda: object()
+    request = CuriosityTurnRequestV1(run_id="wonder-1", correlation_id="wonder-1", prompt="p", timeout_sec=600.0, source_tag="curiosity_wonder")
+    asyncio.run(loop._wonder_turn(request, received=0.0))
+    assert urlparse(seen["hub_url"]).hostname == "host.docker.internal"

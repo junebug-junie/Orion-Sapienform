@@ -5088,7 +5088,7 @@ class CuriosityInvestigation:
         # landing before the migration or governor upgrade skips cleanly without damaging the curiosity tick.
         gov_url = str(
             getattr(self, "governor_health_url", "")
-            or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://orion-athena-harness-governor:7156")
+            or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://127.0.0.1:7156")
         )
         if not await governor_supports_wonder_binding(gov_url):
             logger.info("wonder_skipped reason=governor_lacks_wonder_binding url=%s", gov_url)
@@ -5219,7 +5219,9 @@ class CuriosityInvestigation:
         if pool is None:
             raise RuntimeError("no postgres pool")
         left = max(60.0, request.timeout_sec - (time.monotonic() - received))
-        hub_url = str(os.environ.get("ORION_WONDER_HUB_URL") or "http://orion-athena-hub:8080")
+        # Hub as the governor's container sees it (HUB_CURIOSITY_SANDBOX_HUB_URL). Hub is on the host network, so it has no
+        # container name: with one here every hand answers "could not reach Hub" and the sitting holds nothing of Orion's life.
+        hub_url = self.hub_url
         durable_url = str(getattr(self, "durable_runs_url", "") or os.environ.get("HUB_CURIOSITY_DURABLE_RUNS_URL", ""))
         status = await execute_wonder_sitting_run(
             pool=pool,

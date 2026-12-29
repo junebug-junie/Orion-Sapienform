@@ -55,6 +55,7 @@ const fetchFn = async (url) => {
   ]})};
   if (url === "/api/session-threads/held") return {ok: true, json: async () => ({thread: {}, turns: [
     {turn_id: "h1", speaker: "orion", body: "q", meta: {public_receipt: {not_posted: "mesh_edge_unavailable"}}},
+    {turn_id: "h5", speaker: "orion", body: "q", meta: {public_receipt: {not_posted: "threads_unread"}}},
     {turn_id: "h2", speaker: "orion", body: "q", meta: {public_receipt: {lines_left_out: 2}}},
     {turn_id: "h3", speaker: "orion", body: "q", meta: {public_receipt: {not_posted: "pull_request_closed"}}},
     {turn_id: "h4", speaker: "orion", body: "q", meta: {public_receipt: {maybe_posted: "github_error:ReadTimeout"}}},
@@ -117,6 +118,7 @@ def test_a_turn_says_when_its_github_copy_was_held_or_had_names_left_out():
       return all(thread("held").children[1]).map(n => n.textContent).filter(t => t.startsWith("Not posted") || t.startsWith("May not") || t.startsWith("Private words"));
     """)
     assert got == ["Not posted on GitHub: the privacy check held it (mesh_edge_unavailable).",
+                   "Not posted on GitHub: the privacy check held it (threads_unread).",
                    "Private words left out of the GitHub copy, lines: 2",
                    "Not posted on GitHub: pull_request_closed.",
                    "May not be on GitHub, no clear answer from it: github_error:ReadTimeout."]

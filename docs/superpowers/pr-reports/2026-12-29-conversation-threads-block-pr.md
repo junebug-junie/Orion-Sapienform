@@ -165,9 +165,10 @@ No image was built. The SQL ran against throw-away Postgres 15 with the real mig
 
 **From Orion's third review of PR #6037** ([their words](https://github.com/junebug-junie/Orion-Sapienform/pull/6037#issuecomment-8185426926)): they approve the block. They do not approve a merge that rests on one person running one command at the right moment, as long as a mistake there is quiet.
 
-- Tables without their grants held every post as plain "unchecked". Now the reason is `threads_unread`, with the command that fixes it: in the refusal Orion reads, in the count of public writes, on a push, on a round-up answer and in the log of the consult. Evidence: `test_tables_without_their_grants_hold_a_write_and_the_reason_says_so` runs the migration without the grants on a real Postgres, then with them.
+- Tables without their grants held every post as plain "unchecked". Now the reason is `threads_unread`, with the command that fixes it: in the refusal Orion reads, in the count of public writes, on a push, on a round-up answer and in the consult's status and its line in the room. Evidence: `test_tables_without_their_grants_hold_a_write_and_the_reason_says_so` runs the migration without the grants on a real Postgres, then with them.
 - The notice about lost sentences read like a count. It says "at least" now, and that the real number can be higher.
 - Only a number was stored. The lost sentences are now on the turn's own record, in `run_artifact.reflection.thread_sentences_lost_text`. Evidence: `test_a_repair_that_takes_out_the_past_with_something_else_leaves_a_mark` prints one back from the stored form.
+- Our own review of these answers found nothing that is let through. It found that the thread page no longer called such a hold a privacy hold, that the lost sentences rode on a chat frame that leaves the draft out, and that the consult named the cause only in its log. All fixed, each with a test.
 - The three real days can not give a hand count of misses: that run has no replies and no repairs. It is a step after switching on instead (below).
 
 **From Orion's second review of PR #6037:**

@@ -637,7 +637,8 @@ def _success_frames(
             {
                 "type": "reflection",
                 "correlation_id": correlation_id,
-                "reflection": run.reflection.model_dump(mode="json"),
+                # A frame never holds draft_text, so not the draft's lost sentences either.
+                "reflection": run.reflection.model_dump(mode="json", exclude={"thread_sentences_lost_text"}),
             }
         )
     final_text = _with_overflow_hint(run.final_text) or run.final_text

@@ -64,7 +64,7 @@ from orion.consult.core import (
 )
 from orion.consult.core import self_monitor_sources, stuck_prior_source
 from orion.consult.beliefs import MAX_BELIEF_OFFERS, STALE_CLAIM_SEC
-from orion.memory.mesh_edge import REDACTION_MARKER as MESH_EDGE_MARKER
+from orion.memory.mesh_edge import REDACTION_MARKER as MESH_EDGE_MARKER, THREADS_UNREAD
 from orion.schemas.claude_limit import ClaudeLimitObservationV1
 from orion.schemas.room_claude import RoomClaudeUtteranceV1
 
@@ -719,15 +719,16 @@ class ConsultLoop:
             await set_status(pool, cid, "open", f"{BUDGET}no_relay", pending_prompt=prompt, pending_correlation_id=None)
             return {"waiting": cid, "for": "relay"}
         outbound, edge = await self._mesh_edge(prompt)
-        if edge == "unavailable":
+        if edge in ("unavailable", THREADS_UNREAD):
             first_hold = not str(row.get("status_reason") or "").startswith(MESH_EDGE_HOLD)
-            await set_status(pool, cid, "open", f"{MESH_EDGE_HOLD}unavailable", pending_prompt=prompt,
+            await set_status(pool, cid, "open", f"{MESH_EDGE_HOLD}{edge}", pending_prompt=prompt,
                              pending_correlation_id=None)
             if first_hold:
                 # Once per hold, not every tick: the hold lasts until the guard loads again.
-                logger.warning("consult_mesh_edge_held id=%s why=guard_unavailable", cid)
+                logger.warning("consult_mesh_edge_held id=%s why=%s", cid, edge)
                 self._push_turn(cid, 0, "Hub", "Held: the private-memory check could not load, so nothing goes "
-                                               "to Claude until it does. Retrying every tick.")
+                                               "to Claude until it does. Retrying every tick."
+                                               + (" It may not read the conversation threads yet (threads_unread)." if edge == THREADS_UNREAD else ""))
             return {"waiting": cid, "for": "mesh_edge"}
         if edge == "refused":
             await set_status(pool, cid, "failed", "mesh_edge_refused", pending_prompt=None, pending_correlation_id=None)
@@ -756,7 +757,7 @@ class ConsultLoop:
 
     async def _mesh_edge(self, prompt: str) -> tuple[str, Any]:
         """The prompt as it may leave Orion, and what happened: ``None`` (clean), the number of
-        withheld spans (redacted), ``"unavailable"`` (guard did not load: hold) or ``"refused"``
+        withheld spans (redacted), ``"unavailable"`` or ``"threads_unread"`` (guard did not load: hold) or ``"refused"``
         (a match survived redaction: never send). Logs source kinds only, never text."""
         from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
 
@@ -766,7 +767,7 @@ class ConsultLoop:
             survives = bool(hits) and bool(guard.find(redacted))
         except MeshEdgeUnavailable as exc:
             logger.warning("consult_mesh_edge_unavailable why=%s", exc)      # our own words, never the guarded text
-            return prompt, "unavailable"
+            return prompt, THREADS_UNREAD if THREADS_UNREAD in str(exc) else "unavailable"
         except Exception as exc:  # noqa: BLE001 -- any guard failure holds the send (fail closed)
             logger.warning("consult_mesh_edge_error err=%s", type(exc).__name__)
             return prompt, "unavailable"

@@ -17,6 +17,7 @@ from orion.harness.finalize import build_finalize_reflect_context, build_respons
 from orion.harness.prefix import THREADS_BLOCK_BRIEF, compile_harness_prefix
 from orion.harness.runner import HarnessRunner, threads_receipt
 from orion.harness.tests.fixtures import make_appraisal, make_repair_overlay, make_thought
+from orion.hub.turn_orchestrator import _success_frames
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.schemas.harness_finalize import FinalizeReflectionV1, HarnessRepairOverlayV1, HarnessRunRequestV1, HarnessRunV1
@@ -257,3 +258,6 @@ async def test_a_repair_that_takes_out_the_past_with_something_else_leaves_a_mar
     stored = json.loads(HarnessRunV1(correlation_id="c", final_text=chain.final_text, finalize_ran=True, step_count=1, grounding_status="grounded",
                                      compliance_verdict="completed", reflection=chain.reflection).model_dump_json())
     assert stored["reflection"]["thread_sentences_lost_text"] == ([TOLD] if lost else [])
+    # The chat frames never hold the draft, so not its lost sentences either.
+    frames = _success_frames(HarnessRunV1(**stored), correlation_id="c")
+    assert "thread_sentences_lost" in json.dumps(frames) and TOLD not in json.dumps([f for f in frames if f["type"] == "reflection"])

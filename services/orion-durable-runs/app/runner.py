@@ -499,7 +499,9 @@ class DurableRunner:
         if raw.get("error"):
             # Strata and Lapilli lanes refuse JSON that ran out of tokens, so no text and no finish_reason come back.
             if "finish_reason=length" in str((raw.get("details") or {}).get("message") or ""):
-                raise RuntimeError(f"answer_cut_at_max_tokens:{brief.max_tokens}")
+                from app.admitted_graph import AnswerCutAtMaxTokens
+
+                raise AnswerCutAtMaxTokens(f"answer_cut_at_max_tokens:{brief.max_tokens}")
             raise RuntimeError(f"gateway_error:{raw.get('error')}")
         text = str(result.get("content") or result.get("text") or "")
         if not text.strip():

@@ -11,7 +11,9 @@ Spec: docs/superpowers/specs/2026-09-30-memory-episode-redesign-design.md, secti
   answers) and calls the LLM gateway DIRECTLY on route ``memory_distill`` with the hold's ref
   (``options.gpu_lease``): no cortex-orch hop, because orch's recall step would mix retrieved
   memories into the evidence. An unparseable answer is a failed attempt (bounded, backed off);
-  waiting for the hold never is.
+  waiting for the hold never is. An answer cut at max_tokens is not retried whole: the conversation is
+  split at a turn boundary and each part is asked on its own, on the same hold (``distill_parts``).
+  Finished parts are checkpointed when an attempt fails, so the next one asks only for the rest.
 * ``supersede_check`` (when a ``link`` step is given; issue #3587) runs after ``distill`` on the same hold,
   with its own time budget: candidates among older live memories, then strict yes/no calls on the
   same route. Its plan is checkpointed in ``supersede``. Any failure there (timeout, lost hold,
@@ -27,19 +29,22 @@ Nothing here changes live behavior: the tables are read by no consumer except th
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, TypedDict
+from typing import Any, Awaitable, Callable, Iterable, TypedDict
 
 from app.admitted_graph import (
-    AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, listener_wait, replay_if_requeued,
+    AdmissionDeps, AnswerCutAtMaxTokens, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, listener_wait, replay_if_requeued,
     resource_nodes, taken_back,
 )
 from orion.memory.episode.distill import (
     UNMARKED_TEMPLATE_VERSION,
+    merge_answers,
     parse_distillation,
     render_prompt,
+    split_point,
     template_prompt_version,
     turns_from_state,
 )
@@ -99,6 +104,10 @@ class EpisodeDistillState(TypedDict, total=False):
     loaded_at: str | None
     distill_started_at: str | None
     answer_text: str | None
+    # While an answer is being gathered: {"version", "parts": [{"start", "end", "text"?, "usage"?, ...}]}, turn
+    # indexes in order, without gaps. None once answer_text holds the whole answer.
+    distill_parts: dict[str, Any] | None
+    distill_part_count: int | None
     # The version of the template the answer was generated from (stamped at render time). Absent on
     # checkpoints written before this field existed: those were rendered from the unmarked v2 template.
     rendered_prompt_version: str | None
@@ -123,6 +132,7 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
         "downgrades": persisted.get("downgrades"),
         **({"superseded": persisted["superseded"]} if "superseded" in persisted else {}),
         "attempts": int(state.get("attempt") or 0),
+        **({"parts": state["distill_part_count"]} if int(state.get("distill_part_count") or 1) > 1 else {}),
     }
 
 
@@ -134,6 +144,11 @@ def _hold_wait_ms(state: dict[str, Any]) -> int | None:
     except (KeyError, TypeError, ValueError):
         return None
     return max(0, int((end - start).total_seconds() * 1000))
+
+
+def _total(values: Iterable[int | None]) -> int | None:
+    known = [v for v in values if v is not None]
+    return sum(known) if known else None
 
 
 def rendered_prompt_version(state: dict[str, Any]) -> str:
@@ -166,27 +181,48 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         return {"turns": turns, "candidate_referents": list(loaded.get("candidate_referents") or []),
                 "loaded_at": admission.now().isoformat(), "status": "running"}
 
-    async def operation(state: dict[str, Any]) -> dict[str, Any]:
+    async def operation(state: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
+        """Asks for each part that has no answer yet. ``progress`` is changed in place, so what finished
+        survives a failure, a timeout or a lost hold."""
         lease = state["lease"]
         ref = GpuLeaseRefV1.model_validate({k: lease[k] for k in ("lease_id", "generation", "role", "holder")})
         brief = EpisodeDistillBriefV1.model_validate(state["brief"])
         started = admission.now().isoformat()
         rendered_version = template_prompt_version()
-        prompt = render_prompt(episode_id=brief.episode_id, turns=turns_from_state(state["turns"]),
-                               candidate_referents=state.get("candidate_referents") or [])
-        answer = await call_llm(prompt, brief=brief, run_id=state["run_id"],
-                                correlation_id=state["correlation_id"], gpu_lease=ref)
-        text = str(answer.get("text") or "")
-        if not text.strip():
-            raise ValueError("empty_generation")
-        if answer.get("finish_reason") == "length":
-            # Cut at max_tokens: the JSON is unfinished, and parsing it would report a misleading
-            # "distill_json_invalid:Expecting ',' delimiter" (12 of 12 calls on one episode, 2026-10-31).
-            raise ValueError(f"distill_truncated_at_max_tokens:{brief.max_tokens}")
-        parse_distillation(text)  # raises -> a bounded attempt; the text is re-parsed in persist
-        return {"answer_text": text, "rendered_prompt_version": rendered_version,
-                "usage": dict(answer.get("usage") or {}), "model": answer.get("model"),
-                "llm_latency_ms": answer.get("latency_ms"), "distill_started_at": started,
+        turns = turns_from_state(state["turns"])
+        if progress.get("version") != rendered_version:  # new, or the template changed under a waiting run
+            progress.clear()
+            progress.update(version=rendered_version, parts=[{"start": 0, "end": len(turns)}])
+        parts = progress["parts"]
+        while (i := next((n for n, p in enumerate(parts) if "text" not in p), None)) is not None:
+            start, end = parts[i]["start"], parts[i]["end"]
+            prompt = render_prompt(episode_id=brief.episode_id, turns=turns[start:end],
+                                   candidate_referents=state.get("candidate_referents") or [])
+            try:
+                answer = await call_llm(prompt, brief=brief, run_id=state["run_id"],
+                                        correlation_id=state["correlation_id"], gpu_lease=ref)
+                if answer.get("finish_reason") == "length":
+                    # The JSON is unfinished, and parsing it would report a misleading
+                    # "distill_json_invalid:Expecting ',' delimiter" (12 of 12 calls on one episode, 2026-10-31).
+                    raise AnswerCutAtMaxTokens(f"distill_truncated_at_max_tokens:{brief.max_tokens}")
+            except AnswerCutAtMaxTokens:
+                if end - start < 2:
+                    raise  # one turn can not be split: a bounded attempt
+                mid = start + split_point(turns[start:end])
+                parts[i:i + 1] = [{"start": start, "end": mid}, {"start": mid, "end": end}]
+                logger.info("episode_distill_split run=%s turns=%s-%s at=%s parts=%s", state["run_id"], start + 1, end,
+                            mid + 1, len(parts))
+                continue
+            text = str(answer.get("text") or "")
+            if not text.strip():
+                raise ValueError("empty_generation")
+            parse_distillation(text)  # raises -> a bounded attempt; the text is re-parsed in persist
+            parts[i] = {"start": start, "end": end, "text": text, "usage": dict(answer.get("usage") or {}),
+                        "model": answer.get("model"), "latency_ms": answer.get("latency_ms")}
+        return {"answer_text": merge_answers([p["text"] for p in parts]), "rendered_prompt_version": rendered_version,
+                "usage": {k: _total(p["usage"].get(k) for p in parts) for k in {k for p in parts for k in p["usage"]}},
+                "model": parts[-1]["model"], "llm_latency_ms": _total(p["latency_ms"] for p in parts),
+                "distill_started_at": started, "distill_parts": None, "distill_part_count": len(parts),
                 "attempt": int(state.get("attempt") or 0) + 1}
 
     async def check_operation(state: dict[str, Any]) -> dict[str, Any]:
@@ -212,8 +248,14 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
                                             deadline_mono=deadline)}
 
     async def distill_node(state: EpisodeDistillState) -> dict:
+        # A copy: LangGraph's own state is never changed in place.
+        progress = copy.deepcopy(state.get("distill_parts") or {})
+        out = await distill_attempt(state, progress)
+        return out if "distill_parts" in out else {**out, "distill_parts": progress or None}
+
+    async def distill_attempt(state: EpisodeDistillState, progress: dict[str, Any]) -> dict:
         try:
-            result = await admission.execute(dict(state), operation)
+            result = await admission.execute(dict(state), lambda held: operation(held, progress))
             return {**result, "status": "running", "last_error": None}
         except WorkflowDeadline:
             released = await admission.release(dict(state), "workflow_deadline")

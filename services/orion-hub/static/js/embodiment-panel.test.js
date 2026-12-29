@@ -498,7 +498,7 @@ test('past moves list, filter, and the strip marks them', {skip}, async (t) => {
   page.q('filter-remote').click();
   assert.equal(rows().length, 0);
   assert.match(page.q('moves').textContent, /No moves match this filter\./);
-  assert.deepEqual(Array.from(page.q('strip').querySelectorAll('.emb-mark')).map((m) => m.dataset.kind).sort(), ['decision', 'move', 'roam', 'stop']);
+  assert.deepEqual(Array.from(page.q('strip').querySelectorAll('.emb-mark')).map((m) => m.dataset.kind).sort(), ['decision', 'decision', 'move', 'roam', 'stop']);
   assert.match(page.q('mind-line').textContent, /reflex only, because Kev did not answer/);
   assert.match(page.q('decisions').textContent, /Saw: a hallway/);
   assert.match(page.q('decisions').textContent, /Orion refused this place\. Nothing of the look is kept\./);

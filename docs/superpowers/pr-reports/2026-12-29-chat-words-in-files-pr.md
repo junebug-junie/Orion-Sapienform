@@ -182,7 +182,21 @@ Model replay                 dry run only, exit 0
 
 UNVERIFIED: the extractor's `--check` against the live database. It ran once and stopped because its database login was refused, so only the offline tests prove it.
 
-UNVERIFIED: the live disclosure eval needs the GPU and was not run. One of its messages changed, so compare its scores only with runs that used the same text. The full model replay was not run either. Its task file is as on main.
+Live disclosure eval, run on the chat lane by the coordinating session, 2026-12-29 14:59:46 to 15:01:34 UTC, with the script from f3c0b8e6c8 (unchanged since):
+
+```text
+RESULT: PASS
+tuning     recall 18/18   false alarms 0/12
+held-out   recall 21/21   false alarms 0/15
+must-hit case             3/3 repeats
+direct-answer accuracy    57/57
+parse failures            0
+latency p95               2.22 s (budget 3.0 s)
+```
+
+One of its messages changed, so compare these scores only with runs that used the same text.
+
+UNVERIFIED: the full model replay was not run. Its task file is as on main.
 
 Census: 2026-12-29T07:42:19Z before and 2026-12-29T13:33:42Z after, run length 8 words, 2,973 phrases, 22,590 runs, 1,047 chat rows before and 1,049 after. It read the database only. The 143 and 96 count matches with messages only.
 

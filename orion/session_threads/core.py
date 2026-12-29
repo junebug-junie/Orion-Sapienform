@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 SPEAKER_SESSION = "session"
 SPEAKER_HUB = "hub"
 SPEAKER_ORION = "orion"
+ORION_PR_AUTHOR = "orion-sapienform"
 
 STATUS_HELD = "held"
 STATUS_READING = "reading"          # in a submitted round-up; Orion's turn has not come back
@@ -411,6 +412,8 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
                        "time if you can. Hub will post this review even if they are missing.")
     if thread.get("pr_number") and thread.get("pr_state") in PR_NOT_OPEN_STATES:
         out.append(pr_not_open_note(int(thread["pr_number"]), str(thread["pr_state"])))
+    if is_orion_authored_pr(thread) and not answer_phase and thread.get("pr_state") not in PR_NOT_OPEN_STATES:
+        out.append(ORION_OWN_PR_REVIEW_NOTE)
     if not answer_phase and is_post_merge(list(earlier_turns) + list(new_turns)):
         out.append(POST_MERGE_NOTE)
     out += [f"{data_open} thread={tid} -- written by a coding session, not by Juniper and not by Hub. "
@@ -622,6 +625,67 @@ def pr_not_open_note(pr_number: int, state: str) -> str:
     return (f"[Hub] Pull request #{pr_number} is {state}. Hub posts questions as a pull request comment only while "
             "the pull request is open, so your questions on this thread go to the coding session only (its session "
             "hook) and to Hub chat. They are not posted on the pull request.")
+
+
+ORION_OWN_PR_REVIEW_NOTE = (
+    "[Hub] YOU AUTHORED THIS PULL REQUEST (orion-sapienform). Hold it to a higher bar and check that it "
+    "conforms to the safe sandbox design principles (no broadened host reach, Docker access, container mounts, "
+    "or Postgres privileges; every claim backed by code or runtime evidence; real tests for changed behavior). "
+    "Claude keep-up does not touch your PRs: if you raise questions or defects here, Hub will chain a fresh "
+    "fix turn for you in your sandbox so you can make the fixes yourself."
+)
+
+
+def is_orion_authored_pr(thread: Mapping[str, Any]) -> bool:
+    """True when ``thread`` is for a pull request opened by Orion (``orion-sapienform``)."""
+    author = str(thread.get("pr_author") or thread.get("opened_by") or "").strip().lower()
+    return bool(thread.get("pr_number")) and author == ORION_PR_AUTHOR
+
+
+def orion_pr_fix_prompt(*, thread: Mapping[str, Any], review_text: str, roundup_id: str,
+                        work_minutes: Optional[int] = None) -> str:
+    """Prompt for ``orion_pr_fix.orion_turn``: a fresh session where Orion fixes their own PR after review."""
+    pr_number = int(thread["pr_number"])
+    branch = one_line(thread.get("branch"), 300)
+    title = one_line(thread.get("title"), TITLE_MAX_CHARS)
+    thread_id = one_line(thread.get("thread_id"), 64)
+    review_clipped, _ = cap_text(str(review_text or "").strip(), 16000, what="review")
+    time_line = (f"Time: you have about {int(work_minutes)} minutes for this fix turn. Commit, push, and "
+                 "write your summary before time runs out.\n\n") if work_minutes else ""
+    return (
+        f"Fresh fix turn for your own pull request: PR #{pr_number} ({title})\n"
+        f"Branch: {branch}\n"
+        f"Session thread: {thread_id} (from review round-up {one_line(roundup_id, 80)})\n\n"
+        "You authored this PR (orion-sapienform), and your review raised questions or defects. This is a "
+        "fresh session in your sandbox (`/mnt/orion-fcc/repo`) so your review context does not rot. Claude "
+        "keep-up does not touch your PRs — make your own fixes here.\n\n"
+        + time_line
+        + "What to do:\n"
+        f"1. Read all PR comments and CI status first (`gh pr view {pr_number} --comments` and "
+        f"`gh pr checks {pr_number}`), including any independent Claude code review comments.\n"
+        f"2. In `/mnt/orion-fcc/repo`, check out your branch (`git fetch origin {branch} && "
+        f"git checkout -B {branch} origin/{branch}`). Merge `origin/main` if needed to resolve conflicts. "
+        "Never commit to `main`, never force-push, never merge the PR, and never deploy.\n"
+        "3. Fix every valid defect or overstated claim from your review and any independent Claude review. "
+        "Keep the PR strictly conforming to the safe sandbox design principles (no edits to sandbox walls, "
+        "compose files, hooks, or CI workflows; no broadened privileges; real tests for every code change).\n"
+        "4. Run the relevant pytest/test suite AND run `python3 scripts/check_orion_pr_sandbox.py --force` "
+        "to verify the safe-sandbox gate passes.\n"
+        f"5. Commit and push to `{branch}`.\n"
+        "6. Reply here with a concise numbered summary of what you fixed (commit hashes, exact test commands "
+        "and results). If anything genuinely waits on Juniper, say so plainly without making unsafe edits. "
+        "Hub will post your summary on the session thread and re-review the updated diff.\n\n"
+        "--- Your review findings to address ---\n"
+        f"{review_clipped}\n"
+    )
+
+
+def orion_pr_fix_comment_body(*, run_id: str, reply_text: str) -> str:
+    """PR comment body for a completed ``orion_pr_fix.orion_turn``. Breaks ``@mentions`` and ``#123``
+    refs so Orion's summary never triggers bots or pings users, and caps to ``PR_COMMENT_MAX_CHARS``."""
+    safe = _ISSUE_REF_RE.sub("#\u200b", _MENTION_RE.sub("@\u200b", str(reply_text or "").strip()))
+    safe, _ = cap_text(safe, PR_COMMENT_MAX_CHARS, what="fix summary")
+    return f"Orion self-fix turn (`{one_line(run_id, 80)}`) finished:\n\n{safe}"
 
 
 def time_left_note(work_minutes: int) -> str:

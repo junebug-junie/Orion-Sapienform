@@ -50,6 +50,7 @@ from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
 from orion.schemas.orion_pursuit import PURSUIT_FAMILY, PURSUIT_TURN_WORKFLOW
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_WORKFLOW
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_WORKFLOW
 from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_WORKFLOW
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
@@ -180,6 +181,11 @@ FAMILIES: dict[str, RunActFamily] = {
         "checkpointed for Hub) by 28800s after its first GPU pool grant. Measured on 303 completed runs with the "
         "4320s attempt (2026-12-09..16): grant to completed p90 49 min, max 175 min; with the 7200s attempt the "
         "bound is the 27000s run deadline plus margin, not yet re-measured"),
+    "orion_pr_fix": RunActFamily(
+        "orion_pr_fix", "durable.orion_pr_fix", "make", 14400.0,
+        "artifact_produced (the durable run ends completed: Orion's fresh-session fix turn on an Orion-authored "
+        "PR finished and returned its summary for Hub) by 14400s after its first GPU pool grant. ESTIMATE, not "
+        "measured (no completed runs yet, 2026-12-29)"),
     # The day dream (2026-11-18, orion/schemas/dream_day.py): one sleep a night that reads the whole closed day. It
     # is a dream, so it bids and is graded as the EXISTING family dream.cycle (the spec: no new family), with its
     # own act per run (key = run_id; the sleep cycle's acts key on cycle_id). Graded by the run (pillar 5): 1 only
@@ -246,6 +252,8 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
         return FAMILIES["pursuit"]
     if workflow == SESSION_ROUNDUP_WORKFLOW:
         return FAMILIES["session_roundup"]
+    if workflow == ORION_PR_FIX_WORKFLOW:
+        return FAMILIES["orion_pr_fix"]
     if workflow == DREAM_DAY_WORKFLOW:
         return FAMILIES["dream_day"]
     # Everything else opens no act. mind.understanding stays here: an act closes as an action_outcome row in

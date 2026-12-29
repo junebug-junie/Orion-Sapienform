@@ -40,7 +40,7 @@ import socket
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import timezone
 from typing import Callable, Optional
 
@@ -62,7 +62,7 @@ from app.session import (
     clean_who, ended_refusal_word, new_lease,
 )
 from app.serial_protocol import (
-    MAX_TTL_MS, MIN_TTL_MS, BootBanner, HelloReply, MotorAck, MotorNak, Telemetry, format_hello,
+    MAX_TTL_MS, MIN_TTL_MS, BootBanner, HelloReply, MotorAck, MotorNak, Senses, Telemetry, format_hello,
     format_motor_v2, format_stop, parse_line, speed_cap_for,
 )
 from app.store import HEARTBEAT_MAX_AGE_S, BodyStore
@@ -192,6 +192,9 @@ class Runtime:
         # Free roam (app/roam.py): the window lease ops, the roam loop, its requests and its status lines.
         self.roam = RoamDriver(self, roam_config)
         self.roam_listeners: list[RequestListener] = []
+        # The newest reading of the car's own sensors (firmware v2.2), and when it arrived.
+        self.senses: Optional[Senses] = None
+        self._senses_mono = 0.0
         self._restore_session()
 
     # ------------------------------------------------------------------ link
@@ -267,6 +270,11 @@ class Runtime:
                 self._next_hello = now_m  # re-open the new session promptly
             self._track_pending(p)
             self.roam.on_telemetry(p)  # mode=rc, estop or a fault ends a roam
+        elif isinstance(p, Senses):
+            self.senses, self._senses_mono = p, now_m
+            self.roam.on_senses(p)
+        elif p is None and line.startswith("s dist="):
+            self.roam.on_damaged_senses()
         elif isinstance(p, BootBanner):
             log(f"uno boot {p.version} proto={p.proto} session={p.session} reset={p.reset}")
             self.tracker.on_boot(p, now_w)
@@ -320,6 +328,11 @@ class Runtime:
         """The speed cap of the firmware on the car, from the hello reply: 255 on v2.1, 120 on v2.0 or
         before a hello. Nothing above it is ever written to the port."""
         return speed_cap_for(self.tracker.hello.fw if self.tracker.hello else None)
+
+    def senses_view(self) -> Optional[dict]:
+        """The newest reading of the car's own sensors with its age in seconds, or None before the first."""
+        s = self.senses
+        return None if s is None else dict(asdict(s), age_s=round(self.mono() - self._senses_mono, 2))
 
     def gate_view(self, req: MotionRequest) -> GateView:
         tr = self.tracker
@@ -1247,6 +1260,8 @@ class Runtime:
                             "orion_command_enabled": self.cfg.enabled,
                             # Free roam: the switch, the firmware speed cap and the roam's own status.
                             "roam_enabled": self.roam.cfg.enabled, "speed_cap": self.speed_cap(),
+                            # The car's own sensors, newest reading with its age. None: firmware before v2.2.
+                            "senses": self.senses_view(),
                             "roam": self.roam.status().model_dump(mode="json")})
             return
         if op == "roam":

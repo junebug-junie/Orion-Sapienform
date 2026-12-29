@@ -280,7 +280,8 @@ def _place_words(place: str) -> str | None:
     parts = place.split(":")
     if len(parts) != 4 or parts[0] != "zelda" or parts[3] not in _DIR_WORDS:
         return None
-    where = f"Room {parts[2]}" if parts[1] == "0" else f"Level {parts[1]} room {parts[2]}"
+    level, second, _ = parts[1].partition("q2")
+    where = f"Room {parts[2]}" if level == "0" else f"Level {level}{' (second quest)' if second else ''} room {parts[2]}"
     return f"{where}'s {_DIR_WORDS[parts[3]]} side"
 
 

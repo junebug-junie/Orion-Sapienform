@@ -153,6 +153,27 @@ def test_a_code_written_seed_cite_is_not_shown_as_the_organs_own_cite():
     assert d.trail[-1].label == "reverie: reverie_question:q1"
 
 
+def test_a_pursuit_arc_and_its_experiences_find_each_other():
+    """The experiences carry no subject_ref, so the arc once said "no stored experience names this arc's subject"."""
+    pid = "pursuit_aaaaaaaaaaaa"
+    arc = {"arc_id": "a1", "kind": "pursuit", "subject_ref": f"pursuit:{pid}", "began": NOW - 60, "ended": None,
+           "status": "open", "attention_returns": 0, "subject_label": "the pond"}
+    ev = {**GPU_EVENT, "event_id": "pursuit_moment:m1", "source_kind": "pursuit_moment", "source_table": "orion_pursuit_moment",
+          "source_ref": "m1", "correlation_id": None, "related_refs": [f"pursuit:{pid}"], "verdict": "opened", "label": "took up: the pond",
+          "payload_json": {"pursuit_id": pid, "verdict": "opened"}}
+    asked = []
+
+    def experiences(params):
+        asked.append(params["s"])
+        return [ev]
+
+    db = FakeDb([("FROM public.temporal_self_arc WHERE arc_id", rows(arc)), ("payload_json->>'pursuit_id' = :s", experiences)])
+    d = _go("arc:a1", db)
+    assert asked == [pid] and [h.ref for h in d.trail] == ["experience:pursuit_moment:m1"] and not d.gaps
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("moment_id"), ("FROM public.temporal_self_arc WHERE subject_ref = :s", rows(arc))])
+    assert "arc:a1" in [h.ref for h in _go("experience:pursuit_moment:m1", db).trail]
+
+
 def test_a_code_written_arc_cite_is_not_shown_as_the_organs_own_cite():
     """#4241: citing_ref "<run>|arc:<id>" is a cite code wrote; the dossier says so (not the organ's model)."""
     db = FakeDb([
@@ -261,7 +282,7 @@ def test_hub_read_of_a_table_orion_cannot_read_says_hub_only():
     ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
           "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {}}
     db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "character varying"),
-                 ("has_table_privilege('orion_readonly'", rows({"ro": False})),
+                 ("has_column_privilege('orion_readonly'", rows({"ro": False})),
                  ("FROM public.orion_metacog", rows({"id": "metacog_1", "trigger_reason": "turn took 94 s"}))])
     d = _go("experience:metacog_observation:metacog_1", db)
     assert d.status.detail == "turn took 94 s"

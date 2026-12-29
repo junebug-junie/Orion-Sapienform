@@ -12,7 +12,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
-from sqlalchemy.pool import StaticPool
 
 from orion.hub import live_turns
 from orion.schemas.physical_body_roam import PhysicalBodyOperatorRequestV1, PhysicalBodyRoamRequestV1
@@ -94,11 +93,13 @@ class FakeBus:
 
 
 @pytest.fixture
-def panel(monkeypatch):
+def panel(monkeypatch, tmp_path):
     cache = mod.RoamPanelCache()
     presence = pbp.PhysicalBodyPresenceCache()
     bus = FakeBus()
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A file, so each thread has its own connection, as on Postgres. With one shared connection a read that ended while the
+    # request log was writing rolled that write back, and a press lost its row (CI, 2026-12-25 and 26).
+    engine = create_engine(f"sqlite:///{tmp_path / 'panel.db'}")
     monkeypatch.setattr(mod, "roam_panel_cache", cache)
     monkeypatch.setattr(mod, "physical_body_presence", presence)
     monkeypatch.setattr(mod, "_bus", lambda: bus)
@@ -213,6 +214,44 @@ def test_window_roam_and_decision_show_with_their_ages(panel):
     assert out["roam"]["state"] == "live" and out["roam"]["age_s"] < 2
     assert out["roam"]["status"]["left"] == 120 and out["roam"]["status"]["free"][8] == 0.9
     assert out["decision"]["decision"]["chosen"] == "left" and out["decision"]["age_s"] < 2
+
+
+def test_the_overview_and_a_new_roam_still_work_after_a_planner_choice_on_python_3_10(panel, monkeypatch):
+    """Live 2026-12-27: Hub runs Python 3.10, whose fromisoformat refuses "...Z". One planner choice then broke the
+    overview and every roam start. CI runs 3.12, which takes the Z, so the 3.10 rule is put in here."""
+    class Like310(type(datetime)):
+        def __instancecheck__(cls, value):
+            return isinstance(value, datetime)
+
+    class Strict(datetime, metaclass=Like310):
+        @classmethod
+        def fromisoformat(cls, text):
+            if text.endswith("Z"):
+                raise ValueError(f"Invalid isoformat string: {text!r}")
+            return datetime.fromisoformat(text)
+
+    at = datetime.now(timezone.utc)
+    panel.presence.ingest_state(car_state(at, session=window(at)))
+    panel.cache.ingest_decision(decision(decided_at=at.isoformat()))
+    monkeypatch.setattr(mod, "datetime", Strict)
+    assert panel.cache.snapshot()["decision"]["decision"]["decided_at"].endswith("Z")
+    assert panel.client.get("/api/embodiment/overview").json()["decision"]["age_s"] < 5
+    start = panel.client.post("/api/embodiment/roam", json={"op": "start", "confirm_orion_stopped": True}, headers=PAGE)
+    assert start.status_code == 200 and start.json()["sent"] is True
+
+
+def test_stop_still_reaches_the_car_while_the_overview_is_broken(panel, monkeypatch):
+    """Live 2026-12-27 the overview and every roam start answered 500. STOP must not share that path."""
+    def broken(**_):
+        raise ValueError("Invalid isoformat string")
+
+    monkeypatch.setattr(panel.cache, "snapshot", broken)
+    with pytest.raises(ValueError):
+        panel.client.get("/api/embodiment/overview")
+    panel.bus.answer = reply_ok()
+    out = panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE).json()
+    assert out["sent"] is True and out["answered"] is True and out["ok"] is True
+    assert [envelope.payload["op"] for _, envelope in panel.bus.sent] == ["stop"]
 
 
 def test_a_roam_status_that_stopped_coming_reads_quiet_not_live(panel):
@@ -390,6 +429,7 @@ def test_a_table_created_later_is_seen_without_a_restart(panel):
     panel.cache.ingest_decision(decision("d-live"))
     decisions = panel.client.get("/api/embodiment/decisions").json()["decisions"]
     assert [d["decision_id"] for d in decisions] == ["d-live", "d-stored"]
+    assert all(d["decided_at"].endswith("+00:00") for d in decisions), "stored and live times have one form"
     assert decisions[1]["chosen_by"] == "reflex_only" and decisions[1]["options"][0]["option_id"] == "hold"
 
 
@@ -532,7 +572,7 @@ def test_a_roam_ask_with_no_verb_in_the_build_is_refused_and_not_sent(monkeypatc
 
     has_it = any((Path(r) / "verbs" / f"{roam_mod.ROAM_VERB}.yaml").is_file() for r in roots)
     assert roam_mod._verb_in_this_build() is has_it
-    turn = SimpleNamespace(browser_turn_outside_docker=True, origin=None)
+    turn = SimpleNamespace(browser_turn_outside_docker=True, deeper_turn=False, at_the_car=False, origin=None)
     monkeypatch.setattr(roam_mod, "_verb_in_this_build", lambda: False)
     monkeypatch.setattr(roam_mod, "is_docker_network_caller", lambda host: True)
     monkeypatch.setattr(roam_mod.live_turns, "lookup", lambda turn_id: turn)
@@ -822,7 +862,7 @@ def test_the_button_sits_next_to_rest_mode_and_the_page_loads_the_panel():
         assert wanted == "embodimentPanelStyle" or html.count(f'id="{wanted}"') == 1, wanted
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
     assert "new CustomEvent('orion-hub-chat-message'" in app_js and "CHAT_EVENT = 'orion-hub-chat-message'" in panel_js
-    assert "startTalking: () => startRecording()" in app_js and "stopTalking: () => stopRecording()" in app_js
+    assert "startTalking: (surface) => startRecording(surface)" in app_js and "stopTalking: () => stopRecording()" in app_js
     assert "new WebSocket" not in panel_js, "the panel uses the Hub chat's socket, never its own"
 
 
@@ -922,6 +962,17 @@ def test_a_jog_a_label_and_a_roam_keep_what_was_asked_and_what_the_car_said(pane
     assert (asked["left"], asked["right"], jog["state"], bool(jog["ok"]), jog["sends"]) == (120, -120, "answered", True, 1)
     assert (roam["route"], roam["op"], roam["state"]) == ("roam", "start", "no_answer")
     assert json.loads(roam["detail"])["intent"] == "find the window"
+
+
+def test_a_read_that_ends_during_a_write_does_not_drop_the_row(panel):
+    request_table(panel.engine)
+    with panel.engine.connect() as writing:
+        writing.execute(text("INSERT INTO body_operator_request (request_id, route, op, who, asked_at, detail, state, sends) "
+                             "VALUES ('r1', 'operator', 'jog', 'juniper', '2026-12-26', '{}', 'sending', 0)"))
+        with panel.engine.connect() as reading:
+            reading.execute(text("SELECT 1"))
+        writing.commit()
+    assert [r["request_id"] for r in rows(panel)] == ["r1"]
 
 
 def test_a_press_works_when_no_row_can_be_written(panel):

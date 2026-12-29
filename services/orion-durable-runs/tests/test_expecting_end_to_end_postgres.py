@@ -197,9 +197,11 @@ def test_a_picture_a_guess_a_miss_and_an_answer():
             assert await rows(pool, "SELECT 1 FROM mind_expectation_result") == [] and (await poller.tick()).decision == "nothing_new"
             await pass_time(pool, 2 * HOUR)
             for _ in range(100):
-                if results := await rows(pool, "SELECT * FROM mind_expectation_result r JOIN mind_expectation e USING (expectation_id) ORDER BY with_picture"):
+                results = await rows(pool, "SELECT * FROM mind_expectation_result r JOIN mind_expectation e USING (expectation_id) ORDER BY with_picture")
+                if len(results) == 2:  # they are written one by one
                     break
                 await asyncio.sleep(0.1)
+            assert len(results) == 2, "the settler did not write both results within 10 seconds"
             assert [r["result"] for r in results] == ["did_not_happen"] * 2 and results[0]["weight"] == 0 and results[1]["weight"] < -0.5
 
             # 3. The result reaches the timeline, and with it Prime's catch-up and hunger.

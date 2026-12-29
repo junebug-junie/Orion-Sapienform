@@ -135,7 +135,7 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: services/orion-actions/requirements.txt
-      - run: pip install -r services/orion-actions/requirements.txt pytest pytest-asyncio sqlalchemy
+      - run: pip install -r services/orion-actions/requirements.txt pytest pytest-asyncio "sqlalchemy==2.0.*"
       - name: E1 journal gate (orion-actions lifespan, bus faked)
         working-directory: services/orion-actions
         run: python -m pytest -q -p no:cacheprovider tests/test_self_monitor_journal_gate.py tests/test_act_emit.py

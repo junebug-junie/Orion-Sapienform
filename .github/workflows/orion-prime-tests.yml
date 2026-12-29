@@ -19,6 +19,9 @@ on:
       - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
       - "orion/schemas/presence.py"
       - "orion/schemas/agenda.py"
+      - "orion/schemas/prime_look.py"   # Prime asks a camera
+      - "orion/cognition/verbs/skills.perception.prime_look.v1.yaml"
+      - "services/orion-vision-council/app/prime_look.py"
       - "orion/schemas/registry.py"
       - "orion/bus/channels.yaml"
       - "config/integration/postgres_table_writers.yaml"
@@ -129,6 +132,9 @@ on:
       - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
       - "orion/schemas/presence.py"
       - "orion/schemas/agenda.py"
+      - "orion/schemas/prime_look.py"   # Prime asks a camera
+      - "orion/cognition/verbs/skills.perception.prime_look.v1.yaml"
+      - "services/orion-vision-council/app/prime_look.py"
       - "orion/schemas/registry.py"
       - "orion/bus/channels.yaml"
       - "config/integration/postgres_table_writers.yaml"

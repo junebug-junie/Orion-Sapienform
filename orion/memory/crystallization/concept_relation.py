@@ -137,6 +137,7 @@ async def resolve_concept_relation(
                 "purpose": "classify",
                 "skip_spark_candidate_publish": True,
                 "chat_template_kwargs": {"enable_thinking": False},
+                "structured_output_method": "json_object_only",
             },
         )
         env = BaseEnvelope(

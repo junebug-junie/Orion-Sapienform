@@ -284,8 +284,15 @@ def test_the_real_llm_call_reads_the_served_model_from_the_gateway_reply(monkeyp
         ]
 
         async def rpc_request(self, channel, envelope, *, reply_channel, timeout_sec):
-            out = BaseEnvelope(kind="llm.chat.result", source=ServiceRef(name="gw", version="0"),
-                               correlation_id=uuid.uuid4(), payload=self.replies.pop(0))
+            gateway = self.replies.pop(0)
+            payload = {
+                "ok": bool(gateway.get("content")),
+                "status": "success" if gateway.get("content") else "fail",
+                "final_text": gateway.get("content") or "",
+                "steps": [{"result": {"LLMGatewayService": gateway}}],
+            }
+            out = BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="orch", version="0"),
+                               correlation_id=uuid.uuid4(), payload=payload)
             return {"data": self.codec.encode(out)}
 
     svc = CouncilService()

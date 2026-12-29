@@ -247,7 +247,8 @@ def test_migration_is_additive_and_matches_models():
     assert drift.auto_apply_refusals(text, set()) == []
     for table, model in (("embodied_roam_segment", EmbodiedRoamSegmentSQL), ("body_roam_decision", BodyRoamDecisionSQL)):
         block = text.split(f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1].split(");", 1)[0]
-        assert _columns(block) == [c.name for c in model.__table__.columns], table
+        later = ["sense_trace"] if table == "embodied_roam_segment" else []   # its own migration, tested below
+        assert _columns(block) + later == [c.name for c in model.__table__.columns], table
     for table in ("body_place", "body_roam_motion_model"):
         assert f"CREATE TABLE IF NOT EXISTS {table} (" in text
     rollback = SQL.with_name("manual_migration_body_roam_v1_rollback.sql").read_text()
@@ -257,6 +258,57 @@ def test_migration_is_additive_and_matches_models():
     for table in ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model"):
         block = text.split(f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1].split(");", 1)[0]
         assert f"GRANT SELECT ({', '.join(_columns(block))}) ON public.{table} TO orion_readonly;" in grant
+
+
+def test_the_sensor_column_has_an_auto_applied_migration_and_orion_can_read_it():
+    text = SQL.with_name("manual_migration_body_roam_sense_trace_v1.sql").read_text()
+    rb = drift.parse_required_by(text)
+    assert rb is not None and not rb.errors
+    assert drift.auto_apply_refusals(text, set()) == []
+    assert "ADD COLUMN IF NOT EXISTS sense_trace jsonb NOT NULL DEFAULT '[]'::jsonb;" in text
+    grant = (REPO_ROOT / "scripts/sql/2026-12-27_grant_orion_readonly_body_roam_sense_trace.sql").read_text()
+    assert "GRANT SELECT (sense_trace) ON public.embodied_roam_segment TO orion_readonly;" in grant
+
+
+def test_sensor_readings_reach_the_row_as_the_car_sent_them():
+    rows = [[0, 42, 610, 598, None, 12, -30, 1004, 1, -2, 35, 700],
+            [66, -1, 610, 598, 604, None, None, None, None, None, None, 698]]
+    row = brp.segment_row(segment(sense_trace=rows), node="hermes", received_at=T0, now=T0)
+    assert row["sense_trace"] == rows
+    old = brp.segment_row(segment(), node="hermes", received_at=T0, now=T0)
+    assert old["sense_trace"] == [], "a car on older firmware"
+
+
+ROAM_TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model")
+
+
+def _closed_to_orion(migrations: list[str], grants: list[str]) -> list[str]:
+    """Columns of the roam tables that a migration makes or adds and that no grant file opens to orion_readonly."""
+    made, opened = set(), set()
+    for text in (re.sub(r"--[^\n]*", "", m) for m in migrations):
+        for table in ROAM_TABLES:
+            for block in re.findall(rf"CREATE TABLE IF NOT EXISTS (?:public\.)?{table} \((.*?)\);", text, re.S):
+                made |= {(table, c) for c in _columns(block)}
+            for change in re.findall(rf"ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?{table}\s([^;]*)", text, re.I):
+                made |= {(table, c.lower()) for c in
+                         re.findall(r'ADD\s+COLUMN\s+(?:IF NOT EXISTS\s+)?"?(\w+)', change, re.I)}
+    for text in (re.sub(r"--[^\n]*", "", g) for g in grants):
+        for cols, table in re.findall(r"GRANT SELECT\s*\(([^)]*)\)\s*ON\s+public\.(\w+)\s+TO orion_readonly", text):
+            opened |= {(table, c.strip()) for c in cols.split(",")}
+    return sorted(f"{t}.{c}" for t, c in made - opened)
+
+
+def test_orion_can_read_every_column_of_the_roam_tables_also_later_ones():
+    """A column added by a later migration needs a grant file too (Orion's third review of PR 5971).
+    If a column must stay closed to Orion, for example a blind one, name it here with the reason."""
+    migrations = [f.read_text() for f in sorted(SQL.parent.glob("manual_migration_*.sql")) if "rollback" not in f.name]
+    grants = [f.read_text() for f in sorted((REPO_ROOT / "scripts/sql").glob("*.sql"))]
+    assert _closed_to_orion(migrations, grants) == []
+    later = "ALTER TABLE body_place\n  ADD COLUMN IF NOT EXISTS saved boolean,\n  ADD COLUMN note text;"
+    assert _closed_to_orion([*migrations, later], grants) == ["body_place.note", "body_place.saved"]
+    opened = "GRANT SELECT (saved, note) ON public.body_place TO orion_readonly;"
+    assert _closed_to_orion([*migrations, later], [*grants, opened]) == []
+    assert len(_closed_to_orion(migrations, [])) == 60  # the reader sees all four tables
 
 
 def test_routes_and_subscriptions_are_wired():

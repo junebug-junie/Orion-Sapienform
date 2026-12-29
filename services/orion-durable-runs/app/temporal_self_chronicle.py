@@ -8,7 +8,7 @@ at most an hour, and for each window:
    ``generated_at`` in ``[lo, hi)`` and every event whose available time is in ``[lo, hi)``;
 2. probes ``[lo - late_probe, lo)`` for rows that were not there when that window was read
    (absent from ``temporal_self_event``): late rows. They go into the same ``fold`` call, where the
-   reducer counts them (``skipped_at_or_before_watermark``) and never folds them, and they are
+   reducer counts them (``skipped_at_or_before_watermark``) and never folds them (a pursuit's late ending still closes its arc), and they are
    stored with ``late_unfolded = true`` so each is counted exactly once;
 3. ONE ``fold`` with ticks and events together, ``advance_clock(hi)``, ``build_frame(hi)``,
    ``drain_closed_days`` (the reducer's documented contract);
@@ -50,7 +50,8 @@ LATE_PROBE_SEC = 1800.0       # rows written up to 30 min after their window was
 # available time is not folded again, but it still goes to the store, whose INSERT_EVENT_SQL revision branch decides
 # whether the words changed. Every other kind keeps the moved-row guard (dropped, counted in moved_total).
 # choice_sitting (issue #5348): a pick stored after its sitting was, so the sitting is whole now.
-REVISABLE_KINDS = frozenset({"embodied_action", "choice_sitting"})
+# name_correction: Juniper took a correction back, and the stored words must not go on saying the name was wrong.
+REVISABLE_KINDS = frozenset({"embodied_action", "choice_sitting", "name_correction"})
 LATE_PROBE_OVERRIDES = {
     # episode_memory needs none: it is read by its write time and folds when it lands (#3400).
     # A visual attempt reads `active` until it finishes; `abandoned` lands a median 5,398 s
@@ -62,6 +63,8 @@ LATE_PROBE_OVERRIDES = {
     # (live 2026-12-09: boot at 09:56Z, row ~3 h late, outside the 30-min probe, never read). 26 h covers a
     # full interval plus the pass's own run time.
     "rhythm_measure": 26 * 3600.0,
+    # A lost ending would leave a pursuit's arc open for good (orion/temporal_self/arcs.py _close_late_pursuit).
+    "pursuit_moment": 26 * 3600.0,
 }
 # Stop starting new windows after this much wall time in one step (first-boot backfill then
 # spans several steps instead of holding the regulate thread).

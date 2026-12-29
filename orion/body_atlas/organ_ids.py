@@ -18,8 +18,8 @@ a part alone is its own hash, which cannot drift.
 Ids apply to the live body only. A past day's body keeps its member hashes: matching it against
 today's ledger would read the present into the past.
 
-Partitioned like the other self ledgers: only ``orion/body_atlas`` and ``orion/dig`` read it
-(``tests/test_organ_names_partition.py``).
+The partition gate is ``tests/test_organ_names_partition.py``. Issue #4546 opened recall's
+named reader to cite matching lines.
 """
 from __future__ import annotations
 

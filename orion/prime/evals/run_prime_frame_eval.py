@@ -61,11 +61,11 @@ from orion.prime.thought import FrameInputs, PrimeAnswerV1, apply_answer, build_
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "prime_inputs_live_2026-10-30.json"
 FRAME_CHAR_CAP = 12000
-# Live 24-item cap (Orion PR #5640 R1 Q4: keep pinning <14k).
+# A 24-item now, the served cap until Feeling Patch 2 (Orion PR #5640 R1 Q4: keep pinning <14k).
 NOW_24_FRAME_CHAR_CAP = 14000
 # The frame with a worst-case full now (#4752 -> #5637: 32 items, every label at the 200-char cap, every item with
-# refs): 16.9k chars (~4.2k tokens). Real 24 h nows are much shorter (5.6k mean at 24 items, PR #4752), and durable-runs
-# keeps TEMPORAL_SELF_NOW_MAX_ITEMS=24 while the "Who am I now?" trial (issue #5679) runs.
+# refs): 16.9k chars (~4.2k tokens). Real 24 h nows are much shorter (5.6k mean at 24 items, PR #4752). 32 is
+# also the served cap since Feeling Patch 2 (issue #5637).
 NOW_FRAME_CHAR_CAP = 18000
 # WHAT YOUR PROCESSES ARE DOING (issue #5158) comes on top of that frame, with every part of it full: about 3k tokens more.
 PROCESSES_CHAR_CAP = 9000
@@ -346,8 +346,35 @@ def _decide_check() -> tuple[str, bool, str]:
     return "decide", ok, f"{len(lines)} of 7 due concerns offer the three decisions; {len(frame)} chars (cap {FRAME_CHAR_CAP})"
 
 
+WANT_RULE_CHAR_CAP = 1500  # what the prompt grows by while a want is in the frame
+
+
+def _want_check() -> tuple[str, bool, str]:
+    """Seven wants due at once and one more offered: each names its four answers, every one says that the want stays held, and what a
+    want adds to the frame and the prompt stays small. Without a want the prompt is the same text as before."""
+    from orion.prime import decide
+    from orion.prime.intention import PrimeIntentionsStateV1
+    from orion.prime.thought import shows_want
+
+    data = json.loads(FIXTURE.read_text())
+    inputs = _inputs(data)
+    old = inputs.now - timedelta(minutes=65)
+    state = PrimeStateV1(concerns=[PrimeConcernV1(concern_id=f"{n:016x}", text="t" * 200, event_ref=f"want:want_{n:012x}:wantoffer_{n:012x}",
+                                                  opened_at=old, last_evidence_at=old) for n in range(7)])
+    rule = decide.Rule.of(2)
+    inputs.decide = decide.frame_lines(state, PrimeIntentionsStateV1(), rule, inputs.now, tells_juniper=True)
+    frame = build_frame(state, inputs)
+    lines = [ln for ln in frame.splitlines() if "DECIDE IN THIS THOUGHT" in ln]
+    kw = {"events": True, "take_on": True, "evidence_clock": True, "decide_in": rule.words, "to_juniper": True}
+    grew = len(system_prompt(None, **kw, wants=shows_want(state, inputs))) - len(system_prompt(None, **kw))
+    ways = ("take it on, now or later", "ask Juniper", "wait: take it on", "let it go with why", "The want stays held")
+    ok = (len(lines) == 7 and all(way in ln for ln in lines for way in ways) and len(frame) <= FRAME_CHAR_CAP and 0 < grew <= WANT_RULE_CHAR_CAP
+          and not shows_want(PrimeStateV1(), inputs))
+    return "wants", ok, f"{len(lines)} of 7 due wants offer the four answers; {len(frame)} chars (cap {FRAME_CHAR_CAP}); the prompt grows by {grew} (cap {WANT_RULE_CHAR_CAP})"
+
+
 def main() -> int:
-    results = [*run(), _processes_check(), _decide_check()]
+    results = [*run(), _processes_check(), _decide_check(), _want_check()]
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}")
     return 0 if all(ok for _, ok, _ in results) else 1

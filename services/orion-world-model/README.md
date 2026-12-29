@@ -69,6 +69,8 @@ docker run --rm --cpus 4 -v "$PWD":/repo:ro -v <dojo out>:/dojo -w /repo --entry
 
 Weights stay in `--out` and are never committed. `--publish <dojo>/models/transition.npz` also writes the numpy export (atomic replace). orion-prediction scores that file in its world-model shadow (see its README, "World-model shadow"): it stores the chance on every Zelda action bet and grades it against the served counts. It never chooses a move. `--keep 0.15` samples rows deterministically, so a multi-million-row dojo run trains in minutes.
 
+**Fast weights: tried offline, failed (2026-12-25).** `evals/fast_weight_replay.py` let the last layer keep learning after every move. In rooms it had never seen, the live counts (`action_beta_backoff`) still predicted better. Result and reasons: `docs/superpowers/specs/2026-12-25-zelda-fast-weights-design.md`.
+
 **Body car.** `--body car` trains the same model on the roaming car's stored segments. The adapter is `car_features`, `car_targets` and `car_side_free` in `orion/embodiment/transition.py` (feature version `car-body-v1`). A row is one trace sample with the motors on, as `orion/embodiment/roam/trace.py` cuts it.
 - Inputs: left and right motor speed, mean speed, sample length, free floor ahead, and free floor to the left and right. The side values come from the last decision of the same roam, at most 10 s old. A side that is not known is 0 with a "not known" flag set. It is never guessed.
 - Predictions: `moved` (the camera shifted more than `CAR_MOVED_SHIFT_PER_S` pixels per second), `stuck_soon` (found stuck within 2 s) and the shift per second.

@@ -54,7 +54,13 @@ def test_config_profile_compose_and_scripts_name_the_same_pack_and_window():
     engine, announcer = compose()["hecate-lapilli"], compose()["hecate-lapilli-announce"]
     [mount] = [v for v in engine["volumes"] if isinstance(v, dict)]
     assert mount["target"] == str(pack.parent) and mount["read_only"] is True
-    assert announcer["environment"]["LLM_PROFILE_NAME"] == PROFILE
+    # Started without a word, it is a test engine: only LAPILLI_PROFILE makes it the lane's model.
+    assert announcer["environment"]["LLM_PROFILE_NAME"] == f"${{LAPILLI_PROFILE:-{PROFILE}}}"
+    profiles = yaml.safe_load((ROOT / "config/llm_profiles.yaml").read_text())["profiles"]
+    lane = profiles[PROFILE.removesuffix("-eval")]
+    assert "serves_role" not in profile and lane["serves_role"] == announcer["environment"]["LLM_ROLE"]
+    words = {"display_name", "notes", "serves_role"}
+    assert {k: v for k, v in lane.items() if k not in words} == {k: v for k, v in profile.items() if k not in words}
     assert announcer["environment"]["LLM_REQUIRE_BACKEND"] == "lapilli"
 
     built = load_build_pack()
@@ -129,6 +135,19 @@ def test_up_starts_the_door_then_the_engine_on_a_fresh_checkout(run_wrapper):
 def test_up_refuses_a_config_that_does_not_exist(run_wrapper):
     done, calls = run_wrapper(LAPILLI, "up", "-d", LAPILLI_CONFIG="typo.json")
     assert done.returncode == 1 and "No such config" in done.stderr and calls == []
+
+
+@pytest.mark.parametrize("where", [".env", "services/orion-lapilli-host/.env"])
+@pytest.mark.parametrize("key", ["LAPILLI_PROFILE", "LAPILLI_CONFIG"])
+def test_up_refuses_a_leftover_switch_in_an_env_file(run_wrapper, tmp_path, where, key):
+    (tmp_path / where).write_text(f"PROJECT=orion\n{key}=old\n")
+    done, calls = run_wrapper(LAPILLI, "up", "-d", LAPILLI_PROFILE="tinfield-1-q4kxl-lapilli-2xv100-hecate")
+    assert done.returncode == 1 and key in done.stderr and calls == []
+
+
+def test_up_says_which_profile_it_announces(run_wrapper):
+    assert "the test profile, which gets none of the work" in run_wrapper(LAPILLI, "up", "-d")[0].stdout
+    assert "Announcing: some-profile" in run_wrapper(LAPILLI, "up", "-d", LAPILLI_PROFILE="some-profile")[0].stdout
 
 
 def test_env_file_never_names_the_config_switch():

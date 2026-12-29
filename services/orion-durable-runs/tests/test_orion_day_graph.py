@@ -85,6 +85,8 @@ class World:
         self.inputs_fail = False
         self.input_reads: list = []
         self.marked: list[str] | None = None
+        self.pursuit_marks: list = []
+        self.pursuit_mark_fail = False
 
     # --- deps -------------------------------------------------------------------------------
     async def run_turn(self, req: CuriosityTurnRequestV1) -> CuriosityTurnResultV1:
@@ -103,6 +105,11 @@ class World:
         if self.inputs_fail:
             raise RuntimeError("no table")
         return list(self.inputs)
+
+    async def mark_pursuits_shown(self, turn_id, ids):
+        if self.pursuit_mark_fail:
+            raise RuntimeError("no table")
+        self.pursuit_marks.append((turn_id, ids, len(self.turns)))
 
     async def persist_letter(self, row, input_ids=()):
         self.hold_at_persist = self.granted
@@ -154,7 +161,7 @@ class World:
         return build_orion_day_graph(
             OrionDayDeps(run_turn=self.run_turn, persist_letter=self.persist_letter,
                          publish_journal=self.publish_journal, load_brief=self.load_brief,
-                         read_letter_inputs=self.read_letter_inputs),
+                         read_letter_inputs=self.read_letter_inputs, mark_pursuits_shown=self.mark_pursuits_shown),
             AdmissionDeps(self.register, self.lease, self.execute, self.release, self.event,
                           now=lambda: self.now, max_attempts=self.max_attempts,
                           retry_base_seconds=30.0, retry_max_seconds=300.0),
@@ -166,6 +173,29 @@ def initial():
     return {"run_id": RUN, "correlation_id": RUN, "attempt": 0, "workflow": "orion_day.letter",
             "admission": {"resource": "llm.route.agent"},
             "brief": slim_brief(make_brief().model_dump(mode="json"))}
+
+
+def brief_with_pursuits():
+    from orion.schemas.orion_day import PursuitDayItemV1, PursuitDayV1
+
+    brief = make_brief()
+    ids = {"pursuit_aaaaaaaaaaaa": True, "pursuit_bbbbbbbbbbbb": False, "pursuit_cccccccccccc": True}   # c: marked, left out to fit
+    day = PursuitDayV1(items=[PursuitDayItemV1(pursuit_id=i, occurred_at=brief.window_start, marked=m, text="x") for i, m in ids.items()])
+    view = brief.llm_view.model_copy(update={"included_refs": ["pursuit:pursuit_aaaaaaaaaaaa", "pursuit:pursuit_bbbbbbbbbbbb"]})
+    return brief.model_copy(update={"material": brief.material.model_copy(update={"pursuits": day}), "llm_view": view})
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_letter_turn_carries_the_mark_of_the_pursuits_it_was_shown_and_a_failed_mark_costs_no_letter(fails):
+    async def go():
+        w = World()
+        w.brief, w.pursuit_mark_fail = brief_with_pursuits(), fails
+        await drive(w.graph(InMemorySaver()), w)
+        assert len(w.rows) == 1
+        # kept before the turn starts, for that turn, and only for what was marked and shown
+        assert w.pursuit_marks == ([] if fails else [(w.turns[0].correlation_id, ["pursuit_aaaaaaaaaaaa"], 0)])
+
+    asyncio.run(go())
 
 
 async def drive(graph, world, first=True, grant_after=0):
@@ -659,6 +689,8 @@ def test_the_finish_event_counts_the_reviews_the_letter_cites():
         "llm_view": brief.llm_view.model_copy(update={"included_refs": [r.brief_id for r in reviews[:3]]})})
     assert reviews_cited("I read [pr:1] twice [rb:1:aaaaaaaaaa], then [rb:2:aaaaaaaaaa] and [pr:4].", brief) == {"shown": 3, "cited": 2}
     assert reviews_cited("Two small ones [pr:2, pr:3]; not [pr:11].", brief) == {"shown": 3, "cited": 2}
+
+    assert reviews_cited("**#1**, PR #3 and #4; not #11.", brief) == {"shown": 3, "cited": 2}
 
     async def scenario():
         world, saver = World(), InMemorySaver()

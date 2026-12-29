@@ -22,7 +22,13 @@ as no reads and no cites, and is named. The gate (scripts/check_integration_seam
 that writes a new table with no family, workflow, adapter or channel; kinds that land in
 ``temporal_self_event`` without an organ are listed here as unregistered.
 
-    ORION_LIVE_DSN=postgresql://... python3 scripts/report_integration_coverage.py [--hours 24] [--json]
+The last table says who uses whose work (design 2026-12-24-integration-pairs-and-triples): what Prime, inquiry, imagining
+and seeing made, how often it was offered to each of the others, and how often it was used. ``--by-kind`` splits each row
+by source kind, so the camera kinds can be told apart. Which organ is in which part is listed once, in
+``orion/integration/coverage.py`` (``PARTS``). Under 200 offers it prints "too few" and no rate.
+
+    ORION_LIVE_DSN=postgresql://... python3 scripts/report_integration_coverage.py [--hours 24] [--by-kind] [--json]
+    ... --since 2026-11-27T00:00:00+00:00 --until 2026-12-24T23:25:00+00:00   # a fixed window instead of the last hours
 """
 
 from __future__ import annotations
@@ -48,8 +54,11 @@ from orion.integration.coverage import (  # noqa: E402
     STANCE_DECISIONS_BY_TURN_SQL,
     VIA_ARC_SQL,
     VIA_SEED_SQL,
+    WHO_USES_SQL,
     integration_rate_footnote,
     use_rate_summary,
+    who_uses_lines,
+    who_uses_table,
 )
 from orion.integration.organs import load_organs  # noqa: E402
 from orion.temporal_self.now import OrganRegistry, stance_reader_organ, use_rate  # noqa: E402
@@ -61,14 +70,16 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
                  via_arc: Optional[Mapping[str, tuple[int, ...]]] = None,
                  arc_reads: Optional[Mapping[str, tuple[int, ...]]] = None,
                  stance: Optional[list[tuple[Optional[str], bool, bool, int]]] = None,
-                 via_seed: Optional[Mapping[str, tuple[int, ...]]] = None) -> dict[str, Any]:
+                 via_seed: Optional[Mapping[str, tuple[int, ...]]] = None,
+                 who_uses: Optional[list[tuple[str, str, str, int, int]]] = None) -> dict[str, Any]:
     """Pure: the report from the reads. ``reads``: organ -> (now reads, closed reads with no cite, reads never
     closed, reads that showed nothing (#4191)); a missing count reads as 0. ``via_arc``: citing organ ->
     (uses, decisions, arcs, experiences) through arc cites. ``arc_reads``: organ -> (arc reads, arc reads with no
     use, arc reads that hit the 12-use cap): stance arc reads, never counted as now reads. ``via_seed``: citing
     organ -> (uses, runs, experiences) code wrote via a seed ref (#4090), never in the rate or the cites column.
     ``stance``: rows (turn workflow label or None, cited an arc, arc read stored, count) for stance decisions whose
-    day cue showed arcs, or None when thought_decision could not be read."""
+    day cue showed arcs, or None when thought_decision could not be read. ``who_uses``: the rows of WHO_USES_SQL, or
+    None when the experience tables are missing."""
     rate = use_rate(kind_counts, uses, window_start=lo, window_end=hi, registry=registry, cites_made=cites_made)
     organs = []
     for o in rate.organs:
@@ -85,7 +96,8 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
             "via_arc": [_via_arc_row(o, via_arc, arc_reads) for o in sorted(set(via_arc or {}) | set(arc_reads or {}))],
             "stance_cue": None if stance is None else _stance_cue(stance, registry),
             # organ -> (uses, runs) code wrote via a seed ref (#4090); never in the rate or the cites column.
-            "via_seed": {k: list(v) for k, v in (via_seed or {}).items()}}
+            "via_seed": {k: list(v) for k, v in (via_seed or {}).items()},
+            "who_uses": None if who_uses is None else who_uses_table(who_uses)}
 
 
 def _stance_cue(rows: list[tuple[Optional[str], bool, bool, int]], registry: OrganRegistry) -> dict[str, Any]:
@@ -127,7 +139,7 @@ def _via_arc_row(organ: str, via_arc: Optional[Mapping[str, tuple[int, ...]]],
             "arc_reads": int(r), "arc_reads_no_use": int(r0), "arc_reads_capped": int(rc)}
 
 
-def render(rep: Mapping[str, Any]) -> str:
+def render(rep: Mapping[str, Any], *, by_kind: bool = False) -> str:
     lines = [f"Integration coverage {rep['window_start'][:16]}Z .. {rep['window_end'][:16]}Z"]
     lines.append(f"{'organ':<14}{'lived':>8}{'reads':>7}{'no-cite':>9}{'unclosed':>10}{'empty':>7}{'cites':>7}{'used-by':>9}  closed")
     for o in rep["organs"]:
@@ -172,6 +184,8 @@ def render(rep: Mapping[str, Any]) -> str:
             lines.append(f"  refused by the route: {nl.get('decisions', 0)} with no turn label "
                          f"({nl.get('citing', 0)} cited); unmapped labels (add to an organ's stance_workflows): "
                          f"{um or 'none'}")
+    if rep.get("who_uses") is not None:
+        lines.extend(who_uses_lines(rep["who_uses"], by_kind=by_kind))
     if rep["unregistered_kinds"]:
         lines.append(f"unregistered kinds (no organ claims them): {rep['unregistered_kinds']}")
     if rep["missing_tables"]:
@@ -181,6 +195,7 @@ def render(rep: Mapping[str, Any]) -> str:
 
 
 def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[str, Any]:
+    """The report for the ``hours`` up to ``now`` (default: this moment)."""
     import psycopg
     from psycopg.rows import dict_row
 
@@ -194,7 +209,7 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
             missing = [t for t in ("experience_shown", "experience_use")
                        if not conn.execute("SELECT to_regclass(%s) IS NOT NULL AS p", (t,)).fetchone()["p"]]
             kinds = {r["source_kind"]: int(r["n"]) for r in conn.execute(RATE_KINDS_SQL, params).fetchall()}
-            uses, made, reads, via, arc_reads, stance, seeded = [], {}, {}, {}, {}, None, {}
+            uses, made, reads, via, arc_reads, stance, seeded, who = [], {}, {}, {}, {}, None, {}, None
             if "experience_use" not in missing:
                 uses = [(r["event_id"], r["source_kind"], r["citing_organ"])
                         for r in conn.execute(RATE_USES_SQL, params).fetchall()]
@@ -210,6 +225,8 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
                 reads = {r["reader_organ"]: (int(r["reads"]), int(r["reads_no_cite"]), int(r["reads_unclosed"]),
                                              int(r["reads_empty"]))
                          for r in conn.execute(NOW_READS_SQL, params).fetchall()}
+                who = [(r["made_by"], r["offered_to"], r["source_kind"], int(r["offered"]), int(r["used"]))
+                       for r in conn.execute(WHO_USES_SQL, params).fetchall()]
             try:  # a savepoint: a role without thought_decision access still gets the rest of the report
                 with conn.transaction():
                     stance = [(r["workflow"], bool(r["citing"]), bool(r["stored"]), int(r["n"]))
@@ -218,20 +235,34 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
                 stance = None
     return build_report(kind_counts=kinds, uses=uses, cites_made=made, reads=reads, lo=lo, hi=hi,
                         registry=load_organs(), missing_tables=missing, via_arc=via,
-                        arc_reads=arc_reads, stance=stance, via_seed=seeded)
+                        arc_reads=arc_reads, stance=stance, via_seed=seeded, who_uses=who)
+
+
+def _aware(text: str) -> datetime:
+    at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if at.tzinfo is None:
+        raise argparse.ArgumentTypeError("needs a time zone, such as 2026-11-27T00:00:00+00:00")
+    return at
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dsn", default=os.getenv("ORION_LIVE_DSN") or os.getenv("POSTGRES_URI"))
     ap.add_argument("--hours", type=float, default=24.0)
-    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--since", type=_aware, help="window start with a time zone (replaces --hours)")
+    ap.add_argument("--until", type=_aware, help="window end with a time zone (default: now)")
+    ap.add_argument("--by-kind", action="store_true", help="split the who-uses-whose-work table by source kind")
+    ap.add_argument("--json", action="store_true", help="always holds the split by source kind")
     args = ap.parse_args(argv)
     if not args.dsn:
         print("set ORION_LIVE_DSN (or POSTGRES_URI, or --dsn); the report only reads", file=sys.stderr)
         return 2
-    rep = read_live(args.dsn, args.hours)
-    print(json.dumps(rep, indent=2) if args.json else render(rep))
+    until = args.until or datetime.now(timezone.utc)
+    hours = (until - args.since).total_seconds() / 3600.0 if args.since else args.hours
+    if hours <= 0:
+        ap.error("--since must be before --until")
+    rep = read_live(args.dsn, hours, now=until)
+    print(json.dumps(rep, indent=2) if args.json else render(rep, by_kind=args.by_kind))
     return 0
 
 

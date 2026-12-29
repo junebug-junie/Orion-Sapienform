@@ -194,6 +194,28 @@ def test_a_pause_after_a_recorder_restart_says_so():
     assert [b["restart"] for b in out["beats"] if b.get("hole")] == [True, False]
 
 
+def test_two_ids_of_one_exchange_are_played_in_one_order_of_time():
+    """A chat turn and the run that answered it overlap: the turn asks, the run works, the turn stores."""
+    turn = [{"start": 0.0, "end": 2.0, "step_count": 2, "steps": [_step(0, "orion:thought:request"), _step(2000, "orion:thought:request")]},
+            {"start": 90.0, "end": 95.0, "step_count": 1, "closed_by": "shutdown", "steps": [_step(5000, "orion:harness:verdict:artifact")]}]
+    run = {"start": 1.0, "end": 91.0, "step_count": 2, "steps": [_step(0, "orion:harness:run:step"), _step(90000, "orion:harness:run:result")]}
+    later = {"start": 400.0, "end": 401.0, "step_count": 1, "steps": [_step(0, "orion:thought:request")]}
+    out = mm.shape_replay(mm.load_map(REPO), [*turn, run, later])
+    assert [(b.get("hole") or b["target"], b["t"]) for b in out["beats"]] == [
+        ("t3", 0.0), ("t6", 1.0), ("t3", 2.0), ("t10", 91.0), ("t8", 95.0), ("pause", 95.0), ("t3", 400.0)]
+    assert out["beats"][5]["seconds"] == 305.0 and out["beats"][5]["restart"] is True
+    assert (out["began"], out["ended"], out["counts"]["stored"]) == (0.0, 401.0, 6)
+
+
+def test_a_cut_in_a_run_stands_before_what_the_turn_did_meanwhile():
+    """Seen live 2026-12-25 on all four capped turns: the red band was drawn after the reply had been stored."""
+    run = {"start": 0.0, "end": 90.0, "truncated": True, "step_count": 50, "steps": [_step(0, "orion:harness:run:step"), _step(1000, "orion:harness:run:step"),
+                                                                                    _step(90000, "orion:harness:run:result")]}
+    tail = {"start": 80.0, "end": 95.0, "step_count": 1, "steps": [_step(0, "orion:harness:verdict:artifact")]}
+    out = mm.shape_replay(mm.load_map(REPO), [run, tail], max_steps=3)
+    assert [(b.get("hole") or b["target"], b["t"]) for b in out["beats"]] == [("t6", 0.0), ("cut", 1.0), ("t8", 80.0), ("t10", 90.0)]
+
+
 def test_a_path_over_the_cap_is_cut_just_before_its_last_step():
     steps = [_step(i, "orion:harness:run:step") for i in range(3)] + [_step(9000, "orion:harness:run:result")]
     out = mm.shape_replay(mm.load_map(REPO), [{"start": 0.0, "end": 9.0, "truncated": True, "step_count": 50, "steps": steps}], max_steps=4)
@@ -235,3 +257,14 @@ def test_the_census_counts_a_service_that_speaks_once():
 
 def test_a_program_name_after_a_colon_is_still_its_service():
     assert mm.place(mm.load_map(), "orion:gpu_pool:actuate:request", "orion-mesh-guardian:gpu-watch")[0] == mm.SHARED
+
+
+def test_every_join_of_pursuing_names_a_stored_row_as_its_proof(repo):
+    """docs/superpowers/specs/2026-12-25-orion-pursuit-design.md."""
+    state = {(j[0], j[1]): j[3:] for j in repo["raw"]["joins"] if "pursuing" in j[:2]}
+    assert state == {("t6", "pursuing"): ["built", "pursuit_opened_in_stored_turn"], ("pursuing", "now"): ["built", "pursuit_moment_reached_now"],
+                     ("prime", "pursuing"): ["built", "pursuit_stopped_by_prime"], ("pursuing", "acting"): ["built", "pursuit_turn_is_act"],
+                     ("acting", "pursuing"): ["built", "pursuit_step_names_act"]}
+    assert "proposal" not in repo["raw"]["parts"]["pursuing"]
+    # A turn's end is left out of the now on purpose. Counted, it would read as a row that got lost.
+    assert "m.verdict <> 'turn_ended' OR m.self_started" in mm.PROOFS["pursuit_moment_reached_now"][2]

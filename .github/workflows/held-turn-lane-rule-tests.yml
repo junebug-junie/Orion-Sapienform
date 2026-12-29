@@ -23,6 +23,9 @@ on:
       - "services/orion-mind/tests/test_mind_turn_route.py"
       - "services/orion-thought/app/mind_enrichment.py"
       - "services/orion-thought/tests/test_mind_utterance_origin.py"
+      - "services/orion-thought/app/bus_listener.py"
+      - "services/orion-thought/tests/test_thin_stance_counts_once.py"
+      - "orion/cognition/thin_turn_hold.py"
       - "orion/hub/turn_orchestrator.py"
       - "services/orion-hub/tests/test_turn_orchestrator_ws_frames.py"
       - ".github/workflows/held-turn-lane-rule-tests.yml"
@@ -40,6 +43,9 @@ on:
       - "services/orion-mind/tests/test_mind_turn_route.py"
       - "services/orion-thought/app/mind_enrichment.py"
       - "services/orion-thought/tests/test_mind_utterance_origin.py"
+      - "services/orion-thought/app/bus_listener.py"
+      - "services/orion-thought/tests/test_thin_stance_counts_once.py"
+      - "orion/cognition/thin_turn_hold.py"
       - "orion/hub/turn_orchestrator.py"
       - "services/orion-hub/tests/test_turn_orchestrator_ws_frames.py"
       - ".github/workflows/held-turn-lane-rule-tests.yml"
@@ -133,6 +139,9 @@ jobs:
       - name: orion-thought carries the turn's hold onto the Mind request
         working-directory: services/orion-thought
         run: PYTHONPATH=${{ github.workspace }}/services/orion-thought:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_mind_utterance_origin.py
+      - name: A short stance that Hub did not answer with is published nowhere
+        working-directory: services/orion-thought
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-thought:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_thin_stance_counts_once.py
 
   hub:
     runs-on: ubuntu-latest

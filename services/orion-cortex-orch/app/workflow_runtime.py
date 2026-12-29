@@ -1613,9 +1613,8 @@ async def _run_concept_induction_grounded_journal_synthesis(
     synth_req.options.update(
         {
             "workflow_execution": True,
-            "response_format": {"type": "json_object"},
-            "return_json": True,
-            "reasoning": {"effort": "none"},
+            "structured_output_method": "json_object_only",
+            "chat_template_kwargs": {"enable_thinking": False},
         }
     )
     verb_result = await call_verb_runtime(

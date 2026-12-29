@@ -9,6 +9,7 @@ Opt-in like the other DB tests (ORION_SQL_WRITER_TEST_DATABASE_URI, a scratch da
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +32,7 @@ pytestmark = pytest.mark.integration
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_v1.sql"
+SENSE_TRACE = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_sense_trace_v1.sql"
 ROLLBACK = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_v1_rollback.sql"
 T0 = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 # 8 s with the motors on, camera shift 3 px per second: the roam moved.
@@ -55,7 +57,7 @@ def session():
         conn.execute(text(f"CREATE SCHEMA {schema}"))
     engine = create_engine(uri, connect_args={"options": f"-csearch_path={schema}"})
     with engine.begin() as conn:
-        for stmt in (L10_DDL + ";" + RUNG3_DDL).split(";") + _statements(MIGRATION):
+        for stmt in (L10_DDL + ";" + RUNG3_DDL).split(";") + _statements(MIGRATION) + _statements(SENSE_TRACE):
             if stmt.strip():
                 conn.execute(text(stmt))
     Base.metadata.create_all(bind=engine, tables=[GrammarActSQL.__table__, GrammarEventSQL.__table__,
@@ -201,6 +203,34 @@ def test_a_decision_row_is_stored_once_with_its_options(session):
     got = session.execute(text("SELECT chosen, options, probabilities, place_is_new FROM body_roam_decision")).mappings().all()
     assert len(got) == 1 and got[0]["chosen"] == "ahead" and got[0]["place_is_new"] is True
     assert got[0]["options"][0]["things"] == ["door"] and got[0]["probabilities"] == {"ahead": 0.9, "hold": 0.1}
+
+
+def test_the_services_own_rights_are_enough_to_store_a_decision(session, monkeypatch):
+    """Live 2026-12-27: orion_sql_writer had INSERT only. ON CONFLICT (decision_id) also needs SELECT, so every planner
+    choice was refused. The other tests here log in as the superuser and could not see it."""
+    import app.db as app_db
+
+    role_sql = (REPO_ROOT / "scripts/sql/2026-12-11_create_role_orion_sql_writer.sql").read_text()
+    grant = re.search(r"^GRANT [A-Z, ]+ ON public\.body_roam_decision TO orion_sql_writer;$", role_sql, re.M)[0]
+    schema = session.execute(text("SELECT current_schema()")).scalar()
+    role = f"{schema}_writer"
+    session.execute(text(f"CREATE ROLE {role}"))
+    session.execute(text(f"GRANT USAGE ON SCHEMA {schema} TO {role}"))
+    session.execute(text(grant.replace("public.", f"{schema}.").replace("orion_sql_writer", role)))
+    session.commit()
+    dec = BodyRoamDecisionV1(decision_id="brd-role", roam_id="r1", correlation_id="r1", decided_at=T0, intent="look around",
+                             options=[BodyRoamOptionV1(option_id="hold", summary="stop and wait")],
+                             chosen_by="reflex_only", outcome="kev_down")
+    try:
+        session.execute(text(f"SET ROLE {role}"))
+        monkeypatch.setattr(app_db, "get_session", lambda: session)
+        assert brp.db_store_decision(brp.decision_row(dec, now=T0)) is True
+    finally:
+        session.rollback()
+        session.execute(text("RESET ROLE"))
+        session.execute(text(f"DROP OWNED BY {role}"))
+        session.execute(text(f"DROP ROLE {role}"))
+        session.commit()
 
 
 def test_the_rollback_file_removes_exactly_what_the_migration_made(session):

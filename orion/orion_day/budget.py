@@ -60,7 +60,7 @@ MIN_CLIP_CHARS = 400
 
 _REF_RE = re.compile(r"\[((?:rb|curiosity|curiosity_failed|self_sense|reading|reading_journal|dream|dream_offered|"
                      r"chat_compactor|github_compactor|world_pulse_digest|walkway_day|visual_reverie|reverie|reverie_theme|reverie_question|correction|"
-                     r"arc|day|event|juniper_chat|experience|act|dream_day|rm|pr|self_definition)"
+                     r"arc|day|event|juniper_chat|experience|act|dream_day|rm|pr|self_definition|pursuit)"
                      r":[^\]\s]+)\]")
 
 
@@ -454,6 +454,8 @@ def material_ref_records(material: OrionDayMaterialV1) -> dict[str, dict[str, An
     records |= {r.brief_id: dump(r) for r in material.body_change_reviews}
     if material.prime_day is not None:
         records |= {f"act:{x.act_id}": dump(x) for x in (*material.prime_day.thoughts, *material.prime_day.events)}
+    if material.pursuits is not None:
+        records |= {f"pursuit:{i.pursuit_id}": dump(i) for i in material.pursuits.items}
     if material.reminiscence is not None:
         records |= {h.hop_id: dump(h) for h in material.reminiscence.hops}
     if material.self_description is not None:

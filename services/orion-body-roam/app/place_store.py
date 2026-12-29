@@ -47,6 +47,7 @@ class PlaceStore:
         self.dsn = (dsn or "").strip()
         self.engine: Any = None
         self._saving = threading.Lock()
+        self.late_saves_ok = self.late_saves_failed = 0  # saves of the places made while it was down, once it came up
         self.why_down: Optional[str] = None if self.dsn else "no database URL (BODY_ROAM_PG_DSN is empty)"
 
     @property
@@ -151,5 +152,7 @@ async def keep_opening(store: PlaceStore, memory: PlaceMemory, *,
         try:
             # The planner may have visited it again since: save what memory holds now.
             await asyncio.to_thread(store.save_place, memory.get(place.place_id) or place)
+            store.late_saves_ok += 1
         except Exception as exc:  # noqa: BLE001 - stored on its next visit
+            store.late_saves_failed += 1
             logger.warning("roam_place_not_saved place_id=%s err=%s", place.place_id, type(exc).__name__)

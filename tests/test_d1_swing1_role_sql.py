@@ -74,7 +74,8 @@ def test_each_role_file_equals_the_renderer_and_the_registry() -> None:
 def test_an_update_limited_to_columns_is_granted_on_those_columns_only() -> None:
     """The design gives orion-durable-runs UPDATE on used_by_letter_date and no other column of a letter input."""
     reg = _reg()
-    assert update_columns_for(reg, "orion-durable-runs") == {"public.orion_letter_input": ("used_by_letter_date",)}
+    assert update_columns_for(reg, "orion-durable-runs") == {
+        "public.orion_letter_input": ("used_by_letter_date",), "public.orion_need_reach": ("quiet_at",)}
     assert "UPDATE" in grants_for(reg, "orion-durable-runs")["public.orion_letter_input"]
     code = _code(render_role_sql(reg, "orion-durable-runs"))
     lines = [line for line in code.splitlines() if " ON public.orion_letter_input " in line]

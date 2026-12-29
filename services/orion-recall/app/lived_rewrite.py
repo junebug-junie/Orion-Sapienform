@@ -236,12 +236,14 @@ class BusRewriter:
 
         corr = str(uuid4())
         reply_channel = f"orion:exec:result:LLMGatewayService:{corr}"
+        verb = "lived_memory_query_rewrite_short" if short else "lived_memory_query_rewrite"
         options = {
             "max_tokens": MAX_TOKENS,
             "temperature": 0.0,
             "llm_route": self.route,
             "allow_chat_fallback": False,
-            "purpose": "lived_memory_query_rewrite_short" if short else "lived_memory_query_rewrite",
+            "purpose": verb,
+            "verb": verb,
             "skip_spark_candidate_publish": True,
             "chat_template_kwargs": {"enable_thinking": False},
             "gateway_read_timeout_sec": self.timeout_sec,

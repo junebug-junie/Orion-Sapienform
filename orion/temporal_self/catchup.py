@@ -47,13 +47,23 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "letter_chore",
     # Juniper turned one of Orion's cameras off or on: something she did to Orion's senses, not a sensor reading.
     "camera_switch",
+    # A camera answered a question Prime asked. Prime is shown it first in its next thought; this keeps it in the order it was lived.
+    "camera_answer",
     # One sitting in which Orion chose what to read, test or tell Juniper, and the weekly measure of how linked the organs were
     # (one row a week). Both were held back until the attention winner test closed on 2026-12-24.
     "choice_sitting", "integration_measure",
     # A guess of Orion's own came due: what they expected from their picture of what is going on, and what came of it.
     "expectation_result",
+    # A camera's name for somebody reached Orion in a turn, or Juniper said such a name was wrong. Rare, once per person and visit.
+    "name_told", "name_correction",
     # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
     "understanding_version",
+    # Something Orion took up on purpose: opened, gone on with, paused, starved, ended. A record of the now, never an offer to Prime.
+    "pursuit_moment",
+    # Feeling Patch 2: one budgeted feeling transition is a beat Prime can be shown.
+    "feeling_transition",
+    # A finished wonder sitting. Rare, and something Orion lived.
+    "wonder_sitting",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",
@@ -62,9 +72,8 @@ SENSING_KINDS: frozenset[str] = frozenset({
     "field_dominance_run", "consolidation_window_close", "retro_look",
 })
 # prime_thought is this reader itself. reverie_chain and expectation_verdict are retired. rhythm_measure is a census.
-# feeling_transition is Patch 1 shadow-only (excluded from Prime catch-up until Patch 2 and issue #5625).
 EXCLUDED_KINDS: frozenset[str] = frozenset({
-    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure", "feeling_transition",
+    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure",
 })
 
 SPLIT_KIND = "curiosity_run"

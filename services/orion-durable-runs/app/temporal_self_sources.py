@@ -175,7 +175,10 @@ SELECT id, correlation_id, session_id, source, created_at,
   btrim(coalesce(prompt, '')) <> '' AS has_prompt,
   coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
   client_meta->'attach' AS attach,
-  client_meta->'attachments' AS attachments
+  client_meta->'attachments' AS attachments,
+  client_meta->>'turn_depth' AS turn_depth,
+  client_meta->>'parent_correlation_id' AS parent_correlation_id,
+  client_meta->>'revises_parent' AS revises_parent
 FROM chat_history_log
 WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
 """),
@@ -374,6 +377,12 @@ WHERE source_kind = 'letter_chore' AND source_table = 'hub'
     SourceQuery("camera_switch", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'camera_switch' AND source_table = 'hub'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
+    # What a camera answered when Prime asked: the rows app/camera_answers.py wrote itself.
+    SourceQuery("camera_answer", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'camera_answer' AND source_table = 'prime_look'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
     # Rest mode: the rows app/rest_transitions.py wrote itself.
@@ -791,6 +800,19 @@ SELECT event_id, want_id, action, words, status, at, turn_corr, supersedes_event
 FROM orion_want_event
 WHERE at >= %(lo)s AND at < %(hi)s
 """, optional_table="orion_want_event"),
+    # Pursuits: one experience per moment (app/pursuit_store.py, this service, insert-only), so the window is exact. The end of a turn
+    # counts only for a turn that started by itself: a chat turn is in the diary already, and one chat would make three moments.
+    SourceQuery("pursuit_moment", """
+SELECT m.moment_id, m.pursuit_id, m.turn_no, m.verdict, m.said_by, m.turn_id, m.run_id, m.self_started, m.next_kind, m.wake_at, m.wait_ref,
+  m.held_by, m.held_sec, m.act_id, m.at, jsonb_array_length(m.left_refs) AS left_count, p.words, p.want_id,
+  -- What the turn that took it up had read. Only things nobody can judge (a helper's reads, an unchecked page, marks that could not be read),
+  -- or no answer at all: 'unseen', which is not 'marked'.
+  (SELECT CASE WHEN cardinality(e.outside_sources) = 0 THEN 'clean' WHEN e.outside_sources IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(e.outside_sources) s
+    WHERE NOT (s IN ('Agent', 'Task', 'dig_marks_unread') OR starts_with(s, 'unchecked_page:'))) THEN 'unseen' ELSE 'marked' END FROM orion_pursuit_moment e
+   WHERE e.pursuit_id = m.pursuit_id AND e.turn_no = 1 AND e.verdict = 'turn_ended') AS words_mark
+FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
+WHERE m.at >= %(lo)s AND m.at < %(hi)s AND (m.verdict <> 'turn_ended' OR m.self_started)
+""", optional_table="orion_pursuit_moment", also_requires=("orion_pursuit",), waits_for_grant=True),
     # Stage D (issue #5158): one experience per finding that came on Prime's agenda, available when its item was first stored
     # (app/prime_agenda.py never moves stored_at). The first item only: after the saved agenda was lost, the same finding can come
     # on it again. The content stays in exploration_finding. independent and acts_checked are the look's, as it is graded now.
@@ -807,6 +829,59 @@ WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
                   AND (o.stored_at, o.item_id) < (i.stored_at, i.item_id))
 """, slack=timedelta(minutes=10), optional_table="prime_agenda_item", also_requires=("exploration_finding", "scout_look"),
                 waits_for_grant=True),
+    # A camera's name for somebody that a turn carried to Orion (name_told in orion/temporal_self/sources.py says what proves it).
+    # Found through the turn's first row: cockpit_turn_sighting is large and only that row has a time index (live 2026-12-25: 6 hours
+    # in 27 ms; the longest turn of 3 days took 2 h 18 min). Any kind of turn counts, not only chat. Two things prove
+    # that a model read the brief: fcc_served_model, taken from the model's own reply, and that the turn is no resumed attempt. Such an attempt
+    # stores a new brief, but the tool then sends only "Resumed after an interruption" (orion/harness/session_resume.py; live, 48 of them with a model in 7 days). The number of steps does not: with start-up hooks the tool writes
+    # five of its own first, and a turn stopped there got no word from the model (live 2026-12-25, 14 days: 75 of the 79 turns with five
+    # steps). A turn cut before its record had a model can be missed. Available when the turn's record was stored. One telling only: a
+    # stored moment is never offered again. A belief that turned silent since then is left out. ts and created_at are naive UTC.
+    # may_resume is Hub's own word on the turn's first row. Such a turn whose record gives no reason lost its stamp, or
+    # the harness could not plan a session and sent the whole prompt after all (fcc_session_resume_plan_failed). They look the same: no moment.
+    # Unlike the other kinds that wait for a grant, other services fill these tables: a name told before the grant is there has no moment.
+    SourceQuery("name_told", """
+SELECT DISTINCT ON (n.told->>'visit_id', n.told->>'person_label')
+  n.told->>'belief_id' AS belief_id, n.told->>'visit_id' AS visit_id, n.told->>'visit_kind' AS visit_kind, n.told->>'person_label' AS said_label, n.told->>'stream_id' AS stream_id,
+  n.told->>'top_clue' AS top_clue, n.told->>'last_seen_at' AS last_seen_at, s.correlation_id, s.seq,
+  s.ts AT TIME ZONE 'UTC' AS told_at, t.created_at AT TIME ZONE 'UTC' AS traced_at
+FROM cockpit_turn_sighting c
+JOIN harness_turn_trace t ON t.correlation_id = c.correlation_id
+JOIN cockpit_turn_sighting s ON s.correlation_id = c.correlation_id AND s.stage = 'situation'
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.raw->'diagnostics'->'face_names_told') = 'array'
+                                             THEN s.raw->'diagnostics'->'face_names_told' ELSE '[]'::jsonb END) AS n(told)
+WHERE c.stage = 'ingress' AND c.seq = 0
+  AND c.ts >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') - interval '6 hours' AND c.ts < %(hi)s::timestamptz AT TIME ZONE 'UTC'
+  AND t.created_at >= %(lo)s::timestamptz AT TIME ZONE 'UTC' AND t.created_at < %(hi)s::timestamptz AT TIME ZONE 'UTC'
+  AND t.run_artifact->>'fcc_served_model' <> ''
+  AND coalesce(t.run_artifact->'session_continuation'->>'reason', '') NOT LIKE 'resumed_after_%%'
+  AND NOT (coalesce(c.raw->>'may_resume', '') = 'true' AND coalesce(t.run_artifact->'session_continuation'->>'reason', '') = '')
+  AND position(n.told->>'person_label' IN s.raw->>'compact_text') > 0
+  AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.belief_id = n.told->>'belief_id'
+                  AND b.person_label = n.told->>'person_label' AND b.shadow)
+  AND NOT EXISTS (SELECT 1 FROM temporal_self_event e WHERE e.source_kind = 'name_told'
+                  AND e.payload_json->>'visit_id' = n.told->>'visit_id' AND e.payload_json->>'said_label' = n.told->>'person_label')
+ORDER BY n.told->>'visit_id', n.told->>'person_label', t.created_at, s.seq
+""", optional_table="vision_visit_belief", also_requires=("cockpit_turn_sighting", "harness_turn_trace"), waits_for_grant=True),
+    # Juniper said a camera's name was wrong. Taken back, a stored moment is offered once more, at withdrawn_at, and the store rewrites
+    # its words; one taken back before it was stored never becomes a moment. told_event_id: the name_told moment of that person and visit
+    # (seen_at is the belief's started_at). A name whose belief is silent is never said here.
+    SourceQuery("name_correction", """
+SELECT n.correction_id, n.stream_id, n.said_label, n.true_label, n.seen_at, n.corrected_at, n.withdrawn_at,
+  v.belief_id, v.visit_id, v.visit_kind, v.event_id AS told_event_id
+FROM vision_name_correction n
+LEFT JOIN LATERAL (
+  SELECT b.belief_id, b.visit_id, b.visit_kind, e.event_id FROM vision_visit_belief b LEFT JOIN temporal_self_event e ON e.source_kind = 'name_told'
+    AND e.payload_json->>'visit_id' = b.visit_id AND e.payload_json->>'said_label' = b.person_label
+  WHERE b.stream_id = n.stream_id AND b.person_label = n.said_label AND b.started_at = n.seen_at
+  ORDER BY e.occurred_at NULLS LAST, b.decided_at DESC LIMIT 1) v ON true
+WHERE n.was_told
+  AND ((n.withdrawn_at IS NULL AND n.corrected_at >= %(lo)s AND n.corrected_at < %(hi)s)
+    OR (n.withdrawn_at >= %(lo)s AND n.withdrawn_at < %(hi)s
+        AND EXISTS (SELECT 1 FROM temporal_self_event e WHERE e.event_id = 'name_correction:' || n.correction_id)))
+  AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.stream_id = n.stream_id AND b.person_label = n.said_label
+                  AND b.started_at = n.seen_at AND b.shadow)
+""", optional_table="vision_name_correction", also_requires=("vision_visit_belief",), waits_for_grant=True),
     # Understanding Step 1b: one experience per new version of the standing picture, as counts and never a claim. Kept out while
     # its switch is off or the attention winner test is open (main._build_chronicle). A version from before
     # manual_migration_understanding_reaches_prime_v1.sql has no stored_at and is not read: the picture did not reach Orion's now then.
@@ -817,7 +892,36 @@ SELECT v.version_id, v.parent_version_id, v.created_at, v.stored_at AS available
 FROM understanding_version v WHERE v.stored_at >= %(lo)s AND v.stored_at < %(hi)s
 """, optional_table="understanding_version", also_requires=("understanding_claim",),
                 optional_columns=(("understanding_version", "stored_at"),)),
+    # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md, sections 9 & 10):
+    # only metadata (when, which thread, how it ended, whether asked/wanted/concerned) — NEVER words from the sitting.
+    SourceQuery("wonder_sitting", """
+SELECT s.sitting_id, s.kind, s.thread_id, s.queued_at, s.finished_at, s.outcome,
+  (s.asked_id IS NOT NULL) AS asked_juniper,
+  (s.made_want_id IS NOT NULL) AS made_want,
+  (s.made_concern_id IS NOT NULL) AS made_concern
+FROM wonder_sitting s
+WHERE s.finished_at IS NOT NULL AND s.outcome IS NOT NULL
+  AND s.finished_at >= %(lo)s AND s.finished_at < %(hi)s
+""", optional_table="wonder_sitting"),
 )
+
+# Names that were in a brief and never got their proof (name_told, above). Without this, "no camera named anybody" and "the proof never came"
+# look the same: no moment. Read with each window, for the turns that began 6 hours before it: no later record of theirs is looked for. A window
+# that is read again after an error is counted again. "Proven": a model read the brief. A belief silent since then still has no moment.
+NAMED_BRIEFS_SQL = """
+SELECT count(*) AS named, count(*) FILTER (WHERE t.correlation_id IS NULL) AS no_record,
+  count(*) FILTER (WHERE t.correlation_id IS NOT NULL AND coalesce(t.run_artifact->>'fcc_served_model', '') = '') AS no_model,
+  count(*) FILTER (WHERE t.run_artifact->>'fcc_served_model' <> ''
+                   AND t.run_artifact->'session_continuation'->>'reason' LIKE 'resumed_after_%%') AS resumed,
+  count(*) FILTER (WHERE t.run_artifact->>'fcc_served_model' <> '' AND c.raw->>'may_resume' = 'true'
+                   AND coalesce(t.run_artifact->'session_continuation'->>'reason', '') = '') AS no_reason
+FROM cockpit_turn_sighting c
+JOIN cockpit_turn_sighting s ON s.correlation_id = c.correlation_id AND s.stage = 'situation'
+LEFT JOIN harness_turn_trace t ON t.correlation_id = c.correlation_id
+WHERE c.stage = 'ingress' AND c.seq = 0
+  AND c.ts >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') - interval '6 hours' AND c.ts < (%(hi)s::timestamptz AT TIME ZONE 'UTC') - interval '6 hours'
+  AND jsonb_path_exists(s.raw, '$.diagnostics.face_names_told[*]')
+"""
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
 MAY_READ_SQL = "SELECT has_table_privilege(%(t)s, 'SELECT') AS yes"
@@ -925,6 +1029,7 @@ class SourceReader:
         self._warned_optional_column: set[tuple[str, str]] = set()
         self._warned_census: set[str] = set()
         self._warned_grant: set[str] = set()
+        self._said_reading: set[str] = set()
         self._warned_arm_guard: set[str] = set()
 
     def _log_arm_guard_drops(self, rows: list[dict]) -> None:
@@ -951,6 +1056,22 @@ class SourceReader:
                            "(apply services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql)",
                            table, q.kind)
         return without_surprise_kind(q.sql)
+
+    async def _log_named_briefs(self, conn: Any, lo: datetime, hi: datetime) -> None:
+        """Only a log line, so in its own short transaction: when it fails or is slow, the record goes on without it."""
+        try:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute("SET LOCAL statement_timeout = '5s'")
+                n = (await _fetch(conn, NAMED_BRIEFS_SQL, {"lo": lo, "hi": hi}))[0]
+        except Exception as exc:  # noqa: BLE001 -- see above
+            logger.warning("temporal_self_named_briefs_unread err=%s", exc)
+            return
+        unproven = n["no_record"] + n["no_model"] + n["resumed"] + n["no_reason"]
+        if n["named"]:
+            logger.log(logging.WARNING if unproven else logging.INFO,
+                       "temporal_self_named_briefs named=%d proven=%d no_record=%d no_model=%d resumed=%d no_reason=%d",
+                       n["named"], n["named"] - unproven, n["no_record"], n["no_model"], n["resumed"], n["no_reason"])
 
     async def _may_read(self, conn: Any, tables: Iterable[str]) -> bool:
         for t in tables:
@@ -999,6 +1120,7 @@ class SourceReader:
         want = set(kinds) if kinds is not None else None
         events: list[TemporalSelfEventV1] = []
         out_ticks: list[BroadcastTickView] = []
+        name_told_read = False
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 await conn.execute("SET TRANSACTION READ ONLY")
@@ -1020,13 +1142,26 @@ class SourceReader:
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})
+                    if q.waits_for_grant and q.kind not in self._said_reading:
+                        # The sign that THIS process has the code, the tables and the grant. An old image never says it, and a missing
+                        # table is passed over without a word.
+                        self._said_reading.add(q.kind)
+                        logger.info("temporal_self_source_reading kind=%s", q.kind)
                     if q.kind == "rhythm_measure":
                         rows = census_band_verdicts(complete_census_rows(rows, rhythm_clock_count(), self._warned_census))
                     if q.kind == "replica_thought":
                         self._log_arm_guard_drops(rows)
+                    name_told_read = name_told_read or q.kind == "name_told"
+                    if q.kind == "name_correction":
+                        # A telling read in this same window is not stored yet: the query cannot link it.
+                        told = {(e.payload["visit_id"], e.payload["said_label"]): e.event_id
+                                for e in events if e is not None and e.source_kind == "name_told"}
+                        rows = [dict(r, told_event_id=r["told_event_id"] or told.get((r["visit_id"], r["said_label"]))) for r in rows]
                     if q.kind == "street_event" and q.optional_table == "vision_motion_story":
                         rows = await self._street_story_extras(conn, rows)
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)
+            if name_told_read and ticks:      # the main read only: its windows do not overlap
+                await self._log_named_briefs(conn, lo, hi)
         kept = [e for e in events if e is not None and lo <= available_at(e) < hi]
         return out_ticks, kept
 

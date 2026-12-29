@@ -233,6 +233,11 @@ class Settings(BaseSettings):
     # the standing picture and reads it in place of YOUR LAST READING. On a share of thoughts it is held back, which Orion cannot
     # see. The same key in orion-durable-runs must be on too. false = no call, and the frame as before. Shipped OFF.
     UNDERSTANDING_REACHES_PRIME_ENABLED: bool = Field(default=False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    # Join 5, step 9d (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md): each thought asks orion-durable-runs
+    # for Orion's own words (self:definition story + self:showing:prime) and reads them at the start of the frame. On a share of
+    # thoughts they are held back, which Orion cannot see. The same key in orion-durable-runs must be on too. Waits for the step
+    # 9c rerun and Juniper's yes. false = no call, and the frame as before. Shipped OFF.
+    PRIME_READS_SELF_ENABLED: bool = Field(default=False, alias="PRIME_READS_SELF_ENABLED")
     # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say
     # no. Needs the take-on switch above. false = no new offer; one already taken on still finishes. Shipped ON.
     PRIME_LETTER_CHORE_ENABLED: bool = Field(default=True, alias="PRIME_LETTER_CHORE_ENABLED")
@@ -273,6 +278,9 @@ class Settings(BaseSettings):
     PRIME_HUNGER_READ_SEC: float = Field(default=300.0, ge=15.0, alias="PRIME_HUNGER_READ_SEC")
     # orion-prediction base URL for the learning need (GET /learning-progress, choice-as-EFE Step 1). Empty = off.
     PRIME_PREDICTION_URL: str = Field(default="http://orion-athena-prediction:8132", alias="PRIME_PREDICTION_URL")
+    # A need can bring a want Orion named for it, or come as an open need (orion/prime/wants.py; design 2026-12-25-need-reaches-want).
+    # orion-durable-runs has the same setting and makes the offers; both must be true. false = Prime's frame and prompt are as before.
+    ORION_NEED_REACH_ENABLED: bool = Field(default=False, alias="ORION_NEED_REACH_ENABLED")
     # The work agenda (issue #5158, app/prime_agenda.py). Where the explorers' findings are read (GET /exploration/findings). Empty = the agenda is
     # off: no read, no section in the frame, no thread, no wake.
     PRIME_EXPLORER_URL: str = Field(default="http://orion-athena-explorer:8133", alias="PRIME_EXPLORER_URL")
@@ -282,6 +290,15 @@ class Settings(BaseSettings):
     AGENDA_DAILY_BUDGET: int = Field(default=8, ge=0, alias="AGENDA_DAILY_BUDGET")
     # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
     AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
+    # Prime can ask a camera one question and gets the answer in a later thought (docs/superpowers/specs/2026-12-25-prime-looks-design.md;
+    # orion/prime/look.py, app/prime_look_side.py). Ships false: a new move changes what Prime reads, and turning it on is
+    # Juniper's yes (with a new test id if a test in config/attention_win_test.json is open then). false = no move, no section in the frame,
+    # nothing sent, read or written.
+    PRIME_LOOK_ENABLED: bool = Field(default=False, alias="PRIME_LOOK_ENABLED")
+    # Looks in any 24 h. One a thought and one at a time come on top of it.
+    PRIME_LOOK_DAILY_LIMIT: int = Field(default=6, ge=0, le=48, alias="PRIME_LOOK_DAILY_LIMIT")
+    # How long an answer may take before the look ends as unknown. At most 120: the cortex verb itself gives up at 130.
+    PRIME_LOOK_TIMEOUT_SEC: float = Field(default=90.0, ge=30.0, le=120.0, alias="PRIME_LOOK_TIMEOUT_SEC")
     # May Prime ask for an investigation of a thread (move ``investigate``), or for a replicant's review of a finding (move ``request_review``)?
     # issue #5159, step 7b. false = the move is in no prompt and nothing is asked. orion-durable-runs has its own switch for each, and must be on first.
     # Turning one on changes what Prime can do. While an attention winner test is open (config/attention_win_test.json) that ends the test.

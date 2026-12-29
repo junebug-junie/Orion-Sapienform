@@ -1492,7 +1492,8 @@ def load_reverie_seed_state(lapse_days: float) -> dict[str, Any]:
     """What the seed picker needs: when each kind was last used, which refs are spent (used by a
     reverie in the lapse window), and the thread_id of each thread_key in that window whose thread is not
     closed (Patch 3: a concluded, exhausted or lapsed thread is never joined; the next seed on that
-    thread_key starts a new thread)."""
+    thread_key starts a new thread). A code-refused row still spends its refs: this read does not
+    filter on ``refused_reason``. A lane refusal writes no row, so it spends nothing."""
     rows = _rows(
         "SELECT q.seed_kind, q.seed_refs, q.thread_key, q.thread_id, q.created_at, t.status AS thread_status "
         "FROM reverie_question q LEFT JOIN reverie_thread t ON t.thread_id = q.thread_id "

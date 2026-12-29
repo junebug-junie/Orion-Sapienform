@@ -83,6 +83,24 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "run by Bash in the governor); the governor's Claude tools broker and Hub's /api/claude-tools/grants read "
         "it from the shared /mnt/orion-fcc mount",
     ),
+    "orion.body_atlas.names:OrganNameV1": (
+        "orion-harness-governor",
+        "Orion's turns write $ORION_DIG_HOME/self/organ_names.jsonl with `dig name` (orion/dig, run by Bash in "
+        "the governor); orion-recall cites matching lines from the shared /mnt/orion-fcc/self mount "
+        "(app/self_ledger.py, issue #4546)",
+    ),
+    "orion.body_atlas.organ_ids:OrganIdV1": (
+        "orion-harness-governor",
+        "the live atlas write in Orion's turns appends $ORION_DIG_HOME/self/organ_ids.jsonl (orion/dig, run by "
+        "Bash in the governor); orion-recall cites matching lines from the shared /mnt/orion-fcc/self mount "
+        "(app/self_ledger.py, issue #4546)",
+    ),
+    "orion.body_atlas.reminiscence:BodySnapshotV1": (
+        "orion-harness-governor",
+        "`dig reminisce` in Orion's turns (Bash in the governor) appends $ORION_DIG_HOME/self/reminiscence_body.jsonl; "
+        "orion-durable-runs' body lens ticker reads it (orion/body_atlas/cache.py), and Hub builds the same model from "
+        "the ids in the cache file, never from the ledger",
+    ),
     "orion.schemas.dream_day:DreamDayReadV1": (
         "orion-harness-governor",
         "Orion's dream.day turn writes $ORION_DIG_HOME/self/dream_day/<day>.json with `dig dream-day <day>` "
@@ -99,6 +117,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "orion-mind",
         "app/prime_loop.py writes Redis orion:prime:state every tick; hub's room_claude_context reads it "
         "back via orion.prime.block.parse_prime_redis for the Claude invite's concern count",
+    ),
+    "orion.prime.state:PrimeNeedReachV1": (
+        None,
+        "orion-mind alone: app/prime_loop.py saves guard 6's memory in Redis orion:prime:need_reach and reads it back at its next start. "
+        "It is apart from orion:prime:state so that no other service ever reads these keys",
     ),
     "orion.prime.attention_line:PrimeThoughtAttentionV1": (
         "orion-mind",

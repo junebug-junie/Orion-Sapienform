@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,6 +20,25 @@ class CoalitionSnapshotV1(BaseModel):
     open_loop_ids: list[str]
     generated_at: datetime
     broadcast_stale: bool = False
+
+
+# What a turn needs beyond a short reply. look and move can not be done by a thin turn.
+StanceNeed = Literal["tool", "memory", "look", "move"]
+STANCE_NEEDS: tuple[str, ...] = get_args(StanceNeed)
+
+
+def coerce_stance_needs(value: object) -> list[str] | None:
+    """The stance's ``needs`` list, or None when the stance did not say in words this contract knows.
+
+    None is doubt, not "nothing": the thin turn reads it as "use the unified turn". One unknown word makes the whole
+    answer None, so a need this build does not know is never dropped quietly.
+    """
+    if not isinstance(value, list):
+        return None
+    needs = [str(item).strip().lower() for item in value]
+    if any(need not in STANCE_NEEDS for need in needs):
+        return None
+    return [need for need in STANCE_NEEDS if need in needs]
 
 
 class StanceHarnessSliceV1(BaseModel):
@@ -50,6 +69,10 @@ class StanceHarnessSliceV1(BaseModel):
     # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
     # None: the producer predates this field (unknown), never read as "not supplied".
     invites_emergence_supplied: bool | None = None
+    # What answering this turn needs beyond a short spoken reply (the thin turn, docs/superpowers/specs/
+    # 2026-12-25-car-low-latency-chat-design.md). []: nothing. None: the stance did not say, or said a word
+    # coerce_stance_needs does not know. Only orion/hub/thin_turn.py reads it; the unified turn does not.
+    needs: list[StanceNeed] | None = None
 
 
 def coerce_needs_self_model_check(value: object) -> bool:
@@ -249,6 +272,29 @@ class AutonomySliceV1(BaseModel):
     recent_actions: list[str] = Field(default_factory=list)
 
 
+# How a caller of a turn names Orion's own no in its error: this, then their words. It is an answer, not a failure:
+# never retried, never tried again on another lane.
+TURN_REFUSED_PREFIX = "turn_refused:"
+
+
+def refusal_words(frame: Any) -> str | None:
+    """Orion's words from a turn frame that carries their chosen refuse, else None. A trust-rupture refuse carries a
+    code and a wordless one says only "refuse": both give ""."""
+    if not isinstance(frame, dict) or frame.get("type") != "turn_deferred" or frame.get("disposition") != "refuse":
+        return None
+    words = str(frame.get("reason") or "").strip()
+    return "" if frame.get("boundary_register") or words == "refuse" else words
+
+
+def refused_error(frame: Any) -> str | None:
+    """The one error a caller writes for a turn that ended in a refuse, else None: the mark, then Orion's words. A no by
+    the trust check carries that check's name, whatever other gate codes the frame holds, so no code reads as their words."""
+    words = refusal_words(frame)
+    if words is None:
+        return None
+    return f"{TURN_REFUSED_PREFIX}{words or ('trust_rupture' if frame.get('boundary_register') else 'refuse')}"
+
+
 class ThoughtEventV1(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
 
@@ -273,6 +319,12 @@ class ThoughtEventV1(BaseModel):
     # The stance call failed (pool, model, transport), so ``disposition`` is a placeholder and not Orion's choice. Set by
     # build_stance_react_failure_thought only, never by the stance LLM. ADDITIVE: an old reader drops it.
     stance_failed: bool = False
+    # On orion-thought's answer to a thin request only: it did not put this decision on orion:thought:artifact, so the
+    # caller does, if it answers with it (orion/hub/thin_turn.py). An older orion-thought says nothing here and does put it.
+    # It means whose job the record is. It does not mean that the record exists: the caller may throw the stance away, or
+    # its message may be lost. Whether a decision was stored is read from thought_decision, never from this flag
+    # (scripts/analysis/report_lost_thin_records.py), and the stored one always says false.
+    recorded_by_caller: bool = False
 
     stance_harness_slice: StanceHarnessSliceV1
     grounding_capsule: GroundingCapsuleV1 | None = None

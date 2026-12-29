@@ -32,6 +32,9 @@ from orion.autonomy.repository import (
 from orion.core.schemas.reasoning_io import ReasoningWriteContextV1, ReasoningWriteRequestV1
 from orion.core.schemas.reasoning_summary import ReasoningSummaryRequestV1, ReasoningSummaryV1
 from orion.reasoning import InMemoryReasoningRepository, ReasoningSummaryCompiler
+from orion.cognition.thin_turn_hold import held_for_thin_turn
+from orion.llm.routes import is_thin_turn_route
+from orion.schemas.attention_frame import AttentionFrameV1
 from orion.schemas.chat_stance import ChatStanceBrief
 from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
 from orion.schemas.thought import coerce_needs_self_model_check, coerce_stance_flag
@@ -403,6 +406,14 @@ def _unified_beliefs_for_stance(ctx: Dict[str, Any]) -> UnifiedRelationalBeliefS
     return beliefs
 
 
+async def _write_belief_log(ctx: Dict[str, Any], **row: Any) -> None:
+    """One row off the event loop. A thin turn's waits until Hub has answered with that stance."""
+    session_id = ctx.get("session_id")
+    if not held_for_thin_turn(ctx, "belief_log", lambda kept, _bus: asyncio.to_thread(
+            publish_chat_stance_belief_log_sync, ctx={"correlation_id": kept.correlation_id, "session_id": session_id}, **row)):
+        await asyncio.to_thread(publish_chat_stance_belief_log_sync, ctx=ctx, **row)
+
+
 async def _publish_chat_stance_belief(ctx: Dict[str, Any], beliefs: UnifiedRelationalBeliefSetV1 | None) -> None:
     """Durable per-turn behavioral fact (self-model rebuild arc, 2026-09-05):
     beliefs used to be computed every turn and thrown away. Now logged for
@@ -424,13 +435,12 @@ async def _publish_chat_stance_belief(ctx: Dict[str, Any], beliefs: UnifiedRelat
         from app.pcr_chat_memory import _extract_turn_change_appraisal
 
         appraisal = _extract_turn_change_appraisal(ctx) or {}
-        await asyncio.to_thread(
-            publish_chat_stance_belief_log_sync,
+        await _write_belief_log(
+            ctx,
             anchors=beliefs.anchors,
             degraded_producers=beliefs.degraded_producers,
             lineage=beliefs.lineage,
             shift_kind=appraisal.get("shift_kind"),
-            ctx=ctx,
         )
     except Exception as exc:
         logger.debug("chat_stance_belief_log_publish_skip error=%s", exc)
@@ -512,13 +522,12 @@ async def publish_chat_stance_classification(
         getattr(brief, "needs_self_model_check", False)
     )
     try:
-        await asyncio.to_thread(
-            publish_chat_stance_belief_log_sync,
+        await _write_belief_log(
+            ctx,
             anchors=None,
             degraded_producers=None,
             lineage=None,
             shift_kind=None,
-            ctx=ctx,
             interaction_regime=effective_regime,
             task_mode=effective_mode,
             raw_interaction_regime=raw_regime,
@@ -2739,6 +2748,18 @@ def _inject_prior_stance_to_inputs(ctx: Dict[str, Any], inputs: Dict[str, Any]) 
 
 
 
+async def _write_attention(frame: AttentionFrameV1, leg: str | None) -> None:
+    """What this turn attended to, on both surfaces. Each has its own guard: one that fails does not stop the other."""
+    try:
+        await persist_chat_attention_salience_trace(frame)
+    except Exception as exc:
+        logger.warning("chat_attention_salience_trace_call_failed error=%s", exc)
+    try:
+        await publish_attention_schema(frame, leg=leg)
+    except Exception as exc:
+        logger.warning("attention_schema_publish_call_failed error=%s", exc)
+
+
 async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
     # Single unified beliefs call replaces independent producer fan-outs for
     # identity, orionmem, recall, and social lanes. Off the event loop (L2).
@@ -2941,25 +2962,12 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
             ctx.pop("chat_attention_frame", None)
             ctx.pop("chat_attention_frame_debug", None)
         else:
-            # Own try/except, deliberately separate from the frame-build block
-            # above: persist_chat_attention_salience_trace() is fail-open by
-            # contract and never raises, but keeping this in its own guard
-            # means a future bug in the trace writer can never fall through to
-            # the except above and wrongly pop the (already-successful)
-            # chat_attention_frame/_debug ctx keys.
-            try:
-                await persist_chat_attention_salience_trace(attention_frame)
-            except Exception as exc:
-                logger.warning("chat_attention_salience_trace_call_failed error=%s", exc)
-            # Attention schema surface: cortex is a producer, every real
-            # chat turn (app/attention_schema_publish.py). Own guard, same
-            # reasoning as the trace writer above.
-            try:
-                await publish_attention_schema(
-                    attention_frame, leg=str(ctx.get("verb") or "").strip() or None
-                )
-            except Exception as exc:
-                logger.warning("attention_schema_publish_call_failed error=%s", exc)
+            # Outside the frame-build block above: a bug in a writer must not
+            # pop the (already-successful) chat_attention_frame/_debug ctx keys.
+            leg = str(ctx.get("verb") or "").strip() or None
+            if not held_for_thin_turn(ctx, "attention", lambda kept, _bus: _write_attention(
+                    attention_frame.model_copy(update={"correlation_id": kept.correlation_id}), leg)):
+                await _write_attention(attention_frame, leg)
 
     _inject_prior_stance_to_inputs(ctx, inputs)
     continuity_digest = ctx.get("continuity_digest")
@@ -2984,7 +2992,8 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
     ctx["chat_situation_summary"] = situation
     ctx["chat_mutation_cognition_context"] = mutation_cognition
     try:
-        ctx["chat_endogenous_runtime"] = runtime_service().maybe_invoke(
+        # It starts and stores a reflection of Orion's own. A thin turn has seconds, and its stance may be thrown away.
+        ctx["chat_endogenous_runtime"] = None if is_thin_turn_route(ctx.get("llm_route")) else runtime_service().maybe_invoke(
             ctx=ctx,
             reasoning_summary=reasoning["summary"],
             reflective=reflective,

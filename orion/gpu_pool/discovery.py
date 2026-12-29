@@ -40,6 +40,14 @@ def profile_model_file(profile: dict[str, Any]) -> str | None:
     return PurePosixPath(str(name)).name if name else None
 
 
+def swapped_in_backend(profiles: Mapping[str, Mapping[str, Any]], role: str, profile_name: str | None) -> str | None:
+    """The engine of a model that may stand in for the role's usual one, or None for any other profile. The profile says
+    so itself (``serves_role``), so swapping models is an engine change on the host: the pool and the gateway follow
+    what is announced there, and an engine nobody approved for the role still gets no work."""
+    profile = profiles.get(profile_name or "") or {}
+    return profile.get("backend") if profile.get("serves_role") == role else None
+
+
 @dataclass(frozen=True)
 class Probe:
     """One HTTP look at a role's port. ``props`` is llama.cpp /props JSON, None for services."""
@@ -62,7 +70,8 @@ def resolve_roles(
     resting_hosts: Collection[str] = (),
     backends: Mapping[str, str] | None = None,
 ) -> tuple[list[DiscoveredRoleV1], dict[str, RoleLive], list[str]]:
-    """``backends``: role -> the engine it runs now, where a debug session put another one there (debug_lane.py)."""
+    """``backends``: role -> the engine it runs now, where that is not the role's own: a debug session's
+    (debug_lane.py) or a swapped-in model's (swapped_in_backend)."""
     from orion.gpu_pool.scheduler import _Ctx  # evicted/loaded logic lives with the scheduler
 
     view = _Ctx(cfg, {}, cards, now, {}, {}, set(), set(), set())

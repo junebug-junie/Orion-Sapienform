@@ -14,7 +14,7 @@ from uuid import UUID
 from orion.prime import gate
 from orion.prime.found import NO_LINE, cut
 from orion.schemas.notify import NotificationRequest
-from orion.schemas.prime_gate import PROMISE
+from orion.schemas.prime_gate import PROMISE, PURSUIT, PURSUIT_ASK
 
 EVENT_KIND = "prime_gate"
 SUBJECT_MAX = 80
@@ -59,6 +59,10 @@ def title(row: Row, step: str) -> str:
     said = (_one_line(row.get("subject")) or _one_line(row.get("concern_name")) or _one_line(row.get("question"))
             or _WHAT.get(str(row.get("source")), "a curiosity run" if row.get("kind") == "curiosity_now" else "a message"))
     prefix = PREFIX[step]
+    if row.get("kind") == PURSUIT:
+        prefix = "Orion (took something up)"
+    elif row.get("kind") == PURSUIT_ASK:
+        prefix, said = "Orion (a question)", _one_line(row.get("question")) or said
     if row.get("kind") == PROMISE:
         prefix = "Orion (a promise)"  # a promise let go of is not a failure
     elif step == "did_not_work":
@@ -143,9 +147,23 @@ def _promise_parts(row: Row) -> list[Part]:
     return out
 
 
+def _pursuit_parts(row: Row) -> list[Part]:
+    about, why = _one_line(row.get("concern_name")), gate.clean(row.get("why"))
+    at = gate.denver(row["decided_at"])
+    if row.get("kind") == PURSUIT:
+        return [(None, f"Orion opened a pursuit {at}: something they mean to go on with over later turns.", False), ("What it is, in Orion's words", about, True),
+                ("Orion's reason", why, True),
+                (None, "Nothing is asked of you. The card \"Orion's pursuits\" in Hub shows its trail, and you can stop it there, with a reason.", False)]
+    return [(None, f"Orion asked you something {at}, on the trail of a pursuit.", False), ("The question, in Orion's words", gate.clean(row.get("question")), True),
+            ("Orion's reason for asking", why, True), ("The pursuit it is about, in Orion's words", about, True),
+            (None, "You can answer in chat, or not. This pursuit asks you nothing else until you have, and no reminder follows.", False)]
+
+
 def _parts(row: Row, step: str) -> list[Part]:
     if row.get("kind") == PROMISE:
         return _promise_parts(row)
+    if row.get("kind") in (PURSUIT, PURSUIT_ASK):
+        return _pursuit_parts(row)
     out = _facts(row, step)
     words = gate.clean(row.get("to_juniper"))
     why = gate.clean(row.get("why"))

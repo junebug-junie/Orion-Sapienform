@@ -68,7 +68,9 @@ def expecting_detail(state: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     return {k: v for k, v in got.items() if k in _COUNTS} if got else None
 
 
-_COUNTS = ("outcome", "why", "menu", "asked", "as_usual", "unread", "contradicted", "contradicted_left", "chosen", "placed", "compared")
+_COUNTS = ("outcome", "why", "menu", "asked", "as_usual", "unread", "word_from_reason", "plain_asked", "plain_unread",
+           "plain_word_from_reason", "word_from_reason_ids", "contradicted", "contradicted_left",
+           "chosen", "placed", "compared")
 
 
 def _said(exc: BaseException) -> str:
@@ -161,15 +163,15 @@ def expecting_nodes(deps: Optional[ExpectingDeps], admission: AdmissionDeps, *, 
 
             shown, was = await guesses("with")
             plain: Optional[Guesses] = None
-            why = ""
+            why, unread = "", None
             try:
                 plain, plain_was = await guesses("without")
                 was += plain_was
             except GuessReplyError as exc:  # the guess stands. It has nothing to be compared with
-                why = f"no comparison: {exc}"
+                why, unread = f"no comparison: {exc}", len(items)
             if len(models) > 1:
                 plain, why = None, "no comparison: two models answered"
-            return {"shown": shown, "plain": plain, "was": was, "why": why}
+            return {"shown": shown, "plain": plain, "was": was, "why": why, "unread": unread}
 
         waiting = {"status": "waiting_resource"}
         try:
@@ -194,7 +196,13 @@ def expecting_nodes(deps: Optional[ExpectingDeps], admission: AdmissionDeps, *, 
         chosen = choose(shown, items, got["roots"], got["taken"])
         rows = rows_to_place(chosen, items, shown, plain, run_id=state["run_id"], version_id=state["result"]["version_id"],
                              roots=got["roots"], at=admission.now())
-        counts = dict(asked=len(items), as_usual=sum(g.word == "as usual" for g in shown.by_key.values()), unread=sum(g.unread for g in sides),
+        counts = dict(asked=len(items), as_usual=sum(g.word == "as usual" and not g.unread for g in shown.by_key.values()),
+                      unread=shown.unread, word_from_reason=shown.from_reason,
+                      # The reply without the picture has its own counts. One that could not be read at all is unread
+                      # throughout. One by another model is not compared, so it was not asked.
+                      plain_asked=len(items) if plain or said["unread"] else 0, plain_unread=said["unread"] if said["unread"] is not None else plain.unread if plain else 0,
+                      plain_word_from_reason=plain.from_reason if plain else 0,
+                      word_from_reason_ids=[r.expectation_id for r in rows if (shown if r.with_picture else plain).by_key[r.item.key].from_reason],
                       contradicted=said["was"], contradicted_left=left, chosen=len(chosen))
         done = await no_seat(state, "nothing_to_say" if not rows else "chosen", said["why"])
         # Without its items the phase is over; the rows are in the checkpoint before the first of them is sent.

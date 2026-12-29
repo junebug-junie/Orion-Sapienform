@@ -8,7 +8,7 @@ See `docs/hardware/orion-body-wiring.md` for measured rails and host devices.
 
 | Path | Role |
 |---|---|
-| `orion_body_uno_v2/` | **Target:** protocol v2 with session + seq + cmd_id, hardware watchdog, E_STOP sense (compiled off until fitted). Core rules in `orion_body_proto.h`. **v2.1** (2026-12-25) raises the Pi's speed cap from 120 to 255 and full RC stick from 120 to 180. Nothing else changed. |
+| `orion_body_uno_v2/` | **Target:** protocol v2 with session + seq + cmd_id, hardware watchdog, E_STOP sense (compiled off until fitted). Core rules in `orion_body_proto.h`. **v2.1** (2026-12-25) raises the Pi's speed cap from 120 to 255 and full RC stick from 120 to 180. **v2.2** (2026-12-27) reads the kit's own sensors and prints one extra line per loop. No driving rule changed. |
 | `orion_body_uno_rc_pi_v1.ino` | v1.2 (on the car until reflashed). No session or seq. The runtime refuses motion on it. |
 | `orion_body_uno_rc_observe.ino` | Historical Phase 0 snapshot (RC only; telemetry out; no Pi RX) |
 
@@ -18,11 +18,14 @@ Baud **115200 8N1**. Lines end with `\n`.
 
 | Direction | Line |
 |---|---|
-| Uno boot | `boot orion-body-uno v2.1 proto=2 session=<hex8> reset=<por\|ext\|wdt\|bod\|other>` |
-| Pi → Uno | `hello` → `hello proto=2 fw=v2.1 session=<hex8> last_seq=<n> fault=<n> estop=<nf\|ok\|latched>` (clears reported fault bits) |
+| Uno boot | `boot orion-body-uno v2.2 proto=2 session=<hex8> reset=<por\|ext\|wdt\|bod\|other>` |
+| Pi → Uno | `hello` → `hello proto=2 fw=v2.2 session=<hex8> last_seq=<n> fault=<n> estop=<nf\|ok\|latched>` (clears reported fault bits) |
 | Pi → Uno | `stop` → `ok stop` |
 | Pi → Uno | `m <session_hex8> <seq> <cmd_id> <left> <right> <ttl_ms>` → `ack m <seq> <cmd_id> <l> <r> <ttl>` or `nak m <seq> <cmd_id> <parse\|session\|no_session\|estop\|replay\|range>` |
 | Uno telemetry (~14–21 Hz) | `t mode=<stop\|rc\|pi\|estop> steer=.. throttle=.. left=.. right=.. seq=<last> session=<hex8> fault=<n> estop=<nf\|ok\|latched> up=<ms>` |
+| Uno sensors (v2.2, one per loop) | `s dist=<cm\|far\|nf> line=<l>,<m>,<r> acc=<x>,<y>,<z>\|nf gyr=<x>,<y>,<z>\|nf volt=<n> up=<ms> x=<hex2>` |
+
+The `s` line only reports. A runtime that does not know it skips it, so v2.2 can be flashed before the new runtime. `dist` is whole cm from the front sensor (`far`: nothing within 2 m, `nf`: it did not answer, or its echo line stayed high for over 0.3 s, which is what an unplugged sensor does). `line` is the three sensors under the nose, raw 0 to 1023 (`-1`: not read). `acc` is milli-g and `gyr` degrees per second, in the motion chip's own axes. `volt` is the battery divider's raw reading, not volts. `x` is every byte before ` x=` xor-ed together: the reader drops a line that does not match.
 
 Rules, in the order the firmware applies them:
 
@@ -40,7 +43,7 @@ Rules, in the order the firmware applies them:
 
 ## E_STOP (decided Option A, issue #4449; **not fitted**)
 
-The NC mushroom cuts TB6612 `STBY` electrically. Pi + USB serial stay powered, and a twist-release clears it locally. For firmware sense, wire a second NC contact from `A0` to GND, then set `#define ESTOP_SENSE_FITTED 1`. The pin reads HIGH when the button is pressed or the wire breaks, which is fail-safe. Until then telemetry says `estop=nf`, and the bus `e_stop` leaf stays `not_fitted` (the declared Atlas pins it). Soft `stop` / RC / TTL are **not** Phase 0 E_STOP exit.
+The NC mushroom cuts TB6612 `STBY` electrically. Pi + USB serial stay powered, and a twist-release clears it locally. For firmware sense, wire a second NC contact from `A0` to GND, then set `#define ESTOP_SENSE_FITTED 1`. `A0` is also the right line sensor's pin on this kit: unplug that sensor first. The firmware then reports it as `-1`, not read. The pin reads HIGH when the button is pressed or the wire breaks, which is fail-safe. Until then telemetry says `estop=nf`, and the bus `e_stop` leaf stays `not_fitted` (the declared Atlas pins it). Soft `stop` / RC / TTL are **not** Phase 0 E_STOP exit.
 
 ## The speed cap and the Pi (v2.1)
 
@@ -68,6 +71,12 @@ The flash is Juniper's to run, or an agent's with her yes for that step: it stop
 docker exec orion-orion-body-runtime python -m app.cli status | grep -E '"firmware"|"firmware_expected"'
 ```
 
-Both must read `v2.1`. Before the flash the uno leaf says `firmware v2.0 differs from expected v2.1`. That is the honest state, not a fault.
+Both must read `v2.2`. Before the flash the uno leaf says `firmware v2.1 differs from expected v2.2`. That is the honest state, not a fault.
+
+**See what the sensors read** (v2.2). The body runtime owns the port, so stop it first and start it again after. This sends no motor line:
+
+```bash
+python3 firmware/orion-body-uno/host_serial_probe.py senses --spot "wall 30 cm" --seconds 5
+```
 
 A flash needs someone at the car (the USB cable and the wheels). Driving after it does not, inside a roam window: see the waiver in `docs/hardware/orion-body-wiring.md` section 5. The E_STOP latch is still not fitted (issue #4449).

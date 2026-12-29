@@ -30,11 +30,15 @@ from orion.core.bus.rpc_degraded import (
 from orion.core.bus.rpc_health_publish import rpc_health_publish_loop
 from orion.core.verbs import VerbRequestV1, VerbResultV1, VerbEffectV1, VerbRuntime
 
+from orion.prime.look_verb import without_words
 from orion.schemas.cortex.exec import CortexExecResultPayload
 from orion.schemas.cortex.schemas import PlanExecutionRequest, PlanExecutionResult
 from orion.schemas.platform import CoreEventV1
 from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
-from orion.cognition.cortex_payload_extract import looks_like_error_text
+from orion.cognition.cortex_payload_extract import cortex_payload_truncated, looks_like_error_text
+from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, held_for_thin_turn, hold, keep
+from orion.llm.routes import is_thin_turn_route
+from orion.schemas.thin_turn import ThinTurnKeptV1
 from orion.schemas.metacognitive_trace import MetacognitiveTraceEnvelope, MetacognitiveTraceV1
 from orion.observability.otel_ids import valid_trace_id
 from orion.substrate.appraisal.contract import REPAIR_PRESSURE_CONTRACT_METADATA_KEY
@@ -164,6 +168,9 @@ def build_cognition_trace_metadata(
         "reasoning_present": reasoning_present,
         "thinking_present": thinking_present,
         "final_text_present": bool((res.final_text or "").strip()),
+        # The model ran out of tokens. The status stays "success": the caller decides whether a cut answer is
+        # usable (vision-council throws it away), so a reader of the trace needs this to tell.
+        "cut_short": cortex_payload_truncated({"steps": [{"result": s.result} for s in steps]}),
         "canonical_final_step_name": last_step,
         "canonical_thought_source": thought_source,
         "session_id": extra.get("session_id") or extra.get("sessionId") or (ctx or {}).get("session_id"),
@@ -176,6 +183,8 @@ def build_cognition_trace_metadata(
     trace_id = valid_trace_id(envelope_trace)
     if trace_id:
         meta["otel_trace_id"] = trace_id
+    if is_thin_turn_route((ctx or {}).get("llm_route") or extra.get("llm_route")):
+        meta["thin_turn"] = True    # its stance may be thrown away (orion/cognition/thin_turn_hold.py)
     return meta
 
 
@@ -195,14 +204,15 @@ async def _publish_cognition_trace_for_plan_result(
     if isinstance(packs_used, str):
         packs_used = [packs_used]
 
+    redact_wonder = res.verb_name == "wonder_move"
     trace_payload = CognitionTracePayload(
         correlation_id=corr_id,
         mode=res.mode or "brain",
         verb=res.verb_name,
         packs=packs_used if isinstance(packs_used, list) else [],
         options=extra.get("options", {}) if isinstance(extra, dict) else {},
-        final_text=res.final_text,
-        steps=res.steps,
+        final_text="wonder_move:redacted" if redact_wonder else res.final_text,
+        steps=[] if redact_wonder else without_words(res.steps),  # wonder and camera words stay out of traces
         timestamp=time.time(),
         source_service=settings.service_name,
         source_node=settings.node_name,
@@ -244,7 +254,11 @@ async def _publish_cognition_trace_for_plan_result(
         message_id=str(message_id) if message_id is not None else None,
         trace_role="reasoning",
         trace_stage="pre_answer",
-        content=(reasoning_trace.content if reasoning_trace is not None else (res.final_text or "")).strip(),
+        content=(
+            "wonder_move:redacted"
+            if redact_wonder
+            else (reasoning_trace.content if reasoning_trace is not None else (res.final_text or "")).strip()
+        ),
         model=(reasoning_trace.model if reasoning_trace is not None else "unknown"),
         token_count=reasoning_trace.token_count if reasoning_trace is not None else None,
         confidence=reasoning_trace.confidence if reasoning_trace is not None else None,
@@ -297,13 +311,19 @@ async def _publish_cognition_trace_for_plan_result(
             _debug_len(metacog_payload.content),
         )
     elif metacog_payload.content:
-        metacog_envelope = MetacognitiveTraceEnvelope(
-            source=_source(),
-            correlation_id=_uuid_from_correlation_id(corr_id),
-            causality_chain=env.causality_chain,
-            payload=metacog_payload,
-        )
-        await svc.bus.publish(settings.channel_metacog_trace_pub, metacog_envelope)
+        async def _publish_metacog(corr: str) -> None:
+            await svc.bus.publish(settings.channel_metacog_trace_pub, MetacognitiveTraceEnvelope(
+                source=_source(),
+                correlation_id=_uuid_from_correlation_id(corr),
+                causality_chain=env.causality_chain,
+                payload=metacog_payload.model_copy(update={"correlation_id": corr}),
+            ))
+
+        # Stored and embedded as Orion's reasoning, so a thin turn's waits until Hub has answered with it.
+        if held_for_thin_turn({**extra, **ctx, "correlation_id": corr_id}, "metacog_trace",
+                              lambda kept, _bus: _publish_metacog(kept.correlation_id)):
+            return
+        await _publish_metacog(corr_id)
         logger.info(
             "Published MetacognitiveTrace to %s correlation_id=%s fallback=%s",
             settings.channel_metacog_trace_pub,
@@ -789,9 +809,19 @@ async def handle_trace(env: BaseEnvelope) -> None:
                 source_service=env.source.name,
                 source_node=env.source.node,
             )
-        get_trace_cache().append(trace)
+        # The last few of these are read back to Orion as what they just thought. Every lane hears Hub's word.
+        if (trace.metadata or {}).get("thin_turn"):
+            hold(trace.correlation_id, "trace_cache", lambda kept, _bus: get_trace_cache().append(
+                trace.model_copy(update={"correlation_id": kept.correlation_id})))
+        else:
+            get_trace_cache().append(trace)
     except Exception as e:
         logger.warning(f"Failed to cache trace: {e}")
+
+
+async def handle_thin_turn_kept(env: BaseEnvelope) -> None:
+    """Hub answered with a thin stance: store what this lane held for it."""
+    await keep(ThinTurnKeptV1.model_validate(env.payload), svc.bus)
 
 
 async def handle_embodiment_perception(env: BaseEnvelope) -> None:
@@ -1057,6 +1087,7 @@ else:
     verb_listener = None
     logger.info("exec_verb_listener_disabled lane=%s (direct exec lane intake only)", settings.exec_lane)
 trace_listener = Hunter(_cfg(), handler=handle_trace, patterns=["orion:cognition:trace"])
+thin_turn_kept_listener = Hunter(_cfg(), handler=handle_thin_turn_kept, patterns=[THIN_TURN_KEPT_CHANNEL])
 core_event_listener = Hunter(_cfg(), handler=handle_core_event, patterns=[settings.channel_core_events])
 embodiment_perception_listener: Hunter | None = None
 if settings.embodiment_perception_cortex_enabled:
@@ -1136,6 +1167,7 @@ async def main() -> None:
         if verb_listener is not None:
             await verb_listener.start_background()
         await trace_listener.start_background()
+        await thin_turn_kept_listener.start_background()
         await core_event_listener.start_background()
         if embodiment_perception_listener is not None:
             await embodiment_perception_listener.start_background()

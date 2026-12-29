@@ -11,13 +11,15 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    `arm`, `arms` or `<anything>_arm(s)` at any depth (also inside JSON stored as a string), over the last day of
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
    self-inquiry curiosity run's ("arm": "self_inquiry"), the line's name, not a blind; ALLOWED_KEYS lists the rest
-   with reasons. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
+   with reasons. An open experiment's arm is left out by its one path (open_paths in the registry, issue #5249), so
+   any other arm in that column still fails. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
    text Orion already read. In STORED_JSON_COLUMNS (durable run records, the turn verdict, the day letter, review
    messages) an escaped key counts only inside a string that opens as JSON. Each column runs in its own psql call,
    so one slow column costs only itself, and the line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
-4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files, the 2026-12-09 graph tables,
+4. Every relation the GRANT_FILES name is readable (forward), and so is every column a file names one by one
+   (grant_column_missing: a table still counts as readable when only some of its columns are open, PR #5977): the two 2026-12-02 files, the 2026-12-09 graph tables,
    the 2026-12-11 bus-fallback view, the Layer 2 hourly table, and the 2026-12-11 turn-record views. The copy-paste
    fix line omits the turn-record file: it revokes the public tables, and running it before Hub is deployed blocks
    self-inquiry (issue #4958). The Layer 2 grant stays in the line.
@@ -73,7 +75,7 @@ import subprocess
 import sys
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable
+from typing import Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 # The 2026-12-09 graph-table grant is checked forward too (Orion's review of PR #4859, round 2): a later revoke or a
@@ -124,7 +126,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # How linked Orion's organs were, week by week, and why a week could not be measured (issue #3296).
                ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql",
                # Which want reached which act (PR #5936). Forward: merged and not applied fails here.
-               ROOT / "scripts/sql/2026-12-25_orion_scope_want_act_reach.sql")
+               ROOT / "scripts/sql/2026-12-25_orion_scope_want_act_reach.sql",
+               # Orion's own play ledger, named columns (PR #5977). Forward: a missing apply fails here.
+               ROOT / "scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -300,7 +304,8 @@ def _parse_timeout_ms(raw: str) -> float | None:
     return num * _TIMEOUT_UNIT_MS[unit]
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
-                "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
+                "AND (has_table_privilege('orion_readonly', c.oid, 'SELECT') "
+                "OR has_any_column_privilege('orion_readonly', c.oid, 'SELECT')) ORDER BY 1")
 # Known blind spots, not a failure (Orion's review of PR #5372, question 5). A column added to the table later
 # lands here, so a hidden lane shows up as a named gap instead of silence. Run as postgres, which sees every
 # column. "#hidden" marks the column query for the test fakes, "#uncovered" the declined-base query.
@@ -701,7 +706,12 @@ SELECT n.nspname || '.' || c.relname || '.' || a.attname
          || a.attname || '[[:space:]]*\)')
  ORDER BY 1
 """
-_GRANT_RE = re.compile(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
+_GRANT_RE = re.compile(
+    r"GRANT\s+SELECT\s+(?:\([^)]*\)\s+)?ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b",
+    re.I | re.S,
+)
+_COLUMN_GRANT_RE = re.compile(
+    r"GRANT\s+SELECT\s*\(([^)]*)\)\s*ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
 # A JSON key named arm/arms or ending in _arm/_arms, and the start of its value.
@@ -735,6 +745,25 @@ def granted_relations(sql: str) -> list[str]:
             if _IDENT.match(name):
                 out.append(name if "." in name else f"public.{name}")
     return out
+
+
+def granted_columns(sql: str) -> list[tuple[str, str]]:
+    """(relation, column) for each column one file grants by name. A whole-table grant names none."""
+    out: list[tuple[str, str]] = []
+    for m in _COLUMN_GRANT_RE.finditer(_body(sql)):
+        cols = [c.strip().strip('"').lower() for c in m.group(1).split(",") if c.strip()]
+        for name in (n.strip().strip('"').lower() for n in m.group(2).split(",")):
+            if _IDENT.match(name):
+                out += [(name if "." in name else f"public.{name}", c) for c in cols]
+    return out
+
+
+def closed_columns_sql(columns: Iterable[tuple[str, str]]) -> str:
+    """Of these (relation, column) pairs, the ones orion_readonly cannot read, or that are gone: "schema.table.column"."""
+    pairs = ", ".join(f"('{rel}', '{col}')" for rel, col in columns)
+    return (f"/* #named_columns */ SELECT v.rel || '.' || v.col FROM (VALUES {pairs}) AS v(rel, col) WHERE NOT EXISTS ("
+            "SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass(v.rel) AND a.attname = v.col AND NOT a.attisdropped "
+            "AND has_column_privilege('orion_readonly', a.attrelid, a.attnum, 'SELECT')) ORDER BY 1")
 
 
 def named_anywhere(root: Path = ROOT) -> set[str]:
@@ -785,6 +814,26 @@ def rule_for(full_name: str) -> tuple[str, str]:
     return "strict", KEY_RE
 
 
+def open_paths_of(rel: str, column: str) -> tuple[tuple[str, ...], ...]:
+    """The key paths in this column that hold an arm Orion may see (OPEN_EXPERIMENTS in the registry, issue #5249)."""
+    return REGISTRY.open_paths().get(rel.split(".", 1)[-1], {}).get(column, ())
+
+
+def swept_text(rel: str, column: str) -> str:
+    """The column as text, without its open paths. Only a row that names such a path is parsed, so an odd row elsewhere cannot
+    break the sweep. A row that cannot be parsed raises, and the column is then "unswept", not clean. The path is taken out only when it holds
+    one plain word (a string can hold JSON of its own) and jsonb dropped no key: a json column keeps a repeated key, and Orion can read both."""
+    keys = "'\"[[:space:]]*:'"
+    text = f"{column}::text"
+    for path in open_paths_of(rel, column):
+        parent, at = path[-2] if len(path) > 1 else path[-1], f"'{{{','.join(path)}}}'"
+        text = (f"CASE WHEN position('\"{parent}\"' in {text}) = 0 THEN {text} "
+                f"WHEN jsonb_typeof(({text})::jsonb #> {at}) = 'string' AND ({text})::jsonb #>> {at} ~ '^[a-z_]{{1,40}}$' "
+                f"AND regexp_count({text}, {keys}) = regexp_count(({text})::jsonb::text, {keys}) "
+                f"THEN (({text})::jsonb #- {at})::text ELSE {text} END")
+    return text
+
+
 def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     """One column's sweep: a "#rows|N" line (how many rows were read), then "key|count" per arm-shaped key.
     Rows read: the last day plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
@@ -793,24 +842,25 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice."""
     rel, name, tcol, kind = col[:4]
     heavy = len(col) > 4 and col[4] == "heavy"
+    text = swept_text(rel, name)
     if full:
-        src = f"SELECT {name}::text AS t FROM {rel}"
+        src = f"SELECT {text} AS t FROM {rel}"
     elif heavy:
         # The newest 300 rows by the time column (its index, no scan) plus 300 more.
         # TABLESAMPLE works on a table only. A view (the arm-stripped turn records) uses LIMIT instead.
-        recent = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT 300) r)"
+        recent = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT 300) r)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
         if kind == "table":
-            sample = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) "
+            sample = (f"(SELECT {text} AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) "
                       "ORDER BY random() LIMIT 300) x)")
         else:
-            sample = f"(SELECT {name}::text AS t FROM {rel} LIMIT 300)"
+            sample = f"(SELECT {text} AS t FROM {rel} LIMIT 300)"
         src = f"{recent} UNION ALL {sample}"
     else:
-        recent = (f"(SELECT {name}::text AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
+        recent = (f"(SELECT {text} AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
-        whole = (f"(SELECT {name}::text AS t FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000)"
-                 if kind == "table" else f"(SELECT {name}::text AS t FROM {rel} LIMIT 2000)")
+        whole = (f"(SELECT {text} AS t FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000)"
+                 if kind == "table" else f"(SELECT {text} AS t FROM {rel} LIMIT 2000)")
         src = f"{recent} UNION ALL {whole}"
     rx = rule_for(f"{rel}.{name}")[1]
     timeout = "0" if full else f"'{(HEAVY_TIMEOUT_S if heavy else SECTION_TIMEOUT_S) - 5}s'"
@@ -954,7 +1004,8 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
                 keys.append(f"{key}:{n}")
                 found.append(f"{name} key {key} ({n} matches)")
         rows_read += rows
-        detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}")
+        left_out = ''.join(f" open_path={'.'.join(p)}" for p in open_paths_of(col[0], col[1]))
+        detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}{left_out}")
         return True
 
     def run_pass(batch: list[tuple[str, ...]], pass_workers: int) -> list[tuple[str, ...]]:
@@ -1040,6 +1091,11 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     for f in GRANT_FILES:
         out += [("grant_missing", f"orion_readonly cannot read {r} ({f.name})")
                 for r in granted_relations(f.read_text()) if r not in readable]
+    # A table with one open column is "readable" above, so a grant that lost some of its columns needs its own look.
+    by_file = {f"{rel}.{col}": f for f in GRANT_FILES for rel, col in granted_columns(f.read_text()) if rel in readable}
+    if by_file:
+        closed = set(read(closed_columns_sql(c.rsplit(".", 1) for c in by_file)))
+        out += [("grant_column_missing", f"orion_readonly cannot read {c} ({f.name})") for c, f in by_file.items() if c in closed]
     out += [("scope_view_ungranted",
              f"orion_readonly cannot read {v}; an ungranted orion_scope view is not coverage. "
              f"fix: GRANT SELECT ON {v} TO orion_readonly")
@@ -1224,7 +1280,7 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
     for _, text in found:
         print(f"FAIL {text}")
     for f in GRANT_FILES:
-        if f.name != _NOT_BY_PASTE[0] and any(k == "grant_missing" and f"({f.name})" in t for k, t in found):
+        if f.name != _NOT_BY_PASTE[0] and any(k in ("grant_missing", "grant_column_missing") and f"({f.name})" in t for k, t in found):
             print(f"apply: python3 scripts/apply_orion_readonly_grant.py {f.relative_to(ROOT)} "
                   "(if it refuses the file, Juniper must say yes first: ask her with --ask-juniper, as the file's header or the refusal says)")
     print(f"fix: {APPLY}")

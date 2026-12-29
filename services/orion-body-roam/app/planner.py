@@ -101,7 +101,8 @@ class RoamView:
     status: PhysicalBodyRoamStatusV1
     received_mono: float
     correlation_id: Optional[str] = None
-    recent_choices: deque = field(default_factory=lambda: deque(maxlen=kev_mod.RECENT_CHOICES_KEPT))
+    # [decision id, the choice, did the car get stuck under it], oldest first.
+    choices: deque = field(default_factory=lambda: deque(maxlen=kev_mod.RECENT_CHOICES_KEPT))
     # The detector word Kev says the intent names, per intent wording. None value: Kev said none, or did not answer.
     target_terms: dict[str, Optional[str]] = field(default_factory=dict)
 
@@ -115,6 +116,28 @@ class RoamView:
 
     def active(self) -> bool:
         return bool(self.status.roam_id) and self.status.phase in ACTIVE_PHASES
+
+    def take_status(self, status: PhysicalBodyRoamStatusV1, mono: float) -> None:
+        """The roam's newest status. The Pi names every decision that got the car stuck in this roam: only it knows which
+        one was in force when the trouble began. Those choices are marked, so Kev is told which ways did not work. An
+        older Pi names none, and then nothing is marked. A named decision this planner does not hold (it restarted, or
+        made it more than RECENT_CHOICES_KEPT choices ago) is logged; the segment's "stuck_choice" event has it."""
+        new = [d for d in status.stuck_decision_ids if d not in self.status.stuck_decision_ids]
+        for c in self.choices:
+            if c[0] in status.stuck_decision_ids:
+                c[2] = True
+        unknown = [d for d in new if all(c[0] != d for c in self.choices)]
+        if unknown:
+            logger.warning("roam_stuck_choice_unknown roam_id=%s decision_ids=%s", status.roam_id, ",".join(unknown))
+        self.status, self.received_mono = status, mono
+
+    def chose(self, decision_id: str, choice: str) -> None:
+        self.choices.append([decision_id, choice, False])
+
+    @property
+    def recent_choices(self) -> list[str]:
+        """What Kev reads: the last choices, each marked when the car got stuck under it."""
+        return [c + (kev_mod.GOT_STUCK if stuck else "") for _, c, stuck in self.choices]
 
     def age_s(self, mono: float) -> float:
         return mono - self.received_mono
@@ -185,6 +208,8 @@ class Planner:
                  new_id: Callable[[], str] = lambda: uuid.uuid4().hex) -> None:
         self.deps, self.cfg, self.places = deps, config, places
         self._now, self._mono, self._new_id = now, mono, new_id
+        # Attempts since start, in /health. Every step tries to save its place, so a failed one is tried again.
+        self.place_saves_ok = self.place_saves_failed = 0
 
     # ------------------------------------------------------------ helpers
     def _decision(self, roam: RoamView, *, intent: str, options: list[BodyRoamOptionV1], outcome: str, timings: dict[str, float],
@@ -296,7 +321,9 @@ class Planner:
                 save_from = self._mono()
                 await asyncio.wait_for(self.deps.save_place(seen.place), self.cfg.save_place_timeout_s)
                 timings["save_place"] = (self._mono() - save_from) * 1000.0
+                self.place_saves_ok += 1
             except Exception as exc:  # noqa: BLE001 - the place stays in memory; the store is told again next visit
+                self.place_saves_failed += 1
                 logger.warning("roam_place_not_saved place_id=%s err=%s", seen.place.place_id,
                                f"{type(exc).__name__}: {exc}"[:200])
 
@@ -312,7 +339,7 @@ class Planner:
         started = roam.status.started_at
         body = kev_mod.build_kev_request(
             model=self.cfg.kev_model, intent=intent, options=options, caption=caption, place_is_new=seen.is_new,
-            place_visits=seen.place.visits, recent_choices=list(roam.recent_choices),
+            place_visits=seen.place.visits, recent_choices=roam.recent_choices,
             seconds_roaming=(self._now() - started).total_seconds() if started is not None else None)
         try:
             t0 = self._mono()
@@ -352,5 +379,5 @@ class Planner:
             chooser="planner", source_controller=SOURCE_CONTROLLER, roam_id=roam.roam_id, bias=steer.bias,
             pace=steer.pace, steer_ttl_s=self.cfg.steer_ttl_s, decision_id=decision.decision_id,
             requested_at=self._now())
-        roam.recent_choices.append(choice.choice)
+        roam.chose(decision.decision_id, choice.choice)
         return StepResult(decision, request)

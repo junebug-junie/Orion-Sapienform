@@ -2,7 +2,7 @@
 
 Plan: docs/superpowers/plans/2026-09-28-urgent-curiosity-plan-3-seeded-urgent-runs.md (Task 4).
 `CuriosityTurnRequestV1.urgent` set -> `execute_unified_turn(urgent=True)`, which overrides a
-stance defer/refuse and fails the turn (never defers) when stance is unavailable. Keyed on the
+stance defer, lets a refuse stand, and fails the turn (never defers) when stance is unavailable. Keyed on the
 typed contract field only; nothing branches on the prompt's words.
 """
 from __future__ import annotations
@@ -89,6 +89,20 @@ def test_urgent_stance_unavailable_fails_the_turn_with_its_reason() -> None:
     assert not result.ok and result.text == ""
     assert result.error == "urgent_stance_unavailable"
     assert result.debug["frame_type"] == "turn_error"
+
+
+def test_a_refuse_reaches_durable_runs_as_orions_no() -> None:
+    frames = [{"type": "turn_deferred", "correlation_id": "abc123def456", "disposition": "refuse",
+               "reason": "I do not want to dig there."}]
+    result, _ = _drive(_request(urgent=None), frames)
+    assert not result.ok and result.error == "turn_refused:I do not want to dig there."
+
+
+def test_an_urgent_refuse_keeps_orions_words_and_a_trust_check_its_code() -> None:
+    frame = {"type": "turn_deferred", "correlation_id": "abc123def456", "disposition": "refuse", "reason": "Not this one."}
+    assert _drive(_request(urgent=_seed()), [frame])[0].error == "turn_refused:Not this one."
+    check = {**frame, "reason": "missing_evidence_refs", "boundary_register": True}
+    assert _drive(_request(urgent=_seed()), [check])[0].error == "turn_refused:trust_rupture"
 
 
 def test_non_urgent_no_final_frame_debug_is_unchanged() -> None:

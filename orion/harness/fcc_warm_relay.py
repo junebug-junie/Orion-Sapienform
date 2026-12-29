@@ -42,6 +42,9 @@ from typing import Any, Dict, Optional, Tuple
 logger = logging.getLogger("orion.harness.fcc_warm_relay")
 
 CORRELATION_HEADER = "X-Orion-Correlation-Id"
+# Stable Anthropic-door name for FCC / harness chat (issue #4260).
+CALLER_HEADER = "X-Orion-Caller"
+CALLER_NAME = "fcc"
 
 _DROP_REQUEST_HEADERS = frozenset(
     {
@@ -59,6 +62,7 @@ _DROP_REQUEST_HEADERS = frozenset(
         "authorization",
         "x-api-key",
         CORRELATION_HEADER.lower(),
+        CALLER_HEADER.lower(),
     }
 )
 _DROP_RESPONSE_HEADERS = frozenset(
@@ -194,6 +198,7 @@ def build_relay_app(registry: RelayRegistry, default_upstream: RelayUpstream, *,
         if upstream.api_key:
             headers["x-api-key"] = upstream.api_key
         corr = "-"
+        headers[CALLER_HEADER] = CALLER_NAME
         if binding is not None:
             corr = binding.correlation_id
             headers[CORRELATION_HEADER] = binding.correlation_id

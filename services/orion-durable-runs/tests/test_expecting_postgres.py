@@ -135,7 +135,9 @@ def test_a_new_picture_makes_guesses_under_a_seat_of_their_own():
         assert [(p["with_picture"], p["word"], p["item_key"], p["root_claim_ids"]) for p in placed] == [
             (False, "as usual", "juniper_3h", []), (True, "more", "juniper_3h", [stored["claim_id"]])]
         detail = await ended(rt)
-        assert detail["expecting"] == {"outcome": "placed", "menu": 2, "asked": 2, "as_usual": 1, "unread": 0, "contradicted": 0, "contradicted_left": 0,
+        assert detail["expecting"] == {"outcome": "placed", "menu": 2, "asked": 2, "as_usual": 1, "unread": 0, "word_from_reason": 0,
+                                       "plain_asked": 2, "plain_unread": 0, "plain_word_from_reason": 0, "word_from_reason_ids": [],
+                                       "contradicted": 0, "contradicted_left": 0,
                                        "chosen": 1, "placed": 1, "compared": 1}
         assert detail["wake_line"] == WAKE_LINE and TEXT not in json.dumps(detail) and "She said so" not in json.dumps(detail)
         got = await latest(pool, now_utc())
@@ -278,6 +280,36 @@ def test_a_word_against_its_reason_is_asked_about_once_and_then_says_nothing():
     go(scenario)
 
 
+@pytest.mark.parametrize("why, compared, unread", [("She asked for it, so more likely.", 1, 0), ("She asked for it.", 0, 2)])
+def test_a_comparison_without_its_words_is_read_from_its_reasons_or_counted_as_unread(why, compared, unread):
+    async def scenario(pool, saver, store, gpu, first, t):
+        no_words = {"guesses": [{k: v for k, v in g.items() if k != "word"} for g in guesses("more", "more", why=why, claims=())["guesses"]]}
+        rt = boot(pool, saver, store, gpu, Model({"claims": [claim()]}, guesses("more", "as usual", why=""), no_words), Prediction(pool))
+        assert await run(rt, store, FIRST, first, t) == "completed"
+        got = (await ended(rt))["expecting"]
+        plain = await rows(pool, "SELECT expectation_id, word FROM mind_expectation WHERE NOT with_picture")
+        assert (got["placed"], got["compared"], got["plain_unread"], got["as_usual"], len(plain)) == (1, compared, unread, 1, compared)
+        assert (got["asked"], got["plain_asked"], got["unread"], got["word_from_reason"], got["plain_word_from_reason"]) == (2, 2, 0, 0, 2 * compared)
+        assert got["word_from_reason_ids"] == [p["expectation_id"] for p in plain]
+        await rt.close()
+    go(scenario)
+
+
+def test_a_comparison_by_another_model_is_not_counted_as_asked():
+    class Two(Model):
+        async def __call__(self, verb, metadata, route, **kw):
+            got = await super().__call__(verb, metadata, route, **kw)
+            return {**got, "model": f"model {len(self.calls)}"}
+
+    async def scenario(pool, saver, store, gpu, first, t):
+        rt = boot(pool, saver, store, gpu, Two({"claims": [claim()]}, guesses("more", "as usual", why=""), guesses("more", "more", why="")), Prediction(pool))
+        assert await run(rt, store, FIRST, first, t) == "completed"
+        got = (await ended(rt))["expecting"]
+        assert (got["placed"], got["compared"], got["asked"], got["plain_asked"], got["plain_unread"]) == (1, 0, 2, 0, 0)
+        await rt.close()
+    go(scenario)
+
+
 async def first_picture(pool, saver, store, gpu, first, t):
     model = Model({"claims": [claim()]})
     rt = boot(pool, saver, store, gpu, model, Prediction(pool, error=RuntimeError("no guesses in this test")))
@@ -316,7 +348,15 @@ def test_a_miss_comes_back_with_its_record_and_the_new_claim_answers_it():
         assert answer["record_before"] == pytest.approx(-0.9) and answer["wake_line"] == WAKE_LINE
         detail = await ended(rt, "mind-understanding-2")
         assert detail["misses_shown"] == 1 and detail["miss_answers"] == {"changed": 1}
+        async with pool.connection() as conn:  # the first picture was made before claims were asked what they expect
+            await conn.execute("UPDATE understanding_claim SET expects = CASE WHEN claim_id = %s THEN NULL ELSE 'It stays up.' END", (old,))
+            await conn.execute("UPDATE understanding_version SET elapsed_ms = 900")  # the fake model can take 0 ms, which reads as no model call
         report = await expecting_report(pool, days=14, now=now_utc(), on=True)
+        assert report["claims_that_expect"] == {"with_expects": 1, "of": 1, "share": 1.0, "older_not_counted": 1}, "older pictures are not blamed"
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE understanding_claim SET expects = NULL")
+        never = await expecting_report(pool, days=14, now=now_utc(), on=True)
+        assert never["claims_that_expect"]["share"] == 0 and "Fix the picture prompt" in " ".join(never["bad_signs"]), "a prompt that never works is still said"
         assert report["misses"]["answers"]["changed"] == 1 and report["claims_ended"] == {"with_a_record": 1, "below_zero": 1, "record_lost": 0}
         await rt.close()
     go(scenario)

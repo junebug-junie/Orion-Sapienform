@@ -11,6 +11,7 @@ import pytest
 from orion.curiosity import self_now_gather as g
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, STORY_MAX_CHARS, numbered, plain
 from orion.curiosity.tests.self_now_story_fixture import CHARTER, NOW, SINCE, Life, at
+from orion.harness.working_notes import _MARKED_TRAIL
 
 
 @pytest.fixture
@@ -118,6 +119,14 @@ def test_a_letter_from_before_the_fix_is_a_hole_and_its_words_are_not_shown(char
     assert "cut off in the mid" not in text and "whole words" in text
     assert story.unreadable == {"letter:2027-02-02": "letter_written_before_the_fix"}
     assert _tell(charter, rows={g.LETTERS_SQL: [_letter(2, "  ", at(3, 8))]})[0].unreadable["letter:2027-02-02"] == "empty_letter"
+
+
+def test_a_letter_from_a_marked_pursuit_marks_the_story_that_shows_it(charter) -> None:
+    pid = "pursuit_aaaaaaaaaaaa"
+    for marked in (pid, None):
+        story, _ = _tell(charter, rows={g.LETTERS_SQL: [{**_letter(3, "whole words", g.LETTER_FIX_LIVE_AT), "marked": marked}]})
+        text = plain(story.text)
+        assert "whole words" in text and _MARKED_TRAIL.findall(text) == ([pid] if marked else [])
 
 
 def test_the_fix_time_is_after_the_merge_of_pr_5883() -> None:

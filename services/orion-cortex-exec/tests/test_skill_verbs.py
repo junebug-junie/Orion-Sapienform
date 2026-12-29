@@ -1277,6 +1277,52 @@ def test_commission_work_answers_prime_and_is_never_resolved_by_a_semantic_verb(
     assert out.metadata["skill_result"]["reason"].startswith("origin_not_allowed") and len(sent) == 1
 
 
+def test_pursuit_verb_stores_for_a_running_turn_and_waits_for_no_recall_and_no_chat_stance(monkeypatch):
+    """skills.pursuit.v1 (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md)."""
+    from app.exec_ctx import build_exec_ctx
+    from app.executor import _plan_request_from_step_ctx, brain_reply_context_skipped
+    from orion.cognition.plan_loader import build_plan_for_verb
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+    from orion.pursuit import verb as pv
+    from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+    from orion.schemas.orion_pursuit import PURSUIT_SKILL
+
+    assert registry.get(PURSUIT_SKILL) is verb_adapters.PursuitVerb
+    refresh_verb_activation_cache()
+    assert is_active(PURSUIT_SKILL, node_name="athena") and PURSUIT_SKILL not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+    says = [{"status": "stored", "pursuit_id": "pursuit_0123456789ab", "state": "open", "summary": "Opened."}]
+    sent = []
+
+    def post(url, body, timeout):
+        sent.append(url)
+        if isinstance(says[0], BaseException):
+            raise says[0]
+        return says[0]
+
+    monkeypatch.setattr(pv.forward, "__kwdefaults__", {**pv.forward.__kwdefaults__, "post": post})
+    act = {"op": "open", "turn_id": "turn-1", "words": "find the leak", "about": "question", "because": "it drips"}
+    options = {"skip_brain_reply_context": True}
+
+    def run(**metadata):
+        req = PlanExecutionRequest(
+            plan=build_plan_for_verb(PURSUIT_SKILL, mode="brain"),
+            args=PlanExecutionArgs(request_id="r", trigger_source="cortex-orch", extra={"mode": "brain", "options": options}),
+            context={"metadata": {"skill_args": {"act": act}, **metadata}, "options": options})
+        ctx = build_exec_ctx(payload_context=req.context, req=req, trace_id="t", parent_event_id=None, corr_id="c")
+        assert brain_reply_context_skipped(PURSUIT_SKILL, ctx, options)
+        step = _plan_request_from_step_ctx(req.plan.steps[0], ctx, "c")
+        return asyncio.run(verb_adapters.PursuitVerb().execute(VerbContext(meta={}), step))[0]
+
+    out = run(utterance_origin="orion")
+    assert out.ok and out.metadata["skill_result"]["answer"]["pursuit_id"] == "pursuit_0123456789ab" and sent[0].endswith("/pursuits/acts")
+    out = run()
+    assert not out.ok and out.status == "refused" and len(sent) == 1
+    says[0] = TimeoutError()
+    out = run(utterance_origin="orion")
+    assert not out.ok and out.status == "unknown" and out.metadata["skill_result"]["answer"] is None
+
+
 def test_a_commissioned_look_waits_for_no_recall_and_no_chat_stance():
     """orion-mind waits 20 s; the recall that the plan runner makes by default may take 60 s (issue #5158)."""
     from datetime import datetime, timezone
@@ -1292,6 +1338,52 @@ def test_a_commissioned_look_waits_for_no_recall_and_no_chat_stance():
     ctx = build_exec_ctx(payload_context=req.context, req=req, trace_id="t", parent_event_id=None, corr_id="c")
     assert delivery_safe_recall_decision(req.args.extra["recall"], req.plan.steps, plan_verb_name=cl.SKILL)["run_recall"] is False
     assert brain_reply_context_skipped(cl.SKILL, ctx, req.args.extra["options"])
+
+
+# --- skills.perception.prime_look.v1 (docs/superpowers/specs/2026-12-25-prime-looks-design.md) ---------
+
+
+def test_prime_look_answers_prime_only_and_waits_for_no_recall_and_no_chat_stance(monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.exec_ctx import build_exec_ctx
+    from app.executor import _plan_request_from_step_ctx, brain_reply_context_skipped
+    from app.recall_utils import delivery_safe_recall_decision
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+    from orion.exploration.commission_look import PRIME_TRIGGER
+    from orion.prime import look_verb as lv
+    from orion.schemas.prime_look import PrimeLookAskV1
+
+    assert registry.get(lv.SKILL) is verb_adapters.PrimeLookVerb
+    refresh_verb_activation_cache()
+    assert is_active(lv.SKILL, node_name="athena") and lv.SKILL not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+
+    sent = []
+    at = datetime(2026, 12, 25, tzinfo=timezone.utc)
+
+    def post(url, body, timeout):
+        sent.append(url)
+        return {"look_id": body["look_id"], "status": "answered", "answer": "A red box.", "picture_at": at.isoformat()}
+
+    monkeypatch.setattr(lv.forward, "__kwdefaults__", {**lv.forward.__kwdefaults__, "post": post})
+    ask = PrimeLookAskV1(look_id="look_" + "a" * 16, camera="office", question="Is there a red box?", asked_at=at, answer_within_sec=85)
+    req = lv.plan_request(ask, act_id="act_1")
+
+    def run(trigger):
+        sent_req = req.model_copy(update={"args": req.args.model_copy(update={"trigger_source": trigger})})
+        ctx = build_exec_ctx(payload_context=sent_req.context, req=sent_req, trace_id="t", parent_event_id=None, corr_id="c")
+        assert delivery_safe_recall_decision(req.args.extra["recall"], req.plan.steps, plan_verb_name=lv.SKILL)["run_recall"] is False
+        assert brain_reply_context_skipped(lv.SKILL, ctx, req.args.extra["options"])
+        step = _plan_request_from_step_ctx(sent_req.plan.steps[0], ctx, "c")
+        return asyncio.run(verb_adapters.PrimeLookVerb().execute(VerbContext(meta={}), step))[0]
+
+    out = run(PRIME_TRIGGER)
+    assert out.ok and sent == ["http://orion-athena-vision-council:8000/looks/prime"]
+    reply = {"ok": True, "result": {"steps": [{"result": {lv.SKILL: out.model_dump(mode="json")}}]}}
+    assert lv.result_of(reply, look_id=ask.look_id).answer == "A red box."
+    out = run("cortex-orch")
+    assert not out.ok and out.metadata["skill_result"]["reason"].startswith("origin_not_allowed") and len(sent) == 1
 
 
 # --- skills.body.traverse.v1 (body car Phase 6 spec 6.2) ----------------------------------------

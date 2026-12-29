@@ -179,6 +179,14 @@ class OrionDayDeps:
     load_brief: Callable[[dict[str, Any]], Awaitable[OrionDayRunBriefV1]]
     # (the letter day's window_end) -> unused orion_letter_input rows stored before it
     read_letter_inputs: Callable[[datetime], Awaitable[list[dict[str, Any]]]]
+    # (turn id, pursuit ids) -> None: this turn is shown words of these pursuits that may follow outside content
+    mark_pursuits_shown: Callable[[str, list[str]], Awaitable[None]]
+
+
+def marked_pursuits(brief: OrionDayRunBriefV1) -> list[str]:
+    """The pursuits whose marked words are in the letter's record. One left out to fit was not shown."""
+    items = brief.material.pursuits.items if brief.material.pursuits is not None else []
+    return [i.pursuit_id for i in items if i.marked and f"pursuit:{i.pursuit_id}" in brief.llm_view.included_refs]
 
 
 def gate_arc_citations(text: str, brief: OrionDayRunBriefV1) -> tuple[str, DayCitationCheckV1 | None]:
@@ -205,10 +213,12 @@ def roundup_refs(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
 
 
 def reviews_cited(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
-    """How many reviewed pull requests the record held when the turn started, and how many of them the letter names by [pr:] or
-    [rb:] (its threads list is not counted). Reported, not enforced. It cannot tell a letter that skipped the reviews from a record that was summarised away in
-    the turn before the letter was written, and a pull request named in passing counts too."""
+    """How many reviewed pull requests the record held when the turn started, and how many of them the letter names by [pr:], [rb:] or
+    #number (its threads list is not counted). Reported, not enforced. Named means mentioned at least once, not told. When cited is below shown, it cannot
+    tell a letter that skipped reviews from a record that was summarised away in the turn before the letter was written."""
+    # Both replayed letters of 2026-12-24 wrote "#5914", not "[pr:5914]".
     shown_refs, cited = set(brief.llm_view.included_refs), set(re.findall(r"\b(?:pr:\d+|rb:\d+:\w+)", text or ""))
+    cited |= {f"pr:{n}" for n in re.findall(r"#(\d+)\b", text or "")}
     shown = [r for r in brief.material.body_change_reviews if r.brief_id in shown_refs]
     return {"shown": len({r.pr_number for r in shown}),
             "cited": len({r.pr_number for r in shown if r.brief_id in cited or f"pr:{r.pr_number}" in cited})}
@@ -402,6 +412,11 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
                 unread = True
                 logger.warning("orion_day_letter_inputs_unread run=%s err=%s: %s", held.get("run_id"),
                                type(exc).__name__, exc)
+            if marked := marked_pursuits(brief):
+                try:
+                    await deps.mark_pursuits_shown(correlation_id, marked)
+                except Exception as exc:  # noqa: BLE001 -- the day keeps its letter; the log says the mark did not travel
+                    logger.warning("orion_day_pursuit_mark_not_kept run=%s err=%s: %s", held.get("run_id"), type(exc).__name__, exc)
             record = await run_harness_step(
                 deps.run_turn, held, step_key=LETTER_STEP_KEY, prompt=build_letter_prompt(brief, inputs, shorter=was_cut(state.get("letter_failures"))),
                 correlation_id=correlation_id, timeout_sec=turn_timeout,
@@ -432,7 +447,7 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
             return {**update, "harness_turn_meta": turn_meta}
         except Exception as exc:  # noqa: BLE001 -- refusal, timeout, empty/short letter, transport: the shared policy
             # A failed turn may be the pool's (it took the hold back mid-turn): replay, no attempt.
-            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
+            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"}, exc)
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
             update = await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},

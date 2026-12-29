@@ -35,7 +35,7 @@ from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPA
                                              capped_priority, is_hold_child)
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.debug_lane import DebugLanes, DebugSession
-from orion.gpu_pool.discovery import Probe, resolve_roles
+from orion.gpu_pool.discovery import Probe, resolve_roles, swapped_in_backend
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
 from orion.embodiment.physical_body_freshness import newer as body_state_newer
 from orion.gpu_pool.body_session import body_session_yields
@@ -313,7 +313,7 @@ class PoolRuntime:
         self.debug_alert, self.debug_not_back_alert_sec = debug_alert, debug_not_back_alert_sec
         self._debug_alerted_at: dict[str, datetime] = {}
         self._debug_rested_at: dict[str, datetime] = {}   # a closed lane's host was last seen powered down on purpose
-        self._resolved_engines: dict[str, str] = {}       # the test engines the stored discovery was made for
+        self._resolved_engines: dict[str, str] = {}       # _other_engines() when discovery was last stored
         self._started = False
         self._recent_actions: dict[str, list[str]] = {}
         self._ctx_saved: dict[str, int] = {}
@@ -489,12 +489,25 @@ class PoolRuntime:
         """Work classes nothing can serve until a host wakes (sql-writer and the Hub read this off the state)."""
         return resting_classes(self.cfg, self.roles, self.cards, self.now(), self._resting_roles())
 
-    def _debug_engines(self) -> dict[str, str]:
-        return {r: b for r in self.debug.sessions if (b := self.debug.backend(r))}
+    def engine(self, role: str) -> str | None:
+        """The engine a role runs when it is not the one in config/gpu_pool.yaml: a debug session's, or that of an
+        approved stand-in model that announced itself there."""
+        if (test := self.debug.backend(role)) is not None:
+            return test
+        if role in self.debug.foreign:
+            # Work from before the session is finishing: it stays on the model it started on, whatever is announced.
+            name = self.debug.sessions[role].normal_profile
+        else:
+            ann = self.announcements.get(role)
+            name = ann.profile_name if ann is not None else None
+        return swapped_in_backend(self.profiles, role, name)
+
+    def _other_engines(self) -> dict[str, str]:
+        return {r: b for r in self.cfg.roles if (b := self.engine(r))}
 
     def _resolve(self) -> None:
         self._observe_swap_seats()
-        self._resolved_engines = self._debug_engines()
+        self._resolved_engines = self._other_engines()
         before = {d.role: d.status for d in self.discovered}
         self.discovered, self.roles, self.unclaimed = resolve_roles(
             self.cfg, self.profiles, self.announcements, self.probes, self.cards, self.now(),
@@ -742,7 +755,27 @@ class PoolRuntime:
             if row is None:
                 return GpuLeaseReplyV1(status="unknown_lease", lease_id=lease_id)
             if row["status"] in ("granted", "recalling"):
-                row = await self._resume(lease_id, {"type": "heartbeat"}) or row
+                # Heartbeats only extend expires_at and mark the seat active; routing them through
+                # LangGraph checkpoints bloated gpu_pool.checkpoint_* to 7+ GB and held the runtime
+                # lock for 0.3-2.0 s per beat under Postgres I/O (live 2026-12-28).
+                now = self.now()
+                ttl = self.cfg.defaults.hold_lease_ttl_sec if row.get("kind") == "hold" \
+                    else self.cfg.defaults.request_lease_ttl_sec
+                expiry = None if row.get("operator") else now + timedelta(seconds=ttl)
+                t = time.monotonic()
+                touched = await self.store.touch_lease(lease_id, expires_at=expiry, updated_at=now)
+                self._phase("touch_lease", t)
+                if touched is None:
+                    logger.warning("gpu_pool_heartbeat_touch_missed lease=%s prior_status=%s",
+                                   lease_id, row.get("status"))
+                    current = await self.store.lease(lease_id)
+                    if current is None:
+                        return GpuLeaseReplyV1(status="unknown_lease", lease_id=lease_id)
+                    return await self._reply_for(current)
+                row = touched
+                seat = row.get("role")
+                if seat in self.cfg.roles:
+                    self._mark_active(seat, now)
             return await self._reply_for(row)
 
     async def release(self, lease_id: str, outcome: str = "ok", detail: str | None = None) -> GpuLeaseReplyV1:
@@ -1013,9 +1046,9 @@ class PoolRuntime:
                 continue
             rows.append(row)
         self.debug.note_leases(rows, self.now())
-        if self._debug_engines() != self._resolved_engines:
-            # The last of Orion's work just left a debug lane: from now on only the test engine counts there, and the
-            # seat waits for a probe that finds it. The stored answer is still the normal engine's.
+        if self._other_engines() != self._resolved_engines:
+            # The last of Orion's work just left a debug lane (from now on only the test engine counts there), or another
+            # model announced itself. The seat waits for a probe that finds that engine; the stored answer is the old one's.
             self._resolve()
         try:
             await self.orion_shed.expire_due()
@@ -2112,6 +2145,7 @@ class PoolRuntime:
             raise
         prior = await self.store.lease(lease_id)
         row = self._row(values, values["request"], (prior or {}).get("parent_lease_id"))
+        self._keep_heartbeat_expiry(row, prior)
         await self.store.upsert_lease(row)
         # A lease granted on, or leaving, a swap seat is activity there: the idle-unload clock must
         # see a lease that came and went between two ticks, not only what a tick happened to catch.
@@ -2158,8 +2192,10 @@ class PoolRuntime:
         return row
 
     async def _sync_row(self, lease_id: str) -> dict | None:
-        """The checkpoint is the truth; rewrite the projection row from it if they disagree
-        (e.g. a crash between the graph commit and the row upsert)."""
+        """The checkpoint is the truth for status/role/attempt; rewrite the projection row from it
+        if they disagree (e.g. a crash between the graph commit and the row upsert). Exception:
+        heartbeat-extended ``expires_at`` lives only on ``gpu_pool_leases`` and is preserved while
+        the lease remains ``granted`` or ``recalling``."""
         snap = await self.graph.aget_state(self._thread(lease_id))
         values = snap.values or {}
         if not values:
@@ -2168,10 +2204,28 @@ class PoolRuntime:
         if prior is not None and prior["status"] == values["status"] and prior.get("role") == values.get("role"):
             return prior
         row = self._row(values, values["request"], (prior or {}).get("parent_lease_id"))
+        self._keep_heartbeat_expiry(row, prior)
         await self.store.upsert_lease(row)
         logger.warning("gpu_pool_projection_healed lease=%s %s->%s", lease_id,
                        (prior or {}).get("status"), row["status"])
         return row
+
+    @staticmethod
+    def _keep_heartbeat_expiry(row: dict[str, Any], prior: dict[str, Any] | None) -> None:
+        """Heartbeats advance expires_at on gpu_pool_leases without checkpointing LangGraph.
+        A later transition that stays granted/recalling (recall, extend_deadline, or boot sync)
+        must not overwrite that newer expiry with the stale grant-time expiry from the checkpoint."""
+        if (row.get("status") in ("granted", "recalling") and not row.get("operator")
+                and prior and prior.get("status") in ("granted", "recalling")
+                and prior.get("expires_at") is not None):
+            prior_exp = prior["expires_at"]
+            row_exp = row.get("expires_at")
+            if prior_exp.tzinfo is None:
+                prior_exp = prior_exp.replace(tzinfo=timezone.utc)
+            if row_exp is not None and row_exp.tzinfo is None:
+                row_exp = row_exp.replace(tzinfo=timezone.utc)
+            if row_exp is None or prior_exp > row_exp:
+                row["expires_at"] = prior_exp
 
     def _row(self, values: dict, request: dict, parent_lease_id: str | None) -> dict[str, Any]:
         return {
@@ -2220,7 +2274,7 @@ class PoolRuntime:
             ctx_per_slot=disc.ctx_per_slot if disc else None,
             # "{node}-worker-{role}": cortex-exec reads the node before "-worker" to attribute
             # reasoning_load (executor._normalize_served_by_to_node); any other shape loses it.
-            served_by=f"{self.cfg.role_host(role)}-worker-{role}", backend=self.debug.backend(role))
+            served_by=f"{self.cfg.role_host(role)}-worker-{role}", backend=self.engine(role))
 
     async def _reply_for(self, row: dict) -> GpuLeaseReplyV1:
         status = row["status"]

@@ -114,11 +114,18 @@ async def _killed_there(monkeypatch, runner, saver):
     """(new runner, its events, its world) on what the database held when the process was killed."""
     left = InMemorySaver()
     left.storage, left.writes, left.blobs = (copy.deepcopy(x) for x in (saver.storage, saver.writes, saver.blobs))
+    # Snapshot the open-run list at the same moment as the checkpoints. Letting the first runner
+    # finish afterwards writes to its own saver and would mark the live list terminal.
+    held = copy.deepcopy(getattr(runner._open_runs, "_rows", {}))
     saver.armed = False
     saver.go_on.set()       # let the first runner's task end; it writes to its own saver, not to the copy
     await _settle(runner)
     world = _World()
     after, events = _runner(monkeypatch, left, world)
+    from orion.durable_runs.open_run_store import MemoryOpenRunStore
+    store = MemoryOpenRunStore()
+    store._rows = held
+    after._open_runs = store
     return after, events, world
 
 
@@ -139,7 +146,7 @@ def test_a_run_that_died_in_the_gap_is_found_and_finished_without_redoing_the_st
         await _drive_into_the_gap(runner, saver)
         # A sweep while the run is still driven: listed, left alone, and not remembered as finished.
         assert await runner.resume_unfinished() == {"resumed": 0, "abandoned": 0, "active": 1}
-        assert not runner._sweep_heads[RUN].finished
+        assert [row["run_id"] for row in await runner._open_runs.list_unfinished()] == [RUN]
         runner, events, world = await _killed_there(monkeypatch, runner, saver)
         assert [(t, n) for t, n, *_ in await runner.unfinished_threads()] == [(RUN, node)]
         assert (await runner.resume_unfinished())["resumed"] == 1
@@ -326,6 +333,10 @@ def test_a_run_killed_with_only_its_input_saved_starts_in_its_own_graph(monkeypa
         saved = saver.storage[RUN][""]
         for checkpoint_id in sorted(saved)[1:]:
             del saved[checkpoint_id]
+        # The drive finished, then the test kept only the input save: that is a kill with only input saved.
+        held = runner._open_runs._rows.get(RUN)
+        if held is not None:
+            held["terminal"] = None
         curiosity.calls.clear(), sense.turn_calls.clear(), events.clear()
 
         recorded, correlations = runner._emit_state, set()
@@ -525,6 +536,11 @@ def test_on_postgres_the_gap_has_the_same_shape_survives_the_prune_and_is_resume
 
             saver = Stops(pool)
             await saver.setup()
+            async with pool.connection() as conn:
+                await conn.execute(
+                    (REPO_ROOT / "services/orion-sql-db"
+                     / "manual_migration_durable_runner_open_runs_v1.sql").read_text(),
+                    prepare=False)
             saver.stop_at(node, raises=True, outage=True)
             first, _ = _runner(monkeypatch, saver, _World())
             await first.start_run(_request(RUN))

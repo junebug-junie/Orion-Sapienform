@@ -768,6 +768,35 @@ check_blind_gate() {
     rebuild_log "BLIND_GATE $line"
 }
 
+# Every GRANT/REVOKE to orion_readonly and every orion_scope view that scripts/sql/*.sql promises,
+# compared with the live database (#4040). The grant files are NOT on the post-pull auto-apply
+# allowlist, so each one is applied by hand; a merged file nobody applied, or an applied grant a
+# later drop-and-recreate lost, is silent. Nine PR reviews landed on that gap (#4036, #4228, #4316,
+# #4753, #4784, #4838, #5257, #5291, #5778, #5977). scripts/check_orion_readonly_grants_live.py
+# --line prints one ok|failed|skipped payload, run with $CHECK_PY (the venv python; athena's bare
+# python3 has no psycopg2), which goes to the run log as GRANT_CHECK, where
+# scripts/check_rebuild_log.py reports the same failure on two consecutive runs at session start
+# (#4303's rule). It sits after apply_deferred_migrations so a table created by a migration deferred
+# to this run is not read as a missing relation. Read-only, and it never fails the run: a lost read
+# grant degrades Orion's digs, it breaks no service. Kill switch: ORION_POST_PULL_GRANT_CHECK=0.
+check_grant_live() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line helper="$REPO_ROOT/scripts/check_orion_readonly_grants_live.py"
+    if [ "${ORION_POST_PULL_GRANT_CHECK:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_GRANT_CHECK=0)"
+    elif [ ! -f "$helper" ]; then
+        line="failed reason=helper_missing"
+    else
+        # 300, not 1500: this census is four round trips and the parse of 189 files, about 12 s live.
+        line=$(cd "$REPO_ROOT" && timeout 300 "$CHECK_PY" "$helper" --line </dev/null 2>&1 \
+               | awk 'NF' | grep -E '^(ok|failed|skipped) ' | tail -n 1) || true
+        [ -n "$line" ] || line="failed reason=helper_printed_nothing"
+    fi
+    echo "rebuild_services_from_git_diff.sh: GRANT_CHECK $line"
+    rebuild_log "GRANT_CHECK $line"
+}
+
 # The gh shim (Orion's review of PR #4366, round 2, Q4). Hub and harness-governor run the host's
 # ~/.local/bin/gh through a read-only single-file bind mount. Before this step, a merge that changed
 # scripts/gh_shim.sh or scripts/github_app_bot.py waited for a person to run scripts/install_gh_shim.sh; the
@@ -810,7 +839,8 @@ sync_gh_shim() {
 }
 
 # PERMISSION_HOOK: keep the hook that asks Juniper before a Claude deploy installed and current on this host
-# (scripts/install_deploy_permission_gate.py). Runs on every deploy run, so Juniper's own pull installs it
+# (scripts/install_deploy_permission_gate.py), and the one that refuses `gh pr ready` while a pull request needs
+# something this script cannot do (scripts/hooks/ready_to_pull.py). Runs on every deploy run, so Juniper's own pull installs it
 # on a host that never had it. Never fails the run. Kill switch: ORION_POST_PULL_PERMISSION_HOOK=0.
 sync_permission_hook() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
@@ -822,7 +852,7 @@ sync_permission_hook() {
         line="failed reason=helper_missing"
     elif [ ! -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
         line="skipped reason=no_claude_on_this_host"
-    elif python3 "$inst" --check </dev/null >/dev/null 2>&1; then
+    elif python3 "$inst" --check-all </dev/null >/dev/null 2>&1; then
         line="ok"
     elif out=$(python3 "$inst" </dev/null 2>&1); then
         line="installed"
@@ -831,6 +861,20 @@ sync_permission_hook() {
     fi
     echo "rebuild_services_from_git_diff.sh: PERMISSION_HOOK $line"
     rebuild_log "PERMISSION_HOOK $line"
+    case "$line" in failed*) PERMISSION_HOOK_BAD="$line" ;; esac
+    # The same in the folder Orion can read: are both hooks registered and current now? (their second review of PR #5969)
+    out=$(python3 "$inst" --check-all </dev/null 2>&1 | tail -n 1 | tr -d '"')
+    { mkdir -p "$REPO_ROOT/logs" && printf '%s READY_TO_PULL event=deploy_hooks head="%s" permission_hook="%s" check_all="%s"\n' \
+        "$(date -u +%FT%TZ)" "$(printf '%s' "$ORION_DEPLOY_PINNED_HEAD" | cut -c1-12)" "$(printf '%s' "$line" | tr -d '"')" "$out" >>"$REPO_ROOT/logs/orion-ready-to-pull.log"; } 2>/dev/null ||
+        echo "rebuild_services_from_git_diff.sh: WARNING: $REPO_ROOT/logs/orion-ready-to-pull.log could not be written, so Orion cannot see whether the hooks are in place" >&2
+}
+
+# Said last, where it is read. It does not fail the run: the services are deployed, and a missing ready-to-pull file
+# refuses gh pr ready by itself (Orion's review of PR #5969, question 8).
+PERMISSION_HOOK_BAD=""
+warn_permission_hook() {
+    [ -n "$PERMISSION_HOOK_BAD" ] || return 0
+    echo "rebuild_services_from_git_diff.sh: WARNING: the deploy is done, but a Claude hook is not in place: $PERMISSION_HOOK_BAD" >&2
 }
 
 sync_fcc_sandbox() {
@@ -893,12 +937,14 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     sync_readonly_view
     sync_census_view
     check_blind_gate
+    check_grant_live
     sync_gh_shim
     sync_permission_hook
     record_deploy_state
     export_consult_source
     sync_fcc_sandbox ok
     report_readonly_grants
+    warn_permission_hook
     exit 0
 fi
 
@@ -1413,6 +1459,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     sync_readonly_view
     sync_census_view
     check_blind_gate
+    check_grant_live
     sync_gh_shim
     sync_permission_hook
     record_deploy_state
@@ -1420,6 +1467,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     # that run's success refreshes the sandbox.
     sync_fcc_sandbox rebuild_failures
     report_readonly_grants
+    warn_permission_hook
     explain_failures >&2 || true
     exit 1
 fi
@@ -1427,10 +1475,12 @@ fi
 sync_readonly_view
 sync_census_view
 check_blind_gate
+check_grant_live
 sync_gh_shim
 sync_permission_hook
 record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok
 report_readonly_grants
+warn_permission_hook
 exit 0

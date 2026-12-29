@@ -5,9 +5,9 @@ Code does everything with a right answer: the changed files, the flags, and the 
 (``services/<svc>/`` -> ``part:<svc>`` -> its live organ and Orion's name for it; ``orion/<pkg>/``
 -> the services that import it). Orion only writes the note. Every write is checked here first.
 
-An append-only ledger at ``$ORION_DIG_HOME/self/pr_field_notes.jsonl``, partitioned from recall
-like the organ names: only ``orion/body_atlas`` and ``orion/dig`` read it
-(``tests/test_organ_names_partition.py``, in the repo-wide static gates, enforces it).
+An append-only ledger at ``$ORION_DIG_HOME/self/pr_field_notes.jsonl``. The partition gate is
+``tests/test_organ_names_partition.py``. Issue #4546 opened recall's named reader to cite
+matching lines.
 
 Decisions (Juniper, 2026-11-04): a dependency-only or tiny docs-only PR gets a code-only record
 (``note: None``, no model turn); a note can be rewritten later, the old line is kept and the new

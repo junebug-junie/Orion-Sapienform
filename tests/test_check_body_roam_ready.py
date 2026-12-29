@@ -50,6 +50,51 @@ def test_one_missing_part_is_named_and_not_ready(over, word, capsys):
     assert any(line.startswith("MISSING") and word in line for line in capsys.readouterr().out.splitlines())
 
 
+def test_the_car_may_send_its_sensors_only_when_every_reader_is_new(capsys):
+    def world(column=True, orion=True, old=()):
+        def run(cmd):
+            if cmd[:2] == ["docker", "exec"] and cmd[2] in ready.SENSOR_READERS:
+                return f"{cmd[2] not in old}\n"
+            assert "sense_trace" in " ".join(cmd)
+            return json.dumps({"column": column, "orion": orion})
+        return run
+
+    assert ready.verdict(ready.sensors(world()), "x") == 0
+    for bad in ({"column": False, "orion": False}, {"orion": False}, *({"old": (n,)} for n in ready.SENSOR_READERS)):
+        assert ready.verdict(ready.sensors(world(**bad)), "x") == 1, bad
+
+    def down(_cmd):
+        raise RuntimeError("no answer")
+
+    assert ready.verdict(ready.sensors(down), "x") == 2
+
+
+def _stop(**over) -> str:
+    return json.dumps([{"asked_at": "2026-12-27T04:34:53+00:00", "taken_at": "2026-12-27T04:34:53+00:00",
+                        "state": "answered", "taken": True, "ms": 116, "days": 0.1, **over}])
+
+
+def test_a_stop_the_car_never_took_is_not_ready():
+    assert ready.stop(lambda _cmd: "[]")[0] is False
+    ok, text = ready.stop(lambda _cmd: _stop())
+    assert ok is True and "116 ms" in text
+    # The newest press counts, not the newest good one: an unanswered STOP must not hide behind an older answer.
+    ok, text = ready.stop(lambda _cmd: _stop(taken=False, taken_at=None, ms=None, state="no_answer"))
+    assert ok is False and "no_answer" in text
+    ok, text = ready.stop(lambda _cmd: _stop(ms=4200, state="no_answer"))  # a yes after the wait: taken, but late
+    assert ok is False and "late, 4200 ms" in text
+    ok, text = ready.stop(lambda _cmd: _stop(days=ready.STOP_MAX_AGE_DAYS + 1))
+    assert ok is False and "8 days ago" in text
+    seen = []
+    ready.stop(lambda cmd: seen.append(cmd) or "[]")  # sql_argv refuses a query that is not one plain read
+    assert "WHERE route = 'operator' AND op = 'stop' ORDER BY asked_at DESC LIMIT 1" in " ".join(seen[0])
+
+    def down(_cmd):
+        raise RuntimeError("no database")
+
+    assert ready.stop(down)[0] is None
+
+
 def test_no_answer_is_not_ready_and_the_bus_url_is_not_printed(capsys):
     def boom(_cmd):
         raise RuntimeError("redis://user:secret@host refused")

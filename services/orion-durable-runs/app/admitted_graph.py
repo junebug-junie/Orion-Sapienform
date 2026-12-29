@@ -401,10 +401,14 @@ async def taken_back(admission: AdmissionDeps, state: dict, reason: str, error: 
     return {**released, **waiting, "hold_takebacks": count, "last_error": error[:500]}
 
 
-async def replay_if_requeued(admission: AdmissionDeps, state: dict, waiting: dict) -> dict | None:
+async def replay_if_requeued(admission: AdmissionDeps, state: dict, waiting: dict,
+                             exc: BaseException | None = None) -> dict | None:
     """A node's turn came back failed: if the pool says it took the hold back meanwhile, the failure
     is the pool's (the turn's calls could not attach to the aborted hold). Returns ``taken_back``'s
-    update (the node replays, or the take-back limit fails the run); None when it was a real failure."""
+    update (the node replays, or the take-back limit fails the run); None when it was a real failure, or when ``exc``
+    is never retried (Orion's no): the turn was answered, whatever the pool did after."""
+    if getattr(exc, "never_retry", False) is True:
+        return None
     reason = None if admission.requeued is None else await admission.requeued(state)
     if not reason:
         return None

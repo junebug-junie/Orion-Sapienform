@@ -1,14 +1,14 @@
 (function (global) {
   // Hub home, tidier layout (2026-12-22). This file moves nothing and draws no Orion words of its own:
   // every count and teaser is read from what the older modules already wrote into the page
-  // (app.js, vision-asks.js, chores.js, people.js, memory-pages.js, projects.js, wants.js).
+  // (app.js, vision-asks.js, chores.js, people.js, memory-pages.js, projects.js, arcs.js, wants.js, pursuits.js).
   //   - top bar: three buttons with counts that open pop-ups (attention, notifications, schedules)
   //   - World Pulse ticker and reader, from the run app.js loaded (event orion:world-pulse)
-  //   - six tiles over one swipeable deck, which can also open large
+  //   - nine tiles over one swipeable deck, which can also open large
   //   - chat card: "Orion is asking", the more menu, the turn settings line
   //   - Walkway stories / history as two tabs of one card
   const UNKNOWN = "–";
-  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up/i;
+  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up|unread|no work-in-play page yet|daily write is off/i;
 
   function leadingNumber(text) {
     const m = /^\s*(\d+)/.exec(String(text || ""));
@@ -26,6 +26,8 @@
   // rows: how many cards the list holds; status: the card's own status line.
   function tileCount(kind, status, rows) {
     // The card's own total comes first: a list may be capped, or hold people joined into others.
+    // Arcs/wiki leftover cards must not paint a number when the status is unread or not loaded.
+    if ((kind === "arcs" || kind === "wiki") && NOT_LOADED.test(String(status || ""))) return UNKNOWN;
     const n = leadingNumber(status);
     if (n !== null) return String(n);
     if (kind === "chores") return UNKNOWN;
@@ -188,9 +190,13 @@
     const KINDS = {
       asks: ["visionAsksStatus", "visionAsksList", "[data-ask-id]"], chores: ["choresStatus", null, ""],
       people: ["peopleStatus", "peopleList", "[data-person-id]"], pages: ["memoryPagesStatus", "memoryPagesTabs", "button"],
-      projects: ["projectsStatus", "projectsList", "[data-project-id]"], wants: ["wantsStatus", "wantsList", "[data-want-id]"],
+      wiki: ["wikiStatus", "wikiList", "[data-wiki-slug]"],
+      projects: ["projectsStatus", "projectsList", "[data-project-id]"],
+      arcs: ["arcsStatus", "arcsList", "[data-arc-id]"],
+      wants: ["wantsStatus", "wantsList", "[data-want-id]"],
+      pursuits: ["pursuitsStatus", "pursuitsList", "[data-pursuit-id]"],
     };
-    function rail() { const k = KINDS[body.getAttribute("data-deck")]; return k && k[1] && k[1] !== "memoryPagesTabs" ? $(k[1]) : null; }
+    function rail() { const k = KINDS[body.getAttribute("data-deck")]; return k && k[1] && k[1] !== "memoryPagesTabs" && k[1] !== "wikiList" ? $(k[1]) : null; }
     function pick(kind) {
       body.setAttribute("data-deck", kind);
       doc.querySelectorAll("[data-hub-tile]").forEach(function (t) { t.setAttribute("aria-pressed", String(t.getAttribute("data-hub-tile") === kind)); });
@@ -222,7 +228,7 @@
         };
         watch(k[0], paint);
         if (k[1]) watch(k[1], paint);
-        if (k[1] && kind !== "pages") keepPlaces($(k[1]), k[2]);
+        if (k[1] && kind !== "pages" && kind !== "wiki") keepPlaces($(k[1]), k[2]);
       });
       const step = function (d) { const l = rail(); if (l) l.scrollBy({ left: d * Math.max(240, l.clientWidth * 0.8), behavior: "smooth" }); };
       $("hubDeckPrev").addEventListener("click", function () { step(-1); });

@@ -16,6 +16,7 @@ DURABLE_RUN_ACTORS: dict[str, tuple[str, str]] = {
     "self_inquiry": ("durable.self_inquiry", "ask"),
     "reminiscence": ("durable.reminiscence", "make"),
     "dream_day": ("dream.cycle", "make"),
+    "pursuit": ("durable.pursuit", "make"),
 }
 
 

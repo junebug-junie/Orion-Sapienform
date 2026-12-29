@@ -87,7 +87,7 @@ class Turn:
         monkeypatch.setattr(hs, "fetch_prime_block", block)
 
     async def run(self, origin="juniper"):
-        req = SimpleNamespace(correlation_id="corr-1", session_id="s", turn_workflow="chat",
+        req = SimpleNamespace(correlation_id="corr-1", session_id="s", turn_workflow="chat", llm_route=None,
                               stance_inputs={"user_message": "hi", "utterance_origin": origin})
         out = await run_stance_react(req, bus=SimpleNamespace(redis=object()), cortex_client=object())
         await asyncio.gather(*hs._RECORD_TASKS)

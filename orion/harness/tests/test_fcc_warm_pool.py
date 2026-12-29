@@ -843,6 +843,7 @@ async def test_relay_streams_sse_and_strips_client_lease(env_setup, stub, pool_c
     sent = stub.messages_requests()[-1]["headers"]
     assert GPU_LEASE_HEADER.lower() not in sent
     assert sent["authorization"] == "Bearer gw-token"
+    assert sent.get("x-orion-caller") == "fcc"
     pool.registry.unbind(slot_id)
 
 

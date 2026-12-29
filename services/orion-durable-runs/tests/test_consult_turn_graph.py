@@ -74,6 +74,16 @@ def test_consult_turn_runs_writing_only_in_its_session_and_keeps_the_full_text()
     asyncio.run(scenario())
 
 
+def test_a_turn_orion_refuses_ends_the_run_and_is_not_asked_again():
+    async def scenario():
+        world, saver = World(replies=[("fail", "turn_refused:I do not want to answer this."), LONG]), InMemorySaver()
+        world.grant()
+        result = await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        assert len(world.turns) == 1 and result["status"] == "failed"
+        assert result["last_error"].startswith("deterministic: HarnessStepDeclined")
+    asyncio.run(scenario())
+
+
 def test_a_failed_consult_turn_is_retried_not_dropped():
     async def scenario():
         world, saver = World(replies=[("fail", "timeout"), LONG]), InMemorySaver()

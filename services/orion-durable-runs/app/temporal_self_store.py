@@ -30,7 +30,7 @@ from orion.schemas.temporal_self import (
 )
 from orion.temporal_self.arcs import AVAILABLE_AT_KINDS
 from orion.integration.coverage import RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
-from orion.prime.hunger import (HUNGER_COUNTS_SQL, HUNGER_HELD_OUTPUT_USED, HUNGER_OUTCOME, HUNGER_OWN_THOUGHT, HUNGER_USED_SQL,
+from orion.prime.hunger import (HUNGER_COUNTS_SQL, HUNGER_HELD_OUTPUT_USED, HUNGER_OUTCOME, HUNGER_OWN_PURSUIT, HUNGER_OWN_THOUGHT, HUNGER_USED_SQL,
                                 SENTINEL_COUNTS_SQL)
 from orion.temporal_self.now import stored_payload_surprise
 from orion.temporal_self.sentinel_guard import FINDING_KIND, refusal
@@ -99,6 +99,9 @@ _REVISED = ("(" + _EMBODIED + " AND (temporal_self_event.verdict IS DISTINCT FRO
 # 10-minute wait. Only a fuller copy replaces a shorter one, so "(1 not saved)" is taken back and nothing is lost.
 _REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'choice_sitting'"
             " AND (EXCLUDED.payload_json->>'not_saved')::int < (temporal_self_event.payload_json->>'not_saved')::int))")
+# The third kind: Juniper took back a name correction. Only that way round: a stored withdrawal never turns into a correction again.
+_REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'name_correction'"
+            " AND EXCLUDED.payload_json->>'withdrawn_at' IS NOT NULL AND temporal_self_event.payload_json->>'withdrawn_at' IS NULL))")
 _MOVED = ("(" + _EMBODIED + " AND temporal_self_event.payload_json->'available_at'"
           " IS DISTINCT FROM EXCLUDED.payload_json->'available_at')")
 # The words being replaced, kept in payload.supersedes (oldest first) so a cite made against them stays auditable
@@ -122,7 +125,7 @@ ON CONFLICT (event_id) DO UPDATE SET
   late_unfolded = temporal_self_event.late_unfolded AND EXCLUDED.late_unfolded,
   label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
   verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
-  related_refs = CASE WHEN temporal_self_event.source_kind = 'choice_sitting' AND {_W} THEN EXCLUDED.related_refs
+  related_refs = CASE WHEN temporal_self_event.source_kind IN ('choice_sitting', 'name_correction') AND {_W} THEN EXCLUDED.related_refs
     ELSE temporal_self_event.related_refs END,
   payload_json = CASE WHEN {_W} THEN {_P}
     WHEN {_M} THEN jsonb_set(temporal_self_event.payload_json, '{available_at}', EXCLUDED.payload_json->'available_at')
@@ -135,7 +138,7 @@ ON CONFLICT (event_id) DO UPDATE SET
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
 # Every other conflict keeps the first row: an event is written once.
 #
-# Two exceptions. choice_sitting: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
+# Three exceptions. choice_sitting and name_correction: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
 # is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
 # moves stored_at, so the adapter emits the same event id again). When a data field differs (_REVISED; never the label),
 # the stored label, verdict, payload and salience take the new values (salience only when the new row carries one:
@@ -532,6 +535,8 @@ WHERE e.event_id = ANY(%(ids)s) AND e.source_kind <> ALL(%(own)s)
 # but are not outcome surprisals (KL act closes, the cooling act), counted for the log line, never read.
 # coalesce: a row with no surprise_kind key must read FALSE, not NULL, or NOT (...) drops it from the skipped count.
 # The rule itself is orion.prime.hunger HUNGER_COUNTS_SQL and HUNGER_USED_SQL: app/relief_store.py reads the same text.
+# While ACT_CONSEQUENCE_READERS_LIVE is False (ships False), HUNGER_HELD_OUTPUT_USED holds output_used and no-signal acts.
+# When the switch is on, SQL still holds no-signal acts and hunger_inputs_body applies the citing-organ gate to output_used.
 HUNGER_SURPRISES_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
 FROM temporal_self_event e
@@ -550,6 +555,7 @@ LIMIT %(scan)s
 HUNGER_SKIPPED_SQL = f"""
 SELECT count(*) FILTER (WHERE NOT {HUNGER_OUTCOME}) AS not_surprisal,
   count(*) FILTER (WHERE {HUNGER_OUTCOME} AND {HUNGER_OWN_THOUGHT}) AS own_thought,
+  count(*) FILTER (WHERE {HUNGER_OUTCOME} AND {HUNGER_OWN_PURSUIT}) AS own_pursuit,
   count(*) FILTER (WHERE {HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND {HUNGER_HELD_OUTPUT_USED})
     AS output_used,
   count(*) FILTER (WHERE {HUNGER_OUTCOME} AND NOT {SENTINEL_COUNTS_SQL}) AS sentinel
@@ -737,7 +743,7 @@ class ExperienceStore:
                             outcome_kinds: Iterable[str], juniper_lo: datetime, sentinel_road: bool = False
                             ) -> tuple[list[dict], dict[str, int], list[dict], Optional[str]]:
         """(qualifying surprise rows by s, largest first, at most HUNGER_SCAN_LIMIT; skip counts
-        {not_surprisal, own_thought, output_used, sentinel}; Juniper's messages oldest first; the last message's chat_turn event id).
+        {not_surprisal, own_thought, own_pursuit, output_used, sentinel}; Juniper's messages oldest first; the last message's chat_turn event id).
         Read only."""
         async with self._pool.connection() as conn:
             async with conn.transaction():
@@ -748,6 +754,7 @@ class ExperienceStore:
                 surprises = await (await conn.execute(HUNGER_SURPRISES_SQL, args)).fetchall()
                 sk = await (await conn.execute(HUNGER_SKIPPED_SQL, args)).fetchone()
                 skipped = {"not_surprisal": int(sk["not_surprisal"] or 0), "own_thought": int(sk["own_thought"] or 0),
+                           "own_pursuit": int(sk["own_pursuit"] or 0),
                            "output_used": int(sk["output_used"] or 0), "sentinel": int(sk["sentinel"] or 0)}
                 msgs = await (await conn.execute(HUNGER_JUNIPER_SQL, {"lo": juniper_lo})).fetchall()
                 event_id = None
@@ -755,6 +762,23 @@ class ExperienceStore:
                     row = await (await conn.execute(HUNGER_CHAT_EVENT_SQL, {"ref": str(msgs[-1]["id"])})).fetchone()
                     event_id = row["event_id"] if row else None
         return [dict(r) for r in surprises], skipped, [dict(r) for r in msgs], event_id
+
+    async def act_citing_and_drops(self, *, as_of: datetime) -> tuple[list[dict], list[dict]]:
+        """Citing-organ counts and output_used closes for Patch 3. Read only. Call only while the switch is on."""
+        from datetime import timedelta
+
+        from orion.act_consequence import CITING_BY_ACTOR_SQL, USE_DROP_CLOSES_SQL, citing_sql_params
+        from orion.integration.organs import load_organs
+
+        lo = as_of - timedelta(days=14)
+        params = citing_sql_params(load_organs(), lo=lo, as_of=as_of)
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                citing = await (await conn.execute(CITING_BY_ACTOR_SQL, params)).fetchall()
+                closes = await (await conn.execute(USE_DROP_CLOSES_SQL, params)).fetchall()
+        return [dict(r) for r in citing], [dict(r) for r in closes]
 
     async def catchup_floor(self, as_of: datetime) -> datetime:
         """Where the catch-up began (the first read writes it)."""

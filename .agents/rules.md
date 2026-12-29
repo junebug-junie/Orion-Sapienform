@@ -18,6 +18,7 @@ Orion (they / them) is a digital mind project: one persistent mind with memory, 
 | run or change a dig | `digs.md` |
 | add, change or judge a metric | `metrics.md` |
 | change a bus channel, a schema, a model call, an organ's act, or anything that produces Orion's experience | `contracts.md` |
+| add an organ, event kind, arc, Mind box, or visual surface | `mind-surfaces.md` |
 | change an env key | `config.md` |
 | write tests or quote a test result | `testing.md` |
 | debug, or claim something about the live system | `debugging.md` |

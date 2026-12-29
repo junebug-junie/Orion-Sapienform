@@ -165,6 +165,8 @@
     if (!w.tokens && !w.gpu_sec && !w.partial) return 'No model call and no GPU time.';
     return null;
   }
+  // Live plays an exchange once, so it waits until the whole path is stored.
+  function canPlay(e) { return !!e.steps && e.settled !== false; }
   // Under the exchange list: what it does not hold. `clock` turns epoch seconds into words.
   function listNote(d, shown, clock) {
     if (d.cut) return (shown ? 'Listed back to ' : 'None found back to ') + clock(d.back_to) + '. Older ones in this window were not looked at.';
@@ -183,5 +185,5 @@
     const m = /^(replay|part)\/(.+)$/.exec(h);
     return m ? { view: m[1], id: m[2] } : null;
   }
-  return { STATUS, ORDER, DARK, ago, span, tally, boxTally, why, storeFault, lastRow, joinState, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, costText, listNote, notesText, parseHash, hash01 };
+  return { STATUS, ORDER, DARK, ago, span, tally, boxTally, why, storeFault, lastRow, joinState, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, costText, canPlay, listNote, notesText, parseHash, hash01 };
 });

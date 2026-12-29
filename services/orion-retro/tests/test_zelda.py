@@ -66,6 +66,31 @@ def test_unsettled_fields_read_unknown_never_zero():
     assert o['items']['sword'] == 0 and o['items']['rupees'] == 0 and o['paused'] is False
 
 
+def _dungeon(byte, shown, slot=0, quests=(0, 0, 0)):
+    ram, save = map(bytearray, snapshot(level=byte))
+    ram[0x16] = slot; ram[0x62D:0x630] = bytes(quests); save[0xBB1] = shown
+    return decode(bytes(ram), bytes(save))
+
+
+def test_dungeon_names_level_and_quest_and_leaves_level_unknown():
+    assert obs()['dungeon'] is None                                               # overworld
+    assert _dungeon(1, 1)['dungeon'] == dict(level=1, quest=1)
+    assert _dungeon(9, 9, slot=1, quests=(0, 1, 0))['dungeon'] == dict(level=9, quest=2)
+    assert _dungeon(9, 9, slot=0, quests=(0, 1, 0))['dungeon'] == dict(level=9, quest=1)   # another slot's quest
+    assert _dungeon(1, 1)['level'] == 'unknown'                                   # the atlas and menu key on this
+
+
+def test_dungeon_is_the_number_on_the_screen_not_the_level_byte():
+    # Read from the game 2026-12-26, second quest: $10 = 2 is the dungeon that prints LEVEL-3.
+    assert _dungeon(2, 3, quests=(1, 0, 0))['dungeon'] == dict(level=3, quest=2)
+
+
+@pytest.mark.parametrize('byte,shown,slot,quests', [(1, 10, 0, (0, 0, 0)), (1, 0, 0, (0, 0, 0)),
+                                                    (1, 1, 3, (0, 0, 0)), (1, 1, 0, (2, 0, 0))])
+def test_dungeon_is_unknown_when_a_byte_is_out_of_range(byte, shown, slot, quests):
+    assert _dungeon(byte, shown, slot, quests)['dungeon'] == 'unknown'
+
+
 def test_unknown_fingerprint_and_bad_sizes_are_unknown():
     assert ZeldaObserver(SimpleNamespace(identity={'rom_sha256': ROM, 'core_sha256': '0' * 64})).read()['status'] == 'unknown'
     assert ZeldaObserver(SimpleNamespace(identity={})).read()['reason'] == 'unsupported_rom_or_core'

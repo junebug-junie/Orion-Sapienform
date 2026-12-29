@@ -565,6 +565,11 @@
             class="rounded-md border border-gray-700 bg-gray-900/70 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:border-gray-500"
             title="Copy the whole conversation as Markdown"
           >Copy chat</button>
+            <button
+            id="reviewKeepupButton"
+            type="button"
+            title="When a coding session does not answer Orion's pull request questions, Claude answers. This turns that on or off."
+          >Claude filling in reviews: reading</button>
           </div>
         </div>
 
@@ -774,7 +779,7 @@
       </div>
       </div>
 
-      <!-- Six tiles, one open deck (2026-12-22, tidier home). The cards and their ids are the old ones; hub-home.js
+      <!-- Eight tiles, one open deck (2026-12-22, tidier home; arcs 2026-12-25, pursuits 2026-12-26). The cards and their ids are the old ones; hub-home.js
            picks the deck and fills each tile from what the card's own module wrote. --> 
       <section id="hubDecks" class="hub-decks" aria-label="Orion's cards">
         <div class="hub-tiles">
@@ -782,8 +787,11 @@
           <button type="button" class="hub-tile" data-hub-tile="chores" aria-pressed="false"><span class="hub-tile__top"><span>Chores</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">open</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="people" aria-pressed="false"><span class="hub-tile__top"><span>People Orion knows</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">by name</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="pages" aria-pressed="false"><span class="hub-tile__top"><span>Orion's memory pages</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">pages</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="wiki" aria-pressed="false"><span class="hub-tile__top"><span>Orion's scratch wiki</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">drafts</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="projects" aria-pressed="false"><span class="hub-tile__top"><span>Orion's projects</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">active</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="arcs" aria-pressed="false"><span class="hub-tile__top"><span>Work in play</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">arcs</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">held</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="pursuits" aria-pressed="false"><span class="hub-tile__top"><span>Orion's pursuits</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">going on</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
         </div>
         <div id="hubDeckBody" class="hub-deck-body" data-deck="asks">
           <div class="hub-deck-bar">
@@ -849,6 +857,23 @@
           <div id="memoryPagesDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
         </div>
       </div>
+<!-- Orion's scratch wiki shelf (Swing 2, docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md):
+           read-only view of /mnt/orion-fcc/wiki/ via GET /api/wiki (scripts/wiki_routes.py).
+           Visually separate from core memory pages; reading here never logs an open or restores archive.
+           Wired by static/js/wiki.js. -->
+<div id="wikiCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head flex flex-wrap items-center gap-2">
+          <h2 class="text-xl font-bold text-amber-100 inline">Orion's scratch wiki</h2>
+          <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-900/50 text-amber-200 border border-amber-500/30">Scratch drafts · read-only</span>
+          <span id="wikiStatus" class="text-[11px] text-gray-400">Loading…</span>
+          <button type="button" id="wikiShowArchived" hidden class="text-xs px-2 py-0.5 rounded border border-gray-700 bg-gray-800 text-gray-300 hover:border-amber-500/50" aria-pressed="false">Show archived</button>
+        </div>
+        <p id="wikiScope" class="text-[11px] text-gray-400">Scratch pages are Orion's own drafts — not core memory pages and not pasted into chat prompts. Reading here does not log an open.</p>
+        <div class="mt-2 flex flex-col md:flex-row gap-4">
+          <div id="wikiList" class="md:w-72 space-y-1.5 max-h-[32rem] overflow-y-auto pr-1"></div>
+          <div id="wikiDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
+        </div>
+      </div>
 <!-- Orion's projects: one card per project from GET /api/projects (scripts/projects_routes.py): why it
            exists, what is happening now, the plan's next step, and each closed step. Opening a step loads what
            Orion did in it from GET /api/projects/runs/{run_id}. Read-only: Orion runs their own projects.
@@ -860,6 +885,16 @@
         </div>
         <div id="projectsList" class="mt-2 space-y-2 max-h-[40rem] overflow-y-auto pr-1"></div>
       </div>
+<!-- Work in play (docs/superpowers/specs/2026-12-25-dev-arcs-roundup-design.md): the stored daily
+           page from GET /api/arcs (scripts/arcs_routes.py). The card re-reads that page. It does not
+           ask GitHub. Stale means the page was not written today. Wired by static/js/arcs.js. -->
+<div id="arcsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+  <div class="hub-deck-head">
+    <h2 class="text-xl font-bold text-white inline">Work in play</h2>
+    <span id="arcsStatus" class="text-[11px] text-gray-400">Loading…</span>
+  </div>
+  <div id="arcsList" class="mt-2 space-y-2 max-h-[40rem] overflow-y-auto pr-1"></div>
+</div>
 <!-- Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one card per
            want Orion said and kept with `dig want`, from GET /api/wants (scripts/wants_routes.py): Orion's words,
            active or dropped, each change with Orion's reason, and the chat it was said in. Read-only: the words
@@ -870,6 +905,16 @@
           <span id="wantsStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
         <div id="wantsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </div>
+<!-- Orion's pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): what Orion took up on purpose with
+           `dig pursue`, from GET /api/pursuits (scripts/pursuit_routes.py), and each one's trail. Juniper can stop one,
+           with a reason. Everything else is Orion's to choose. Wired by static/js/pursuits.js. -->
+<div id="pursuitsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">Orion's pursuits</h2>
+          <span id="pursuitsStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </div>
+        <div id="pursuitsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </div>
         </div>
       </section>
@@ -5244,12 +5289,16 @@
   <script src="/static/js/consult.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-clock.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/review-keepup-switch.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/saved-pictures.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chores.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/wiki.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/projects.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/arcs.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/pursuits.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="/static/js/organ-signals-graph-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -5332,7 +5381,9 @@
   <script src="/static/js/hub-ekg-drawer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/turn-timer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/turn-tracker.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/thin-turn.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/voice-cues.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/continuer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/draft-revision.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cockpit-hud.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-tab-launcher.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

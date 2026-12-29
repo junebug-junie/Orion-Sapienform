@@ -43,7 +43,7 @@ def test_the_image_gets_every_file_the_map_reads():
 def test_the_page_gets_boxes_and_words_from_the_file(client):
     got = client.get("/api/mind-view/map").json()
     parts = {p["id"]: p for p in got["parts"]}
-    assert len(parts) == 19 and [s["id"] for s in parts["turn"]["steps"]] == [f"t{i}" for i in range(1, 11)]
+    assert len(parts) == 20 and [s["id"] for s in parts["turn"]["steps"]] == [f"t{i}" for i in range(1, 11)]
     assert "proposal" not in parts["expecting"] and "expectation_result" in {f["key"] for f in parts["expecting"]["feeds"]}
     assert {"from": "prime", "to": "t3", "what": "a head start", "state": "not_built", "built": False, "proof": None} in got["joins"]
     assert all(bool(j["proof"]) is j["built"] for j in got["joins"])
@@ -87,7 +87,7 @@ def test_a_light_without_an_id_says_so_and_offers_near_ones(client, monkeypatch)
 
 
 def test_an_id_with_no_path_is_a_different_reason_and_an_unknown_id_is_404(client, monkeypatch):
-    monkeypatch.setattr(mr, "_rows", lambda sql, params: [] if "bus_tract" in sql else [dict(_row("gpu_wait", "c"), event_id="e")])
+    monkeypatch.setattr(mr, "_rows", lambda sql, params: [dict(_row("gpu_wait", "c"), event_id="e")] if "FROM temporal_self_event" in sql else [])
     got = client.get("/api/mind-view/replay/c").json()
     assert got["why_no_path"].startswith("no stored path") and got["beats"] == []
     monkeypatch.setattr(mr, "_rows", lambda sql, params: [])
@@ -263,6 +263,8 @@ def _exchange_db(n, with_path):
     def rows(sql, params, *_a):
         if "AS corr" in sql:
             return [{"corr": str(i), "last": NOW - i} for i in range(n)][:params["cap"]]
+        if "AS run" in sql:
+            return []
         if "FROM bus_tract" in sql:
             return [{"correlation_id": c, "steps": 3, "cut": False, "began": 1, "ended": 2} for c in params["ids"] if with_path(int(c))]
         return [_row("gpu_wait", c, occurred_at=datetime.fromtimestamp(NOW - int(c), tz=timezone.utc)) for c in params["ids"]]

@@ -54,12 +54,17 @@ class Settings:
         one-threaded through it while the render threads idle (measured 2026-11-22:
         ~35 fps effective, ~5 cores of a 20-CPU quota, nr_throttled=0). jttl JIT-
         compiles the RSP microcode instead of interpreting it; upstream pairs it with
-        Angrylion by default on modern desktop targets. ParaLLEl-RDP is not an option
+        Angrylion by default on modern desktop targets. VI overlay is set to
+        `Unfiltered` (measured 2026-12-26: default `Filtered` upscaled to 640x240 only
+        for media.py to immediately decimate half the columns back to 320x240; native
+        320x237 jumped GoldenEye 55.7 -> 73.6 fps and Majora's Mask 63.5 -> 88.2 fps
+        even before trimming per-frame Python hashing). ParaLLEl-RDP is not an option
         here: it requires a Vulkan hw-render context our frontend does not provide."""
         if system != 'n64': return {}
         return dict(scratch=self.n64_scratch, warm_restore=True, options={
             'mupen64plus-rdp-plugin': 'angrylion', 'mupen64plus-rsp-plugin': 'parallel',
-            'mupen64plus-angrylion-multithread': '16'})
+            'mupen64plus-angrylion-multithread': '16',
+            'mupen64plus-angrylion-vioverlay': 'Unfiltered'})
 
     def battery(self, system):
         """Persist cartridge save memory per game (<saves>/<game>/battery.srm). N64 save

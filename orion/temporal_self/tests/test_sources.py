@@ -67,6 +67,27 @@ def test_only_the_chat_detector_may_use_the_types_named_as_her_words():
     assert not written, f"{written}: these would be named as Juniper's words"
 
 
+def test_a_deeper_reply_is_orions_and_points_at_the_first_one():
+    row = {"id": "2", "session_id": "s", "created_at": T, "has_prompt": False, "turn_depth": "thin_then_deep",
+           "parent_correlation_id": "first", "revises_parent": "true"}
+    e = S.chat_turn(row)
+    assert e.payload["speaker"] == "orion" and e.subject_ref is None, "it never reads as her speaking"
+    assert (e.payload["parent_correlation_id"], e.payload["revises_parent"]) == ("first", True)
+    assert "chat_turn:first" in e.related_refs
+    assert "revises_parent" not in S.chat_turn({**row, "revises_parent": None}).payload
+    first = S.chat_turn({**row, "id": "first", "has_prompt": True, "parent_correlation_id": None, "revises_parent": None})
+    assert first.payload["speaker"] == "juniper" and "parent_correlation_id" not in first.payload
+    assert "turn_depth" not in S.chat_turn({**row, "turn_depth": None}).payload
+
+
+def test_the_timeline_says_which_answer_was_revised():
+    from orion.temporal_self.now import _deeper_words
+
+    assert _deeper_words({}) == ""
+    assert "revises" not in _deeper_words({"parent_correlation_id": "p", "revises_parent": False})
+    assert "revises" in _deeper_words({"parent_correlation_id": "p", "revises_parent": True})
+
+
 def test_chat_turn_copies_no_text():
     e = S.chat_turn({"id": "1", "session_id": "s", "created_at": T, "prompt": "SECRET", "response": "SECRET",
                      "correlation_id": "c"})
@@ -290,7 +311,7 @@ def test_project_step_is_produced_or_not_from_the_step_row():
            "produced": 1, "artifact": "bbb222ccc333", "note": None, "closed_at": T}
     e = S.project_step(row)
     assert e.source_kind == "project_step" and e.event_id == "project_step:step_abc"
-    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref is None
+    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref == "project:proj_aaaaaaaaaaaa"
     assert e.occurred_at == T and e.label == "commit bbb222ccc333"
     assert e.related_refs == ["project:proj_aaaaaaaaaaaa", "correlation:corr-1", "commit:bbb222ccc333"]
     assert e.payload["produced"] == 1 and e.payload["artifact"] == "bbb222ccc333"
@@ -314,7 +335,7 @@ def test_project_step_is_produced_or_not_from_the_step_row():
     assert "p.title AS project_title" in chronicle and "p.why AS project_why" in chronicle
     assert S.project_step({**row, "closed_at": None}) is None
     assert S.project_step({**row, "step_id": ""}) is None
-    assert "project_step" in S.EXPERIENCE_ONLY_KINDS and "orion_project_step" in S.EXPERIENCE_ONLY_TABLES
+    assert "project_step" not in S.EXPERIENCE_ONLY_KINDS and "orion_project_step" not in S.EXPERIENCE_ONLY_TABLES
     organs = load_organs()
     assert organs.organ_of["project_step"] == "projects"
     assert "project_step" not in organs.magnitude_rule

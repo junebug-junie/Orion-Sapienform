@@ -542,18 +542,48 @@ class SqlRunner(Protocol):
 _PSQL_STDERR = re.compile(r"^(psql:|WARNING:|NOTICE:|HINT:|DETAIL:|INFO:)")
 
 
+def _psql_csv_text(runner: SqlRunner, sql: str) -> tuple[str, str, int]:
+    """CSV stdout, error text, exit code. Prefer ``run_csv`` so stderr never enters the CSV."""
+    flags = ["--csv", "-q"]
+    run_csv = getattr(runner, "run_csv", None)
+    if callable(run_csv):
+        stdout, stderr, code = run_csv(sql, flags)
+        return stdout or "", stderr or "", code
+    out, code = runner.run(sql, flags)
+    return out, out, code
+
+
 def psql_rows(runner: SqlRunner, sql: str) -> list[dict[str, str]]:
-    out, code = runner.run(sql, ["--csv", "-q"])
+    out, err, code = _psql_csv_text(runner, sql)
+    blob = out if err is out else f"{out}\n{err}"
     if code != 0:
-        msg = " ".join(out.split())[:240] or f"psql exit {code}"
-        denied = re.search(r"permission denied for (?:table|relation) (\w+)", out)
+        collapsed = " ".join(blob.split())
+        # Keep the tail: locale noise can sit in front of the real psql error.
+        msg = (collapsed[-240:] if len(collapsed) > 240 else collapsed) or f"psql exit {code}"
+        denied = re.search(r"permission denied for (?:table|relation) (\w+)", blob)
         if denied:  # say exactly what would fix it; never granted from here
             role = getattr(runner, "role", "orion_readonly")
             msg = f"needs GRANT SELECT ON {denied.group(1)} TO {role}; {msg}"
         raise RuntimeError(msg)
-    # ReadOnlyPsql returns stdout and stderr joined: a NOTICE/WARNING on success is not a row
-    lines = [ln for ln in out.splitlines() if ln.strip() and not _PSQL_STDERR.match(ln)]
-    return list(csv.DictReader(io.StringIO("\n".join(lines))))
+    # Parse CSV first so a quoted field may contain a newline. A joined runner
+    # can still mix NOTICE/WARNING in as one-field records; those are not rows.
+    parsed = [raw for raw in csv.reader(io.StringIO(out)) if raw and any(cell.strip() for cell in raw)]
+    if not parsed:
+        return []
+    header: list[str] | None = None
+    rows: list[dict[str, str]] = []
+    for raw in parsed:
+        if len(raw) == 1 and _PSQL_STDERR.match(raw[0]):
+            continue
+        if header is None:
+            header = raw
+            continue
+        if len(raw) != len(header):
+            clipped = ",".join(raw)[:160] or "(empty)"
+            kind = "short" if len(raw) < len(header) else "wide"
+            raise RuntimeError(f"{kind} psql row: {clipped}")
+        rows.append({header[j]: raw[j] for j in range(len(header))})
+    return rows
 
 
 def parse_ts(text: str | None) -> float | None:

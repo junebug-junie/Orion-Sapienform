@@ -30,9 +30,12 @@ def real():
 
 
 def planted(real, **changes):
-    # mind=None: these tests plant organs that no part of the mind holds. Rule 8 has its own tests below and in
-    # tests/test_mind_map.py.
-    inp = replace(real, registry=copy.deepcopy(real.registry), notes=[], mind=None)
+    # mind=None and Rules 9-11 inputs=None: these tests plant organs/kinds to isolate Rules 1-7.
+    # Rules 8-11 have their own dedicated tests below and in tests/test_mind_map.py.
+    inp = replace(real, registry=copy.deepcopy(real.registry), notes=[], mind=None,
+                  organ_colors=None, arc_kinds=None, arc_source_kinds=None, folded_source_kinds=None,
+                  experience_only_kinds=None, code_retired_kinds=None, source_query_kinds=None,
+                  body_atlas_declared=None)
     for k, v in changes.items():
         setattr(inp, k, v)
     if "repo_root" in changes:
@@ -390,3 +393,138 @@ def test_the_registry_parses_for_the_now(real):
 
     reg = load_organs()
     assert set(reg.organs) == set(real.registry["organs"])
+
+
+# ------------------------------------------------------------------ rules 9-11: mind-surface gates
+
+
+def test_rule9_every_organ_has_a_valid_color_in_inner_sky_core(real):
+    assert real.organ_colors is not None
+    assert seam.check(planted(real, organ_colors=dict(real.organ_colors))) == []
+    # Comments containing braces must not truncate parsing
+    parsed = seam.parse_organ_colors("/* { not this } */\nvar ORGAN_COLORS = { // }\n  camera: '#3fa9ff', /* } */ body: '#ff8a5c' };")
+    assert parsed == {"camera": "#3fa9ff", "body": "#ff8a5c"}
+    # Missing color fails
+    missing = {k: v for k, v in real.organ_colors.items() if k != "feeling"}
+    errs = seam.check(planted(real, organ_colors=missing))
+    assert len(errs) == 1 and "'feeling'" in errs[0] and "no color" in errs[0]
+    # Invalid hex, stale organ, duplicate hex, fallback grey, too-close pair, and too-close to pursuit all fail
+    bad = {**real.organ_colors, "feeling": "coral", "ghost_organ": "#123456",
+           "chores": real.organ_colors["camera"].upper(), "wants": "#9aa3c7",
+           "projects": "#3fa9fe", "rhythm": "#e63bfe"}
+    errs = seam.check(planted(real, organ_colors=bad))
+    assert any("'feeling'" in e and "invalid color" in e for e in errs)
+    assert any("unknown organ 'ghost_organ'" in e for e in errs)
+    assert any("'chores'" in e and "reuses color" in e for e in errs)
+    assert any("'wants'" in e and "fallback grey" in e for e in errs)
+    assert any("'projects'" in e and "too close (CIE Lab" in e for e in errs)
+    assert any("'rhythm'" in e and "too close to pursuit" in e for e in errs)
+
+
+def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(real):
+    inp = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
+                  folded_source_kinds=dict(real.folded_source_kinds),
+                  experience_only_kinds=list(real.experience_only_kinds),
+                  retired_kinds=list(real.retired_kinds),
+                  code_retired_kinds=list(real.code_retired_kinds),
+                  source_query_kinds=list(real.source_query_kinds),
+                  today=date(2026, 12, 28))
+    assert seam.check(inp) == []
+    # Missing kind fails
+    del inp.registry["chronology"]["experience_only"]["reading_turn"]
+    errs = seam.check(inp)
+    assert any("'reading_turn' has no chronology disposition" in e for e in errs)
+    assert any("'reading_turn'" in e and "EXPERIENCE_ONLY_KINDS" in e for e in errs)
+    # Invalid category, empty why, bad ArcKind, double-bucket, arcs.py mismatch, deferred expiry,
+    # planned_promotions validation, and retired_kinds escape hatch all fail
+    inp2 = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
+                   folded_source_kinds=dict(real.folded_source_kinds),
+                   experience_only_kinds=list(real.experience_only_kinds),
+                   retired_kinds=list(real.retired_kinds),
+                   code_retired_kinds=["reverie_chain"],  # drift from mind_map retired_kinds
+                   source_query_kinds=list(real.source_query_kinds) + ["reverie_chain"],  # active producer on retired kind
+                   today=date(2027, 1, 20))  # past 2027-01-15 deadlines
+    inp2.registry["chronology"]["experience_only"]["reading_turn"] = {"category": "bogus", "why": "~60/day without as_of"}
+    inp2.registry["chronology"]["experience_only"]["feeling_transition"] = {"category": "deferred_arc", "why": "missing dates"}
+    inp2.registry["chronology"]["experience_only"]["rest_transition"] = {
+        "category": "deferred_arc", "since": date(2026, 12, 27), "until": date(2027, 6, 1), "why": ">90d without issue",
+    }
+    inp2.registry["chronology"]["unproven_arcs"]["roam"] = {
+        "since": date(2026, 12, 28), "until": date(2027, 6, 1), "why": ">90d unproven without issue",
+    }
+    inp2.registry["chronology"]["arcs"]["curiosity_run"] = "sleep"  # valid ArcKind, wrong vs arcs.py
+    inp2.registry["chronology"]["folded"]["gpu_wait"] = "context"  # valid role, wrong vs arcs.py
+    inp2.registry["chronology"]["folded"]["curiosity_run"] = "context"
+    inp2.registry["chronology"]["planned_promotions"] = {
+        "gpu_wait": {"target_arc": "wait", "why": "expired", "since": date(2026, 12, 27), "until": date(2027, 1, 15)},
+        "not_folded": {"target_arc": "", "why": "", "since": "bad", "until": "2027-01-15"},
+    }
+    errs2 = seam.check(inp2)
+    assert any("has category 'bogus'" in e for e in errs2)
+    assert any("reading_turn" in e and "as_of: YYYY-MM-DD" in e for e in errs2)
+    assert any("feeling_transition" in e and "needs since: YYYY-MM-DD" in e for e in errs2)
+    assert any("feeling_transition" in e and "needs until: YYYY-MM-DD" in e for e in errs2)
+    assert any("rest_transition" in e and "link a tracked GitHub issue" in e for e in errs2)
+    assert any("unproven_arcs.roam" in e and "link a tracked GitHub issue" in e for e in errs2)
+    assert any("unproven_arcs.review" in e and "expired on 2027-01-15" in e for e in errs2)
+    assert any("planned_promotions.gpu_wait" in e and "expired on 2027-01-15" in e for e in errs2)
+    assert any("planned_promotions.not_folded" in e and "currently in chronology.folded" in e for e in errs2)
+    assert any("chronology.arcs.curiosity_run" in e and "ARC_SOURCE_KINDS" in e for e in errs2)
+    assert any("chronology.folded.gpu_wait" in e and "FOLDED_SOURCE_KINDS" in e for e in errs2)
+    assert any("'curiosity_run' appears in multiple chronology buckets" in e for e in errs2)
+    assert any("expectation_verdict" in e and "RETIRED_KINDS" in e for e in errs2)
+    assert any("reverie_chain" in e and "active SourceQuery" in e for e in errs2)
+    # Malformed experience_only list must not crash new_exemptions()
+    bad_exp = planted(real, base_registry=copy.deepcopy(real.registry))
+    bad_exp.registry["chronology"]["experience_only"] = ["not-a-map"]
+    assert isinstance(seam.new_exemptions(bad_exp), list)
+    # New/changed experience_only and unproven_arcs entries surface in new_exemptions
+    base = copy.deepcopy(real.registry)
+    del base["chronology"]["experience_only"]["reading_turn"]
+    del base["chronology"]["unproven_arcs"]["review"]
+    fresh = seam.new_exemptions(planted(real, base_registry=base))
+    assert any(line.startswith("chronology.experience_only.reading_turn: [high_frequency as_of 2026-12-26]") for line in fresh)
+    assert any(line.startswith("chronology.unproven_arcs.review: [since 2026-12-28 -> until 2027-01-15 (18d)]") for line in fresh)
+    # Changing since against the merge base is refused by Rule 10 (prevents resetting cumulative age)
+    inp_reset = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
+                        folded_source_kinds=dict(real.folded_source_kinds),
+                        experience_only_kinds=list(real.experience_only_kinds),
+                        retired_kinds=list(real.retired_kinds),
+                        code_retired_kinds=list(real.code_retired_kinds),
+                        source_query_kinds=list(real.source_query_kinds),
+                        base_registry=copy.deepcopy(real.registry),
+                        today=date(2026, 12, 28))
+    inp_reset.registry["chronology"]["experience_only"]["feeling_transition"]["since"] = date(2026, 12, 28)
+    inp_reset.registry["chronology"]["unproven_arcs"]["review"]["since"] = date(2026, 12, 29)
+    errs_reset = seam.check(inp_reset)
+    assert any("feeling_transition" in e and "changed since from 2026-12-27 to 2026-12-28" in e for e in errs_reset)
+    assert any("unproven_arcs.review" in e and "changed since from 2026-12-28 to 2026-12-29" in e for e in errs_reset)
+
+
+def test_rule11_body_atlas_declared_services_exist_as_folders_or_compose_services(real, tmp_path):
+    assert real.body_atlas_declared is not None
+    assert seam.check(planted(real, body_atlas_declared=real.body_atlas_declared)) == []
+    # Docker Compose !override tags must not cause a compose file to be skipped
+    svc_dir = tmp_path / "services" / "orion-sample"
+    svc_dir.mkdir(parents=True)
+    (svc_dir / "docker-compose.yml").write_text(
+        "services:\n  orion-override-svc:\n    command: !override ['echo', 'hi']\n", encoding="utf-8"
+    )
+    assert seam._compose_services(tmp_path) == ["orion-override-svc"]
+    # Compose-only service (like orion-closet-env) passes in host_services
+    ok_declared = {
+        "compose_services": ["orion-closet-env"],
+        "host_services": [("config/biometrics/node_catalog.yaml:unmonitored_nodes.pan-1", "orion-closet-env")],
+        "writer_services": [("config/integration/postgres_table_writers.yaml:services.orion-hub", "orion-hub")],
+    }
+    assert seam.check(planted(real, body_atlas_declared=ok_declared)) == []
+    # Unknown host service and unknown writer service both fail
+    bad_declared = {
+        "compose_services": [],
+        "host_services": [("mesh-utilities/common/include_services_circe.txt", "orion-no-such-host-svc")],
+        "writer_services": [("config/integration/postgres_table_writers.yaml:services.orion-ghost", "orion-ghost")],
+    }
+    errs = seam.check(planted(real, body_atlas_declared=bad_declared))
+    assert len(errs) == 2
+    assert any("orion-no-such-host-svc" in e for e in errs)
+    assert any("orion-ghost" in e for e in errs)

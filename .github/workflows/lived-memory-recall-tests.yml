@@ -13,6 +13,9 @@ on:
   pull_request:
     paths:
       - "orion/memory/lived_memory.py"
+      - "orion/living_memory/**"
+      - "orion/schemas/living_memory.py"
+      - "services/orion-recall/tests/test_lived_marks.py"
       - "orion/memory/mesh_edge.py"
       - "orion/memory/tests/test_mesh_edge.py"
       - "orion/memory/vector_collection_policy.py"
@@ -60,14 +63,17 @@ on:
       - "services/orion-notify/tests/test_email_mesh_edge.py"
       - "services/orion-recall/docker-compose.yml"
       - "services/orion-recall/tests/test_compose_code_mount_read_only.py"
+      - "services/orion-recall/tests/test_self_ledger.py"
       - "services/orion-recall/tests/test_recall_policy_harness.py"
       - "services/orion-recall/tests/test_recall_vector_amputation.py"
       - "services/orion-docker-door/app/door.py"
+      - "tests/test_organ_names_partition.py"
       - ".github/workflows/lived-memory-recall-tests.yml"
   push:
     branches: [main]
     paths:
       - "orion/memory/lived_memory.py"
+      - "orion/living_memory/**"
       - "orion/memory/mesh_edge.py"
       - "orion/fcc/mesh_edge_hook.py"
       - "orion/harness/fcc_motor.py"
@@ -85,9 +91,11 @@ on:
       - "orion/memory/evals/**"
       - "services/orion-recall/docker-compose.yml"
       - "services/orion-recall/tests/test_compose_code_mount_read_only.py"
+      - "services/orion-recall/tests/test_self_ledger.py"
       - "services/orion-recall/tests/test_recall_policy_harness.py"
       - "services/orion-recall/tests/test_recall_vector_amputation.py"
       - "services/orion-docker-door/app/door.py"
+      - "tests/test_organ_names_partition.py"
       - ".github/workflows/lived-memory-recall-tests.yml"
 
 # A newer push to the same PR makes the older run pointless: cancel it.
@@ -131,7 +139,10 @@ jobs:
           PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
             tests/test_lived_memory.py tests/test_lived_memory_step2.py evals/test_lived_memory_replay_eval.py \
             tests/test_lived_know_and_status.py tests/test_recall_telemetry_persist.py \
-            tests/test_lived_short_gate.py tests/test_lived_time_window.py evals/test_dig_know_bank_eval.py
+            tests/test_lived_short_gate.py tests/test_lived_time_window.py evals/test_dig_know_bank_eval.py \
+            tests/test_lived_marks.py
+      - name: Living memory, build 1 (reading, decoys, nearness, paths, report)
+        run: python -m pytest -q -p no:cacheprovider orion/living_memory
       - name: Belief-lane author labels + self-echo bound (issue #4743)
         working-directory: services/orion-recall
         run: |
@@ -148,7 +159,7 @@ jobs:
         working-directory: services/orion-recall
         run: |
           PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
-            tests/test_compose_code_mount_read_only.py
+            tests/test_compose_code_mount_read_only.py tests/test_self_ledger.py
       - name: Memory scoreboard fixture eval (issue #3536)
         working-directory: services/orion-recall
         run: |

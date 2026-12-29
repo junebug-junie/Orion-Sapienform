@@ -69,7 +69,7 @@ from .want_ledger import WantLedgerSQL
 from .orion_record import OrionDockerCallSQL, OrionHostReachCensusSQL, OrionTurnStepSQL
 from .orion_project import OrionProjectSQL
 from .orion_project_shelf import OrionProjectChoiceSQL, OrionProjectIdeaSQL
-from .orion_want import OrionWantEventSQL
+from .orion_want import OrionWantEventSQL, OrionWantTouchMarkSQL
 from .ladder_watch import LadderWatchRunSQL
 from .claude_tool_call_log import ClaudeToolCallLogSQL
 from .llm_call_usage import LlmCallUsageSQL
@@ -200,6 +200,7 @@ __all__ = [
     "OrionProjectIdeaSQL",
     "OrionProjectChoiceSQL",
     "OrionWantEventSQL",
+    "OrionWantTouchMarkSQL",
     "ClaudeToolCallLogSQL",
     "LlmCallUsageSQL",
     "TransportBaselineHourlySQL",

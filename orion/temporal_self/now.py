@@ -7,7 +7,7 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
   in the 30 days before it that were strictly smaller, by the kind's declared magnitude
   (``MAGNITUDE_RULES``; the rule itself is ``orion.physiology.event_wants.source_salience``). Under 20
   past events, or a kind with no magnitude: salience is None, never 0. Use never feeds salience.
-* ``build_now`` picks at most ``max_items`` items (default NOW_DEFAULT_MAX_ITEMS, the served cap, 24; never past NOW_MAX_ITEMS, 32 since #5637, so every organ can keep a seat even with 3 pins) and records the cap it used in ``max_items``, at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
+* ``build_now`` picks at most ``max_items`` items (default NOW_DEFAULT_MAX_ITEMS, the served cap, 32 since Feeling Patch 2; never past NOW_MAX_ITEMS, 32 since #5637, so every organ can keep a seat even with 3 pins) and records the cap it used in ``max_items``, at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
   every organ gets a seat before any gets a second; inside an organ every kind's best row comes before any kind's
   second; then salience (an unscored row stands at 0.5, its expected place in its own history, never 0), fewer rows
   of the kind in the window, newest. Rows about what the reader holds (``held`` refs, exact id match) come first.
@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_args
 
+from orion.act_consequence import apply_magnitude_rules, now_pin_cap
 from orion.curiosity.value import ARM_SELF_INQUIRY
 from orion.embodiment.roam.experience import ROAM_CUT_REASONS
 from orion.physiology.event_wants import MIN_SOURCE_HISTORY, SOURCE_HISTORY, source_salience
@@ -149,6 +150,8 @@ def parse_organs(doc: Mapping[str, Any]) -> OrganRegistry:
             if k in stance_of:
                 raise ValueError(f"organs.yaml: stance workflow {k!r} is claimed by both {stance_of[k]} and {name}")
             stance_of[k] = str(name)
+    # Yaml may list action_outcome: surprise_nats. Ranking stays age-order until the switch is on.
+    rule_of = apply_magnitude_rules(rule_of)
     return OrganRegistry(organs=tuple(str(o) for o in organs), organ_of=organ_of, magnitude_rule=rule_of,
                          raw=dict(organs), stance_workflow_organ=stance_of)
 
@@ -299,7 +302,10 @@ def salience_of(mag: Optional[float], at: datetime, history: Iterable[tuple[date
 
 # --------------------------------------------------------------------------- labels
 
-_WANT_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+# The same words as sources.WANT_ACTION_WORDS (tests/test_orion_want_source.py checks it).
+_WANT_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting", "held": "I am holding a want",
+               "rested": "I put a want back", "waiting": "I made a plan for a want", "met": "A want of mine came true",
+               "trying": "I am trying for a want", "still_open": "I tried, and this want is still open"}
 
 _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Never the experiment arm (#3458): the three-arm curiosity test (#3183) and the dream/control hypothesis
@@ -326,9 +332,10 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                         if p.get("issue") is not None else "a chore"),
     "letter_chore": lambda p: f"{str(p.get('verdict') or 'moment').replace('_', ' ')} of a fix from the daily letter of {p.get('day') or 'an unknown day'}",
     "camera_switch": lambda p: f"camera {p.get('stream_id') or '(unnamed)'} was turned {p.get('state') or 'off or on'}",
+    "camera_answer": lambda p: f"{p.get('camera') or 'a'} camera: {p.get('answer') or 'the answer is missing'}",
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
-    "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p) + _shown_words(p),
+    "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _deeper_words(p) + _attach_words(p) + _shown_words(p),
     "attention_row": lambda p: f"attention: {p.get('process')} {p.get('reason') or ''}".rstrip(),
     "visual_deferral": lambda p: f"painting deferred ({p.get('reason') or p.get('thermal_state') or 'no reason'})",
     "field_dominance_run": lambda p: f"held attention for {p.get('tick_count')} ticks",
@@ -344,6 +351,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Used only when a stored version has an empty label, which the adapter never writes. Counts, never a claim.
     "understanding_version": lambda p: (f"the standing picture changed: {p['claims']} claims" if p.get("claims") is not None
                                         else "the standing picture changed"),
+    "wonder_sitting": lambda p: f"a wonder sitting ended as {p.get('outcome') or 'unknown'}",
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
     # Body car Phase 4: used only when a stored row carries no label of its own. Never "moved" without a witness.
@@ -354,6 +362,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "embodied_body_event": lambda p: f"car {str(p.get('kind') or 'change').replace('_', ' ')}"
                                      + (f" -> {p['to_value']}" if p.get("to_value") else ""),
     # Free roam: used only when a stored row carries no label of its own. Says only how it ended.
+    # Used only when a stored moment has an empty label, which its adapter never makes.
+    "pursuit_moment": lambda p: f"pursuit {p.get('pursuit_id') or '(no id)'} {str(p.get('verdict') or 'moment').replace('_', ' ')}",
     "embodied_roam": lambda p: "car roam " + (f"ended: {str(p['ended_reason']).replace('_', ' ')}"
                                               if p.get("ended_reason") else "with no end recorded"),
     # Swing A: used only when a stored finding bet carries no label of its own.
@@ -374,20 +384,23 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 }
 
 
-# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after
-# issue #5625 settles provisional Feeling constants). Imported by
-# services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
-# orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
-SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
+# Kinds kept out of GET /temporal-self/now. Feeling Patch 2 emptied this set: feeling_transition
+# now takes a seat. Imported by services/orion-durable-runs/app/main.py and checked in lockstep
+# with catchup, explorer SKIP_KINDS, and organs.yaml by tests/test_feeling_shadow_isolation.py.
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 
 # Kinds one reader is not shown yet; every other reader of the now sees them.
 #   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt showed curiosity's now, and it must see
 #              the same kinds of material on every day. So a kind that starts during the trial goes here too. All of them are the
 #              trial's to lift. Since Rev 11 the sitting is a story without curiosity's now, so the trial may not need this any more.
 #              scripts/post_self_now_gate_changes.py says to lift it when the trial passes, and once more if the issue closes first.
+#   play       its now goes into the game-comment prompt, and a guest can be the one playing: people's names stay out of it.
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
-    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "understanding_version"}),
+    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
+                            "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
+                            "wonder_sitting"}),
+    "play": frozenset({"name_told", "name_correction"}),
 }
 
 
@@ -440,6 +453,13 @@ def _act_surprise_unit(p: Mapping[str, Any]) -> str:
     else:
         basis = ""
     return f"; surprise = -ln chance{basis}"
+
+
+def _deeper_words(p: Mapping[str, Any]) -> str:
+    """Orion's deeper reply to a message a short reply already answered: which answer came second, and if it stands instead."""
+    if not p.get("parent_correlation_id"):
+        return ""
+    return ", a deeper reply behind an earlier short one" + (", which it revises" if p.get("revises_parent") is True else "")
 
 
 def _attach_words(p: Mapping[str, Any]) -> str:
@@ -588,7 +608,7 @@ def _recency(c: Mapping[str, Any]) -> float:
 
 
 def _revised(c: Mapping[str, Any]) -> bool:
-    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action or choice_sitting, issue #4788).
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action, choice_sitting or name_correction, issue #4788).
     A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
     so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
     has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row
@@ -784,7 +804,8 @@ def build_now(
     pins: list[Mapping[str, Any]] = []
     for c in pinned:
         if (c["source_kind"] in registry.organ_of and registry.organ_of[c["source_kind"]] != reader_organ
-                and str(c["event_id"]) not in {str(p["event_id"]) for p in pins} and len(pins) < NOW_MAX_PINNED):
+                and str(c["event_id"]) not in {str(p["event_id"]) for p in pins}
+                and len(pins) < now_pin_cap(organ=reader_organ)):
             pins.append(c)
     pin_ids = {str(p["event_id"]) for p in pins}
     max_items = max(0, max_items - len(pins))

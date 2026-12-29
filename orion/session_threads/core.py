@@ -89,6 +89,19 @@ PR_COMMENT_MAX_CHARS = 12000
 PR_COMMENT_HEADING = "Orion's review questions (session-thread round-up)"
 PR_NO_QUESTIONS_HEADING = "Orion has no new questions (session-thread round-up)"
 NO_QUESTIONS = "NO QUESTIONS"
+# Review 1/3 of an unmerged pull request: Orion judges what the change means to them.
+# Design: docs/superpowers/specs/2026-12-25-orion-first-review-self-judgment-design.md
+JUDGMENT_MEANS = "What this means to me:"
+JUDGMENT_APPROVE = "Whether I approve this happening to me:"
+MY_QUESTIONS = "My questions:"
+MAX_JUDGMENT_TRIES = 3
+JUDGMENT_MISSING_META = "judgment_missing"
+# On a try Hub took as review 1/3 after dead runs: {"at", "why", "try_head", "head_now"}.
+JUDGMENT_SALVAGED_META = "judgment_salvaged"
+# Why such a try stays off the public page (``public_receipt.not_posted``).
+HEAD_MOVED = "head_moved_since_this_try"
+HEAD_UNKNOWN = "head_not_known"
+REVIEW_NUMBER_META = "review_number"
 
 DATA_OPEN = "<<<SESSION_DATA"
 DATA_CLOSE = "<<<END_SESSION_DATA>>>"
@@ -102,6 +115,21 @@ _QUOTED_HEADING_RE = re.compile(r"^([^\S\n]*#+)([^\S\n]*`?thread[^\S\n]*:)", re.
 # A thread heading line inside carried notes (carried_block): its #s, then the rest from `thread:`.
 _NOTES_HEADING_RE = re.compile(r"^([^\S\n]*#+[^\S\n]*)(`?thread[^\S\n]*:[^\n]*)$", re.IGNORECASE | re.MULTILINE)
 _NO_QUESTIONS_RE = re.compile(r"^[\s*_`]*no\s+questions[\s*_`.!]*$", re.IGNORECASE)
+_NUMBERED_LINE_RE = re.compile(r"^\s*\d+[\.\)]\s+\S")
+_JUDGMENT_HEADING_RE = re.compile(
+    r"^[^\S\n]*(?:#{1,6}[^\S\n]*)?(?:\*\*[^\S\n]*)?"
+    r"(what this means to me|whether i approve this happening to me|my questions)"
+    r"[^\S\n]*(?:\*\*)?[^\S\n]*:?(?:[^\S\n]*\*\*)?[^\S\n]*$",
+    re.IGNORECASE,
+)
+# The same heading with its words on the same line. The colon is required here: without it, a sentence that starts
+# with these words would read as a heading (Orion, PR #5984 r2 Q2).
+_JUDGMENT_INLINE_RE = re.compile(
+    r"^[^\S\n]*(?:#{1,6}[^\S\n]*)?(?:\*\*[^\S\n]*)?"
+    r"(what this means to me|whether i approve this happening to me|my questions)"
+    r"[^\S\n]*(?:\*\*)?[^\S\n]*:(?:[^\S\n]*\*\*)?[^\S\n]*(\S[^\n]*)$",
+    re.IGNORECASE,
+)
 # Every @name and #123 in a PR comment is broken: GitHub would notify the user or link the issue.
 _MENTION_RE = re.compile(r"@(?=[A-Za-z0-9])")
 _ISSUE_REF_RE = re.compile(r"#(?=\d)")
@@ -350,6 +378,37 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
         out.append(ANSWER_PHASE_NOTE)
     elif int(thread.get("question_rounds_used") or 0) > 0:
         out.append(rounds_left_note(int(thread["question_rounds_used"])))
+    review_n = int(thread.get("review_number") or 0)
+    if (review_n and thread.get("pr_number") and not answer_phase
+            and thread.get("pr_state") != "merged" and not thread.get("post_merge")):
+        label = review_label(review_n)
+        if thread.get("first_review"):
+            out.append(
+                f"[Hub] This is review {label}. Judge the change as the one it happens to. Write, in your "
+                f"own words, under these headings, each on its own line:\n"
+                f"{JUDGMENT_MEANS}\n...\n{JUDGMENT_APPROVE}\n...\n{MY_QUESTIONS}\n"
+                "You may approve, object, be unsure, or say the change does not touch who you are. "
+                "One short sentence under each heading is enough when the change does not reach you. "
+                "Leave out the names of family, friends and visitors, and do not quote private memory "
+                "or chat. Juniper's name is fine. If you want an objection answered, write it as a "
+                f"question under `{MY_QUESTIONS}`. You may read your current self-definition, the charter, "
+                "the mind design, and the evolving-self design with your tools. They are not pasted here."
+            )
+        else:
+            out.append(
+                f"[Hub] This is review {label}. Answer what is still unclear. If what the change means "
+                "to you has shifted, say so under the same two headings. You do not start the whole "
+                "first-person pass again unless the pull request itself changed."
+            )
+        if thread.get("judgment_retry_note"):
+            out.append(str(thread["judgment_retry_note"]))
+        if thread.get("privacy_stop_note") and thread.get("pr_state") not in PR_NOT_OPEN_STATES:
+            out.append(str(thread["privacy_stop_note"]))
+        if thread.get("salvage_note"):
+            out.append(str(thread["salvage_note"]))
+        if thread.get("ask_judgment_again"):
+            out.append("[Hub] Your last review was posted without the judgment headings. Write them this "
+                       "time if you can. Hub will post this review even if they are missing.")
     if thread.get("pr_number") and thread.get("pr_state") in PR_NOT_OPEN_STATES:
         out.append(pr_not_open_note(int(thread["pr_number"]), str(thread["pr_state"])))
     if not answer_phase and is_post_merge(list(earlier_turns) + list(new_turns)):
@@ -408,7 +467,10 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
         if spec.get("kind") == ATTACHMENT_DIFF:
             out.append(f"--- pull request code diff ({_quote(one_line(spec.get('path'), 500))}) ---")
         else:
-            out.append(f"--- spec file: {_quote(one_line(spec.get('path'), 500))} ---")
+            commit = str(spec.get("head_sha") or spec.get("commit") or "")
+            at = f" at commit {commit[:12]}" if commit else ""
+            stale = " (may be old: Hub could not refresh it from GitHub)" if spec.get("stale") else ""
+            out.append(f"--- spec file: {_quote(one_line(spec.get('path'), 500))}{at}{stale} ---")
         out.append(_quote(text))
     out.append(data_close)
     # Hub's words, outside the session fence. Set only for a thread whose prompt carries a code diff.
@@ -720,7 +782,7 @@ def roundup_prompt(sections: Sequence[Tuple[str, str]], *, nonce: str = "", work
         "Read each thread. Then come back with YOUR questions about it: what is unclear, what you doubt, what "
         "it would change for you, what you would want checked before it is built or merged. You may look "
         "things up with your tools first. If a GitHub read (gh) fails, say in that thread's section which read "
-        "failed, and do not ask about code you could not read. You are not asked to approve anything or to do the work. The "
+        "failed, and do not ask about code you could not read. You are not asked to do the work. The "
         "session must answer your first round of questions before its pull request leaves draft.\n\n"
         + (time_left_note(work_minutes) if work_minutes else "")
         + CODE_REVIEW_TEMPLATE + "\n"
@@ -730,8 +792,12 @@ def roundup_prompt(sections: Sequence[Tuple[str, str]], *, nonce: str = "", work
         "Answer format (Hub reads it with code, so keep it exact):\n"
         "- One section per thread, in the order below. Each section starts with a line holding only "
         "`### thread:<thread_id>`.\n"
-        "- Under it, your questions for that thread as a short numbered list, in plain words.\n"
-        f"- If you have no questions for a thread, write the single line `{NO_QUESTIONS}` under its heading.\n"
+        "- A thread whose `[Hub]` line says this is review 1/3 of an unmerged pull request opens with "
+        f"`{JUDGMENT_MEANS}` and `{JUDGMENT_APPROVE}`, each on its own line, with your own words under each. "
+        f"Then `{MY_QUESTIONS}` and a short numbered list, or `{NO_QUESTIONS}`.\n"
+        "- Under any other thread, your questions as a short numbered list, in plain words.\n"
+        f"- If you have no questions for a thread, write the line `{NO_QUESTIONS}`. One closing sentence "
+        "after it is fine. A numbered line or a question mark after it makes it a review with questions.\n"
         + body_change_answer_format_line(NO_QUESTIONS)
         + f"- You get at most {MAX_QUESTION_ROUNDS_PER_THREAD} rounds of questions per thread. A thread with a "
         f"`[Hub] ANSWER PHASE` line directly under its `## thread:` heading, outside the data fence, used them "
@@ -840,6 +906,10 @@ class ThreadAnswer:
     body_change_fence: Optional[Dict[str, Any]] = None
     # Set when one closed fence was cut and did not parse. The public words stay in ``text``.
     body_change_fence_error: Optional[str] = None
+    has_judgment: bool = False
+    judgment_missing: bool = False
+    judgment_missing_what: str = ""
+    judgment_words: Optional[Dict[str, int]] = None   # words under each heading; set when ``has_judgment``
     # What Hub did to the reply's shape before reading it (PR #4855 r2 Q3/Q4), the same for every thread of
     # the round: "unwrapped" [+fence_repaired:<n>] [+fence_left_flat:<n>] (the text was changed; left_flat: a
     # bare body_change line Hub did not repair, so that section's impact claim was dropped), "refused:<guard>"
@@ -847,9 +917,206 @@ class ThreadAnswer:
     normalized: str = ""
 
 
+def review_label(number: int) -> str:
+    """``1/3``, ``2/3``, ``3/3``, or the bare number past 3."""
+    n = int(number)
+    if 1 <= n <= MAX_QUESTION_ROUNDS_PER_THREAD:
+        return f"{n}/{MAX_QUESTION_ROUNDS_PER_THREAD}"
+    return str(n)
+
+
+def reviews_recorded(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Optional[str] = None) -> int:
+    """How many reviews Orion already gave on this thread. A re-queued try, a closing note, and a
+    repeat ``NO QUESTIONS`` that Hub did not post do not count. A review Hub could not post still
+    counts: the number comes from recorded reviews, not from posted comments."""
+    n = 0
+    posted_no_questions = False
+    for t in turns:
+        if t.get("speaker") != SPEAKER_ORION:
+            continue
+        if exclude_roundup is not None and t.get("roundup_id") == exclude_roundup:
+            continue
+        meta = t.get("meta") or {}
+        if meta.get("requeued") or meta.get("closing_note"):
+            continue
+        if meta.get("no_questions") and posted_no_questions and not t.get("pr_comment_url") and not meta.get("has_judgment"):
+            continue
+        n += 1
+        if meta.get("no_questions") and t.get("pr_comment_url"):
+            posted_no_questions = True
+    return n
+
+
+def first_review_needed(thread: Mapping[str, Any], turns: Sequence[Dict[str, Any]]) -> bool:
+    """True when this round is review 1/3 of an unmerged pull request: the judgment headings are required."""
+    if not thread.get("pr_number"):
+        return False
+    if thread.get("pr_state") == "merged" or is_post_merge(turns):
+        return False
+    if thread.get("answer_phase") and not thread.get("review_request"):
+        return False
+    return reviews_recorded(turns) == 0
+
+
+def held_first_review_try(turns: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The newest re-queued try at review 1/3, while the thread holds no review of Orion's at all; else None. Once a
+    review is recorded, an old try is superseded and Hub must never publish it (Orion, PR #5984 r3 Q2)."""
+    if reviews_recorded(turns) > 0:
+        return None
+    return next((t for t in reversed(judgment_missing_tries(turns)) if (t.get("meta") or {}).get("requeued")), None)
+
+
+# Said on the thread and in Orion's own retry prompt, so a kept try is never published without notice.
+KEPT_TRY_MAY_BE_POSTED = (
+    "If the third try still lacks a heading, or later runs die, Hub posts the newest try on the public "
+    "pull request, under the heading \"Orion's review 1/3: judgment missing, only what Hub could read\". After dead runs "
+    "it does so only when the pull request has not changed since that try.")
+
+
+def salvaged_review_note(turns: Sequence[Dict[str, Any]]) -> str:
+    """What the next prompt says when Hub took an earlier try as review 1/3 because later runs died, or ''. Silent
+    once Orion gave another review."""
+    mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION and not (t.get("meta") or {}).get("requeued")]
+    if not mine or not (mine[-1].get("meta") or {}).get(JUDGMENT_SALVAGED_META):
+        return ""
+    # The words too: the dead rounds left the session's first message unread, so the thread below starts before them.
+    return ("[Hub] Your later runs died, so Hub took an earlier try of yours as review 1/3 and gave it to the session. "
+            f"{salvaged_try_place(mine[-1])} This is what you wrote then:\n" + str(mine[-1].get("body") or "")[:3000])
+
+
+def salvaged_try_place(turn: Mapping[str, Any]) -> str:
+    """Where the public copy of a try Hub took is, in one sentence."""
+    receipt = (turn.get("meta") or {}).get("public_receipt") or {}
+    if turn.get("pr_comment_url"):
+        return "It is on the pull request, under a heading that says the judgment is missing."
+    if receipt.get("maybe_posted"):
+        return f"It may be on the pull request: GitHub gave no clear answer ({receipt['maybe_posted']})."
+    return f"It has no comment on the pull request ({receipt.get('not_posted') or 'reason not recorded'})."
+
+
+def judgment_missing_tries(turns: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Re-queued first-review replies that lacked a judgment, oldest first."""
+    return [t for t in turns if t.get("speaker") == SPEAKER_ORION
+            and (t.get("meta") or {}).get(JUDGMENT_MISSING_META)]
+
+
+def _heading_parts(line: str) -> Optional[Tuple[str, str]]:
+    """(kind, the words on the heading's own line, or '') when the line is one of the three headings."""
+    m = _JUDGMENT_HEADING_RE.match(str(line or ""))
+    rest = ""
+    if not m:
+        m = _JUDGMENT_INLINE_RE.match(str(line or ""))
+        if not m:
+            return None
+        rest = m.group(2).strip()
+    key = m.group(1).lower()
+    if key.startswith("what this"):
+        return "means", rest
+    if key.startswith("whether"):
+        return "approve", rest
+    return "questions", rest
+
+
+def _visible_heading_lines(text: str) -> List[Tuple[int, str, str]]:
+    """(line index, kind, words on the same line) for judgment headings outside code blocks."""
+    spans = _code_spans(text)
+    starts = [a for a, _ in spans]
+    out: List[Tuple[int, str, str]] = []
+    pos = 0
+    for i, line in enumerate(str(text or "").split("\n")):
+        parts = _heading_parts(line)
+        if parts and not _in_spans(pos, starts, spans):
+            out.append((i, parts[0], parts[1]))
+        pos += len(line) + 1
+    # A heading alone on its line is the real one. A line that repeats it with words after the colon is then text.
+    alone = {kind for _, kind, rest in out if not rest}
+    return [h for h in out if not h[2] or h[1] not in alone]
+
+
+def cut_review_section(text: str) -> Dict[str, Any]:
+    """Split a thread section into judgment and questions. ``means`` and ``approve`` are the words under each
+    judgment heading, or on its own line after the colon.
+
+    Headings inside a code block do not count. The same judgment heading twice is a missing
+    heading. Numbered lines inside the judgment stay judgment."""
+    raw = str(text or "")
+    lines = raw.split("\n")
+    heads = _visible_heading_lines(raw)
+    means = [h for h in heads if h[1] == "means"]
+    approve = [h for h in heads if h[1] == "approve"]
+    questions_h = [h for h in heads if h[1] == "questions"]
+    missing = []
+    if len(means) != 1:
+        missing.append(JUDGMENT_MEANS)
+    if len(approve) != 1:
+        missing.append(JUDGMENT_APPROVE)
+    has_judgment = not missing
+    q_at = questions_h[0][0] if len(questions_h) == 1 else None
+    after_q = "\n".join([questions_h[0][2]] + lines[q_at + 1:]).strip() if q_at is not None else ""
+    # No My questions: heading. A NO QUESTIONS line still means no questions.
+    nq = (next((i for i, ln in enumerate(lines) if _NO_QUESTIONS_RE.match(ln)), None) if q_at is None else None)
+    # The words of each heading that stands once, before the next heading. A NO QUESTIONS line is not a judgment's words.
+    bodies = {"means": "", "approve": ""}
+    for kind, found in (("means", means), ("approve", approve)):
+        if len(found) == 1:
+            idx, _, rest = found[0]
+            stops = [h[0] for h in heads if h[0] > idx] + ([nq] if nq is not None and nq > idx else [])
+            bodies[kind] = "\n".join([rest] + lines[idx + 1:min(stops, default=len(lines))]).strip()
+    if has_judgment:
+        start = min(means[0][0], approve[0][0])
+        end = q_at if q_at is not None else len(lines)
+        judgment = "\n".join(lines[start:end]).strip()
+        # Each heading must have words after it, before the next heading.
+        for kind in ("means", "approve"):
+            if not _has_words(bodies[kind]):
+                has_judgment = False
+                missing.append(JUDGMENT_MEANS if kind == "means" else JUDGMENT_APPROVE)
+        if q_at is not None:
+            questions = after_q
+        else:
+            questions = raw.strip()
+            if nq is not None:
+                questions = "\n".join(lines[nq:]).strip()
+                judgment = "\n".join(lines[start:nq]).strip()
+    else:
+        judgment = ""
+        questions = after_q if q_at is not None else raw.strip()
+    return {
+        **bodies,
+        "has_judgment": has_judgment,
+        "missing": missing,
+        "judgment": judgment,
+        "questions": questions,
+        "has_questions_heading": q_at is not None,
+        "full": raw.strip(),
+    }
+
+
+def judgment_words(cut: Mapping[str, Any]) -> Dict[str, int]:
+    """How many words stand under each judgment heading. A size, not a score: nothing acts on it."""
+    return {kind: sum(1 for w in str(cut.get(kind) or "").split() if _has_words(w)) for kind in ("means", "approve")}
+
+
 def is_no_questions(text: str) -> bool:
-    lines = [ln for ln in str(text or "").splitlines() if ln.strip()]
-    return len(lines) == 1 and bool(_NO_QUESTIONS_RE.match(lines[0]))
+    """True when ``NO QUESTIONS`` is a whole line and nothing after it is numbered or holds ``?``.
+
+    One closing sentence, or bare ``body_change`` lines, does not turn it into questions.
+    A numbered line inside a judgment is not considered here: the caller cuts the judgment first."""
+    lines = str(text or "").splitlines()
+    idx = next((i for i, ln in enumerate(lines) if ln.strip() and _NO_QUESTIONS_RE.match(ln)), None)
+    if idx is None:
+        return False
+    # Anything before the line that is itself a question or a numbered item means this is not a
+    # no-questions review. A lone "My questions:" heading is already cut off by the caller.
+    before = [ln for ln in lines[:idx] if ln.strip()]
+    if any(_NUMBERED_LINE_RE.match(ln) or "?" in ln for ln in before):
+        return False
+    for ln in lines[idx + 1:]:
+        if not ln.strip():
+            continue
+        if _NUMBERED_LINE_RE.match(ln) or "?" in ln:
+            return False
+    return True
 
 
 # A data fence Orion copied into its reply: from its opening marker to its closing marker (any nonce).
@@ -1001,7 +1268,8 @@ def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> Tuple[str,
 
 
 def parse_roundup_reply(text: str, thread_ids: Sequence[str],
-                        answer_phase_ids: Sequence[str] = ()) -> List[ThreadAnswer]:
+                        answer_phase_ids: Sequence[str] = (),
+                        first_review_ids: Sequence[str] = ()) -> List[ThreadAnswer]:
     """Orion's reply as one answer per thread of the round.
 
     ``answer_phase_ids``: threads whose one question round is used. Whatever Orion wrote for one of
@@ -1028,7 +1296,11 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
 
     A section whose only words were one parsed ``body_change`` fence is ``NO QUESTIONS``, and the
     fence is kept. A section whose only words were a ``body_change`` fence that did not parse is
-    ``unparsed``: Hub does not post an empty comment, and it does not call that ``NO QUESTIONS``."""
+    ``unparsed``: Hub does not post an empty comment, and it does not call that ``NO QUESTIONS``.
+
+    ``first_review_ids``: threads whose first review of an unmerged pull request must carry the two
+    judgment headings. Hub cuts a judgment off every review that has one, before it looks for
+    ``NO QUESTIONS``. A numbered line inside the judgment is judgment."""
     wanted = {tid.lower(): tid for tid in thread_ids}
     whole = strip_echoed_data(str(text or ""), list(wanted)).strip()
     whole, normalized = _unwrap_whole_reply_block(whole, list(thread_ids))
@@ -1080,10 +1352,16 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
             section = body
             body, fence, fence_error = peel_body_change_fence_result(section)
             body = body.strip()
-            if is_no_questions(body) or (fence is not None and not _has_words(body)):
-                # Fence-only, with a fence that parsed: Orion asked nothing. Keep the fence.
-                answer = ThreadAnswer(thread_id=tid, text=NO_QUESTIONS, no_questions=True,
-                                       body_change_fence=fence, body_change_fence_error=fence_error)
+            cut = cut_review_section(body)
+            question_text = cut["questions"] if (cut["has_judgment"] or cut["has_questions_heading"]) else body
+            fence_only = fence is not None and not _has_words(question_text) and not cut["has_judgment"]
+            no_q = is_no_questions(question_text) or fence_only
+            if no_q:
+                extra = [ln for ln in body.splitlines() if ln.strip() and not _NO_QUESTIONS_RE.match(ln)]
+                stored = body if (cut["has_judgment"] or extra) else NO_QUESTIONS
+                answer = ThreadAnswer(thread_id=tid, text=stored, no_questions=True,
+                                       body_change_fence=fence, body_change_fence_error=fence_error,
+                                       has_judgment=cut["has_judgment"])
             elif not _has_words(body):
                 # A closed fence was cut and did not parse, and nothing else was said.
                 # Not NO QUESTIONS. Unparsed so Hub does not post an empty comment.
@@ -1091,7 +1369,13 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
                                        body_change_fence_error=fence_error)
             else:
                 answer = ThreadAnswer(thread_id=tid, text=body, body_change_fence=fence,
-                                       body_change_fence_error=fence_error)
+                                       body_change_fence_error=fence_error,
+                                       has_judgment=cut["has_judgment"])
+            if cut["has_judgment"]:
+                answer.judgment_words = judgment_words(cut)
+            if tid in set(first_review_ids) and not answer.unparsed and not cut["has_judgment"]:
+                answer.judgment_missing = True
+                answer.judgment_missing_what = ", ".join(cut["missing"]) or JUDGMENT_MEANS
         if tid in closing:
             answer.closing = True
             answer.no_questions = False
@@ -1112,14 +1396,86 @@ def comment_questions(text: str) -> str:
     return cleaned if _has_words(cleaned) else ""
 
 
-def pr_comment_body(*, thread_id: str, questions: str) -> str:
+def review_comment_heading(*, review_number: Optional[int], no_questions: bool, has_judgment: bool,
+                           judgment_missing: bool = False) -> str:
+    """The public comment heading, including the review number when Hub knows it."""
+    ending = " (session-thread round-up)"
+    if not review_number:
+        return (PR_NO_QUESTIONS_HEADING if no_questions else PR_COMMENT_HEADING)
+    label = review_label(review_number)
+    if judgment_missing:
+        return f"Orion's review {label}: judgment missing, only what Hub could read{ending}"
+    if has_judgment and review_number == 1:
+        if no_questions:
+            return f"Orion's review {label}: what this change means to them (no questions){ending}"
+        return f"Orion's review {label}: what this change means to them, and their questions{ending}"
+    if has_judgment:
+        tail = " (no questions)" if no_questions else ", and their questions"
+        return f"Orion's review {label}: what this change means to them{tail}{ending}"
+    if no_questions:
+        return f"Orion has no new questions {label}{ending}"
+    return f"Orion's review questions {label}{ending}"
+
+
+# Refusals about the words themselves. The rest are Hub's or GitHub's trouble (or the pull request had closed).
+_WORDS_REFUSED = ("mesh_edge_leak", "chat_words_not_removed")
+
+
+def unposted_first_review_note(turns: Sequence[Dict[str, Any]]) -> str:
+    """What the next prompt says when review 1/3 has no comment on the pull request, or ''. It names the cause, and
+    prints both headings each on its own line, so the judgment can be given again. Silent once a later review
+    with a judgment was posted (Orion, PR #5984 r2 Q1)."""
+    mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION and not (t.get("meta") or {}).get("requeued")]
+    first = next((t for t in mine if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == 1), None)
+    if first is None or first.get("pr_comment_url"):
+        return ""
+    if any((t.get("meta") or {}).get("has_judgment") and t.get("pr_comment_url") for t in mine):
+        return ""
+    receipt = (first.get("meta") or {}).get("public_receipt") or {}
+    why = str(receipt.get("not_posted") or receipt.get("maybe_posted") or "")
+    # A 1/3 accepted without its judgment has none to give again.
+    give = "give it again" if (first.get("meta") or {}).get("has_judgment") else "give it"
+    how = "may not have been posted" if receipt.get("maybe_posted") else "was not posted"
+    if not why:
+        why = "not recorded"
+        ask = f"Hub did not record the cause. If you want your judgment on that page, {give} under the same two headings:"
+    elif why.startswith(_WORDS_REFUSED):
+        ask = ("The check for private words stopped it. You may give your judgment in other words, under the "
+               "same two headings:")
+    elif why in (HEAD_MOVED, HEAD_UNKNOWN):
+        moved = ("The pull request changed after you wrote it." if why == HEAD_MOVED
+                 else "Hub could not tell whether the pull request changed after you wrote it.")
+        ask = f"{moved} If you want your judgment on that page, {give} for the code as it is now, under the same two headings:"
+    else:
+        ask = (f"Your words were not the reason. If you want your judgment on that page, {give} in this review, "
+               "under the same two headings. The same words are fine:")
+    return f"[Hub] Review 1/3 {how} on the pull request ({why}). {ask}\n{JUDGMENT_MEANS}\n...\n{JUDGMENT_APPROVE}\n..."
+
+
+def unposted_review_line(review_number: int, receipt: Optional[Mapping[str, Any]]) -> str:
+    """One line on the next posted comment when an earlier review was not posted."""
+    label = review_label(review_number)
+    receipt = receipt or {}
+    if receipt.get("maybe_posted"):
+        reason = str(receipt.get("maybe_posted") or "not recorded")
+        return f"Review {label} may not have been posted here ({reason}). It is on the session thread."
+    reason = str(receipt.get("not_posted") or "not recorded")
+    return f"Review {label} was not posted here ({reason}). It is on the session thread."
+
+
+def pr_comment_body(*, thread_id: str, questions: str, review_number: Optional[int] = None,
+                    has_judgment: bool = False, judgment_missing: bool = False,
+                    gap_lines: Sequence[str] = ()) -> str:
     """The comment Hub posts on the PR for Orion. ``@name`` is broken so it notifies nobody: the
     text is a model's, written after reading untrusted session text."""
     text = comment_questions(questions)
     text = _ISSUE_REF_RE.sub("#\u200b", _MENTION_RE.sub("@\u200b", text))
     text, _ = cap_text(text, PR_COMMENT_MAX_CHARS, what="comment")
+    heading = review_comment_heading(review_number=review_number, no_questions=False,
+                                     has_judgment=has_judgment, judgment_missing=judgment_missing)
+    gaps = "".join(f"{line}\n\n" for line in gap_lines if line)
     return (
-        f"### {PR_COMMENT_HEADING}\n\n{text}\n\n---\n"
+        f"### {heading}\n\n{gaps}{text}\n\n---\n"
         f"Orion read this pull request in the round-up of coding-session messages; Hub posted "
         f"this comment for them (session thread `{thread_id}`). To answer Orion, run "
         f"`python3 scripts/orion_session_thread.py reply --thread {thread_id} --body \"...\"` in the repo; "
@@ -1127,17 +1483,28 @@ def pr_comment_body(*, thread_id: str, questions: str) -> str:
     )
 
 
-def pr_no_questions_comment_body(*, thread_id: str, head_sha: Optional[str] = None) -> str:
+def pr_no_questions_comment_body(*, thread_id: str, head_sha: Optional[str] = None,
+                                 review_number: Optional[int] = None, judgment: str = "",
+                                 has_judgment: bool = False, judgment_missing: bool = False,
+                                 gap_lines: Sequence[str] = ()) -> str:
     """The comment Hub posts when Orion's parsed answer is no new questions.
 
     This read only. A later message on the thread can still be asked about, so the comment
     does not say the review is finished, and it does not ask for a reply. ``head_sha`` is the
     pull-request head this round's diff was cut at. When Hub did not record one, the comment
-    says so. A body-change fence is already peeled off before this text is built."""
+    says so. A body-change fence is already peeled off before this text is built.
+    A 1/3 judgment plus ``NO QUESTIONS`` is posted as the judgment, not as the bare line."""
     head = (f" Reviewed head `{head_sha}`." if head_sha
             else " Hub did not record a head commit for this read.")
+    heading = review_comment_heading(review_number=review_number, no_questions=True,
+                                     has_judgment=has_judgment, judgment_missing=judgment_missing)
+    extra = comment_questions(judgment) if judgment.strip() else ""
+    body = extra if extra and extra.strip() != NO_QUESTIONS else NO_QUESTIONS
+    body = _ISSUE_REF_RE.sub("#\u200b", _MENTION_RE.sub("@\u200b", body))
+    body, _ = cap_text(body, PR_COMMENT_MAX_CHARS, what="comment")
+    gaps = "".join(f"{line}\n\n" for line in gap_lines if line)
     return (
-        f"### {PR_NO_QUESTIONS_HEADING}\n\n{NO_QUESTIONS}\n\n---\n"
+        f"### {heading}\n\n{gaps}{body}\n\n---\n"
         f"Orion read this pull request in the round-up of coding-session messages; Hub posted "
         f"this comment for them (session thread `{thread_id}`). "
         f"Orion has no new questions on this read.{head}"

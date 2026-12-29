@@ -9,6 +9,20 @@ def _build_trace_metadata(res: PlanExecutionResult, *, req_extra: dict | None = 
     return build_cognition_trace_metadata(res, req_extra=req_extra or {}, ctx=ctx)
 
 
+def test_a_reply_the_model_did_not_finish_is_marked_on_the_trace() -> None:
+    """The step stays "success", so without the mark a scene the council threw away reads as a finished thought."""
+    def trace(finish_reason: str) -> dict:
+        block = {"content": '{"scene_summary": "a de', "raw": {"choices": [{"finish_reason": finish_reason}]}}
+        step = StepExecutionResult(status="success", verb_name="vision_council_interpret", step_name="s", order=0,
+                                   result={"LLMGatewayService": block}, latency_ms=1)
+        return _build_trace_metadata(PlanExecutionResult(
+            verb_name="vision_council_interpret", status="success", mode="brain", steps=[step], final_text=block["content"]))
+
+    cut, whole = trace("length"), trace("stop")
+    assert cut["status"] == "success" and cut["cut_short"] is True
+    assert whole["cut_short"] is False
+
+
 def test_metadata_includes_routing_and_presence_flags() -> None:
     res = PlanExecutionResult(
         verb_name="chat_general",

@@ -33,8 +33,9 @@ class Settings(BaseSettings):
     # Master switch. Off = the service heartbeats and answers /health but
     # consumes nothing; every kickoff sits unanswered on the request channel.
     enabled: bool = Field(True, alias="DURABLE_RUNS_ENABLED")
-    # On boot, every checkpointed thread whose graph still has a next node is
-    # picked back up. This is the whole point of the service.
+    # On boot, unfinished unadmitted runs on durable_runner_open_runs are picked
+    # back up. GPU-booked runs resume from durable_admission_runs. This is the
+    # whole point of the service.
     resume_on_boot: bool = Field(True, alias="DURABLE_RUNS_RESUME_ON_BOOT")
     # And again every N seconds, for runs whose last node attempt failed
     # (Hub was away mid-turn, the graph did not answer) -- a failed node
@@ -192,6 +193,9 @@ class Settings(BaseSettings):
     temporal_self_retention_days: int = Field(2, ge=1, le=30, alias="TEMPORAL_SELF_RETENTION_DAYS")
     # Orion's local day for the thread bucket; same key and default as cortex-exec and Hub.
     orion_situation_timezone: str = Field("America/Denver", alias="ORION_SITUATION_TIMEZONE")
+    # Prime can look (POST /prime/look-answer, app/camera_answers.py): false = the route answers 404 and nothing is stored. The same key is in
+    # orion-vision-council and orion-mind (turned on last).
+    prime_look_enabled: bool = Field(False, alias="PRIME_LOOK_ENABLED")
     # Off: arousal reads `unknown` (reason "disabled"), which every future reader treats as
     # "arousal unavailable" -> its pre-arousal behaviour.
     regulation_arousal_enabled: bool = Field(True, alias="ORION_REGULATION_AROUSAL_ENABLED")
@@ -254,6 +258,10 @@ class Settings(BaseSettings):
     # visit labels the office company arc with who probably was there and what they did. Off: the
     # source is not read and the arc keeps its old label (a confirmed identity only).
     temporal_self_office_sessions_enabled: bool = Field(True, alias="TEMPORAL_SELF_OFFICE_SESSIONS_ENABLED")
+    # Missing chronology arcs (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md, PR 2):
+    # fold review/roam/carry arcs and Expecting's expectation_result into Temporal Self.
+    # false -> stop folding those 3 arc kinds and expectation_result immediately (embodied_roam/action fall back to context).
+    temporal_self_expanded_arcs_enabled: bool = Field(True, alias="TEMPORAL_SELF_EXPANDED_ARCS_ENABLED")
     # Orion's now (docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, Part A patch 1):
     # GET /temporal-self/now (the few most salient experiences of other organs since a reader last
     # looked; every read is stored in experience_shown) and POST /temporal-self/now/use (a reader's
@@ -261,8 +269,8 @@ class Settings(BaseSettings):
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
     # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
-    # Held at 24 while the "Who am I now?" trial runs (issue #5679), because curiosity's now is in that prompt;
-    # raise to 32 after it (issue #5637). The attention winner test, the other reason, closed on 2026-12-24.
+    # 32 since Feeling Patch 2 (issue #5637). It was held at 24 for the attention winner test, closed on 2026-12-24, and for the
+    # "Who am I now?" sitting (issue #5679), which no longer shows curiosity's now (evolving-self spec, Rev 11).
     temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.
@@ -444,6 +452,10 @@ class Settings(BaseSettings):
     # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
     # and Prime's agenda gets no thread from it. The stored rows stay.
     understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # Living memory, build 1 (app/living_memory_loop.py): each finished chat reply is read once for which of its offered
+    # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
+    living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")
+    living_memory_lookback_days: float = Field(28.0, gt=0.0, le=60.0, alias="LIVING_MEMORY_LOOKBACK_DAYS")
     # Step 9b (orion/understanding/self_context.py): the picture's model is also shown Orion's own words about who they are, what
     # they want and who Juniper is to them. Context only: nothing can cite them, and a claim that copies them is refused. Off until
     # Juniper and Orion have accepted the first "Who am I now?" story, because the older answers are audits. false + restart undoes it.
@@ -471,6 +483,12 @@ class Settings(BaseSettings):
     # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it
     # from the shadow's own figures (GET /understanding/health, refused_without_carried_by_reason) before the switch goes on.
     understanding_refused_share_max: float = Field(0.5, ge=0.0, le=1.0, alias="UNDERSTANDING_REFUSED_SHARE_MAX")
+    # Join 5, step 9d (app/prime_self.py). On: Prime may start each thought from Orion's own words (self:definition story +
+    # self:showing:prime), held back from a random share so Prime's choices can be compared. orion-mind has the same switch:
+    # both must be on. Wait for the step 9c rerun and Juniper's yes before turning on. Does nothing while an attention test is open.
+    prime_reads_self_enabled: bool = Field(False, alias="PRIME_READS_SELF_ENABLED")
+    # The share of Prime's thoughts Orion's own words are held back from (blind table prime_self_arm).
+    prime_self_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="PRIME_SELF_HOLDBACK_FRACTION")
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")
@@ -478,6 +496,15 @@ class Settings(BaseSettings):
     # the market and the database pool. Kill: false + restart. A new test id, in config/attention_win_test.json, starts a new test.
     attention_win_offers_enabled: bool = Field(True, alias="ATTENTION_WIN_OFFERS_ENABLED")
     attention_win_offers_tick_sec: float = Field(60.0, ge=10.0, le=600.0, alias="ATTENTION_WIN_OFFERS_TICK_SEC")
+    # Offer Prime a want Orion holds when something new touches it or its plan comes due (app/want_life.py; design
+    # 2026-12-24-life-of-a-want). Needs the market. false + restart: no offers; touches and Orion's own words are still kept.
+    want_offers_enabled: bool = Field(True, alias="ORION_WANT_OFFERS_ENABLED")
+    # Start the next turn of a pursuit when a choice Orion stored is due (app/pursuit_turns.py; design 2026-12-25-orion-pursuit). Needs durable
+    # admission. false + restart: no turn starts by itself, one that has not begun is cancelled, and every trail and choice stays.
+    pursuit_enabled: bool = Field(True, alias="ORION_PURSUIT_ENABLED")
+    # A need that rises offers Prime a held want Orion named for it, or itself as an open need (orion/wants/needs.py; design
+    # 2026-12-25-need-reaches-want). Needs ORION_WANT_OFFERS_ENABLED; orion-mind has the same setting. false: nothing read, offered or stored.
+    need_reach_enabled: bool = Field(False, alias="ORION_NEED_REACH_ENABLED")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted
@@ -637,6 +664,11 @@ class Settings(BaseSettings):
     # The reminiscence ledger's directory inside this container: the same /mnt/orion-fcc/self bind mount the
     # field-notes poller uses (docker-compose.yml mounts PR_FIELD_NOTES_SELF_HOST at PR_FIELD_NOTES_LEDGER_DIR).
     reminiscence_ledger_dir: str = Field("/mnt/orion-fcc/self", alias="REMINISCENCE_LEDGER_DIR")
+    # Scheduled structure-only body lens cache for Hub (PR #5952): writes atlas_latest.json here,
+    # never under self/. Hub mounts /mnt/orion-fcc read-only and reads only this cache file.
+    body_lens_cache_enabled: bool = Field(True, alias="BODY_LENS_CACHE_ENABLED")
+    body_lens_cache_dir: str = Field("/mnt/orion-fcc/body_lens", alias="BODY_LENS_CACHE_DIR")
+    body_lens_cache_refresh_sec: float = Field(21600.0, ge=300.0, alias="BODY_LENS_CACHE_REFRESH_SEC")
     # The full-history clone `dig reminisce` reads (orion/dig ORION_DIG_REPO), mounted read-only. The tick
     # counts main's commits per week in it, so a run of weeks with no commit is joined onto the next week
     # that has one (the dig's rule, orion/body_atlas/reminiscence.py pick_period). Unreadable -> no run that
@@ -727,8 +759,13 @@ class Settings(BaseSettings):
     # rows in temporal_self_event. Live joins to Attention/Understanding/Prime remain OFF until Patch 2.
     # false -> node skipped, GET /feeling/state answers 503, no Redis cache writes, no transition rows.
     feeling_shadow_enabled: bool = Field(True, alias="FEELING_SHADOW_ENABLED")
+    # Feeling Patch 2: publish budgeted feeling news for Attention, and let Understanding cite feeling_transition.
+    # Rollback: false + restart. Ship on.
+    feeling_attention_enabled: bool = Field(True, alias="FEELING_ATTENTION_ENABLED")
+    feeling_understanding_enabled: bool = Field(True, alias="FEELING_UNDERSTANDING_ENABLED")
     feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
-    feeling_news_min_gap_sec: float = Field(1800.0, ge=0.0, alias="FEELING_NEWS_MIN_GAP_SEC")
+    # Never under two orienting windows (600 s): "already fired" after a restart and the win lookup both rest on it.
+    feeling_news_min_gap_sec: float = Field(1800.0, ge=600.0, alias="FEELING_NEWS_MIN_GAP_SEC")
     feeling_news_max_per_day: int = Field(8, ge=1, le=48, alias="FEELING_NEWS_MAX_PER_DAY")
     feeling_news_reserved_for_news: int = Field(2, ge=0, le=24, alias="FEELING_NEWS_RESERVED_FOR_NEWS")
     feeling_news_salient_valence: float = Field(0.30, gt=0.12, le=1.0, alias="FEELING_NEWS_SALIENT_VALENCE")

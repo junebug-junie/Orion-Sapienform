@@ -1,4 +1,5 @@
-"""Request defaults for the shared GPU3 llama.cpp worker."""
+"""Request defaults for the fast and metacog work classes, on whichever engine the pool places them: a call that does not
+say whether to think gets thinking off, or a model that thinks by default spends its small cap on it."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ def with_thinking_off_default(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def with_gpu3_route_defaults(payload: dict[str, Any], work_class: str) -> dict[str, Any]:
-    """Preserve caller choices while separating fast and metacog policy on one worker."""
+    """Preserve caller choices while separating fast and metacog policy."""
     if work_class not in GPU3_WORK_CLASSES:
         return dict(payload)
     result = with_thinking_off_default(payload)

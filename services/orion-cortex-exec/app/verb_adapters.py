@@ -1201,6 +1201,29 @@ class CommissionLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
+@verb("skills.perception.prime_look.v1")
+class PrimeLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks a camera one question. All the logic is in orion/prime/look_verb.py: the origin check (orion-mind's Prime
+    loop only), the one argument, one HTTP call to orion-vision-council, which has the pictures and asks the model."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.prime import look_verb
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(look_verb.forward, args=_skill_args(payload), origin=origin,
+                                         council_url=str(settings.prime_look_council_url))
+        look_id = (result["look"] or {}).get("look_id")
+        logger.info("prime_look look=%s status=%s reason=%s", look_id, result["status"], result["reason"])
+        metadata = {"skill_name": look_verb.SKILL, "skill_result": result}
+        if result["status"] in ("answered", "cannot_tell"):
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
 @verb("skills.exploration.commission_work.v1")
 class CommissionWorkVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     """A thought of Prime asks for an investigation or a review. All the logic is in orion/exploration/commission_work.py: the origin check
@@ -1222,6 +1245,31 @@ class CommissionWorkVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
             return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
         return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
                                error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.pursuit.v1")
+class PursuitVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion opens a pursuit, says what is next, or picks one up; Juniper stops one. All the logic is in orion/pursuit/verb.py: the origin check,
+    the one argument, one HTTP call to orion-durable-runs. ok is True only when the choice was stored."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.pursuit import verb as pursuit_verb
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(
+            pursuit_verb.forward, args=_skill_args(payload), origin=origin, runs_url=str(settings.commission_work_runs_url),
+            timeout_sec=float(settings.commission_work_timeout_sec))
+        # The reason and the words are Orion's or Juniper's: they stay in the result, not in this log line.
+        logger.info("pursuit_verb corr_id=%s status=%s pursuit=%s", ctx.meta.get("correlation_id"), result["status"],
+                    (result["answer"] or {}).get("pursuit_id"))
+        metadata = {"skill_name": result["skill_name"], "skill_result": result}
+        if result["status"] == pursuit_verb.STORED:
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status="unknown" if result["status"] == pursuit_verb.UNKNOWN else "refused", final_text=result["summary"],
+                               metadata=metadata, error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
 @verb("skills.integration.measure.v1")

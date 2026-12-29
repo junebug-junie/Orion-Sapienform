@@ -14,10 +14,11 @@ tested form of Patch 0's measurement (``scripts/analysis/reverie_patch0_measure.
   worker (not this pure gate): when focus-kind ``waiting_count`` is at or above ``max_waiting``, only
   focus-bound seeds pause (``backlog_waiting``); pool-bound kinds (body_change, contradiction) still
   mint. The waiting re-offer path still runs first and does not call the model.
-* **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (open thread with Juniper), body change
+* **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (Juniper's last turn), body change
   (sandbox commits touching orion/ or services/, SHA + paths only), contradiction (self-definition
   beside the track record) (Patch 2). A ref a reverie used in the last
-  ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent.
+  ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent, including a code-refused row. A lane refusal
+  writes no row, so it does not spend the ref.
 * **Picker.** Least recently used kind first; the first kind with material wins; none -> no reverie. The dice
   (app/reverie_dice.py) are not in this rotation: they have one daily turn of their own, for 14 days.
 """
@@ -32,6 +33,19 @@ from typing import Any, Collection, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.reverie.questions import WORD as _WORD, is_near_duplicate
+from orion.reverie.seed_selection import (
+    LOST_BET_MIN_GAP,
+    LOST_BET_MIN_N,
+    LOST_BET_SQL,
+    LOST_BET_WINDOW_DAYS,
+    REHEARSE_LAST_TURN_SQL,
+    CalibrationBin,
+    LivedDoc,
+    calibration_bins,
+    centered_cosine_ranks,
+    pick_anchor,
+    pick_far_partner,
+)
 from orion.schemas.agenda import THREAD_REF, AgendaThreadV1, PrimeAgendaV1
 from orion.schemas.reverie import (
     MAX_REVERIE_SEED_MATERIAL_CHARS,
@@ -249,64 +263,7 @@ def absence_seeds(rows: Iterable[Mapping[str, Any]], *, tz_name: str, spent_refs
 
 
 # --- lost bet --------------------------------------------------------------------------------------
-
-LOST_BET_MIN_N = 20
-LOST_BET_MIN_GAP = 0.15
-LOST_BET_WINDOW_DAYS = 7
-
-# One row per faculty (the bet template) x stated-p bin of tenths, over the settled bets of the window.
-LOST_BET_SQL = f"""
-SELECT faculty, least(9, floor(stated_p * 10))::int AS bin, count(*) AS n, avg(stated_p) AS mean_p,
-  avg((status = 'happened')::int) AS rate
-FROM prediction_turn_self_bet
-WHERE status IN ('happened', 'not_happened') AND stated_p IS NOT NULL
-  AND settled_at > now() - interval '{LOST_BET_WINDOW_DAYS} days'
-  -- A curiosity finding bet (swing A) is a bet on the world, not "a turn will show X": its own seed words later.
-  AND faculty <> 'curiosity.finding'
-GROUP BY 1, 2
-"""
-
-
-@dataclass(frozen=True)
-class CalibrationBin:
-    faculty: str
-    bin: int
-    n: int
-    mean_p: float
-    rate: float
-
-    @property
-    def gap(self) -> float:
-        return self.rate - self.mean_p
-
-    @property
-    def se(self) -> float:
-        p = self.mean_p
-        return math.sqrt(max(p * (1.0 - p), 1e-6) / max(self.n, 1))
-
-    @property
-    def is_gap(self) -> bool:
-        """n >= 20, |gap| >= 0.15 AND beyond 2 binomial standard errors (not one bad roll, not noise)."""
-        return self.n >= LOST_BET_MIN_N and abs(self.gap) >= LOST_BET_MIN_GAP and abs(self.gap) >= 2 * self.se
-
-    @property
-    def span(self) -> str:
-        return f"{self.bin / 10:.1f}-{(self.bin + 1) / 10:.1f}"
-
-    def line(self) -> str:
-        return (f"stated {self.span} (on average {self.mean_p:.2f}): it happened {self.rate:.0%} of the time, "
-                f"n={self.n}")
-
-
-def calibration_bins(rows: Iterable[Mapping[str, Any]]) -> list[CalibrationBin]:
-    out = []
-    for r in rows:
-        try:
-            out.append(CalibrationBin(str(r["faculty"]), int(r["bin"]), int(r["n"]), float(r["mean_p"]),
-                                      float(r["rate"])))
-        except (KeyError, TypeError, ValueError):
-            continue
-    return out
+# CalibrationBin, calibration_bins, and LOST_BET_* live in orion.reverie.seed_selection (shared with Hub wonder).
 
 
 def lost_bet_seeds(rows: Iterable[Mapping[str, Any]], *, spent_refs: set[str]) -> list[ReverieSeedV1]:
@@ -337,60 +294,7 @@ def lost_bet_seeds(rows: Iterable[Mapping[str, Any]], *, spent_refs: set[str]) -
 
 
 # --- far memory ------------------------------------------------------------------------------------
-
-# Every servable lived-memory record is read through orion.memory.lived_memory.fetch_live_records (the
-# same serving gate orion-recall applies: superseded, rejected, expired or removed records are never
-# served). The Chroma vectors are only an index: a vector whose doc is not in that live set is dropped
-# BEFORE ranking, so a superseded memory can never be ranked, let alone served.
-
-
-def _unit(v: Sequence[float]) -> list[float]:
-    n = math.sqrt(sum(x * x for x in v)) or 1.0
-    return [x / n for x in v]
-
-
-def centered_cosine_ranks(anchor_id: str, vectors: Mapping[str, Sequence[float]]) -> list[tuple[str, float]]:
-    """Every other doc by centered cosine to the anchor, nearest first (rank 1 = index 0).
-
-    Raw cosine in this index is squeezed together (Patch 0: nearest 0.78, a typical doc 0.54); subtracting
-    the collection mean spreads it (nearest 0.52, typical -0.01), so a band of ranks means something."""
-    ids = sorted(vectors)
-    if anchor_id not in vectors or len(ids) < 2:
-        return []
-    units = {i: _unit(vectors[i]) for i in ids}
-    dim = len(units[ids[0]])
-    mean = [sum(units[i][d] for i in ids) / len(ids) for d in range(dim)]
-    centered = {i: _unit([units[i][d] - mean[d] for d in range(dim)]) for i in ids}
-    a = centered[anchor_id]
-    scored = [(i, sum(x * y for x, y in zip(a, centered[i]))) for i in ids if i != anchor_id]
-    scored.sort(key=lambda s: (-s[1], s[0]))
-    return scored
-
-
-@dataclass(frozen=True)
-class LivedDoc:
-    doc_id: str
-    text: str
-    occurred_at: datetime | None
-    created_at: datetime | None
-
-
-def pick_anchor(docs: Mapping[str, LivedDoc], with_vectors: set[str], skip: Collection[str] = ()) -> LivedDoc | None:
-    """The newest live memory that has a vector: what Orion most recently kept is "now" for this seed.
-    Orion's own first-person memories (``episode_memory``) come first; a stance or person fact (Juniper's
-    words) anchors only when no episode memory has a vector. (Smoke 2026-11-24: the newest record overall
-    was a one-line person fact, a poor "now".)
-
-    Spec deviation (documented): the spec's anchor is "the most salient item in the now". The now's items
-    are temporal-self events, not lived memories, and have no vector in this index; embedding one would
-    put a vector-host call on every reverie. The newest kept memory is the simplest honest stand-in."""
-    pool = [d for d in docs.values() if d.doc_id in with_vectors and d.doc_id not in skip]
-    own = [d for d in pool if d.doc_id.startswith("episode_memory:")]
-    pool = own or pool
-    if not pool:
-        return None
-    floor = datetime.min.replace(tzinfo=timezone.utc)
-    return max(pool, key=lambda d: (d.created_at or d.occurred_at or floor, d.doc_id))
+# centered_cosine_ranks, LivedDoc, pick_anchor, and pick_far_partner live in orion.reverie.seed_selection.
 
 
 def far_memory_seed(
@@ -404,89 +308,52 @@ def far_memory_seed(
     """Anchor = newest live memory not in ``rested_anchors`` (used as the newest one in the last
     FAR_MEMORY_ANCHOR_REST_DAYS; before 2026-12-25 one memory anchored 10 reveries); partner = from
     centered-cosine ranks ``band`` (inclusive, rank 1 = nearest), among LIVE docs only, not spent; the oldest such memory wins (far in time, near in theme)."""
-    live_vectors = {k: v for k, v in vectors.items() if k in docs}
-    anchor = pick_anchor(docs, set(live_vectors), rested_anchors)
-    if anchor is None:
+    picked = pick_far_partner(docs, vectors, band=band, spent_refs=spent_refs, rested_anchors=rested_anchors)
+    if picked is None:
         return None
-    ranked = centered_cosine_ranks(anchor.doc_id, live_vectors)
-    lo, hi = band
-    floor = datetime.max.replace(tzinfo=timezone.utc)
-    window = [(rank, doc_id, sim) for rank, (doc_id, sim) in enumerate(ranked, start=1) if lo <= rank <= hi]
-    window = [w for w in window if w[1] not in spent_refs]
-    if not window:
-        return None
-    rank, partner_id, sim = min(window, key=lambda w: (docs[w[1]].occurred_at or floor, w[0]))
-    partner = docs[partner_id]
+    anchor, partner, rank, sim = picked
 
     def when(d: LivedDoc) -> str:
         return d.occurred_at.date().isoformat() if d.occurred_at else "undated"
 
     material = (
         f"A memory I kept most recently ({when(anchor)}, {anchor.doc_id}): {_clip(anchor.text, 900)}\n"
-        f"An older memory ({when(partner)}, {partner_id}), related to it but not the same "
+        f"An older memory ({when(partner)}, {partner.doc_id}), related to it but not the same "
         f"(rank {rank} by meaning, centered similarity {sim:.2f}): {_clip(partner.text, 900)}"
     )
-    return _seed("far_memory", material, [anchor.doc_id, partner_id], f"far_memory:{anchor.doc_id}:{partner_id}")
+    return _seed("far_memory", material, [anchor.doc_id, partner.doc_id], f"far_memory:{anchor.doc_id}:{partner.doc_id}")
 
 
 # --- rehearse (Patch 2) ----------------------------------------------------------------------------
-# Open thread with Juniper in a quiet stretch (she has already been away for the idle gate). NOT arrival
-# timing: Patch 0 found hour-of-week prediction is chance. Material = open promises + last Juniper turn.
-
-from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE  # noqa: E402 -- after stdlib imports above
-
-REHEARSE_LAST_TURN_SQL = f"""
-SELECT correlation_id, created_at, left(btrim(prompt), 500) AS prompt
-FROM chat_history_log
-WHERE {JUNIPER_TURN_PREDICATE}
-ORDER BY created_at DESC
-LIMIT 1
-"""
+# REHEARSE_LAST_TURN_SQL lives in orion.reverie.seed_selection.
 
 
 def rehearse_seeds(
-    promises: Iterable[Mapping[str, Any]],
     last_turn: Mapping[str, Any] | None,
     *,
     spent_refs: set[str],
 ) -> list[ReverieSeedV1]:
-    """One seed for the open thread with Juniper: open promises and/or her last turn's topic.
+    """One seed from Juniper's last turn. Open promises are not material here (issue #4598).
 
-    ``promises`` rows are already resolved (``act_id``, ``quote``) by the live reader via
-    ``fetch_promise_view`` — this builder does not join the ledger. Skips when both sides are empty
-    or every ref is spent. Quiet stretch already means she has been away; this is rehearsal for the
-    next talk, not a prediction of when she arrives.
+    Skips when there is no last turn, or its ref is spent. Quiet stretch already means she has
+    been away; this is rehearsal for the next talk, not a prediction of when she arrives.
     """
-    refs: list[str] = []
-    lines: list[str] = []
-    for p in promises:
-        act_id = str(p.get("act_id") or p.get("id") or "").strip()
-        quote = " ".join(str(p.get("quote") or "").split())
-        if not act_id or not quote:
-            continue
-        ref = f"promise:{act_id}"
-        if ref in spent_refs:
-            continue
-        refs.append(ref)
-        lines.append(f'Open promise I have not kept yet ([act:{act_id}]): "{_clip(quote, 240)}"')
     turn = last_turn or {}
     corr = str(turn.get("correlation_id") or "").strip()
     prompt = " ".join(str(turn.get("prompt") or "").split())
-    if corr and prompt:
-        ref = f"chat_turn:{corr}"
-        if ref not in spent_refs:
-            refs.append(ref)
-            when = turn.get("created_at")
-            when_s = when.isoformat() if isinstance(when, datetime) else "recently"
-            lines.append(f"Juniper's last turn ({when_s}): {_clip(prompt, 400)}")
-    if not refs or not lines:
+    if not corr or not prompt:
         return []
+    ref = f"chat_turn:{corr}"
+    if ref in spent_refs:
+        return []
+    when = turn.get("created_at")
+    when_s = when.isoformat() if isinstance(when, datetime) else "recently"
     material = (
-        "We left a thread open. Quiet stretch: she has been away. What should I find out before we talk "
-        "again?\n" + "\n".join(lines)
+        "Juniper's last turn is below. Quiet stretch: she has been away. What should I find out "
+        "before we talk again?\n"
+        f"Juniper's last turn ({when_s}): {_clip(prompt, 400)}"
     )
-    thread_key = f"rehearse:{refs[0]}"
-    return [_seed("rehearse", material, refs[:MAX_REVERIE_SEED_REFS], thread_key)]
+    return [_seed("rehearse", material, [ref], f"rehearse:{ref}")]
 
 
 # --- body change (Patch 2) -------------------------------------------------------------------------

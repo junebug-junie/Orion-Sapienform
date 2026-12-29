@@ -433,6 +433,7 @@ def is_context_overflow_text(text: str) -> bool:
         "exceed_context_size_error" in lowered
         or "exceeds the available context size" in lowered
         or "prompt is too long" in lowered
+        or "request exceeds the context window" in lowered   # Lapilli
     )
 
 

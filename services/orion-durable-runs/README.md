@@ -27,9 +27,21 @@ Hub tick (scheduling, material, worldview, prompt)
 
 - A thread is unfinished when the compiled graph's state snapshot still has a
   `next` node, or a step whose results are saved while the checkpoint after it is not
-  (`pending_node` in `app/runner.py`, issue #5801). That step is not run again. On boot and every `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner re-invokes
-  every such thread with `None` input; LangGraph continues from the next node with
-  every earlier node's result intact.
+  (`pending_node` in `app/runner.py`, issue #5801). That step is not run again.
+  Unadmitted unfinished ids live in `durable_runner_open_runs` (`terminal IS NULL`).
+  GPU-booked unfinished ids live in `durable_admission_runs`. On boot and every
+  `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner opens those ids only and re-invokes
+  each with `None` input; LangGraph continues from the next node with every earlier
+  node's result intact. Boot does not list `public.checkpoints` (issue #5903).
+  Boot refuses to start when that table is missing or its login cannot write it, and logs
+  `durable_runs_open_run_list store=PostgresOpenRunStore`.
+- One driver per run id in the process: a start and a pickup both claim the id first (`DurableRunner._claimed`),
+  so a request that lands while boot resumes the same run does not drive it a second time.
+- A run whose saved state cannot be read, or that cannot be put on the list, is refused: nothing runs, and a
+  `failed` state event says `run_state_not_read` or `open_run_not_recorded`. A finished run whose row cannot be marked stays listed (`durable_run_end_not_recorded`);
+  the next sweep reads the end from its checkpoint and marks it, without running a step or reporting it again.
+- A listed run that was killed before its first save has no brief to run from: one `abandoned` event with
+  `never_saved`, and the row ends. Asking for the same id again lists it again.
 - `harness_turn` is the one node whose *work* is not resumable: Hub runs an FCC
   subprocess. A restart mid-turn re-issues the turn (same `run_id`, `attempt+1`).
   Resume saves the daily-cap slot, the continuation, and everything after the turn --
@@ -48,22 +60,20 @@ checkpoint (`alist(None)`): the listing read 53.8k checkpoints in
 hashes every blob the thread ever wrote (5,321 rows to return 10). While it ran, temporal_self's
 own checkpoint read waited on that lock.
 
-Since issue #5219 the sweep (every `DURABLE_RUNS_RESUME_SWEEP_SEC`) lists only each thread's newest
-checkpoint id in SQL, and reads a checkpoint only when that id moved since the last sweep. The full listing
-froze the whole service for about 19 s each time.
+Since issue #5219 the sweep stopped listing every checkpoint of every thread. Since issue #5903 it does
+not list checkpoint threads at all: it reads `durable_runner_open_runs` where `terminal IS NULL` and
+opens those run ids. GPU-booked unfinished work is `durable_admission_runs`, not this list.
 
-After a deploy, read two `durable_run_sweep_window` lines: `took_s` (90 to 144 before issue #5219), `list_ms` (the
-id query on the live table), `threads`, and `moved` (checkpoints read). `moved` stays above 0 while `temporal_self`
-writes; at 0 for an hour the sweep's memory is wrong. To see the query's plan, run `EXPLAIN (ANALYZE, BUFFERS)` on
-`NEWEST_CHECKPOINTS_SQL` as a role that may read `checkpoints` (`orion_durable_runs`; `orion_readonly` may not).
-`GET /runs/unfinished` lists only what this sweep drives, not admitted runs, and answers 503 when it cannot say.
+After a deploy, read two `durable_run_sweep_window` lines: `took_s`, `list_ms` (the open-run list query),
+`listed`, and `unfinished`. The number of kept checkpoint threads is not on that line any more: read `threads=` on the
+hourly `checkpoint_prune` line, or `checkpoint_prune.last.totals.threads` on `/health`. No alarm watches it: the sweep no longer reads those threads, so growth costs disk and the prune pass, not boot. `GET /runs/unfinished` lists only what this sweep drives, not admitted runs,
+and answers 503 when it cannot say.
 
 `app/checkpoint_prune.py` keeps, per `(thread_id, checkpoint_ns)`: the newest checkpoint, its
 pending writes, and the blob each channel's newest version points at. It deletes older checkpoints,
 their writes, and superseded channel versions. Nothing at or above the newest is touched, so a
 writer racing it is safe. Durable-runs never reads history (no `aget_state_history`).
-The sweep reads by `checkpoint_id`, but only the newest id it has just listed; if that row is gone, the
-thread moved and the next sweep reads its new one.
+Resume opens a checkpoint by run id. It does not list newest ids across `public.checkpoints`.
 
 - In-service: `DURABLE_RUNS_CHECKPOINT_PRUNE_MODE` = `off` | `dry_run` (shipped) | `apply`, every
   `DURABLE_RUNS_CHECKPOINT_PRUNE_INTERVAL_SEC` (3600), first pass 5 min after boot, on its own
@@ -72,8 +82,9 @@ thread moved and the next sweep reads its new one.
 - By hand: `docker exec orion-athena-durable-runs python /app/scripts/prune_checkpoints.py`
   (dry run; `--apply` deletes; `--thread-prefix temporal_self:` limits it; `--json`).
 - Only the `public` checkpoint tables (durable-runs). The GPU pool's `gpu_pool` schema is not covered.
-- It never deletes whole threads: a finished run keeps one checkpoint, so the sweep still grows with
-  the number of threads (follow-up: drop terminal threads older than `DURABLE_RUNS_MAX_AGE_HOURS`).
+- It never deletes whole threads: a finished run keeps one checkpoint. The resume sweep no longer
+  grows with that count, because it reads the open-run list. Dropping finished threads still needs
+  a separate yes.
 - Repo-wide readers of older history: `orion/memory/referents/backfill.py` (now falls back to the
   newest checkpoint's `answer_text`). A `DeltaChannel` (`add_messages`) in any durable-runs graph
   would be truncated; `tests/test_checkpoint_prune.py` fails if one appears.
@@ -202,7 +213,7 @@ contracts `orion/schemas/memory_episode.py`, spec `docs/superpowers/specs/2026-0
 - **Nothing live reads these tables.** The daily old-vs-new report (orion-memory-consolidation) does.
 - **Env:** `MEMORY_EPISODE_WRITER_ENABLED` (kill switch), `CHANNEL_MEMORY_EPISODE_CLOSED`,
   `MEMORY_EPISODE_DISTILL_ROUTE`, `MEMORY_EPISODE_DISTILL_TIMEOUT_SEC` (<= 900), `MEMORY_EPISODE_DISTILL_MAX_TOKENS` (8192; an answer cut
-  there fails as `distill_truncated_at_max_tokens`, not as invalid JSON),
+  there fails as `distill_truncated_at_max_tokens`, or `answer_cut_at_max_tokens` when the gateway refuses it, not as invalid JSON),
   `MEMORY_EPISODE_DISTILL_DEADLINE_HOURS` (< 24), `CHANNEL_LLM_INTAKE`.
 - **Deploy order:** apply `manual_migration_episode_memory_v1.sql`; deploy orion-sql-writer (parses
   `DurableRunStateV1` with the new workflow), orion-llm-gateway and orion-gpu-pool (they read the new
@@ -561,6 +572,7 @@ Available time is when the mirror row turned written (`updated_at`), because a r
 One main loop answers `/health`, bids and run control, so a job that computes on it, or that makes Python stop every
 thread, freezes all of them.
 
+- **Body lens cache** (`BodyLensCacheTicker` in `app/body_voyage.py`): refreshes `$BODY_LENS_CACHE_DIR/atlas_latest.json` (structure-only carried atlas + as-of snapshot ids, organ names stripped) on a schedule so Hub's Inner Sky Body tab reads only the cache file and never stalls on a live rebuild. A failed atlas writes an `unread` receipt that keeps the last good body, never an empty one, and is tried again after 30 minutes. Proof that it ran: the log line `body_lens_cache_tick status=... as_of=... history=...`, and one line per publish in `$BODY_LENS_CACHE_DIR/publishes.jsonl`.
 - **Body map** (`GET /body-map-preview/<pr>` and the review-brief writer): `orion/dig/body_map.py` rebuilds the live
   atlas in a spawned child process, about 75-120 s and up to 2 GB, then the child exits. One rebuild at a time; later
   callers wait for it and get the same answer, on threads of their own (`app/body_map_pool.py`: four for Hub, four for briefs), so a backlog of
@@ -816,6 +828,9 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   "What I did about concerns I took on". With no rows the prompt is unchanged. A read that fails does not cost the day its
   letter: the rows wait for the next one, and `letter_inputs_unread` in the finish detail says so. `letter_inputs_cited`
   there counts the replies the letter cites as `[intention:<id>]`. It is reported, not enforced.
+- What Orion went after on purpose that day (`orion/orion_day/pursuit_day.py`, read by Hub) is a section of the record. When some of its
+  words may follow outside content, `write_letter` first writes that turn into `orion_pursuit_trail_read`, so the mark travels to what the
+  turn opens. A write that fails logs `orion_day_pursuit_mark_not_kept` and costs no letter.
 - The hold asks for `requirements.minimum_context_tokens` = record + frame + harness prefix + the
   letter's completion + 10,000 for Orion's own replies, so a heavy day is never placed on the 65,536-token chat card.
 - The hold is released as soon as the letter is checkpointed.
@@ -838,7 +853,7 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   durable-runs: nothing calls the retired verbs). An in-flight run checkpointed at the old
   `write_note` / `write_carry_forward` nodes cannot resume on this graph: check first that no letter is running. `GET /runs/unfinished`
   never lists a letter (it is an admitted run); this does, and `orion_readonly` may run it: `SELECT run_id FROM
-  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`. After a try that came back cut, the next one asks for 1500 to 3000 words instead of 3000 to 5000 (`was_cut`). The finish event's `note_reviews` has how many reviewed pull requests were in the record when the turn started (`shown`) and how many the letter names by `[pr:]` or `[rb:]` (`cited`: a passing mention counts, the threads list does not). `cited: 0` does not say why: the writer may have skipped them, or the CLI may have summarised the record away first. Only the governor's log tells those apart (`fcc_context_compacted corr=<turn_correlation_id>`; its `budget_chars` is the whole context at 4 characters a token, not the record's length).
+  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`. After a try that came back cut, the next one asks for 1500 to 3000 words instead of 3000 to 5000 (`was_cut`). The finish event's `note_reviews` has how many reviewed pull requests were in the record when the turn started (`shown`) and how many the letter names by `[pr:]`, `[rb:]` or `#number` (`cited`: mentioned at least once, which is not the same as told; the threads list does not count, and neither does "PR 5914" without the `#`). `cited` below `shown`, zero or not, does not say why: the writer may have skipped them, or the CLI may have summarised the record away first. Only the governor's log tells those apart (`fcc_context_compacted corr=<turn_correlation_id>`; its `budget_chars` is the whole context at 4 characters a token, not the record's length).
 
 `DurableRunner` can drive more than one compiled graph, keyed by
 `DurableRunRequestV1.workflow`. Today only `"curiosity.investigate"` is registered --
@@ -1181,7 +1196,7 @@ Orion's running situation, per the spec `docs/superpowers/specs/2026-10-07-situa
   - **`waiting_on`:** open follow-ups.
   - **Priming:** memories that share a cue referent, ranked by strength decayed over their half-life.
 - **Output:** on a changed revision, Redis `orion:situation:latest` and bus `orion:situation:state` (`SituationStateV1`). A step that changed the situation, or failed to prime, also writes one `DurableRunStateV1` row (workflow `situation.update`). Quiet steps write nothing. Nothing reads the state until step 3.
-- **Retention:** a new day's thread is seeded from the latest earlier day within `SITUATION_RETENTION_DAYS`. Older threads are removed with `adelete_thread`, so the resume sweep (which walks every checkpoint) stays bounded. The sweep skips these threads (`SELF_DRIVEN_WORKFLOWS` in `app/runner.py`).
+- **Retention:** a new day's thread is seeded from the latest earlier day within `SITUATION_RETENTION_DAYS`. Older threads are removed with `adelete_thread`. The resume sweep reads `durable_runner_open_runs`, so situation threads are not discovered by walking checkpoints.
 - **Health:** `/health` -> `situation: {steps, revision, queued, last_error}`.
 - **Kill switch:** `SITUATION_GRAPH_ENABLED=false`.
 
@@ -1338,6 +1353,8 @@ missing. Known limit: a visit that becomes final after local midnight finds no a
 already drained) and labels nothing. Kill switch: `TEMPORAL_SELF_OFFICE_SESSIONS_ENABLED` (ON). No new arc kind
 or schema field reaches frame readers (only a label), so there is no deploy order.
 
+**Expanded chronology arcs (`TEMPORAL_SELF_EXPANDED_ARCS_ENABLED`, default `true`):** folds `body_change_review` (`review`), `embodied_roam` and admitted Orion `embodied_action` (`roam`), `intention_close`/`project_step`/carried `chore` & `letter_chore` (`carry`), and Expecting's standalone `expectation_result` into Temporal Self (spec `docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md`, PR 2). Setting `TEMPORAL_SELF_EXPANDED_ARCS_ENABLED=false` stops folding those 3 arc kinds and `expectation_result` immediately and restores `embodied_roam` / `embodied_action` context buffering. Consumer-first deploy required (`ArcKind` sits inside `extra="forbid"` models).
+
 Kill switches: `TEMPORAL_SELF_ENABLED=false` (no thread), `ORION_REGULATION_AROUSAL_ENABLED=false`
 (reads `unknown`). Health: `/health` -> `temporal_self`.
 
@@ -1428,13 +1445,31 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   not saved, and a second sitting with only repeated picks leaves nothing. No live sitting has been read twice yet. `now.HELD_FROM_READERS` keeps it out of `organ=curiosity` only, while the "Who am I
   now?" trial (issue #5679) runs; the holds for the attention winner test ended with it on 2026-12-24 (`tests/test_choice_sitting_hold.py`).
   The trial's own pass comment (`scripts/post_self_now_gate_changes.py`) says to lift curiosity's.
+  `camera_answer` (Prime can look, ships off) is kept from curiosity for the same reason and is lifted with it.
+- **A name Orion was told, and a name that was wrong** (`name_told`, `name_correction`; needs PR #5913's tables). `name_told`: one moment per
+  person and visit, at the first turn of any kind the chronicle reads that carried a camera's name for them. Proof: the name and its ids are in that turn's stored brief
+  (`cockpit_turn_sighting`, stage `situation`, `raw.diagnostics.face_names_told`), and its `harness_turn_trace` row names the model that replied (`fcc_served_model`). Steps prove nothing: the tool's own start-up can write five.
+  A resumed attempt (`session_continuation.reason` = `resumed_after_*`) never counts: its new brief is stored but not sent to the model.
+  Most kinds of turn never resume and store no reason. Hub marks a turn that may (`raw.may_resume` on its `ingress` row); if that turn's record has a model and no reason, there is no moment, and `no_reason` counts it. Either the stamp was lost, or the harness could not plan the session and sent the whole prompt after all (its log says `fcc_session_resume_plan_failed`); then a true telling is missed, not made up.
+  The moment's id is the belief and the turn, never a name or a hash of one.
+  "No camera named anybody" or "the proof never came"? Six hours after a turn began, a brief that named somebody is counted in the log line `temporal_self_named_briefs named= proven= no_record= no_model= resumed= no_reason=`:
+  a warning when one had no proof. `proven` means a model read the brief, not that a moment was stored. A pass that is retried after an error logs its briefs again. No line: no brief named anybody, or the read waits for its grant (`temporal_self_source_waits_for_grant`, once per start).
+  Is the running service able to read names? Its log says `temporal_self_source_reading kind=name_told` once, at the first pass that read them. An old image, a missing table or a missing grant never gives that line.
+  A name with no turn, or cut from a full brief, is no moment. Nor is one told by the older chat path in orion-cortex-exec, which stores no brief.
+  To see on a real database that both would be stored, before any camera may say a name: `/mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py`
+  (made-up rows, read and stored as `orion_durable_runs`, in one transaction that is always rolled back).
+  `name_correction`: Juniper said the name was wrong (`vision_name_correction`, `was_told`). It links the `name_told` moment when there is one, and only
+  then says Orion was told. When she takes it back, the same row says so and the old words go to `payload.supersedes`; `name_told` is never rewritten.
+  A name whose belief is silent (`shadow`) is never said, so a name that was withheld has no moment. "Somebody else" (empty `true_label`) names only the wrong name and
+  still links. Keys: `belief_id`, `visit_id`, `visit_kind` on both (null for a body match, which has no belief), `correction_id` on the second.
+  A correction stored while the telling turn still ran has no link until she takes it back. `now.HELD_FROM_READERS` keeps both out of `organ=curiosity` while that trial runs, and out of `organ=play` for good: a guest can be the one playing.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
 - `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
-  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while the "Who am I now?" trial, issue #5679, runs, because curiosity's now is in its prompt; then it can go to `32`) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
+  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `32` since Feeling Patch 2) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
   at most 2 per organ, highest salience first (NULL last, newest first on ties). Every call writes one
   `experience_shown` row. The read cuts 120 s below the clock (`ingested_at` is a commit's start time, so a
@@ -1444,6 +1479,10 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   offered again. Bound: never closed -> a rolling 24 h; stopped closing -> since its last close, at most 30
   days. `&include=<id>,<id>` (at most 3): rows the reader
   shows anyway as a need's content (Prime hunger); pinned first, outside the per-organ cap, so a cite is valid.
+- `POST /prime/look-answer` <- `CameraAnswerV1` (`orion/schemas/prime_look.py`; `app/camera_answers.py`): what one still picture showed when Prime
+  asked a camera a question. One row of `temporal_self_event`, kind `camera_answer`, `source_table` `prime_look`, no salience. The first write
+  wins. A look that failed is never sent. 404 and no row while `PRIME_LOOK_ENABLED` (default `false`) is
+  false here. orion-vision-council and orion-mind have the same key; orion-mind is turned on last.
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
@@ -1521,6 +1560,7 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 | `curiosity` | `per_prior`, focus refs | run -> about -> belief or ref |
 | `cites` | Prime's `experience_use` rows | Prime's thought -> cites -> experience |
 | `held` | reverie questions, wants, dreams | question -> caused -> run; want and dream -> cites |
+| `want` | `orion_want_event` | a want's later events -> about -> its one node (its first event); a held want -> about -> each thing it is about |
 | `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
 
 `sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
@@ -1978,6 +2018,61 @@ Attention as the want competition (docs/superpowers/specs/2026-11-04-attention-a
   its `retro_sitting` row in counts only: "a game sitting: Juniper played <title> for N min, ended <time>".
 - **Replay.** `evals/event_wants_replay.py [--live --days 14]`: salience per source, the event rank vs
   the old rank, and how often Prime's frame would have had a funded event.
+
+### The life of a want: touches and offers (2026-12-24)
+
+Design: docs/superpowers/specs/2026-12-24-life-of-a-want-design.md. Loop: `app/want_life.py`, every 5 minutes; rules:
+`orion/wants/offers.py`; the story and which wants are held: `orion/wants/story.py`. Code never holds a want: Orion does, with
+`dig want hold`.
+
+1. **A touch** is one stored record that points at an anchor of a held want by an exact id, and began after the want was held. It is
+   one `orion_want_touch` row. Read: conversations and dreams with a memory of the anchor (one per episode, by when it was lived;
+   never the one the want was said in), diary rows by `subject_ref` (a status repeated unchanged is one), camera visits where somebody
+   unknown stayed, for `person:unknown` (kind `camera`; the extra head must be in three windows in a row of `vision_scene_inventory`;
+   sessions starting within an hour are one visit), a link Orion drew by hand (kind `link`, from a mark that names a want and a record), cites of the want, and closed acts whose
+   `goal_ref` is `want:<id>`. Kinds Prime is not shown (`SHADOW_NOW_EXCLUDED_KINDS`, `HELD_FROM_READERS`) are left out.
+2. **An offer** goes to the market as `want.touched` when something new touched the want, or its plan came due: the next touch, Juniper's
+   next stored chat turn after the plan's own turn, or a time. At most one per want in 24 hours. While a want has a plan, it waits for
+   that plan. A deferred bid is made again on the next pass; an `orion_want_offer` row means it was funded.
+   If the decision was then lost before `want_ledger`, the same offer is bid again with its first window (`since_boot.bid_again`).
+3. **What Orion made never starts an offer:** any cite, an act for the want, a dream, a link, a diary row of their own making
+   (`OUTSIDE_KINDS` in `orion/wants/offers.py` names the rest). Prime answers each offer with such things, so they would bring the
+   same want back every day. They are touches, in the story, and read with the next offer.
+4. **Prime's list** shows each open offer as one line after the ordinary events and the attention winner. The line goes once Orion
+   answers on the want itself (tries, still open, rests, drops, met, holds again, or plans).
+
+`GET /wants/{want_id}/story`: the want's rows in time order (404 for no such want). `unread` names a table that could not be read.
+
+Is it dead, or is it quiet? `GET /health` -> `want_life`. `state=waiting_for_tables`: the migration
+(`manual_migration_orion_want_life_v1.sql`) or its grants are missing. `last.held=0`: Orion holds none. `last.nothing_can_touch`: held
+wants with nothing to match, whose silence means nothing. `errors` counts by type; logs and health never hold a want's words.
+`marked_by_kind`: of the touches Orion marked, how many were about the want, for each kind apart. `camera_visits`: judged since boot.
+Kill: `ORION_WANT_OFFERS_ENABLED=false` and restart. No offers and no plans; touches are still kept, and a plan waits until it is on.
+
+### A need reaches for a want (2026-12-25, off)
+
+Design: docs/superpowers/specs/2026-12-25-need-reaches-want-design.md. Rules: `orion/wants/needs.py`; the loop is the one above. Switch:
+`ORION_NEED_REACH_ENABLED` (default `false`), here and in orion-mind; it also needs `ORION_WANT_OFFERS_ENABLED`. Switch
+orion-mind on first and off last: on alone, this service makes offers Prime never sees. Off, nothing is read, offered or stored, and an
+offer made before is on nobody's list.
+
+1. **A need rises** when connection, surprise or learning passes 0.5 by the rules of `orion/prime/hunger.py`, read through the function
+   behind `GET /temporal-self/hunger` and `GET /learning-progress` at `ORION_PHYSIOLOGY_PREDICTION_URL`.
+2. **It brings a want:** the held want Orion named for it (`dig want hold <id> --for connection`), the one offered longest ago. An offer
+   of family `want.touched`. A want that waits for a plan, or was offered in the last 24 hours, is not brought, and the need waits.
+3. **Or it is open:** no held want is named for it. An offer of family `need.open`, at most once a week for each need.
+4. **Room:** one offer for each rise, 2 a day over all needs, inside the 6 a day of all wants. Plans go first, then needs, then touches.
+   The need offered longest ago goes first. While `orion_need_reach` is there and can not be read (a grant is missing, or a read
+   failed), a pass stores touches and offers nothing, plans included: a want could else come twice in a day, or past the 6. Before the
+   table is there, plans and touches offer as if this switch were off.
+5. **A funded offer** is one `orion_need_reach` row. `quiet_at` is when the need was first seen as no longer risen, which can be later than when it became so: Juniper wrote again,
+   the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
+6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
+7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.
+
+`GET /health` -> `want_life.needs`: `state` (`off`, `running`, `failing`, or `waiting_for_tables`:
+`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. The replay over the last 30 days:
+`orion/wants/evals/run_need_reach_replay.py`.
 
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)
 
@@ -2599,6 +2694,12 @@ Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
 
+## Which memories a reply used (living memory, build 1)
+
+`app/living_memory_loop.py`, every 5 minutes: takes up to 4 of Juniper's answered chats that are at least 10 minutes old and unread, and asks a local model (verb `memory_use_reading_v1`, route `memory_distill`, gpu1) which of the memories that turn was offered the reply used. Up to 4 decoys (memories this talk never showed) are mixed in, so false claims are counted on every reading. The reading goes out on `orion:memory:use_reading`; orion-sql-writer checks it against the stored list and reply, then writes `memory_use_reading` and `memory_mark`. At most 60 model calls in 24 hours, whatever they end in. It asks nothing while a turn runs. A failed call (no seat, heat, a timeout) ends the look; that reply is asked about again later, with longer waits. An answer of the wrong shape three times is stored as `unreadable`. A reading that is not in the table an hour later is sent again without a new call. After 12 tries of any kind a reply is given up until the next restart and named in `/health` as `given_up`.
+
+After a first deploy it works through the last `LIVING_MEMORY_LOOKBACK_DAYS` (28) of chats, oldest first. State: `/health` → `living_memory`. Figures: `python -m orion.living_memory.report`. Off: `LIVING_MEMORY_READINGS_ENABLED=false` and restart.
+
 ## Understanding shadow (Step 1a)
 
 One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **A shadow while `UNDERSTANDING_REACHES_PRIME_ENABLED` is off: nothing of Orion's reads it,** no `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched. What changes when it is on: "The picture reaches Prime and Intent" below.
@@ -2721,6 +2822,21 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 
 **Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, how many thoughts were offered a picture, and how many started between a message of Juniper's and its stance, which are left out of the comparison; `--check-login` is the receipt from Orion's own turn before either switch goes on; `--hunger` says who first used each surprise that can make Prime hungry; Orion may run both) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
 
+### Prime starts from Orion's own words (Join 5, step 9d, built off)
+
+| Key | Default | What it does |
+|---|---|---|
+| `PRIME_READS_SELF_ENABLED` | `false` | On: Prime may ask `POST /self/prime-read` for Orion's own words (`self:definition` from a story sitting, plus `self:showing:prime` written at or after the first story sitting), formatted whole with the shared formatters (`orion/self_state/formatting.py`). The same key is in `orion-mind`: both must be on. Waits for the step 9c rerun and Juniper's yes. Does nothing while `config/attention_win_test.json` says a test is open. Do not run this holdback trial alongside `UNDERSTANDING_REACHES_PRIME_ENABLED` (close one before starting the other). |
+| `PRIME_SELF_HOLDBACK_FRACTION` | `0.3` | The share of Prime's thoughts Orion's own words are held back from, at random. |
+
+**Route:** `POST /self/prime-read` (`app/prime_self.py`). Answers once per `thought_id`. Reasons when not offered: `switch_off`, `picture_trial_active` (refused in code while `UNDERSTANDING_REACHES_PRIME_ENABLED=true`), `attention_test_open`, `no_definition`, `not_a_story`, `read_failed`, `group_not_stored`, `already_asked`.
+
+**Blind:** which group a thought drew lives only in `prime_self_arm` (`manual_migration_prime_reads_self_v1.sql`). `orion_readonly` has no grant on it, no log line names the arm, and `prime_thought_attention.prime_reads` records `WHO YOU ARE NOW` for both groups alike. Same known leak as `prime_picture_arm`: `llm_call_usage` and `bus_tract` record prompt sizes (~360-token shift against `mind_prime` prompt SD 2,268 → per-thought AUC ≈ 0.55, near a coin flip). Padding `held_back` frames to equal length was rejected because filler tokens are themselves a treatment confound on the control arm.
+
+**Pre-trial dry run (before setting `--since`):** after merge + deploy + `--check-login`, run a short dry run with both switches on and record in the rollout/PR record: (1) `prime_self_arm` arm mix (~70/30) and per-arm join to `prime_thought_attention` on `WHO YOU ARE NOW` (confirming `held_back` thoughts join too; shown privately to Juniper because it reads `prime_self_arm`), (2) `orion-mind` logs free of `prime_self_not_offered reason=read_failed|not_a_story|group_not_stored`, (3) one rendered frame opening with `WHO YOU ARE NOW`, and (4) the re-measured per-thought `prompt_tokens` AUC. Then open the real trial with `--since` set *after* the dry run.
+
+**Report:** `scripts/analysis/prime_self_holdback.py` (`--dsn` for the blind comparison via `LEFT JOIN personality_choice`, default `--per-group 150`, full `ALPHA=0.05` two-sided Fisher's exact + 95% CI against `SMALL_GAP=0.15` on `declined_all`, plus per-arm `no_choice`/`no_choice_p`, `median_self_age_days`, `median_showing_age_days`, and descriptive `chosen_families`). Pre-committed operating characteristics at `n=350/150` and live base rate 0.445: null (0 gap) 0.77 `NO_EFFECT_REMOVE` / 0.19 `INCONCLUSIVE`; gap 0.10: 0.50 `DIFFERENCE_FOUND` / 0.19 false-remove; gap 0.15: 0.86; gap 0.20: 0.99. Both `--per-group` and `SMALL_GAP=0.15` are fixed before the window opens — changing either afterwards requires a fresh `--since` window. `--progress` runs under `orion_readonly` with `search_path = orion_scope, public`, so `personality_choice` resolves to `orion_scope.personality_choice`, flags `stalled: true` after 24 h with no newly offered thought, and never touches `prime_self_arm`. `--check-login` is the receipt from Orion's own turn after migration and before turn-on.
+
 ### Reply outcomes (mind design step 4, built off)
 
 `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` starts one more loop (`app/understanding_replies.py`, 60 s). For each closed act of a chat reply it writes one `understanding_reply` row: which version of the picture stood when the reply was written, whether Juniper wrote again within the half hour, and the chance the act ledger stated for that when the act opened (`grammar_acts.predicted`, the running rate of Orion's earlier replies, so a gap means "unlike the earlier ones", not "better than no reply"). An act the ledger closed as "expired" or void is `unknown`, never a miss. From 3 replies on, the next picture is shown one line of it as context, which no claim can cite. `GET /understanding/replies?days=14` gives the counts, the last 50 rows, and how many closed replies have no row (`closed_without_a_row`: from before the switch went on, or from an outage of over 2 days; each leaves the count when it is older than the days asked for, so in the first two weeks the number is backlog). The act ledger and its stated chances are not touched.
@@ -2732,12 +2848,14 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 - **Off:** the switch back to `false` and a restart. The rows stay.
 - No reply is shown the picture today. The row says which picture stood, not what the reply was made from.
 
-## Feeling shadow node (Patch 1)
+## Feeling node (Patch 1 shadow, Patch 2 joins)
 
-Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md` (Patch 1). Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.
+Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`. Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.
 
 - **Canonical live arousal:** reads Redis `orion:regulation:latest` exclusively through `orion/regulation/arousal_read.py` + `orion/regulation/arousal_view.py` (no duplicate age gate, no fallback to a DB `arousal_transition` row when stale/missing/failed). Evidence ref is `arousal_transition:<since>:<level>`.
 - **Freshness audit (Orion Round 3 Q3):** stamps `arousal_age_sec` (`None` when stale/missing/failed) and `arousal_read_failures_today` (local-day count) onto every `FeelingFrameV1` and every persisted `feeling_transition` row in `temporal_self_event`.
 - **Surfaces:** Redis `orion:feeling:latest` (TTL `FEELING_REDIS_TTL_SEC`, default 360 s), `GET /feeling/state` (read-only debug; no quadrant `region` field), `/health` `temporal_self.feeling`, and durable `feeling_transition` rows in `temporal_self_event` (readable by `orion_readonly` through `orion_scope.temporal_self_event` from day one).
-- **Shadow boundary (Patch 1 non-goals):** `feeling_transition` is excluded from `GET /temporal-self/now` (`SHADOW_NOW_EXCLUDED_KINDS`) and Prime catch-up (`EXCLUDED_KINDS`), and no live join touches Attention, Understanding, or Prime until Patch 2 (after attention winner test `2026-12-c` closes and issue #5625 settles the provisional constants).
-- **Rollback:** `FEELING_SHADOW_ENABLED=false` and restart. Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.
+- **Patch 2 joins:** `feeling_transition` is in the now, Prime catch-up, and the explorers. `FEELING_ATTENTION_ENABLED` publishes Redis `orion:feeling:news` for `node:substrate.feeling`. `FEELING_UNDERSTANDING_ENABLED` lets Understanding cite the row; half of the runs are held back. Each run says its half, how many transitions its window held and which (`feeling_transitions` in the run's result and finish record, and the `understanding_feeling_transitions` log line). A transition counts only in the first run that had it: after a miss the window stays open, and a later run in the other half would count it again (the rule of `understanding_verdict`, `scripts/analysis/mind_reactions_and_feeling.py`). The comparison is `scripts/analysis/feeling_understanding_compare.sql`. Read it when each half has 30 such runs. If a half has fewer on 2027-02-01, the answer is "not enough runs", not "no effect", and the default is to turn `FEELING_UNDERSTANDING_ENABLED` off until someone has a reason to run it longer. The measure is between the halves: the share of the graded new claims that the grader called `supported` (`understanding_version_grade.grade_summary`), shown runs against held-back runs. More claims is not the measure. The switch goes off when the shown half's share is lower (one-sided Fisher on `supported` and `graded_other`, p < 0.05), or when none of at least 5 graded new claims that cite a transition was `supported`. With fewer than 5, the picture hardly uses it: say that, and Juniper decides. Read it only when `runs_ungraded` is 0. Otherwise it stays, and the finding is "no large harm seen", not "it helps": at about 2.6 new claims a run and 7 in 10 supported (11 runs up to 2026-12-26), 30 runs a half show only a gap of about 20 points or more. Claims of one run are not independent, so the p is a little too small. A held-back run can still see an earlier claim that cites a transition, so the comparison is about new claims, not about the whole picture. Curiosity's now leaves the kind out while the "Who am I now?" trial (issue #5679) runs. Continuous valence never competes. Feeling itself still does not read the now.
+- **What became of each transition in Attention:** `scripts/analysis/feeling_attention_reach.sql`, by kind. The share to read is `won / met_a_contest` (`won`: Attention went to it, not only first in the ranking), not wins of all contests: the contest log gets thinner and denser with the time a graph load takes (29 contests an hour on 2026-12-21, 12 to 14 on 2026-12-26), and that would move the share without any change in Feeling. `missed_other` also counts news that nobody read. The Redis key lives 360 s, so when substrate-runtime is down for longer, the news is gone and no log line says so. Only this query does.
+- **Prime catch-up:** a transition is one beat of the at most 12 a thought is shown (`CATCHUP_FRAME_BEATS`), not one of the 32 seats of the now. Nothing loses its place for good there: other beats wait for a later thought. The transitions stored before the deploy are unread too, so the first thoughts after it are mostly those.
+- **Rollback:** `FEELING_SHADOW_ENABLED=false` stops writes. `FEELING_ATTENTION_ENABLED=false` and `FEELING_UNDERSTANDING_ENABLED=false` sever those joins. The now, catch-up and explorers have no switch of their own: `FEELING_SHADOW_ENABLED=false` stops new rows, and the stored ones leave those windows as they age. Restart after a switch change. With `FEELING_ATTENTION_ENABLED=false` in substrate-runtime the node is not written, so the ladder watch cards `signal:substrate.feeling` after 30 min, as it does for a switched-off strain alarm. A retirement for good removes the rung and adds a line to `RETIRED_RUNGS` (`orion/substrate_ladder_liveness.py`). Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.

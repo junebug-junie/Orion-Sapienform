@@ -21,6 +21,8 @@ VERDICT_SEVERITY: dict[str, str] = {
     "miscalibrated": "amber",
     "unreliable": "amber",
     "abandoned": "amber",
+    # pursuit_moment: a due turn got no place for a day. The house held Orion back; Orion did not choose it
+    "starved": "amber",
     # intention_close (integration patch 7a): a promise Prime took on was not carried
     "not_produced": "amber",
 }
@@ -40,7 +42,7 @@ VERDICT_NORMAL = frozenset({
     # personality_choice (integration patch 7a): Prime chose an option, or chose to wait; both are normal
     "chose", "declined_all",
     # goal_episode (act consequence bets Patch 2): a want's acts landed, did not land, or could not be graded. An
-    # outcome of wanting, not breakage. "failed" is neutral only while the row says its discount is in shadow; see
+    # outcome of wanting, not breakage. "failed" is neutral unless the row set a live cut on attention; see
     # VERDICT_SEVERITY_WHEN_LIVE.
     "completed", "failed", "void",
     # replica_thought (issue #4257): the curiosity replica's answer to Prime. Supporting, challenging and refusing are
@@ -58,9 +60,14 @@ VERDICT_NORMAL = frozenset({
     "offered", "taken", "nothing_to_fix",
     # camera_switch
     "on", "off",
+    # camera_answer: the picture held the answer, or it did not. Neither is breakage; a look that failed leaves no row
+    "answered", "cannot_tell",
+    # pursuit_moment: what Orion chose, and what followed. Letting go, pausing and being stopped are endings, not breakage
+    "opened", "picked_up", "turn_ended", "waiting", "paused", "finished", "let_go", "stopped",
 })
 # Verdicts whose colour depends on the row (Orion r4 on #4106): a goal_episode "failed" is amber once the payload says
-# discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.
+# discount_shadow is False and failure_discount_after is above 0 (the failure set a cut on attention). It is neutral in
+# shadow, unrecorded, or with no cut set: a first or second miss changes nothing (Orion r2 on PR #5980).
 VERDICT_SEVERITY_WHEN_LIVE: dict[str, str] = {"failed": "amber"}
 
 # prediction_surprise "crossed": a forecast line was really passed. The "shed" line (the critical heat line, 34 C in the
@@ -75,7 +82,10 @@ def _crossed_trouble(v: str, payload: Any) -> bool:
 
 
 def _live(payload: Any) -> bool:
-    return isinstance(payload, Mapping) and payload.get("discount_shadow") is False
+    if not isinstance(payload, Mapping) or payload.get("discount_shadow") is not False:
+        return False
+    cut = payload.get("failure_discount_after")
+    return isinstance(cut, (int, float)) and cut > 0
 
 
 def severity_of(verdict: Any, payload: Any = None) -> Optional[str]:

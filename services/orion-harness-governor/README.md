@@ -648,6 +648,9 @@ exit 1 with a plain reason, never empty text.
 
 ## Admitted turns (GPU pool hold)
 
+FCC chat sends `X-Orion-Caller: fcc` on every Anthropic-door model call (issue #4260),
+including warm-pool turns. The name is stable; it is not a bus holder.
+
 `HarnessRunRequestV1.gpu_lease` (a durable run's GPU pool hold ref, `GpuLeaseRefV1`) and
 `inference_timeout_sec` are optional. Admitted requests can execute concurrently even when they
 share an intake channel; legacy requests retain one executing turn per channel. Intake owns and

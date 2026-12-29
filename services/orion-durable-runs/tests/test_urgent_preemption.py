@@ -145,6 +145,22 @@ def test_a_reading_turn_that_failed_because_its_hold_was_preempted_waits_instead
     asyncio.run(scenario())
 
 
+def test_a_reading_orion_refused_is_not_replayed_when_the_pool_took_the_hold_back():
+    async def scenario():
+        world, turns = World(), []
+        world.grant()
+
+        async def turn(request):
+            turns.append(request)
+            return ReadingTurnResultV1(run_id=request.run_id, correlation_id=request.correlation_id,
+                                       ok=False, error="turn_refused:I do not want to read this.")
+
+        was_preempted = AsyncMock(return_value=URGENT_PREEMPT)
+        result = await _reading_graph(world, InMemorySaver(), turn, was_preempted).ainvoke(_reading_state(), CFG)
+        assert result["status"] == "failed" and len(turns) == 1 and was_preempted.await_count == 0
+    asyncio.run(scenario())
+
+
 def test_a_reading_turn_that_succeeded_never_asks_the_pool():
     async def scenario():
         world = World()
@@ -933,6 +949,31 @@ def test_a_work_failure_after_a_non_urgent_requeue_is_a_take_back_not_an_attempt
         assert await rt.requeued(_held_state()) == "hold_lost"
         rt = bare_runtime(Holds([_reply("granted")], status=_reply("granted")))
         assert await rt.requeued(_held_state()) is None                   # still ours: a real failure
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("pool", [
+    dict(status="queued", reason="recall_grace_exceeded"), dict(status="queued", reason=URGENT_PREEMPT),
+    dict(status="granted", generation=2),
+])
+def test_orions_no_stands_when_the_pool_took_the_hold_back_meanwhile(pool):
+    from app.admitted_graph import is_deterministic, replay_if_requeued
+    from app.graph import HarnessTurnDeclined
+
+    async def scenario():
+        rt = bare_runtime(Holds([_reply("granted")], status=_reply(pool.pop("status"), **pool)))
+        no = HarnessTurnDeclined("turn_refused:I do not want to look at this.")
+
+        async def node(state):
+            raise no
+
+        with pytest.raises(HarnessTurnDeclined) as raised:
+            await rt.execute(_held_state(), node)
+        assert is_deterministic(raised.value)
+        took_back = SimpleNamespace(requeued=AsyncMock(return_value="hold_lost"), max_takebacks=0,
+                                    release=AsyncMock(return_value={}))
+        assert await replay_if_requeued(took_back, _held_state(), {"status": "waiting_resource"}, no) is None
+        assert await replay_if_requeued(took_back, _held_state(), {"status": "waiting_resource"}, RuntimeError("x"))
     asyncio.run(scenario())
 
 

@@ -50,7 +50,7 @@ SEED_WORDS = {
     "absence": "a routine that did not happen",
     "lost_bet": "a bet I keep losing",
     "far_memory": "an old memory beside a new one",
-    "rehearse": "an open thread with Juniper",
+    "rehearse": "Juniper's last turn",
     "body_change": "a change to my own code",
     "contradiction": "my self-description beside my record",
     "agenda_thread": "an open thread on my agenda",

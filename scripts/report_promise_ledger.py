@@ -24,11 +24,13 @@ Over the last ``--days`` (default 28) it reports:
 * expected vs observed: the firm promises the frozen baseline rate predicts for the judged browser turns
   (``judged x 0.080``) beside the count seen, and how likely a count that low is by chance;
 * the browser window: Juniper's browser turns since the finder went live and the last one (its correlation
-  id and age). Hub reads the promise view only on those turns (#3641), so a stretch with no browser turn
+  id and age). Hub reads the promise view only on those turns (#3641) and on her words at the car, so a stretch with neither
   logs no ``promise_view``/``promise_ledger`` line by design: the report prints the gap so it is not read
   as "the ledger was quiet";
 * the lane split: every turn whose reflection stored promise items since the finder went live, by lane
-  (Juniper's browser turns vs each other session), because only the browser lane can open a ledger act;
+  (Juniper's browser turns vs each other session). Her browser turns and her words at the car (since PR #6001) can open a
+  ledger act. The car names no surface, so its turns are in the session lanes here and not in the guard, whose frozen
+  baseline knows browser turns only;
 * Prime by exact key: for each of those turns, Prime's concern for it (``turn_concern_id(corr)``: open,
   closed, or refused by a loop-guard bound) and the ``intention.carry`` replies keyed on the same concern
   id. Prime state is Redis (``orion:prime:state``/``orion:prime:turns``): read with the ``redis`` package
@@ -535,7 +537,7 @@ def _accepted(raw: Any) -> list[str]:
 
 
 def lane_of(row: Mapping[str, Any]) -> str:
-    """``juniper_browser`` for a turn a Hub browser surface sent (the only lane that can open a ledger act),
+    """``juniper_browser`` for a turn a Hub browser surface sent (beside her words at the car, the only lane that can open a ledger act),
     else its ingress session (round-ups folded into one), else its workflow."""
     if row.get("from_browser"):
         return "juniper_browser"
@@ -848,14 +850,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if bw["last_at"]:
         print(f"browser window: {bw['browser_turns']} Juniper browser turns since {start:%Y-%m-%d %H:%MZ} "
               f"({bw['judged']} judged); last {bw['last_at']} ({bw['last_corr']}), {bw['hours_since_last']} h "
-              "before this report. Hub reads the promise view only on browser turns, so no promise_view/"
-              "promise_ledger line is expected in that gap")
+              "before this report. Hub reads the promise view only on browser turns and on what she says at the car, so "
+              "without a car turn no promise_view/promise_ledger line is expected in that gap")
     else:
         print(f"browser window: 0 Juniper browser turns since {start:%Y-%m-%d %H:%MZ}: no promise_view/"
-              "promise_ledger line is expected")
+              "promise_ledger line is expected, unless she spoke at the car")
     ln = out["lanes"]
     print(f"stored promise items since {start:%Y-%m-%d %H:%MZ}: {ln['items']} on {ln['turns']} turns, "
-          f"{ln['browser_turns']} of them Juniper browser turns (the only lane that opens a ledger act); by lane: "
+          f"{ln['browser_turns']} of them Juniper browser turns (they open ledger acts, and so do her words at the car, counted below); by lane: "
           + (", ".join(f"{k} {v['turns']}t/{v['items']}i/{v['firm']}f" for k, v in ln["by_lane"].items()) or "-"))
     pr = out["prime"]
     print(f"Prime by exact key (turn_concern_id) on {pr['turns']} item-bearing turns with a non-offer promise "

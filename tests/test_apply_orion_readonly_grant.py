@@ -197,6 +197,86 @@ def test_beyond_the_standing_yes_somebody_must_have_asked_her(monkeypatch, tmp_p
     assert "missing or out of date" in why("scripts/sql/x.sql")      # an older hook does not know this script
 
 
+def test_a_file_that_is_not_merged_goes_only_through_her_prompt(monkeypatch, tmp_path, capsys):
+    """2026-12-25: a merged pull request needed a view before the pull, and the file could only be applied after the merge."""
+    mod = _apply()
+    git = lambda where, *a: subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=T", *a], cwd=where,  # noqa: E731
+                                           check=True, capture_output=True, text=True).stdout.strip()
+    repo, rel = tmp_path / "repo", "scripts/sql/v.sql"
+    (repo / "scripts/sql").mkdir(parents=True)
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", "o.git")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "remote", "add", "origin", str(tmp_path / "o.git"))
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    git(repo, "push", "-q", "origin", "main")
+    (repo / rel).write_text("GRANT SELECT (id) ON public.t TO orion_readonly;\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "view")
+    git(repo, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+    pr = {"headRefOid": git(repo, "rev-parse", "HEAD"), "isCrossRepository": False, "state": "OPEN"}
+    (tmp_path / "gh").write_text(f'#!/bin/sh\ncat "{tmp_path}/pr.json"\n')
+    (tmp_path / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setattr(mod, "ROOT", repo)
+    asked = []
+    monkeypatch.setattr(mod, "her_yes", lambda *a: (asked.append(a), ("", "yes to the prompt: x"))[1])
+    monkeypatch.setattr(mod, "_open_whole", lambda: None)      # the first look at the database: getting there is "not refused"
+
+    def says(*args, **changed):
+        (tmp_path / "pr.json").write_text(json.dumps({**pr, **changed}))
+        return mod.main([str(repo / rel), *args]), capsys.readouterr().err
+    reached = "could not read which tables are open whole"
+    code, said = says("--ask-juniper", "--pr", "7")
+    assert code == 1 and reached in said
+    assert asked == [(str(repo / rel), "7", mod._local_blob(repo / rel))]      # her question is about this pull request and version
+    # Without her prompt there is no way in: not with --pr alone, and not with the standing yes.
+    assert says("--pr", "7")[0] == 2 and len(asked) == 1
+    for args in ((), ("--ask-juniper",)):
+        assert "is not on origin/main" in says(*args)[1]
+    assert "comes from a fork" in says("--ask-juniper", "--pr", "7", isCrossRepository=True)[1]
+    assert "is not open" in says("--ask-juniper", "--pr", "7", state="MERGED")[1]
+    assert "did not give the head" in says("--ask-juniper", "--pr", "7", headRefOid="main")[1]
+    (repo / rel).write_text("GRANT SELECT (id, secret) ON public.t TO orion_readonly;\n")
+    assert "does not match pull request #7" in says("--ask-juniper", "--pr", "7")[1]
+    # The file becomes the pull request's version while she thinks. What she saw is what is compared, so it does not run.
+    pushed = subprocess.run(["git", "show", f"{pr['headRefOid']}:{rel}"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    monkeypatch.setattr(mod, "her_yes", lambda *a: ((repo / rel).write_text(pushed), ("", "typed yes at a terminal"))[1])
+    assert "does not match pull request #7" in says("--ask-juniper", "--pr", "7")[1]
+    assert mod._local_blob(repo / rel) == git(repo, "hash-object", rel)
+
+
+def test_her_question_names_the_pull_request_and_the_version(monkeypatch, tmp_path):
+    mod = _apply()
+    file, ask = tmp_path / "v.sql", "Opens the asks view to Orion before the merge."
+    file.write_text("GRANT SELECT (id) ON public.t TO orion_readonly;\n")
+    running = _asked_command(str(file), ask) + " --pr 7"
+    monkeypatch.setattr(mod, "_session_command", lambda: running)
+    for key, value in (("CLAUDE_CONFIG_DIR", str(tmp_path)), ("ORION_DEPLOY_ASK", ask), ("CLAUDE_CODE_SESSION_ID", "s1"),
+                       ("ORION_DEPLOY_PERMISSION_LOG", str(tmp_path / "asked.jsonl"))):
+        monkeypatch.setenv(key, value)
+    subprocess.run([sys.executable, str(ROOT / "scripts/install_deploy_permission_gate.py")], check=True, capture_output=True)
+    call = {"tool_name": "Bash", "session_id": "s1", "cwd": str(ROOT), "hook_event_name": "PreToolUse", "tool_input": {"command": running}}
+    shown = subprocess.run([sys.executable, str(tmp_path / "hooks/deploy_permission_gate.py")], input=json.dumps(call), text=True,
+                           check=True, capture_output=True).stdout
+    blob = mod._local_blob(file)
+    assert '"ask"' in shown and f"NOT MERGED YET: this is version {blob[:12]} of the file, from pull request #7" in shown
+    assert mod.her_yes(str(file), "7", blob)[0] == ""
+    assert "no question" in mod.her_yes(str(file), "8", blob)[0]
+    # A version she was asked about and refused does not come back on her yes to another version.
+    first, second = file.read_text(), "GRANT SELECT (id, secret) ON public.t TO orion_readonly;\n"
+
+    def asked_about(sql):
+        file.write_text(sql)
+        subprocess.run([sys.executable, str(tmp_path / "hooks/deploy_permission_gate.py")], input=json.dumps(call), text=True, check=True, capture_output=True)
+    file.write_text(second)
+    assert "no question" in mod.her_yes(str(file), "7", mod._local_blob(file))[0]      # changed after she answered
+    asked_about(second)                                                                # she says no
+    asked_about(first)                                                                 # she says yes
+    assert mod.her_yes(str(file), "7", blob)[0] == ""
+    file.write_text(second)
+    assert "no question" in mod.her_yes(str(file), "7", mod._local_blob(file))[0]
+
+
 def test_outside_a_session_she_types_yes_and_a_cron_job_cannot(monkeypatch):
     """Orion's third review, question 1: without CLAUDECODE the script used to go ahead."""
     mod = _apply()

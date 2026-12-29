@@ -438,6 +438,20 @@ class BuiltDayV1(_Model):
     prs: list[BuiltPrV1] = Field(default_factory=list)
 
 
+class PursuitDayItemV1(_Model):
+    """One pursuit as the letter tells it (orion/orion_day/pursuit_day.py). ``text`` is rendered once, when the day is gathered, and starts with the
+    harness's mark when ``marked``: some of its words may follow outside content."""
+
+    pursuit_id: str
+    occurred_at: datetime  # the last thing on its trail that day
+    marked: bool
+    text: str = Field(min_length=1)
+
+
+class PursuitDayV1(_Model):
+    items: list[PursuitDayItemV1] = Field(min_length=1)
+
+
 class OrionDayMaterialV1(_Model):
     """Everything gathered for one Denver calendar day, full length."""
 
@@ -511,6 +525,9 @@ class OrionDayMaterialV1(_Model):
     reminiscence: ReminiscenceDayV1 | None = None
     self_description: SelfDescriptionDayV1 | None = None
     built: BuiltDayV1 | None = None
+    # Added 2026-12-27 (pursuit design, "Daily letter"): what Orion went after on purpose that day. None = not read, or none was touched
+    # (``sources`` says which). ROLLOUT as ``juniper_chat``: deploy orion-durable-runs and orion-hub together, outside the letter's window.
+    pursuits: PursuitDayV1 | None = None
     sources: dict[str, OrionDaySourceStatusV1] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -529,7 +546,7 @@ class OrionDayMaterialV1(_Model):
             self.dream_narratives, self.dream_hypotheses, self.reverie_thoughts,
             self.reverie_questions, self.visual_reveries, self.chat_compactor, self.github_compactor,
             any(t.prompt.strip() for t in self.juniper_chat), self.body_change_reviews,
-            self.prime_day,
+            self.prime_day, self.pursuits,
         ))
 
 

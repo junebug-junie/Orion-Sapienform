@@ -111,6 +111,7 @@ from orion.schemas.presence import (
     PrimePresenceV1,
     TemporalSurpriseV1,
 )
+from orion.schemas.prime_look import CameraAnswerV1, PrimeLookAskV1, PrimeLookResultV1
 from orion.schemas.agenda import (
     AgendaAnswerV1,
     AgendaDirectionV1,
@@ -183,7 +184,34 @@ from orion.schemas.orion_project_shelf import (
     OrionProjectChoiceV1,
     OrionProjectIdeaV1,
 )
-from orion.schemas.orion_want import ORION_WANT_KIND, OrionWantEventV1
+from orion.schemas.living_memory import (
+    MEMORY_HOLD_KIND,
+    MEMORY_MARK_VOID_KIND,
+    MEMORY_USE_KIND,
+    MemoryHoldV1,
+    MemoryMarkVoidV1,
+    MemoryUseReadingV1,
+)
+from orion.schemas.orion_pursuit import (
+    OrionPursuitMomentV1,
+    OrionPursuitStepV1,
+    OrionPursuitTurnV1,
+    OrionPursuitV1,
+    PursuitActRequestV1,
+    PursuitAnswerV1,
+    PursuitListV1,
+    PursuitStepRequestV1,
+    PursuitTrailReadV1,
+    PursuitTurnBriefV1,
+    PursuitTrailV1,
+    PursuitTurnEndV1,
+)
+from orion.schemas.orion_want import (
+    ORION_WANT_KIND,
+    ORION_WANT_TOUCH_MARK_KIND,
+    OrionWantEventV1,
+    OrionWantTouchMarkV1,
+)
 from orion.schemas.physiology_run_cap import RUN_CAP_OVERRIDE_KIND, RunCapOverrideV1
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_KIND, LlmCallUsageV1
 from orion.schemas.physiology_report import PHYSIOLOGY_REPORT_KIND, PhysiologyReportV1
@@ -819,6 +847,7 @@ from orion.schemas.situation import (
     CuriosityPriorContextV1,
     CuriosityPriorSummaryV1,
     EnvironmentContextV1,
+    FaceNameToldV1,
     PerceptionContextV1,
     PlaceContextV1,
     PresenceCompanionV1,
@@ -858,6 +887,8 @@ from orion.schemas.temporal_self import (
     ExperienceUseRowV1,
     HungerJuniperV1,
     HungerSurpriseV1,
+    HungerUseDropV1,
+    HungerUseDropWeekV1,
     OpenThreadV1,
     OrganUseV1,
     TemporalHungerInputsV1,
@@ -945,6 +976,7 @@ from orion.schemas.harness_step_run import HarnessEchoSmokeBriefV1
 from orion.schemas.consult_turn_run import ConsultOrionTurnBriefV1
 from orion.schemas.session_roundup_run import SessionRoundupBriefV1
 from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
+from orion.schemas.thin_turn import ThinReplyV1, ThinTurnKeptV1, TurnDepthV1
 from orion.schemas.prime_gate import (
     PrimeGateAnswerV1, PrimeGateCuriosityV1, PrimeGateNoticeV1, PrimeGateQuestionV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateRunNowAskV1,
     PrimeGateTodayV1, PrimeGateWordsV1,
@@ -1241,6 +1273,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Durable chat turns (orion/schemas/chat_turn_run.py): one Juniper chat turn brief (nested in
     # DurableRunRequestV1; Hub submits through cortex-orch behind HUB_CHAT_DURABLE_ENABLED).
     "ChatOrionTurnBriefV1": ChatOrionTurnBriefV1,
+    "ThinReplyV1": ThinReplyV1,
+    "ThinTurnKeptV1": ThinTurnKeptV1,
+    "TurnDepthV1": TurnDepthV1,
     # Intentions Prime takes on (orion/schemas/intention.py): the carry run's brief (nested in DurableRunRequestV1),
     # Prime's order and delivery calls to Hub and Hub's answers (HTTP, not bus kinds), and an adapter's output.
     "IntentionCarryBriefV1": IntentionCarryBriefV1,
@@ -1340,6 +1375,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "SituationAffordanceV1": SituationAffordanceV1,
     "SituationPolicyV1": SituationPolicyV1,
     "SituationDiagnosticsV1": SituationDiagnosticsV1,
+    "FaceNameToldV1": FaceNameToldV1,
     "PerceptionContextV1": PerceptionContextV1,
     "AffectContextV1": AffectContextV1,
     "CuriosityPriorSummaryV1": CuriosityPriorSummaryV1,
@@ -1723,6 +1759,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Prime hunger (integration design Part B, patch 5): GET /temporal-self/hunger on orion-durable-runs. No bus channel.
     "TemporalHungerInputsV1": TemporalHungerInputsV1,
     "HungerSurpriseV1": HungerSurpriseV1,
+    "HungerUseDropV1": HungerUseDropV1,
+    "HungerUseDropWeekV1": HungerUseDropWeekV1,
     "HungerJuniperV1": HungerJuniperV1,
     "OrganUseV1": OrganUseV1,
     "SubstrateBrainFrameV1": SubstrateBrainFrameV1,
@@ -1899,6 +1937,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CommissionedLookReportV1": CommissionedLookReportV1,
     "AgendaFindingV1": AgendaFindingV1,
     "AgendaFindingsPageV1": AgendaFindingsPageV1,
+    # Prime asks a camera a question (docs/superpowers/specs/2026-12-25-prime-looks-design.md). HTTP and cortex only, no bus channel.
+    "PrimeLookAskV1": PrimeLookAskV1,
+    "PrimeLookResultV1": PrimeLookResultV1,
+    "CameraAnswerV1": CameraAnswerV1,
     "SettledBetV1": SettledBetV1,
     "FacultyRecordV1": FacultyRecordV1,
     "SelfMonitorStateV1": SelfMonitorStateV1,
@@ -1923,6 +1965,25 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "OrionProjectChoiceV1": OrionProjectChoiceV1,
     # Orion's wants (issue #4693): dig want publishes, sql-writer appends orion_want_event.
     "OrionWantEventV1": OrionWantEventV1,
+    # Living memory, build 1: what a reply used from memory; what Orion holds.
+    "MemoryUseReadingV1": MemoryUseReadingV1,
+    "MemoryHoldV1": MemoryHoldV1,
+    "MemoryMarkVoidV1": MemoryMarkVoidV1,
+    # Life of a want (2026-12-24): dig want about|not-about publishes, sql-writer appends orion_want_touch_mark.
+    "OrionWantTouchMarkV1": OrionWantTouchMarkV1,
+    # Orion's pursuits (2026-12-26): HTTP to and from orion-durable-runs, which owns every row. No bus channel.
+    "PursuitActRequestV1": PursuitActRequestV1,
+    "PursuitStepRequestV1": PursuitStepRequestV1,
+    "PursuitTurnEndV1": PursuitTurnEndV1,
+    "PursuitTrailReadV1": PursuitTrailReadV1,
+    "PursuitAnswerV1": PursuitAnswerV1,
+    "OrionPursuitV1": OrionPursuitV1,
+    "OrionPursuitMomentV1": OrionPursuitMomentV1,
+    "OrionPursuitStepV1": OrionPursuitStepV1,
+    "OrionPursuitTurnV1": OrionPursuitTurnV1,
+    "PursuitTurnBriefV1": PursuitTurnBriefV1,
+    "PursuitTrailV1": PursuitTrailV1,
+    "PursuitListV1": PursuitListV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
     # (orion:physiology:run_cap:<family>, always with a TTL); no channel. Also in SCHEMA_REGISTRY.
     "RunCapOverrideV1": RunCapOverrideV1,
@@ -2375,6 +2436,9 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         model=HarnessRunDraftPreviewV1,
         kind="harness.run.draft_preview.v1",
     ),
+    "ThinReplyV1": SchemaRegistration(model=ThinReplyV1, kind="thin.reply.v1"),
+    "ThinTurnKeptV1": SchemaRegistration(model=ThinTurnKeptV1, kind="thin.turn.kept.v1"),
+    "TurnDepthV1": SchemaRegistration(model=TurnDepthV1, kind="turn.depth.v1"),
     "CockpitHopV1": SchemaRegistration(
         model=CockpitHopV1,
         kind="cockpit.hop.v1",
@@ -2758,6 +2822,23 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "OrionProjectIdeaV1": SchemaRegistration(model=OrionProjectIdeaV1, kind=ORION_PROJECT_IDEA_KIND),
     "OrionProjectChoiceV1": SchemaRegistration(model=OrionProjectChoiceV1, kind=ORION_PROJECT_CHOICE_KIND),
     "OrionWantEventV1": SchemaRegistration(model=OrionWantEventV1, kind=ORION_WANT_KIND),
+    "MemoryUseReadingV1": SchemaRegistration(model=MemoryUseReadingV1, kind=MEMORY_USE_KIND),
+    "MemoryHoldV1": SchemaRegistration(model=MemoryHoldV1, kind=MEMORY_HOLD_KIND),
+    "MemoryMarkVoidV1": SchemaRegistration(model=MemoryMarkVoidV1, kind=MEMORY_MARK_VOID_KIND),
+    "OrionWantTouchMarkV1": SchemaRegistration(model=OrionWantTouchMarkV1, kind=ORION_WANT_TOUCH_MARK_KIND),
+    # Orion's pursuits (2026-12-26). HTTP only, no bus channel.
+    "PursuitActRequestV1": SchemaRegistration(model=PursuitActRequestV1, kind="orion.pursuit.act.request.v1"),
+    "PursuitStepRequestV1": SchemaRegistration(model=PursuitStepRequestV1, kind="orion.pursuit.step.request.v1"),
+    "PursuitTurnEndV1": SchemaRegistration(model=PursuitTurnEndV1, kind="orion.pursuit.turn_end.v1"),
+    "PursuitTrailReadV1": SchemaRegistration(model=PursuitTrailReadV1, kind="orion.pursuit.trail_read.v1"),
+    "PursuitAnswerV1": SchemaRegistration(model=PursuitAnswerV1, kind="orion.pursuit.answer.v1"),
+    "OrionPursuitV1": SchemaRegistration(model=OrionPursuitV1, kind="orion.pursuit.v1"),
+    "OrionPursuitMomentV1": SchemaRegistration(model=OrionPursuitMomentV1, kind="orion.pursuit.moment.v1"),
+    "OrionPursuitStepV1": SchemaRegistration(model=OrionPursuitStepV1, kind="orion.pursuit.step.v1"),
+    "OrionPursuitTurnV1": SchemaRegistration(model=OrionPursuitTurnV1, kind="orion.pursuit.turn.v1"),
+    "PursuitTurnBriefV1": SchemaRegistration(model=PursuitTurnBriefV1, kind="orion.pursuit.turn_brief.v1"),
+    "PursuitTrailV1": SchemaRegistration(model=PursuitTrailV1, kind="orion.pursuit.trail.v1"),
+    "PursuitListV1": SchemaRegistration(model=PursuitListV1, kind="orion.pursuit.list.v1"),
     # Feeling Patch 0 (2026-12-21): offline appraisal + core-affect readout contracts. No bus channel yet.
     "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
     "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),

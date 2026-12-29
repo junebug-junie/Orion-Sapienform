@@ -477,10 +477,20 @@ addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !card.hidden) c
 window.__skyOpenCard = openCard; // for the browser eval and the console
 
 // ---------------------------------------------------------------- the switch: Mind lies over the sky (static/mind.html)
-const MIND_SRC = '/static/mind.html?v=1';
+const MIND_SRC = '/static/mind.html?v=3';
 let mindFrame = null, mindReady = false, mindShown = false, mindAsked = '', skyAsleep = false, foldTimer = 0;
 const tellMind = (msg) => { if (mindFrame && mindFrame.contentWindow) mindFrame.contentWindow.postMessage(msg, location.origin); };
+function setVoyage(on) {
+  if (window.OrionBodyVoyage) window.OrionBodyVoyage.showPane(on);
+  document.getElementById('viewBody').setAttribute('aria-pressed', String(on));
+  if (on) {
+    document.getElementById('viewSky').setAttribute('aria-pressed', 'false');
+    document.getElementById('viewMind').setAttribute('aria-pressed', 'false');
+    skyAsleep = true;
+  }
+}
 function setMind(on, hash) {
+  if (on) setVoyage(false);
   clearTimeout(foldTimer); mindShown = on;
   if (on && !mindFrame) { // made on first use, so a sky that is never switched costs nothing more
     mindFrame = document.createElement('iframe'); mindFrame.id = 'mindFrame'; mindFrame.title = "Orion's mind"; mindFrame.src = MIND_SRC + (hash ? '#' + hash : '');
@@ -488,11 +498,12 @@ function setMind(on, hash) {
   } else if (!mindReady) mindAsked = on && hash ? hash : ''; // it cannot hear yet: it says when it can
   else { tellMind({ type: 'orion-mind:shown', on }); if (on && hash) tellMind({ type: 'orion-mind:open', hash: '#' + hash }); }
   document.body.classList.toggle('mind-on', on);
-  document.getElementById('viewSky').setAttribute('aria-pressed', String(!on)); document.getElementById('viewMind').setAttribute('aria-pressed', String(on));
-  if (on) foldTimer = setTimeout(() => { skyAsleep = true; }, 700); else skyAsleep = false; // one 3D view is drawn at a time
+  document.getElementById('viewSky').setAttribute('aria-pressed', String(!on && !document.body.classList.contains('voyage-on'))); document.getElementById('viewMind').setAttribute('aria-pressed', String(on));
+  if (on) foldTimer = setTimeout(() => { skyAsleep = true; }, 700); else if (!document.body.classList.contains('voyage-on')) skyAsleep = false; // one 3D view is drawn at a time
 }
-document.getElementById('viewSky').addEventListener('click', () => setMind(false));
+document.getElementById('viewSky').addEventListener('click', () => { setVoyage(false); setMind(false); document.getElementById('viewSky').setAttribute('aria-pressed', 'true'); skyAsleep = false; });
 document.getElementById('viewMind').addEventListener('click', () => setMind(true));
+document.getElementById('viewBody').addEventListener('click', () => { setMind(false); setVoyage(true); });
 document.getElementById('cardMind').addEventListener('click', () => { if (cardRef) setMind(true, 'replay/' + encodeURIComponent(cardRef)); });
 addEventListener('message', (ev) => {
   if (!mindFrame || ev.origin !== location.origin || ev.source !== mindFrame.contentWindow || !ev.data) return;
@@ -501,7 +512,7 @@ addEventListener('message', (ev) => {
   if (ev.data.type === 'orion-mind:sky') setMind(false);
   if (ev.data.type === 'orion-mind:explain') { setMind(false); openCard(String(ev.data.ref), String(ev.data.title || '')); }
 });
-const openByLink = () => { if (/^#(mind$|replay\/.|part\/.)/.test(location.hash)) setMind(true, location.hash === '#mind' ? '' : location.hash.slice(1)); };
+const openByLink = () => { if (location.hash === '#body' || location.hash.startsWith('#body?')) { setMind(false); setVoyage(true); } else if (/^#(mind$|replay\/.|part\/.)/.test(location.hash)) setMind(true, location.hash === '#mind' ? '' : location.hash.slice(1)); };
 addEventListener('hashchange', openByLink); openByLink();
 
 // ---------------------------------------------------------------- frame

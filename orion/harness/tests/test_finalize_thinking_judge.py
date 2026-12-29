@@ -74,6 +74,8 @@ async def test_a_thought_through_verdict_is_used_as_is():
     _reply("", reasoning=VERDICT),                                                # a verdict only in the reasoning
     _reply(VERDICT[:-20], reasoning="r", finish="length"),                        # cut off inside the verdict
     _reply("not json", reasoning="r"),
+    # Lapilli: the gateway refuses JSON that ran out of tokens, so exec reports a failed step (executor.gateway_error_step_failure).
+    {"status": "fail", "error": "upstream_http_5xx:http_502: structured output was incomplete (finish_reason=length, 90 characters)"},
 ])
 async def test_an_unusable_thinking_answer_is_asked_once_more_without_thinking(bad):
     good = json.dumps({**json.loads(VERDICT), "alignment_verdict": "misaligned"})

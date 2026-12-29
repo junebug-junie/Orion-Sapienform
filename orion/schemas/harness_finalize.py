@@ -250,6 +250,11 @@ class FinalizeReflectionV1(BaseModel):
     # closes ``void:not_due`` (not due, censored), never a graded 0. Empty on rows written before the field.
     promise_conditions_met: list[str] = Field(default_factory=list)
 
+    # Only on the deeper reply behind a short one (HarnessRunRequestV1.first_reply): does this reply take back or change
+    # something the short one said? The judge's own answer. None: not asked, or the judge did not answer. Never guessed
+    # from the two texts. Hub stores it as chat_history_log.client_meta.revises_parent.
+    revises_first_reply: bool | None = None
+
 
 class HarnessVerdictMoleculeV1(BaseModel):
     schema_version: Literal["harness.verdict.molecule.v1"] = "harness.verdict.molecule.v1"
@@ -366,6 +371,8 @@ class HarnessRunRequestV1(BaseModel):
     reply_budget_sec: float | None = Field(default=None, gt=0)
     reading_binding: ReadingToolBindingV1 | None = None
     reading_only: bool = False
+    # A wonder sitting: no built-in tools, only the wonder hands server.
+    wonder_binding: dict[str, Any] | None = None
     schema_version: Literal["harness.run.request.v1"] = "harness.run.request.v1"
     correlation_id: str
     thought_event: ThoughtEventV1
@@ -374,6 +381,10 @@ class HarnessRunRequestV1(BaseModel):
     answer_contract: AnswerContract
     repair_pressure_contract: dict[str, Any] | None = None
     fcc_model_label: str | None = None
+    # The short reply Orion already gave to this same message (the thin turn, orion/hub/thin_turn.py). The motor reads it so
+    # the deeper reply does not repeat it; the 5b judge reads it to say whether the deeper reply changes it. None on every
+    # other turn. This model ignores unknown keys, so an older governor drops it: deploy the governor before Hub.
+    first_reply: str | None = Field(default=None, max_length=2000)
     # Which Hub chat mode ("orion" or "agent") initiated this run --
     # threaded through so orion-harness-governor's own grammar trace
     # (orion/harness/grammar_emit.py's HarnessGrammarCollector) can label
@@ -568,6 +579,10 @@ class HarnessRunV1(BaseModel):
     # for the turn (mode off, a refused request, or a governor that predates the hook). Free JSON:
     # sql-writer stores the payload as-is, and no consumer validates this model with extra="forbid".
     turn_end_review: dict[str, Any] | None = None
+    # The outside sources the motor saw this turn take in (orion/harness/working_notes.py OutsideContent): web tools, most
+    # MCP tools, shell fetches, every helper. [] means it saw none. None means nobody knows (a cut turn, or a governor that
+    # predates the field), and a reader must treat that as "may have". Hub passes it on for a pursuit's trail.
+    outside_content: list[str] | None = None
     compliance_verdict: Literal["completed", "partial", "failed", "refused"]
     grounding_status: str
     grammar_event_ids: list[str] = Field(default_factory=list)

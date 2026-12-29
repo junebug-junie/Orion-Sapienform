@@ -71,6 +71,28 @@ def test_a_reply_is_read_for_every_thing_and_a_contradiction_is_marked():
     assert settled.word == "as usual" and settled.why and settled.contradicts
 
 
+def test_a_reply_that_left_every_word_out_is_read_from_its_reasons():
+    rows = [{"thing": "X1", "why": "She is here, so more likely", "claims": ["P1"]}, {"thing": "X2", "why": "It is late, so much less likely.", "word": ""},
+            {"thing": "X3", "why": "Nothing is different, so as likely as usual", "word": None}, {"thing": "X4", "why": "It is a kite."}]
+    got = read_guesses(json.dumps({"guesses": rows}), ITEMS, CLAIMS)
+    assert [g.word for g in got.by_key.values()] == ["more", "much less", "as usual", "as usual"]
+    assert (got.from_reason, got.unread, got.contradicting) == (3, 1, 0), "a reason with no direction is still unread"
+    assert [g.unread for g in got.by_key.values()] == [False, False, False, True], "said nothing differs, and said nothing, are told apart"
+    assert got.by_key["thing:1"].claim_ids == ("uc_1",)
+    wrong = read_guesses(reply(("X1", "so more likely", [], "maybe"), ("X2", "", [], "less")), ITEMS)
+    assert (wrong.by_key["thing:1"].word, wrong.from_reason, wrong.unread) == ("as usual", 0, 3), "a word nobody offered is not replaced"
+    both = read_guesses(json.dumps({"guesses": [{"thing": "X1", "why": "so more likely"}, {"thing": "X1", "why": "so less likely", "word": "less"}]}), ITEMS)
+    assert (both.by_key["thing:1"].word, both.from_reason) == ("less", 0), "a word that was said wins"
+    assert better(read_guesses(reply(("X1", "so more likely", [], "less")), ITEMS), got).from_reason == 1, "counted when it came with the second reply"
+
+
+@pytest.mark.parametrize("why", ["so no more or less likely", "so neither more nor less likely", "She is more likely to be asleep, so this is unlikely",
+                                 "It was more likely this morning, but nothing suggests it now", "so not more likely", ""])
+def test_a_reason_that_does_not_end_as_asked_is_not_made_into_a_guess(why):
+    got = read_guesses(json.dumps({"guesses": [{"thing": "X1", "why": why}, {"thing": "X2", "word": "more"}]}), ITEMS)
+    assert (got.by_key["thing:1"].word, got.from_reason, got.unread) == ("as usual", 0, 3)
+
+
 @pytest.mark.parametrize("text", ["", "no idea", "{}", '{"guesses": []}', '{"guesses": [{"thing": "X7", "word": "more"}]}', '{"guesses": "more"}'])
 def test_a_reply_nobody_can_read_is_never_as_usual(text):
     with pytest.raises(GuessReplyError):
@@ -94,3 +116,5 @@ def test_what_is_placed_and_its_comparison():
         (True, "much more", 0.8, ["uc_1"], ["root_1"]), (False, "as usual", 0.5, [], [])]
     assert [r.expectation_id for r in rows] == [expectation_id("run", "thing:1", p) for p in (True, False)]
     assert rows == rows_to_place(["thing:1"], ITEMS, said, plain, **kw), "a second try places the same rows"
+    silent = read_guesses(reply(("X2", "", [], "more")), ITEMS)
+    assert [r.with_picture for r in rows_to_place(["thing:1"], ITEMS, said, silent, **kw)] == [True], "silence is not stored as a comparison"

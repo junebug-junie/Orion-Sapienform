@@ -281,7 +281,7 @@ class CuriosityRunBriefV1(BaseModel):
     # is rejected and Hub falls back in-process, which still has the id.
     rendered_prior_run_id: str | None = Field(default=None, max_length=200)
     # Additive, self-inquiry only: the picked question_id (e.g. "self.now" vs
-    # "anatomy.made_of") so finish_detail carries which question was answered even
+    # "anatomy.as_one") so finish_detail carries which question was answered even
     # if Orion omitted s.question_id on :SelfDefinition. Omitted when None.
     # ADDITIVE ON A `forbid` MODEL: deploy orion-durable-runs before orion-hub.
     self_question_id: str | None = Field(default=None, max_length=120)

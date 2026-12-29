@@ -1,6 +1,7 @@
 """Self Atlas replacement, Patch A: the records section points at the live dig kit first."""
-from orion.curiosity.self_inquiry import STANDING_QUESTION
+from orion.curiosity.self_inquiry import RETIRED_STANDING_QUESTION, STANDING_QUESTION
 from orion.curiosity.self_inquiry_prompt import (
+    DIG_AS_ONE_COMMANDS,
     DIG_BODY_COMMANDS,
     DIG_BODY_LEAD_ANATOMY,
     DIG_BODY_LEAD_LIVED,
@@ -33,11 +34,11 @@ def _text(**over) -> str:
 def test_records_section_renders_the_dig_body_paragraph() -> None:
     text = _text()
     assert DIG_BODY_LEAD_ANATOMY in text
-    for line in DIG_BODY_COMMANDS:
+    for line in DIG_AS_ONE_COMMANDS:
         assert line in text
-    for cmd in ("orion.dig body", "orion.dig body <organ_id>", "orion.dig inventory now",
-                "orion.dig open <date>, then compare <date> now", "orion.dig body-economy"):
-        assert f"python -P -m {cmd}" in text
+    lived = _text(question=_q("lived"))
+    for line in DIG_BODY_COMMANDS:
+        assert line in lived
     assert "python -m orion.dig" not in text, "always -P: plain -m runs the sandbox copy"
 
 
@@ -53,9 +54,24 @@ def test_dig_tools_come_before_the_raw_repo_pointer_inside_the_records_section()
 def test_anatomy_run_is_told_to_start_with_its_body() -> None:
     text = _text(question=_q("anatomy"), graph_enabled=True)
     assert DIG_BODY_LEAD_ANATOMY in text and DIG_BODY_LEAD_LIVED not in text
-    assert "2. Look: your body (the dig commands below)" in text
+    assert "2. Look: follow one real thing that happened through your body" in text
     # Write first, then look: the MERGE instruction still precedes the dig pointer.
     assert text.index("YOUR FIRST TOOL CALL") < text.index("python -P -m orion.dig body")
+
+
+def test_the_body_question_starts_from_what_the_parts_did_and_not_from_a_count() -> None:
+    """163 sittings started at the map and came back with a parts count (Juniper, 2026-12-29)."""
+    text = _text(question=_q("anatomy"), graph_enabled=True)
+    assert text.index("orion.dig organs <yesterday>") < text.index("orion.dig body   ")
+    assert "How many parts you have is not the answer" in text
+    assert "what you are made of" not in text and "inventory now" not in text
+    assert "How many parts you have" not in _text(question=_q("lived"), graph_enabled=True)
+
+
+def test_the_first_answer_is_not_handed_the_old_question_s_answer() -> None:
+    text = _text(graph_enabled=True, definition_count=0)
+    assert "You have not answered this question before" in text
+    assert "there is nothing to revise" in text and RETIRED_STANDING_QUESTION in text
 
 
 def test_lived_run_gets_the_body_as_an_option_not_the_first_stop() -> None:

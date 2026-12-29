@@ -184,7 +184,7 @@ def test_prompt_lists_the_granted_tables_only_when_told_they_are_granted() -> No
 def test_prompt_shows_the_previous_definition_as_orions_own_to_revise() -> None:
     latest = SelfDefinition("000000aaaaaa", "I am a distributed thing.", ["README.md"], revises="")
     text = _prompt(latest=latest, definition_count=2)
-    assert "WHAT YOU LAST WROTE ABOUT YOURSELF (2 so far; run 000000aaaaaa)" in text
+    assert "WHAT YOU LAST WROTE ABOUT YOUR BODY (2 so far; run 000000aaaaaa)" in text
     assert "I am a distributed thing." in text
     assert "yours to revise" in text
     first = _prompt(latest=None, definition_count=0)
@@ -1104,7 +1104,7 @@ def test_anatomy_durable_finish_mirrors_to_self_body_and_prefers_self_body_prior
         "self-definition:priorbody01": "Different legacy text.",
     }
     loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True)
-    sd = SelfDefinition(RUN, "I am a mesh.", ["README.md"], question_id="anatomy.made_of")
+    sd = SelfDefinition(RUN, "I am a mesh.", ["README.md"], question_id="anatomy.as_one")
     _deliver(
         loop,
         _finish_event(
@@ -1112,7 +1112,7 @@ def test_anatomy_durable_finish_mirrors_to_self_body_and_prefers_self_body_prior
             {
                 "line": "self_inquiry",
                 "self_question_family": "anatomy",
-                "self_question_id": "anatomy.made_of",
+                "self_question_id": "anatomy.as_one",
                 "self_definition": self_definition_to_detail(sd),
                 "rendered_prior_run_id": "priorbody01",
                 "reach_out": False,
@@ -1140,7 +1140,7 @@ def test_read_self_context_excludes_mirrored_self_now_run_ids_from_body_queries(
                 "evidence": ["README.md"],
                 "revises": "",
                 "written_at": 100,
-                "question_id": "anatomy.made_of",
+                "question_id": "anatomy.as_one",
             }]
 
     from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL
@@ -1457,10 +1457,10 @@ def test_self_now_backoff_survives_a_hub_restart_through_redis() -> None:
     now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
     first = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
     sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
-    anat = SelfQuestion("anatomy.made_of", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1, now, words_by="juniper")
+    anat = SelfQuestion("anatomy.as_one", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1, now, words_by="juniper")
     asyncio.run(first._step_self_question_aside(sn, now=now, seconds=SELF_QUESTION_START_BACKOFF_SEC, reason="r"))
     assert bus.redis.ttl[_SELF_QUESTION_BACKOFF_PREFIX + "self.now"] == SELF_QUESTION_START_BACKOFF_SEC
 
     # A fresh process (restart) holds nothing in memory but reads the step-aside from Redis.
     second = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
-    assert [q.question_id for q in asyncio.run(second._drop_stepped_aside([sn, anat], now=now + timedelta(hours=1)))] == ["anatomy.made_of"]
+    assert [q.question_id for q in asyncio.run(second._drop_stepped_aside([sn, anat], now=now + timedelta(hours=1)))] == ["anatomy.as_one"]

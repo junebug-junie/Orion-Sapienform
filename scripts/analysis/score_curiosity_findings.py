@@ -72,7 +72,7 @@ RUNS_SQL = """
 select json_build_object('run_id',s.run_id,'t',s.generated_at,
   'started',(select min(generated_at) from substrate_durable_run_state x where x.run_id=s.run_id),
   'line',s.detail->>'line','family',s.detail->>'self_question_family',
-  'lived',s.detail->'lived_answer','selfdef',s.detail->'self_definition','finding',s.detail->>'finding_text',
+  'lived',s.detail->'lived_answer','qid',s.detail->>'self_question_id','selfdef',s.detail->'self_definition','finding',s.detail->>'finding_text',
   'nats',o.realized_nats,'n_tested',o.n_tested,'n_formed',o.n_formed,'per_prior',o.per_prior)
 from substrate_durable_run_state s left join curiosity_run_outcomes o using(run_id)
 where s.workflow='curiosity.investigate' and s.node='finish' order by s.generated_at
@@ -116,11 +116,12 @@ def assemble() -> tuple[list[dict], dict, list[dict]]:
         sd = d["selfdef"] if isinstance(d.get("selfdef"), dict) else {}
         pp = d.get("per_prior") or []
         if d["line"] == "self_inquiry":
-            qid = "anatomy.made_of" if (d.get("family") == "anatomy" or sd.get("text")) else (
+            defined = d.get("family") == "anatomy" or bool(sd.get("text"))
+            qid = (d.get("qid") or sd.get("question_id") or "anatomy.made_of") if defined else (
                 la.get("question_id") or (lived.get(rid) or {}).get("qid"))
             question = (qs.get(qid) or {}).get("text") or qid or "(question not recorded)"
             qsrc = f"self_question:{qid}" if qid else "none"
-            answer = (sd.get("text") or (selfdef.get(rid) or {}).get("text")) if qid == "anatomy.made_of" else (
+            answer = (sd.get("text") or (selfdef.get(rid) or {}).get("text")) if defined else (
                 la.get("text") or (lived.get(rid) or {}).get("text"))
         else:
             tested = sorted((p for p in pp if p.get("kind") == "tested"), key=lambda p: -(p.get("nats") or 0))

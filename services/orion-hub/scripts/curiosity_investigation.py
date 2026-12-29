@@ -4522,7 +4522,7 @@ class CuriosityInvestigation:
         """Record every ``self.now`` sitting's run_id at kickoff (before any refusal or finish).
 
         Used for two guards: (1) excluding refused/unlabeled ``self.now`` graph drafts from
-        ``anatomy.made_of`` priors, and (2) knowing a ``self.now`` run at its finish, so it is closed and never mirrored,
+        ``anatomy.as_one`` priors, and (2) knowing a ``self.now`` run at its finish, so it is closed and never mirrored,
         even if an older ``orion-durable-runs`` dropped ``self_question_id`` and the node omitted
         ``s.question_id``.
         """
@@ -4555,7 +4555,7 @@ class CuriosityInvestigation:
         """Run ids of every known ``self.now`` sitting (mirrored in Postgres OR kicked off in Redis).
 
         Returns ``(run_ids, ok)``. If a configured store fails to answer, logs WARNING and returns
-        ``((), False)`` so ``anatomy.made_of`` declines to pick a prior rather than silently
+        ``((), False)`` so ``anatomy.as_one`` declines to pick a prior rather than silently
         dropping the exclusion guard for that kickoff.
         """
         ids: set[str] = set(self._self_now_run_ids)
@@ -4601,7 +4601,7 @@ class CuriosityInvestigation:
         """The latest body-map definition Orion wrote, and how many exist. One thread hop.
 
         Excludes ``self.now`` nodes (by graph properties, mirrored Postgres run_ids, AND
-        kickoff-recorded Redis run_ids covering refused drafts) so ``anatomy.made_of`` never
+        kickoff-recorded Redis run_ids covering refused drafts) so ``anatomy.as_one`` never
         revises a ``self.now`` answer. Declines to pick a prior if the exclusion list could not
         be built.
         """
@@ -4612,7 +4612,7 @@ class CuriosityInvestigation:
         if not guard_ok:
             logger.warning(
                 "curiosity_self_context_skipped reason=self_now_exclusion_unavailable -- "
-                "declining to pick an anatomy.made_of prior without the self.now exclusion list"
+                "declining to pick an anatomy.as_one prior without the self.now exclusion list"
             )
             return None, None
 

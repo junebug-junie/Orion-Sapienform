@@ -289,8 +289,14 @@ def passes_door(q: SelfQuestion, *, door_enabled: bool = True) -> bool:
     return q.door is None or q.door == DOOR_ADMITTED
 
 
+#: Questions that were replaced. Their rows stay in Postgres, because old answers point at them; they are
+#: never asked, whatever the row's status says.
+RETIRED_QUESTION_IDS = frozenset({"anatomy.made_of"})
+
+
 def _eligible(pool: Sequence[SelfQuestion], *, door_enabled: bool = True) -> list[SelfQuestion]:
-    return [q for q in pool if q.status != "parked" and passes_door(q, door_enabled=door_enabled)]
+    return [q for q in pool if q.status != "parked" and q.question_id not in RETIRED_QUESTION_IDS
+            and passes_door(q, door_enabled=door_enabled)]
 
 
 def _age_days(last_asked_at: Optional[datetime], now: datetime) -> Optional[float]:

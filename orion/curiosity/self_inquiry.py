@@ -110,9 +110,12 @@ LABEL_SELF_QUESTION_MINT = "SelfQuestionMint"
 # definition appends a new version under this id; "current" is the latest
 # created_at, exactly as that table's own docstring says.
 SELF_CONCEPT_ID = "self:definition"
-# Body-map lineage (evolving self Patch 1, 2026-12-17): anatomy.made_of writes here
+# Body lineage (evolving self Patch 1, 2026-12-17): the body question writes here
 # so self:definition belongs to self.now ("Who am I now, and how have I been showing up?").
 SELF_BODY_CONCEPT_ID = "self:body"
+# The body question since 2026-12-29, and the parts question it replaced. The old id names old
+# answers only; it is never asked (`self_question_pool.RETIRED_QUESTION_IDS`).
+BODY_QUESTION_ID = "anatomy.as_one"
 ANATOMY_QUESTION_ID = "anatomy.made_of"
 SELF_NOW_QUESTION_ID = "self.now"
 SELF_DEFINITION_PRODUCER = "curiosity_self_inquiry"
@@ -130,7 +133,8 @@ SELF_CHANGE_NOTE_CAP = 500
 
 # The standing question, verbatim. It is the invitation, not a prior: Orion
 # forms the priors. Kept here so the prompt and the tests share one string.
-STANDING_QUESTION = "What am I, and what am I made of?"
+STANDING_QUESTION = "How does my body live as one?"
+RETIRED_STANDING_QUESTION = "What am I, and what am I made of?"
 
 _RUN_ID_RE = re.compile(r"^[0-9a-f]{6,32}$")
 
@@ -255,13 +259,13 @@ LATEST_SELF_DEFINITION_CYPHER = (
 
 SELF_DEFINITION_COUNT_CYPHER = f"MATCH (s:{LABEL_SELF_DEFINITION}) RETURN count(s) AS n"
 
-# Body-only definition queries for anatomy.made_of: exclude self.now nodes so the two
-# questions never cross-contaminate priors (missing question_id counts as anatomy.made_of
-# unless self.now-only properties s.still_stands / s.change_note are set, or Hub passes
-# mirrored self.now run_ids via exclude_run_ids).
+# Definition queries for the body question: only nodes that answered it. An answer to the
+# retired parts question (or one with no question_id) is another question's answer, so it is
+# never handed back to be revised: a parts count revised is a newer parts count. self.now
+# nodes stay out too, by property and by the run_ids Hub passes in exclude_run_ids.
 def _body_self_definition_where(exclude_run_ids: Sequence[str] = ()) -> str:
     clauses = [
-        f"coalesce(s.question_id, '{ANATOMY_QUESTION_ID}') <> '{SELF_NOW_QUESTION_ID}'",
+        f"s.question_id = '{BODY_QUESTION_ID}'",
         "s.still_stands IS NULL",
         "s.change_note IS NULL",
     ]
@@ -345,7 +349,7 @@ class SelfDefinition:
     # Orion's own shorter version, written by the fit hop when `text` runs over
     # SELF_DEFINITION_TEXT_CAP. Empty when the answer fits or the hop failed.
     fit_text: str = ""
-    # Which question this node answered: "self.now" or "anatomy.made_of". Empty
+    # Which question this node answered: "anatomy.as_one", or on old nodes "anatomy.made_of" / "self.now". Empty
     # on pre-split nodes; readers treat empty as "anatomy.made_of".
     question_id: str = ""
     # On old self.now nodes only (before 2026-12-24 that sitting wrote one; it writes none now): how they are told apart.
@@ -511,7 +515,7 @@ def read_latest_self_definition(reader: WorldviewReader) -> Optional[SelfDefinit
 def read_latest_body_self_definition(
     reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
 ) -> Optional[SelfDefinition]:
-    """The most recent non-``self.now`` definition, for ``anatomy.made_of`` to revise."""
+    """The most recent answer to the body question, for its next sitting to revise."""
     try:
         rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids))
     except WorldviewUnavailable:
@@ -522,7 +526,7 @@ def read_latest_body_self_definition(
 def read_body_self_definition_count(
     reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = ()
 ) -> Optional[int]:
-    """How many non-``self.now`` definitions exist, or None if the graph did not answer."""
+    """How many answers the body question has, or None if the graph did not answer."""
     try:
         rows = reader.query(body_self_definition_count_cypher(exclude_run_ids))
     except WorldviewUnavailable:

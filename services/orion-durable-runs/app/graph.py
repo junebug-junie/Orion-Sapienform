@@ -458,7 +458,7 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         # Present only when the prompt showed a previous definition. Absent means
         # the run showed none, or the runner predates the brief key.
         **({"rendered_prior_run_id": rendered_prior} if rendered_prior else {}),
-        # Present only when the sitting carried a self-question id (e.g. self.now vs anatomy.made_of).
+        # Present only when the sitting carried a self-question id (e.g. self.now vs anatomy.as_one).
         **({"self_question_id": self_question_id} if self_question_id else {}),
     }
 

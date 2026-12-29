@@ -1814,8 +1814,8 @@ durable-runs build without the habit fields cannot reset a choice to `no_choice`
 **Evolving self** (`HUB_CURIOSITY_SELF_NOW_ENABLED`, default true; `HUB_CURIOSITY_SELF_SHOWING_ENABLED`,
 default true; spec `docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Patches 1–2).
 Splits self-inquiry's two anatomy questions: `self.now` ("Who am I now, and how have I been showing up?", Orion's words,
-`words_by = 'orion'`) writes `self:definition`, and `anatomy.made_of` ("What am I, and what am I made of?") writes
-`self:body` (`entry_id = self-body:<run_id>`).
+`words_by = 'orion'`) writes `self:definition`, and `anatomy.as_one` ("How does my body live as one?") writes
+`self:body` (`entry_id = self-body:<run_id>`). Rows before it answered "What am I, and what am I made of?".
 
 **The "Who am I now?" sitting** (spec, Rev 11). Orion is told their days since the last answer as one text in the order
 they were lived, not lists by store and not counts:
@@ -1948,8 +1948,8 @@ Three times a day (`HUB_CURIOSITY_SELF_INQUIRY_DAILY_CAP`, separate from the
 investigation cap) the loop draws one question from the **self question pool**
 (`curiosity_self_questions`, seeded from `orion/curiosity/self_question_seed.yaml`)
 instead of a menu. Two families compete for the same pot: **`lived`** (~3/4
-weight — care, bonds, becoming, sentience) and **`anatomy`** (~1/4 — *"What am
-I, and what am I made of?"*). Pinned lived questions have a **floor** (default
+weight — care, bonds, becoming, sentience) and **`anatomy`** (~1/4 — *"How does
+my body live as one?"*). Pinned lived questions have a **floor** (default
 7 days without an ask forces a redraw). Orion reads their own repository
 (mounted read-only at `/repo` in the FCC sandbox), their outcome tables
 (dreams, motor turns, reverie chains, attention frames, previous definitions

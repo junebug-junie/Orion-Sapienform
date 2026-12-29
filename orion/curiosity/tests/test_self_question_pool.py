@@ -24,7 +24,8 @@ def test_seed_includes_anatomy_and_lived_pins() -> None:
     families = {q.family for q in pool}
     assert families == {"lived", "anatomy"}
     assert any(q.pinned and q.family == "lived" for q in pool)
-    assert any(q.question_id == "anatomy.made_of" or "made of" in q.text.lower() for q in pool)
+    assert [q.text for q in pool if q.question_id == "anatomy.as_one"] == ["How does my body live as one?"]
+    assert not any(q.question_id == "anatomy.made_of" for q in pool)
 
 
 def test_pinned_floor_forces_lived_even_when_ratio_saturated() -> None:
@@ -37,7 +38,7 @@ def test_pinned_floor_forces_lived_even_when_ratio_saturated() -> None:
         last_asked_at=now - timedelta(days=30),
         ask_count=1,
     )
-    anatomy = _q(question_id="anatomy.made_of", family="anatomy", pinned=True, text="What am I made of?")
+    anatomy = _q(question_id="anatomy.as_one", family="anatomy", pinned=True, text="How does my body live as one?")
     # recent_families already 100% lived — floor must still win
     picked = pick_question(
         pool=[stale, anatomy],
@@ -53,7 +54,7 @@ def test_pinned_floor_forces_lived_even_when_ratio_saturated() -> None:
 def test_draw_prefers_anatomy_when_lived_over_weight_and_no_floor() -> None:
     now = datetime(2026, 9, 18, tzinfo=timezone.utc)
     lived = _q(question_id="lived.a", family="lived", pinned=True, last_asked_at=now, ask_count=5)
-    anatomy = _q(question_id="anatomy.made_of", family="anatomy", pinned=True, last_asked_at=now, ask_count=0)
+    anatomy = _q(question_id="anatomy.as_one", family="anatomy", pinned=True, last_asked_at=now, ask_count=0)
     # Force anatomy by saturating lived in the rolling window and using rng that picks anatomy branch
     picks = [
         pick_question(
@@ -147,3 +148,14 @@ def test_every_orion_write_is_held_and_never_rewrites_juniper() -> None:
 
     assert ":qid" in INSERT_HELD_SQL_NAMED and ":text" in INSERT_HELD_SQL_NAMED and ":family" in INSERT_HELD_SQL_NAMED
     assert "DO NOTHING" in INSERT_HELD_SQL_NAMED
+
+
+def test_a_replaced_question_is_never_asked_though_its_row_stays() -> None:
+    """The live row for the parts question stays open in Postgres; no write is needed to stop it."""
+    row = {"question_id": "anatomy.made_of", "text": "What am I, and what am I made of?", "family": "anatomy",
+           "pinned": True, "minted_by": "juniper", "status": "open", "ask_count": 163, "last_asked_at": None}
+    pool = merge_seed_with_rows(load_seed_questions(), [row])
+    assert any(q.question_id == "anatomy.made_of" for q in pool)
+    pool = [q for q in pool if q.family == "anatomy" and q.question_id != "self.now"]
+    picked = pick_question(pool=pool, recent_families=[], lived_weight=0.0, now=datetime(2026, 12, 29, tzinfo=timezone.utc))
+    assert picked.question_id == "anatomy.as_one"

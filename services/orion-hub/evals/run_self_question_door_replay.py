@@ -50,7 +50,7 @@ def _q(qid: str, *, minted_by: str, door, family: str = "lived", pinned: bool = 
 
 
 def fixture() -> dict:
-    pool = [_q("anatomy.made_of", minted_by="juniper", door=None, family="anatomy", pinned=True, asked_days=1),
+    pool = [_q("anatomy.as_one", minted_by="juniper", door=None, family="anatomy", pinned=True, asked_days=1),
             *[_q(f"lived.juniper.{k}", minted_by="juniper", door=None, pinned=True, asked_days=1 + k) for k in range(3)],
             # A Juniper row that somehow carries a door value: ignored, hers.
             _q("lived.juniper.odd", minted_by="juniper", door="routed", asked_days=2)]
@@ -70,7 +70,7 @@ def fixture() -> dict:
                 for p in pool]
     blocked = [qid for qid in picks if qid.split(".")[2:3] and qid.split(".")[1] == "orion"
                and qid.split(".")[2] in ("held", "routed", "demoted", "unjudged")]
-    juniper_picked = sum(n for qid, n in picks.items() if "juniper" in qid or qid == "anatomy.made_of")
+    juniper_picked = sum(n for qid, n in picks.items() if "juniper" in qid or qid == "anatomy.as_one")
     off = {pick_question(pool=[p for p in pool if p.minted_by == "orion" and p.door == d], recent_families=[],
                          now=NOW, rng=random.Random(1), door_enabled=False).question_id for d in DOORS[1:]}
 

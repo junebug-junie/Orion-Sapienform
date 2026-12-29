@@ -1,4 +1,4 @@
-"""Intent starts from what Orion already holds (Understanding Step 2, INTENT_HEAD_START_ENABLED). Ships OFF."""
+"""Intent starts from what Orion already holds (Understanding Step 2, INTENT_HEAD_START_ENABLED). On by default."""
 from __future__ import annotations
 
 import asyncio
@@ -99,9 +99,9 @@ class Turn:
         return rec
 
 
-def test_it_ships_off():
-    assert ThoughtSettings.model_fields["intent_head_start_enabled"].default is False
-    assert "INTENT_HEAD_START_ENABLED=false" in (REPO / "services/orion-thought/.env_example").read_text()
+def test_it_ships_on():
+    assert ThoughtSettings.model_fields["intent_head_start_enabled"].default is True
+    assert "INTENT_HEAD_START_ENABLED=true" in (REPO / "services/orion-thought/.env_example").read_text()
 
 
 @pytest.mark.asyncio
@@ -268,3 +268,24 @@ def test_the_context_has_the_key_only_with_a_head_start():
         association=HubAssociationBundleV1(correlation_id="c-1", broadcast=None, broadcast_stale=True, read_source="hub_sql_fallback"))
     off, on = build_stance_react_context(req), build_stance_react_context(req, head_start=PICTURE)
     assert "intent_head_start" not in off and on == {**off, "intent_head_start": PICTURE}
+
+
+@pytest.mark.asyncio
+async def test_the_head_start_reaches_the_request_that_cortex_exec_gets(monkeypatch):
+    """The plan builder took the head start and dropped it: Mind was skipped and the stance got neither. Only the client is fake here."""
+    sent = []
+    monkeypatch.setattr(listener, "extract_stance_react_payload", lambda result: result)
+
+    class Client:
+        async def execute_plan(self, *, source, req, correlation_id, timeout_sec):
+            sent.append(req)
+            return {}
+
+    req = StanceReactRequestV1(
+        correlation_id="c-1", session_id="s-1", user_message="hi", repair_bundle=None, stance_inputs={"user_message": "hi"},
+        association=HubAssociationBundleV1(correlation_id="c-1", broadcast=None, broadcast_stale=True, read_source="hub_sql_fallback"))
+    await listener.execute_stance_react(req, client=Client(), head_start=PICTURE)
+    await listener.execute_stance_react(req, client=Client())
+    assert sent[0].context["intent_head_start"] == PICTURE
+    assert "intent_head_start" not in sent[1].context
+    assert PICTURE in Environment().from_string(PROMPT.read_text()).render(**{**BASE, **sent[0].context})

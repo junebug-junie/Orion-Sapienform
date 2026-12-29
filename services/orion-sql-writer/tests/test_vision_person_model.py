@@ -2112,3 +2112,38 @@ def test_the_sittings_answers_are_read_before_the_picture_tables_exist(sitting) 
         got = [(r["person"], r["crop_id"], r["polarity"]) for r in pm._visit_answer_rows(conn, {})]
         undo.rollback()
     assert got == [("Marlow", "m-0", 1)]
+
+
+@needs_pg
+def test_look_again_leaves_the_card_unsure_and_its_pictures_still_teach(sitting) -> None:
+    """In a finished sitting only the pictures get an answer: the verdict stays 'unsure', and the gate still counts nothing."""
+    from sqlalchemy import text
+
+    from orion.vision.belief_gate import CHECKS_SQL
+
+    with sitting.begin() as conn:
+        _sitting_card(conn, "unsure", ["m-0", "m-1", "m-2"])             # m-2 was not shown
+        _picture_answer(conn, "m-0", "named", "Quillon")
+        _picture_answer(conn, "m-1", "named", "Quillon")
+        conn.execute(text("INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, true_label, was_told, seen_at, corrected_at) "
+                          "VALUES ('n', 'k', 'walkway', 'Marlow', 'Quillon', false, now(), now())"))
+        conn.execute(text("UPDATE vision_belief_check SET model_version = 'm'"))
+        assert conn.execute(text(CHECKS_SQL), {"model": "m"}).fetchall() == []
+    said = {("Quillon", 1), ("Marlow", -1), ("Zelda", -1)}
+    assert _taught(sitting) == {"m-0": said, "m-1": said}
+
+
+@needs_pg
+def test_a_login_that_may_not_read_picture_answers_keeps_the_rest(sitting) -> None:
+    from sqlalchemy import text
+
+    with sitting.begin() as conn:
+        _sitting_card(conn, "right", ["m-0"])
+        undo = conn.begin_nested()
+        conn.execute(text("CREATE ROLE pm_no_cards"))
+        conn.execute(text("GRANT SELECT ON ALL TABLES IN SCHEMA public TO pm_no_cards"))
+        conn.execute(text("REVOKE ALL ON vision_picture_answer FROM pm_no_cards"))
+        conn.execute(text("SET LOCAL ROLE pm_no_cards"))
+        got = [(r["person"], r["crop_id"], r["polarity"]) for r in pm._visit_answer_rows(conn, {})]
+        undo.rollback()
+    assert got == [("Marlow", "m-0", 1)]

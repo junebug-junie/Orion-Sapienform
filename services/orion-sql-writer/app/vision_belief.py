@@ -254,12 +254,26 @@ def album_version(album: Album, kept: Mapping[str, str]) -> str:
     return hashlib.md5(json.dumps([size, sorted(kept.items())]).encode()).hexdigest()[:12]
 
 
+_unreadable: set = set()      # tables already said to be missing or closed, until they can be read
+
+
+def may_read(conn, *tables: str) -> bool:
+    """Are these tables there, and may this login read them? A no is logged once: asking them anyway would stop the whole pass."""
+    from sqlalchemy import text
+
+    no = [t for t in tables if not conn.execute(text(
+        "SELECT coalesce(has_table_privilege(to_regclass(:t), 'SELECT'), false)"), {"t": t}).scalar()]
+    if set(no) - _unreadable:
+        logger.warning("sitting_tables_not_read missing_or_no_access=%s", ",".join(no))
+    _unreadable.difference_update(tables)
+    _unreadable.update(no)
+    return not no
+
+
 def _with_who_cards(conn, sql: str) -> str:
     """A "Who is this?" card (vision_who_card) holds a belief as a check does: what Juniper was asked about is not decided again.
     Its table may not be there yet."""
-    from sqlalchemy import text
-
-    if conn.execute(text("SELECT to_regclass('vision_who_card') IS NULL")).scalar():
+    if not may_read(conn, "vision_who_card"):
         return sql
     return sql.replace("FROM vision_belief_check k", "FROM (SELECT belief_id FROM vision_belief_check UNION ALL SELECT belief_id FROM vision_who_card) k")
 

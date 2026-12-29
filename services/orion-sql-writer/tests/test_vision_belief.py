@@ -295,6 +295,28 @@ def test_a_belief_on_a_who_card_is_not_decided_again_and_the_table_may_be_missin
 
 
 @needs_pg
+def test_a_login_that_may_not_read_the_who_cards_still_decides(conn, caplog):
+    from sqlalchemy import text
+
+    sitting_tables(conn)
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(1, 1))])
+    if not conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'vb_no_cards'")).scalar():
+        conn.execute(text("CREATE ROLE vb_no_cards"))
+    conn.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO vb_no_cards"))
+    conn.execute(text("REVOKE ALL ON vision_who_card, vision_picture_answer FROM vb_no_cards"))
+    vb._unreadable.clear()
+    conn.execute(text("SET LOCAL ROLE vb_no_cards"))
+    with caplog.at_level("WARNING"):
+        assert vb.run_beliefs(conn, T0 + timedelta(minutes=1), TZ)["beliefs_known"] == 1
+        vb.run_beliefs(conn, T0 + timedelta(minutes=2), TZ)
+    assert [r.message for r in caplog.records] == ["sitting_tables_not_read missing_or_no_access=vision_who_card"]
+    conn.execute(text("RESET ROLE"))
+    conn.execute(text("DROP OWNED BY vb_no_cards"))
+    conn.execute(text("DROP ROLE vb_no_cards"))
+
+
+@needs_pg
 def test_a_picture_that_joined_after_she_named_the_group_is_a_guess(conn):
     from sqlalchemy import text
 

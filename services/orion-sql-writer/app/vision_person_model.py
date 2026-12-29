@@ -1123,11 +1123,11 @@ def _picture_answer_rows(conn, names: Dict[str, str]) -> Tuple[List[dict], Abstr
     gate only: a long visit has pictures the card did not show her, and those learn nothing from it."""
     from sqlalchemy import text
 
-    from app.vision_belief import kept_names, person_names
+    from app.vision_belief import kept_names, may_read, person_names
     from orion.memory.mesh_edge import PERSON_NAMES_SQL
     from orion.privacy.public_text import name_hashes, wholly_known
 
-    if conn.execute(text("SELECT to_regclass('vision_picture_answer') IS NULL OR to_regclass('vision_who_card') IS NULL")).scalar():
+    if not may_read(conn, "vision_picture_answer", "vision_who_card"):
         return [], frozenset(), frozenset()
     answers = conn.execute(text(_PICTURE_ANSWERS_SQL), {"kinds": list(PEOPLE_KINDS)}).fetchall()
     newest = {crop_id: (card_id, answer, true, others) for card_id, crop_id, answer, true, others in answers if answer != "unsure"}

@@ -13,7 +13,7 @@ Keeping private chat words out of public places. It belongs to the read-and-publ
 ## Related tickets
 
 - issue #5887: nobody is told when that check cannot run. Related, not fixed here.
-- issue #6039: Juniper confirms the reworded bill of rights note. **This pull request stays a draft until she does.** Her answer is recorded there.
+- issue #6039: Juniper confirmed the reworded bill of rights note on 2026-12-29. Her answer is recorded there.
 - issue #6033: decide whether the other files that may quote her chat should be cleaned.
 - issue #6034: the push check for chat words skips code and data files, and holds pasted commands.
 - issue #6035: Orion's review message leaves out what was removed from an existing design spec.
@@ -51,5 +51,5 @@ None for the documents. Hub reads `docs/charter/` from the mounted repo, so the 
 
 ## Risks
 
-- Severity: high. Merging before Juniper confirms the bill of rights note would put unconfirmed wording in front of Orion at the next pull. The pull request is a draft until issue #6039 is answered.
+- Severity: low. The bill of rights note is a restatement. Juniper confirmed its wording on 2026-12-29 (issue #6039).
 - Severity: low. One recorded command in the fixture is shorter than the one Orion ran. Orion asked for that query to go, and nothing read its result.

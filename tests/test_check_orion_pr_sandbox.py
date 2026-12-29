@@ -49,6 +49,7 @@ def test_non_code_file_under_tests_does_not_satisfy_tests_required():
     "services/orion-docker-door/app/door.py",
     "config/integration/host_reach.yaml",
     "orion/fcc/mesh_edge_hook.py",
+    "orion/privacy/git_hook.sh",
     "orion/privacy/pre_push.py",
     "scripts/gh_shim.sh",
     "scripts/install_gh_shim.sh",

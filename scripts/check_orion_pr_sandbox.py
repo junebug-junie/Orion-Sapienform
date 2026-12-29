@@ -60,6 +60,7 @@ PROTECTED_EXACT = frozenset({
     "orion/harness/fcc_motor.py",
     "orion/schemas/orion_pr_fix_run.py",
     "orion/schemas/session_roundup_run.py",
+    "orion/privacy/git_hook.sh",
     "orion/privacy/pre_push.py",
     "orion/privacy/public_text.py",
     "scripts/gh_shim.sh",

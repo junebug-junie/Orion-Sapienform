@@ -120,6 +120,10 @@ pytest tests/test_gh_shim.py tests/test_orion_pr_fix_chain.py tests/test_ci_conc
   orion/harness/tests/test_fcc_motor_repeat_failure_breaker.py orion/harness/tests/test_fcc_chat_auto_memory.py -q   (third pass)
 -> 362 passed
 
+pytest tests/test_orion_pr_fix_chain.py tests/test_check_orion_pr_sandbox.py tests/test_gh_shim.py \
+  tests/test_roundup_github_read_only_contract.py orion/session_threads -q   (fourth pass)
+-> 177 passed
+
 scripts/check_integration_seam.py -> OK; scripts/check_env_template_parity.py -> PASS
 ```
 
@@ -143,6 +147,8 @@ Fourth pass (Orion's review 3/3, 2026-12-29):
 - Finding: the fix prompt switched branches in the checkout that Orion's chat and pursuit turns use. It would also have moved a local branch off commits that were never pushed, also when that branch is open in another folder: git 2.43 does not refuse that. PR #6024's branch is open in one now.
   - Fix: a fix turn works in its own detached git worktree, `/mnt/orion-fcc/wt/<run id>`, and pushes from there.
   - Evidence: `test_the_prompts_git_commands_leave_the_shared_checkout_alone` runs the prompt's own commands against real git.
+- Finding (code review of these fixes): `orion/privacy/git_hook.sh`, which runs the push privacy check, was not protected.
+  - Fix: it is. Evidence: `test_protected_sandbox_paths_are_rejected`.
 - Finding: the description said that the gate blocks. It warns.
   - Fix: this report and the script say so.
 

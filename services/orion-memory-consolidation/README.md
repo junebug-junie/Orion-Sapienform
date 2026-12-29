@@ -181,9 +181,10 @@ Reads every saved turn of Juniper's chat once and keeps what it did to which thr
 | What came of a call | Row in `chat_thread_keep` | A try? |
 |---|---|---|
 | An answer that could be used | `kept` or `nothing` | yes |
-| An answer nobody could use, or none in 20 s | `failed`, with the answer. Asked again until 3 tries | yes |
+| An answer nobody could use | `failed`. Asked again until 3 tries. The answer is in the row, except when it was not JSON: the gateway refuses that itself and says only so | yes |
 | No GPU seat (hot, or busy for `CHAT_THREADS_SEAT_WAIT_SEC`) | `waiting`, on every turn that is due | no |
-| Cortex or the model server is away, or a table is missing | none. An error line, and `chat_threads.state` on `/health` is `broken` | no, but the third time for one turn is |
+| Cortex, the model server or the pool is away, no answer in 20 s, a table is missing, or our own code fell over | none. An error line, and `chat_threads.state` on `/health` is `broken` | no, however long it lasts |
+| The same, for one turn, while another turn is answered | the next time it happens: `failed`, reason `not_reached` | yes. The other turns do not wait for it |
 
 | Env | Default | Purpose |
 |---|---|---|

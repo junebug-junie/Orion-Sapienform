@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -35,7 +36,7 @@ from orion.memory.threads.keeper import CallFailed, NotAsked, Reply, prompt_agai
 from orion.memory.threads.score import fixture_turns  # noqa: E402
 from orion.memory.threads.source import turn_from_row  # noqa: E402
 from orion.memory.threads.tests.oracle import Oracle  # noqa: E402
-from orion.schemas.chat_thread import ThreadKeepV1, ThreadMoveV1  # noqa: E402
+from orion.schemas.chat_thread import ThreadKeepV1, ThreadMoveV1, ThreadTellingV1  # noqa: E402
 
 START = datetime(2026, 3, 2, 16, 0, tzinfo=timezone.utc)
 TABLES = """
@@ -346,16 +347,147 @@ def test_machinery_that_does_not_work_is_not_a_try_and_is_never_silent():
         await w.say("t1", "a", "b")
         await w.say("t2", "c", "d", minutes=1)
         w.now = START + timedelta(minutes=20)
-        broken = ct.NotReached("upstream_connect")
-        keeper = w.keeper(Model(*[broken] * 3))
-        for _ in range(2):
-            assert await keeper.look() == ct.CATCH_UP_SEC
+        await w.say("t3", "e", "f", minutes=2)
+        model = Model(*[ct.NotReached("upstream_connect")] * 60)
+        keeper = w.keeper(model)
+        for n in range(1, 31):                                                # a whole day away
+            assert await keeper.look() == ct.CATCH_UP_SEC and len(model.prompts) == n * ct.MISSES
             assert await w.rows() == [] and ct.STATUS["state"] == "broken" and ct.STATUS["last_problem"] == "upstream_connect"
-        await keeper.look()                                                   # the third time costs this turn one try, so it can not block the rest
-        [row] = await w.rows()
-        assert (row.outcome, row.attempts, row.dropped[0].reason) == ("failed", 1, "not_reached") and ct.STATUS["state"] == "broken"
         await keeper.look()
-        assert [r.outcome for r in await w.rows()] == ["nothing", "nothing"] and ct.STATUS["state"] == "working"
+        assert [(r.outcome, r.attempts) for r in await w.rows()] == [("nothing", 1)] * 3 and ct.STATUS["state"] == "working"
+
+    world(test)
+
+
+@pytest.mark.parametrize("what", ["not_reached", "our own code"])
+def test_one_turn_that_never_reaches_a_model_does_not_keep_the_others_waiting(what, monkeypatch, caplog):
+    async def test(w):
+        for n in range(1, 7):
+            await w.say(f"t{n}", "poison" if n in (1, 2) else f"word {n}", "b", minutes=n)
+        w.now = START + timedelta(minutes=30)
+
+        async def ask(prompt, options):
+            if "poison" in prompt[prompt.rindex("NEW ["):]:
+                raise ct.NotReached("upstream_http_5xx")
+            return Reply('{"moves": []}', "scripted", 5)
+
+        if what == "our own code":
+            real = ct.keep_turn
+
+            def falls_over(turn, *a, **k):
+                if turn.juniper == "poison":
+                    raise AttributeError("secret words")
+                return real(turn, *a, **k)
+
+            monkeypatch.setattr(ct, "keep_turn", falls_over)
+        keeper = w.keeper(ask)
+        for _ in range(5):
+            await keeper.look()
+            assert ct.STATUS["state"] == "broken"
+        await keeper.look()
+        assert {r.turn_id for r in await w.rows() if r.outcome == "nothing"} == {"t3", "t4", "t5", "t6"}
+        for n in range(7, 20):
+            await w.say(f"t{n}", f"word {n}", "b", minutes=n)
+            await keeper.look()
+        rows = {r.turn_id: r for r in await w.rows()}
+        assert len(rows) == (19 if what == "not_reached" else 17) and "secret words" not in caplog.text
+        if what == "not_reached":
+            assert [(rows[t].outcome, rows[t].attempts, rows[t].dropped[0].reason) for t in ("t1", "t2")] == [("failed", 3, "not_reached")] * 2
+            assert ct.STATUS["state"] == "working"
+        else:
+            assert "AttributeError" in ct.STATUS["last_problem"]      # it never became a row, and it shows
+
+    world(test)
+
+
+def test_no_call_goes_out_when_it_was_stopped_first():
+    async def test(w):
+        await w.say("t1", "The dog's been limping.", "Which leg?")
+        await w.say("t2", "The dog again.", "b", minutes=60 * 24 * 9)
+        w.now = START + timedelta(minutes=11)
+        await w.keeper(Model(LIMP)).look()
+        w.now = START + timedelta(days=9, minutes=11)
+        model = Model()
+
+        def slow(text):
+            time.sleep(0.5)
+            return None
+
+        task = asyncio.create_task(w.keeper(model, embed=slow).look())
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(1)
+        assert model.prompts == []
+
+    world(test)
+
+
+def test_a_call_that_is_under_way_ends_when_the_keeper_is_stopped():
+    async def test(w):
+        await w.say("t1", "a", "b")
+        w.now = START + timedelta(minutes=11)
+        ended = []
+
+        async def hangs(prompt):
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                ended.append(True)
+                raise
+
+        task = asyncio.create_task(w.keeper(Model(hangs)).look())
+        await asyncio.sleep(0.4)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.1)
+        assert ended == [True]
+
+    world(test)
+
+
+def test_a_message_of_somebody_elses_session_that_was_never_saved_is_not_read():
+    async def test(w):
+        for session in ct.OTHER_SESSIONS:
+            await w.db.execute("INSERT INTO chat_turn_path VALUES ($1, 'durable', $2, $3, 'words')", f"x-{session}", f"{session}9", START)
+        w.now = START + timedelta(minutes=40)
+        model = Model()
+        await w.keeper(model).look()
+        assert model.prompts == [] and await w.rows() == []
+
+    world(test)
+
+
+def test_a_prompt_can_be_made_again_after_an_earlier_turn_got_its_reply():
+    async def test(w):
+        await w.durable("t0", "Is the vet open?")
+        await w.say("t1", "Which vet is open?", "")
+        await w.say("t2", "The dog's been limping.", "Which leg?", minutes=1)
+        w.now = START + timedelta(minutes=35)
+        await w.keeper(Model()).look()
+        await w.db.execute("UPDATE chat_history_log SET response = 'The one on Elm.' WHERE id = 't1'")
+        await w.keeper(Model()).look()
+        rows = await _all_rebuild(w, but=("t0",))
+        assert next(r for r in rows if r.turn_id == "t2").shown.recent_halves["t1"][1] is None
+
+    world(test)
+
+
+def test_the_row_says_which_telling_of_a_thread_was_seen():
+    async def test(w):
+        await w.say("t1", "The dog's been limping.", "Which leg?")
+        w.now = START + timedelta(minutes=11)
+        await w.keeper(Model(LIMP)).look()
+        [thread] = await store.load_threads(w.db)
+        telling = ThreadTellingV1(thread_id=thread.thread_id, version=3, title="The dog", gist="A limp.", why_now="first", created_at=w.now,
+                                  story=[{"id": "s1", "text": "A limp.", "messages": [{"id": "t1", "side": "juniper"}], "basis": "said"}])
+        await store.save_telling(w.db, telling)
+        await w.say("t2", "Back left.", "b", minutes=12)
+        w.now = START + timedelta(minutes=23)
+        await w.keeper(Model()).look()
+        assert (await w.rows())[1].shown.tellings == {thread.thread_id: 3}
 
     world(test)
 
@@ -414,10 +546,10 @@ def test_the_log_holds_no_word_of_a_chat(caplog):
 # --- the prompt can be made again --------------------------------------------------------------
 
 
-async def _all_rebuild(w):
+async def _all_rebuild(w, but=()):
     turns = {t.turn_id: t for t in (turn_from_row(dict(r)) for r in await w.db.fetch("SELECT * FROM chat_history_log"))}
     moves, threads, rows = await w.moves(), await store.load_threads(w.db), await w.rows()
-    for row in rows:
+    for row in (r for r in rows if r.turn_id not in but):
         assert sha(prompt_again(row, turns, moves, threads)) == row.input_sha256, row.turn_id
     return rows
 

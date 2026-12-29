@@ -8,8 +8,9 @@ Four things can come of a call, and they are not the same:
 
 - an answer: the turn is ``kept``, ``nothing``, or ``failed`` when nobody could use it. That is a try, and there are three.
 - the GPU pool had no seat (hot or busy): ``waiting``. Not a try. Every turn that is due gets such a row, so all of them show as waiting.
-- the machinery did not work (cortex silent, the model server away): no row. It is logged, shown on /health, and asked again later. A turn
-  with no row is what the outage check looks for. After three times for one turn it counts as a try, so one bad turn can not block the rest.
+- the machinery did not work (cortex silent, the model server or the pool away, our own code fell over before an answer): no row. It is logged,
+  shown on /health, and asked again later. A turn with no row is what the outage check looks for. It costs no try as long as nothing else gets
+  an answer either. A turn that fails this way while another one is answered has to do with the turn: the next time counts as a try.
 - the keeper is off: no call and no row.
 
 Logs hold ids and counts, never words from a chat, and never an error's message, which can quote a row.
@@ -21,6 +22,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -54,6 +56,9 @@ LOOK_BACK = timedelta(hours=72)
 READY_AFTER = timedelta(minutes=10)          # with no event: a chat row is built from several events
 NO_REPLY_AFTER = timedelta(minutes=30)       # a turn with no reply yet. A long reply can take 20 minutes
 TRIES = 3
+MISSES = 2                                   # calls in a row that reached no model: then the look ends
+# What the pool says when it is hot or busy. Anything else it says (unreachable, no such class, no card can serve it) is a fault, not weather.
+NO_SEAT = ("shed", "deadline", "backlog")
 RPC_MARGIN_SEC = 75.0                        # cortex waits 15 s longer than the call at each of three hops
 KEEPER_LOCK = 7_203_118_400_517_301          # one keeper at a time. Not the lock on moves (store.MOVES_LOCK_KEY)
 
@@ -89,6 +94,10 @@ class Due:
     read_no: int = 1
     before: Optional[ThreadKeepV1] = None        # the row of this read, when it waits or failed
     her_half_was_read: bool = False
+
+    @property
+    def key(self) -> tuple[str, int]:
+        return self.turn.turn_id, self.read_no
 
 
 AskAsync = Callable[[str, dict], Awaitable[Reply]]
@@ -136,15 +145,15 @@ def read_reply(result: Mapping[str, Any], total_ms: int) -> Reply:
 
     refused = gateway_error_reason({"raw": raw})
     error = str(raw.get("error") or "")
-    if refused or error == "gpu_pool_recalled":
+    if error == "gpu_pool_recalled" or (refused or "").startswith(NO_SEAT):
         raise NotAsked(refused or error)
-    if error in ("timeout", "upstream_timeout"):
-        raise _took(CallFailed("timeout"), latency)
-    said = str((raw.get("details") or {}).get("message") or "") if isinstance(raw.get("details"), Mapping) else ""
-    if "finish_reason=length" in said:
-        raise _took(Unreadable("cut_off"), latency)
-    if "structured_output_failed" in said:
-        raise _took(Unreadable("not_json"), latency)
+    if refused:
+        raise NotReached(f"the pool gave no seat ({refused})")
+    if error in ("timeout", "upstream_timeout"):      # a server that hangs would use up every turn's tries
+        raise NotReached("timeout")
+    details = raw.get("details") if isinstance(raw.get("details"), Mapping) else {}
+    if details.get("answer_refused"):      # the model answered, and the gateway did not pass on what
+        raise _took(Unreadable(str(details["answer_refused"])), latency)
     if error in ("upstream_http_4xx", "context_overflow"):      # asking the same again gets the same
         raise _took(CallFailed(error), latency)
     if not error and model:
@@ -224,9 +233,10 @@ class ChatThreadKeeper:
         self.backoff = backoff or ShedBackoff(name="chat_threads")
         self._woken = asyncio.Event()
         self._told: dict[str, datetime] = {}
-        self._not_reached: Counter = Counter()
+        self._missed: set[tuple[str, int]] = set()      # reached no model the last time it was asked
+        self._its_own_fault: set[tuple[str, int]] = set()      # and another turn did in that same look
+        self._fault: Optional[str] = None
         self._call: Any = None
-        self._broken = False
         self.counts: Counter = Counter()
 
     def wake(self, turn_id: str) -> None:
@@ -257,8 +267,7 @@ class ChatThreadKeeper:
         finally:
             STATUS.update(state="stopped")
 
-    def _problem(self, what: str, *, stop: bool = True) -> None:
-        self._broken = self._broken or stop
+    def _problem(self, what: str) -> None:
         logger.error("chat_threads_keeper_problem what=%s", what)
         STATUS.update(state="broken", last_problem=what, last_problem_at=self.clock().isoformat())
 
@@ -267,30 +276,41 @@ class ChatThreadKeeper:
         wait, token = self.backoff.admit("keep")
         if wait is not None:
             return wait
-        self._broken = False
-        conn = None
+        conn, answered, missed = None, False, []
         try:
             conn = await self.connect()
             if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", KEEPER_LOCK):
                 logger.info("chat_threads_another_keeper_works")
                 return CATCH_UP_SEC
-            while due := await self.next_turns(conn, self.clock()):
-                STATUS.update(due=len(due), last_look=self.clock().isoformat())
-                for n, item in enumerate(due):
-                    try:
-                        await self._read_one(conn, item)
-                    except NotAsked as exc:
-                        reason = _word(exc)
-                        self.backoff.resolve("keep", reason, token=token)
-                        await self._all_wait(conn, due[n:], reason)
-                        return self.backoff.remaining("keep") or SEAT_RETRY_SEC
-                    if self._broken:
+            while due := [d for d in await self.next_turns(conn, self.clock()) if d.key not in missed]:
+                STATUS.update(due=len(due) + len(missed), last_look=self.clock().isoformat())
+                # Until something is answered, a turn that reached no model the last time goes last: it may be the turn, and then it would
+                # keep all the others waiting.
+                item = due[0] if answered else min(due, key=lambda d: d.key in self._missed)
+                try:
+                    await self._read_one(conn, item)
+                except NotAsked as exc:
+                    reason = _word(exc)
+                    self.backoff.resolve("keep", reason, token=token)
+                    await self._all_wait(conn, item, due, reason)
+                    return self.backoff.remaining("keep") or SEAT_RETRY_SEC
+                except NotReached as exc:
+                    self._problem(_word(exc))
+                    self._missed.add(item.key)
+                    missed.append(item.key)
+                    if len(missed) >= MISSES:
                         return CATCH_UP_SEC
-                    self.backoff.resolve("keep", None, token=token)
-                    token = None
-            STATUS.update(state="working", due=0, last_look=self.clock().isoformat())
+                    continue
+                self._missed.discard(item.key)
+                self.backoff.resolve("keep", None, token=token)
+                answered, token = True, None
+            STATUS.update(due=len(missed), last_look=self.clock().isoformat())
+            if not missed:
+                STATUS.update(state="working")
             return CATCH_UP_SEC
         finally:
+            if answered:
+                self._its_own_fault.update(missed)
             self.backoff.abandon("keep", token=token)
             if conn is not None:
                 await conn.close()      # and with it the lock
@@ -313,14 +333,18 @@ class ChatThreadKeeper:
         rows = [dict(r) for r in await conn.fetch(BEFORE_SQL, _naive(turn.said_at), turn.turn_id)]
         recent = [turn_from_row(r) for r in rows if is_juniper_chat(r)][:RECENT_TURNS]
         threads, moves, tellings = await store.load_threads(conn), await store.load_moves(conn), await store.load_newest_tellings(conn)
-        states = fold(moves, turn.said_at, threads)
-        loop = asyncio.get_running_loop()
+        loop, gone = asyncio.get_running_loop(), threading.Event()
 
         def ask(prompt: str, options: dict) -> Reply:
-            self._call = asyncio.run_coroutine_threadsafe(self._ask(due, prompt, options), loop)
-            return self._call.result()
+            if gone.is_set():      # stopped while the thread was still looking for older threads
+                raise NotReached("stopped")
+            self._call = call = asyncio.run_coroutine_threadsafe(self._ask(due, prompt, options), loop)
+            if gone.is_set():
+                call.cancel()
+            return call.result()
 
         def work() -> Kept:
+            states = fold(moves, turn.said_at, threads)
             older = find_older(turn, [s for s in states.values() if s.standing in ("resting", "settled")], {i: t.gist for i, t in tellings.items()}, self.embed)
             return keep_turn(turn, recent, states, older, ask, attempt=(before.attempts if before else 0) + 1, read_no=due.read_no,
                              her_half_was_read=due.her_half_was_read, seen_through_seq=store.newest_seq(moves),
@@ -328,14 +352,16 @@ class ChatThreadKeeper:
 
         try:
             kept = await asyncio.to_thread(work)
-        except NotReached as exc:
-            self._problem(_word(exc))
-            return
+        except (NotAsked, NotReached):
+            raise
+        except Exception as exc:      # ours, and before any answer. Only its type: the message can hold chat words
+            raise NotReached(f"fell over before an answer ({type(exc).__name__})") from None
         finally:
+            gone.set()
             if self._call is not None:
                 self._call.cancel()      # when this task is cancelled the thread is still waiting on it
                 self._call = None
-        self._not_reached.pop((turn.turn_id, due.read_no), None)
+        self._its_own_fault.discard(due.key)      # one try for each time it is shown to be the turn
         keep = kept.keep
         if before is not None:
             keep = keep.model_copy(update={"refused": before.refused, "last_refusal": before.last_refusal})
@@ -346,24 +372,24 @@ class ChatThreadKeeper:
             return
         except (asyncpg.IntegrityConstraintViolationError, asyncpg.DataError) as exc:
             # The database would not have the moves. The answer is saved all the same, and that it failed.
-            self._problem(f"not_saved{_sqlstate(exc)}", stop=False)
+            self._problem(f"not_saved{_sqlstate(exc)}")
             keep = keep.model_copy(update={"outcome": "failed", "dropped": [*keep.dropped, DroppedV1(reason=f"not_saved{_sqlstate(exc)}")]})
             new = await self.save(conn, keep, [], [])
         self.counts[keep.outcome] += 1
         STATUS["counts"] = dict(self.counts)
         logger.info("chat_threads_kept turn=%s read=%s outcome=%s try=%s moves=%s dropped=%s model=%s ms=%s", turn.turn_id, due.read_no, keep.outcome, keep.attempts,
                     new, len(keep.dropped), keep.model, keep.latency_ms)
+        if self._fault:      # it cost a try, and still no model was reached
+            why, self._fault = self._fault, None
+            raise NotReached(why)
 
     async def _ask(self, due: Due, prompt: str, options: dict) -> Reply:
-        key = (due.turn.turn_id, due.read_no)
         try:
             return await self.ask(prompt, options)
         except NotReached as exc:
-            self._not_reached[key] += 1
-            if self._not_reached[key] < TRIES:
+            if due.key not in self._its_own_fault:
                 raise
-            del self._not_reached[key]
-            self._problem(_word(exc))
+            self._fault = _word(exc)
             raise CallFailed("not_reached") from None
 
     async def save(self, conn: Any, keep: ThreadKeepV1, threads: list, moves: list) -> int:
@@ -374,12 +400,12 @@ class ChatThreadKeeper:
                 raise AlreadyKept(keep.turn_id)
         return new
 
-    async def _all_wait(self, conn: Any, due: list[Due], reason: str) -> None:
-        """No seat. The first was refused, and the rest stand behind it. What an earlier try left in the row stays."""
+    async def _all_wait(self, conn: Any, asked: Due, due: list[Due], reason: str) -> None:
+        """No seat. One was refused, and the rest stand behind it. What an earlier try left in the row stays."""
         now = self.clock()
-        for n, d in enumerate(due):
+        for d in due:
             old = d.before.model_dump() if d.before else {"turn_id": d.turn.turn_id, "read_no": d.read_no, "attempts": 0, "refused": 0}
-            row = {**old, "outcome": "waiting", "finished_at": None, "asked_at": now, "last_refusal": reason, "refused": max(1, old["refused"] + (n == 0))}
+            row = {**old, "outcome": "waiting", "finished_at": None, "asked_at": now, "last_refusal": reason, "refused": max(1, old["refused"] + (d is asked))}
             await store.save_keep(conn, ThreadKeepV1.model_validate(row))
         STATUS.update(state="waiting", last_problem=reason, last_problem_at=now.isoformat())
         logger.info("chat_threads_waiting turns=%s reason=%s", len(due), reason)

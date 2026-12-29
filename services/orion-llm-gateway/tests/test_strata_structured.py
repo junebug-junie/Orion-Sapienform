@@ -168,6 +168,23 @@ def test_two_bad_replies_fail_with_strata_s_own_message(monkeypatch) -> None:
     assert details["reason"] == "http_502" and details["message"].startswith("model did not return valid JSON: ")
 
 
+def test_the_caller_can_tell_that_a_model_answered(monkeypatch) -> None:
+    """The thread keeper counts tries. The verdict is the gateway's own, so its reader is tested on what the gateway really sends."""
+    _strata(monkeypatch, [_reply("no json"), _reply("")])
+    assert _run()["raw"]["details"]["answer_refused"] == "not_json"
+    _strata(monkeypatch, [_reply('{"a": "cut', finish="length")])
+    assert _run()["raw"]["details"]["answer_refused"] == "cut_off"
+
+
+def test_a_private_answer_is_not_in_the_log(monkeypatch, caplog) -> None:
+    _strata(monkeypatch, [_reply("secret words"), _reply("secret words")])
+    with caplog.at_level("DEBUG"):
+        body = _body()
+        body.options["purpose"] = "chat_threads"
+        _execute_openai_chat(body, "m", "http://circe:8011", "strata", route="chat", served_by="circe-worker-chat")
+    assert "strata_json_rejected" in caplog.text and "secret words" not in caplog.text
+
+
 def test_a_cut_off_reply_is_not_retried(monkeypatch) -> None:
     seen = _strata(monkeypatch, [_reply('{"a": "cut', finish="length")])
     result = _run()

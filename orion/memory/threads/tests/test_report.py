@@ -101,7 +101,7 @@ def test_the_figures_hold_no_word_of_a_chat():
             at = since + timedelta(days=day)
             await conn.execute("INSERT INTO chat_turn_path VALUES ($1, 'secretword', $2, $3)", f"p{n}", at, at + timedelta(seconds=seconds))
         out = await asyncio.to_thread(report.figures, fetch, since)
-        assert out["by_outcome"] == {"nothing": 1, "kept": 1, "failed": 1, "waiting": 1} and out["calls_refused"] == 4 and out["last_refusals"] == {"shed:cabinet_hot": 1}
+        assert out["by_outcome"] == {"nothing": 1, "kept": 1, "failed": 1, "waiting": 1} and out["turns_that_waited_for_a_seat"] == 1 and out["last_refusals"] == {"shed:cabinet_hot": 1}
         assert out["moves_refused"] == {"quote_not_found": 1, "not_json": 1} and out["seconds_a_call"] == {"median": 1.5, "slowest": 1.5}
         assert (out["prompts_made_again"], out["prompts_that_no_longer_match"]) == (3, 0)
         assert out["reply_seconds"]["before"] == {"replies": 2, "median": 150.0} and out["reply_seconds"]["slower_by_percent"] == 110.0

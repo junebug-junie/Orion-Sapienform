@@ -160,6 +160,14 @@ def upstream_error_class(status: int) -> str:
     return "upstream_error"
 
 
+# The answers to these calls are made of a person's own chat words, so no part of one goes to the log.
+_PRIVATE_PURPOSES = frozenset({"chat_threads"})
+
+
+def _is_private(body: Any) -> bool:
+    return str((getattr(body, "options", None) or {}).get("purpose") or "").strip().lower() in _PRIVATE_PURPOSES
+
+
 def _upstream_failure_result(
     *,
     backend_name: str,
@@ -1391,12 +1399,14 @@ def _execute_openai_chat(
                 logger.warning(
                     "[LLM-GW] strata_json_rejected corr=%s route=%s served_by=%s attempt=%s finish_reason=%s raw_len=%s error=%r raw=%r",
                     body.trace_id, route, served_by, attempt, finish, len(content), verdict.error,
-                    content[:strata_structured.RAW_LOG_CHARS])
+                    "(private)" if _is_private(body) else content[:strata_structured.RAW_LOG_CHARS])
                 # Same message Strata's own 502 carried, so every caller's handling is unchanged.
                 failure = json_failure or _upstream_failure_result(
                     backend_name=backend_name, url=url, status=502, message=verdict.error,
                     route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id,
                 )
+                # The server works and the model did answer. A caller that counts tries needs to tell that from a server that is down.
+                failure["raw"]["details"]["answer_refused"] = "not_json" if verdict.retryable else "cut_off"
                 # Budget: retry only when the first call used at most half the read timeout, so the
                 # pair stays within 1.5x of what one call may take (the removed judge retry's ceiling).
                 spent = time.monotonic() - started

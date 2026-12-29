@@ -415,7 +415,7 @@ PYTHONPATH=. python scripts/chat_threads_report.py page      # 10 messages where
 PYTHONPATH=. python scripts/chat_threads_report.py figures --since 2027-01-04T18:00
 ```
 
-`figures` prints counts only: rows by outcome, refused calls, why moves were refused, seconds a call, how many prompts can still be
+`figures` prints counts only: rows by outcome, turns that had to wait for a seat, why moves were refused, seconds a call, how many prompts can still be
 made again from what was saved, and the median time to a reply for 7 days before and after `--since`. **The stop rule:** 7 days
 after the keeper is live, if `slower_by_percent` is over 5, switch it off (`CHAT_THREADS_KEEP_ENABLED=false`) and tell Juniper.
 Both read the database read only and ask no model. `chat_threads_replay.py` is the trial on old chats, from before the keeper.

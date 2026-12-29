@@ -82,7 +82,7 @@ def figures(fetch: Fetch, since: datetime | None = None) -> dict[str, Any]:
     seconds = sorted(k.latency_ms / 1000 for k in asked)
     out: dict[str, Any] = {
         "days": DAYS, "rows": len(keeps), "by_outcome": dict(Counter(k.outcome for k in keeps)), "read_twice": sum(k.read_no == 2 for k in keeps),
-        "calls_refused": sum(k.refused for k in keeps), "last_refusals": dict(Counter(k.last_refusal for k in keeps if k.last_refusal)),
+        "turns_that_waited_for_a_seat": sum(k.refused > 0 for k in keeps), "last_refusals": dict(Counter(k.last_refusal for k in keeps if k.last_refusal)),
         "moves": len(moves), "threads": len(threads), "moves_refused": dict(Counter(_code(d.reason) for k in keeps for d in k.dropped)),
         "answered_by": dict(Counter(str(k.model) for k in asked)), "prompt_versions": dict(Counter(str(k.prompt_version) for k in asked)),
         "seconds_a_call": {"median": round(statistics.median(seconds), 1), "slowest": round(seconds[-1], 1)} if seconds else None,

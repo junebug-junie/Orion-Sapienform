@@ -155,8 +155,9 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
 def choose(turn: Turn, recent: Sequence[Turn], states: Mapping[UUID, ThreadState], older: Sequence[tuple[ThreadState, float]], seen_through_seq: int,
            tellings: Mapping[UUID, int] = {}) -> tuple[KeeperShownV1, LeftOutV1]:
     open_ones = by_need(s for s in states.values() if s.standing == "open")
+    before = sorted((t for t in recent if t.turn_id != turn.turn_id), key=lambda t: (t.said_at, t.turn_id))[-RECENT_TURNS:]
     shown = KeeperShownV1(
-        recent_turns=[t.turn_id for t in sorted((t for t in recent if t.turn_id != turn.turn_id), key=lambda t: (t.said_at, t.turn_id))[-RECENT_TURNS:]],
+        recent_turns=[t.turn_id for t in before], recent_halves={t.turn_id: (half_sha(t.juniper), half_sha(t.orion)) for t in before},
         open_threads=[s.thread_id for s in open_ones[:OPEN_SHOWN]],
         older_threads=[FoundThreadV1(thread_id=s.thread_id, rank=n, score=score) for n, (s, score) in enumerate(older[:OLDER_SHOWN], start=1)],
         seen_through_seq=seen_through_seq, now=turn.said_at)
@@ -213,8 +214,12 @@ def prompt_again(keep: ThreadKeepV1, turns: Mapping[str, Turn], moves: Iterable[
     """The prompt this row was answered from, built again out of what was saved. A half that was not there yet is left out again."""
     if keep.shown is None:
         raise ValueError("a turn that waits was never asked about")
-    turn = turns[keep.turn_id]
-    turn = replace(turn, juniper=turn.juniper if keep.juniper_sha256 else "", orion=turn.orion if keep.orion_sha256 else "", said_at=keep.shown.now or turn.said_at)
+
+    def as_read(turn: Turn, hers: Optional[str], orions: Optional[str]) -> Turn:
+        return replace(turn, juniper=turn.juniper if hers else "", orion=turn.orion if orions else "")
+
+    turns = {**turns, **{i: as_read(turns[i], *halves) for i, halves in keep.shown.recent_halves.items()}}
+    turn = replace(as_read(turns[keep.turn_id], keep.juniper_sha256, keep.orion_sha256), said_at=keep.shown.now or turns[keep.turn_id].said_at)
     states = fold(list(moves), turn.said_at, threads, through_seq=keep.shown.seen_through_seq)
     return build_input(turn, turns, states, keep.shown).prompt
 

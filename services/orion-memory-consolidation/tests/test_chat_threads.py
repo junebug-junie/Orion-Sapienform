@@ -52,12 +52,15 @@ def test_it_reports_the_model_that_answered_and_how_long_the_model_took():
     (result(raw={"error": "gpu_pool_unavailable", "details": {"reason": "shed:cabinet_hot"}}), NotAsked, "shed:cabinet_hot"),
     (result(raw={"error": "gpu_pool_unavailable", "details": {"reason": "deadline"}}), NotAsked, "deadline"),
     (result(raw={"error": "gpu_pool_recalled", "details": {"reason": "lease_owner_waiting"}}), NotAsked, "gpu_pool_recalled"),
-    (result(raw={"error": "timeout", "details": {"reason": "caller_budget_exhausted"}}), CallFailed, "timeout"),
-    (result(raw={"error": "upstream_timeout"}), CallFailed, "timeout"),
+    (result(raw={"error": "gpu_pool_unavailable", "details": {"reason": "backlog_max_age"}}), NotAsked, "backlog_max_age"),
+    *((result(raw={"error": "gpu_pool_unavailable", "details": {"reason": r}}), ct.NotReached, r)
+      for r in ("pool_bus_unavailable", "pool_unreachable", "unknown_class:x", "min_ctx_exceeds_class", "no_serviceable_role")),
+    (result(raw={"error": "timeout", "details": {"reason": "caller_budget_exhausted"}}), ct.NotReached, "timeout"),
+    (result(raw={"error": "upstream_timeout"}), ct.NotReached, "timeout"),
     (result(raw={"error": "upstream_http_4xx"}), CallFailed, "upstream_http_4xx"),
     (result("half an ans", raw=said(finish="length")), Unreadable, "cut_off"),
-    (result(raw={"error": "upstream_http_5xx", "details": {"message": "structured_output_failed: finish_reason=length"}}), Unreadable, "cut_off"),
-    (result(raw={"error": "upstream_http_5xx", "details": {"message": "structured_output_failed: Expecting ','"}}), Unreadable, "not_json"),
+    (result(raw={"error": "upstream_http_5xx", "details": {"message": "x", "answer_refused": "cut_off"}}), Unreadable, "cut_off"),
+    (result(raw={"error": "upstream_http_5xx", "details": {"message": "x", "answer_refused": "not_json"}}), Unreadable, "not_json"),
     (result(raw=said()), Unreadable, "no_text"),
     (result(raw={"error": "upstream_http_5xx", "details": {"message": "boom"}}), ct.NotReached, "upstream_http_5xx"),
     (result(raw={"error": "upstream_connect"}), ct.NotReached, "upstream_connect"),
@@ -97,6 +100,13 @@ def test_the_call_names_the_lane_that_reaches_the_model_that_passed():
     assert options["chat_template_kwargs"] == {"enable_thinking": False} and options["return_json"] is True and options["caller_messages_verbatim"] is True
     assert options["max_tokens"] == 1200 and options["temperature"] == 0.1 and options["gateway_read_timeout_sec"] == 20.0
     assert sent["gateway_pool_wait_sec"] == 900.0 and waits > 900 + 20 + 45
+
+
+def test_the_embedding_server_is_given_seconds(monkeypatch):
+    made = {}
+    monkeypatch.setattr(ct, "HostEmbed", lambda url, timeout_sec: made.update(url=url, timeout_sec=timeout_sec))
+    ct.build_keeper(dsn="x", bus=None, settings=SimpleNamespace(**vars(SETTINGS), CRYSTALLIZER_EMBED_HOST_URL="http://embed", CRYSTALLIZER_EMBED_TIMEOUT_MS=8000))
+    assert made == {"url": "http://embed", "timeout_sec": 8.0}
 
 
 def test_a_silent_cortex_is_not_an_answer():

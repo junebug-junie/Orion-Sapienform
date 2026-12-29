@@ -207,6 +207,11 @@ def test_the_switch_starts_nothing_before_the_guard_and_the_outage_check_are_the
         assert got == "the keeper" and threads.STATUS["state"] == "off"
 
 
+def test_this_code_has_the_guard_and_the_outage_check():
+    """The real ones, not stand-ins. Without them the switch would start nothing."""
+    assert _app("app.chat_threads").what_is_missing() == []
+
+
 def test_the_service_starts_the_keeper_only_through_that_check():
     source = (SERVICE_ROOT / "app/main.py").read_text(encoding="utf-8")
     assert "_thread_keeper = start_keeper(" in source and "build_keeper" not in source

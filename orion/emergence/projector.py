@@ -22,9 +22,10 @@ _WIKI_LINK_RE = re.compile(r"\[\[([a-z0-9][a-z0-9-]{0,62})\]\]")
 _WIKI_META_RE = re.compile(
     r"^wiki:([a-z0-9][a-z0-9-]{0,62})\s+v(\d+)\s+turn:(\S+)\s+written:(\S+)(?:\s+kind:(\w+))?",
 )
-# Blind-arm words that must never enter an unlocked projection (mirrors orion/orion_day/whole_self.py).
+# Blind-arm words that must never enter the projection. Covers every word the view orion_scope.act_links hides:
+# the loop reads public.act_links, and orion_emergence sits in a FalkorDB that Orion can read (issue #5268).
 _BLIND_ARM_RE = re.compile(
-    r"\b(?:holdback|hold-back|held-back|control\s+arm|treated\s+arm|attention_win)\b",
+    r"\b(?:holdback|hold-back|held-back|control|treated|replica_order|attention_win)\b|\barm\s*[=:]",
     re.IGNORECASE,
 )
 
@@ -451,11 +452,12 @@ def project_turn_sightings(graph: EmergenceGraph, turns: Iterable[Mapping[str, A
 
         bash_cmds = list(turn.get("bash_commands") or [])
         tables_queried: set[str] = set()
-        verified_code = False
+        code_reads: list[str] = []
         for cmd in bash_cmds:
             cmd_str = str(cmd or "")
             if _CODE_READ_RE.search(cmd_str):
-                verified_code = True
+                # A psql command names the table by itself, so its text proves nothing about the code read.
+                code_reads.append("" if "psql" in cmd_str.lower() else cmd_str.lower())
             if "psql" not in cmd_str.lower():
                 continue
             for tbl in _SQL_TABLE_RE.findall(cmd_str):
@@ -468,6 +470,9 @@ def project_turn_sightings(graph: EmergenceGraph, turns: Iterable[Mapping[str, A
 
         for tbl in sorted(tables_queried):
             rec_ref = f"table:{tbl}"
+            # True: a code read names this table. False: no code read at all. None: code was read, about what is unknown.
+            named = any(re.search(rf"\b{re.escape(tbl)}\b", c) for c in code_reads)
+            verified_code: bool | None = True if named else (None if code_reads else False)
             graph.add_node(
                 GraphNode(
                     ref=rec_ref,
@@ -515,7 +520,7 @@ def project_turn_sightings(graph: EmergenceGraph, turns: Iterable[Mapping[str, A
                         source_id=f"codechk:{corr}:{tbl}",
                     )
                 )
-            else:
+            elif verified_code is False:
                 graph.add_edge(
                     GraphEdge(
                         src=turn_ref,
@@ -530,22 +535,11 @@ def project_turn_sightings(graph: EmergenceGraph, turns: Iterable[Mapping[str, A
 
         # Structural frame-break: asked chat turn that broke out of a relayed/quoted reply to add a side note.
         if turn.get("broke_frame"):
-            note_ref = f"frame_break:{corr}"
-            graph.add_node(
-                GraphNode(
-                    ref=note_ref,
-                    kind="artifact",
-                    surface=surface,
-                    ts=ts,
-                    label=str(turn.get("broke_frame_reason") or "unprompted meta-note"),
-                    source_table="cockpit_turn_sighting",
-                    source_id=corr,
-                )
-            )
+            # The move is against what the turn was asked for, so its target is the turn's own trigger.
             graph.add_edge(
                 GraphEdge(
                     src=turn_ref,
-                    dst=note_ref,
+                    dst=trigger_ref,
                     rel="BROKE_FRAME",
                     layer="observed",
                     ts=ts,
@@ -618,7 +612,9 @@ def project_wants_and_pursuits(
             continue
         ts = str(p.get("opened_at") or "") or None
         pref = f"pursuit:{pid}"
-        opened_by = str(p.get("opened_by") or "orion")
+        # The table's CHECK allows only 'orion'. A row without it is unknown, never "self".
+        opened_by = str(p.get("opened_by") or "")
+        carrier = "self" if opened_by == "orion" else (opened_by or None)
         graph.add_node(
             GraphNode(
                 ref=pref,
@@ -644,7 +640,7 @@ def project_wants_and_pursuits(
                     ts=ts,
                     source_table="orion_pursuit",
                     source_id=f"want2pursuit:{pid}",
-                    meta={"carried_by": "self" if opened_by == "orion" else "user"},
+                    meta={"carried_by": carrier},
                 )
             )
         opened_turn = str(p.get("opened_turn_id") or "").strip()
@@ -660,7 +656,7 @@ def project_wants_and_pursuits(
                     ts=ts,
                     source_table="orion_pursuit",
                     source_id=f"turn2pursuit:{pid}",
-                    meta={"carried_by": "self" if opened_by == "orion" else "user"},
+                    meta={"carried_by": carrier},
                 )
             )
         about_ref = str(p.get("about_ref") or "").strip()
@@ -732,6 +728,7 @@ def project_wants_and_pursuits(
         ts = str(m.get("at") or "") or None
         mref = f"pursuit_moment:{mid}"
         self_started = bool(m.get("self_started"))
+        said_by = str(m.get("said_by") or "")
         graph.add_node(
             GraphNode(
                 ref=mref,
@@ -752,7 +749,7 @@ def project_wants_and_pursuits(
                 ts=ts,
                 source_table="orion_pursuit_moment",
                 source_id=mid,
-                meta={"carried_by": "self" if self_started else "cron"},
+                meta={"carried_by": "self" if said_by == "orion" else (said_by or None)},
             )
         )
 

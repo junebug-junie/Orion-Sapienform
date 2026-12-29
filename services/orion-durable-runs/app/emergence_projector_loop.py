@@ -57,6 +57,7 @@ logger = logging.getLogger("orion-durable-runs.emergence_projector")
 # Deterministic int64 advisory lock key: int.from_bytes(b"ORIONEMG", "big").
 EMERGENCE_ADVISORY_LOCK_KEY = 5_715_711_618_910_096_711
 READ_STATEMENT_TIMEOUT_MS = 30_000
+_HEALTH_KEYS = ("at", "run_id", "status", "reason", "error", "elapsed_sec", "falkor_synced")
 
 _TRY_LOCK_SQL = "SELECT pg_try_advisory_lock(%s) AS locked"
 _UNLOCK_SQL = "SELECT pg_advisory_unlock(%s) AS unlocked"
@@ -119,7 +120,8 @@ def _default_falkor_client(uri: str) -> Any:
     return redis.Redis.from_url(uri, decode_responses=True, socket_timeout=20)
 
 
-def _read_bus_synapse_sync(client: Any, bus_graph: str = "orion_bus_synapse") -> list[dict[str, Any]]:
+def _read_bus_synapse_sync(client: Any, bus_graph: str = "orion_bus_synapse") -> Optional[list[dict[str, Any]]]:
+    """The designed wiring, or None when the graph could not be read. Zero rows and no answer are not the same."""
     from orion.graph.compact_reply import read_rows
 
     try:
@@ -129,8 +131,8 @@ def _read_bus_synapse_sync(client: Any, bus_graph: str = "orion_bus_synapse") ->
             "MATCH (a)-[r]->(b) RETURN coalesce(a.name, a.id, '') AS src, type(r) AS rel, coalesce(b.name, b.id, '') AS dst LIMIT 2500",
         )
     except Exception:
-        logger.debug("emergence_projector_bus_synapse_unavailable", exc_info=True)
-        return []
+        logger.warning("emergence_projector_bus_synapse_unavailable", exc_info=True)
+        return None
     return [row for row in rows if row.get("src") and row.get("dst")]
 
 
@@ -258,7 +260,7 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
         )
         moments = await _fetch_all(
             conn,
-            "SELECT moment_id, pursuit_id, verdict, self_started, at "
+            "SELECT moment_id, pursuit_id, verdict, said_by, self_started, at "
             "FROM public.orion_pursuit_moment ORDER BY at DESC LIMIT 300",
         )
         curiosity = await _fetch_all(
@@ -356,7 +358,7 @@ class EmergenceProjectorLoop:
                 since = now - timedelta(days=window_days)
                 rows = await load_surface_rows(conn, since=since)
 
-                bus_rows: list[dict[str, Any]] = []
+                bus_rows: Optional[list[dict[str, Any]]] = None
                 if falkor_uri:
                     client = self._falkor_client_factory(falkor_uri)
                     bus_rows = await asyncio.to_thread(_read_bus_synapse_sync, client, bus_graph)
@@ -364,9 +366,12 @@ class EmergenceProjectorLoop:
                 graph = await asyncio.to_thread(
                     assemble_graph,
                     rows,
-                    bus_synapse_rows=bus_rows,
+                    bus_synapse_rows=bus_rows or [],
                     wiki_dir=wiki_dir,
                 )
+                # Without the designed wiring, wired links look unwired. Say so instead of storing an "ok" run.
+                status = "ok" if bus_rows else "partial"
+                problem = None if bus_rows else "designed bus wiring not read"
                 summary = await asyncio.to_thread(evaluate_all_invariants, graph)
 
                 falkor_res: Optional[EmergenceFalkorSyncResult] = None
@@ -396,7 +401,8 @@ class EmergenceProjectorLoop:
                     falkor_edges_written=falkor_res.edges_written if falkor_res else 0,
                     falkor_pruned_stale=falkor_res.pruned_stale if falkor_res else False,
                     elapsed_sec=elapsed,
-                    status="ok",
+                    status=status,
+                    error=problem,
                     stored_at=now,
                 )
 
@@ -472,7 +478,8 @@ class EmergenceProjectorLoop:
                 self.last = {
                     "at": now.isoformat(),
                     "run_id": run_id,
-                    "status": "ok",
+                    "status": status,
+                    "error": problem,
                     "graph_name": graph_name,
                     "nodes": summary.node_count,
                     "edges": summary.edge_count,
@@ -513,7 +520,8 @@ class EmergenceProjectorLoop:
                 self.last = {
                     "at": self._now().isoformat(),
                     "status": "error",
-                    "error": f"{type(exc).__name__}: {exc}"[:300],
+                    # The type only: a Postgres error can quote the sighting row it refused.
+                    "error": type(exc).__name__,
                 }
                 logger.exception("emergence_projector_tick_failed")
             try:
@@ -522,4 +530,8 @@ class EmergenceProjectorLoop:
                 pass
 
     def health(self) -> dict[str, Any] | None:
-        return self.last
+        """That it ran, when, and how it ended. Never a count: Orion can read GET /health, and the counts are closed
+        to them (orion/blind_registry.py, emergence_locked_door)."""
+        if self.last is None:
+            return None
+        return {k: self.last[k] for k in _HEALTH_KEYS if k in self.last}

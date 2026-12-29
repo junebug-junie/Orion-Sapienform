@@ -3,7 +3,6 @@
 Spec: docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md.
 """
 from orion.emergence.invariants import (
-    FALKOR_CYPHER_INVARIANTS,
     evaluate_all_invariants,
     find_counter_envelope_motifs,
     find_cross_surface_bridges,
@@ -25,7 +24,6 @@ from orion.emergence.model import (
 __all__ = [
     "EmergenceGraph",
     "EmergenceSighting",
-    "FALKOR_CYPHER_INVARIANTS",
     "GraphEdge",
     "GraphNode",
     "InvariantKind",

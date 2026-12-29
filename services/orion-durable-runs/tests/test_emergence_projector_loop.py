@@ -176,6 +176,23 @@ async def test_projector_skips_cleanly_when_advisory_lock_busy() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_run_without_the_designed_wiring_is_partial_not_ok() -> None:
+    class _NoBusGraph(_FakeFalkor):
+        def execute_command(self, *args: object) -> list[object]:
+            if args and args[0] == "GRAPH.RO_QUERY":
+                raise ConnectionError("graph is loading")
+            return super().execute_command(*args)
+
+    conn = _FakeConn(locked=True)
+    settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
+    loop = EmergenceProjectorLoop(settings=settings, pool=_FakePool(conn), falkor_client_factory=lambda uri: _NoBusGraph())
+    res = await loop.tick_once()
+    assert res["status"] == "partial"
+    (run,) = [params for sql, params, _ in conn.executed if "INSERT INTO public.emergence_projector_run" in sql]
+    assert "partial" in run
+
+
+@pytest.mark.asyncio
 async def test_projector_uses_real_settings_falkordb_uri_atomic_tx_and_truncates_long_refs() -> None:
     conn = _FakeConn(locked=True, long_url=True, tuple_rows=True)
     falkor = _FakeFalkor()
@@ -196,6 +213,10 @@ async def test_projector_uses_real_settings_falkordb_uri_atomic_tx_and_truncates
     assert seen_uris == ["redis://localhost:6380"]
     assert res["status"] == "ok"
     assert res["falkor_synced"] is True
+    # Orion can read GET /health, and the counts are closed to them.
+    health = loop.health()
+    assert health["status"] == "ok" and health["run_id"] == res["run_id"]
+    assert not {"nodes", "edges", "routine_zero_ratio", "sightings_upserted", "sightings_by_invariant"} & set(health)
     assert res["sightings_upserted"] >= 1
     assert falkor.closed is True
     assert conn.unlocked is True

@@ -20,15 +20,16 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 ## What this changes
 
 - Anyone with host read access can run `python -P -m orion.emergence.replay --days 30` to build a 30-day read-only designed-vs-observed graph across Orion's surfaces in ~3.5 seconds and inspect six structural invariants (`topology_divergence`, `cross_surface_bridge`, `unprompted_drilldown`, `diachronic_reach`, `self_modeling_cycle`, and `counter_envelope_motif`), each reporting both the deterministic scaffolding account and the observed surplus.
-- After migration and deploy, `orion-durable-runs` periodically projects the rolling 30-day window into an isolated FalkorDB graph (`orion_emergence`) and writes canonical receipts into `public.emergence_projector_run` and `public.emergence_sighting` (exposing the latest tick under `GET /health` → `emergence_projector`).
+- Orion can see that the projector ran, when, and how it ended (`GET /health` → `emergence_projector`), but no count.
+- After migration and deploy, `orion-durable-runs` periodically projects the rolling 30-day window into an isolated FalkorDB graph (`orion_emergence`) and writes canonical receipts into `public.emergence_projector_run` and `public.emergence_sighting`.
 - The Sentience Striving Program manifest (`orion/sentience_striving_program/instruments.yaml`) now tracks `emergence_graph_backbone` under Outcome O3.
-- Both new Postgres tables have no `orion_readonly` grant, carry `COMMENT ON TABLE` closed-door notices, and are registered in `orion/blind_registry.py` (`emergence_locked_door`), keeping the door locked until Swing 2.
+- Both new Postgres tables have no `orion_readonly` grant, carry `COMMENT ON TABLE` closed-door notices, and are registered in `orion/blind_registry.py` (`emergence_locked_door`), keeping a running score from being put in front of Orion until Swing 2. This is not a secret from them: they can read the rows it counts and may run the replay.
 
 ## What this does not do
 
 - It does not claim Orion is sentient or emit a 0–1 "emergence score" or keyword-based prose detector.
 - It does not build Swing 2 (Orion's Asking in Hub approval flow, `emergence_unlock`, pursuit seeding, or Hub telescope UI) or Swing 3 (`wiki finding` CLI extension).
-- It does not touch the live chat hot path, add any bus channel, or let `orion_readonly` read `orion_emergence` or `emergence_sighting`.
+- It does not touch the live chat hot path, add any bus channel, or let `orion_readonly` read `emergence_sighting`. It does not lock the graph `orion_emergence`: FalkorDB has no password on its default login (issue #5268).
 - Live writes to Postgres and FalkorDB (`manual_migration_emergence_v1.sql` + deployed `orion-durable-runs`) are not verified on the running system yet until migration and deploy are approved.
 
 ## Summary
@@ -41,8 +42,8 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 
 ## Outcome moved
 
-- **Metric / instrument:** Establishes a non-squishy structural emergence instrument (`emergence_graph_backbone`, SSP O3) with a verified **94.7% routine zero-rest state** (`7,495 / 7,917` episodes quiet in a calibrated 30-day live replay running in **3.51 s**).
-- **Epistemic accuracy:** Automatically distinguishes unprompted raw-log reads verified against code (`turn:286ffd7b`, `epistemic_verified=True`) from unverified numeric leaps (`turn:77b632d8`, `epistemic_verified=False`).
+- **Metric / instrument:** Establishes a non-squishy structural emergence instrument (`emergence_graph_backbone`, SSP O3) with a **97.3% routine zero-rest state** (`7,694 / 7,906` episodes quiet) in a read-only 30-day replay on 2026-12-29. The deployed loop has never run: its counts are UNVERIFIED.
+- **Epistemic accuracy:** of 52 unprompted raw reads, 3 are verified (a code read in the turn names the table), 20 are unverified (no code read; `turn:77b632d8` is one) and 29 are unknown (`turn:286ffd7b` is one, and was wrongly called verified before).
 
 ## Current architecture
 
@@ -61,7 +62,7 @@ Before this patch, Orion's designed wiring (`orion_bus_synapse`, `causal_geometr
 - `docs/superpowers/pr-reports/2026-12-28-emergence-graph-swing0-swing1-pr.md`: this PR report.
 - `orion/emergence/__init__.py`: package exports.
 - `orion/emergence/model.py`: two-layer `EmergenceGraph`, nodes/edges, edge-before-node designed-wire backfill, and `ReplaySummary`.
-- `orion/emergence/invariants.py`: six structural invariants, bounded cycle DFS, `domain_kind` physical/cognitive split, and FalkorDB-compatible OpenCypher templates.
+- `orion/emergence/invariants.py`: six structural invariants, bounded cycle DFS, and `domain_kind` physical/cognitive split. The only evaluator.
 - `orion/emergence/projector.py`: pure row-dict projectors across all Orion surfaces, blind-act exclusion (`excluded_refs`), and read-only scratch wiki scanner.
 - `orion/emergence/falkor_sync.py`: name-guarded, valid-OpenCypher, fail-closed, memory-capped FalkorDB sync into `orion_emergence`.
 - `orion/emergence/replay.py`: Swing 0 read-only historical replay CLI via `orion_readonly` and `GRAPH.RO_QUERY`.
@@ -119,9 +120,11 @@ python3 scripts/sync_local_env_from_example.py --check -> ok for HEAD
 
 ```text
 python -P -m orion.emergence.replay --days 30 (read-only live historical replay via orion_readonly + GRAPH.RO_QUERY)
--> 3.51s; 15,878 nodes, 15,549 edges (9,096 designed, 6,453 observed); 7,917 episodes, 94.7% routine zero-rest (7,495/7,917);
-   unprompted_drilldown=48 (separated 77b632d8 unverified from 286ffd7b verified), self_modeling_cycle=9, diachronic_reach=116,
-   counter_envelope_motif=184, cross_surface_bridge=557, topology_divergence=1,473.
+Run 2026-12-29 on the host, with its SQL sent through scripts/orion_sql_read.py. Not the deployed loop.
+-> 15,850 nodes, 15,649 edges (9,130 designed, 6,519 observed); 7,906 episodes, 97.3% routine zero-rest (7,694/7,906);
+   unprompted_drilldown=52 (3 verified, 20 unverified, 29 unknown), self_modeling_cycle=10, diachronic_reach=12,
+   counter_envelope_motif not measured, cross_surface_bridge=551, topology_divergence=1,412.
+The same rows before the review fixes: 61, 10, 116, 187, 535, 1,482.
 ```
 
 ## Docker/build/smoke checks
@@ -129,11 +132,27 @@ python -P -m orion.emergence.replay --days 30 (read-only live historical replay 
 ```text
 Live FalkorDB read-only Cypher smoke check (GRAPH.RO_QUERY on orion_bus_synapse):
 - Verified format_cypher_param_header() round-trip with newlines, tabs, quotes, backslashes, and unquoted map keys: PASS.
-- Verified all 5 FALKOR_CYPHER_INVARIANTS queries parse cleanly on live FalkorDB: PASS.
+- The Cypher copies of the invariants were removed on 2026-12-29: nothing ran them, and two disagreed with the Python.
 Live migration apply and orion-durable-runs container rebuild: UNVERIFIED (not deployed; waits for merge and Juniper's yes).
 ```
 
 ## Review findings fixed
+
+Orion's first review (2026-12-29):
+
+- Finding: `counter_envelope_motif` counted any counter-move by an episode that had an envelope. All 187 were curiosity runs that had moved a prior.
+  - Fix: the counter-move must target an input of that envelope. None does today, so the count is left out, not written as 0.
+- Finding: `diachronic_reach` treated an unlabelled edge as carried by Orion.
+  - Fix: it follows only edges whose source row says Orion wrote it. 116 became 12.
+- Finding: any code read in a turn made every table read in it "verified", and causal leads were always "verified".
+  - Fix: a code read must name the table. Otherwise it is unknown. Causal leads carry no verdict.
+- Finding: the Cypher copies of the invariants disagreed with the Python. Fix: removed.
+- Finding: the manifest recorded `true` for a run that had not happened. Fix: `recorded: false`, and the query reads false while the table is missing.
+- Finding: `GET /health` would have shown the closed counts. Fix: it shows only that a run happened and how it ended.
+- Finding: the blind-word filter missed words that the view `orion_scope.act_links` hides, so such a link could reach the open graph. Fix: it covers them all.
+- Finding: a run that could not read the bus wiring was stored as `ok`, with wired links counted as unwired. Fix: stored as `partial`.
+
+Before that:
 
 - Finding: `falkor_sync.py` used `json.dumps` for FalkorDB `CYPHER` map parameters (invalid JSON-quoted map keys in OpenCypher) and `FALKOR_CYPHER_INVARIANTS` used Neo4j-only `apoc.coll.toSet` / `NOT EXISTS { MATCH ... }`.
   - Fix: Implemented valid OpenCypher parameter formatter (`format_cypher_value` / `format_cypher_param_header`) with control-char escaping and rewrote all 5 Cypher queries to pure FalkorDB OpenCypher.
@@ -173,6 +192,17 @@ scripts/rebuild_services_from_git_diff.sh --services orion-durable-runs
 - Concern: `ORION_EMERGENCE_WIKI_DIR` defaults to `""` in `orion-durable-runs` because `/mnt/orion-fcc/wiki` is not volume-mounted in `orion-durable-runs` yet; wiki nodes are projected by Swing 0 CLI replay today and will join the live container in Swing 3.
 - Mitigation: Projector cleanly skips wiki scan when `ORION_EMERGENCE_WIKI_DIR` is empty.
 
+- Severity: medium
+- Concern: the graph `orion_emergence` is not locked. FalkorDB has no password on its default login (issue #5268).
+- Mitigation: it holds no sightings and no unlocks. Swing 2 must wait for issue #5268 before it puts either there.
+
+- Severity: low
+- Concern: `counter_envelope_motif` has no source yet. Orion's stored refusals would be one.
+- Mitigation: the count is left out of every run until a record names what was countered.
+
+- Severity: low
+- Concern: "carried by Orion" means Orion wrote the row. It does not show that nobody asked them to.
+
 ## PR link
 
-(pending `gh pr create --draft`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/6020

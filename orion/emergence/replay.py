@@ -198,7 +198,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
         "SELECT step_id, pursuit_id, turn_id, kind, words, at FROM orion_pursuit_step ORDER BY at DESC LIMIT 300"
     )
     moments = _run_readonly_json(
-        "SELECT moment_id, pursuit_id, verdict, self_started, at FROM orion_pursuit_moment ORDER BY at DESC LIMIT 300"
+        "SELECT moment_id, pursuit_id, verdict, said_by, self_started, at FROM orion_pursuit_moment ORDER BY at DESC LIMIT 300"
     )
     project_wants_and_pursuits(g, wants, pursuits, steps, moments)
 

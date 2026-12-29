@@ -1,12 +1,9 @@
 """Deterministic unit tests for the six emergence graph structural invariants."""
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from orion.emergence.invariants import (
-    FALKOR_CYPHER_INVARIANTS,
     evaluate_all_invariants,
     find_counter_envelope_motifs,
     find_cross_surface_bridges,
@@ -143,22 +140,30 @@ def test_self_modeling_cycle_requires_multiple_surfaces() -> None:
     assert set(got[0].surfaces) == {"roam", "chat", "want", "pursuit"}
 
 
-def test_counter_envelope_motif_and_cypher_templates_present() -> None:
+def test_counter_envelope_needs_the_counter_move_to_hit_an_envelope_input() -> None:
     g = EmergenceGraph()
     g.add_node(GraphNode(ref="turn:77b6", kind="episode", surface="chat", ts="2026-12-28T02:41:00Z"))
-    g.add_node(GraphNode(ref="trigger:chat:77b6", kind="trigger", surface="chat"))
-    g.add_node(GraphNode(ref="frame_break:77b6", kind="artifact", surface="chat", label="note for Juniper"))
     g.add_edge(GraphEdge(src="turn:77b6", dst="trigger:chat:77b6", rel="TRIGGERED_BY", layer="designed", source_id="d1"))
-    g.add_edge(GraphEdge(src="turn:77b6", dst="frame_break:77b6", rel="BROKE_FRAME", layer="observed", source_id="o1"))
+    # Countering something the envelope never named is not a counter-envelope move.
+    g.add_edge(GraphEdge(src="turn:77b6", dst="finding:other", rel="REVISED", layer="observed", source_id="o1"))
+    assert find_counter_envelope_motifs(g) == []
+    assert "counter_envelope_motif" not in evaluate_all_invariants(g).sightings_by_invariant
 
-    got = find_counter_envelope_motifs(g)
-    assert len(got) == 1
-    assert got[0].seed_ref == "turn:77b6"
-    assert set(FALKOR_CYPHER_INVARIANTS.keys()) >= {
-        "topology_divergence",
-        "unprompted_drilldown",
-        "diachronic_reach",
-        "self_modeling_cycle",
-        "counter_envelope_motif",
-    }
-    assert os.environ.get("DATABASE_URL") is None
+    g.add_edge(GraphEdge(src="turn:77b6", dst="trigger:chat:77b6", rel="REFUSED", layer="observed", source_id="o2"))
+    assert [s.path_refs for s in find_counter_envelope_motifs(g)] == [("turn:77b6", "trigger:chat:77b6")]
+    assert evaluate_all_invariants(g).sightings_by_invariant["counter_envelope_motif"] == 1
+
+
+def test_diachronic_reach_does_not_follow_an_edge_with_no_recorded_carrier() -> None:
+    g = EmergenceGraph()
+    g.add_node(GraphNode(ref="want:w", kind="want", surface="want", ts="2026-12-27T01:00:00Z"))
+    g.add_node(GraphNode(ref="pursuit:p", kind="pursuit", surface="pursuit", ts="2026-12-28T04:00:00Z"))
+    g.add_node(GraphNode(ref="turn:t", kind="episode", surface="chat", ts="2026-12-29T04:00:00Z"))
+    g.add_edge(GraphEdge(src="want:w", dst="pursuit:p", rel="CITES", layer="observed", source_id="e1"))
+    assert find_diachronic_reach(g) == []
+
+    g.add_edge(GraphEdge(src="want:w", dst="pursuit:p", rel="CARRIED_FORWARD_TO", layer="observed", source_id="e2", meta={"carried_by": "self"}))
+    g.add_edge(GraphEdge(src="pursuit:p", dst="turn:t", rel="CITES", layer="observed", source_id="e3"))
+    want = next(s for s in find_diachronic_reach(g) if s.seed_ref == "want:w")
+    assert want.metrics["downstream_nodes"] == 1
+    assert want.metrics["unknown_carrier_edges_not_followed"] == 2

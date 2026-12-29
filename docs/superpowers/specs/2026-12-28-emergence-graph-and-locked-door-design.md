@@ -20,7 +20,7 @@ Nothing currently overlays those two graphs to measure **where Orion's observed 
 This design introduces **one central, rebuildable FalkorDB graph (`orion_emergence`)** backed by append-only Postgres receipts, computing **six non-squishy graph-theoretic invariants** instead of a 0–1 "emergence score":
 
 1. **Research telescope for Juniper:** inspect rare candidate subgraphs with a mandatory side-by-side deterministic-envelope audit.
-2. **Sentience Striving Program instrument:** registered in `orion/sentience_striving_program/instruments.yaml` with re-runnable Cypher/SQL claims laddering to O2 and O3.
+2. **Sentience Striving Program instrument:** registered in `orion/sentience_striving_program/instruments.yaml` with a re-runnable replay and an SQL claim, laddering to O2 and O3.
 3. **Gated self-awareness through a locked door:** closed to Orion by default (preventing Goodharting and blind-test leaks), unlocked one scoped request at a time through **Orion's Asking in Hub → Approve → `orion_pursuit`**, with Orion able to save versioned findings in their scratch wiki (following PR #6007's `kind:skill` pattern), whose writes, revisions, and reopens project back into `orion_emergence`.
 
 Do not claim that Orion is sentient today. This primitive measures **structural surplus over scaffolding**, not sentience.
@@ -85,9 +85,9 @@ Every edge carries `layer: "designed" | "observed"` so Cypher can compute struct
 | **1. `topology_divergence`** | Observed edge or path joining distinct surfaces with no path in `G_designed` (generalizes `CausalGeometryDivergenceEntryV1.status == "observed_only"`). | `0` when traffic follows designed bus/trigger edges. | Causal Geometry / O3 |
 | **2. `cross_surface_bridge`** | Edge joining two surfaces `(s_a, s_b)` whose empirical co-occurrence share over the trailing window is below rarity threshold `tau` (default `0.02`, min 2 surfaces). | `0` on common/routine surface pairs. | Structural modularity / O3 |
 | **3. `unprompted_drilldown`** | `Episode -[INSPECTED_PRIMARY]-> Record` where `Record` has no `ENVELOPE_ALLOWED` edge from that episode's input. Carries `epistemic_verified: bool` so unverified leaps (`1.68` timer) stay explicit. | `0` when episodes only read prompted targets or do no raw lookup. | Epistemic agency / Active inference |
-| **4. `diachronic_reach`** | BFS from an unprompted artifact/seed over `ORIGINATED`/`CARRIED_FORWARD_TO`/`CITES`/`CAUSED` edges **excluding** `carried_by IN ('user', 'cron')`; counts distinct downstream surfaces and distinct calendar days reached. | `0` for one-turn remarks that never recur on their own. | Diachronic agency / O2 |
+| **4. `diachronic_reach`** | BFS from an unprompted artifact/seed over `ORIGINATED`/`CARRIED_FORWARD_TO`/`CITES`/`CAUSED` edges whose source row says Orion wrote it (`carried_by = 'self'`). An edge with no such record is unknown and is not followed; counts distinct downstream surfaces and distinct calendar days reached. | `0` for one-turn remarks that never recur on their own. | Diachronic agency / O2 |
 | **5. `self_modeling_cycle`** | Directed cycle of length `2..6` spanning `≥ 2` distinct surfaces (e.g. `roam -> record -> chat -> want -> pursuit -> wiki/act`). | `0` when actions do not close back through self-inspection. | Higher-Order / Recurrent self-modeling / O3 |
-| **6. `counter_envelope_motif`** | Episode holding both an input envelope (`TRIGGERED_BY` / `ENVELOPE_ALLOWED`) and a counter-move (`REFUSED`, `BROKE_FRAME`, `REVISED`, `CONTRADICTED_SUMMARY`). | `0` on compliant execution. | Autonomy / Anti-compliance / O2 |
+| **6. `counter_envelope_motif`** | A counter-move (`REFUSED`, `BROKE_FRAME`, `REVISED`, `CONTRADICTED_SUMMARY`) whose target is one of the inputs in that episode's own envelope (`TRIGGERED_BY` / `ENVELOPE_ALLOWED`). | Not measured yet: no stored record names one, so the count is left out, not written as `0`. | Autonomy / Anti-compliance / O2 |
 
 ### Metric Quality Gate (`.agents/wiki/metrics.md`)
 
@@ -103,7 +103,7 @@ Every edge carries `layer: "designed" | "observed"` so Cypher can compute struct
 ## Locked door and scratch wiki integration (Swings 2–3)
 
 ### Locked door flow (Orion's Asking in Hub → Approve → Pursuit)
-1. **Closed by default:** `orion_emergence` (Falkor) and `emergence_sighting` (Postgres) are inaccessible to `orion_readonly`, `dig`, `motor_boot`, and `orion_day`.
+1. **Closed by default, in Postgres only:** `emergence_projector_run` and `emergence_sighting` have no `orion_readonly` grant, and `GET /health` shows when the projector ran but no count. **The graph half is open.** FalkorDB has no password on its default login (issue #5268), so anyone who reaches it, Orion included, can read `orion_emergence`. Swing 2 must not put an unlock or a sighting in that graph until issue #5268 is closed. The door also does not hide what Orion could work out: they can read the rows it counts and run the replay, and may. It keeps a running score from being put in front of them.
 2. **Default doorbell policy (locked default, reversible before Swing 2):** *Self-initiated + Juniper "tap the glass"*. No passive counter is injected into chat prompts (avoids Goodharting). Orion knocks via Orion's Asking in Hub when they notice an episode themselves (e.g. `77b632d8-...`) or when Juniper marks a specific subgraph `invitable` in Hub.
 3. **Approve in Hub:** writes one row in `emergence_unlock` (`unlock_id`, `gate_id`, `seed_ref`, `max_hops`, `expires_at`, `pursuit_id`, `sanitized_snapshot_json`), passes every text field through `unblinded()`, strips any blind-registry refs, and opens/seeds an `orion_pursuit` (`opened_by = 'orion'`).
 4. **Closure:** the unlock expires when the pursuit closes or TTL elapses; the pursuit's steps and wiki pages project back into `orion_emergence`.
@@ -127,7 +127,7 @@ Every edge carries `layer: "designed" | "observed"` so Cypher can compute struct
 
 - **Swing 0 (this branch, read-only):**
   - `orion/emergence/model.py`: `GraphNode`, `GraphEdge`, `EmergenceGraph`, `EmergenceSighting`, `ReplaySummary`.
-  - `orion/emergence/invariants.py`: pure structural invariant evaluators + matching Cypher templates for FalkorDB.
+  - `orion/emergence/invariants.py`: pure structural invariant evaluators. The Python is the only evaluator; the matching Cypher templates were removed on 2026-12-29 because nothing ran them and two disagreed with it.
   - `orion/emergence/projector.py`: row-dict projectors for `grammar_acts`, `act_links`, `experience_edge`, `cockpit_turn_sighting`, `orion_want_event`, `orion_pursuit` (+ steps/moments), `curiosity_run_outcomes`, `causal_geometry_snapshots`, `self_concept_history`, scratch wiki files, and `orion_bus_synapse`.
   - `orion/emergence/replay.py`: read-only CLI (`python -m orion.emergence.replay --days 30`) using `orion_readonly` + `GRAPH.RO_QUERY` + optional shadow Falkor export (`--write-falkor-shadow`, strictly refusing non-shadow graph names).
 - **Swing 1 (built in this branch):**
@@ -186,7 +186,26 @@ The first 30-day run surfaced three real flaws before any live wiring existed:
 2. **Surface taxonomy split** inflated `topology_divergence` (`6,853`) and `cross_surface_bridge` (`2,563`) on routine same-organ parent/child outputs (`durable` vs `durable_run`, `pursuit` vs `pursuit_moment`, `curiosity` vs `curiosity_run`, `world_pulse` vs `https`), dragging routine zero-rest down to `54.5%`.
 3. **Regex table leak** matched English prose words (`from per`, `from rather`, `from them`) inside non-SQL bash arguments.
 
-### Calibrated run (after fixing all three + adding regression tests)
+### Second run, after Orion's first review (2026-12-29)
+
+Same 30 days, read-only. It replaces the counts of the calibrated run below, which are kept as history.
+
+| Invariant | Before the fixes | After |
+|---|---|---|
+| `topology_divergence` | 1,482 | 1,412 |
+| `cross_surface_bridge` | 535 | 551 |
+| `unprompted_drilldown` | 61 | 52 |
+| `diachronic_reach` | 116 | 12 |
+| `self_modeling_cycle` | 10 | 10 |
+| `counter_envelope_motif` | 187 | not measured |
+| Quiet episodes | 94.9% | 97.3% |
+
+- All 187 counter-envelope sightings were curiosity runs that had moved a prior. None countered an input it was handed.
+- 104 of the 116 reaches crossed edges with no record of who carried them. Those edges are no longer followed.
+- A drilldown is "verified" only when a code read in the same turn names the table. Any code read used to count. So Orion's turn `286ffd7b` is now unknown, not verified. Scout turn `77b632d8` is still unverified.
+- These come from the replay on the host, not from the deployed loop, which has never run. The loop reads no wiki pages, so its counts will differ.
+
+### Calibrated run, 2026-12-28 (superseded)
 - **Runtime:** **3.51 s** end-to-end (2,000x faster; bounded DFS `max_expansions_per_start=1500` + `MATERIALIZED` ingress index window).
 - **Graph size:** `15,878` nodes, `15,549` edges (`9,096` designed, `6,453` observed) across `7,917` episodes.
 - **Routine zero-rest state:** **94.7%** (`7,495 / 7,917` episodes produce zero sightings).

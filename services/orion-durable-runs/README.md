@@ -2876,5 +2876,5 @@ computes the six structural invariants (`orion/emergence/invariants.py`), syncs 
 (default `orion_emergence`, name-guarded and generation-pruned with a 256 MiB memory-growth cap), and writes
 receipts to `public.emergence_projector_run` and `public.emergence_sighting`
 (`services/orion-sql-db/manual_migration_emergence_v1.sql`). Both tables stay closed to `orion_readonly` until
-Swing 2 adds scoped unlocks through Orion's Asking in Hub. Health is exposed under `GET /health` →
-`emergence_projector`. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.
+Swing 2 adds scoped unlocks through Orion's Asking in Hub. `GET /health` → `emergence_projector` shows when it last ran and
+how it ended, never a count, because Orion can read it. A run that could not read the designed bus wiring is `partial`, not `ok`. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.

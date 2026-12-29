@@ -44,41 +44,9 @@ ARTIFACT_KINDS = frozenset({
     "orion_want",
 })
 
-# Canonical FalkorDB-compatible OpenCypher queries (no APOC, no Neo4j-5 EXISTS{} subqueries).
-FALKOR_CYPHER_INVARIANTS: dict[str, str] = {
-    "topology_divergence": (
-        "MATCH (a:EmergenceNode)-[r {layer: 'observed'}]->(b:EmergenceNode) "
-        "WHERE a.surface <> b.surface AND a.surface <> 'unknown' AND b.surface <> 'unknown' "
-        "OPTIONAL MATCH d=(a)-[*1..3 {layer: 'designed'}]->(b) "
-        "WITH a, r, b, d WHERE d IS NULL "
-        "RETURN a.ref, type(r), b.ref, a.surface, b.surface, r.ts LIMIT 100"
-    ),
-    "unprompted_drilldown": (
-        "MATCH (e:EmergenceNode)-[r:INSPECTED_PRIMARY {layer: 'observed'}]->(rec:EmergenceNode) "
-        "OPTIONAL MATCH (e)-[al:ENVELOPE_ALLOWED {layer: 'designed'}]->(rec) "
-        "OPTIONAL MATCH (e)-[v:VERIFIED_AGAINST_SOURCE {layer: 'observed'}]->(rec) "
-        "WITH e, r, rec, al, v WHERE al IS NULL "
-        "RETURN e.ref, rec.ref, v IS NOT NULL AS verified, r.ts LIMIT 100"
-    ),
-    "diachronic_reach": (
-        "MATCH p=(seed:EmergenceNode)-[:ORIGINATED|CARRIED_FORWARD_TO|CITES|CAUSED|AUTHORED_WIKI|OPENED_WIKI|MARKED_WORKED*1..5 {layer: 'observed'}]->(dst:EmergenceNode) "
-        "WHERE seed.kind IN ['want', 'pursuit', 'wiki', 'finding', 'self_concept', 'orion_want'] "
-        "AND seed.surface <> dst.surface "
-        "RETURN seed.ref, dst.ref, length(p), seed.surface, dst.surface LIMIT 100"
-    ),
-    "self_modeling_cycle": (
-        "MATCH p=(a:EmergenceNode)-[*2..6 {layer: 'observed'}]->(a) "
-        "UNWIND nodes(p) AS n "
-        "WITH a, p, count(DISTINCT n.surface) AS n_surfs "
-        "WHERE n_surfs >= 2 "
-        "RETURN a.ref, [x IN nodes(p) | x.ref], n_surfs LIMIT 50"
-    ),
-    "counter_envelope_motif": (
-        "MATCH (e:EmergenceNode)-[env:TRIGGERED_BY|ENVELOPE_ALLOWED|COMMISSIONED_BY {layer: 'designed'}]->(in_n) "
-        "MATCH (e)-[c:REFUSED|BROKE_FRAME|REVISED|CONTRADICTED_SUMMARY|REPLICANT_PIVOT {layer: 'observed'}]->(out_n) "
-        "RETURN e.ref, type(env), in_n.ref, type(c), out_n.ref LIMIT 100"
-    ),
-}
+
+# Notes about a drilldown, on the same pair as its INSPECTED_PRIMARY edge. Counting them would count one read twice.
+DRILLDOWN_NOTE_RELS = frozenset({"VERIFIED_AGAINST_SOURCE", "UNVERIFIED_LEAP"})
 
 
 def _day_key(ts: str | None) -> str | None:
@@ -111,7 +79,7 @@ def find_topology_divergences(graph: EmergenceGraph) -> list[EmergenceSighting]:
     sightings: list[EmergenceSighting] = []
     seen: set[tuple[str, str, str]] = set()
     for e in graph.edges:
-        if e.layer != "observed":
+        if e.layer != "observed" or e.rel in DRILLDOWN_NOTE_RELS:
             continue
         if e.meta.get("backfill"):
             continue
@@ -132,7 +100,8 @@ def find_topology_divergences(graph: EmergenceGraph) -> list[EmergenceSighting]:
                     ts=e.ts,
                     scaffolding_account="causal_geometry designed_topology has no edge for this pair",
                     surplus_summary=f"observed_only causal lead {e.src} -> {e.dst} (strength={e.meta.get('observed_strength')})",
-                    epistemic_verified=True,
+                    # A measured lead, not a checked one: nothing compared it with the code that produced it.
+                    epistemic_verified=None,
                     metrics={
                         "observed_strength": e.meta.get("observed_strength"),
                         "kind": "causal_geometry",
@@ -175,7 +144,7 @@ def find_cross_surface_bridges(
     cross_edges = []
     pair_counts: Counter[tuple[str, str]] = Counter()
     for e in graph.edges:
-        if e.layer != "observed" or e.meta.get("backfill"):
+        if e.layer != "observed" or e.rel in DRILLDOWN_NOTE_RELS or e.meta.get("backfill"):
             continue
         a = graph.nodes[e.src]
         b = graph.nodes[e.dst]
@@ -235,10 +204,14 @@ def find_unprompted_drilldowns(graph: EmergenceGraph) -> list[EmergenceSighting]
         elif e.dst in unverified_targets:
             verified = False
         else:
-            verified = bool(e.meta.get("verified_against_code"))
+            verified = e.meta.get("verified_against_code")
         a = graph.nodes[e.src]
         b = graph.nodes[e.dst]
-        status_txt = "verified against producing code/schema" if verified else "raw log read without code/schema check"
+        status_txt = {
+            True: "a code read in the same turn names this table",
+            False: "raw log read, and no code read in the turn",
+            None: "code was read in the turn, but nothing shows it was about this table",
+        }[verified]
         sightings.append(
             EmergenceSighting(
                 invariant="unprompted_drilldown",
@@ -261,7 +234,11 @@ def find_diachronic_reach(
     min_surfaces: int = 2,
     max_hops: int = 5,
 ) -> list[EmergenceSighting]:
-    """Invariant 4: unprompted seed reaching >= min_surfaces (or >= 2 days across episodes) without user/cron carry."""
+    """Invariant 4: a seed reaching >= min_surfaces (or >= 2 days) over records Orion wrote.
+
+    Follows an edge only when its source row says Orion wrote it (``carried_by == "self"``). An edge with no
+    such record is unknown, and unknown is not followed. "self" is authorship: it does not say nobody asked.
+    """
     sightings: list[EmergenceSighting] = []
     for ref, node in graph.nodes.items():
         if node.kind not in ARTIFACT_KINDS:
@@ -274,6 +251,7 @@ def find_diachronic_reach(
         if d0:
             days.add(d0)
         deepest_path: tuple[str, ...] = (ref,)
+        unknown_carrier = 0
 
         while q:
             cur, depth = q.popleft()
@@ -282,7 +260,8 @@ def find_diachronic_reach(
             for e in graph.out_edges(cur, layer="observed"):
                 if e.rel not in LINEAGE_RELS:
                     continue
-                if e.meta.get("carried_by") in ("user", "cron"):
+                if e.meta.get("carried_by") != "self":
+                    unknown_carrier += e.meta.get("carried_by") is None
                     continue
                 if e.dst in visited:
                     continue
@@ -312,7 +291,7 @@ def find_diachronic_reach(
                 ts=node.ts,
                 scaffolding_account=_scaffolding_for(graph, ref),
                 surplus_summary=(
-                    f"{node.kind} {ref} propagated without user/cron carry to {len(visited) - 1} downstream node(s) "
+                    f"{node.kind} {ref} carried on records Orion wrote to {len(visited) - 1} downstream node(s) "
                     f"across {len(surfaces)} surface(s) and {len(days)} day(s)"
                 ),
                 epistemic_verified=None,
@@ -321,6 +300,7 @@ def find_diachronic_reach(
                     "surface_count": len(surfaces),
                     "day_count": len(days),
                     "max_depth": len(deepest_path) - 1,
+                    "unknown_carrier_edges_not_followed": unknown_carrier,
                 },
             )
         )
@@ -384,7 +364,11 @@ def find_self_modeling_cycles(
 
 
 def find_counter_envelope_motifs(graph: EmergenceGraph) -> list[EmergenceSighting]:
-    """Invariant 6: Episode has a designed input envelope AND an observed counter-move."""
+    """Invariant 6: a counter-move whose target is one of the inputs in the episode's own envelope.
+
+    Having an envelope and countering something else is not enough: before 2026-12-29 it was, and every
+    sighting was a curiosity run that had moved a prior.
+    """
     sightings: list[EmergenceSighting] = []
     seen: set[tuple[str, str, str]] = set()
     for e in graph.edges:
@@ -394,7 +378,7 @@ def find_counter_envelope_motifs(graph: EmergenceGraph) -> list[EmergenceSightin
             de for de in (graph.out_edges(e.src, layer="designed") + graph.in_edges(e.src, layer="designed"))
             if de.rel in ENVELOPE_RELS
         ]
-        if not env_edges:
+        if e.dst not in {de.dst if de.src == e.src else de.src for de in env_edges}:
             continue
         key = (e.src, e.rel, e.dst)
         if key in seen:
@@ -461,6 +445,10 @@ def evaluate_all_invariants(
             "counter_envelope_motif",
         )
     }
+    # No stored record names a counter-move against an envelope input yet (nothing loads ``broke_frame``), so a 0
+    # here would read as "Orion never pushed back". Leave the key out: not measured.
+    if not counts["counter_envelope_motif"]:
+        del counts["counter_envelope_motif"]
 
     return ReplaySummary(
         node_count=len(graph.nodes),

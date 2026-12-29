@@ -210,8 +210,10 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         },
         {},
         "Emergence graph backbone locked door (2026-12-28-emergence-graph-and-locked-door-design.md): "
-        "both tables stay closed to orion_readonly to prevent real-time Goodharting until Swing 2 approves "
-        "scoped per-request unlocks via Orion's Asking in Hub -> Pursuit.",
+        "both tables stay closed to orion_readonly, so no running score about Orion is put in front of them, until "
+        "Swing 2 approves scoped per-request unlocks via Orion's Asking in Hub -> Pursuit. This is not a secret: Orion "
+        "can read the rows it counts, orion/emergence is in the repo, and the graph orion_emergence is in a FalkorDB "
+        "with no password (issue #5268). Orion may run the replay themselves.",
     ),
 )
 

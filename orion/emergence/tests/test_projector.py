@@ -58,6 +58,10 @@ def test_grammar_acts_skips_prime_blind_and_replica_plan_and_never_resurrects() 
     assert g.has_designed_surface_wire("replicant", "prime") is True
     assert is_blind_arm_text("this was a holdback control arm") is True
     assert is_blind_arm_text("normal curiosity summary") is False
+    # Every word the view orion_scope.act_links hides.
+    for hidden in ("treated", "Control", "holdback", "replica_order 2", "arm = b", "arm:a"):
+        assert is_blind_arm_text(hidden) is True
+    assert is_blind_arm_text("the arms: warm") is False
 
 
 def test_turn_sightings_projects_scout_episode_and_unverified_roam_drilldown() -> None:
@@ -134,7 +138,9 @@ def test_causal_geometry_and_curiosity_outcomes() -> None:
     )
     summary = evaluate_all_invariants(g)
     assert summary.sightings_by_invariant["topology_divergence"] == 1
-    assert summary.sightings_by_invariant["counter_envelope_motif"] == 1
+    assert next(s for s in summary.sightings if s.invariant == "topology_divergence").epistemic_verified is None
+    # A curiosity run that moved a prior did its job. It countered nothing it was handed.
+    assert "counter_envelope_motif" not in summary.sightings_by_invariant
 
 
 def test_scratch_wiki_projection_writes_versions_links_and_opens(tmp_path: Path) -> None:
@@ -208,3 +214,38 @@ def test_same_organ_durable_run_and_child_refs_stay_in_designed_zero_rest() -> N
     assert summary.sightings_by_invariant["topology_divergence"] == 0
     assert summary.sightings_by_invariant["cross_surface_bridge"] == 0
     assert summary.routine_zero_ratio == 1.0
+
+
+def _drill(cmds: list[str]) -> bool | None:
+    g = EmergenceGraph()
+    project_turn_sightings(g, [{"correlation_id": "c1", "ts": "2026-12-28T00:18:00Z", "prompt_text": "hello", "bash_commands": cmds}])
+    (got,) = [s for s in evaluate_all_invariants(g).sightings if s.invariant == "unprompted_drilldown"]
+    return got.epistemic_verified
+
+
+def test_a_drilldown_is_verified_only_by_a_code_read_that_names_its_table() -> None:
+    read = 'psql -c "SELECT * FROM embodied_roam_segment"'
+    assert _drill([read]) is False
+    assert _drill([read, "rg embodied_roam_segment services -g '*.py'"]) is True
+    # Code was read, but nothing shows it was about this table: unknown, not verified.
+    assert _drill([read, "sed -n 1,80p orion/dig/wiki.py"]) is None
+    assert _drill([read + " && head -5 orion/dig/wiki.py"]) is None
+
+
+def test_who_carried_a_pursuit_comes_from_its_rows_and_unknown_stays_unknown() -> None:
+    g = EmergenceGraph()
+    project_wants_and_pursuits(
+        g,
+        wants=[],
+        pursuits=[{"pursuit_id": "p1", "want_id": "w1", "opened_by": "orion"}, {"pursuit_id": "p2", "want_id": "w2"}],
+        moments=[
+            {"moment_id": "m1", "pursuit_id": "p1", "said_by": "orion", "self_started": False},
+            {"moment_id": "m2", "pursuit_id": "p1", "said_by": "juniper", "self_started": False},
+            {"moment_id": "m3", "pursuit_id": "p1", "self_started": True},
+        ],
+    )
+    carried = {e.dst: e.meta["carried_by"] for e in g.edges}
+    assert carried == {
+        "pursuit:p1": "self", "pursuit:p2": None,
+        "pursuit_moment:m1": "self", "pursuit_moment:m2": "juniper", "pursuit_moment:m3": None,
+    }

@@ -18,6 +18,8 @@ def _cards(monkeypatch, *minutes, refused=(), graph_count=1):
     def publish(*, event, **_):
         if minute in refused:
             return False
+        if event["context"]["event"] == "falkordb_logins_unwatched":
+            taken.append((minute, "unwatched"))
         if event["context"]["event"] == "falkordb_login_lost":
             assert event["severity"] == "error" and event["context"]["login"] in event["message"]
             taken.append((minute, event["context"]["login"]))
@@ -52,3 +54,8 @@ def test_lost_again_after_it_was_back_is_a_new_card_and_one_coming_back_is_none(
 
 def test_a_failing_graph_query_does_not_hide_a_lost_login(monkeypatch):
     assert _cards(monkeypatch, BOTH[:2], graph_count=None) == [(0, "orion_explorer")]
+
+
+def test_a_check_that_keeps_failing_says_so_after_three_in_a_row(monkeypatch):
+    no = PermissionError("NOPERM")
+    assert _cards(monkeypatch, no, no, BOTH, no, no, no, no) == [(5, "unwatched")]

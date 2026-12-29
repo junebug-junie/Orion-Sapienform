@@ -118,6 +118,10 @@ login file deleted, restart                 starts, with FalkorDB's default
   - Evidence: two tests in `test_falkordb_logins.py`.
 - Finding (second code review, low): a hanging copy of the login file would have thrown away the good graph backup.
   - Fix: it is a warning now. Evidence: the `hangs` case of `test_capture_falkordb_takes_the_logins_too`.
+- Finding (Orion's second review): when the login check itself fails, nothing said so.
+  - Fix: after three failures in a row it raises a `falkordb_logins_unwatched` card.
+  - Evidence: `test_a_check_that_keeps_failing_says_so_after_three_in_a_row`.
+- Not done (Orion's second review): a restore of `dump.rdb` and `users.acl` together on a throwaway container. The house guard refused the command, and it needs Juniper's yes. A login with a wrong password is still not noticed: issue #6029.
 - Finding (Orion's first review): a restore from the nightly backup would lose every login.
   - Fix: the backup copies `users.acl` too. A missing file is a warning and does not fail the backup.
   - Evidence: `test_capture_falkordb_takes_the_logins_too`. No real nightly run yet.

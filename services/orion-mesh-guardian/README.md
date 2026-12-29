@@ -113,7 +113,8 @@ itself is kept for less than a day.
 
 Every minute the guardian asks FalkorDB for its logins. If `orion_curiosity` (Orion's own) or `orion_explorer` (the
 explorers') is gone, it raises a `falkordb_login_lost` card that names it. From 2026-12-24 to 12-29 the explorers' login was
-gone, every graph look failed, and nothing said so (issue #5267). It checks that the login exists, not its rule or password:
+gone, every graph look failed, and nothing said so (issue #5267). A `falkordb_logins_unwatched` card says that the check
+itself failed three times in a row. It checks that the login exists, not its rule or password:
 `scripts/check_orion_explorer_graph_live.py` does that for `orion_explorer`.
 
 ## Stopped containers (athena)

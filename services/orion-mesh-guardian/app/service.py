@@ -39,6 +39,7 @@ from .stability import (
     falkordb_crash_alert,
     falkordb_login_alert,
     falkordb_login_key,
+    falkordb_logins_unwatched_alert,
     graph_inflation_alert,
     qualify,
     remote_restart_counts,
@@ -70,6 +71,7 @@ class MeshGuardianService:
         self._bus_disconnects = CounterRiseTracker()
         self._alert_gate = AlertGate()
         self._login_cards: set[str] = set()  # lost logins whose card notify took
+        self._login_check_failures = 0
         self._stability_cycles = 0
         self._damage_scan_failures = 0
         self._stability_started_at: float | None = None
@@ -611,7 +613,10 @@ class MeshGuardianService:
                 self._alert_gate.forget(key)
                 self._login_cards.discard(key)
             info["logins"] = len(users)
+            self._login_check_failures = 0
         except Exception as exc:
+            self._login_check_failures += 1
+            alerts += falkordb_logins_unwatched_alert(self._login_check_failures, type(exc).__name__)
             info["logins"] = f"error:{type(exc).__name__}"
             logger.warning("stability falkordb-login check failed: %s", exc)
         # Own try: a missing/renamed graph or a query timeout must not discard

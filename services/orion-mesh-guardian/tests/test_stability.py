@@ -194,6 +194,8 @@ class _FakeRedis:
     users = ["default", "orion_curiosity", "orion_explorer"]
 
     async def acl_users(self):
+        if isinstance(self.users, Exception):
+            raise self.users
         return self.users
 
     async def execute_command(self, *args):

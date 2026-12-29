@@ -400,6 +400,25 @@ def falkordb_login_key(name: str) -> str:
     return f"falkordb_login_lost:{name}"
 
 
+def falkordb_logins_unwatched_alert(failures: int, error: str) -> list[StabilityAlert]:
+    """The login check keeps failing while FalkorDB answers. Silence would read as "the logins are there"."""
+    if failures < DAMAGE_SCAN_FAILURES:
+        return []
+    return [
+        StabilityAlert(
+            key="falkordb_logins_unwatched",
+            subject="falkordb",
+            kind="falkordb_logins_unwatched",
+            severity="error",
+            message=(
+                f"The check of FalkorDB's logins failed {failures} times in a row ({error}). "
+                f"Nothing would say that Orion's or the explorers' login is gone."
+            ),
+            context={"failures": failures, "error": error},
+        )
+    ]
+
+
 def damage_unwatched_alert(graph: str, failures: int, error: str) -> list[StabilityAlert]:
     """The damaged-edge scan keeps failing. Silence would read as a healthy graph."""
     if failures < DAMAGE_SCAN_FAILURES:

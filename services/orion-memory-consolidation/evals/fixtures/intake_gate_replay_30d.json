@@ -3914,6 +3914,7 @@
     {
      "appraised": true,
      "correlation_id": "c15a7a3a-7c56-4982-be70-421ac65e5408",
+     "described": true,
      "memory_significance_score": 0.9472664530095235,
      "novelty_score": 0.999999999978735,
      "prompt": "[thanks; leaving for a trip, says when she will be back]",
@@ -3942,6 +3943,7 @@
     {
      "appraised": true,
      "correlation_id": "c15a7a3a-7c56-4982-be70-421ac65e5408",
+     "described": true,
      "memory_significance_score": 0.0002263332132133385,
      "novelty_score": 0.07104244179726175,
      "prompt": "[thanks; leaving for a trip, says when she will be back]",
@@ -3953,6 +3955,7 @@
     {
      "appraised": true,
      "correlation_id": "df63a23c-d397-45a4-a60b-b7bb7fbbf871",
+     "described": true,
      "memory_significance_score": 0.9178447670011238,
      "novelty_score": 0.9999999999802118,
      "prompt": "[says what the trip is for and who will be there, that it is a nice change from the project work but also tiring for her, and names a trait of her own as the reason; described, not quoted]",
@@ -3982,6 +3985,7 @@
     {
      "appraised": true,
      "correlation_id": "df63a23c-d397-45a4-a60b-b7bb7fbbf871",
+     "described": true,
      "memory_significance_score": 0.39938786467653004,
      "novelty_score": 0.9996692512834341,
      "prompt": "[says what the trip is for and who will be there, that it is a nice change from the project work but also tiring for her, and names a trait of her own as the reason; described, not quoted]",

@@ -163,7 +163,8 @@ def _redact(turn: dict[str, Any]) -> dict[str, Any]:
     out["prompt_chars"] = len(prompt)
     if stand_in is not None:
         out["prompt"] = stand_in
-        out["redacted"] = False
+        out["redacted"] = False   # the junk rule still judges it
+        out["described"] = True   # not her words: what was said, in brackets
     elif not keep:
         out["prompt"] = f"[redacted prompt: {len(prompt)} chars]"
         out["redacted"] = True

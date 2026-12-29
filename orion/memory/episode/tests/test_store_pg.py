@@ -46,7 +46,7 @@ async def _with_db(fn):
             await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
-def _result():
+def _result():  # example text
     d = EpisodeDistillationV1.model_validate({
         "memories": [
             _mem(),

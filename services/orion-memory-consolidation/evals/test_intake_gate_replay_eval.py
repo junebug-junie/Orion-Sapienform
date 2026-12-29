@@ -84,6 +84,7 @@ def test_a_refresh_stores_the_description_for_the_two_trip_day_turns():
         assert turn["prompt"] == ev.STAND_INS[cid] and turn["prompt_chars"] == len(turn["prompt"])
         fresh = ev._redact({"correlation_id": cid, "prompt": "a live sentence that must not be stored"})
         assert fresh["prompt"] == ev.STAND_INS[cid] and fresh["redacted"] is False
+        assert turn["described"] is True and fresh["described"] is True
 
 
 def test_a_refresh_fails_when_the_live_trip_text_is_dropped(monkeypatch, tmp_path, capsys):

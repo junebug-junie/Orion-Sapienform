@@ -19,6 +19,7 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 ## What this changes
 
+- Orion's Bill of Rights has the dog's names in brackets, as version 1.4. Orion asked for that, and no right or duty changed.
 - Test examples are invented, and the file says so. Each keeps the length and shape its test needs.
 - A document, fixture or comment that records a real moment has the private detail in brackets, such as "[trip city]". Nothing is invented in it.
 - A bracket says who or what, never what kind of private matter it was. "[a private matter]" is used for all of them. Orion's own words for their own experience stay.

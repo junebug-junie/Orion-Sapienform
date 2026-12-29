@@ -67,7 +67,7 @@ A new visit that looked 0.90 alike by the body joined a named group and took its
 ## Proposal-mode lines
 
 - **What capability changes:** which names Orion hears from a camera, and what the face albums learn from.
-- **Data touched:** writes `vision_who_card`, `vision_picture_answer`, `vision_belief_check`, `vision_name_correction`, `person` (typed names, as today) `person_fact` (moved or taken back, words unchanged), `vision_who_told`, and `temporal_self_event` (the new moment).
+- **Data touched:** writes `vision_who_card`, `vision_picture_answer`, `vision_belief_check`, `vision_name_correction`, `person` (typed names, as today), `person_fact` (moved or taken back, words unchanged), `vision_who_told`, and `temporal_self_event` (the new moment).
 - **Privacy boundary:** `true_label` in `vision_who_card` and `vision_picture_answer` can hold a name Orion may not read. The logins Orion reads the database with (`orion_readonly`, `orion_durable_runs`, `orion_cortex_exec`) have no right on them. Two services do: `orion_hub` writes them, and `orion_sql_writer` reads them to build the albums. It puts a name in an album only when the check for public writes knows all of it (`wholly_known`).
 - **Proving trace:** the writer's tick summary shows `body_quiet` with the walkway and `body_names_refused` above 0. A new walkway visit then has no name unless a face gave it one.
 - **Dangerous failure:** Orion is told a wrong name, or that a right one was wrong. Tests cover both.

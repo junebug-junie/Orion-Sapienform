@@ -22,18 +22,18 @@ from test_turn_orchestrator_utterance_origin import (
 
 from orion.hub.turn_orchestrator import STANCE_RECENT_TURN_MAX_CHARS, execute_unified_turn
 
-_USER_MESSAGE = "That was on Sunday. Today is Monday :) \n\nIt was eventful, thanks for asking!"
+_USER_MESSAGE = "The fair was Sunday, it's Monday now :) \n\nIt was a full day, thanks for asking!"
 _HISTORY = [
     {
         "role": "user",
-        "content": "Big day later today at Lagoon before end of season :) night night",
+        "content": "Long drive this morning to the harbor fair, my last one this fall :) sleep well",
         "ts": "2026-10-18T07:40:35+00:00",
     },
-    {"role": "assistant", "content": "Lagoon before the season closes!", "ts": "2026-10-18T07:40:35+00:00"},
+    {"role": "assistant", "content": "The harbor fair, one more time!", "ts": "2026-10-18T07:40:35+00:00"},
     {"role": "user", "content": "hey hey", "ts": "2026-10-20T04:52:47+00:00"},
     {
         "role": "assistant",
-        "content": "Hey hey back. Hope Lagoon was magical today. " + "x" * 1000,
+        "content": "Hey hey back. Hope the harbor fair was magical today. " + "x" * 1000,
         "ts": "2026-10-20T04:52:47+00:00",
     },
     # Callers include this turn's own message last; it is stripped.
@@ -63,10 +63,10 @@ async def test_stance_gets_timestamped_recent_conversation() -> None:
     stance_inputs, harness_req = await _stance_inputs(_HISTORY)
     lines = stance_inputs["recent_conversation"]
     text = "\n".join(lines)
-    assert "Sun Oct 18, 1:40 am" in text and "Lagoon" in text
+    assert "Sun Oct 18, 1:40 am" in text and "harbor fair" in text
     assert "about 45 hours pass" in text
     # This turn's own message is not repeated as history.
-    assert "It was eventful" not in text
+    assert "It was a full day" not in text
     # Long replies are trimmed for stance; the motor's copy is not.
     assert all(len(line) < STANCE_RECENT_TURN_MAX_CHARS + 80 for line in lines)
     assert any(len(t.content) > 1000 for t in harness_req.recent_turns)

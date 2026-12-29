@@ -22,8 +22,8 @@ from orion.core.contracts.recall import MemoryItemV1
 # Real shape of the live line (session_roundup digests, 2026-12-08): a long prompt, a long reply,
 # and the entity named only in the prompt's tail, so the window opens mid-prompt.
 PROMPT = (
-    "hey hey, what's up with Retro? I let Sim Earth run so we could let a few eras go by while I was "
-    "away from the desk and I wanted to know how the planet did. Also can you test your indy play "
+    "hi hi, any news from Retro? Sim Earth was left going overnight so a few ages could pass with nobody "
+    "at the keyboard, and I was curious how the planet got on. Also can you test your indy play "
     "capabilities in Retro?"
 )
 REPLY = (
@@ -189,14 +189,14 @@ def test_measure_script_reads_old_unlabelled_and_new_labelled_lines():
     m = _measure_script()
     old = (
         "[Durable beliefs — purposeful recall: open_loop]\nRecent context:\n"
-        "- [falkor_chat:falkordb] ... comments while I've been playing Zelda :) Nice to have you with me. I need to ...\n"
+        "- [falkor_chat:falkordb] ... jokes all through this Zelda level :) Good to share a couch with you. I need to ...\n"
         '- [falkor_chat:falkordb] ... your indy play capabilities in Retro?" OrionResponse: "Access works. Queued ...'
     )
     c = m._belief(old)
     assert c["belief_unknown_chars"] > 0 and c["belief_orion_earlier_labels"] == 0
     new = (
         "[Durable beliefs — purposeful recall: open_loop]\nRecent context:\n"
-        '- [falkor_chat:falkordb] ExactUserText: "… playing Zelda :) Nice to have you with me. I need to …"\n'
+        '- [falkor_chat:falkordb] ExactUserText: "… this Zelda level :) Good to share a couch with you. I need to …"\n'
         '- [falkor_chat:falkordb] ExactUserText: "… your indy play capabilities in Retro?" '
         'Orion (earlier, 2025-12-01): "Access works. Queued …"\n'
         '- [falkor_chat:falkordb] Claude (in the room, not Orion, 2025-12-01): "hello"'

@@ -2,7 +2,7 @@
 
 Every prompt here is a real one from the live intake (memory_crystallizations
 auto-activated rows, 2026-09-01..09-29), not an invented example. Real memories
-that must keep passing come from the redesign spec's Austin day.
+that must keep passing follow the redesign spec's worked example.
 """
 
 from __future__ import annotations
@@ -32,14 +32,14 @@ COMMANDS = [
     ("hey orion, run github compactor please", "github_compactor_pass"),
 ]
 
-# Real memories (spec, Austin day 2026-09-28) plus the shapes the spec says
-# must survive: health and family updates. The health/family lines are
-# written for this test, not copied from chat -- the repo is public.
+# Messages worth remembering, in the shapes the spec says must survive: a trip,
+# a feeling, health and family updates. Trip, feeling, health and family lines
+# are written for this test, not copied from chat -- the repo is public.
 REAL = [
-    "Thanks. Headed to Austin and will fly back on Wednesday.",
-    "It's a team offsite for AI/ML. I'll be meeting my peers for the first time. "
-    "It's nice to meet them, but super draining for me--I'm an introvert :)",
-    "yup I'll be away from home :(",
+    "Thanks. Off to Dayton now and should be home by Thursday.",
+    "It's a choir festival with four towns. I'll be singing with the altos at last. "
+    "They are lovely, but it wears me right out--I'm a homebody :)",
+    "yep, away all week :(",
     "My labs came back and the doctor wants a follow-up next month.",
     "My sister is visiting this weekend with the kids.",
     "I've got the blues.",
@@ -131,7 +131,7 @@ def test_short_real_statement_survives_the_ack_and_question_rules(prompt):
 
 
 def test_row_summary_skips_a_trailing_greeting():
-    # The gate keeps ["Headed to Austin...", "sup yo"] for the Austin line; the
+    # The gate keeps ["Off to Dayton...", "sup yo"] for the Dayton line; the
     # row used to be summarised by the last prompt, i.e. saved as "sup yo".
     from orion.memory.crystallization.intake_consolidation_window import _window_summary
 

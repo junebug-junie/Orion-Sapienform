@@ -261,10 +261,10 @@ def test_chat_pairs_keep_the_person_name_rule_and_an_unknown_minter_is_refused()
 
 
 def test_the_live_rename_turn_would_have_minted_both_arturo_pairs():
-    # Her 2026-11-26 Hub message (chat_history_log befe3cca..., the turn the rename row bf26841e cites), after
-    # its first two sentences. Had the distiller written the successors, this turn mints both pairs.
-    turns = [{"turn_id": "befe3cca", "text": "But appreciate the sentiment. Also, Arturo Sol = el Coco. We renamed "
-                                             "Arturo to el Coco a day after we adopted him."}]
+    # The 2026-11-26 rename turn (chat_history_log befe3cca..., which the rename row bf26841e cites),
+    # written for this test around the rename. Had the distiller written the successors, this turn mints both pairs.
+    turns = [{"turn_id": "befe3cca", "text": "That was kind of you to say. Also, Arturo Sol = el Coco. We renamed "
+                                             "Arturo to el Coco the same week he moved in."}]
     rows = [{**r, "minted_by": "juniper_chat", "juniper_turns": turns} for r in ARTURO_ROWS]
     assert aliases_from_rows(rows) == ARTURO
 

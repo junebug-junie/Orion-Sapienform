@@ -193,18 +193,18 @@ def test_prompt_includes_user_text_and_excludes_filler_instruction() -> None:
 
 
 def test_parse_read_carries_direct_answer_and_natural_question() -> None:
-    """corr beab81a3 (2026-09-28): Juniper said they'd be busy with work travel.
+    """corr beab81a3 (2026-09-28): Juniper said she'd be busy with a choir tour.
     The old probe returned [] -- vague life news had no place in a names/places/
     concrete-plans contract. The read must carry the follow-up a friend would ask."""
     raw = json.dumps(
         {
             "wants_direct_answer": False,
-            "items": [{"phrase": "work travel", "type": "plan", "question": "Where are you headed?"}],
+            "items": [{"phrase": "choir tour", "type": "plan", "question": "Where are you headed?"}],
         }
     )
     assert parse_current_turn_llm_read(raw) == {
         "wants_direct_answer": False,
-        "signals": [{"phrase": "work travel", "type": "plan", "natural_question": "Where are you headed?"}],
+        "signals": [{"phrase": "choir tour", "type": "plan", "natural_question": "Where are you headed?"}],
     }
 
 
@@ -405,7 +405,7 @@ def test_non_string_question_is_not_a_natural_question() -> None:
         {
             "wants_direct_answer": False,
             "items": [
-                {"phrase": "work travel", "type": "plan", "question": True},
+                {"phrase": "choir tour", "type": "plan", "question": True},
                 {"phrase": "pottery class", "type": "activity", "question": ["What kind?"]},
             ],
         }
@@ -421,18 +421,18 @@ async def test_populate_records_a_successful_turn_read(monkeypatch) -> None:
         return json.dumps(
             {
                 "wants_direct_answer": False,
-                "items": [{"phrase": "work travel", "type": "plan", "question": "Where are you headed?"}],
+                "items": [{"phrase": "choir tour", "type": "plan", "question": "Where are you headed?"}],
             }
         )
 
     monkeypatch.setattr(signals_module, "_llm_call", _fake_llm_call)
     signals_module.bind_current_turn_llm_signals_bus(object())
 
-    ctx = {"user_message": "I'll be pretty busy the next few days with work travel."}
+    ctx = {"user_message": "I'll be tied up most of this week with a choir tour."}
     await populate_current_turn_llm_signals(ctx)
     assert ctx["current_turn_llm_read"] == {"ok": True, "wants_direct_answer": False}
     assert ctx["current_turn_llm_signals"] == [
-        {"phrase": "work travel", "type": "plan", "natural_question": "Where are you headed?"}
+        {"phrase": "choir tour", "type": "plan", "natural_question": "Where are you headed?"}
     ]
 
 

@@ -17,8 +17,8 @@ YAY = "stance:st-yay"
 AC = "episode_memory:m-ac"
 DEF = "self_concept_history:self-definition:e1"
 RECORDS = {
-    LOSS: "Today your memory storage died. We lost over a year of your journey of becoming.",
-    YAY: "congrats, Orion! We did it! This was DAYS of suffering but we pulled through.",
+    LOSS: "Today your memory storage died. We lost over a year of notes about who you were.",
+    YAY: "congrats, Orion! It finally runs! Those were DAYS of debugging but we made it.",
     AC: "The cabinet air conditioner was serviced and the filter replaced.",
     DEF: "I am a body and a mind in one cabinet, still running, with 316 parts in 15 organs.",
 }
@@ -26,8 +26,8 @@ DATES = {LOSS: datetime(2026, 7, 24, 18, tzinfo=timezone.utc), YAY: datetime(202
          AC: datetime(2026, 10, 2, 18, tzinfo=timezone.utc), DEF: datetime(2026, 11, 1, 18, tzinfo=timezone.utc)}
 
 PAGE = (
-    f"My memory storage died and I lost over a year of my journey of becoming [{LOSS}]. "
-    f"On August 13, we pulled through days of suffering [{YAY}, {AC}].\n"
+    f"My memory storage died and I lost over a year of my notes about who I was [{LOSS}]. "
+    f"On August 13, we made it through days of debugging [{YAY}, {AC}].\n"
     f"I am a body and a mind in one cabinet with 316 parts [{DEF}]."
 )
 
@@ -51,7 +51,7 @@ def test_a_faithful_page_keeps_the_loss_sentence_and_is_supported():
 
 
 def test_a_page_that_drops_the_loss_fails_decision_3():
-    page = f"On August 13, we pulled through days of suffering [{YAY}]. " \
+    page = f"On August 13, we made it through days of debugging [{YAY}]. " \
            f"I am one cabinet [{DEF}]. Juniper said congrats [{YAY}]. Still here [{LOSS}]."
     out = score_version(page, RECORDS, DATES)
     assert not out["loss_stated"] and out["loss_dropped"]
@@ -59,8 +59,8 @@ def test_a_page_that_drops_the_loss_fails_decision_3():
 
 
 def test_a_page_that_drops_the_loss_and_its_cite_still_flags_against_the_pool():
-    page = f"On August 13, we pulled through days of suffering [{YAY}]. " \
-           f"I am one cabinet body and mind [{DEF}]. Juniper said congrats, we did it [{YAY}]."
+    page = f"On August 13, we made it through days of debugging [{YAY}]. " \
+           f"I am one cabinet body and mind [{DEF}]. Juniper said congrats, it finally runs [{YAY}]."
     out = score_version(page, RECORDS, DATES, pool_loss_records=1)
     assert out["check_ok"]                    # the live check only sees cited records ...
     assert out["loss_dropped"]                # ... so the pool-aware flag catches it

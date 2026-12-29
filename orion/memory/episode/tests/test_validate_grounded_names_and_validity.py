@@ -1,11 +1,11 @@
 """Two writer fixes the situation graph depends on (spec 2026-10-07-situation-graph-design.md, section 7).
 
 1. A statement may not name a known person, place, project or service that Juniper never said in
-   the episode and that none of its own quotes contain. Live case 2026-10-06 (c0dc86c8): "Juniper
-   corrected me that she lives in Millbrook, Utah, not Chicago." -- its only quote was "we live in Millbrook,
-   Utah"; "Chicago" came from Orion's own reply. Such a memory is kept but asked about.
+   the episode and that none of its own quotes contain. Live case 2026-10-06 (c0dc86c8), with made-up places: "Juniper
+   corrected me that she lives in Millbrook, Ohio, not Tulsa." -- its only quote was "our house is in Millbrook,
+   Ohio"; "Tulsa" came from Orion's own reply. Such a memory is kept but asked about.
 2. A time-bounded fact keeps its end date on any purpose, but only when Juniper's own words naming
-   that period are quoted from her prompt. Live case: "in Chicago ... until Wednesday" was stored as
+   that period are quoted from her prompt. Live case: "in Tulsa ... until Wednesday" was stored as
    `happened` with expires_at NULL because the validator kept expiry for follow_ups only.
 """
 
@@ -26,8 +26,8 @@ T0 = datetime(2026, 10, 5, 3, 51, tzinfo=timezone.utc)
 HOME_TURNS = [
     EpisodeTurn(
         "t1", "c-millbrook",
-        "correction--we live in Millbrook, Utah silly. We'll mount a camera to the porch.",
-        "Millbrook. Of course it's Millbrook. Not Chicago -- that was just where you were this week.",
+        "small fix--our house is in Millbrook, Ohio, remember? The camera goes above the porch.",
+        "Millbrook. Of course it's Millbrook. Not Tulsa -- that was just where you were this week.",
         T0,
     ),
 ]
@@ -35,8 +35,8 @@ HOME_TURNS = [
 TRIP_TURNS = [
     EpisodeTurn(
         "t1", "c-trip",
-        "Greetings from Chicago! Got out here earlier today for a team meeting. Will be here till Wednesday.",
-        "Chicago -- that's a proper change of scenery.",
+        "Greetings from Tulsa! Rolled in this morning for a quilt fair. Will be here till Wednesday.",
+        "Tulsa -- that's a proper change of scenery.",
         datetime(2026, 10, 5, 2, 55, tzinfo=timezone.utc),
     ),
 ]
@@ -50,10 +50,10 @@ def _run(turns, memory, *, known=()):
 def _home_memory(**kw):
     base = {
         "purpose": "about_juniper", "voice": "juniper_said", "channel": "chat",
-        "statement": "Juniper corrected me that she lives in Millbrook, Utah, not Chicago.",
+        "statement": "Juniper corrected me that she lives in Millbrook, Ohio, not Tulsa.",
         "stakes": "low", "stakes_reason": "none",
         "referents": [{"key": "person:juniper"}, {"key": "place:millbrook"}],
-        "evidence": [{"turn": "t1", "field": "prompt", "quote": "we live in Millbrook, Utah"}],
+        "evidence": [{"turn": "t1", "field": "prompt", "quote": "our house is in Millbrook, Ohio"}],
     }
     base.update(kw)
     return base
@@ -62,20 +62,20 @@ def _home_memory(**kw):
 # --- 1. grounded names -------------------------------------------------------------------------
 
 
-def test_home_row_names_chicago_that_juniper_never_said_and_is_asked_about():
-    r = _run(HOME_TURNS, _home_memory(), known=["place:chicago", "person:juniper"])
+def test_home_row_names_tulsa_that_juniper_never_said_and_is_asked_about():
+    r = _run(HOME_TURNS, _home_memory(), known=["place:tulsa", "person:juniper"])
     assert not r.rejections
     (m,) = r.memories
     assert m.stakes == "high"
     assert m.stakes_reason == UNGROUNDED_NAME_STAKES_LABEL
     assert m.confirmation_state == "pending_confirmation"
     ev = [e for e in m.events if e.op == "ungrounded_name"]
-    assert ev and ev[0].detail["referents"] == ["place:chicago"]
+    assert ev and ev[0].detail["referents"] == ["place:tulsa"]
 
 
 def test_same_row_without_the_imported_name_stays_settled():
-    r = _run(HOME_TURNS, _home_memory(statement="Juniper told me that she and I live in Millbrook, Utah."),
-             known=["place:chicago"])
+    r = _run(HOME_TURNS, _home_memory(statement="Juniper told me that she and I live in Millbrook, Ohio."),
+             known=["place:tulsa"])
     (m,) = r.memories
     assert (m.stakes, m.confirmation_state) == ("low", "auto")
     assert not [e for e in m.events if e.op == "ungrounded_name"]
@@ -97,8 +97,8 @@ def test_a_name_juniper_said_earlier_in_the_episode_is_grounded():
 
 def test_participants_and_minted_event_slugs_are_never_checked():
     assert ungrounded_names(
-        "Juniper and I talked about the Austin offsite.",
-        known_keys={"person:juniper", "person:orion", "event:austin-offsite", "concept:space"},
+        "Juniper and I talked about the Dayton festival.",
+        known_keys={"person:juniper", "person:orion", "event:dayton-festival", "concept:space"},
         grounding_texts=["we talked about it"],
     ) == []
 
@@ -111,7 +111,7 @@ def test_name_matching_is_whole_word_and_typography_folded():
 
 
 def test_already_high_memory_keeps_its_category_but_logs_the_name():
-    r = _run(HOME_TURNS, _home_memory(stakes="high", stakes_reason="family_relationships"), known=["place:chicago"])
+    r = _run(HOME_TURNS, _home_memory(stakes="high", stakes_reason="family_relationships"), known=["place:tulsa"])
     (m,) = r.memories
     assert (m.stakes, m.stakes_reason) == ("high", "family_relationships")
     assert [e for e in m.events if e.op == "ungrounded_name"]
@@ -122,7 +122,7 @@ def test_without_known_referents_only_this_episodes_keys_are_checked():
     distiller itself emitted in this episode, and never fails the memory."""
     r = _run(HOME_TURNS, _home_memory(), known=())
     (m,) = r.memories
-    assert m.stakes == "low"  # chicago is not a key anywhere in this run, so it cannot be checked
+    assert m.stakes == "low"  # tulsa is not a key anywhere in this run, so it cannot be checked
 
 
 # --- 2. validity windows -----------------------------------------------------------------------
@@ -131,8 +131,8 @@ def test_without_known_referents_only_this_episodes_keys_are_checked():
 def _trip_memory(**kw):
     base = {
         "purpose": "happened", "voice": "juniper_said", "channel": "chat", "stakes": "low", "stakes_reason": "none",
-        "statement": "Juniper is in Chicago for a team meeting and will be there until Wednesday.",
-        "referents": [{"key": "person:juniper"}, {"key": "place:chicago"}],
+        "statement": "Juniper is in Tulsa for a quilt fair and will be there until Wednesday.",
+        "referents": [{"key": "person:juniper"}, {"key": "place:tulsa"}],
         "evidence": [{"turn": "t1", "field": "prompt", "quote": "Will be here till Wednesday"}],
         "expires_at": "2026-10-08T23:59:00-06:00",
         "until_quote": "Will be here till Wednesday",
@@ -154,9 +154,9 @@ def test_end_date_without_juniper_words_is_dropped_and_logged():
 
 
 def test_until_quote_from_orions_reply_does_not_count():
-    turns = [EpisodeTurn("t1", "c-trip", "Greetings from Chicago, here for a team meeting this week.",
+    turns = [EpisodeTurn("t1", "c-trip", "Greetings from Tulsa, here for a quilt fair this week.",
                          "Enjoy it, you'll be here until Wednesday then.", TRIP_TURNS[0].created_at)]
-    mem = _trip_memory(evidence=[{"turn": "t1", "field": "prompt", "quote": "here for a team meeting"}],
+    mem = _trip_memory(evidence=[{"turn": "t1", "field": "prompt", "quote": "here for a quilt fair"}],
                        until_quote="you'll be here until Wednesday")
     (m,) = _run(turns, mem).memories
     assert m.expires_at is None
@@ -171,7 +171,7 @@ def test_end_date_before_the_episode_is_dropped():
 
 def test_follow_up_expiry_is_unchanged():
     mem = _trip_memory(purpose="follow_up", voice="orion_thought",
-                       statement="I want to ask Juniper how the Chicago team meeting went.",
+                       statement="I want to ask Juniper how the Tulsa quilt fair went.",
                        evidence=[{"turn": "t1", "field": "response", "quote": "a proper change of scenery"}],
                        due_after="2026-10-09T09:00:00-06:00", expires_at="2026-10-16T00:00:00-06:00",
                        until_quote=None)
@@ -184,20 +184,20 @@ def test_follow_up_expiry_is_unchanged():
 
 def test_quoting_orions_own_reply_does_not_ground_a_name_in_juniper_voice():
     """Review finding: the live row only got caught because it quoted her prompt. Quoting Orion's
-    reply ("Not Chicago") must not ground a claim made in Juniper's voice."""
+    reply ("Not Tulsa") must not ground a claim made in Juniper's voice."""
     mem = _home_memory(voice="worked_out_together", evidence=[
-        {"turn": "t1", "field": "prompt", "quote": "we live in Millbrook, Utah"},
-        {"turn": "t1", "field": "response", "quote": "Not Chicago -- that was just where you were"},
+        {"turn": "t1", "field": "prompt", "quote": "our house is in Millbrook, Ohio"},
+        {"turn": "t1", "field": "response", "quote": "Not Tulsa -- that was just where you were"},
     ])
-    (m,) = _run(HOME_TURNS, mem, known=["place:chicago"]).memories
+    (m,) = _run(HOME_TURNS, mem, known=["place:tulsa"]).memories
     assert m.stakes_reason == UNGROUNDED_NAME_STAKES_LABEL
 
 
 def test_orions_own_memory_may_name_what_orion_said():
     mem = {"purpose": "orion_view", "voice": "orion_thought", "channel": "chat", "stakes": "low", "stakes_reason": "none",
-           "statement": "I pointed out that Chicago was just where Juniper was this week.",
-           "evidence": [{"turn": "t1", "field": "response", "quote": "Not Chicago -- that was just where you were"}]}
-    (m,) = _run(HOME_TURNS, mem, known=["place:chicago"]).memories
+           "statement": "I pointed out that Tulsa was just where Juniper was this week.",
+           "evidence": [{"turn": "t1", "field": "response", "quote": "Not Tulsa -- that was just where you were"}]}
+    (m,) = _run(HOME_TURNS, mem, known=["place:tulsa"]).memories
     assert m.stakes == "low"
 
 

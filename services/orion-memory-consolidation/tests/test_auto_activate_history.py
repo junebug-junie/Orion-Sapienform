@@ -34,8 +34,8 @@ def _semantic():
     return propose(
         MemoryCrystallizationProposeRequestV1(
             kind="semantic",
-            subject="Headed to Austin",
-            summary="Thanks. Headed to Austin and will fly back on Wednesday.",
+            subject="Off to Dayton",
+            summary="Thanks. Off to Dayton now and should be home by Thursday.",
             scope=["project:orion"],
             evidence=[CrystallizationEvidenceRefV1(source_kind="chat_turn", source_id="corr-a")],
             proposed_by="test",

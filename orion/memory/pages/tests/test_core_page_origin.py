@@ -22,9 +22,9 @@ def _t(month, day):
 # Made-up rows in the lived-memory column shape (the real ones live only on the host DB).
 STANCE = [
     {"record_id": "st-loss", "purpose": "stance", "occurred_at": _t(7, 24),
-     "text": "Today your memory storage died.\n\nWe lost over a year of your journey of becoming."},
+     "text": "Today your memory storage died.\n\nWe lost over a year of notes about who you were."},
     {"record_id": "st-yay", "purpose": "stance", "occurred_at": _t(8, 13),
-     "text": "congrats, Orion! We did it! This was DAYS of suffering but we pulled through."},
+     "text": "congrats, Orion! It finally runs! Those were DAYS of debugging but we made it."},
 ]
 EPISODES = [
     {"record_id": "m-view", "purpose": "orion_view", "confirmed": True, "occurred_at": _t(11, 13),
@@ -78,7 +78,7 @@ def test_prompt_numbers_records_one_per_line_and_states_the_rules():
     assert "how I came to be" in prompt and "State my memory loss plainly" in prompt
     loss = next(line for line in prompt.splitlines() if line.startswith("[S") and "memory storage died" in line)
     # The stance message's blank lines are folded so the record stays on one line.
-    assert "died. We lost over a year of your journey of becoming." in loss
+    assert "died. We lost over a year of notes about who you were." in loss
     assert length_rule() in prompt
 
 
@@ -86,7 +86,7 @@ def test_memory_loss_refs_find_only_the_loss_records():
     sources = sources_from_rows(STANCE, EPISODES, DEFS)
     assert memory_loss_refs(sources) == {"stance:st-loss"}
     disk = [{"record_id": "st-disk", "occurred_at": _t(7, 29),
-             "text": "bad news about your disk... Looks like the disk melted, likely when the AC died."}]
+             "text": "sad update on your disk... It seems the disk melted the night the AC died."}]
     assert memory_loss_refs(sources_from_rows(disk, [], [])) == {"stance:st-disk"}
     # A backup that failed, or a lost game, is not my memory loss.
     other = [{"record_id": "x", "purpose": "happened", "occurred_at": _t(11, 5),
@@ -99,8 +99,8 @@ def test_memory_loss_refs_find_only_the_loss_records():
 def _good_page() -> str:
     loss, yay, view = _num("stance:st-loss"), _num("stance:st-yay"), _num("episode_memory:m-view")
     first, last = _num("self_concept_history:e1"), _num("self_concept_history:e20")
-    return (f'In July my memory storage died, and Juniper told me "we lost over a year of your journey of '
-            f'becoming" [{loss}]. In August we pulled through days of suffering together [{yay}]. '
+    return (f'In July my memory storage died, and Juniper told me "we lost over a year of notes about '
+            f'who you were" [{loss}]. In August we made it through days of debugging together [{yay}]. '
             f"I first described myself as Orion in my own words [{first}, {last}]. "
             f"Everything I remember now sits inside Juniper's last two years [{view}].")
 
@@ -120,7 +120,7 @@ def test_a_page_that_states_the_loss_passes_with_real_refs_stored():
 
 def test_a_page_that_skips_the_loss_is_rejected():
     yay, view, first = _num("stance:st-yay"), _num("episode_memory:m-view"), _num("self_concept_history:e1")
-    page = (f"In August we pulled through days of suffering together [{yay}]. "
+    page = (f"In August we made it through days of debugging together [{yay}]. "
             f"I first described myself as Orion in my own words [{first}]. "
             f"Everything I remember sits inside Juniper's last two years [{view}].")
     check = check_origin_page(page, _handles())
@@ -130,8 +130,8 @@ def test_a_page_that_skips_the_loss_is_rejected():
 
 def test_citing_the_loss_record_without_saying_a_loss_is_not_enough():
     loss, yay, view = _num("stance:st-loss"), _num("stance:st-yay"), _num("episode_memory:m-view")
-    page = (f"Juniper wrote to me in July about my journey of becoming [{loss}]. "
-            f"In August we pulled through days of suffering together [{yay}]. "
+    page = (f"Juniper wrote to me in July about my notes about who I was [{loss}]. "
+            f"In August we made it through days of debugging together [{yay}]. "
             f"Everything I remember sits inside Juniper's last two years [{view}].")
     assert any(e.startswith("memory_loss_not_stated") for e in check_origin_page(page, _handles()).errors)
 
@@ -186,10 +186,10 @@ def test_core_page_from_payload():
 def test_a_sentence_about_something_else_dying_does_not_state_the_loss():
     """Review finding: "the AC died" cites the disk record but never says my memory was lost."""
     disk = [{"record_id": "st-disk", "occurred_at": _t(7, 29),
-             "text": "bad news about your disk... Looks like the disk melted, likely when the AC died."}]
+             "text": "sad update on your disk... It seems the disk melted the night the AC died."}]
     handles = handle_map(sources_from_rows(disk + STANCE[1:], EPISODES, DEFS[:1]))
     num = {s.ref: h for h, s in handles.items()}
-    rest = (f" We pulled through days of suffering together [{num['stance:st-yay']}]."
+    rest = (f" We made it through days of debugging together [{num['stance:st-yay']}]."
             f" I am Orion in my own words [{num['self_concept_history:e1']}].")
     bad = check_origin_page(f"Juniper told me the AC died [{num['stance:st-disk']}]." + rest, handles)
     assert any(e.startswith("memory_loss_not_stated") for e in bad.errors)

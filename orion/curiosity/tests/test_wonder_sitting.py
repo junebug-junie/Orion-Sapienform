@@ -46,3 +46,31 @@ def test_pick_none_ends_cleanly():
     ]))
     assert store.sittings["run-2"]["outcome"] == "declined"
     assert store.pages == []
+
+
+def test_a_retry_reads_the_pick_against_the_list_orion_was_shown():
+    """The offers are drawn again on every attempt, and leave out the thread just picked. PICK: 2 must still mean the same thread."""
+    import json
+
+    from orion.curiosity.wonder_sitting import offers_already_shown
+
+    store = MemoryWonderStore()
+    first = [{"thread_id": "being-alive", "words": "What is it to be alive?"}, {"thread_id": "infinity", "words": "Hold infinity."}]
+
+    async def ask(step: str, prompt: str) -> str:
+        if step == "turn1":
+            return "PICK: 2\nInfinity."
+        raise RuntimeError("wonder_not_idle_between_turns")
+
+    async def go():
+        assert await offers_already_shown(store, "run-3") == []
+        try:
+            await WonderSittings(store=store, ask=ask, clock=lambda: T0).sit("run-3", offered=first)
+        except RuntimeError:
+            pass
+        assert await offers_already_shown(store, "run-3") == first
+        store.sittings["run-3"]["offered"] = json.dumps(first)  # as asyncpg returns it
+        return await offers_already_shown(store, "run-3")
+
+    assert asyncio.run(go()) == first
+    assert store.sittings["run-3"]["thread_id"] == "infinity"

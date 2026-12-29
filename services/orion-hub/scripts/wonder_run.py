@@ -20,7 +20,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
-from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings
+from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings, offers_already_shown
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.llm.routes import WONDER_ROUTE, WONDER_ROUTE_FCC_MODEL_LABEL
 from orion.reverie.seed_selection import LivedDoc, REHEARSE_LAST_TURN_SQL
@@ -312,16 +312,16 @@ async def gather_live_tensions(pool: Any, *, now: datetime) -> list[wt.TensionIt
                ORDER BY c.occurred_at DESC NULLS LAST LIMIT 4"""
         )
         against = [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        logger.warning("wonder_source_unread err=%s", exc)
     try:
         rows = await pool.fetch(
             "SELECT want_id, action, words, because, at FROM orion_want_event "
             "WHERE action IN ('dropped', 'changed') ORDER BY at DESC LIMIT 4"
         )
         wants = [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        logger.warning("wonder_source_unread err=%s", exc)
     try:
         rows = await pool.fetch(
             "SELECT bet_id, faculty, stated_p, settled_at FROM prediction_turn_self_bet "
@@ -329,24 +329,24 @@ async def gather_live_tensions(pool: Any, *, now: datetime) -> list[wt.TensionIt
             "ORDER BY settled_at DESC LIMIT 3"
         )
         bets = [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        logger.warning("wonder_source_unread err=%s", exc)
     try:
         rows = await pool.fetch(
             REHEARSE_LAST_TURN_SQL.replace("LIMIT 1", "LIMIT 3")
         )
         juniper = [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        logger.warning("wonder_source_unread err=%s", exc)
     try:
         rows = await pool.fetch(
-            "SELECT id AS doc_id, occurred_at, statement FROM episode_memory "
+            "SELECT memory_id AS doc_id, occurred_at, statement FROM episode_memory "
             "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
             "AND occurred_at < now() - interval '14 days' ORDER BY occurred_at ASC LIMIT 4"
         )
         memories = [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        logger.warning("wonder_source_unread err=%s", exc)
     return wt.collect_tensions(
         against_choices=against,
         changed_wants=wants,
@@ -385,8 +385,8 @@ async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Opt
         for r in rows:
             docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["created_at"], r["created_at"]))
             marks[str(r["doc_id"])] = mark_of_row(r)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        logger.warning("wonder_source_unread err=%s", exc)
     try:
         rows = await pool.fetch(
             "SELECT 'dream_day:' || day::text AS doc_id, coalesce(nullif(note, ''), day_text) AS text, created_at "
@@ -396,18 +396,18 @@ async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Opt
         for r in rows:
             if r["text"]:
                 docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["created_at"], r["created_at"]))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        logger.warning("wonder_source_unread err=%s", exc)
     try:
         rows = await pool.fetch(
-            "SELECT 'episode_memory:' || id::text AS doc_id, statement AS text, occurred_at, created_at "
+            "SELECT 'episode_memory:' || memory_id::text AS doc_id, statement AS text, occurred_at, created_at "
             "FROM episode_memory WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
             "ORDER BY occurred_at ASC NULLS LAST LIMIT 40"
         )
         for r in rows:
             docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["occurred_at"], r["created_at"]))
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        logger.warning("wonder_source_unread err=%s", exc)
     vectors = _tfidf_vectors(docs)
     picked = wt.select_surprise(docs, vectors=vectors, recent_surprise_refs=recent_refs)
     # Marked after the pick, so the mark never changes which item is picked.
@@ -529,7 +529,9 @@ async def execute_wonder_sitting_run(
         )
         threads = await store.list_threads()
         quiet_due = await store.find_quiet_due_threads(now)
-        tensions = await gather_live_tensions(pool, now=now)
+        # A retry after turn 1: Orion's PICK counts into the list they were shown, so that list is kept, never drawn again.
+        shown_offers = await offers_already_shown(store, run_id)
+        tensions = [] if shown_offers else await gather_live_tensions(pool, now=now)
         matched: dict[str, wt.TensionItem] = {}
         # Priority 1 tensions already know their thread; pair the rest via wonder_move (task=match).
         for item in tensions:
@@ -561,6 +563,7 @@ async def execute_wonder_sitting_run(
             answered_card=answered_card,
             quiet_due_threads=quiet_due,
         )
+        offered = shown_offers or offered
         if not offered:
             await release_wonder_answers(pool, sitting_id=run_id)
             await store.save_sitting(

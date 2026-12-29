@@ -708,6 +708,16 @@ class PostgresWonderStore:
         return None
 
 
+async def offers_already_shown(store: Any, sitting_id: str) -> list[dict[str, Any]]:
+    """The threads this sitting offered in a turn 1 that is saved, in the order shown. Empty before that."""
+    if not await store.get_turn(sitting_id, 1):
+        return []
+    offered = (await store.get_sitting(sitting_id) or {}).get("offered") or []
+    if isinstance(offered, str):  # asyncpg hands jsonb back as text
+        offered = json.loads(offered)
+    return [dict(o) for o in offered]
+
+
 class WonderSittings:
     """Orchestrates one opening (`open_out`) or closing (`take_a_stand`) sitting."""
 

@@ -227,14 +227,14 @@ async def execute_wonder_hand(
             if tokens:
                 pattern = "%" + "%".join(tokens) + "%"
                 row = await pool.fetchrow(
-                    "SELECT id, occurred_at, statement FROM episode_memory "
+                    "SELECT memory_id AS id, occurred_at, statement FROM episode_memory "
                     "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
                     "AND statement ILIKE $1 ORDER BY occurred_at DESC NULLS LAST LIMIT 1",
                     pattern,
                 )
         if row is None:
             row = await pool.fetchrow(
-                "SELECT id, occurred_at, statement FROM episode_memory "
+                "SELECT memory_id AS id, occurred_at, statement FROM episode_memory "
                 "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
                 "ORDER BY occurred_at DESC NULLS LAST LIMIT 1"
             )

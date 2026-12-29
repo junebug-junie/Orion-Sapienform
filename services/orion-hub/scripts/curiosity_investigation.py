@@ -611,6 +611,7 @@ SELF_NOW_VERB = "self_now_turn"
 SELF_NOW_MAX_TOKENS = 2000
 SELF_NOW_ASK_TIMEOUT_SEC = 580.0
 SELF_NOW_MIN_ASK_SEC = 30.0
+WONDER_JUNIPER_QUIET_SEC = 300.0  # no wonder turn starts within 5 minutes of a message from Juniper
 SELF_NOW_LANDED_POLLS = 40
 # Under REREAD_LOST_AFTER, so a second reading that found no seat has ended before the next one is sent.
 SELF_NOW_REREAD_DEADLINE_SEC = 4 * 3600.0
@@ -3257,7 +3258,11 @@ class CuriosityInvestigation:
                 return took
 
         if not asked_for:
-            took = await self.tick_wonder(now=now)
+            try:
+                took = await self.tick_wonder(now=now)
+            except Exception:  # noqa: BLE001 -- a fault in this line must not end the tick for the lines after it
+                logger.exception("wonder_tick_failed")
+                took = "wonder_tick_failed"
             if took is None or took == "dispatched":
                 return took
 
@@ -5050,11 +5055,15 @@ class CuriosityInvestigation:
         level = self._arousal_level(self.arousal_self_inquiry_enabled, now)
         if level in ("strained", "engaged"):
             return False
-        # Also verify Juniper is not actively chatting right now.
-        idle_sec = self._idle_seconds(now) if hasattr(self, "_idle_seconds") else None
-        if idle_sec is not None and idle_sec < min(float(self.min_idle_sec), 300.0):
+        # Juniper is talking right now: the same clock Orion's unasked messages wait on. None: no message was read.
+        from scripts.endogenous_outreach import _seconds_since_juniper_spoke
+
+        try:
+            spoke_ago = await asyncio.to_thread(_seconds_since_juniper_spoke)
+        except Exception as exc:  # noqa: BLE001 -- unknown is not idle, and a failed read must not end curiosity's tick
+            logger.warning("wonder_idle_unread err=%s", exc)
             return False
-        return True
+        return spoke_ago is None or spoke_ago >= WONDER_JUNIPER_QUIET_SEC
 
     async def tick_wonder(self, *, now: Optional[datetime] = None) -> Optional[str]:
         """One wonder decision. Returns a block reason, None if it ran, or 'dispatched'."""

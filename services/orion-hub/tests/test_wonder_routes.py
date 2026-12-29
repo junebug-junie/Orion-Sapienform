@@ -318,3 +318,72 @@ def test_wonder_addresses_resolve_from_where_they_are_used(monkeypatch):
     request = CuriosityTurnRequestV1(run_id="wonder-1", correlation_id="wonder-1", prompt="p", timeout_sec=600.0, source_tag="curiosity_wonder")
     asyncio.run(loop._wonder_turn(request, received=0.0))
     assert urlparse(seen["hub_url"]).hostname == "host.docker.internal"
+
+
+def test_hub_image_holds_what_a_sitting_reads():
+    """config/curiosity was not in the image: seeding the threads raised inside curiosity's tick, ending it for the other lines too."""
+    from pathlib import Path
+
+    from orion.curiosity.wonder_anchors import load_anchors
+    from orion.curiosity.wonder_sitting import THREADS_PATH
+
+    root = Path(__file__).resolve().parents[3]
+    assert "COPY config/curiosity /app/config/curiosity" in (root / "services/orion-hub/Dockerfile").read_text()
+    assert THREADS_PATH.parent == root / "config" / "curiosity" and load_anchors()["voices"]
+
+
+def test_wonder_reads_of_old_memories_name_a_real_column(caplog):
+    """episode_memory has memory_id and no id. The error was swallowed, so a sitting held none of Orion's old memories."""
+    import asyncio
+    import logging
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_run
+    from scripts.wonder_hands_backend import execute_wonder_hand
+
+    memory = {"id": "m1", "doc_id": "episode_memory:m1", "occurred_at": T0, "created_at": T0, "statement": "We watched the rain.", "text": "We watched the rain."}
+
+    class _Pool(_FakePool):
+        def _check(self, sql):
+            if "FROM episode_memory" in sql and "memory_id" not in sql:
+                raise RuntimeError('column "id" does not exist')
+
+        async def fetch(self, sql, *args):
+            self._check(sql)
+            if "FROM orion_day_letter" in sql:
+                raise RuntimeError("letters are down")
+            return [memory] if "FROM episode_memory" in sql else []
+
+        async def fetchrow(self, sql, *args):
+            self._check(sql)
+            return memory if "FROM episode_memory" in sql else await super().fetchrow(sql, *args)
+
+    pool = _Pool()
+    tensions = asyncio.run(wonder_run.gather_live_tensions(pool, now=T0))
+    assert any("rain" in t.words for t in tensions)
+    with caplog.at_level(logging.WARNING, logger="orion-hub.wonder-run"):
+        assert asyncio.run(wonder_run.gather_live_surprises(pool, recent_refs=[]))["ref"] == "episode_memory:m1"
+    assert any("wonder_source_unread" in r.getMessage() and "letters are down" in r.getMessage() for r in caplog.records)
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="t1", token="tok", hand="remember", args={"about": "rain"})
+    res = asyncio.run(execute_wonder_hand(req, pool=pool, bus=None, source_ref=None, now=T0))
+    assert "rain" in res.words and res.source == "episode_memory:m1"
+
+
+def test_no_wonder_turn_starts_while_juniper_is_talking(monkeypatch):
+    import asyncio
+    from scripts import endogenous_outreach
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    loop = object.__new__(CuriosityInvestigation)
+    loop.arousal_self_inquiry_enabled = True
+    loop._arousal_level = lambda enabled, now: "idle"
+
+    def idle_when(read):
+        monkeypatch.setattr(endogenous_outreach, "_seconds_since_juniper_spoke", read)
+        return asyncio.run(loop._wonder_is_idle(T0))
+
+    def down():
+        raise RuntimeError("no database")
+
+    assert idle_when(lambda: 20.0) is False
+    assert idle_when(lambda: 900.0) is True
+    assert idle_when(down) is False

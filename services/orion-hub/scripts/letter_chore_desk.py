@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional
 from orion.chores import letter_chore as lc
 from orion.chores.now_read import close_now, item_id, read_now
 from orion.chores.turn import pull_coords, repo_name
-from orion.dig.day_letter import whole_letter
+from orion.dig.day_letter import MARKED_SQL, whole_letter
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_TAG, intention_run_id
 from scripts.chore_events import clean_reason, write_letter_chore_event
 
@@ -28,7 +28,7 @@ logger = logging.getLogger("orion-hub.letter_chore")
 
 LATEST_SQL = ("SELECT max(letter_date) FROM orion_day_letter WHERE letter_date BETWEEN $1 AND $2 "
               "AND btrim(coalesce(note_md, '')) <> ''")
-LETTER_SQL = "SELECT letter_date, run_id, note_md, carry_forward_md FROM orion_day_letter WHERE letter_date = $1"
+LETTER_SQL = f"SELECT letter_date, run_id, note_md, carry_forward_md, {MARKED_SQL} FROM orion_day_letter WHERE letter_date = $1"
 # Every attempt of the carry turn: a retry resumes the first one's session and need not read a part twice.
 RECEIPTS_SQL = ("SELECT correlation_id, run_artifact->'source_fetches' AS receipts FROM harness_turn_trace "
                 "WHERE workflow = $1")

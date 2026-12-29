@@ -64,14 +64,14 @@ def test_registry_refuses_a_kind_claimed_twice_an_unknown_kind_and_an_unknown_ru
 
 def test_new_kinds_never_fold_into_an_arc():
     assert S.EXPERIENCE_ONLY_KINDS == {"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
-                                       "dream_day", "reverie_question", "intention_close", "day_letter",
-                                       "personality_choice", "goal_episode", "project_step", "rhythm_measure",
+                                       "dream_day", "reverie_question", "day_letter",
+                                       "personality_choice", "goal_episode", "rhythm_measure",
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                       "replica_thought", "body_change_review", "rest_transition",
-                                       "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                       "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
+                                       "replica_thought", "rest_transition",
+                                       "exploration_finding", "feeling_transition",
+                                       "camera_switch", "integration_measure", "choice_sitting",
                                        "name_told", "name_correction",
-                                       "camera_answer", "understanding_version", "pursuit_moment"}
+                                       "camera_answer", "understanding_version", "wonder_sitting"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -161,6 +161,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return {**base, "event_id": "camera_answer:look_" + "a" * 16, "payload_json": CAMERA_ANSWER}
         if kind == "understanding_version":
             return version_row
+        if kind == "wonder_sitting":
+            return {"sitting_id": "w1", "outcome": "page", "kind": "open_out", "finished_at": T, "queued_at": T}
         if kind == "choice_sitting":
             return {"sitting": "outreach:w1", "lane": "outreach", "occurred_at": T, "last_row_at": T, "declined_all": True}
         if kind == "feeling_transition":
@@ -186,10 +188,11 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
         return base
 
     tables = {S.ADAPTERS[k](_row(k)).source_table for k in S.EXPERIENCE_ONLY_KINDS}
-    # room_arrival reuses vision_events (also street/office arc rows), so that table stays
-    # arc-eligible and is not listed in EXPERIENCE_ONLY_TABLES.
+    # vision_events (room_arrival + street/office), grammar_acts (replica_thought + intention_close),
+    # and hub (hub_browse/camera_switch + chore/letter_chore) are shared with arc-producing kinds, so
+    # they stay arc-eligible and are not listed in EXPERIENCE_ONLY_TABLES.
     assert S.EXPERIENCE_ONLY_TABLES <= tables
-    assert tables - S.EXPERIENCE_ONLY_TABLES <= {"vision_events"}
+    assert tables - S.EXPERIENCE_ONLY_TABLES <= {"vision_events", "grammar_acts", "hub"}
 
 
 def test_now_models_are_registered():
@@ -753,7 +756,7 @@ def test_intention_close_is_one_closed_take_on_with_its_trace_and_run():
            "surprise_nats": 0.1126, "run_act_id": "act_9bd65d5db4e3bfb4612d03e1", "run_outcome_note": "completed"}
     e = S.intention_close(row)
     assert e.source_kind == "intention_close" and e.event_id == "intention_close:act_0418ced14d2fa1b989fe4086"
-    assert e.source_table == "grammar_acts" and e.verdict == "produced" and e.subject_ref is None
+    assert e.source_table == "grammar_acts" and e.verdict == "produced" and e.subject_ref == "intention:d8db9d7b1bba4cf7"
     assert e.label.startswith("carried: the reply is in the chat thread")
     assert e.related_refs == ["act:act_0418ced14d2fa1b989fe4086", "intention:d8db9d7b1bba4cf7", "trace:tr1",
                               "durable_run:intention-d8db9d7b1bba4cf7", "act:act_9bd65d5db4e3bfb4612d03e1"]

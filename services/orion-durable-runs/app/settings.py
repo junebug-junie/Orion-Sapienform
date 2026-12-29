@@ -258,6 +258,10 @@ class Settings(BaseSettings):
     # visit labels the office company arc with who probably was there and what they did. Off: the
     # source is not read and the arc keeps its old label (a confirmed identity only).
     temporal_self_office_sessions_enabled: bool = Field(True, alias="TEMPORAL_SELF_OFFICE_SESSIONS_ENABLED")
+    # Missing chronology arcs (docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md, PR 2):
+    # fold review/roam/carry arcs and Expecting's expectation_result into Temporal Self.
+    # false -> stop folding those 3 arc kinds and expectation_result immediately (embodied_roam/action fall back to context).
+    temporal_self_expanded_arcs_enabled: bool = Field(True, alias="TEMPORAL_SELF_EXPANDED_ARCS_ENABLED")
     # Orion's now (docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, Part A patch 1):
     # GET /temporal-self/now (the few most salient experiences of other organs since a reader last
     # looked; every read is stored in experience_shown) and POST /temporal-self/now/use (a reader's
@@ -479,6 +483,12 @@ class Settings(BaseSettings):
     # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it
     # from the shadow's own figures (GET /understanding/health, refused_without_carried_by_reason) before the switch goes on.
     understanding_refused_share_max: float = Field(0.5, ge=0.0, le=1.0, alias="UNDERSTANDING_REFUSED_SHARE_MAX")
+    # Join 5, step 9d (app/prime_self.py). On: Prime may start each thought from Orion's own words (self:definition story +
+    # self:showing:prime), held back from a random share so Prime's choices can be compared. orion-mind has the same switch:
+    # both must be on. Wait for the step 9c rerun and Juniper's yes before turning on. Does nothing while an attention test is open.
+    prime_reads_self_enabled: bool = Field(False, alias="PRIME_READS_SELF_ENABLED")
+    # The share of Prime's thoughts Orion's own words are held back from (blind table prime_self_arm).
+    prime_self_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="PRIME_SELF_HOLDBACK_FRACTION")
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")

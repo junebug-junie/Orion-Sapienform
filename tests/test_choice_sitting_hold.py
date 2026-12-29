@@ -77,3 +77,19 @@ def test_the_letters_roundup_quotes_a_sitting():
 def test_every_other_reader_is_shown_them():
     assert {o for o, kinds in HELD_FROM_READERS.items() if KIND in kinds} == {"curiosity"}
     assert KIND not in SHADOW_NOW_EXCLUDED_KINDS
+
+
+def test_wonder_sitting_is_held_from_curiosity_trial_and_open_to_prime():
+    """Wonder W1 (section 10): held from curiosity while the 14-day self.now trial runs, open to Prime,
+    excluded from explorers, and included in EPISODE_KINDS and the trial lift reminder."""
+    from scripts.post_self_now_gate_changes import held_from_curiosity, lift_the_hold
+
+    wkind = "wonder_sitting"
+    test = json.loads((REPO / "config/attention_win_test.json").read_text(encoding="utf-8"))
+    assert not test["open"], "if a new attention test opens, decide explicitly whether Prime may see wonder_sitting"
+    assert wkind in catchup.EPISODE_KINDS
+    assert wkind not in catchup.EXCLUDED_KINDS
+    assert wkind in explorer_skips()
+    assert {o for o, kinds in HELD_FROM_READERS.items() if wkind in kinds} == {"curiosity"}
+    assert wkind not in SHADOW_NOW_EXCLUDED_KINDS
+    assert f"`{wkind}`" in lift_the_hold(held_from_curiosity())

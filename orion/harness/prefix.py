@@ -430,6 +430,7 @@ def compile_harness_prefix(
     situation_prompt_fragment: str | None = None,
     reading_binding: ReadingToolBindingV1 | None = None,
     reading_only: bool = False,
+    wonder_binding: dict[str, Any] | None = None,
     working_notes_block: str | None = None,
     now: datetime | None = None,
     prime_block: str | None = None,
@@ -455,6 +456,17 @@ def compile_harness_prefix(
     should have had, or with context it should not have had.
     """
     _ = answer_contract  # deprecated on unified motor path; kept for signature compat
+    if wonder_binding is not None:
+        from orion.curiosity.wonder import wonder_prefix as _wonder_prefix
+
+        now_utc = now if now is not None else datetime.now(timezone.utc)
+        tz, tz_label = _juniper_tz()
+        when = str(wonder_binding.get("when") or f"{_format_local_time(now_utc, tz)} ({tz_label})")
+        place = str(wonder_binding.get("place") or "here")
+        holding = str(wonder_binding.get("holding") or "")
+        head = _wonder_prefix(place=place, when=when, holding=holding)
+        return f"{head}\n\n{user_message.strip()}" if user_message.strip() else head
+
     parts: list[str] = [HARNESS_UNIFIED_OPERATOR_BRIEF.strip()]
 
     capsule = thought.grounding_capsule

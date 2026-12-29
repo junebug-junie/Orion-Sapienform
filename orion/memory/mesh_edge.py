@@ -491,13 +491,14 @@ MAX_WIKI_GUARD_BYTES = 100_000_000
 
 
 def wiki_read_probe() -> str:
-    """Counts only. Hub logs this at start, so a deploy can prove the mount is readable without a send."""
+    """Counts and scan timing. Hub and governor log this at start to prove mount and nested walk without a send."""
     try:
-        from orion.dig.wiki import WikiError, dig_home, guard_files
+        from orion.dig.wiki import WikiError, _denylist, _moves_with_errors, _slug_hits, dig_home, guard_files
     except ImportError as exc:
         return f"mesh_edge_wiki_probe readable=0 wiki_dir=unknown files=0 err={type(exc).__name__}"
     home = dig_home()
     wiki = home / "wiki"
+    started = time.monotonic()
     try:
         files = guard_files(home, hold_unreadable=True)
         state = "present" if wiki.is_dir() else "absent"
@@ -509,7 +510,22 @@ def wiki_read_probe() -> str:
         return f"mesh_edge_wiki_probe readable=0 wiki_dir={state} files=0 err=WikiError"
     except OSError as exc:
         return f"mesh_edge_wiki_probe readable=0 wiki_dir=unknown files=0 err={type(exc).__name__}"
-    return f"mesh_edge_wiki_probe readable=1 wiki_dir={state} files={len(files)}"
+    if state == "absent":
+        return "mesh_edge_wiki_probe readable=1 wiki_dir=absent files=0"
+    scan_ms = int((time.monotonic() - started) * 1000)
+    total_bytes = sum(sig[1] for _src, _p, sig in files)
+    nested_sources = [src for src, _p, _sig in files if "/" in src]
+    extra = f" nested={len(nested_sources)} bytes={total_bytes} scan_ms={scan_ms}"
+    if nested_sources:
+        hashes = _denylist()
+        first = nested_sources[0]
+        slug_part = first.removeprefix("wiki:").split(":v", 1)[0]
+        if hashes is not None and not _slug_hits(slug_part, hashes):
+            extra += f" sample_nested={first}"
+    _moves_list, bad_moves = _moves_with_errors(wiki)
+    if bad_moves:
+        extra += f" moves_corrupt={bad_moves}"
+    return f"mesh_edge_wiki_probe readable=1 wiki_dir={state} files={len(files)}{extra}"
 
 
 def with_wiki_texts(guard: MeshEdgeGuard) -> MeshEdgeGuard:
@@ -526,19 +542,25 @@ def with_wiki_texts(guard: MeshEdgeGuard) -> MeshEdgeGuard:
     with _wiki_lock:
         try:
             files = guard_files(home, hold_unreadable=hold)
+            scan_ms = int((time.monotonic() - started) * 1000)
             total_bytes = sum(sig[1] for _source, _path, sig in files)
+            nested_count = sum(1 for source, _path, _sig in files if "/" in source)
             if len(files) > MAX_WIKI_GUARD_FILES or total_bytes > MAX_WIKI_GUARD_BYTES:
                 _wiki_index = None
                 _wiki_merged = None
                 logger.warning(
-                    "mesh_edge_wiki_cap_exceeded files=%d bytes=%d max_files=%d max_bytes=%d",
-                    len(files), total_bytes, MAX_WIKI_GUARD_FILES, MAX_WIKI_GUARD_BYTES,
+                    "mesh_edge_wiki_cap_exceeded files=%d nested=%d bytes=%d max_files=%d max_bytes=%d scan_ms=%d",
+                    len(files), nested_count, total_bytes, MAX_WIKI_GUARD_FILES, MAX_WIKI_GUARD_BYTES, scan_ms,
                 )
                 if hold:
                     raise MeshEdgeUnavailable("wiki guard cap exceeded")
                 return guard
             key = (guard.shingle_n, tuple((source, str(path), sig) for source, path, sig in files))
             if files and _wiki_index is not None and _wiki_index[0] == key:
+                logger.info(
+                    "mesh_edge_wiki_scan files=%d nested=%d bytes=%d scan_ms=%d cached=1",
+                    len(files), nested_count, total_bytes, scan_ms,
+                )
                 if _wiki_merged is not None and _wiki_merged[0] is guard and _wiki_merged[1] == key:
                     return _wiki_merged[2]
                 extra = _wiki_index[1]
@@ -551,9 +573,12 @@ def with_wiki_texts(guard: MeshEdgeGuard) -> MeshEdgeGuard:
                 else:
                     _wiki_index = None
                 _wiki_merged = None
-                # Counts only. The first line after a first page is the proof that this process can read the folder.
-                logger.info("mesh_edge_wiki_loaded files=%d read=%d sentences=%d load_ms=%d", len(files), len(items),
-                            extra.source_sentences, (time.monotonic() - started) * 1000)
+                # Counts and scan timing only. The first line after a first page is the proof that this process can read the folder.
+                logger.info(
+                    "mesh_edge_wiki_loaded files=%d read=%d sentences=%d load_ms=%d nested=%d bytes=%d scan_ms=%d",
+                    len(files), len(items), extra.source_sentences, int((time.monotonic() - started) * 1000),
+                    nested_count, total_bytes, scan_ms,
+                )
         except WikiError as exc:
             _wiki_index = None
             _wiki_merged = None

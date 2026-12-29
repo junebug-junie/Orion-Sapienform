@@ -86,6 +86,10 @@ SELECT m.*, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orio
 WHERE m.act_id IS NOT NULL AND m.at < %(before)s AND m.at > %(after)s
   AND NOT EXISTS (SELECT 1 FROM grammar_acts a WHERE a.act_id = m.act_id AND a.closed_at IS NOT NULL) ORDER BY m.at LIMIT 20
 """
+TRAIL_READ_SQL = """
+INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, at) VALUES (%s, %s, %s, %s)
+ON CONFLICT (turn_id, pursuit_id) DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked
+"""
 STALE_SQL = """
 SELECT p.active_turn_id FROM orion_pursuit p WHERE p.active_turn_id IS NOT NULL AND p.active_since < %(before)s
   AND NOT EXISTS (SELECT 1 FROM orion_pursuit_step s WHERE s.pursuit_id = p.pursuit_id AND s.turn_id = p.active_turn_id AND s.at >= %(before)s)
@@ -113,6 +117,13 @@ def _params(row: dict[str, Any]) -> dict[str, Any]:
 
 async def _rows(conn: Any, sql: Any, **params: Any) -> list[dict[str, Any]]:
     return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
+
+
+async def keep_marked_shown(pool: Any, turn_id: str, pursuit_ids: Sequence[str]) -> None:
+    """This turn's prompt held marked words of these pursuits, so the outside mark travels to what it opens or writes."""
+    async with pool.connection() as conn:
+        for pursuit_id in pursuit_ids:
+            await conn.execute(TRAIL_READ_SQL, (turn_id, pursuit_id, True, datetime.now(timezone.utc)))
 
 
 class Pursuits:
@@ -318,8 +329,7 @@ class Pursuits:
             status, _ = ("could_not_check", None) if x.ref.split(":", 1)[0] in SANDBOX_KINDS else await self._look(conn, x.ref)
             left_now.append(PursuitLeftRefV1(ref=x.ref, status=status, checked_by="orion-durable-runs"))
         if turn_id:
-            await conn.execute("INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, at) VALUES (%s, %s, %s, %s) ON CONFLICT (turn_id, pursuit_id)"
-                               " DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked", (turn_id, p.pursuit_id, took_in or bool(marked), self.now()))
+            await conn.execute(TRAIL_READ_SQL, (turn_id, p.pursuit_id, took_in or bool(marked), self.now()))
         owed = await self._promises(conn, moments, steps)
         text = trail_text(p, moments, steps, left_now=left_now, promises=owed, **({"limit": 10**9} if whole else {}))
         return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text,
@@ -579,4 +589,4 @@ class Pursuits:
             return None
 
 
-__all__ = ["Pursuits", "Refused", "SANDBOX_KINDS", "STALE_TURN"]
+__all__ = ["Pursuits", "Refused", "SANDBOX_KINDS", "STALE_TURN", "keep_marked_shown"]

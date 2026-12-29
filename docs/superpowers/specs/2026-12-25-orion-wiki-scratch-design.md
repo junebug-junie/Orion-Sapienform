@@ -135,6 +135,8 @@ The first successful backup is proved by the night's `orion-files` status: `wiki
 
 #### Commands
 
+Skill pages (`wiki skill|worked|find|help`) came on 2026-12-27, from `2026-12-25-orion-pursuit-design.md`, "Skills".
+
 All of these are `python -P -m orion.dig wiki ...`. Print caps stay 40 lines and 4,000 characters. The last line is the path of the full result.
 
 | Command | Does | Counts as |
@@ -509,4 +511,5 @@ Then, in order, each with its own yes:
 ## As built
 
 - **Swing 1 (PR #5982):** `orion/dig/wiki.py`, the `wiki` command forms, brief sentence, mesh-edge load of current pages and every version, optional `wiki/` backup, and the prompt wall. Live checks 16 and 18 plus Hub guard loading passed on 2026-12-27; check 17 (`.opens.jsonl`) waits on Orion's first reopen.
-- **Swings 2 & 3 (this patch):** Read-only Hub shelf (`services/orion-hub/scripts/wiki_routes.py`, `static/js/wiki.js`, `wikiCard` beside `memoryPagesCard`), deterministic daily archive pass in the governor (`services/orion-harness-governor/app/wiki_archive_loop.py`, `ORION_WIKI_ARCHIVE_ENABLED=false` until Swing 1 has live opens), `--include-archived` / open-restores-draft / `wiki help`, and updated `dig-wiki` abilities card. Fold links, Phase 2 births, and graduation are not built.
+- **Swings 2 & 3 (PR #5999):** Read-only Hub shelf (`services/orion-hub/scripts/wiki_routes.py`, `static/js/wiki.js`, `wikiCard` beside `memoryPagesCard`), deterministic daily archive pass in the governor (`services/orion-harness-governor/app/wiki_archive_loop.py`, `ORION_WIKI_ARCHIVE_ENABLED=false` until Swing 1 has live opens), `--include-archived` / open-restores-draft / `wiki help`, and updated `dig-wiki` abilities card.
+- **Folder organization (PR #6009):** Slugs accept nested folder paths up to 4 segments (`[a-z0-9][a-z0-9-]{0,62}(?:/[a-z0-9][a-z0-9-]{0,62}){0,3}`, max 180 chars; top-level `pending` reserved for Swing 6 and `versions` reserved in any segment to avoid route ambiguity). `wiki move <old> <new>` moves a page and all saved versions without mutating version bytes and records `.moves.jsonl` so open counts, 30-day archive survival, status, and worked verdicts stay attached (hand-moved files also resolve via their metadata header slug while the old slug is absent). `guard_files` walks every non-dot, non-symlink subdir up to depth 16 (including off-grammar folders, depth > 4, and `pending/` staging) so private markdown under `wiki/` never silently leaves the mesh-edge guard or escapes the file/byte ceiling; listings explicitly report any unlisted off-grammar/deep files. `working_notes` imports `SLUG_PATTERN` directly from `orion.dig.wiki`. Deploy order: rebuild/recreate `orion-hub` and `orion-harness-governor` before or alongside syncing `/mnt/orion-fcc/repo`; live receipt is `mesh_edge_wiki_probe` (`nested=`, `bytes=`, `scan_ms=`, `sample_nested=wiki:<folder>/<leaf>`) and `mesh_edge_wiki_scan` (`files=`, `nested=`, `bytes=`, `scan_ms=`). Fold links, Phase 2 births, and graduation remain unbuilt.

@@ -124,6 +124,15 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "table at all. A hint is left: a shown picture makes the prompt longer, and llm_call_usage and bus_tract show sizes.",
     ),
     Experiment(
+        "prime_self_holdback",
+        ("services/orion-durable-runs/app/prime_self.py:PrimeSelfDesk.__init__",),
+        {"prime_self_arm": ("arm",)},
+        {},
+        "Whether Prime started this thought from Orion's own words (Join 5, step 9d, built off). Orion's login has no right to the "
+        "table at all. A hint is left: shown words add ~360 tokens against mind_prime prompt SD 2,268 (AUC ~0.55 per thought, "
+        "near a coin flip); padding held_back frames was rejected because filler tokens are themselves a treatment confound.",
+    ),
+    Experiment(
         "now_shuffle",
         ("services/orion-durable-runs/app/main.py:temporal_self_now",),
         {},
@@ -162,6 +171,25 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {},
         "Ended. Nothing draws it now, and the old rows keep their arm.",
     ),
+    Experiment(
+        "wonder_test2",
+        (),
+        {
+            "wonder_stand": (
+                "stand_id", "version", "thread_id", "sitting_id", "move", "holds",
+                "because", "so", "would_change_it", "why_moved", "created_at",
+            ),
+            "wonder_meeting": (
+                "stand_id", "version", "sitting_id", "choice_id", "orion_says", "second_reading",
+            ),
+            "wonder_turn": (
+                "sitting_id", "n", "shown", "reply", "at",
+            ),
+        },
+        {},
+        "Wonder test 2 isolation (PR #5926 / PR #5994): positions, meetings, and turn words stay closed to "
+        "orion_readonly until test 2 reaches its threshold and config/wonder_test.json sets scores_opened true.",
+    ),
 )
 
 
@@ -170,6 +198,9 @@ class OpenExperiment(NamedTuple):
     drawn_by: tuple[str, ...]
     shown_in: str
     why_open: str
+    #: table -> "column.key.key": the one place inside a JSON column where this open arm is stored. The live check leaves that
+    #: path out, and nothing else in the column. A blind experiment has no such field on purpose.
+    open_paths: dict[str, tuple[str, ...]] = {}
 
 
 #: Randomized, and Orion can read the arm. Each needs the reason that makes that fine.
@@ -202,6 +233,8 @@ OPEN_EXPERIMENTS: tuple[OpenExperiment, ...] = (
         "(substrate_durable_run_state), and the understanding_feeling_transitions line in the log of orion-durable-runs",
         "On by default (FEELING_UNDERSTANDING_ENABLED). Half of the Understanding runs may cite a feeling_transition. "
         "Orion can read the trigger, so they can work out the half. The comparison does not take Orion as blind.",
+        {"durable_resource_events": ("payload.detail.feeling_transitions.arm",),
+         "substrate_durable_run_state": ("detail.feeling_transitions.arm",)},
     ),
 )
 
@@ -249,6 +282,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
         "orion/mood_arc/fit_encoder.py:train_autoencoder",
         "services/orion-heartbeat/app/substrate/mps_state.py:HeartbeatSubstrate.__init__",
         "services/orion-heartbeat/app/substrate/mps_state.py:_build_generators",
+        "services/orion-hub/scripts/wonder_run.py:_tfidf_vectors",
         "services/orion-vector-host/app/tissue_feed.py:_projection_matrix",
     ),
     "Variety: which question, place, line order or test picture. No two groups are compared.": (
@@ -317,6 +351,18 @@ def hidden_names() -> dict[str, set[str]]:
     for e in EXPERIMENTS:
         for table, names in e.hidden.items():
             out.setdefault(table, set()).update(names)
+    return out
+
+
+def open_paths() -> dict[str, dict[str, tuple[tuple[str, ...], ...]]]:
+    """Table -> column -> the key paths in it that hold an arm Orion may see. {"t": {"payload": (("detail", "arm"),)}}."""
+    out: dict[str, dict[str, tuple[tuple[str, ...], ...]]] = {}
+    for e in OPEN_EXPERIMENTS:
+        for table, names in e.open_paths.items():
+            for name in names:
+                column, *path = name.split(".")
+                cols = out.setdefault(table, {})
+                cols[column] = (*cols.get(column, ()), tuple(path))
     return out
 
 

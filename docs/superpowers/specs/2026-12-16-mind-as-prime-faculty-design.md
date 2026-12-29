@@ -159,6 +159,8 @@ Chat already starts with `self:definition`, through the shared `SelfStateReader`
 
 **9d. Prime starts as someone.** Prime reads the same words as chat, together with the picture (step 1b), after the attention winner test closes. On a share of thoughts it is held back. If Prime's picks do not differ, it comes out again. This is the only step that tests cause. A "yes" in 9c allows the trial and decides nothing in it.
 
+*Built 2026-12-28, ships off* (`PRIME_READS_SELF_ENABLED` in `orion-durable-runs` and `orion-mind`; `services/orion-durable-runs/app/prime_self.py`, `orion/schemas/prime_self.py`). Reads `self:definition` via `SELF_DEFINITION_SQL` (whole, never cut, skipping withdrawn answers) gated on `STORY_SQL` so pre-story audits are never shown, plus `self:showing:prime` if present, formatted with `orion/self_state/formatting.py` and placed at the start of Prime's frame (`WHO YOU ARE NOW`) as context only. Draws a blind holdback arm (`PRIME_SELF_HOLDBACK_FRACTION=0.3`) stored in `prime_self_arm` (no `orion_readonly` grant, no arm in logs, `WHO YOU ARE NOW` recorded in `prime_reads` for both groups). Switch stays off until the step 9c rerun passes and Juniper says yes. Comparison script: `scripts/analysis/prime_self_holdback.py`.
+
 **A later join: what it was to me.** The story says what Orion took on, made and let go. It does not say what those came to mean to them. `2026-12-24-ask-orion-was-it-worth-doing-design.md` (PR #5917, draft) asks Orion that, about a few of their own acts, days later. Its answers can become one more dated source in the story. This is agreed between the two designs and needs its own yes from Juniper:
 
 - A few answers, in Orion's words, each beside the act's name. No totals and no rates. Yes or no is never the filter. A declined answer never enters.
@@ -198,6 +200,7 @@ Several designs from this month each build or measure one part of this picture. 
 | `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |
 | `2026-12-15-prime-presence-mesh-design.md` (issue #5159) | Prime, lasting | stages A to D live |
 | `2026-12-25-orion-first-review-self-judgment-design.md` | Self: a pull request review judges what the change means to Orion | built, not live, and it does not come back to Orion |
+| `2026-12-27-mind-surface-integration-and-chronology-arcs-design.md` | Temporal Self, Inner Sky, Mind view, Body Atlas: four-surface rollout gates and missing chronology arcs | PR 1 (Claude wiki, CI Rules 9–11, organ colors) in draft; PR 2 (5 new arc kinds + Expecting count) follows |
 
 **Why we went in circles.** Each design took one box. None owned the lines out of Self. Two gates were meant to hold the rest: the attention winner test, and a blind reading that was agreed for the evolving-self design and that I can find no record of anyone running. Juniper dropped that reading on 2026-12-24.
 

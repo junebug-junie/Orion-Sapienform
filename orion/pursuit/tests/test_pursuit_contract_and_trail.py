@@ -8,8 +8,10 @@ import pytest
 from pydantic import ValidationError
 
 from orion.pursuit.acts import act_events, files_an_act
+from orion.harness.working_notes import OutsideContent
+from orion.pursuit.turn_prompt import turn_prompt
 from orion.pursuit.trail import marked_turns, open_next_steps, quote, trail_text
-from orion.schemas.orion_pursuit import (OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1, PursuitActRequestV1, PursuitStepRequestV1,
+from orion.schemas.orion_pursuit import (OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitTurnV1, OrionPursuitV1, PursuitActRequestV1, PursuitStepRequestV1,
                                          names_a_person)
 
 T = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
@@ -121,6 +123,22 @@ def test_a_turn_is_marked_unless_its_end_says_none():
     assert marked_turns(pursuit(), [moment("opened")], [step(1)]) == [1]    # the end was never told
     assert marked_turns(pursuit(turn_no=1), [moment("opened")], [step(1)]) == []    # it is running now
     assert "written after outside content" in trail_text(pursuit(), ends(None), [step(1)])
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_turn_that_starts_from_marked_words_is_marked_by_its_own_prompt(marked):
+    """An earlier try can have read the web and left no word on the trail, so the prompt's own line has to say it too."""
+    claim = OrionPursuitTurnV1(run_id="r", pursuit_id=PID, claim_no=1, choice_at=T, next_kind="now", due_at=T)
+    seen = OutsideContent()
+    seen.observe_prompt(turn_prompt(pursuit(), claim, "PURSUIT", marked=marked, in_row=1, in_row_max=3, today=1, today_max=6))
+    assert seen.reasons() == ([f"trail:{PID}"] if marked else [])
+
+
+def test_a_skill_step_names_its_page_or_says_that_none_is_named():
+    def text(refs):
+        return trail_text(pursuit(), [moment("opened")], [step(1, "made the picture smaller", kind="skill", refs=refs)])
+    assert "on record: page:small-picture@2" in text(["page:small-picture@2"]) and "no skill page" not in text(["page:small-picture@2"])
+    assert "(no skill page is named)" in text([]) and "(no skill page is named) (on record: chat:c1)" in text(["chat:c1"])
 
 
 def test_a_cut_trail_says_so_and_never_ends_inside_a_quote():

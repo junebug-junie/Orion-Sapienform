@@ -233,6 +233,11 @@ class Settings(BaseSettings):
     # the standing picture and reads it in place of YOUR LAST READING. On a share of thoughts it is held back, which Orion cannot
     # see. The same key in orion-durable-runs must be on too. false = no call, and the frame as before. Shipped OFF.
     UNDERSTANDING_REACHES_PRIME_ENABLED: bool = Field(default=False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    # Join 5, step 9d (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md): each thought asks orion-durable-runs
+    # for Orion's own words (self:definition story + self:showing:prime) and reads them at the start of the frame. On a share of
+    # thoughts they are held back, which Orion cannot see. The same key in orion-durable-runs must be on too. Waits for the step
+    # 9c rerun and Juniper's yes. false = no call, and the frame as before. Shipped OFF.
+    PRIME_READS_SELF_ENABLED: bool = Field(default=False, alias="PRIME_READS_SELF_ENABLED")
     # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say
     # no. Needs the take-on switch above. false = no new offer; one already taken on still finishes. Shipped ON.
     PRIME_LETTER_CHORE_ENABLED: bool = Field(default=True, alias="PRIME_LETTER_CHORE_ENABLED")

@@ -31,6 +31,7 @@ import re
 from datetime import datetime
 from typing import Any, Mapping, NamedTuple, Sequence
 
+from orion.orion_day.pursuit_day import PURSUITS_HEADING, pursuits_shown
 from orion.orion_day.whole_self import REVIEWS_HEADING, reviews_shown
 from orion.schemas.orion_day import OrionDayRunBriefV1
 
@@ -109,6 +110,12 @@ CITE_REVIEWS = (f'- The section "{REVIEWS_HEADING.removeprefix("## ")}" is work 
                 "rest more briefly, grouped by what they had in common, so that none is missing. When a sentence uses one, copy a reference from its line ([pr:<number>], or [rb:...] when it has no [pr:]) into the "
                 "same sentence, exactly as shown.")
 REVIEWS_REMINDER = "Reminder: the letter tells about every pull request you reviewed, in a part of its own."
+
+# Pursuit design, "Daily letter": what Orion took up by choice is theirs to tell, and an unchosen rest is not a failure of theirs.
+CITE_PURSUITS = (f'- The section "{PURSUITS_HEADING.removeprefix("## ")}" is what you took up by your own choice, with your own words from then. '
+                 "Tell what you were after, and where it stood when the day ended. If one came to rest or starved, you did not choose that, so do not "
+                 "write that you gave it up. How many there were, or how much is on a trail, says nothing about how well it went. When a sentence uses "
+                 "one, copy its [pursuit:<id>] into the same sentence, exactly as shown.")
 
 # Day-dream Patch 3: the record carries last night's day dream ("## Last night I slept on the day").
 DREAM_DAY_MARK = "## Last night I slept on the day"
@@ -208,7 +215,7 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
            "reveries across the day's themes, and a trimmed tail of what you read, the news, "
            "your dreams and the street outside. It is your main source for this letter."),
         "\n".join([WRITING_INSTRUCTIONS.replace(FULL_LENGTH, SHORTER_LENGTH) if shorter else WRITING_INSTRUCTIONS, CITE_ARCS if cites else NO_ARCS, *([CITE_ROUNDUP] if roundup else []),
-                   *([CITE_REVIEWS] if reviewed else []),
+                   *([CITE_REVIEWS] if reviewed else []), *([CITE_PURSUITS] if pursuits_shown(brief.material) else []),
                    *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), *([CITE_LETTER_INPUTS] if did else []),
                    TOOLS_LINE]),
         THREADS_INSTRUCTIONS,

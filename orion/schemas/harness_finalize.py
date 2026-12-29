@@ -371,6 +371,8 @@ class HarnessRunRequestV1(BaseModel):
     reply_budget_sec: float | None = Field(default=None, gt=0)
     reading_binding: ReadingToolBindingV1 | None = None
     reading_only: bool = False
+    # A wonder sitting: no built-in tools, only the wonder hands server.
+    wonder_binding: dict[str, Any] | None = None
     schema_version: Literal["harness.run.request.v1"] = "harness.run.request.v1"
     correlation_id: str
     thought_event: ThoughtEventV1

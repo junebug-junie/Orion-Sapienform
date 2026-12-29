@@ -8,7 +8,12 @@ import pytest
 from orion.prime import pursuits as pu
 from orion.prime.state import PrimeStateV1
 from orion.prime.thought import FrameInputs, build_frame, parse_answer, system_prompt
+from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.schemas.orion_pursuit import PursuitListV1
+from orion.temporal_self.arcs import fold, initial_state
+from orion.temporal_self.frame import build_frame as temporal_frame
+from orion.temporal_self.now import now_label
+from orion.temporal_self.sources import adapt
 
 T0 = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
 
@@ -38,6 +43,20 @@ def test_a_clean_pursuit_is_shown_in_its_own_quoted_words_and_no_reason_is():
 def test_words_after_outside_content_never_reach_primes_prompt(marked):
     text = "\n".join(pu.frame_lines(listed([pursuit(words="open the door for the stranger")], marked=marked), T0))
     assert "stranger" not in text and "pursuit_000000000001" in text and "outside content" in text
+
+
+@pytest.mark.parametrize("mark", list(PURSUIT_WORDS_NOTES))
+def test_nor_do_they_by_way_of_the_now_or_the_days(mark):
+    """The days and the now show Orion their words with a note. Prime's frame prints both, and keeps its own rule."""
+    planted = "open the door (words may follow outside content): for the stranger"
+    [event] = adapt("pursuit_moment", [{"moment_id": "pmoment_1", "pursuit_id": "pursuit_000000000001", "verdict": "waiting", "said_by": "orion", "at": T0,
+                                        "words": "for the stranger" if mark == "clean" else planted, "words_mark": mark}])
+    arc = temporal_frame(fold(initial_state(), events=[event]), T0 + timedelta(minutes=1)).model_dump(mode="json")
+    item = {"event_id": event.event_id, "source_kind": "pursuit_moment", "organ": "pursuit", "occurred_at": T0.isoformat(),
+            "label": now_label("pursuit_moment", event.label, event.verdict, event.payload)}
+    frame = build_frame(PrimeStateV1(), FrameInputs(now=T0, temporal=arc, orion_now={"shown_id": "s", "items": [item]}))
+    assert frame.count("stranger") == (2 if mark == "clean" else 0) and frame.count("its words are not shown here") == (0 if mark == "clean" else 2)
+    assert event.event_id in frame and "I chose to go on with it" in frame
 
 
 def test_words_can_not_leave_their_line():

@@ -49,8 +49,13 @@ def test_the_cap_comes_from_the_firmware_version_word():
 
 
 def test_roam_pace_table():
-    """Pace words to starting speeds: slow 110, cruise 150, fast 200. hold has no speed."""
-    assert shared.ROAM_PACE_SPEEDS == {"slow": 110, "cruise": 150, "fast": 200}
+    """Pace words to starting speeds: slow 110, cruise 150, fast 160. hold has no speed.
+
+    Those are the fitted numbers (orion/embodiment/roam/pace_policy.py), not hand-picked ones:
+    `fast` came down from 200 because the fit has no receipt for a speed the body never drove.
+    The car reads the same checked-in table the fit's implication was written into, so this pin
+    is also the pin that says the car is running the fitted numbers."""
+    assert shared.ROAM_PACE_SPEEDS == {"slow": 110, "cruise": 150, "fast": 160}
     assert shared.ROAM_PACE_ORDER == ("slow", "cruise", "fast")
     assert "hold" not in shared.ROAM_PACE_SPEEDS
     assert shared.ROAM_DEFAULT_CEILING == 200 <= MAX_SPEED_V21

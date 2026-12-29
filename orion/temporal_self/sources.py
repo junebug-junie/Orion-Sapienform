@@ -31,6 +31,7 @@ from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.embodiment.roam.experience import roam_label, roam_summary
+from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.introspect import PICTURE_ORIGINS
@@ -1062,7 +1063,7 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     The event id Hub stored is rebuilt from the same ``chore:{day}:{issue}:{verdict}``
     shape, so a chronicle re-read conflicts with the row already there.
     """
-    from orion.chores.experience import EVENT_PREFIX, SUBJECT_REF, VERDICTS, label as chore_label
+    from orion.chores.experience import EVENT_PREFIX, VERDICTS, label as chore_label
 
     event_id = str(row.get("event_id") or "")
     if not event_id.startswith(EVENT_PREFIX):
@@ -1089,7 +1090,7 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
         ref=event_id[len(EVENT_PREFIX):],
         at=row.get("occurred_at"),
         tz_name=tz_name,
-        subject_ref=str(row.get("subject_ref") or SUBJECT_REF),
+        subject_ref=f"chore:{number}",
         verdict=verdict,
         label=stored or chore_label(verdict, number),
         payload={
@@ -1122,7 +1123,7 @@ def letter_chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         return None
     return _event(
         kind="letter_chore", table="hub", ref=event_id[len(lc.EVENT_PREFIX):], at=row.get("occurred_at"), tz_name=tz_name,
-        subject_ref=lc.SUBJECT_REF, verdict=verdict, label=lc.label(verdict, day),
+        subject_ref=f"letter_chore:{day}", verdict=verdict, label=lc.label(verdict, day),
         payload=lc.payload(day=day, verdict=verdict, facts=body),
     )
 
@@ -1674,7 +1675,7 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         refs += [f"durable_run:intention-{concern}", f"act:{row['run_act_id']}"]
     return _event(
         kind="intention_close", table="grammar_acts", ref=row.get("act_id"), at=row.get("opened_at"),
-        ended=row.get("closed_at"), tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or None,
+        ended=row.get("closed_at"), tz_name=tz_name, subject_ref=obj, correlation_id=row.get("correlation_id") or None,
         related_refs=refs[:8], label=note or f"intention {word}",
         verdict="produced" if produced else "not_produced",
         payload={"concern_id": concern, "outcome_value": outcome, "run_outcome": row.get("run_outcome_note"),
@@ -1986,7 +1987,8 @@ def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         payload["workdir"] = workdir
     return _event(
         kind="project_step", table="orion_project_step", ref=row.get("step_id"),
-        at=row.get("closed_at"), tz_name=tz_name, subject_ref=None,
+        at=row.get("closed_at"), tz_name=tz_name,
+        subject_ref=f"project:{project_id}" if project_id else f"project_step:{row.get('step_id')}",
         correlation_id=correlation_id or None, related_refs=refs[:8],
         label=label, verdict="produced" if produced else "not_produced",
         payload=payload,
@@ -2332,7 +2334,7 @@ def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     refs = [f"pr:{pr_number}"] + ([f"session_thread:{thread}"] if thread else []) + [brief_id]
     return _event(
         kind="body_change_review", table="body_change_review_event", ref=brief_id,
-        at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=None,
+        at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=f"pr:{pr_number}",
         related_refs=refs, label=clip(body_change_review_label(
             pr_number, impact, refusal_reason=reason, had_fence=had_fence)),
         verdict="impact" if impact else "code_record", correlation_id=row.get("correlation_id") or None,
@@ -2371,6 +2373,38 @@ def exploration_finding(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
 
 
 # --------------------------------------------------------------------------- the standing picture (Understanding Step 1b)
+
+
+def wonder_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One finished wonder sitting. Names when, which thread, outcome, and whether asked/wanted — never sitting words."""
+    sitting_id = str(row.get("sitting_id") or "")
+    outcome = str(row.get("outcome") or "")
+    if not sitting_id or not outcome:
+        return None
+    thread_id = str(row.get("thread_id") or "").strip() or None
+    asked = bool(row.get("asked_juniper"))
+    wanted = bool(row.get("made_want"))
+    concerned = bool(row.get("made_concern"))
+    suffix_bits = [b for b, flag in (("asked Juniper", asked), ("made a want", wanted), ("handed a concern", concerned)) if flag]
+    on_thread = f" on {thread_id}" if thread_id else ""
+    extra = f" ({', '.join(suffix_bits)})" if suffix_bits else ""
+    return _event(
+        kind="wonder_sitting",
+        table="wonder_sitting",
+        ref=sitting_id,
+        at=row.get("finished_at") or row.get("queued_at"),
+        tz_name=tz_name,
+        subject_ref=None,
+        label=f"a wonder sitting{on_thread} ended as {outcome}{extra}",
+        payload={
+            "outcome": outcome,
+            "kind": row.get("kind"),
+            "thread_id": thread_id,
+            "asked_juniper": asked,
+            "made_want": wanted,
+            "made_concern": concerned,
+        },
+    )
 
 
 def understanding_version(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -2629,10 +2663,13 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
            if str(row.get("source") or "") == EMBODIED_ORION_SOURCE and str(row.get("why") or "").strip() else {}),
         **_available_payload(row.get("stored_at")),
     }
+    action_id = row.get("action_id")
+    is_orion_move = str(row.get("source") or "") == EMBODIED_ORION_SOURCE and status != "rejected"
     return _event(
-        kind="embodied_action", table="embodied_action", ref=row.get("action_id"),
+        kind="embodied_action", table="embodied_action", ref=action_id,
         at=_not_after_stored(row.get("started_at") or row.get("ended_at"), row.get("stored_at")),
         ended=_not_after_stored(row.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
+        subject_ref=f"body_drive:{action_id}" if (is_orion_move and action_id) else None,
         related_refs=[f"body:{body}"], correlation_id=row.get("correlation_id") or None,
         label=embodied_action_label(row), verdict=status, payload=payload,
     )
@@ -2648,10 +2685,12 @@ def embodied_roam(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     if summary is None or not summary.get("roam_id"):
         return None
     body = "orion-body"  # the one car; embodied_roam_segment has no body column
+    lease_id = str(summary.get("lease_id") or "").strip()
     return _event(
         kind="embodied_roam", table="embodied_roam_segment", ref=summary["roam_id"],
         at=_not_after_stored(summary.get("started_at") or summary.get("ended_at"), row.get("stored_at")),
         ended=_not_after_stored(summary.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
+        subject_ref=f"roam:{lease_id}" if lease_id else f"roam:{summary['roam_id']}",
         related_refs=[f"body:{body}"], correlation_id=summary.get("correlation_id") or None,
         label=clip(roam_label(summary)), verdict=str(summary.get("ended_reason") or "no_end_recorded"),
         payload={**summary, "body_id": body, **_available_payload(row.get("stored_at"))},
@@ -2794,24 +2833,22 @@ def _pursuit_next(row: Row) -> str:
 
 def pursuit_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One moment of a pursuit (orion_pursuit_moment, with its pursuit's words). Time: ``at``. Verdict: the moment's own. Label: a
-    code-written lead, then the pursuit in Orion's words. The reason and the trail are not copied: a step written after outside
-    content is marked in the pursuit's own tables, and a copy here would lose that mark. The end of a turn is an experience of its own only when that turn started by itself: any other
+    code-written lead, what is known about the words (PURSUIT_WORDS_NOTES), then the pursuit in Orion's words. The reason and the trail are not
+    copied: a step written after outside content is marked in the pursuit's own tables, and a copy here would lose that mark. The end of a turn is an experience of its own only when that turn started by itself: any other
     turn is in the diary already. No magnitude: salience NULL. No surprise either, so it can never make Prime hungry."""
     verdict, pursuit_id = str(row.get("verdict") or ""), str(row.get("pursuit_id") or "").strip()
     words = " ".join(str(row.get("words") or "").split())
     if verdict not in PURSUIT_VERDICT_WORDS or not pursuit_id or not words or (verdict == "turn_ended" and not row.get("self_started")):
         return None
-    # Whether the opening words followed outside content is known when the first turn has ended. A row in the now leaves no mark on its reader,
-    # so marked words are not copied, and words nobody has judged yet say so.
-    mark = row.get("words_mark") if row.get("words_mark") in ("clean", "marked") else "unchecked"
-    if mark == "marked":
-        words = f"{pursuit_id}, whose words may come from outside content"
+    # Known when the first turn has ended.
+    mark = row.get("words_mark") if row.get("words_mark") in PURSUIT_WORDS_NOTES else "unchecked"
     lead = PURSUIT_VERDICT_WORDS[verdict]
     if verdict == "waiting":
         lead += _pursuit_next(row)
     elif verdict == "stopped":
         lead += f" by {str(row.get('said_by') or 'someone').capitalize()}"
-    prefix = f"{lead}{' (words not checked yet)' if mark == 'unchecked' else ''}: "
+    note = PURSUIT_WORDS_NOTES[mark]
+    prefix = f"{lead}{f' ({note})' if note else ''}: "
     shown = clip_at_word_end(words, max(40, NOW_LABEL_MAX - len("pursuit moment: ") - len(prefix) - len(f" [{verdict}]")))
     turn = str(row.get("turn_id") or "").strip()
     refs = [f"pursuit:{pursuit_id}"] + ([f"correlation:{turn}"] if turn else [])
@@ -2820,7 +2857,7 @@ def pursuit_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     return _event(
         kind="pursuit_moment", table="orion_pursuit_moment", ref=row.get("moment_id"), at=row.get("at"), tz_name=tz_name,
         subject_ref=None, correlation_id=turn or None, related_refs=refs, label=prefix + shown, verdict=verdict,
-        payload={"pursuit_id": pursuit_id, "verdict": verdict, "words": None if mark == "marked" else shown, "words_mark": mark, "turn_no": row.get("turn_no"), "said_by": row.get("said_by"),
+        payload={"pursuit_id": pursuit_id, "verdict": verdict, "words": clip(words), "words_mark": mark, "turn_no": row.get("turn_no"), "said_by": row.get("said_by"),
                  "self_started": bool(row.get("self_started")), "turn_id": turn or None, "run_id": row.get("run_id"),
                  "want_id": row.get("want_id"), "act_id": row.get("act_id"), "next_kind": row.get("next_kind"),
                  "wake_at": wake_at.isoformat() if wake_at else None, "wait_ref": row.get("wait_ref"),
@@ -2890,6 +2927,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "name_told": name_told,
     "name_correction": name_correction,
     "understanding_version": understanding_version,
+    "wonder_sitting": wonder_sitting,
 }
 
 
@@ -2901,22 +2939,22 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 # Orion's now: kinds that are experiences only (no arc folds them), and the tables their events name.
 # A row of these tables is never arc evidence (orion-sql-writer act_downstream_use ARC_SOURCE_TABLES).
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
-                                   "dream_day", "reverie_question", "intention_close", "day_letter",
-                                   "personality_choice", "goal_episode", "project_step", "rhythm_measure",
+                                   "dream_day", "reverie_question", "day_letter",
+                                   "personality_choice", "goal_episode", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                   "replica_thought", "body_change_review", "rest_transition",
-                                   "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
+                                   "replica_thought", "rest_transition",
+                                   "exploration_finding", "feeling_transition",
+                                   "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction",
-                                   "camera_answer", "understanding_version", "pursuit_moment"})
-EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
+                                   "camera_answer", "understanding_version", "wonder_sitting"})
+EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
-                                    "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
-                                    "hub", "prediction_turn_self_bet", "orion_want_event",
-                                    "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
-                                    "integration_measure", "personality_choice", "mind_expectation_result",
+                                    "field_goal_episode", "rhythm_clock_measure",
+                                    "prediction_turn_self_bet", "orion_want_event",
+                                    "rest_mode", "exploration_finding", "feeling",
+                                    "integration_measure", "personality_choice",
                                     "cockpit_turn_sighting", "vision_name_correction",
-                                    "prime_look", "understanding_version", "orion_pursuit_moment"})
+                                    "prime_look", "understanding_version", "wonder_sitting"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

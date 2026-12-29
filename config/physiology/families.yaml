@@ -360,6 +360,12 @@ families:
     deferrable_window_s: 21600
     lanes: [agent, agent-gpu2]
     placement: one_of
+  durable.wonder:
+    tier: 2
+    priority: background
+    deferrable_window_s: 21600
+    lanes: [agent]
+    placement: one_of
   durable.self_inquiry:
     tier: 2
     priority: background

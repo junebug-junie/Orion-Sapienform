@@ -1,0 +1,276 @@
+"""Hub /wonder page, /api/wonder, /api/wonder/sittings/{id}, internal hand auth, and withdraw/close routes."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from scripts.wonder_hands_backend import register_sitting_token, revoke_sitting_token
+from scripts.wonder_routes import router as wonder_router
+
+T0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+
+class _FakePool:
+    async def fetch(self, sql, *args):
+        if "FROM wonder_page" in sql:
+            return [{"page_id": "p1", "thread_id": "being-alive", "sitting_id": "s1", "words": "A real page.", "created_at": T0, "withdrawn_at": None}]
+        if "FROM wonder_thread" in sql:
+            return [{"thread_id": "being-alive", "kind": "question", "words": "What is it to be alive?", "words_by": "session", "status": "open", "rest_until": None, "from_sitting": None, "opened_at": T0, "closed_at": None}]
+        if "FROM wonder_sitting" in sql:
+            return [{"sitting_id": "s1", "kind": "take_a_stand", "thread_id": "being-alive", "queued_at": T0, "started_at": T0, "finished_at": T0, "outcome": "stand", "outcome_reason": None, "ready": False, "asked_id": None, "made_want_id": None, "made_concern_id": None, "challenge_id": None, "served_model": "qwen"}]
+        if "FROM wonder_stand" in sql:
+            return [{"stand_id": "st1", "version": 1, "thread_id": "being-alive", "sitting_id": "s1", "move": "first", "holds": "I stay one across rooms.", "because": "I kept returning.", "so": "I finish what I start.", "would_change_it": "If I never returned.", "why_moved": None, "created_at": T0}]
+        if "FROM wonder_meeting" in sql:
+            return [{"stand_id": "st1", "version": 1, "sitting_id": "s1", "choice_id": "c1", "orion_says": "fits", "second_reading": "against", "meeting_at": T0}]
+        if "FROM wonder_turn" in sql:
+            return [{"n": 1, "shown": "Prompt 1", "reply": "Reply 1", "at": T0}]
+        return []
+
+    async def fetchrow(self, sql, *args):
+        if "FROM wonder_line_state" in sql:
+            return {"state": "idle", "at": T0}
+        if "FROM wonder_sitting" in sql:
+            return {"sitting_id": "s1", "kind": "take_a_stand", "thread_id": "being-alive", "queued_at": T0}
+        if "UPDATE wonder_page" in sql:
+            return {"page_id": args[0], "thread_id": "being-alive", "withdrawn_at": T0}
+        if "UPDATE wonder_thread" in sql:
+            return {"thread_id": args[0], "status": "closed", "closed_at": T0}
+        return None
+
+    async def fetchval(self, sql, *args):
+        if "SELECT hands FROM wonder_sitting" in sql:
+            return []
+        return None
+
+    async def execute(self, sql, *args):
+        return "OK"
+
+
+def _client(host: str = "127.0.0.1"):
+    app = FastAPI()
+    app.state.memory_pg_pool = _FakePool()
+    app.state.ui_asset_version = "test1"
+    app.include_router(wonder_router)
+
+    async def _asgi(scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            scope = {**scope, "client": (host, 50000)}
+        await app(scope, receive, send)
+
+    return TestClient(_asgi)
+
+
+def test_wonder_page_and_api_show_pages_positions_disputes_and_sittings_to_juniper():
+    c = _client()
+    page = c.get("/wonder")
+    assert page.status_code == 200
+    assert "/static/js/wonder.js?v=test1" in page.text
+
+    idx = c.get("/api/wonder")
+    assert idx.status_code == 200
+    data = idx.json()
+    assert data["line"]["state"] == "idle"
+    assert len(data["pages"]) == 1
+    assert len(data["stands"]) == 1
+    assert data["stands"][0]["current"]["holds"] == "I stay one across rooms."
+    assert data["stands"][0]["stage"] == "trying"
+    assert data["stands"][0]["disputed_count"] == 1
+
+    full = c.get("/api/wonder/sittings/s1")
+    assert full.status_code == 200
+    assert full.json()["turns"][0]["reply"] == "Reply 1"
+
+
+def test_internal_hand_requires_valid_token_and_withdraw_close_require_turn_id(monkeypatch):
+    from orion.hub import live_turns
+
+    c = _client()
+    bad = c.post("/api/wonder/internal/hand", json={"sitting_id": "s1", "turn_id": "t1", "token": "wrong", "hand": "feel", "args": {}})
+    assert bad.status_code == 403
+
+    tok = register_sitting_token("s1", allow_living_it=False)
+    try:
+        # make_want refused when allow_living_it is False.
+        r_forbid = c.post("/api/wonder/internal/hand", json={"sitting_id": "s1", "turn_id": "t1", "token": tok, "hand": "make_want", "args": {"words": "x", "because": "y"}})
+        assert r_forbid.status_code == 403
+        # feel succeeds with valid token.
+        r_ok = c.post("/api/wonder/internal/hand", json={"sitting_id": "s1", "turn_id": "t1", "token": tok, "hand": "feel", "args": {}})
+        assert r_ok.status_code == 200
+    finally:
+        revoke_sitting_token("s1")
+
+    assert c.post("/api/wonder/pages/p1/withdraw", json={}).status_code == 400
+    assert c.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "t-1"}).status_code == 403
+    monkeypatch.setattr(live_turns, "lookup", lambda tid, max_age_s=None: object() if tid == "t-1" else None)
+    assert c.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "t-1"}).status_code == 200
+    assert c.post("/api/wonder/threads/being-alive/close", json={"turn_id": "t-1"}).status_code == 200
+
+
+def test_run_wonder_grounded_turn_and_hand_concern_schema_contracts(monkeypatch):
+    import asyncio
+    from orion.core.bus.bus_schemas import ServiceRef
+    from orion.prime.handback import signal_from_hop, turn_concern_id
+    from orion.schemas.harness_finalize import HarnessRunV1
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_run
+    from scripts.wonder_hands_backend import execute_wonder_hand
+
+    captured = {}
+
+    class _FakeGov:
+        def __init__(self, bus):
+            captured["bus"] = bus
+
+        async def run(self, req, *, timeout_sec=None):
+            captured["req"] = req
+            captured["timeout_sec"] = timeout_sec
+            return HarnessRunV1(
+                correlation_id=req.correlation_id,
+                final_text="PICK: 1\nThinking.",
+                finalize_ran=False,
+                step_count=1,
+                compliance_verdict="completed",
+                grounding_status="grounded",
+                fcc_served_model="qwen-wonder",
+            )
+
+    monkeypatch.setattr(wonder_run, "HarnessGovernorClient", _FakeGov)
+    text, model = asyncio.run(
+        wonder_run.run_wonder_grounded_turn(
+            object(),
+            sitting_id="s1",
+            turn_n=1,
+            prompt="Prompt 1",
+            token="tok",
+            hub_url="http://hub:8080",
+            holding="finishing a town",
+            kind="open_out",
+            allow_living_it=False,
+            gpu_lease=None,
+            timeout_sec=120.0,
+            now=T0,
+        )
+    )
+    assert text == "PICK: 1\nThinking." and model == "qwen-wonder"
+    assert captured["timeout_sec"] == 120.0
+    assert captured["req"].wonder_binding["sitting_id"] == "s1"
+
+    # hand_concern emits valid CockpitHopV1 payloads that handback.signal_from_hop actually reads!
+    published = []
+
+    class _FakeBus:
+        async def publish(self, channel, env):
+            published.append((channel, env.payload))
+
+    class _ConcernPool(_FakePool):
+        def __init__(self):
+            self.made = None
+
+        async def fetchval(self, sql, *args):
+            if "made_concern_id" in sql:
+                return self.made
+            return await super().fetchval(sql, *args)
+
+        async def execute(self, sql, *args):
+            if "SET made_concern_id" in sql:
+                self.made = args[1]
+            return "OK"
+
+    pool = _ConcernPool()
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="turn-42", token="tok", hand="hand_concern", args={"words": "Finish the town before painting."})
+    res = asyncio.run(
+        execute_wonder_hand(
+            req,
+            pool=pool,
+            bus=_FakeBus(),
+            source_ref=ServiceRef(name="orion-hub", version="1", node="athena"),
+            now=T0,
+        )
+    )
+    assert not res.refused
+    assert pool.made == turn_concern_id("turn-42")
+    assert len(published) == 2
+    assert all(signal_from_hop(p) is not None for _, p in published)
+    # Second hand_concern in the same sitting is refused (once only).
+    res2 = asyncio.run(execute_wonder_hand(req, pool=pool, bus=_FakeBus(), source_ref=ServiceRef(name="orion-hub", version="1", node="athena"), now=T0))
+    assert res2.refused is True
+
+
+def test_docker_caller_cannot_read_wonder_routes_and_withdraw_requires_live_turn(monkeypatch):
+    from orion.hub import live_turns
+
+    # Real Docker bridge address (no mock on _from_docker): Orion's container cannot read Juniper's wonder page/API.
+    docker_client = _client(host="172.18.0.5")
+    assert docker_client.get("/wonder").status_code == 403
+    assert docker_client.get("/api/wonder").status_code == 403
+    assert docker_client.get("/api/wonder/sittings/s1").status_code == 403
+
+    # From Docker, withdraw/close with a non-running turn_id is refused (403).
+    assert docker_client.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "not-running"}).status_code == 403
+    assert docker_client.post("/api/wonder/threads/being-alive/close", json={"turn_id": "not-running"}).status_code == 403
+
+    # With a live running turn registered in live_turns, withdraw/close succeeds.
+    monkeypatch.setattr(live_turns, "lookup", lambda tid, max_age_s=None: object() if tid == "live-t1" else None)
+    assert docker_client.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "live-t1"}).status_code == 200
+    assert docker_client.post("/api/wonder/threads/being-alive/close", json={"turn_id": "live-t1"}).status_code == 200
+
+
+def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(monkeypatch, caplog):
+    import asyncio
+    import logging
+    from scripts.curiosity_investigation import CuriosityInvestigation
+    from scripts import wonder_run
+
+    class UndefinedTableError(Exception):
+        pass
+
+    class _NoTablePool:
+        async def fetch(self, sql, *args):
+            raise UndefinedTableError('relation "wonder_sitting" does not exist')
+
+        async def fetchval(self, sql, *args):
+            raise UndefinedTableError('relation "wonder_sitting" does not exist')
+
+        async def execute(self, sql, *args):
+            raise UndefinedTableError('relation "wonder_line_state" does not exist')
+
+    async def _gov_ok(url):
+        return True
+
+    monkeypatch.setattr(wonder_run, "governor_supports_wonder_binding", _gov_ok)
+    loop = object.__new__(CuriosityInvestigation)
+    loop.wonder_enabled = True
+    loop.wonder_daily_cap = 3
+    loop.wonder_min_cooldown_sec = 14400.0
+    loop.governor_health_url = "http://orion-athena-harness-governor:7156"
+    loop._run_lock = asyncio.Lock()
+    loop._pool_provider = lambda: _NoTablePool()
+
+    with caplog.at_level(logging.WARNING, logger="orion-hub.curiosity_investigation"):
+        res = asyncio.run(loop.tick_wonder(now=T0))
+    assert res == "tables_missing"
+    assert any("wonder_skipped reason=tables_missing" in r.getMessage() for r in caplog.records)
+
+    # Also verify stale mid-sitting recovery when Hub restarted without an active sitting token.
+    updated = []
+
+    class _StalePool:
+        async def fetch(self, sql, *args):
+            if "started_at IS NOT NULL" in sql and "30 minutes" in sql:
+                return [{"sitting_id": "stale-s1"}]
+            return []
+
+        async def fetchval(self, sql, *args):
+            return None
+
+        async def execute(self, sql, *args):
+            if "hub_restarted_mid_sitting" in sql:
+                updated.append(args[0])
+            return "OK"
+
+    loop._pool_provider = lambda: _StalePool()
+    loop._wonder_is_idle = lambda now: asyncio.sleep(0, result=False)
+    res2 = asyncio.run(loop.tick_wonder(now=T0))
+    assert res2 == "not_idle"
+    assert updated == ["stale-s1"]

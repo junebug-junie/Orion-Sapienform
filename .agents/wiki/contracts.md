@@ -62,6 +62,8 @@ A new producer of experience is any of: a new family in `config/physiology/famil
 
 `scripts/check_integration_seam.py` enforces this in CI. `scripts/check_substrate_ladder_liveness.py` checks the acts against the database every 10 minutes and raises one Hub card when something new does not match. Each run leaves a row in `orion_ladder_watch_run`, which Orion can read: the verdict, and the organs that still owe acts. Do not argue with it in prose; fix the registry or write the exemption.
 
+For Inner Sky colors, chronology arc vs. experience-only classification, Mind-view placement/joins, and Body Atlas declarations (Rules 8–11), see [mind-surfaces.md](mind-surfaces.md).
+
 ## Cortex: organ activity and model calls
 
 Cortex is not only for model calls. **Any major act of an organ runs as a cortex verb,** even when no model text is involved. That gives metacognition something to work with: the act has a trace, a record, and a chance for Orion to reflect on it. An act that skips cortex is one Orion cannot easily think about later.

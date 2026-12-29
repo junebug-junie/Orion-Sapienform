@@ -10,6 +10,7 @@ import pytest
 
 from orion.chores import letter_chore as lc
 from orion.harness.reading_receipts import is_sole_dig_command
+from orion.harness.working_notes import _MARKED_TRAIL
 from orion.prime.intention import ADAPTERS, adapter_for
 from orion.prime.intention_sources import letter_chore as adapter
 
@@ -281,6 +282,13 @@ def test_the_task_names_every_part_and_the_rules_and_not_the_letter():
                   "Never merge", "NOTHING_TO_FIX: <reason>", "BLOCKED: <reason>", "note_md_chars 14400"):
         assert words in src.prompt
     assert "invented words. invented words." not in src.prompt
+
+
+def test_the_order_from_a_marked_letter_carries_its_mark_above_the_carried_words():
+    pid = "pursuit_aaaaaaaaaaaa"
+    marked = adapter.adapt(lc.event_ref(DAY), row(marked=pid), why="x", now=NOW).prompt
+    assert _MARKED_TRAIL.findall(marked) == [pid] and marked.index(pid) < marked.index("- the gate thread")
+    assert not _MARKED_TRAIL.findall(adapter.adapt(lc.event_ref(DAY), row(marked=None), why="x", now=NOW).prompt)
 
 
 def test_a_letter_that_was_not_written_is_no_order():

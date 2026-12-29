@@ -323,6 +323,104 @@ def test_a_retired_actor_is_quiet_until_it_files_again():
     assert again.red_keys() == ["organ_acts:retired_seen:vision.old"]
 
 
+def test_expired_chronology_deferred_arc_and_planned_promotions_raise_warning():
+    organs = copy.deepcopy(_ORGANS)
+    organs["chronology"] = {
+        "experience_only": {
+            "body_change_review": {"category": "deferred_arc", "since": date(2026, 12, 27), "until": date(2027, 1, 15), "why": "PR 2"},
+        },
+        "planned_promotions": {
+            "embodied_roam": {"target_arc": "roam", "since": date(2026, 12, 27), "until": date(2027, 1, 15), "why": "PR 2"},
+        },
+    }
+    ok = ll.evaluate_organ_acts(_LIVE, organs, date(2027, 1, 15))
+    assert not ok.red
+    assert "chronology deferred:" in ok.summary()
+    assert "body_change_review (since 2026-12-27, until 2027-01-15, 19d)" in ok.summary()
+    assert "embodied_roam (since 2026-12-27, until 2027-01-15, 19d)" in ok.summary()
+    expired = ll.evaluate_organ_acts(_LIVE, organs, date(2027, 1, 16))
+    assert expired.red_keys() == [
+        "organ_acts:chronology_expired:body_change_review",
+        "organ_acts:chronology_expired:embodied_roam",
+    ]
+    assert all("2026-12-27" in p.text and "2027-01-15" in p.text for p in expired.problems)
+
+
+def test_chronology_liveness_checks_per_kind_arcs_folded_retired_and_closed_issues():
+    reg = {
+        "chronology": {
+            "arcs": {
+                "curiosity_run": "curiosity",
+                "faculty_status_changed": "faculty",
+                "street_event": "street",
+                "embodied_roam": "roam",
+            },
+            "folded": {
+                "gpu_wait": "constraint",
+                "expectation_result": "expectation",
+                "visual_deferral": "constraint",
+            },
+            "unproven_arcs": {
+                "roam": {"since": date(2026, 12, 28), "until": date(2027, 1, 31), "why": "0 rows so far"},
+            },
+            "experience_only": {
+                "feeling_transition": {
+                    "category": "deferred_arc", "since": date(2026, 12, 27), "until": date(2027, 2, 1),
+                    "issue": 5625, "why": "issue #5625",
+                },
+            },
+        },
+    }
+    mm = {"retired_kinds": {"reverie_chain": {"last": date(2026, 11, 24), "why": "retired"}}}
+    # Quiet sparse arc (faculty, 0 source events) and quiet sparse folded (visual_deferral, 0 events) stay GREEN.
+    arcs = [("attention", 10, _SEEN), ("curiosity", 5, _SEEN), ("street", 1, _SEEN)]
+    evs = [("gpu_wait", 50, _SEEN), ("expectation_result", 3, _SEEN)]
+    ok = ll.evaluate_chronology_liveness(arcs, evs, reg, mm, date(2026, 12, 28), open_issues={5625: True})
+    assert not ok.red and ok.waiting_arcs == (("roam", "2027-01-31"),) and ok.live_arcs == 3 and ok.live_folded == 2
+    # Continuous kind silent (curiosity), sparse kind whose source event landed with 0 arcs (street),
+    # non-sparse folded kind silent (expectation_result), retired kind resurfacing, expired unproven arc,
+    # and closed issue all alert — while quiet sparse faculty + visual_deferral still do NOT false-alert.
+    bad = ll.evaluate_chronology_liveness(
+        [("attention", 10, _SEEN)],
+        [("gpu_wait", 50, _SEEN), ("street_event", 2, _SEEN), ("reverie_chain", 1, _SEEN)],
+        reg, mm, date(2027, 3, 1), open_issues={5625: False},
+    )
+    assert sorted(bad.red_keys()) == [
+        "chronology_liveness:arc_silent:curiosity",
+        "chronology_liveness:arc_silent:roam",
+        "chronology_liveness:arc_silent:street",
+        "chronology_liveness:folded_silent:expectation_result",
+        "chronology_liveness:issue_closed:feeling_transition",
+        "chronology_liveness:retired_seen:reverie_chain",
+    ]
+    rep = ll.LadderReport(chronology_liveness=bad)
+    assert rep.severity() == "warning" and "Rule 10 live half" in rep.alert_message()
+    d = rep.to_dict()["chronology_liveness"]
+    assert d["red"] is True and d["live_arcs"] == 1 and d["live_folded"] == 1 and len(d["problems"]) == 6
+
+
+def test_check_github_issues_open_passes_repo_cwd_and_distinguishes_404_from_errors(monkeypatch, tmp_path):
+    cli = _load_cli()
+    seen_cwds = []
+
+    def fake_run(cmd, *, cwd=None, **kw):
+        seen_cwds.append(cwd)
+        num = cmd[3]
+        if num == "101":
+            return SimpleNamespace(returncode=0, stdout="OPEN\n", stderr="")
+        if num == "102":
+            return SimpleNamespace(returncode=0, stdout="CLOSED\n", stderr="")
+        if num == "103":
+            return SimpleNamespace(returncode=1, stdout="", stderr="GraphQL: Could not resolve to an Issue with the number of 103.")
+        return SimpleNamespace(returncode=1, stdout="", stderr="error connecting to api.github.com: auth token expired")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    states, errors = cli._check_github_issues_open({101, 102, 103, 104}, repo=str(tmp_path))
+    assert seen_cwds == [str(tmp_path)] * 4
+    assert states == {101: True, 102: False, 103: False}
+    assert len(errors) == 1 and "issue#104" in errors[0] and "auth token expired" in errors[0]
+
+
 def test_notify_forgets_an_organ_act_card_once_its_actor_is_off_the_list(tmp_path):
     cli = _load_cli()
     state = tmp_path / "s.json"
@@ -375,12 +473,57 @@ def test_the_report_runs_the_organ_acts_read(monkeypatch, fail):
     monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
     monkeypatch.setattr(cli, "read_freshness", lambda *a: ({}, []))
     monkeypatch.setattr(cli, "read_alarm_pe_absence", lambda *a: (None, []))
+    monkeypatch.setattr(cli, "read_chronology_liveness", lambda *a: (None, []))
     monkeypatch.setattr(cli, "read_detection_rates", lambda *a: ([], []))
     report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
     if fail:
         assert report.organ_acts is None and any(c.startswith("organ_acts:") for c in report.cannot_check)
     else:
         assert "organ_acts:unowned:mystery" in report.red_keys() and report.cannot_check == []
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_the_report_runs_the_chronology_liveness_read(monkeypatch, fail):
+    """End-to-end build_report -> read_chronology_liveness: runs real SQL strings through the cursor
+    (stubbing only gh network calls) and confirms a DB failure lands in cannot_check, never silent green."""
+    cli = _load_cli()
+
+    class _ChronCursor(_AbsenceCursor):
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            if self.fail and "temporal_self_arc" in sql:
+                raise RuntimeError("permission denied for table temporal_self_arc")
+
+        def fetchall(self):
+            last_sql = self.executed[-1][0] if self.executed else ""
+            if "temporal_self_arc" in last_sql:
+                return [("attention", 10, _SEEN)]
+            if "temporal_self_event" in last_sql:
+                return [("gpu_wait", 10, _SEEN)]
+            return []
+
+        def fetchone(self):
+            return (0, 0, None)
+
+    cur = _ChronCursor(fail=fail)
+    conn = SimpleNamespace(cursor=lambda: cur, set_session=lambda **kw: None, close=lambda: None)
+    monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
+    monkeypatch.setattr(cli, "read_freshness", lambda *a: ({}, []))
+    monkeypatch.setattr(cli, "read_alarm_pe_absence", lambda *a: (None, []))
+    monkeypatch.setattr(cli, "read_organ_acts", lambda *a: (None, []))
+    monkeypatch.setattr(cli, "read_detection_rates", lambda *a: ([], []))
+    monkeypatch.setattr(cli, "_check_github_issues_open", lambda nums, repo: ({n: True for n in nums}, []))
+    report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
+    sqls = [s for s, _ in cur.executed]
+    assert ll.CHRONOLOGY_ARCS_SQL in sqls
+    if fail:
+        assert report.chronology_liveness is None
+        assert any(c.startswith("chronology_liveness: RuntimeError:") for c in report.cannot_check)
+    else:
+        assert ll.CHRONOLOGY_EVENTS_SQL in sqls
+        assert report.chronology_liveness is not None
+        assert "chronology_liveness:arc_silent:curiosity" in report.red_keys()
+        assert report.cannot_check == []
 
 
 # ----------------------------------------------------------------- freshness
@@ -1159,7 +1302,7 @@ def test_the_report_runs_the_sight_unread_read(monkeypatch, unread):
     conn = SimpleNamespace(cursor=lambda: Cur(), set_session=lambda **kw: None, close=lambda: None)
     monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
     for name, value in (("read_freshness", ({}, [])), ("read_alarm_pe_absence", (None, [])), ("read_organ_acts", (None, [])),
-                        ("read_detection_rates", ([], []))):
+                        ("read_chronology_liveness", (None, [])), ("read_detection_rates", ([], []))):
         monkeypatch.setattr(cli, name, lambda *a, value=value: value)
     report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
     assert report.red_keys() == (["sight_unread"] if unread else []) and report.cannot_check == []

@@ -54,7 +54,7 @@ def test_live_carries_a_separate_finding_block():
 def test_every_turn_bet_reader_excludes_finding_bets():
     import re
     for rel in ("services/orion-prediction/evals/run_turn_surprise_replay_eval.py",
-                "scripts/analysis/reverie_patch0_measure.py", "services/orion-thought/app/reverie_seeds.py"):
+                "scripts/analysis/reverie_patch0_measure.py", "orion/reverie/seed_selection.py"):
         text = (REPO / rel).read_text()
         reads = len(re.findall(r"from prediction_turn_self_bet", text, re.IGNORECASE))
         assert reads and text.count("faculty <> 'curiosity.finding'") >= reads, rel

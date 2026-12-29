@@ -683,15 +683,18 @@ def _maybe_render_mcp_config(
     correlation_id: str,
     reading_binding=None,
     reading_only=False,
+    wonder_binding=None,
     warm_binding_files: Optional[Tuple[Path, Path]] = None,
 ) -> Optional[Path]:
     """``warm_binding_files`` = (reading, introspect) files a warm slot rewrites per
     turn; the reading/introspect servers then follow whichever turn is bound.
     No GitHub MCP server any more (spec 2026-12-03, A1); read-only gh is ``gh_read_only`` in the
     subprocess env."""
-    from orion.fcc.mcp_config import render_mcp_config
+    from orion.fcc.mcp_config import render_mcp_config, render_wonder_mcp_config
     from orion.introspect.binding import introspect_binding_for_turn, introspect_enabled, outward_tools_attached
 
+    if wonder_binding is not None:
+        return render_wonder_mcp_config(correlation_id=correlation_id, binding=wonder_binding)
     if reading_only:
         return render_mcp_config(correlation_id=correlation_id, fcc_env={}, reading_only=True)
     if not _env_truthy("HARNESS_FCC_MCP_ENABLED"):
@@ -1144,6 +1147,7 @@ async def run_fcc_turn(
     stream_read_limit: int = DEFAULT_STREAM_READ_LIMIT,
     reading_binding=None,
     reading_only=False,
+    wonder_binding: Optional[Mapping[str, Any]] = None,
     gpu_lease: dict | None = None,
     pool_state: Mapping[str, Any] | None = None,
     chat_reply: bool = False,
@@ -1268,7 +1272,9 @@ async def run_fcc_turn(
     fallback_reason: Optional[str] = None
     from orion.harness.fcc_warm_pool import get_warm_pool
 
-    if not chat_reply:
+    if wonder_binding is not None:
+        warm_decision = "spawn:wonder"
+    elif not chat_reply:
         warm_decision = "spawn:not_chat_reply"
     elif reading_only:
         warm_decision = "spawn:reading_only"
@@ -1356,8 +1362,9 @@ async def run_fcc_turn(
 
         mcp_config_path = _maybe_render_mcp_config(
             correlation_id=correlation_id,
+            **({"wonder_binding": wonder_binding} if wonder_binding is not None else {}),
             **({"reading_binding": reading_binding, "reading_only": reading_only}
-               if reading_binding is not None or reading_only else {}),
+               if wonder_binding is None and (reading_binding is not None or reading_only) else {}),
         )
     except McpPreflightError as exc:
         yield {"type": "error", "error": str(exc), "error_code": exc.error_code}
@@ -1414,9 +1421,10 @@ async def run_fcc_turn(
         prompt=prompt,
         correlation_id=correlation_id,
         reading_only=reading_only,
+        wonder_only=wonder_binding is not None,
         mcp_config_path=mcp_config_path,
         session_plan=session_plan,
-        task_anchor=task_anchor,
+        task_anchor=None if wonder_binding is not None else task_anchor,
         gh_read_only=gh_read_only,
     )
     if task_anchor:
@@ -1443,7 +1451,7 @@ async def run_fcc_turn(
     async for frame in _drive_fcc_turn(
         io=io, outcome={"retry_spawn": False}, mcp_config_path=mcp_config_path, **drive_kwargs
     ):
-        if _resume_need(frame, reading_only=reading_only) is not None:
+        if wonder_binding is None and _resume_need(frame, reading_only=reading_only) is not None:
             # The session's end is recorded on whichever frame finally leaves (below), so a resume
             # that is killed reads `interrupted` and a durable retry picks the session back up.
             held_final = frame
@@ -1762,6 +1770,7 @@ def build_claude_argv(
     prompt: Optional[str],
     correlation_id: str,
     reading_only: bool = False,
+    wonder_only: bool = False,
     mcp_config_path: Optional[Path] = None,
     session_plan: Any = None,
     task_anchor: Optional[str] = None,
@@ -1802,7 +1811,11 @@ def build_claude_argv(
     if task_anchor:
         # System-prompt text is never rewritten by CLI compaction (orion/harness/task_anchor.py).
         argv.extend(["--append-system-prompt", task_anchor])
-    if reading_only:
+    if wonder_only:
+        # Wonder sitting (design section 3): zero built-in tools (no Bash, no Read, no Web, no Task),
+        # strict MCP config with ONLY the wonder hands server.
+        argv.extend(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
+    elif reading_only:
         # Source models can fetch/search, but cannot reach shell, filesystem,
         # graph tools, memory writers or operator-installed MCP servers/plugins.
         argv.extend(["--tools", ",".join(READING_ONLY_TOOLS), "--strict-mcp-config", "--setting-sources", ""])
@@ -1810,12 +1823,13 @@ def build_claude_argv(
         argv.extend(setting_sources_argv("HARNESS_FCC_SETTING_SOURCES"))
         # Orion's repo sub-agent (#3650): project scope stays off, so pass the agent itself.
         argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
-    argv.extend(repeat_failure_breaker_argv(
-        correlation_id=correlation_id, reading_only=reading_only, gh_read_only=gh_read_only,
-    ))
+    if not wonder_only:
+        argv.extend(repeat_failure_breaker_argv(
+            correlation_id=correlation_id, reading_only=reading_only, gh_read_only=gh_read_only,
+        ))
     if mcp_config_path is not None:
         extra_allowed_tools: Optional[List[str]] = None
-        if not reading_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
+        if not reading_only and not wonder_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
             # Claude Code 2.1 pre-approval pattern is the bare server name,
             # mirroring mcp_allowed_tool_patterns; the plugin-owned server is
             # not in the rendered config, so pre-approve it explicitly.

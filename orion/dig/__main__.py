@@ -111,6 +111,7 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
+  wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
@@ -124,6 +125,7 @@ path of a file with the full result; read only what you need from that file.
   wiki <slug>            open one scratch page, log the open, and restore if archived.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
   wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
+  wiki skill|worked|find|move  skills, search, or move a page.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -2871,7 +2873,7 @@ def cmd_day_letter(day: date, part: str, runner=None) -> str:
     if not rows:
         raise DigError(f"day-letter: no letter was written for {day}")
     try:
-        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part))
+        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part), day_letter.mark_of_row(rows[0]))
     except ValueError as exc:
         raise DigError(f"day-letter: {exc}") from exc
 
@@ -3061,6 +3063,45 @@ def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) 
         raise DigError(f"{command}: {exc}") from exc
     path = out.write(command, full)
     return capped(lines, tail=f"full: {path}")
+
+
+def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) -> str:
+    import csv
+    import io
+
+    from orion.dig.wonder import post_wonder_action, render
+
+    if args and args[0] in ("withdraw", "close"):
+        if len(args) != 2 or not args[1].strip():
+            raise DigError(f"usage: wonder {args[0]} <id>")
+        ok, msg, payload = post_wonder_action(args[0], args[1].strip(), post=post, environ=environ)
+        path = out.write(f"wonder-{args[0]}", {"ok": ok, "message": msg, "payload": payload})
+        if not ok:
+            raise DigError(f"{msg} (full: {path})")
+        return capped([msg], tail=f"full: {path}")
+    if args:
+        raise DigError("usage: wonder [withdraw <page_id> | close <thread_id>]")
+
+    runner = runner or _project_psql()
+    pages_csv, err, code = runner.run_csv(
+        "SELECT page_id, thread_id, words, created_at, withdrawn_at FROM wonder_page ORDER BY created_at DESC LIMIT 20",
+        ["--csv"],
+    )
+    if code != 0:
+        raise DigError(f"wonder: {err or pages_csv or 'could not read pages'}")
+    pages = list(csv.DictReader(io.StringIO(pages_csv))) if pages_csv.strip() else []
+    line_csv, _, line_code = runner.run_csv("SELECT state, at FROM wonder_line_state WHERE id = 1", ["--csv"])
+    line_rows = list(csv.DictReader(io.StringIO(line_csv))) if line_code == 0 and line_csv.strip() else []
+    line_row = line_rows[0] if line_rows else None
+    sittings_csv, _, sit_code = runner.run_csv(
+        "SELECT sitting_id, kind, thread_id, outcome, finished_at, unreadable "
+        "FROM wonder_sitting ORDER BY queued_at DESC LIMIT 10",
+        ["--csv"],
+    )
+    sittings = list(csv.DictReader(io.StringIO(sittings_csv))) if sit_code == 0 and sittings_csv.strip() else []
+    text = render(pages, line_row, sittings=sittings)
+    path = out.write("wonder", {"pages": pages, "line": line_row, "sittings": sittings})
+    return capped(text.splitlines(), tail=f"full: {path}")
 
 
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
@@ -3253,6 +3294,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "wonder":
+            text = cmd_wonder(a, out)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
         elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):
@@ -3274,6 +3317,11 @@ def main(argv: list[str] | None = None) -> int:
             cause = exc.__cause__ or exc.__context__
             if cause is not None:
                 traceback.print_exception(type(cause), cause, cause.__traceback__, file=sys.stderr)
+        return 1
+    from orion.harness.working_notes import keep_shown_marks
+
+    if not keep_shown_marks(str(text), os.environ.get("ORION_TURN_CORRELATION_ID", "")):
+        print("dig: not shown. This may follow outside content, and the note that says so could not be written. Try again.", file=sys.stderr)
         return 1
     print(text)
     return 0

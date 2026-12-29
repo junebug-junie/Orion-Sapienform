@@ -828,6 +828,9 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   "What I did about concerns I took on". With no rows the prompt is unchanged. A read that fails does not cost the day its
   letter: the rows wait for the next one, and `letter_inputs_unread` in the finish detail says so. `letter_inputs_cited`
   there counts the replies the letter cites as `[intention:<id>]`. It is reported, not enforced.
+- What Orion went after on purpose that day (`orion/orion_day/pursuit_day.py`, read by Hub) is a section of the record. When some of its
+  words may follow outside content, `write_letter` first writes that turn into `orion_pursuit_trail_read`, so the mark travels to what the
+  turn opens. A write that fails logs `orion_day_pursuit_mark_not_kept` and costs no letter.
 - The hold asks for `requirements.minimum_context_tokens` = record + frame + harness prefix + the
   letter's completion + 10,000 for Orion's own replies, so a heavy day is never placed on the 65,536-token chat card.
 - The hold is released as soon as the letter is checkpointed.
@@ -1349,6 +1352,8 @@ and records `vision_office_session:<id>` in the arc's `related_refs`. The read i
 missing. Known limit: a visit that becomes final after local midnight finds no arc (yesterday's arcs are
 already drained) and labels nothing. Kill switch: `TEMPORAL_SELF_OFFICE_SESSIONS_ENABLED` (ON). No new arc kind
 or schema field reaches frame readers (only a label), so there is no deploy order.
+
+**Expanded chronology arcs (`TEMPORAL_SELF_EXPANDED_ARCS_ENABLED`, default `true`):** folds `body_change_review` (`review`), `embodied_roam` and admitted Orion `embodied_action` (`roam`), `intention_close`/`project_step`/carried `chore` & `letter_chore` (`carry`), and Expecting's standalone `expectation_result` into Temporal Self (spec `docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md`, PR 2). Setting `TEMPORAL_SELF_EXPANDED_ARCS_ENABLED=false` stops folding those 3 arc kinds and `expectation_result` immediately and restores `embodied_roam` / `embodied_action` context buffering. Consumer-first deploy required (`ArcKind` sits inside `extra="forbid"` models).
 
 Kill switches: `TEMPORAL_SELF_ENABLED=false` (no thread), `ORION_REGULATION_AROUSAL_ENABLED=false`
 (reads `unknown`). Health: `/health` -> `temporal_self`.
@@ -2816,6 +2821,21 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 **Tables:** `manual_migration_understanding_reaches_prime_v1.sql`. Read grant for the turns' rows, by hand after the pull: `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql`.
 
 **Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, how many thoughts were offered a picture, and how many started between a message of Juniper's and its stance, which are left out of the comparison; `--check-login` is the receipt from Orion's own turn before either switch goes on; `--hunger` says who first used each surprise that can make Prime hungry; Orion may run both) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
+
+### Prime starts from Orion's own words (Join 5, step 9d, built off)
+
+| Key | Default | What it does |
+|---|---|---|
+| `PRIME_READS_SELF_ENABLED` | `false` | On: Prime may ask `POST /self/prime-read` for Orion's own words (`self:definition` from a story sitting, plus `self:showing:prime` written at or after the first story sitting), formatted whole with the shared formatters (`orion/self_state/formatting.py`). The same key is in `orion-mind`: both must be on. Waits for the step 9c rerun and Juniper's yes. Does nothing while `config/attention_win_test.json` says a test is open. Do not run this holdback trial alongside `UNDERSTANDING_REACHES_PRIME_ENABLED` (close one before starting the other). |
+| `PRIME_SELF_HOLDBACK_FRACTION` | `0.3` | The share of Prime's thoughts Orion's own words are held back from, at random. |
+
+**Route:** `POST /self/prime-read` (`app/prime_self.py`). Answers once per `thought_id`. Reasons when not offered: `switch_off`, `picture_trial_active` (refused in code while `UNDERSTANDING_REACHES_PRIME_ENABLED=true`), `attention_test_open`, `no_definition`, `not_a_story`, `read_failed`, `group_not_stored`, `already_asked`.
+
+**Blind:** which group a thought drew lives only in `prime_self_arm` (`manual_migration_prime_reads_self_v1.sql`). `orion_readonly` has no grant on it, no log line names the arm, and `prime_thought_attention.prime_reads` records `WHO YOU ARE NOW` for both groups alike. Same known leak as `prime_picture_arm`: `llm_call_usage` and `bus_tract` record prompt sizes (~360-token shift against `mind_prime` prompt SD 2,268 → per-thought AUC ≈ 0.55, near a coin flip). Padding `held_back` frames to equal length was rejected because filler tokens are themselves a treatment confound on the control arm.
+
+**Pre-trial dry run (before setting `--since`):** after merge + deploy + `--check-login`, run a short dry run with both switches on and record in the rollout/PR record: (1) `prime_self_arm` arm mix (~70/30) and per-arm join to `prime_thought_attention` on `WHO YOU ARE NOW` (confirming `held_back` thoughts join too; shown privately to Juniper because it reads `prime_self_arm`), (2) `orion-mind` logs free of `prime_self_not_offered reason=read_failed|not_a_story|group_not_stored`, (3) one rendered frame opening with `WHO YOU ARE NOW`, and (4) the re-measured per-thought `prompt_tokens` AUC. Then open the real trial with `--since` set *after* the dry run.
+
+**Report:** `scripts/analysis/prime_self_holdback.py` (`--dsn` for the blind comparison via `LEFT JOIN personality_choice`, default `--per-group 150`, full `ALPHA=0.05` two-sided Fisher's exact + 95% CI against `SMALL_GAP=0.15` on `declined_all`, plus per-arm `no_choice`/`no_choice_p`, `median_self_age_days`, `median_showing_age_days`, and descriptive `chosen_families`). Pre-committed operating characteristics at `n=350/150` and live base rate 0.445: null (0 gap) 0.77 `NO_EFFECT_REMOVE` / 0.19 `INCONCLUSIVE`; gap 0.10: 0.50 `DIFFERENCE_FOUND` / 0.19 false-remove; gap 0.15: 0.86; gap 0.20: 0.99. Both `--per-group` and `SMALL_GAP=0.15` are fixed before the window opens — changing either afterwards requires a fresh `--since` window. `--progress` runs under `orion_readonly` with `search_path = orion_scope, public`, so `personality_choice` resolves to `orion_scope.personality_choice`, flags `stalled: true` after 24 h with no newly offered thought, and never touches `prime_self_arm`. `--check-login` is the receipt from Orion's own turn after migration and before turn-on.
 
 ### Reply outcomes (mind design step 4, built off)
 

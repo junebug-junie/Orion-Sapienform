@@ -99,6 +99,7 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # Memory episode distiller (2026-10-02, spec 2026-09-30-memory-episode-redesign):
         # agent class at system priority, its own name so pool telemetry can see it.
         "memory_distill",
+        "wonder",
         # Human-turn twin of metacog (2026-10-06, spec 2026-10-06-thermal-controller-redesign D4):
         # same pool class, interactive priority, so a heat shed never holds a live Hub turn.
         # System-only: see SYSTEM_LLM_ROUTES.
@@ -169,6 +170,7 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "agent-burst",
     "chat-burst",
     "memory_distill",
+    "wonder",
     "metacog_turn",
     "quick_turn",
     "quick_embodied",
@@ -211,7 +213,7 @@ if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
 # ORION_REVERIE_METACOG_BACKGROUND_ENABLED is flipped on, so the unmitigated failure/timeout rate
 # under real load can be observed first.
 # `prime` left this set 2026-11-03 (pool priority system, now in SYSTEM_LLM_ROUTES).
-BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background", "commission"})
+BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background", "commission", "wonder"})
 
 if not BACKGROUND_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
     raise RuntimeError(
@@ -302,7 +304,7 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
 #: (services/orion-llm-gateway/app/lane_routes.py) rewrites every agent-lane call without a
 #: hold to `agent`; a route here survives that. `judge` (2026-11-12): without this the 5b
 #: judge off a gpu2-seat hold was rewritten to `agent`, a class that still lists agent-gpu2.
-AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1"})
+AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1", "wonder"})
 
 #: System-only routes cortex-exec still accepts as a caller-supplied `ctx["llm_route"]`.
 #: This is the explicit decision SYSTEM_LLM_ROUTES asks for: Hub (its picker and its raw
@@ -437,6 +439,10 @@ AGENT_ROUTE_FCC_MODEL_LABEL = fcc_model_for_route("agent")
 assert AGENT_ROUTE_FCC_MODEL_LABEL, "'agent' must resolve to a real FCC model label"
 
 
+WONDER_ROUTE = "wonder"
+WONDER_ROUTE_FCC_MODEL_LABEL = f"{FCC_LLAMACPP_MODEL_PREFIX}{WONDER_ROUTE}"
+
+
 def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     """Is `resolved_fcc_model_label` the agent compute lane's model?
 
@@ -454,7 +460,7 @@ def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     2026-09-07: a single shared dispatch queue let one long agent-lane run block a
     real chat turn for its whole duration.
     """
-    return resolved_fcc_model_label == AGENT_ROUTE_FCC_MODEL_LABEL
+    return resolved_fcc_model_label in (AGENT_ROUTE_FCC_MODEL_LABEL, WONDER_ROUTE_FCC_MODEL_LABEL)
 
 
 DEEP_THINKER_ROUTE = "deep.thinker.v1"
@@ -471,6 +477,8 @@ def turn_route_for_model_label(resolved_fcc_model_label: object) -> Optional[str
     live 2026-12-15: deferred after 271 s and 254 s, hecate idle). Takes the fully resolved label,
     like `is_agent_route_model_label`.
     """
+    if resolved_fcc_model_label == WONDER_ROUTE_FCC_MODEL_LABEL:
+        return WONDER_ROUTE
     if is_agent_route_model_label(resolved_fcc_model_label):
         return "agent"
     if resolved_fcc_model_label == DEEP_THINKER_FCC_MODEL_LABEL:

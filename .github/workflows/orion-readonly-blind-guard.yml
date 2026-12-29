@@ -35,6 +35,7 @@ on:
       - 'tests/test_orion_readonly_want_act_reach_sql.py'
       - 'tests/test_play_ledger_pg.py'                  # `dig play` against its own grant (PR #5977)
       - 'orion/dig/play.py'
+      - 'tests/test_blind_open_path_pg.py'              # an open arm is left out by its path only (issue #5249)
       # The code that writes the durable_run: and orion_ask: refs the want-to-act view joins on (PR #5936).
       - 'services/orion-thought/app/painting_self_start.py'
       - 'services/orion-thought/app/visual_steps.py'
@@ -66,6 +67,8 @@ on:
       - 'tests/test_cortex_routing_census_view_pg.py'
       - 'scripts/sql/2026-12-07_cortex_routing_census_7d.sql'
       - 'scripts/check_cortex_census_view_live.py'
+      - 'scripts/check_orion_readonly_grants_live.py'
+      - 'tests/test_orion_readonly_grants_live_pg.py'
       - '.github/workflows/orion-readonly-blind-guard.yml'
   workflow_dispatch:
 permissions:
@@ -202,6 +205,12 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider tests/test_play_ledger_pg.py | tee play_ledger.out
           if grep -q "SKIPPED" play_ledger.out; then exit 1; fi
+      # An open experiment's arm is left out by its one path; any other arm in the column still fails (issue #5249).
+      - name: Open paths of the live sweep against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_blind_open_path_pg.py | tee open_path.out
+          if grep -q "SKIPPED" open_path.out; then exit 1; fi
       # What still gave the cooling arm away, four named-column grants, and the row each applied file leaves for Orion
       # (issues #4039, #5627, #5649, #5756, #5870), run as the grant script runs them.
       - name: Read-access files of 2026-12-24 against real Postgres
@@ -210,3 +219,12 @@ jobs:
       # share against a hand count on a throwaway database, as orion_readonly.
       - name: Cortex routing census view against real Postgres
         run: python -m pytest -q -rsP -p no:cacheprovider tests/test_cortex_routing_census_view_pg.py
+      # Every grant file replayed onto a throwaway database and then broken one privilege at a time
+      # (issue #4040): the ticket's Done-when is "dropping one grant on a test database makes the check
+      # fail", which only a real server can answer. Must not skip: a skipped run here is the same blind
+      # spot the issue is about, so a skip fails the job instead of passing it.
+      - name: Read-only grant census against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_grants_live_pg.py | tee grants_live.out
+          if grep -q "SKIPPED" grants_live.out; then exit 1; fi

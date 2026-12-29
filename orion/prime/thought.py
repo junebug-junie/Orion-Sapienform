@@ -60,6 +60,7 @@ from orion.prime.gate import FRAME_HEADER as TOLD_JUNIPER_HEADER
 from orion.prime.intention import can_take_on
 from orion.prime.pursuits import (HEADER as PURSUITS_HEADER, MOVE_KIND as STOP_PURSUIT, STOP_PROMPT, StopPursuitMoveV1,
                                   summary as stop_summary)
+from orion.pursuit.words import without_unclean_pursuit_words
 from orion.prime.look import HEADER as LOOKED_HEADER, LookMoveV1, summary as look_summary
 from orion.prime.processes import HEADER as PROCESSES_HEADER
 from orion.prime.run_now import NORMAL_WAY, PROMPT as RUN_NOW_PROMPT, RunNowView, frame_lines as run_now_lines
@@ -84,6 +85,7 @@ from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
 from orion.schemas.prime_gate import PrimeGateWordsV1, storable
+from orion.schemas.prime_self import SELF_FRAME_HEAD
 from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
 
 READING_CAP = 600
@@ -678,6 +680,10 @@ class FrameInputs:
     # is off, there is none, or it was held back from this thought. ``picture_offered``: this thought is in the comparison either way.
     picture: Optional[str] = None
     picture_offered: bool = False
+    # Orion's own words (Join 5, step 9d, orion/schemas/prime_self.py), read at the start of the frame. None: its switch is off,
+    # there is no story definition, or it was held back from this thought. ``self_offered``: this thought is in the comparison either way.
+    self_words: Optional[str] = None
+    self_offered: bool = False
     # A curiosity run Prime may ask for now (orion/prime/run_now.py). None: the gate is off and nothing is said about it.
     run_now: Optional[RunNowView] = None
     # The lines of WHAT YOU ASKED A CAMERA (orion/prime/look.py). None: PRIME_LOOK_ENABLED is off or nothing was asked, and nothing is shown.
@@ -799,6 +805,8 @@ def _attention_lines(inputs: FrameInputs) -> list[str]:
         )
     for arc in (t.get("arcs_today") or [])[:8]:
         label = arc.get("subject_label") or arc.get("subject_ref") or "?"
+        if arc.get("kind") == "pursuit":
+            label = without_unclean_pursuit_words(label)
         lines.append(f"- arc_id {arc.get('arc_id')}: {arc.get('kind')} {label!r}, {arc.get('status')}, "
                      f"returned {arc.get('attention_returns', 0)}x, last seen {_age(inputs.now, arc.get('last_seen_at'))}")
     return lines
@@ -930,6 +938,8 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
         if nats is not None:
             scores.append(f"surprise {nats:.2f} nats")
         label = " ".join(str(item.get("label") or "").split()) or f"({item.get('source_kind') or 'no label'})"
+        if item.get("source_kind") == "pursuit_moment":
+            label = without_unclean_pursuit_words(label)
         refs = [str(r) for r in (item.get("related_refs") or []) if r][:NOW_LINE_REFS]
         about = _held_concern_ids(item, state)
         lines.append(f"- [experience:{str(item['event_id']).strip()}] {item.get('organ') or '?'} "
@@ -1043,6 +1053,7 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
         changes.append(f"- explorer thread {inputs.woke_thread} became ready and started this thought "
                        "(see WHAT YOUR PROCESSES ARE DOING -> THREADS FORMING)")
     sections = [
+        *([f"{SELF_FRAME_HEAD}:\n{inputs.self_words}"] if inputs.self_words else []),
         *([f"{LOOKED_HEADER} (one still picture each: what it showed then, not what is there now):\n" + "\n".join(inputs.looked)] if inputs.looked else []),
         "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(changes) or "(nothing)"),
         *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]

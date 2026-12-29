@@ -65,6 +65,7 @@ CURIOSITY_LANE_TABLES = frozenset({
     "curiosity_compaction", "curiosity_finding_register", "curiosity_focus_request", "curiosity_novelty_corpus",
     "curiosity_offer_decisions", "curiosity_offer_plans", "curiosity_run_outcomes", "curiosity_self_questions",
     "curiosity_finding_bet", "self_now_sitting", "self_answer_check",
+    "wonder_thread", "wonder_sitting", "wonder_turn", "wonder_page", "wonder_stand", "wonder_meeting", "wonder_line_state",
     # a run's question for Juniper (Hub curiosity_ask_juniper.py). The table also holds the camera and memory
     # cards, so a bet on orion_scope.vision_naming_answer is refused with it: a plan names the table, not the kind
     # of card. None of the 227 bets on 2026-12-25 read either one.

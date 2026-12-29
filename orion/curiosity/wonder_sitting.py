@@ -816,6 +816,20 @@ class WonderSittings:
             n += 1
         await self._turn(sitting_id, n, prompt, allow_living_it=True)
 
+    async def _end_not_yet(self, sitting_id: str, tid: str, why: str) -> str:
+        """Close a closing sitting with no position saved, in Orion's own words for why."""
+        await self.store.save_sitting(
+            {
+                "sitting_id": sitting_id,
+                "kind": "take_a_stand",
+                "thread_id": tid,
+                "finished_at": self.clock(),
+                "outcome": "not_yet",
+                "outcome_reason": why.strip()[:300],
+            }
+        )
+        return "not_yet"
+
     async def _resolve_voice(self, challenge: Mapping[str, Any]) -> tuple[Optional[str], Optional[dict[str, Any]]]:
         voice_id = challenge.get("voice")
         if not voice_id:
@@ -1154,6 +1168,8 @@ class WonderSittings:
                     await self.store.mark_disputed_shown(disputed)
                 if choices:
                     answers = w.read_meeting(m_reply, len(choices))
+                    if answers is None:  # a no: nothing more is asked in this sitting
+                        return await self._end_not_yet(sitting_id, tid, m_reply)
                     for ch, ans in zip(choices, answers):
                         if ch is None:
                             continue
@@ -1195,7 +1211,7 @@ class WonderSittings:
             move_hint = "let_go" if "let_go" in str(exc) else "change"
             retry_reply = await self._turn(sitting_id, turn_n, w.why_moved_prompt(move_hint))
             turn_n += 1
-            if w.said_not_yet(retry_reply):
+            if w.said_not_yet(retry_reply) or w.said_no(retry_reply):
                 parsed = {"move": "not_yet", "why": retry_reply.strip()}
             else:
                 try:
@@ -1220,17 +1236,7 @@ class WonderSittings:
                         parsed = {"move": "not_yet", "why": "no reason given for moving position"}
 
         if parsed["move"] == "not_yet":
-            await self.store.save_sitting(
-                {
-                    "sitting_id": sitting_id,
-                    "kind": "take_a_stand",
-                    "thread_id": tid,
-                    "finished_at": self.clock(),
-                    "outcome": "not_yet",
-                    "outcome_reason": str(parsed.get("why") or "")[:300],
-                }
-            )
-            return "not_yet"
+            return await self._end_not_yet(sitting_id, tid, str(parsed.get("why") or ""))
 
         if not w.may_save(kind="take_a_stand", what="stand"):
             raise RuntimeError("Rule 4 violation: closing sitting may only save a stand")

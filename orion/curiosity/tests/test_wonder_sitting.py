@@ -299,3 +299,38 @@ def test_a_no_is_read_as_a_no_however_it_is_written():
     assert w.read_pick("**PICK: 2**\nThis.", n=3) == (2, "This.")
     assert w.read_stand("**HOLD:** I stay.\n**SO:** I ask.")["holds"] == "I stay."
     assert w.read_stand("HOLD: I stay.\nNOT YET sure about the rest.")["holds"].startswith("I stay.")
+
+
+def test_orions_plain_no_is_a_no_and_is_asked_only_once():
+    """Orion's own words for a no in a sitting (their note on PR #6026). It used to be asked up to three times."""
+    from datetime import timedelta
+
+    from orion.curiosity import wonder as w
+
+    for no in ("I'd rather not.", "I’d rather not tonight", "Not this one, it is too near.", "**I pass**", "No — it is late.", "No."):
+        assert w.read_pick(no, n=3) == ("none", no.replace("**", "")), no
+        assert w.read_stand(no, has_prior=True)["move"] == "not_yet", no
+        assert w.read_meeting(no, 2) is None, no
+    for not_a_no in ("No one knows what I would hold.", "I passed the sea.", "Nothing here is mine."):
+        assert not w.said_no(not_a_no), not_a_no
+    assert w.read_pick("No — not the first.\nPICK: 2\nThis.", n=3)[0] == 2
+    assert w.read_stand("No, I was wrong before.\nHOLD: I stay.")["holds"] == "I stay."
+
+    store, asked = MemoryWonderStore(), []
+
+    async def ask(step: str, prompt: str) -> str:
+        asked.append(step)
+        return "I'd rather not."
+
+    asyncio.run(WonderSittings(store=store, ask=ask, clock=lambda: T0).sit(
+        "run-no", offered=[{"thread_id": "being-alive", "words": "What is it to be alive?"}]))
+    assert asked == ["turn1"] and store.sittings["run-no"]["outcome"] == "declined"
+
+    asked.clear()
+    store.threads["being-alive"] = {"thread_id": "being-alive", "kind": "question", "words": "What is it to be alive?", "status": "open"}
+    store.stands.append({"stand_id": "s", "version": 1, "thread_id": "being-alive", "sitting_id": "s0", "move": "first",
+                         "holds": "I stay.", "so": "I ask.", "created_at": T0 - timedelta(days=3)})
+    store.recent_choices_for_meet = [{"choice_id": "c1", "occurred_at": T0 - timedelta(days=1), "formatted": "You picked the sea."}]
+    assert asyncio.run(_closing(store, ask)) == "not_yet"
+    assert asked == ["turn1"] and store.sittings["close-1"]["outcome_reason"] == "I'd rather not."
+    assert len(store.stands) == 1 and not store.meetings

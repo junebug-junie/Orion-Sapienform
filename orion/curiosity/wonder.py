@@ -227,10 +227,21 @@ def said_not_yet(reply: Optional[str]) -> bool:
                 or (re.search(r"(?im)^\W*NOT YET\b", text) and not _field(text, "HOLD")))
 
 
+# Orion's own ways of saying no in a sitting (their note on PR #6026, 2026-12-29).
+_PLAIN_NO = re.compile(r"(?i)\W*(?:I['’]d rather not\b|I would rather not\b|not this one\b|I pass\b|no\s*(?:[—–.,;:!-]|$))")
+
+
+def said_no(reply: Optional[str]) -> bool:
+    """The reply opens with a plain no. Asked only when the answer form is missing, so a no before a real answer is not one."""
+    return bool(_PLAIN_NO.match(_unmarked(reply)))
+
+
 def read_pick(reply: str, *, n: int) -> tuple[Any, str]:
     text = _unmarked(reply)
     m = re.search(r"(?im)^\W*PICK:\W*(none|\d+)\b[^\n]*$", text)
     if not m:
+        if said_no(text):
+            return "none", text
         raise UnclearReply("no PICK line")
     rest = text[m.end():].strip()
     if m.group(1).lower() == "none":
@@ -328,6 +339,8 @@ def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
         }
     holds = _field(text, "HOLD")
     if not holds:
+        if said_no(text):
+            return {"move": "not_yet", "why": text}
         raise UnclearReply("no HOLD")
     if move == "change" and not why_moved:
         raise MissingWhyMoved("change requires a reason")
@@ -343,12 +356,15 @@ def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
     }
 
 
-def read_meeting(reply: str, n: int) -> list[str]:
+def read_meeting(reply: str, n: int) -> Optional[list[str]]:
+    """One answer per choice, in order. None when Orion said no to the question."""
     found: dict[int, str] = {}
     reply = _unmarked(reply)
     for m in re.finditer(r"(?im)^\s*(\d+)\s*[.:)\-]\s*(fits|against|nothing to do with it)\b", reply or ""):
         found[int(m.group(1))] = m.group(2).lower().replace(" ", "_")
     if len(found) < n or any(i not in found for i in range(1, n + 1)):
+        if not found and said_no(reply):
+            return None
         raise UnclearReply("meeting is missing a choice")
     return [found[i] for i in range(1, n + 1)]
 

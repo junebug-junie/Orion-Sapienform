@@ -182,67 +182,66 @@ def sanitize_sighting_for_unlock(
     return model, (red_a or red_b)
 
 
+def _row_refs(row: Mapping[str, Any]) -> set[str]:
+    refs = {str(row.get("seed_ref") or "").strip()}
+    refs.update(str(r).strip() for r in (row.get("path_refs") or ()))
+    refs.discard("")
+    return refs
+
+
 def _expandable_ref(ref: str) -> bool:
     return bool(ref) and ":" in ref and not ref.startswith(_NO_EXPAND_PREFIXES)
 
 
-def select_scoped_sightings(
+def next_hop_refs(rows: Iterable[Mapping[str, Any]], seen_refs: set[str]) -> set[str]:
+    """Refs one hop further out. A blind row is never a bridge: what lies only behind it stays unseen."""
+    out: set[str] = set()
+    for row in rows:
+        refs = _row_refs(row)
+        if any(_is_blind_ref(r) for r in refs):
+            continue
+        out.update(r for r in refs if r not in seen_refs and _expandable_ref(r))
+    return out
+
+
+def scope_sightings(
     seed_ref: str,
     sightings: Iterable[Mapping[str, Any]],
     *,
     max_hops: int = 2,
-    max_items: int = MAX_SNAPSHOT_SIGHTINGS,
-) -> list[Mapping[str, Any]]:
-    """Select sightings reachable within ``max_hops`` of ``seed_ref`` over ``path_refs``."""
+) -> tuple[list[tuple[int, Mapping[str, Any]]], int]:
+    """Return ``([(hop, row), ...], blind_rows_met)`` around ``seed_ref``, nearest hop first, then newest.
+
+    Hop 1 names the seed itself. Hop 2 and 3 share a ref with a nearer row, ``table:`` refs included, so they
+    can belong to another episode. Blind rows are left out BEFORE any cap or count: otherwise a gap between the
+    count and the list, or a row with no visible link to the seed, would show that a blind row was there.
+    """
     target = str(seed_ref or "").strip()
     if not target:
-        return []
-    hops = max(1, min(3, int(max_hops)))
-    all_rows = list(sightings)
+        return [], 0
+    remaining = {str(r.get("sighting_id") or ""): r for r in sightings}
+    remaining.pop("", None)
+    frontier = {target}
+    seen_refs = {target}
+    scoped: list[tuple[int, Mapping[str, Any]]] = []
+    blind_met = 0
 
-    frontier: set[str] = {target}
-    seen_refs: set[str] = {target}
-    matched_ids: set[str] = set()
-    matched: list[Mapping[str, Any]] = []
+    def _newest(row: Mapping[str, Any]) -> tuple[str, str]:
+        obs = row.get("observed_at")
+        return (obs.isoformat() if isinstance(obs, datetime) else str(obs or ""), str(row.get("sighting_id")))
 
-    for _ in range(hops):
-        next_frontier: set[str] = set()
-        for row in all_rows:
-            sid = str(row.get("sighting_id") or "")
-            if not sid or sid in matched_ids:
-                continue
-            r_seed = str(row.get("seed_ref") or "").strip()
-            r_path = [str(r).strip() for r in (row.get("path_refs") or ()) if str(r).strip()]
-            row_refs = {r_seed, *r_path}
-            if row_refs & frontier:
-                matched_ids.add(sid)
-                matched.append(row)
-                for r in row_refs:
-                    if r not in seen_refs and _expandable_ref(r):
-                        next_frontier.add(r)
-        seen_refs.update(next_frontier)
-        frontier = next_frontier
+    for hop in range(1, max(1, min(3, int(max_hops))) + 1):
+        hit = [r for r in remaining.values() if _row_refs(r) & frontier]
+        for row in hit:
+            del remaining[str(row["sighting_id"])]
+        visible = [r for r in hit if not any(_is_blind_ref(ref) for ref in _row_refs(r))]
+        blind_met += len(hit) - len(visible)
+        scoped.extend((hop, r) for r in sorted(visible, key=_newest, reverse=True))
+        frontier = next_hop_refs(visible, seen_refs)
+        seen_refs |= frontier
         if not frontier:
             break
-
-    def _sort_key(r: Mapping[str, Any]) -> tuple[int, str, str]:
-        direct = 0 if str(r.get("seed_ref") or "").strip() == target else 1
-        obs = r.get("observed_at")
-        obs_s = obs.isoformat() if isinstance(obs, datetime) else str(obs or "")
-        return (direct, obs_s, str(r.get("sighting_id") or ""))
-
-    # Direct matches first, then newest first within each tier.
-    direct_rows = sorted(
-        [r for r in matched if _sort_key(r)[0] == 0],
-        key=lambda r: (_sort_key(r)[1], _sort_key(r)[2]),
-        reverse=True,
-    )
-    hop_rows = sorted(
-        [r for r in matched if _sort_key(r)[0] != 0],
-        key=lambda r: (_sort_key(r)[1], _sort_key(r)[2]),
-        reverse=True,
-    )
-    return (direct_rows + hop_rows)[: max(1, int(max_items))]
+    return scoped, blind_met
 
 
 _BLANK_TOKENS = frozenset({"(field missing)", "[redacted]", ARM_MARK})
@@ -270,23 +269,27 @@ def build_unlock_snapshot(
     read_back_to: Mapping[str, str | None] | None = None,
     runs_used: Iterable[Mapping[str, Any]] | None = None,
     sighting_scan_truncated: bool = False,
+    seed_scan_truncated: bool = False,
     sighting_scan_limit: int | None = None,
 ) -> EmergenceUnlockSnapshotV1:
     """Build a scoped, sanitized, blind-stripped snapshot for one approved ``emergence_unlock``."""
     ts = now or datetime.now(timezone.utc)
-    selected = select_scoped_sightings(seed_ref, sightings, max_hops=max_hops, max_items=max_items)
+    scoped, dropped_blind = scope_sightings(seed_ref, sightings, max_hops=max_hops)
+    selected = scoped[: max(1, int(max_items))]
     kept: list[EmergenceSanitizedSightingV1] = []
-    dropped_blind = 0
     redacted_sighting_count = 0
 
-    for row in selected:
+    for hop, row in selected:
         model, had_redaction = sanitize_sighting_for_unlock(row)
-        if model is None:
-            dropped_blind += 1
+        if model is None:  # scope_sightings already left blind rows out; same rule, second lock
             continue
+        model.hop = hop
         if had_redaction:
             redacted_sighting_count += 1
         kept.append(model)
+
+    direct_count = sum(1 for m in kept if m.hop == 1)
+    any_scan_cut = bool(sighting_scan_truncated or seed_scan_truncated)
 
     sighting_run_ids = sorted({m.run_id for m in kept if m.run_id})
     runs_list = [dict(r) for r in (runs_used or ())]
@@ -306,10 +309,20 @@ def build_unlock_snapshot(
         warnings.append(
             "Warning: latest projector run status was partial (one or more source reads hit their row cap; see read_back_to)."
         )
-    if sighting_scan_truncated:
-        cap = sighting_scan_limit or 5000
+    if len(scoped) > len(selected):
         warnings.append(
-            f"Warning: neighborhood scan hit the {cap}-row sighting cap (direct seed matches are still included, "
+            f"Warning: {'at least ' if any_scan_cut else ''}{len(scoped)} sighting(s) matched; only the nearest, "
+            f"then newest, {len(selected)} are shown."
+        )
+    cap = sighting_scan_limit or 5000
+    if seed_scan_truncated:
+        warnings.append(
+            f"Warning: more rows name the seed than the {cap}-row sighting cap, so older direct matches are missing "
+            "and multi-hop reach may be incomplete."
+        )
+    elif sighting_scan_truncated:
+        warnings.append(
+            f"Warning: a hop beyond the seed hit the {cap}-row sighting cap (every direct seed match was read, "
             "but multi-hop reach may be incomplete)."
         )
     if window_days is not None or turn_window_days is not None:
@@ -318,7 +331,10 @@ def build_unlock_snapshot(
     seed_disp = seed_ref if len(seed_ref) <= 120 else (seed_ref[:117] + "...")
     if kept:
         body = (
-            f"Scoped unlock around {seed_disp} (max_hops={max_hops}): {len(kept)} sighting(s) returned. "
+            f"Scoped unlock around {seed_disp} (max_hops={max_hops}): {len(kept)} sighting(s) returned: "
+            f"{direct_count} direct (name the seed) / {len(kept) - direct_count} further out within {max_hops} hop(s). "
+            "Further-out ones only share a ref with a nearer one, such as a table both read, and can belong to another "
+            "episode. "
             "The door cannot tell you whether a specific seed had sightings withheld under the blind registry. "
             "Each sighting is a structural measurement over a bounded rolling window, not a fact about sentience."
         )
@@ -339,6 +355,8 @@ def build_unlock_snapshot(
         seed_ref=seed_ref,
         max_hops=max(1, min(3, int(max_hops))),
         matched_sightings=kept,
+        direct_count=direct_count,
+        matched_before_cap=len(scoped),
         dropped_blind_count=dropped_blind,
         redacted_sighting_count=redacted_sighting_count,
         projector_run_id=projector_run_id,
@@ -348,7 +366,8 @@ def build_unlock_snapshot(
         read_back_to=dict(read_back_to or {}),
         sighting_run_ids=sighting_run_ids,
         runs_used=runs_list,
-        sighting_scan_truncated=bool(sighting_scan_truncated),
+        sighting_scan_truncated=any_scan_cut,
+        seed_scan_truncated=bool(seed_scan_truncated),
         sighting_scan_limit=sighting_scan_limit,
         generated_at=ts,
         note=note,

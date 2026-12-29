@@ -221,7 +221,9 @@ def run(
         for s in sightings:
             ver = s.get("epistemic_verified")
             ver_s = "verified" if ver is True else ("unverified" if ver is False else "unknown")
-            lines.append(f"- [{s['invariant']} | {s['domain_kind']} | {ver_s}] {s['seed_ref']}")
+            hop = s.get("hop")
+            hop_s = "direct" if hop == 1 else (f"hop {hop}, maybe another episode" if hop else "hop unknown")
+            lines.append(f"- [{s['invariant']} | {s['domain_kind']} | {ver_s} | {hop_s}] {s['seed_ref']}")
             lines.append(f"    scaffolding: {s['scaffolding_account']}")
             lines.append(f"    surplus:     {s['surplus_summary']}")
         return f"emergence-read-{uid}", lines, data

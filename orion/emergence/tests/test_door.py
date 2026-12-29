@@ -168,7 +168,10 @@ def test_build_unlock_snapshot_respects_max_hops_and_drops_blind() -> None:
     assert [s.sighting_id for s in snap2.matched_sightings] == ["ems_direct_0001", "ems_hop2_0002"]
 
     snap3 = build_unlock_snapshot("turn:t1", sightings, max_hops=3)
-    assert [s.sighting_id for s in snap3.matched_sightings] == ["ems_direct_0001", "ems_hop3_0003", "ems_hop2_0002"]
+    assert [s.sighting_id for s in snap3.matched_sightings] == ["ems_direct_0001", "ems_hop2_0002", "ems_hop3_0003"]
+    assert [s.hop for s in snap3.matched_sightings] == [1, 2, 3]
+    assert (snap3.direct_count, snap3.matched_before_cap) == (1, 3)
+    assert "3 sighting(s) returned: 1 direct (name the seed) / 2 further out within 3 hop(s)" in snap3.note
 
     empty = build_unlock_snapshot("turn:quiet", sightings, max_hops=2)
     assert empty.matched_sightings == []
@@ -250,6 +253,56 @@ def test_build_unlock_snapshot_respects_max_hops_and_drops_blind() -> None:
     assert blanked_snap.sighting_run_ids == ["emg_run_ok"]
     assert "all 1 returned sighting(s) are blanked" in blanked_snap.note
     assert "status=partial" not in blanked_snap.note
+
+
+def _row(sid: str, seed: str, *refs: str, at: str = "2026-12-28T00:00:00Z") -> dict[str, object]:
+    return {
+        "sighting_id": sid,
+        "invariant": "unprompted_drilldown",
+        "seed_ref": seed,
+        "path_refs": [seed, *refs],
+        "observed_at": at,
+        "scaffolding_account": "designed envelope",
+        "surplus_summary": "read",
+    }
+
+
+def test_item_cap_is_told_and_keeps_the_nearest_first() -> None:
+    rows = [_row(f"ems_near_{i:02d}", "turn:t1", "table:x") for i in range(20)]
+    # Newer than every direct match, but another episode: it must not push a direct one out.
+    rows += [_row(f"ems_far_{i:02d}", f"turn:o{i}", "table:x", at="2026-12-29T00:00:00Z") for i in range(10)]
+    snap = build_unlock_snapshot("turn:t1", rows, max_hops=2)
+    assert len(snap.matched_sightings) == 25
+    assert (snap.direct_count, snap.matched_before_cap) == (20, 30)
+    assert "20 direct (name the seed) / 5 further out" in snap.note
+    assert "Warning: 30 sighting(s) matched; only the nearest, then newest, 25 are shown." in snap.note
+
+    whole = build_unlock_snapshot("turn:t1", rows[:20], max_hops=2)
+    assert whole.matched_before_cap == 20 and "are shown" not in whole.note
+
+
+def test_blind_rows_never_show_through_a_count_or_a_bridge() -> None:
+    blind = [_row(f"ems_blind_{i:02d}", "turn:t1", "curiosity_replica_plan:p", "want:hidden") for i in range(6)]
+    seen = [_row(f"ems_seen_{i:02d}", "turn:t1") for i in range(24)]
+    behind_blind = [_row("ems_behind", "want:hidden")]
+    with_blind = build_unlock_snapshot("turn:t1", blind + seen + behind_blind, max_hops=3)
+    without = build_unlock_snapshot("turn:t1", seen, max_hops=3)
+    # What Orion reads is the same whether or not blind rows were there.
+    assert with_blind.dropped_blind_count == 6
+    assert with_blind.note == without.note
+    assert with_blind.matched_before_cap == without.matched_before_cap == 24
+    assert [s.sighting_id for s in with_blind.matched_sightings] == [s.sighting_id for s in without.matched_sightings]
+
+
+def test_a_cut_of_the_direct_matches_is_not_called_complete() -> None:
+    rows = [_row("ems_near_00", "turn:t1")]
+    seed_cut = build_unlock_snapshot("turn:t1", rows, seed_scan_truncated=True, sighting_scan_limit=7)
+    assert seed_cut.seed_scan_truncated is True and seed_cut.sighting_scan_truncated is True
+    assert "older direct matches are missing" in seed_cut.note
+    assert "every direct seed match was read" not in seed_cut.note
+    far_cut = build_unlock_snapshot("turn:t1", rows, sighting_scan_truncated=True, sighting_scan_limit=7)
+    assert far_cut.seed_scan_truncated is False
+    assert "every direct seed match was read" in far_cut.note
 
 
 def test_sanitize_empty_vs_redacted_text() -> None:

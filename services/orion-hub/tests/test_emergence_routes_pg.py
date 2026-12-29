@@ -15,8 +15,8 @@ REAL route guards (_from_docker, live_turns.opened, turn_origin, _her_page_only,
      revoked unlocks with 410 and zero snapshot data.
   6. Closed unlocks, declined knocks, and declined invitations appear in GET /api/orion/emergence/unlocks
      with closed_reason/status only (zero counts, zero prose).
-  7. Beyond-cap older seed test: when a matching seed_ref is older than SIGHTING_SCAN_LIMIT, the
-     seeded query still returns it AND flags sighting_scan_truncated=True with warning intact.
+  7. The unlock reads hop by hop: a small cap and a larger table cut nothing, and a hop that is itself over the
+     cap says so, telling a cut of the direct matches from a cut further out.
 
 Skipped without ORION_TEST_PG_URI (a throwaway database). CI runs it in
 .github/workflows/orion-hub-energy-pg.yml (must not skip).
@@ -156,7 +156,15 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
                     " '{\"query_count\": 2, \"holdback_flag\": true}'::jsonb, $2, $2), "
                     "('ems_pg_blind', 'emg_pg_run_partial', 'topology_divergence', 'cognitive', 'turn:pg1', "
                     " ARRAY['chat','replicant'], ARRAY['turn:pg1','curiosity_replica_plan:hidden'], $2, "
-                    " 'none', 'blind link', NULL, '{}'::jsonb, $2, $2)",
+                    " 'none', 'blind link', NULL, '{}'::jsonb, $2, $2), "
+                    # Another episode that read the same table as turn:pg1: hop 2, not turn:pg1's own.
+                    "('ems_pg_neighbour', 'emg_pg_run_ok', 'unprompted_drilldown', 'cognitive', 'turn:pg_other', "
+                    " ARRAY['chat','roam'], ARRAY['turn:pg_other','table:body_roam_decision'], $2, "
+                    " 'designed envelope', 'other episode, same table', true, '{}'::jsonb, $2, $2), "
+                    "('ems_pg_old_n1', 'emg_pg_run_ok', 'diachronic_reach', 'cognitive', 'want:pg_old_want', "
+                    " ARRAY['want'], ARRAY['want:pg_old_want'], $2, 'none', 'n1', NULL, '{}'::jsonb, $2, $2), "
+                    "('ems_pg_old_n2', 'emg_pg_run_ok', 'topology_divergence', 'cognitive', 'want:pg_old_want', "
+                    " ARRAY['want'], ARRAY['want:pg_old_want'], $1, 'none', 'n2', NULL, '{}'::jsonb, $1, $1)",
                     older,
                     now,
                 )
@@ -203,7 +211,7 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
                 a = await juniper_client.post(f"/api/asks/{ask_id}/emergence-approve", headers=headers, json={})
                 assert a.status_code == 200
                 assert a.json()["unlock_id"] == unlock_id
-                assert a.json()["sighting_count"] == 1
+                assert a.json()["sighting_count"] == 2
                 assert a.json()["dropped_blind_count"] == 1
                 assert a.json()["sighting_scan_truncated"] is False
 
@@ -229,7 +237,13 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
                     assert snap["sighting_run_ids"] == ["emg_pg_run_ok"]
                     assert [ru["run_id"] for ru in snap["runs_used"]] == ["emg_pg_run_ok"]
                     assert "status=partial" not in snap["note"]
-                    assert len(snap["matched_sightings"]) == 1
+                    # The unlock is a neighbourhood, and says which part is this episode.
+                    assert [(s["sighting_id"], s["hop"]) for s in snap["matched_sightings"]] == [
+                        ("ems_pg_good", 1),
+                        ("ems_pg_neighbour", 2),
+                    ]
+                    assert (snap["direct_count"], snap["matched_before_cap"]) == (1, 2)
+                    assert "1 direct (name the seed) / 1 further out within 2 hop(s)" in snap["note"]
                     assert "control arm" not in snap["matched_sightings"][0]["scaffolding_account"].lower()
                     assert "curiosity_replica_plan" not in json.dumps(snap)
 
@@ -319,35 +333,42 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
                     assert closed_i_by_id[inv_id]["status"] == "declined"
                     assert "private invitation prose" not in json.dumps(closed_i_by_id[inv_id])
 
-                    # 7. Beyond-cap older seed test: SIGHTING_SCAN_LIMIT=1 with 2 newer rows + 1 older matching row.
-                    #    Seeded query MUST still find turn:pg_old_seed, flag scan_truncated=True, and report
-                    #    runs_used=[emg_pg_run_ok (status='ok')] without falsely stamping it 'partial'.
-                    monkeypatch.setattr(emergence_routes, "SIGHTING_SCAN_LIMIT", 1)
-                    k_old = await orion_client.post(
-                        "/api/orion/emergence/ask",
-                        json={
-                            "turn_id": "turn-pg-self",
-                            "seed_ref": "turn:pg_old_seed",
-                            "because": "test beyond-cap older seed",
-                        },
-                    )
-                    uid_old = k_old.json()["unlock_id"]
-                    a_old = await juniper_client.post(
-                        f"/api/asks/{k_old.json()['ask_id']}/emergence-approve", headers=headers, json={}
-                    )
-                    assert a_old.status_code == 200
-                    assert a_old.json()["sighting_count"] == 1
-                    assert a_old.json()["sighting_scan_truncated"] is True
+                    # 7. Each hop is read by ref, so the table's size cannot cut the reach; only one hop's own size can.
+                    async def _unlock_with_cap(seed: str, cap: int) -> dict[str, Any]:
+                        monkeypatch.setattr(emergence_routes, "SIGHTING_SCAN_LIMIT", cap)
+                        k_cap = await orion_client.post(
+                            "/api/orion/emergence/ask",
+                            json={"turn_id": "turn-pg-self", "seed_ref": seed, "because": f"cap {cap}"},
+                        )
+                        a_cap = await juniper_client.post(
+                            f"/api/asks/{k_cap.json()['ask_id']}/emergence-approve", headers=headers, json={}
+                        )
+                        assert a_cap.status_code == 200
+                        r_cap = await orion_client.get(
+                            f"/api/orion/emergence/unlocks/{k_cap.json()['unlock_id']}?turn_id=turn-pg-self"
+                        )
+                        assert r_cap.status_code == 200
+                        return r_cap.json()["unlock"]["sanitized_snapshot"]
 
-                    r_old = await orion_client.get(f"/api/orion/emergence/unlocks/{uid_old}?turn_id=turn-pg-self")
-                    assert r_old.status_code == 200
-                    snap_old = r_old.json()["unlock"]["sanitized_snapshot"]
-                    assert [s["sighting_id"] for s in snap_old["matched_sightings"]] == ["ems_pg_old_seed"]
-                    assert snap_old["sighting_scan_truncated"] is True
-                    assert "1-row sighting cap" in snap_old["note"]
-                    assert snap_old["sighting_run_ids"] == ["emg_pg_run_ok"]
-                    assert len(snap_old["runs_used"]) == 1 and snap_old["runs_used"][0]["status"] == "ok"
-                    assert "status=partial" not in snap_old["note"]
+                    # 6 rows stored, cap 2, oldest seed: nothing is cut, at either hop.
+                    whole = await _unlock_with_cap("turn:pg_old_seed", 2)
+                    assert [s["sighting_id"] for s in whole["matched_sightings"]] == [
+                        "ems_pg_old_seed", "ems_pg_old_n1", "ems_pg_old_n2",
+                    ]
+                    assert whole["sighting_scan_truncated"] is False and "sighting cap" not in whole["note"]
+                    assert [ru["run_id"] for ru in whole["runs_used"]] == ["emg_pg_run_ok"]
+                    assert "status=partial" not in whole["note"]
+
+                    # Cap 1: the second hop is cut, the direct match is not.
+                    far_cut = await _unlock_with_cap("turn:pg_old_seed", 1)
+                    assert [s["hop"] for s in far_cut["matched_sightings"]] == [1, 2]
+                    assert far_cut["sighting_scan_truncated"] is True and far_cut["seed_scan_truncated"] is False
+                    assert "every direct seed match was read" in far_cut["note"]
+
+                    # Cap 1 on a seed with two direct rows: the direct matches themselves are cut, and it says so.
+                    seed_cut = await _unlock_with_cap("want:pg_old_want", 1)
+                    assert seed_cut["seed_scan_truncated"] is True
+                    assert "older direct matches are missing" in seed_cut["note"]
         finally:
             await pool.close()
     finally:

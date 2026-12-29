@@ -18,6 +18,7 @@ All DB calls are awaited on ``app.state.memory_pg_pool`` (never blocks the event
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -29,10 +30,12 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.emergence.door import (
+    MAX_SNAPSHOT_SIGHTINGS,
     build_unlock_snapshot,
     contains_blind_experiment_mention,
+    next_hop_refs,
     sanitize_sighting_for_unlock,
-    select_scoped_sightings,
+    scope_sightings,
 )
 from orion.schemas.emergence import (
     EMERGENCE_UNLOCK_ASK_KIND,
@@ -56,6 +59,7 @@ router = APIRouter(tags=["emergence"])
 UnlockId = Path(pattern=UNLOCK_ID_RE.pattern + "$")
 InvitationId = Path(pattern=INVITATION_ID_RE.pattern + "$")
 DEFAULT_ASK_TTL_DAYS = 7
+#: The most sightings one hop of an unlock may read. Each hop reads one more, so a cut is always seen.
 SIGHTING_SCAN_LIMIT = 5000
 
 
@@ -124,6 +128,36 @@ def _json_obj(raw: Any) -> dict[str, Any]:
         except ValueError:
             pass
     return {}
+
+
+async def _read_scoped_rows(conn: Any, seed_ref: str, max_hops: int) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Read only the sightings reachable from the seed: ``(rows, seed_hop_cut, any_hop_cut)``."""
+    rows: list[dict[str, Any]] = []
+    frontier = {seed_ref}
+    seen_refs = {seed_ref}
+    seed_cut = any_cut = False
+    for hop in range(1, max_hops + 1):
+        found = await conn.fetch(
+            "SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
+            "       observed_at, scaffolding_account, surplus_summary, epistemic_verified, metrics "
+            "FROM emergence_sighting "
+            "WHERE (seed_ref = ANY($1::text[]) OR path_refs && $1::text[]) "
+            "  AND NOT (sighting_id = ANY($2::text[])) "
+            "ORDER BY last_seen_at DESC, sighting_id LIMIT $3",
+            sorted(frontier),
+            [r["sighting_id"] for r in rows],
+            SIGHTING_SCAN_LIMIT + 1,
+        )
+        if len(found) > SIGHTING_SCAN_LIMIT:
+            any_cut = True
+            seed_cut = seed_cut or hop == 1
+        new = [dict(r) for r in found[:SIGHTING_SCAN_LIMIT]]
+        rows.extend(new)
+        frontier = await asyncio.to_thread(next_hop_refs, new, seen_refs)
+        seen_refs |= frontier
+        if not frontier:
+            break
+    return rows, seed_cut, any_cut
 
 
 async def _expire_stale_rows(conn: Any, now: datetime) -> None:
@@ -537,45 +571,16 @@ async def juniper_approve_unlock(
                 if not UNLOCK_ID_RE.fullmatch(unlock_id):
                     unlock_id = new_unlock_id()
 
-                # 1. Seeded direct query (uses idx_emergence_sighting_seed) so a direct match on seed_ref
-                #    never falls off the newest-N neighborhood scan cap as the table grows.
-                seed_rows = await conn.fetch(
-                    "SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
-                    "       observed_at, scaffolding_account, surplus_summary, epistemic_verified, metrics "
-                    "FROM emergence_sighting "
-                    "WHERE seed_ref = $1 OR $1 = ANY(path_refs) "
-                    "ORDER BY last_seen_at DESC LIMIT $2",
-                    seed_ref,
-                    SIGHTING_SCAN_LIMIT,
-                )
-                # 2. Bounded recent neighborhood scan (+1 sentinel row) for multi-hop expansion.
-                recent_rows = await conn.fetch(
-                    "SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
-                    "       observed_at, scaffolding_account, surplus_summary, epistemic_verified, metrics "
-                    "FROM emergence_sighting "
-                    "ORDER BY last_seen_at DESC LIMIT $1",
-                    SIGHTING_SCAN_LIMIT + 1,
-                )
-                scan_truncated = len(recent_rows) > SIGHTING_SCAN_LIMIT
-                if scan_truncated:
-                    recent_rows = recent_rows[:SIGHTING_SCAN_LIMIT]
+                # 1. Read hop by hop from the seed, so the table's growth never cuts the reach.
+                rows, seed_truncated, scan_truncated = await _read_scoped_rows(conn, seed_ref, max_hops)
 
-                merged_by_id: dict[str, dict[str, Any]] = {}
-                for r in seed_rows:
-                    d = dict(r)
-                    merged_by_id[str(d["sighting_id"])] = d
-                for r in recent_rows:
-                    d = dict(r)
-                    merged_by_id.setdefault(str(d["sighting_id"]), d)
-                merged_rows = list(merged_by_id.values())
-
-                # 3. Resolve provenance for the exact run_id(s) that produced the SANITIZED matched sightings
+                # 2. Resolve provenance for the exact run_id(s) that produced the matched sightings
                 #    (never including dropped blind rows, so a dropped row's run_id cannot leak).
-                preselected = select_scoped_sightings(seed_ref, merged_rows, max_hops=max_hops)
+                scoped, _ = await asyncio.to_thread(scope_sightings, seed_ref, rows, max_hops=max_hops)
                 used_run_ids = sorted(
                     {
                         m.run_id
-                        for r in preselected
+                        for _, r in scoped[:MAX_SNAPSHOT_SIGHTINGS]
                         if (m := sanitize_sighting_for_unlock(r)[0]) is not None and m.run_id
                     }
                 )
@@ -603,9 +608,10 @@ async def juniper_approve_unlock(
                     for r in runs_used_rows
                 ]
 
-                snapshot = build_unlock_snapshot(
+                snapshot = await asyncio.to_thread(
+                    build_unlock_snapshot,
                     seed_ref,
-                    merged_rows,
+                    rows,
                     max_hops=max_hops,
                     now=now,
                     projector_run_id=primary_run["run_id"] if primary_run is not None else None,
@@ -615,6 +621,7 @@ async def juniper_approve_unlock(
                     read_back_to=_json_obj(primary_run["read_back_to"]) if primary_run is not None else {},
                     runs_used=runs_used,
                     sighting_scan_truncated=scan_truncated,
+                    seed_scan_truncated=seed_truncated,
                     sighting_scan_limit=SIGHTING_SCAN_LIMIT,
                 )
                 snapshot_dict = snapshot.model_dump(mode="json")

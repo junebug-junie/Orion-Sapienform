@@ -69,6 +69,7 @@ def test_emergence_list_and_read_and_decline() -> None:
                         "matched_sightings": [
                             {
                                 "invariant": "unprompted_drilldown",
+                                "hop": 2,
                                 "domain_kind": "cognitive",
                                 "epistemic_verified": False,
                                 "seed_ref": "turn:77b632d8",
@@ -90,6 +91,7 @@ def test_emergence_list_and_read_and_decline() -> None:
 
     _, read_lines, _ = emergence.run(["read", "eun_abcdef123456"], call=_call, environ=env)
     assert any("unverified" in ln and "unprompted_drilldown" in ln for ln in read_lines)
+    assert any("hop 2, maybe another episode" in ln for ln in read_lines)
     assert any("scaffolding:" in ln for ln in read_lines)
 
     _, dec_lines, _ = emergence.run(["decline", "eiv_112233445566"], call=_call, environ=env)

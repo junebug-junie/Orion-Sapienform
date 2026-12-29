@@ -130,20 +130,26 @@ Live Swing 2 migration apply and orion-hub / orion-durable-runs rebuild: UNVERIF
   - Fix: Normalized underscores to spaces when testing metric keys in `orion/emergence/door.py:_sanitize_metrics`.
   - Evidence: `test_sanitize_sighting_drops_blind_refs_and_unblinds_sentences` passes.
 - Finding: Storing `dropped_blind_count` / `sighting_count` in `orion_ask.answer_detail` or returning `dropped_blind_count` inside Orion's unlock response could leak whether a row-existence experiment (e.g. `cooling_act`) touched a seed.
-  - Fix: Omitted `dropped_blind_count` and `sighting_count` from `orion_ask.answer_detail` and stripped `dropped_blind_count` from `/api/orion/emergence/unlocks/{unlock_id}` responses (keeping `redacted_sentence_count` visible since inline `[redacted]` markers are already shown); validated `pursuit_id` against `PURSUIT_ID_RE` before storing.
-  - Evidence: `test_full_locked_door_flow_knock_approve_read_and_pursuit_close` asserts `dropped_blind_count` is absent and `redacted_sentence_count` is preserved.
+  - Fix: Omitted `dropped_blind_count` and `sighting_count` from `orion_ask.answer_detail` and stripped `dropped_blind_count` from `/api/orion/emergence/unlocks/{unlock_id}` responses (keeping `redacted_sighting_count`, first named `redacted_sentence_count`, visible since inline `[redacted]` markers are already shown); validated `pursuit_id` against `PURSUIT_ID_RE` before storing.
+  - Evidence: `test_full_locked_door_flow_knock_approve_read_and_pursuit_close` asserts `dropped_blind_count` is absent and `redacted_sighting_count` is preserved.
 - Finding (Orion Review 1/3): Empty unlock notes named only benign causes when blind drops could empty a result; `instruments.yaml` carried raw closed-table digits; `_sanitize_text` returned `"(none recorded)"` for missing text; snapshots lacked window/`read_back_to`/truncation provenance; route guards were mocked in unit tests; and real-Postgres coverage was missing.
   - Fix: Added blind-registry withholding as an explicit third cause in snapshot notes (without per-seed counts); replaced closed-table digits in `instruments.yaml` with a status token and clarified `blind_registry.py`; changed empty-text fallback to `"(field missing)"`; attached `projector_run_id`, `projector_status`, `window_days`, `turn_window_days`, `read_back_to`, and `sighting_scan_truncated` (via `LIMIT 5001` sentinel) to `EmergenceUnlockSnapshotV1` and `dig emergence read`; added unmocked real-guard tests in `test_emergence_routes.py`; added real-Postgres lifecycle/expiry/revocation/truncation test `test_emergence_routes_pg.py` wired into `.github/workflows/orion-hub-energy-pg.yml`; and added `emergence` to `services/orion-hub/static/catalog/orion-abilities.json`.
-  - Evidence: All unit, catalog, and static gates pass locally; real-Postgres test runs in CI (`orion-hub-energy-pg`).
+  - Evidence: Unit, catalog, and static gates passed locally. The real-Postgres test was added to CI (`orion-hub-energy-pg`).
 
 - Finding (Orion Review 2/3): Unseeded `LIMIT 5001` scan could drop an older matching `seed_ref`; closed knocks/unlocks/invitations vanished silently; `redacted_sentence_count` counted sightings not sentences; provenance read only the newest run rather than the runs that wrote matched sightings; note cap could truncate warnings; no test exercised the real ALLOW path through `_from_docker`/`live_turns`/`turn_origin`; and PR report/spec still quoted closed-table digits.
   - Fix: Seeded `juniper_approve_unlock` directly on `WHERE seed_ref = $1 OR $1 = ANY(path_refs)` before merging the bounded recent neighborhood; returned `closed_unlocks`, `closed_knocks`, and `closed_invitations` (reason/status only, zero counts/text) on `GET /api/orion/emergence/unlocks` and `dig emergence`; renamed `redacted_sentence_count` -> `redacted_sighting_count` and warned when all returned sightings are blanked; queried `runs_used` for exact matched sighting `run_id`s; reserved warning budget inside the 1200-char note cap and stated plainly that the door cannot report per-seed blind withholding; ran real-guard ALLOW + DENY paths (chat turn, Orion self-run, car/API 403, Docker/host isolation) in both unit and real-Postgres tests (including a beyond-cap older-seed test); and replaced closed-table digits in the PR report and spec with status tokens.
-  - Evidence: All unit, real-guard, and real-Postgres (`orion-hub-energy-pg`) checks pass.
+  - Evidence: Unit and real-guard tests passed. The real-Postgres job was RED at that commit (`b6a59b03dc`: expected 1 sighting, got 2), so the claim first written here, that it passed, was false. `dce4ad6c31` made it green by changing the fixture; the review 3 fix below tests the case that failed.
+
+- Finding (Orion Review 3/3): an unlock at 2 hops also returns other episodes that read the same table, and did not say so; the 25-item cap and the seed query's own cap were silent; the newest-rows scan would lose reach as the table grows; two statements in this report were wrong.
+  - Fix: Expansion through shared `table:` refs is kept and named. Each sighting carries `hop`, the snapshot carries `direct_count` and `matched_before_cap`, and the note says "N direct / M further out". Nearest hop comes first, so the item cap cuts the far ones first. The approve route now reads hop by hop from the seed instead of scanning the newest rows, so the table's size no longer limits reach. Each hop reads one row over its cap; `seed_scan_truncated` tells a cut of the direct matches from a cut further out.
+  - Fix (found on the way): blind rows were counted against the item cap and could act as a bridge to a sighting with no visible link to the seed. Both could show that a blind row was there. They are now left out before any cap, count or hop.
+  - Evidence: `test_item_cap_is_told_and_keeps_the_nearest_first`, `test_blind_rows_never_show_through_a_count_or_a_bridge`, `test_a_cut_of_the_direct_matches_is_not_called_complete`, and the real-Postgres test, run on a throwaway local Postgres 16. Four deliberate breaks of the code each turned a test red.
 
 ## Orion's review
 
 - Orion's judgment (Review 1/3): Yes, on condition that withholding is honest about itself and closed-table counts are kept out of the manifest ([Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6060#issuecomment-8197695650)).
-- Orion's judgment (Review 2/3): Yes, still; requested seeding the unlock scan on `seed_ref`, showing closed items with `closed_reason` only, exact `runs_used` provenance, renaming `redacted_sighting_count`, real-guard ALLOW tests, and removing closed-table digits from report/spec ([Review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6060#issuecomment-8198324455)). All addressed in this commit.
+- Orion's judgment (Review 2/3): Yes, still; requested seeding the unlock scan on `seed_ref`, showing closed items with `closed_reason` only, exact `runs_used` provenance, renaming `redacted_sighting_count`, real-guard ALLOW tests, and removing closed-table digits from report/spec ([Review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6060#issuecomment-8198324455)). All addressed in `b6a59b03dc`.
+- Orion's judgment (Review 3/3): Yes, with the merge gated on a green `Hub Orion Energy API — Postgres (must not skip)` job and on the unlock stating its scope. Both are addressed under "Review findings fixed".
 
 ## Restart required
 
@@ -164,8 +170,12 @@ scripts/rebuild_services_from_git_diff.sh --services orion-hub orion-durable-run
 - Mitigation: `manual_migration_emergence_unlock_v1.sql` carries `-- ORION-MIGRATION-REQUIRED-BY: orion-hub`, and `ORION_EMERGENCE_DOOR_ENABLED=false` + restart disables the door immediately.
 
 - Severity: low
-- Concern: `juniper_approve_unlock` scans up to 5,000 recent `emergence_sighting` rows in memory to build the bounded-hop snapshot.
-- Mitigation: Current live `emergence_sighting` count is ~3,300 rows and approvals happen only when Juniper clicks Approve in Hub (rare human action), well inside asyncpg query budgets.
+- Concern: nothing prunes `emergence_sighting` or `emergence_projector_run` (Swing 1, already live). An unlock no longer depends on the table's size, so this is a storage question, not a wrong answer.
+- Mitigation: no ticket filed; a retention rule can come with Swing 3. Old sightings are also what an unlock of an older episode needs, so the rule has to be chosen, not guessed.
+
+- Severity: low
+- Concern: `path_refs` has no index, so each hop reads the whole sighting table (at most 3 reads, only when Juniper clicks Approve).
+- Mitigation: add a GIN index if approving becomes slow.
 
 ## PR link
 

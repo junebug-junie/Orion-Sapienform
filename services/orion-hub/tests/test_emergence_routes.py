@@ -180,12 +180,12 @@ class _FakeConn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         low = " ".join(sql.lower().split())
-        if "from emergence_sighting where seed_ref = $1" in low:
-            target, lim = args[0], int(args[1])
+        if "from emergence_sighting where (seed_ref = any($1" in low:
+            frontier, have, lim = set(args[0]), set(args[1]), int(args[2])
             rows = [
                 r
                 for r in self.s["sightings"]
-                if r["seed_ref"] == target or target in (r.get("path_refs") or ())
+                if ({r["seed_ref"], *(r.get("path_refs") or ())} & frontier) and r["sighting_id"] not in have
             ]
             return rows[:lim]
         if "from emergence_sighting" in low:

@@ -139,6 +139,8 @@ class EmergenceSanitizedSightingV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sighting_id: str = Field(min_length=4, max_length=64)
+    #: 1 = names the seed itself; 2-3 = shares a ref with a nearer sighting, so it can be another episode.
+    hop: int | None = Field(default=None, ge=1, le=3)
     run_id: str | None = Field(default=None, max_length=80)
     invariant: EmergenceInvariantKind
     domain_kind: EmergenceDomainKind = "cognitive"
@@ -161,6 +163,10 @@ class EmergenceUnlockSnapshotV1(BaseModel):
     seed_ref: str = Field(min_length=1, max_length=256)
     max_hops: int = Field(default=2, ge=1, le=3)
     matched_sightings: list[EmergenceSanitizedSightingV1] = Field(default_factory=list)
+    #: How many returned sightings name the seed itself.
+    direct_count: int = Field(default=0, ge=0)
+    #: Non-blind matches before the item cap. Blind rows are never in it, so it cannot reveal one.
+    matched_before_cap: int = Field(default=0, ge=0)
     dropped_blind_count: int = Field(default=0, ge=0)
     redacted_sighting_count: int = Field(default=0, ge=0)
     projector_run_id: str | None = Field(default=None, max_length=80)
@@ -170,7 +176,9 @@ class EmergenceUnlockSnapshotV1(BaseModel):
     read_back_to: dict[str, str | None] = Field(default_factory=dict)
     sighting_run_ids: list[str] = Field(default_factory=list)
     runs_used: list[dict[str, Any]] = Field(default_factory=list)
+    #: Any hop's read hit sighting_scan_limit; seed_scan_truncated = the direct matches themselves were cut.
     sighting_scan_truncated: bool = False
+    seed_scan_truncated: bool = False
     sighting_scan_limit: int | None = Field(default=None, ge=1)
     generated_at: datetime | None = None
     note: str = Field(default="", max_length=1200)

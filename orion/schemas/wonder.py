@@ -43,6 +43,7 @@ class WonderBindingV1(BaseModel):
     when: str = ""
     holding: str = ""
     allow_living_it: bool = False
+    page_turn: bool = False  # this turn asks for the page: only its last message is the answer
 
     @property
     def trace_pointer(self) -> str:

@@ -33,6 +33,7 @@ from orion.schemas.harness_finalize import ContextExecPermissionV1, HarnessRunRe
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
 from orion.schemas.wonder import WONDER_NOT_IDLE, WonderBindingV1
+from orion.harness.cut_short import is_cut_short_reply
 from orion.wonder.hands import scrub
 from scripts.curiosity_ask_juniper import confirm_wonder_answers, release_wonder_answers, take_wonder_answers
 from scripts.harness_governor_client import HarnessGovernorClient
@@ -250,6 +251,7 @@ async def run_wonder_grounded_turn(
         when=now.astimezone(DENVER).strftime("%Y-%m-%d %H:%M %Z"),
         holding=holding,
         allow_living_it=allow_living_it,
+        page_turn=prompt == w.turn3_prompt(),
     )
     thought = ThoughtEventV1(
         event_id=f"wonder:{sitting_id}:{turn_n}",
@@ -295,6 +297,8 @@ async def run_wonder_grounded_turn(
     text = str(run.final_text or "").strip()
     if not text:
         raise RuntimeError(f"wonder_turn_empty:{run.grounding_status or run.compliance_verdict}")
+    if is_cut_short_reply(text, run.grounding_status):  # the harness's own words for a turn that stopped, never Orion's
+        raise RuntimeError(f"wonder_turn_cut_short:{run.grounding_status}")
     return text, run.fcc_served_model
 
 

@@ -1483,7 +1483,7 @@ async def run_fcc_turn(
         drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only, wonder_binding=wonder_binding,
     ):
         if words is not None:
-            frame = words.take(frame)
+            frame = words.take(frame, resumed=True)
         if session_plan is not None and frame.get("type") in ("final", "error"):
             frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
         yield frame
@@ -1491,13 +1491,16 @@ async def run_fcc_turn(
 
 class _WonderWords:
     """All Orion wrote in one wonder turn. The CLI's answer is only the last message, so a pick or a thought written before
-    reaching for a hand was lost. The page (an opening's third turn) is the last message alone."""
+    reaching for a hand was lost. The page is the last message alone."""
 
     def __init__(self, binding: Mapping[str, Any]) -> None:
         self.said: List[str] = []
-        self.last_only = binding.get("kind") != "take_a_stand" and binding.get("turn_n") == 3
+        self.last_only = bool(binding.get("page_turn"))
 
-    def take(self, frame: Dict[str, object]) -> Dict[str, object]:
+    def take(self, frame: Dict[str, object], *, resumed: bool = False) -> Dict[str, object]:
+        """``resumed``: no resume is left, so an answer that still ends on a text call is given without the call."""
+        from orion.curiosity.wonder import MESSAGE_BREAK
+
         if frame.get("type") == "step":
             raw = (frame.get("step") or {}).get("raw") or {}  # type: ignore[union-attr]
             text = _text_blocks_from_assistant(raw) if raw.get("type") == "assistant" else ""
@@ -1505,12 +1508,13 @@ class _WonderWords:
             if text:
                 self.said.append(text)
             return frame
-        if frame.get("type") != "final" or self.last_only or not self.said or text_tool_call(frame.get("llm_response")):
+        called = text_tool_call(frame.get("llm_response"))
+        if frame.get("type") != "final" or self.last_only or not self.said or (called and not resumed):
             return frame
-        last = str(frame.get("llm_response") or "").strip()
+        last = "" if called else str(frame.get("llm_response") or "").strip()
         if last and last != self.said[-1]:
             self.said.append(last)
-        return {**frame, "llm_response": "\n\n".join(self.said)}
+        return {**frame, "llm_response": MESSAGE_BREAK.join(self.said)}
 
 
 RESUME_TEXT_TOOL_CALL = "text_tool_call"

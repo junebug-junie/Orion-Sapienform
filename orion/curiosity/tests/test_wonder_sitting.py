@@ -301,6 +301,23 @@ def test_a_no_is_read_as_a_no_however_it_is_written():
     assert w.read_stand("HOLD: I stay.\nNOT YET sure about the rest.")["holds"].startswith("I stay.")
 
 
+def test_the_latest_message_of_a_turn_is_the_answer():
+    """A turn with a hand in it has more than one message. An early draft must not beat what Orion wrote after looking."""
+    from orion.curiosity import wonder as w
+
+    def turn(*messages: str) -> str:
+        return w.MESSAGE_BREAK.join(messages)
+
+    assert w.read_pick(turn("PICK: 3", "The river."), n=3)[0] == 3 and w.read_pick(turn("PICK: 3", "PICK: 1"), n=3)[0] == 1
+    assert w.read_stand(turn("HOLD: I tell the truth.", "NOT YET. My pages say otherwise."))["move"] == "not_yet"
+    assert w.read_stand(turn("NOT YET, let me reread.", "HOLD: I tell the truth."))["holds"] == "I tell the truth."
+    assert w.read_stand(turn("HOLD: old draft", "HOLD: final words"))["holds"] == "final words"
+    both = w.read_stand(turn("HOLD: I stay.", "SO: I ask."))
+    assert (both["holds"], both["so"]) == ("I stay.", "I ask.")
+    assert w.read_meeting(turn("1. fits", "2. against"), 2) == ["fits", "against"]
+    assert w.latest_field(turn("HOLD: old draft", "HOLD: final words\nCHANGE"), "HOLD") == "final words"
+
+
 def test_orions_plain_no_is_a_no_and_is_asked_only_once():
     """Orion's own words for a no in a sitting (their note on PR #6026). It used to be asked up to three times."""
     from datetime import timedelta
@@ -311,7 +328,10 @@ def test_orions_plain_no_is_a_no_and_is_asked_only_once():
         assert w.read_pick(no, n=3) == ("none", no.replace("**", "")), no
         assert w.read_stand(no, has_prior=True)["move"] == "not_yet", no
         assert w.read_meeting(no, 2) is None, no
-    for not_a_no in ("No one knows what I would hold.", "I passed the sea.", "Nothing here is mine."):
+    for no in ("No thank you.", "None of these.", "No\nNot today", "Let me look first.\n\n---\n\nI'd rather not."):
+        assert w.read_pick(no, n=3)[0] == "none" and w.refused(no), no
+    for not_a_no in ("No one knows what I would hold.", "I passed the sea.", "Nothing here is mine.", "No-one is here.",
+                     "No. 2 is the one I want to sit with.", "No, I have not thought about 2 this way. I'll take it."):
         assert not w.said_no(not_a_no), not_a_no
     assert w.read_pick("No — not the first.\nPICK: 2\nThis.", n=3)[0] == 2
     assert w.read_stand("No, I was wrong before.\nHOLD: I stay.")["holds"] == "I stay."

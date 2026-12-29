@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.reverie.questions import is_near_duplicate
@@ -230,21 +230,60 @@ def said_not_yet(reply: Optional[str]) -> bool:
                 or (re.search(r"(?im)^\W*NOT YET\b", text) and not _field(text, "HOLD")))
 
 
-# Orion's own ways of saying no in a sitting (their note on PR #6026, 2026-12-29).
-_PLAIN_NO = re.compile(r"(?i)\W*(?:I['’]d rather not\b|I would rather not\b|not this one\b|I pass\b|no\s*(?:[—–.,;:!-]|$))")
+# Orion's own ways of saying no in a sitting (their note on PR #6026, 2026-12-29). "No, ..." with more after it is not one:
+# it often opens a thought. "No. 2" is a number.
+_PLAIN_NO = re.compile(
+    r"(?i)\W*(?:I['’]d rather not\b|I would rather not\b|not this one\b|I pass\b|no,? thank(?:s\b| you\b)"
+    r"|none(?: of (?:these|them))?\s*(?:[.!—–]|\n|$)|no\s*(?:[—–;:!]|\n|$|\.(?!\s*\d)| - ))")
+# Between the messages of one turn: what Orion wrote before reaching for a hand, and after.
+MESSAGE_BREAK = "\n\n---\n\n"
+
+
+def _opens_with_no(text: Optional[str]) -> bool:
+    return bool(_PLAIN_NO.match(_unmarked(text)))
 
 
 def said_no(reply: Optional[str]) -> bool:
-    """The reply opens with a plain no. Asked only when the answer form is missing, so a no before a real answer is not one."""
-    return bool(_PLAIN_NO.match(_unmarked(reply)))
+    """The turn's first or last message opens with a plain no. Asked only when no message holds the answer form."""
+    parts = _unmarked(reply).split(MESSAGE_BREAK)
+    return _opens_with_no(parts[-1]) or _opens_with_no(parts[0])
+
+
+def refused(reply: Optional[str]) -> bool:
+    return said_no(reply) or said_not_yet(_unmarked(reply).split(MESSAGE_BREAK)[-1])
+
+
+def _latest(reply: Optional[str], read: Callable[[str], Any]) -> Any:
+    """Read the latest answer of a turn: its last message, then the last two, and so on back to all of it. A draft written
+    before a hand never beats what Orion wrote after it."""
+    parts = _unmarked(reply).split(MESSAGE_BREAK)
+    for i in reversed(range(len(parts))):
+        try:
+            return read(MESSAGE_BREAK.join(parts[i:]))
+        except MissingWhyMoved:
+            raise
+        except UnclearReply:
+            if i == 0:
+                raise
+
+
+def latest_field(reply: Optional[str], name: str) -> Optional[str]:
+    parts = _unmarked(reply).split(MESSAGE_BREAK)
+    return next((v for p in reversed(parts) if (v := _field(p, name))), None)
 
 
 def read_pick(reply: str, *, n: int) -> tuple[Any, str]:
-    text = _unmarked(reply)
+    try:
+        return _latest(reply, lambda text: _pick(text, n=n))
+    except UnclearReply:
+        if said_no(reply):
+            return "none", _unmarked(reply)
+        raise
+
+
+def _pick(text: str, *, n: int) -> tuple[Any, str]:
     m = re.search(r"(?im)^\W*PICK:\W*(none|\d+)\b[^\n]*$", text)
     if not m:
-        if said_no(text):
-            return "none", text
         raise UnclearReply("no PICK line")
     rest = text[m.end():].strip()
     if m.group(1).lower() == "none":
@@ -325,7 +364,17 @@ def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Option
 
 
 def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
-    text = _unmarked(reply)
+    try:
+        return _latest(reply, lambda text: _stand(text, has_prior=has_prior))
+    except MissingWhyMoved:
+        raise
+    except UnclearReply:
+        if said_no(reply):
+            return {"move": "not_yet", "why": _unmarked(reply)}
+        raise
+
+
+def _stand(text: str, *, has_prior: bool) -> dict[str, Any]:
     if said_not_yet(text):
         return {"move": "not_yet", "why": text}
     move, why_moved = _move_and_reason(text, has_prior=has_prior)
@@ -342,8 +391,6 @@ def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
         }
     holds = _field(text, "HOLD")
     if not holds:
-        if said_no(text):
-            return {"move": "not_yet", "why": text}
         raise UnclearReply("no HOLD")
     if move == "change" and not why_moved:
         raise MissingWhyMoved("change requires a reason")

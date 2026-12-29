@@ -1166,6 +1166,8 @@ class WonderSittings:
                 turn_n += 1
                 if disputed:
                     await self.store.mark_disputed_shown(disputed)
+                if not choices and w.said_no(m_reply):
+                    return await self._end_not_yet(sitting_id, tid, m_reply)
                 if choices:
                     answers = w.read_meeting(m_reply, len(choices))
                     if answers is None:  # a no: nothing more is asked in this sitting
@@ -1211,7 +1213,7 @@ class WonderSittings:
             move_hint = "let_go" if "let_go" in str(exc) else "change"
             retry_reply = await self._turn(sitting_id, turn_n, w.why_moved_prompt(move_hint))
             turn_n += 1
-            if w.said_not_yet(retry_reply) or w.said_no(retry_reply):
+            if w.refused(retry_reply):
                 parsed = {"move": "not_yet", "why": retry_reply.strip()}
             else:
                 try:
@@ -1226,10 +1228,10 @@ class WonderSittings:
                         orig_move = "let_go" if move_hint == "let_go" else "change"
                         parsed = {
                             "move": orig_move,
-                            "holds": w._field(s_reply, "HOLD") or (str(prior["holds"]) if prior else ""),
-                            "because": w._field(s_reply, "BECAUSE"),
-                            "so": w._field(s_reply, "SO"),
-                            "would_change_it": w._field(s_reply, "WOULD CHANGE IT"),
+                            "holds": w.latest_field(s_reply, "HOLD") or (str(prior["holds"]) if prior else ""),
+                            "because": w.latest_field(s_reply, "BECAUSE"),
+                            "so": w.latest_field(s_reply, "SO"),
+                            "would_change_it": w.latest_field(s_reply, "WOULD CHANGE IT"),
                             "why_moved": reason,
                         }
                     else:

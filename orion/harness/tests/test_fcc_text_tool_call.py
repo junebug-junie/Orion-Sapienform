@@ -122,7 +122,7 @@ async def test_a_wonder_turn_that_reached_for_a_hand_by_its_short_name_goes_on(m
     out = [_said(HAND_AS_TEXT) + "\n" + _result(HAND_AS_TEXT, "s1"), _said("An hour alone.") + "\n" + _result("An hour alone.", "s1")]
     frames, spawned = await _spawn_run(monkeypatch, out, wonder_binding=WONDER)
     finals = [f for f in frames if f["type"] == "final"]
-    assert [f["llm_response"] for f in finals] == ["PICK: 3\n\nLet me see.\n\nAn hour alone."]
+    assert [f["llm_response"] for f in finals] == ["PICK: 3\n\nLet me see.\n\n---\n\nAn hour alone."]
     second = list(spawned[1])
     assert "mcp__orion-wonder__feel" in second[second.index("-p") + 1] and "Bash" not in second[second.index("-p") + 1]
     assert second[second.index("--tools") + 1] == "" and "--strict-mcp-config" in second
@@ -131,9 +131,18 @@ async def test_a_wonder_turn_that_reached_for_a_hand_by_its_short_name_goes_on(m
 @pytest.mark.asyncio
 async def test_a_wonder_turn_keeps_what_was_written_before_a_hand_but_a_page_is_its_last_message(monkeypatch):
     out = _said("PICK: 3") + "\n" + _said("The river.") + "\n" + _result("The river.", "s1")
-    for turn_n, want in ((1, "PICK: 3\n\nThe river."), (3, "The river.")):
-        frames, spawned = await _spawn_run(monkeypatch, [out], wonder_binding={**WONDER, "turn_n": turn_n})
+    for page_turn, want in ((False, "PICK: 3\n\n---\n\nThe river."), (True, "The river.")):
+        frames, spawned = await _spawn_run(monkeypatch, [out], wonder_binding={**WONDER, "page_turn": page_turn})
         assert [f["llm_response"] for f in frames if f["type"] == "final"] == [want] and len(spawned) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_wonder_turn_with_no_resume_left_keeps_the_words_and_drops_the_call(monkeypatch):
+    held = _said(HAND_AS_TEXT) + "\n" + _result(HAND_AS_TEXT, "s1")
+    for outputs, kw in (([held, held], {}), ([held], {"timeout_sec": 5.0})):
+        frames, spawned = await _spawn_run(monkeypatch, outputs, wonder_binding=WONDER, **kw)
+        final = [f for f in frames if f["type"] == "final"][0]["llm_response"]
+        assert final.startswith("PICK: 3\n\nLet me see.") and "tool_call" not in final and len(spawned) == len(outputs)
 
 
 def test_the_sitting_names_the_hands_the_server_has():

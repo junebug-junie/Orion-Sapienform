@@ -108,6 +108,7 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
             "her_words_unchecked": bool((d.get("pins") or {}).get("fallback")),
             "shrink_run": d.get("shrink_run"),
             "shrink_reasons": d.get("shrink_reasons") or [], "wiki_links": d.get("wiki_links"),
+            "wiki_link_occurrences": d.get("wiki_link_occurrences"),
             "previous": _c("previous"),
             "fixed_anchor": _c("fixed_anchor"), "rolling_anchor": _c("rolling_anchor"),
             "missing_claim_refs": [m.get("refs") for m in ((d.get("fixed_anchor") or {}).get("claims_missing") or [])]}

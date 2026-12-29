@@ -137,13 +137,14 @@ class PageCheck:
     refs: list[str] = field(default_factory=list)
     # Each sentence with the real refs it cites (in page order), for page-specific checks.
     cited: list[tuple[str, list[str]]] = field(default_factory=list)
-    # Valid [[slug]] wiki links on the page (deduplicated, in order of appearance).
+    # Valid [[slug]] wiki links on the page (deduplicated, in order of appearance) and total occurrences.
     wiki_links: list[str] = field(default_factory=list)
+    wiki_link_occurrences: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "errors": list(self.errors), "word_count": self.word_count,
                 "sentence_count": self.sentence_count, "refs": len(self.refs),
-                "wiki_links": len(self.wiki_links)}
+                "wiki_links": len(self.wiki_links), "wiki_link_occurrences": self.wiki_link_occurrences}
 
 
 def is_valid_wiki_slug(slug: str) -> bool:
@@ -649,7 +650,8 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
     if cited_sentences < min_sentences:
         errors.append(f"too_thin: {cited_sentences} cited sentences < {min_sentences}")
     return PageCheck(ok=not errors, errors=errors, word_count=words, sentence_count=len(sentences),
-                     clean_text=clean, stored_text=stored, refs=refs, cited=cited, wiki_links=wiki_links)
+                     clean_text=clean, stored_text=stored, refs=refs, cited=cited, wiki_links=wiki_links,
+                     wiki_link_occurrences=total_wiki_links)
 
 
 def render_text(content: str) -> str:
@@ -769,6 +771,11 @@ def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
             "Your last page was thrown away because a [[slug]] wiki link contained a personal name or private "
             "place. Keep personal names in prose where the page asks for them, and use non-personal topic slugs "
             "inside [[slug]] links."
+        )
+    if any(str(e).startswith("wiki_link_denylist_unreadable:") for e in errors):
+        notes.append(
+            "Your last page was thrown away because the wiki-link privacy screen could not be read tonight. "
+            "Write the page without any [[slug]] links."
         )
     return "\n".join(notes) or None
 

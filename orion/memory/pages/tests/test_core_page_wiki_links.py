@@ -170,6 +170,14 @@ def test_invalid_reserved_overlong_and_unbalanced_wiki_links_are_rejected():
         "[[notes/versions]]",
         "[[write]]",
         "[[write/sub]]",
+        "[[about]]",
+        "[[about/sub]]",
+        "[[map]]",
+        "[[map/sub]]",
+        "[[way]]",
+        "[[way/sub]]",
+        "[[wrong]]",
+        "[[wrong/sub]]",
         "[[[lately]]]",
         "[[unclosed",
         "stray]]",
@@ -572,11 +580,13 @@ def test_personal_terms_screen_on_core_page_wiki_links_and_fail_closed_denylist(
     clean_page = bad_page.replace("zzsecretname-home", "walkway-at-dusk")
     assert check_page(clean_page, _handles(), denylist_hashes={secret_hash}).ok
 
-    # Unreadable denylist fails closed when the page has [[slug]] links, and does not break link-free pages.
+    # Unreadable denylist fails closed when the page has [[slug]] links, carries a retry note, and does not break link-free pages.
     monkeypatch.setattr(fold, "_wiki_link_denylist", lambda: None)
     unreadable = check_page(clean_page, _handles())
     assert not unreadable.ok
     assert any(e.startswith("wiki_link_denylist_unreadable:") for e in unreadable.errors)
+    unreadable_note = retry_note(unreadable.errors)
+    assert unreadable_note is not None and "without any [[slug]] links" in unreadable_note
     no_links = (
         "Juniper uses she/her [S1]. "
         "She lives in Millbrook [S2]. "
@@ -643,13 +653,23 @@ def test_resolve_wiki_links_distinguishes_archived_and_stale_and_guard_records_l
     v1 = PageVersion(version=1, content="Juniper uses she/her [person_fact:f1].", created_at=T)
     v2 = PageVersion(
         version=2,
-        content="Juniper uses she/her, see [[lately]] and [[walkway-at-dusk]] [person_fact:f1].",
+        content="Juniper uses she/her, see [[lately]], [[walkway-at-dusk]], and [[lately]] [person_fact:f1].",
         created_at=T,
     )
     rep = guard_report("page:juniper", v2, [v1])
-    assert rep.wiki_links == 2
-    assert rep.detail()["wiki_links"] == 2
-    assert rep.summary()["wiki_links"] == 2
+    assert rep.wiki_links == 2 and rep.wiki_link_occurrences == 3
+    assert rep.detail()["wiki_links"] == 2 and rep.detail()["wiki_link_occurrences"] == 3
+    assert rep.summary()["wiki_links"] == 2 and rep.summary()["wiki_link_occurrences"] == 3
+
+    repeated = (
+        "Juniper uses she/her [[lately]] [S1]. "
+        "She lives in Millbrook [[lately]] [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    chk_rep = check_page(repeated, _handles())
+    assert chk_rep.ok, chk_rep.errors
+    assert chk_rep.as_dict()["wiki_links"] == 1
+    assert chk_rep.as_dict()["wiki_link_occurrences"] == 2
 
 
 def test_denylist_prefers_live_orion_dig_now_root_over_image_copy(tmp_path: Path, monkeypatch):

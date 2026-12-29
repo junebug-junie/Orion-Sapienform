@@ -35,6 +35,7 @@ from orion.emergence.falkor_sync import (
 from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
+    BUS_WIRING_CYPHER,
     project_act_links,
     project_bus_synapse_edges,
     project_causal_geometry,
@@ -57,6 +58,13 @@ logger = logging.getLogger("orion-durable-runs.emergence_projector")
 # Deterministic int64 advisory lock key: int.from_bytes(b"ORIONEMG", "big").
 EMERGENCE_ADVISORY_LOCK_KEY = 5_715_711_618_910_096_711
 READ_STATEMENT_TIMEOUT_MS = 30_000
+# The time column of each read. The oldest value read goes on the run row, because a row limit can stop a read short of
+# the window: turns stop at the last 600 turn starts, about two days on 2026-12-29.
+_TIME_COLUMN = {
+    "causal_geometry": "generated_at", "grammar_acts": "opened_at", "act_links": "observed_at",
+    "experience_edges": "observed_at", "turns": "ts", "wants": "stored_at", "pursuits": "opened_at",
+    "pursuit_steps": "at", "pursuit_moments": "at", "curiosity": "completed_at", "self_concepts": "created_at",
+}
 _HEALTH_KEYS = ("at", "run_id", "status", "reason", "error", "elapsed_sec", "falkor_synced")
 
 _TRY_LOCK_SQL = "SELECT pg_try_advisory_lock(%s) AS locked"
@@ -68,13 +76,13 @@ INSERT INTO public.emergence_projector_run (
     designed_edge_count, observed_edge_count, total_episodes,
     routine_zero_episodes, routine_zero_ratio, sightings_by_invariant,
     falkor_nodes_written, falkor_edges_written, falkor_pruned_stale,
-    elapsed_sec, status, error, stored_at
+    elapsed_sec, status, error, read_back_to, stored_at
 ) VALUES (
     %s, %s, %s, %s, %s,
     %s, %s, %s,
     %s, %s, %s::jsonb,
     %s, %s, %s,
-    %s, %s, %s, %s
+    %s, %s, %s, %s::jsonb, %s
 )
 """
 
@@ -128,7 +136,7 @@ def _read_bus_synapse_sync(client: Any, bus_graph: str = "orion_bus_synapse") ->
         rows = read_rows(
             client,
             bus_graph,
-            "MATCH (a)-[r]->(b) RETURN coalesce(a.name, a.id, '') AS src, type(r) AS rel, coalesce(b.name, b.id, '') AS dst LIMIT 2500",
+            BUS_WIRING_CYPHER,
         )
     except Exception:
         logger.warning("emergence_projector_bus_synapse_unavailable", exc_info=True)
@@ -155,18 +163,21 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
         causal_geo = await _fetch_all(
             conn,
             "SELECT snapshot_id, generated_at, divergence FROM public.causal_geometry_snapshots "
-            "WHERE generated_at > %s ORDER BY generated_at DESC LIMIT 60",
+            "WHERE generated_at > %s ORDER BY generated_at DESC LIMIT 200",
             (since,),
         )
         # Filter blind-experiment rows in SQL as well as Python (Prime ask/regulate + curiosity_replica_plan).
         acts = await _fetch_all(
             conn,
-            "SELECT act_id, parent_act_id, actor, verb, object_ref, correlation_id, opened_at "
-            "FROM public.grammar_acts "
-            "WHERE opened_at > %s "
-            "  AND NOT (lower(actor) = 'prime' AND lower(verb) IN ('ask', 'regulate')) "
-            "  AND coalesce(object_ref, '') NOT LIKE 'curiosity_replica_plan:%%' "
-            "ORDER BY opened_at DESC LIMIT 4000",
+            # A child of such a row loses its parent_act_id here: the id alone would put the hidden act back in the graph.
+            "SELECT a.act_id, CASE WHEN (lower(p.actor) = 'prime' AND lower(p.verb) IN ('ask', 'regulate')) "
+            "         OR p.object_ref LIKE 'curiosity_replica_plan:%%' THEN NULL ELSE a.parent_act_id END AS parent_act_id, "
+            "       a.actor, a.verb, a.object_ref, a.correlation_id, a.opened_at "
+            "FROM public.grammar_acts a LEFT JOIN public.grammar_acts p ON p.act_id = a.parent_act_id "
+            "WHERE a.opened_at > %s "
+            "  AND NOT (lower(a.actor) = 'prime' AND lower(a.verb) IN ('ask', 'regulate')) "
+            "  AND coalesce(a.object_ref, '') NOT LIKE 'curiosity_replica_plan:%%' "
+            "ORDER BY a.opened_at DESC LIMIT 20000",
             (since,),
         )
         act_links = await _fetch_all(
@@ -188,7 +199,7 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
             conn,
             "SELECT from_ref, to_ref, kind, weight, origin, observed_at "
             "FROM public.experience_edge WHERE observed_at > %s AND origin = 'earned' "
-            "ORDER BY observed_at DESC LIMIT 3000",
+            "ORDER BY observed_at DESC LIMIT 20000",
             (since,),
         )
         turns = await _fetch_all(
@@ -222,7 +233,9 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
             ),
             cmds AS (
               SELECT s.correlation_id,
-                     json_agg(b->'input'->>'command') FILTER (WHERE b->>'name' = 'Bash') AS bash_commands
+                     json_agg(CASE b->>'name' WHEN 'Read' THEN 'cat ' || (b->'input'->>'file_path')
+                              WHEN 'Grep' THEN concat_ws(' ', 'grep', b->'input'->>'pattern', b->'input'->>'path')
+                              ELSE b->'input'->>'command' END) FILTER (WHERE b->>'name' IN ('Bash', 'Read', 'Grep')) AS bash_commands
               FROM public.cockpit_turn_sighting s
               JOIN recent_corrs rc ON s.correlation_id = rc.correlation_id,
                    LATERAL jsonb_array_elements(COALESCE(s.raw->'step'->'raw'->'message'->'content', '[]'::jsonb)) AS b
@@ -266,13 +279,13 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
         curiosity = await _fetch_all(
             conn,
             "SELECT run_id, completed_at, n_tested, n_moved, n_formed "
-            "FROM public.curiosity_run_outcomes WHERE completed_at > %s ORDER BY completed_at DESC LIMIT 500",
+            "FROM public.curiosity_run_outcomes WHERE completed_at > %s ORDER BY completed_at DESC LIMIT 2000",
             (since,),
         )
         self_concepts = await _fetch_all(
             conn,
             "SELECT entry_id, created_at, concept_id, version, prior_entry_id, change_note, withdrawn_at, withdrawn_reason "
-            "FROM public.self_concept_history WHERE created_at > %s ORDER BY created_at DESC LIMIT 300",
+            "FROM public.self_concept_history WHERE created_at > %s ORDER BY created_at DESC LIMIT 2000",
             (since,),
         )
     return {
@@ -288,6 +301,15 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
         "curiosity": curiosity,
         "self_concepts": self_concepts,
     }
+
+
+def read_back_to(rows: Mapping[str, list[dict[str, Any]]]) -> dict[str, Optional[str]]:
+    """The oldest row each read returned, by surface. None: it returned no row with a time."""
+    out: dict[str, Optional[str]] = {}
+    for surface, column in _TIME_COLUMN.items():
+        times = [str(r[column]) for r in rows.get(surface, ()) if r.get(column)]
+        out[surface] = min(times) if times else None
+    return out
 
 
 def assemble_graph(
@@ -371,7 +393,9 @@ class EmergenceProjectorLoop:
                 )
                 # Without the designed wiring, wired links look unwired. Say so instead of storing an "ok" run.
                 status = "ok" if bus_rows else "partial"
-                problem = None if bus_rows else "designed bus wiring not read"
+                problem = None if bus_rows else (
+                    "designed bus wiring not read" if bus_rows is None else "designed bus wiring is empty"
+                )
                 summary = await asyncio.to_thread(evaluate_all_invariants, graph)
 
                 falkor_res: Optional[EmergenceFalkorSyncResult] = None
@@ -403,6 +427,7 @@ class EmergenceProjectorLoop:
                     elapsed_sec=elapsed,
                     status=status,
                     error=problem,
+                    read_back_to=read_back_to(rows),
                     stored_at=now,
                 )
 
@@ -450,6 +475,7 @@ class EmergenceProjectorLoop:
                             run_model.elapsed_sec,
                             run_model.status,
                             run_model.error,
+                            json.dumps(run_model.read_back_to),
                             now,
                         ),
                     )

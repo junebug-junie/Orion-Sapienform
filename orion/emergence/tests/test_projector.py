@@ -10,7 +10,9 @@ from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
     is_blind_arm_text,
+    BUS_WIRING_CYPHER,
     project_act_links,
+    project_bus_synapse_edges,
     project_causal_geometry,
     project_curiosity_outcomes,
     project_grammar_acts,
@@ -230,6 +232,13 @@ def test_a_drilldown_is_verified_only_by_a_code_read_that_names_its_table() -> N
     # Code was read, but nothing shows it was about this table: unknown, not verified.
     assert _drill([read, "sed -n 1,80p orion/dig/wiki.py"]) is None
     assert _drill([read + " && head -5 orion/dig/wiki.py"]) is None
+    assert _drill([read, "rg -n embodied_roam_segment services/ orion/"]) is True
+    assert _drill([read, "cat town/core.ts"]) is None
+    # A note that mentions the table is not a code read, and neither is searching the query's own output.
+    assert _drill([read, "cat >> notes.md <<EOF\ncat embodied_roam_segment.py\nEOF"]) is False
+    assert _drill([read, "cat notes.md; echo embodied_roam_segment > /tmp/a.sql"]) is False
+    assert _drill([read + " | grep embodied_roam_segment"]) is False
+    assert _drill([read, "echo embodied_roam_segment; sed -n 1,5p orion/dig/wiki.py"]) is None
 
 
 def test_who_carried_a_pursuit_comes_from_its_rows_and_unknown_stays_unknown() -> None:
@@ -248,4 +257,18 @@ def test_who_carried_a_pursuit_comes_from_its_rows_and_unknown_stays_unknown() -
     assert carried == {
         "pursuit:p1": "self", "pursuit:p2": None,
         "pursuit_moment:m1": "self", "pursuit_moment:m2": "juniper", "pursuit_moment:m3": None,
+    }
+
+
+def test_bus_wiring_uses_the_names_the_bus_graph_stores_and_leaves_traffic_order_out() -> None:
+    # Until 2026-12-29 the query asked for .name and .id, which no node has, so the wiring never loaded.
+    for prop in ("organ_id", "channel", "verb_name"):
+        assert prop in BUS_WIRING_CYPHER
+    assert "CAUSALLY_FOLLOWED_BY" not in BUS_WIRING_CYPHER
+    g = EmergenceGraph()
+    project_bus_synapse_edges(g, [
+        {"src": "orion-hub", "rel": "PUBLISHES", "dst": "orion:chat"}, {"src": "orion-hub", "rel": "EXECUTES_VERB", "dst": "reply"},
+    ])
+    assert {(e.src, e.dst, e.layer) for e in g.edges} == {
+        ("organ:orion-hub", "channel:orion:chat", "designed"), ("organ:orion-hub", "verb:reply", "designed"),
     }

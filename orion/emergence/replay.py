@@ -16,6 +16,7 @@ from typing import Any
 from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
+    BUS_WIRING_CYPHER,
     project_act_links,
     project_bus_synapse_edges,
     project_causal_geometry,
@@ -66,7 +67,7 @@ def _fetch_bus_synapse(host: str, port: int) -> list[dict[str, Any]]:
         rows = read_rows(
             r,
             "orion_bus_synapse",
-            "MATCH (a)-[r]->(b) RETURN coalesce(a.name, a.id, '') AS src, type(r) AS rel, coalesce(b.name, b.id, '') AS dst LIMIT 2500",
+            BUS_WIRING_CYPHER,
         )
     except Exception:
         return []
@@ -100,7 +101,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
         g,
         _run_readonly_json(
             f"SELECT snapshot_id, generated_at, divergence FROM causal_geometry_snapshots "
-            f"WHERE generated_at > now() - interval '{interval}' ORDER BY generated_at DESC LIMIT 60"
+            f"WHERE generated_at > now() - interval '{interval}' ORDER BY generated_at DESC LIMIT 200"
         ),
     )
 
@@ -109,7 +110,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
         _run_readonly_json(
             f"SELECT act_id, parent_act_id, actor, verb, object_ref, correlation_id, opened_at, outcome_note "
             f"FROM orion_scope.grammar_acts "
-            f"WHERE opened_at > now() - interval '{interval}' ORDER BY opened_at DESC LIMIT 4000"
+            f"WHERE opened_at > now() - interval '{interval}' ORDER BY opened_at DESC LIMIT 20000"
         ),
     )
 
@@ -128,7 +129,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
             f"SELECT from_ref, to_ref, kind, weight, origin, observed_at "
             f"FROM experience_edge "
             f"WHERE observed_at > now() - interval '{interval}' AND origin = 'earned' "
-            f"ORDER BY observed_at DESC LIMIT 3000"
+            f"ORDER BY observed_at DESC LIMIT 20000"
         ),
     )
 
@@ -165,7 +166,9 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
         ),
         cmds AS (
           SELECT s.correlation_id,
-                 json_agg(b->'input'->>'command') FILTER (WHERE b->>'name' = 'Bash') AS bash_commands
+                 json_agg(CASE b->>'name' WHEN 'Read' THEN 'cat ' || (b->'input'->>'file_path')
+                          WHEN 'Grep' THEN concat_ws(' ', 'grep', b->'input'->>'pattern', b->'input'->>'path')
+                          ELSE b->'input'->>'command' END) FILTER (WHERE b->>'name' IN ('Bash', 'Read', 'Grep')) AS bash_commands
           FROM cockpit_turn_sighting s
           JOIN recent_corrs rc ON s.correlation_id = rc.correlation_id,
                LATERAL jsonb_array_elements(COALESCE(s.raw->'step'->'raw'->'message'->'content', '[]'::jsonb)) AS b
@@ -207,7 +210,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
         _run_readonly_json(
             f"SELECT run_id, completed_at, n_tested, n_moved, n_formed "
             f"FROM curiosity_run_outcomes WHERE completed_at > now() - interval '{interval}' "
-            f"ORDER BY completed_at DESC LIMIT 500"
+            f"ORDER BY completed_at DESC LIMIT 2000"
         ),
     )
 
@@ -216,7 +219,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
         _run_readonly_json(
             f"SELECT entry_id, created_at, concept_id, version, prior_entry_id, change_note, withdrawn_at, withdrawn_reason "
             f"FROM self_concept_history WHERE created_at > now() - interval '{interval}' "
-            f"ORDER BY created_at DESC LIMIT 300"
+            f"ORDER BY created_at DESC LIMIT 2000"
         ),
     )
 

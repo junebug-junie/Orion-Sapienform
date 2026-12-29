@@ -199,7 +199,7 @@ EXPERIMENTS: tuple[Experiment, ...] = (
                 "designed_edge_count", "observed_edge_count", "total_episodes",
                 "routine_zero_episodes", "routine_zero_ratio", "sightings_by_invariant",
                 "falkor_nodes_written", "falkor_edges_written", "falkor_pruned_stale",
-                "elapsed_sec", "status", "error", "stored_at",
+                "elapsed_sec", "status", "error", "read_back_to", "stored_at",
             ),
             "emergence_sighting": (
                 "sighting_id", "run_id", "invariant", "domain_kind", "seed_ref",

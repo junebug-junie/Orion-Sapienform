@@ -188,22 +188,26 @@ The first 30-day run surfaced three real flaws before any live wiring existed:
 
 ### Second run, after Orion's first review (2026-12-29)
 
-Same 30 days, read-only. It replaces the counts of the calibrated run below, which are kept as history.
+Read-only, from the replay on the host. It replaces the counts of the calibrated run below, which are kept as history.
 
 | Invariant | Before the fixes | After |
 |---|---|---|
-| `topology_divergence` | 1,482 | 1,412 |
-| `cross_surface_bridge` | 535 | 551 |
-| `unprompted_drilldown` | 61 | 52 |
+| `topology_divergence` | 1,482 | 2,331 |
+| `cross_surface_bridge` | 535 | 953 |
+| `unprompted_drilldown` | 61 | 52 (3 verified, 15 unverified, 34 unknown) |
 | `diachronic_reach` | 116 | 12 |
 | `self_modeling_cycle` | 10 | 10 |
 | `counter_envelope_motif` | 187 | not measured |
-| Quiet episodes | 94.9% | 97.3% |
+| Episodes read | 7,906 | 17,154 |
+| Quiet episodes | 94.9% | 97.2% |
 
+- **"30 days" was not 30 days.** Row limits stopped the act read at 13 days and the experience read at 6. They now cover the window, which is why the first two counts rose.
+- **Turns still reach back only about 2 days** (the last 600 turn starts, 84 turns kept). Reading all 30 days took 34 s through Orion's view, over the loop's 30 s limit. So `unprompted_drilldown` is a two-day count. Each run stores how far back every read went (`read_back_to`).
+- **The bus wiring never loaded before.** The query asked for property names the graph does not have. It now loads 859 edges: which channel an organ publishes on, and which verb it runs. `CAUSALLY_FOLLOWED_BY` is left out, because traffic order is not design.
 - All 187 counter-envelope sightings were curiosity runs that had moved a prior. None countered an input it was handed.
 - 104 of the 116 reaches crossed edges with no record of who carried them. Those edges are no longer followed.
 - A drilldown is "verified" only when a code read in the same turn names the table. Any code read used to count. So Orion's turn `286ffd7b` is now unknown, not verified. Scout turn `77b632d8` is still unverified.
-- These come from the replay on the host, not from the deployed loop, which has never run. The loop reads no wiki pages, so its counts will differ.
+- The deployed loop has never run. Its own queries, projection and scoring were run on live rows on 2026-12-29 with nothing written: 31,929 nodes, 8 reaches (it reads no wiki pages), the rest within 9 of the table.
 
 ### Calibrated run, 2026-12-28 (superseded)
 - **Runtime:** **3.51 s** end-to-end (2,000x faster; bounded DFS `max_expansions_per_start=1500` + `MATERIALIZED` ingress index window).

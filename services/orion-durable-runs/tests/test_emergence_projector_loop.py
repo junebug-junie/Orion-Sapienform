@@ -212,6 +212,8 @@ async def test_projector_uses_real_settings_falkordb_uri_atomic_tx_and_truncates
     res = await loop.tick_once()
     assert seen_uris == ["redis://localhost:6380"]
     assert res["status"] == "ok"
+    run = next(params for sql, params, _ in conn.executed if "INSERT INTO public.emergence_projector_run" in sql)
+    assert '"pursuits": "2026-12-28T04:41:00Z"' in run[17] and '"turns": null' in run[17]
     assert res["falkor_synced"] is True
     # Orion can read GET /health, and the counts are closed to them.
     health = loop.health()
@@ -226,7 +228,9 @@ async def test_projector_uses_real_settings_falkordb_uri_atomic_tx_and_truncates
     assert any("SET LOCAL statement_timeout" in sql and depth == 1 for sql, _, depth in conn.executed)
     assert any("INSERT INTO public.emergence_projector_run" in sql and depth == 1 for sql, _, depth in conn.executed)
     assert any("INSERT INTO public.emergence_sighting" in sql and depth == 1 for sql, _, depth in conn.executed)
-    # Blind filter present in SQL for grammar_acts and act_links.
+    # Blind filter present in SQL for grammar_acts and act_links. A child of a hidden act does not carry its id.
+    acts_sql = next(sql for sql, _, _ in conn.executed if "FROM public.grammar_acts a" in sql)
+    assert "THEN NULL ELSE a.parent_act_id END" in acts_sql
     assert any("curiosity_replica_plan:" in sql for sql, _, _ in conn.executed)
 
 

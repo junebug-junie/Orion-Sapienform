@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS public.emergence_projector_run (
     elapsed_sec              double precision NOT NULL DEFAULT 0.0,
     status                   text NOT NULL,
     error                    text,
+    read_back_to             jsonb NOT NULL DEFAULT '{}'::jsonb,
     stored_at                timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_emergence_projector_run_stored ON public.emergence_projector_run (stored_at DESC);

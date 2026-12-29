@@ -209,7 +209,7 @@ def find_unprompted_drilldowns(graph: EmergenceGraph) -> list[EmergenceSighting]
         b = graph.nodes[e.dst]
         status_txt = {
             True: "a code read in the same turn names this table",
-            False: "raw log read, and no code read in the turn",
+            False: "raw log read, and no code read seen in the turn",
             None: "code was read in the turn, but nothing shows it was about this table",
         }[verified]
         sightings.append(
@@ -374,11 +374,9 @@ def find_counter_envelope_motifs(graph: EmergenceGraph) -> list[EmergenceSightin
     for e in graph.edges:
         if e.layer != "observed" or e.rel not in COUNTER_ENVELOPE_RELS:
             continue
-        env_edges = [
-            de for de in (graph.out_edges(e.src, layer="designed") + graph.in_edges(e.src, layer="designed"))
-            if de.rel in ENVELOPE_RELS
-        ]
-        if e.dst not in {de.dst if de.src == e.src else de.src for de in env_edges}:
+        # Outgoing only: an incoming edge is something this episode set off, not something it was handed.
+        env_edges = [de for de in graph.out_edges(e.src, layer="designed") if de.rel in ENVELOPE_RELS]
+        if e.dst not in {de.dst for de in env_edges}:
             continue
         key = (e.src, e.rel, e.dst)
         if key in seen:

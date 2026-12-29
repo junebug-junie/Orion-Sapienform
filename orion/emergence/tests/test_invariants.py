@@ -146,6 +146,9 @@ def test_counter_envelope_needs_the_counter_move_to_hit_an_envelope_input() -> N
     g.add_edge(GraphEdge(src="turn:77b6", dst="trigger:chat:77b6", rel="TRIGGERED_BY", layer="designed", source_id="d1"))
     # Countering something the envelope never named is not a counter-envelope move.
     g.add_edge(GraphEdge(src="turn:77b6", dst="finding:other", rel="REVISED", layer="observed", source_id="o1"))
+    # Neither is revising something this episode set off itself.
+    g.add_edge(GraphEdge(src="act:child", dst="turn:77b6", rel="TRIGGERED_BY", layer="designed", source_id="d2"))
+    g.add_edge(GraphEdge(src="turn:77b6", dst="act:child", rel="REVISED", layer="observed", source_id="o3"))
     assert find_counter_envelope_motifs(g) == []
     assert "counter_envelope_motif" not in evaluate_all_invariants(g).sightings_by_invariant
 

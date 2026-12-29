@@ -42,8 +42,8 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 
 ## Outcome moved
 
-- **Metric / instrument:** Establishes a non-squishy structural emergence instrument (`emergence_graph_backbone`, SSP O3) with a **97.3% routine zero-rest state** (`7,694 / 7,906` episodes quiet) in a read-only 30-day replay on 2026-12-29. The deployed loop has never run: its counts are UNVERIFIED.
-- **Epistemic accuracy:** of 52 unprompted raw reads, 3 are verified (a code read in the turn names the table), 20 are unverified (no code read; `turn:77b632d8` is one) and 29 are unknown (`turn:286ffd7b` is one, and was wrongly called verified before).
+- **Metric / instrument:** Establishes a non-squishy structural emergence instrument (`emergence_graph_backbone`, SSP O3) with a **97.2% routine zero-rest state** (`16,680 / 17,154` episodes quiet) in a read-only 30-day replay on 2026-12-29. The deployed loop has never run: its counts are UNVERIFIED.
+- **Epistemic accuracy:** of 52 unprompted raw reads, 3 are verified (a code read in the turn names the table), 15 are unverified (no code read seen; `turn:77b632d8` is one) and 34 are unknown (`turn:286ffd7b` is one, and was wrongly called verified before).
 
 ## Current architecture
 
@@ -100,10 +100,10 @@ Before this patch, Orion's designed wiring (`orion_bus_synapse`, `causal_geometr
 
 ```text
 pytest orion/emergence/tests orion/sentience_striving_program/tests tests/test_d1_swing1_role_sql.py tests/test_blind_registry.py -q -p no:cacheprovider
--> 71 passed in 27.98s
+-> 2026-12-29, together with the wiki, grant-scan, personal-terms and plain-graph-read tests: 198 passed
 
 (cd services/orion-durable-runs && pytest tests/test_emergence_projector_loop.py -q -p no:cacheprovider)
--> 3 passed in 0.77s
+-> 4 passed in 0.85s
 
 pytest tests/test_sql_grant_scan.py tests/test_no_personal_terms.py tests/test_agents_wiki.py -q -p no:cacheprovider
 -> passed (all green)
@@ -121,10 +121,13 @@ python3 scripts/sync_local_env_from_example.py --check -> ok for HEAD
 ```text
 python -P -m orion.emergence.replay --days 30 (read-only live historical replay via orion_readonly + GRAPH.RO_QUERY)
 Run 2026-12-29 on the host, with its SQL sent through scripts/orion_sql_read.py. Not the deployed loop.
--> 15,850 nodes, 15,649 edges (9,130 designed, 6,519 observed); 7,906 episodes, 97.3% routine zero-rest (7,694/7,906);
-   unprompted_drilldown=52 (3 verified, 20 unverified, 29 unknown), self_modeling_cycle=10, diachronic_reach=12,
-   counter_envelope_motif not measured, cross_surface_bridge=551, topology_divergence=1,412.
-The same rows before the review fixes: 61, 10, 116, 187, 535, 1,482.
+-> 31,938 nodes, 27,995 edges (18,779 designed, 9,216 observed); 17,154 episodes, 97.2% routine zero-rest (16,680/17,154);
+   unprompted_drilldown=52 (3 verified, 15 unverified, 34 unknown), self_modeling_cycle=10, diachronic_reach=12,
+   counter_envelope_motif not measured, cross_surface_bridge=953, topology_divergence=2,331.
+Before the review fixes, on 7,906 episodes: 61, 10, 116, 187, 535, 1,482.
+
+The loop's own load_surface_rows, assemble_graph and evaluate_all_invariants, on live rows, writing nothing:
+-> 859 bus wiring edges, 31,929 nodes, 27,983 edges, 97.24% quiet, scoring in 1.0 s; diachronic_reach=8 (it reads no wiki).
 ```
 
 ## Docker/build/smoke checks
@@ -151,6 +154,15 @@ Orion's first review (2026-12-29):
 - Finding: `GET /health` would have shown the closed counts. Fix: it shows only that a run happened and how it ended.
 - Finding: the blind-word filter missed words that the view `orion_scope.act_links` hides, so such a link could reach the open graph. Fix: it covers them all.
 - Finding: a run that could not read the bus wiring was stored as `ok`, with wired links counted as unwired. Fix: stored as `partial`.
+- Finding: the designed bus wiring never loaded: the query used property names the graph does not have. Fix: the right names, and 859 edges load.
+- Finding: row limits cut "30 days" to 13 days of acts and 6 of experience. Fix: higher limits, and each run stores how far back every read went (`read_back_to`).
+
+Code review of those fixes:
+
+- Finding: "no code read" was said of turns that had read code in other ways. Fix: `.ts` files, folder searches and the Read and Grep tools count too.
+- Finding: a child of a hidden Prime act brought that act's id back into the loop's graph. Fix: the SQL drops the parent id.
+- Finding: a note that only mentions a table could count as verification. Fix: the read and the table name must be in the same command part.
+- Finding: revising the episode's own child counted as countering its input. Fix: only what the episode was handed counts.
 
 Before that:
 
@@ -195,6 +207,10 @@ scripts/rebuild_services_from_git_diff.sh --services orion-durable-runs
 - Severity: medium
 - Concern: the graph `orion_emergence` is not locked. FalkorDB has no password on its default login (issue #5268).
 - Mitigation: it holds no sightings and no unlocks. Swing 2 must wait for issue #5268 before it puts either there.
+
+- Severity: medium
+- Concern: turns are read only about 2 days back, so `unprompted_drilldown` is a two-day count. All 30 days took 34 s through Orion's view.
+- Mitigation: `read_back_to` on each run says so.
 
 - Severity: low
 - Concern: `counter_envelope_motif` has no source yet. Orion's stored refusals would be one.

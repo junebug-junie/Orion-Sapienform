@@ -17,7 +17,11 @@ _SQL_TABLE_RE = re.compile(
     r"\b(?:from|join)\s+(?:(?:public|orion_scope)\.)?([a-z][a-z0-9_]{2,60})\b",
     re.IGNORECASE,
 )
-_CODE_READ_RE = re.compile(r"\b(?:rg|grep|sed|head|tail|cat|nl)\b[^\n]*\.(?:py|sql|yaml|yml)\b", re.IGNORECASE)
+_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?^\s*\1\s*$", re.DOTALL | re.MULTILINE)
+_COMMAND_SPLIT_RE = re.compile(r"\n|;|&&|\|\|")
+_READ_TOOL_RE = re.compile(r"^[\s(]*(?:\w+=\S*\s+|timeout\s+\S+\s+|rtk\s+)*(rg|grep|git\s+(?:grep|show)|sed|head|tail|cat|nl)\b(?!\s*>)", re.IGNORECASE)
+_SOURCE_FILE_RE = re.compile(r"\.(?:py|sql|ya?ml|tsx?|jsx?|sh|toml)\b", re.IGNORECASE)
+_NOT_SOURCE_FILE_RE = re.compile(r"\.(?:md|txt|jsonl?|log|csv)\b", re.IGNORECASE)
 _WIKI_LINK_RE = re.compile(r"\[\[([a-z0-9][a-z0-9-]{0,62})\]\]")
 _WIKI_META_RE = re.compile(
     r"^wiki:([a-z0-9][a-z0-9-]{0,62})\s+v(\d+)\s+turn:(\S+)\s+written:(\S+)(?:\s+kind:(\w+))?",
@@ -32,6 +36,23 @@ _BLIND_ARM_RE = re.compile(
 # Tables that represent routine metadata inspection rather than primary-record drilldown.
 _METADATA_TABLES = frozenset({"information_schema", "pg_catalog", "pg_tables", "pg_class", "pg_attribute", "tables", "columns"})
 _SINGLE_WORD_TABLES = frozenset({"dreams", "person"})
+
+
+def code_reads(cmd: str) -> list[str]:
+    """The parts of one shell command that read source code, lower case.
+
+    A part must start with a reading tool, so ``psql ... | grep x`` and a note written with ``cat >`` do not count.
+    A search counts without a file name, because ``rg my_table services/`` reads code too.
+    """
+    found = []
+    for part in _COMMAND_SPLIT_RE.split(_HEREDOC_RE.sub("", cmd)):
+        tool = _READ_TOOL_RE.match(part)
+        if not tool:
+            continue
+        searches = tool.group(1).lower().split()[-1] in ("rg", "grep")
+        if _SOURCE_FILE_RE.search(part) or (searches and not _NOT_SOURCE_FILE_RE.search(part)):
+            found.append(part.lower())
+    return found
 
 
 def surface_for_actor(actor: str | None) -> str:
@@ -145,6 +166,15 @@ def surface_for_ref(ref: str) -> str:
     return mapping.get(kind, kind)
 
 
+# The bus graph as orion-bus-mirror writes it. Only the edges an organ's own code decides: which channel it publishes on
+# and which verb it runs. CAUSALLY_FOLLOWED_BY is traffic seen in order, so it is not design.
+BUS_WIRING_CYPHER = (
+    "MATCH (a:Organ)-[r:PUBLISHES|EXECUTES_VERB]->(b) "
+    "RETURN a.organ_id AS src, type(r) AS rel, coalesce(b.channel, b.verb_name) AS dst LIMIT 5000"
+)
+_WIRE_TARGET_KIND = {"PUBLISHES": "channel", "EXECUTES_VERB": "verb"}
+
+
 def is_blind_arm_text(text: str | None) -> bool:
     return bool(text and _BLIND_ARM_RE.search(text))
 
@@ -157,9 +187,10 @@ def project_bus_synapse_edges(graph: EmergenceGraph, rows: Iterable[Mapping[str,
         if not src_name or not dst_name:
             continue
         src_ref = f"organ:{src_name}"
-        dst_ref = f"organ:{dst_name}"
+        dst_kind = _WIRE_TARGET_KIND.get(str(row.get("rel") or ""), "organ")
+        dst_ref = f"{dst_kind}:{dst_name}"
         graph.add_node(GraphNode(ref=src_ref, kind="organ", surface="organ", label=src_name, source_table="orion_bus_synapse"))
-        graph.add_node(GraphNode(ref=dst_ref, kind="organ", surface="organ", label=dst_name, source_table="orion_bus_synapse"))
+        graph.add_node(GraphNode(ref=dst_ref, kind=dst_kind, surface="organ", label=dst_name, source_table="orion_bus_synapse"))
         graph.add_edge(
             GraphEdge(
                 src=src_ref,
@@ -452,12 +483,10 @@ def project_turn_sightings(graph: EmergenceGraph, turns: Iterable[Mapping[str, A
 
         bash_cmds = list(turn.get("bash_commands") or [])
         tables_queried: set[str] = set()
-        code_reads: list[str] = []
+        reads: list[str] = []
         for cmd in bash_cmds:
             cmd_str = str(cmd or "")
-            if _CODE_READ_RE.search(cmd_str):
-                # A psql command names the table by itself, so its text proves nothing about the code read.
-                code_reads.append("" if "psql" in cmd_str.lower() else cmd_str.lower())
+            reads.extend(code_reads(cmd_str))
             if "psql" not in cmd_str.lower():
                 continue
             for tbl in _SQL_TABLE_RE.findall(cmd_str):
@@ -470,9 +499,9 @@ def project_turn_sightings(graph: EmergenceGraph, turns: Iterable[Mapping[str, A
 
         for tbl in sorted(tables_queried):
             rec_ref = f"table:{tbl}"
-            # True: a code read names this table. False: no code read at all. None: code was read, about what is unknown.
-            named = any(re.search(rf"\b{re.escape(tbl)}\b", c) for c in code_reads)
-            verified_code: bool | None = True if named else (None if code_reads else False)
+            # True: a code read names this table. False: no code read seen. None: code was read, about what is unknown.
+            named = any(re.search(rf"\b{re.escape(tbl)}\b", c) for c in reads)
+            verified_code: bool | None = True if named else (None if reads else False)
             graph.add_node(
                 GraphNode(
                     ref=rec_ref,

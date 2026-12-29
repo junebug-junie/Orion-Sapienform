@@ -71,4 +71,6 @@ class EmergenceProjectorRunV1(BaseModel):
     elapsed_sec: float = Field(ge=0.0)
     status: Literal["ok", "partial", "skipped", "error"] = "ok"
     error: str | None = None
+    #: surface -> time of the oldest row read. A row limit can stop a read short of window_days.
+    read_back_to: dict[str, str | None] = Field(default_factory=dict)
     stored_at: datetime | None = None

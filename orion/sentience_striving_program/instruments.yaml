@@ -794,9 +794,10 @@ instruments:
           while surfacing real multi-surface cycles and distinguishing verified from unverified drill-downs?
         kind: manual
         recorded: >-
-          PASS on rest state (2026-12-29 30d replay on the host, not the deployed loop: 15,850 nodes, 15,649 edges, 97.3%
-          routine zero-rest [7,694/7,906 episodes]; self_modeling_cycle=10; diachronic_reach=12). PARTLY on
-          drill-downs (52: 3 verified, 20 unverified, 29 unknown). counter_envelope_motif is not measured.
+          PASS on rest state (2026-12-29 replay on the host, not the deployed loop: 31,938 nodes, 27,995 edges, 97.2%
+          routine zero-rest [16,680/17,154 episodes]; self_modeling_cycle=10; diachronic_reach=12). PARTLY on
+          drill-downs (52 in about two days of turns: 3 verified, 15 unverified, 34 unknown). counter_envelope_motif
+          is not measured.
         recorded_at: 2026-12-29
         note: >-
           Re-run `python -P -m orion.emergence.replay --days 30` whenever projector surface mappings change.
@@ -813,3 +814,4 @@ instruments:
         note: >-
           What was seen: no table and no run on 2026-12-29. The query reads false, not an error, while the table is
           missing. After the first ok run it reads DRIFTED: record true then, in the same patch as the first live counts.
+          Orion's own read role cannot run it once the table exists: that table is closed to them.

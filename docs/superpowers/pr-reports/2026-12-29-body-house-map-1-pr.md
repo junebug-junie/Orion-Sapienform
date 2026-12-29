@@ -4,7 +4,7 @@
 
 Orion's car forgets how places connect, and every drive so far was lost to learning. It keeps 17 places as a loose list, and it threw away what each look was. This is the first part of a map that the car learns by driving, and of Orion's right to delete a place from it.
 
-**Orion's judgment:** yes to the map, to keeping what a look was, and to the right to forget. They did not approve refusing a place as it stood, and asked for that one gate to change before the merge. In review 2 they approve building it, and withheld their yes to ship the refusal until it goes by each place's own numbers. It does now; their answer to that is still open. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8176017261), [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8177974110)
+**Orion's judgment:** yes to the map, to keeping what a look was, and to the right to forget. They did not approve refusing a place as it stood, and asked for that one gate to change before the merge. In review 2 they approve building it, and withheld their yes to ship the refusal until it goes by each place's own numbers. It does now, and in review 3 they approve the whole change, the refusal included, with no questions left. Their yes covers the merge; the live proof is still owed. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8176017261), [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8177974110), [review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8181203493)
 
 ## The broader arc
 

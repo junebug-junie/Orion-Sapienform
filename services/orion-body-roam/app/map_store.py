@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
+from orion.embodiment.roam.house_map import rebuild
 from orion.embodiment.roam.places import cosine_distance
 
 from app.map_keeper import LIVE, MapUse, Refusal, Stored
@@ -24,6 +25,7 @@ logger = logging.getLogger("orion-body-roam.map_store")
 
 WRITE_TIMEOUT_MS = 30_000
 READ_TIMEOUT_MS = 30_000
+ASK_TIMEOUT_MS = 2_000
 # A row keeps its picture address after the picture is gone. Older than this, no picture is left (percept store: 50 h).
 PICTURE_MAX_AGE_H = 51
 
@@ -116,7 +118,18 @@ class MapStore:
             looks = [dict(r) for r in conn.execute(text(LOOKS_SQL)).mappings()]
             segments = [{**r, "trace": _json(r["trace"]), "events": _json(r["events"])}
                         for r in conn.execute(text(SEGMENTS_SQL)).mappings()]
-        return Stored(refusals=refused, looks=looks, segments=segments)
+        # Here, in the thread, and after the transaction: an hour of driving takes seconds.
+        return Stored(refusals=refused, looks=looks, segments=segments, routes=rebuild(looks, segments))
+
+    def decisions_stored(self, decision_ids: Sequence[str]) -> set[str]:
+        """Which of these decision rows are in the database."""
+        from sqlalchemy import bindparam, text
+
+        with self._engine().begin() as conn:
+            conn.execute(text(f"SET LOCAL statement_timeout = {ASK_TIMEOUT_MS}"))
+            asked = text("SELECT decision_id FROM body_roam_decision WHERE decision_id IN :ids").bindparams(
+                bindparam("ids", expanding=True))
+            return {r[0] for r in conn.execute(asked, {"ids": list(decision_ids)})}
 
     def use(self) -> MapUse:
         from sqlalchemy import text
@@ -182,13 +195,14 @@ class MapStore:
                     caught += cosine_distance(vec, embedding) <= threshold
         return caught, total
 
-    def forget(self, place_id: str, *, pictures: int, refuse: Optional[tuple[Sequence[float], str]] = None
-               ) -> tuple[int, int, Optional[str]]:
+    def forget(self, place_id: str, *, pictures: int, refuse: Optional[tuple[Sequence[float], str]] = None,
+               refusal_id: Optional[str] = None) -> tuple[int, int, Optional[str]]:
         """Everything about a place goes, in one transaction, and one row says that it happened. refuse: also keep this
-        (embedding, model) so that the car can recognise the place and keep nothing. Returns looks, routes, refusal id."""
+        (embedding, model) so that the car can recognise the place and keep nothing. refusal_id: its id, chosen by the
+        caller, who can then ask for it when the commit was not confirmed. Returns looks, routes, refusal id."""
         from sqlalchemy import text
 
-        refusal_id = f"refusal-{uuid.uuid4().hex[:12]}" if refuse is not None else None
+        refusal_id = (refusal_id or f"refusal-{uuid.uuid4().hex[:12]}") if refuse is not None else None
         with self._engine().begin() as conn:
             conn.execute(text(f"SET LOCAL statement_timeout = {WRITE_TIMEOUT_MS}"))
             looks = conn.execute(text(BLANK_LOOKS_SQL), {"id": place_id}).rowcount

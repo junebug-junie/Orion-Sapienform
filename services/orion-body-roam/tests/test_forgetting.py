@@ -24,6 +24,7 @@ class Store:
     def __init__(self, place_id):
         self.store = type("S", (), {"available": True})()
         self.place_id, self.refusals, self.fail, self.log = place_id, {}, None, []
+        self.lose_answer = self.read_fails = False
 
     def holds(self, pid):
         return PlaceHolds(5, 3, T0, ("aa" * 32, "bb" * 32), (1.0, 0.0), "m") if pid == self.place_id else None
@@ -31,16 +32,20 @@ class Store:
     def would_catch(self, *_):
         return 6, 10
 
-    def forget(self, pid, *, pictures, refuse=None):
+    def forget(self, pid, *, pictures, refuse=None, refusal_id=None):
         if self.fail:
             raise self.fail
         self.log.append(("forget", pictures, refuse))
         self.place_id = None
         if refuse:
-            self.refusals["refusal-1"] = Refusal("refusal-1", refuse[0], refuse[1])
-        return 5, 3, "refusal-1" if refuse else None
+            self.refusals[refusal_id] = Refusal(refusal_id, refuse[0], refuse[1])
+        if self.lose_answer:
+            raise OSError("the connection closed at COMMIT")
+        return 5, 3, refusal_id if refuse else None
 
     def read(self):
+        if self.read_fails:
+            raise OSError("blip")
         return Stored(refusals=list(self.refusals.values()))
 
     def save_routes(self, rows, *, replace=False):
@@ -50,7 +55,10 @@ class Store:
         return rid in self.refusals
 
     def unrefuse(self, rid):
-        return self.refusals.pop(rid, None) is not None
+        gone = self.refusals.pop(rid, None) is not None
+        if self.lose_answer:
+            raise OSError("the connection closed at COMMIT")
+        return gone
 
 
 class Case:
@@ -59,6 +67,10 @@ class Case:
         self.pid = self.places.observe([1.0, 0.0], model="m", at=T0).place.place_id
         self.keeper, self.store, self.t = MapKeeper(places=self.places), Store(self.pid), 0.0
         self.since, self.there, self.bets, self.bets_fail = 1000.0, {"aa" * 32}, 4, None
+        self.storing, self.lost, self.go_on = False, [], asyncio.Event()
+
+        async def sleep(_s):
+            await self.go_on.wait()
 
         async def picture_there(sha):
             return sha in self.there
@@ -75,7 +87,8 @@ class Case:
             return n
 
         self.f = Forgetting(keeper=self.keeper, store=self.store, picture_there=picture_there, drop_picture=drop, bets=bets,
-                            since_roam_s=lambda: self.since, db_lock=asyncio.Lock(), mono=lambda: self.t)
+                            since_roam_s=lambda: self.since, db_lock=asyncio.Lock(), mono=lambda: self.t,
+                            still_storing=lambda: self.storing, lost_pictures=lambda _p: self.lost, sleep=sleep)
 
     async def ask(self, op, target=None, code=None):
         return await self.f.answer(BodyPlaceRequestV1(request_id="q", correlation_id="c", op=op,
@@ -90,13 +103,13 @@ def test_the_first_call_changes_nothing_and_the_second_does_it():
         assert (said.would_catch, said.looks_total, said.since) == (6, 10, T0) and said.code
         assert c.there and c.bets == 4 and c.store.log == [] and len(c.places) == 1
         done = await c.ask("refuse", code=said.code)
-        assert done.done and done.refusal_id == "refusal-1" and done.code is None
+        assert done.done and done.refusal_id in c.store.refusals and done.code is None
         assert not c.there and c.bets == 0 and len(c.places) == 0 and c.keeper.known
         assert c.store.log == [("forget", 1, ((1.0, 0.0), "m")), ("routes", 0, True)]
         assert c.keeper.refused([1.0, 0.0], "m") is True
         assert (await c.ask("refuse", code=said.code)).reason == "bad_code"  # used once
-        back = await c.ask("unrefuse", "refusal-1")
-        assert back.ok and (await c.ask("unrefuse", "refusal-1", back.code)).done
+        back = await c.ask("unrefuse", done.refusal_id)
+        assert back.ok and (await c.ask("unrefuse", done.refusal_id, back.code)).done and c.keeper.known
         assert c.keeper.refused([1.0, 0.0], "m") is False
 
     asyncio.run(go())
@@ -163,6 +176,92 @@ def test_while_a_place_is_being_forgotten_no_look_is_remembered():
         return seen, c.keeper.known
 
     assert asyncio.run(go()) == ([(False, False, None)], True)
+
+
+@pytest.mark.parametrize("op", ["forget", "refuse"])
+def test_a_commit_whose_answer_was_lost_is_done_and_the_refusal_holds(op):
+    async def go():
+        c = Case()
+        code = (await c.ask(op)).code
+        c.store.lose_answer = True
+        said = await c.ask(op, code=code)
+        assert said.done and (said.looks, said.routes, said.pictures, said.bets) == (5, 3, 1, 4)
+        assert len(c.places) == 0 and c.keeper.known
+        assert c.keeper.refused([1.0, 0.0], "m") is (op == "refuse")
+        assert (said.refusal_id in c.keeper.refusals) is (op == "refuse")
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("op", ["forget", "refuse"])
+def test_while_nobody_can_say_whether_it_happened_memory_stays_closed_and_the_code_finishes_it(op):
+    async def go():
+        c = Case()
+        code = (await c.ask(op)).code
+        c.store.lose_answer = c.store.read_fails = True
+        assert (await c.ask(op, code=code)).reason == "not_finished"
+        assert not c.keeper.known and c.keeper.refused([0.0, 1.0], "m") is None
+        assert (await c.ask(op, code=code)).reason == "store_down"
+        c.store.read_fails = False
+        done = await c.ask(op, code=code)
+        assert done.done and done.looks == 5 and c.keeper.known and len(c.places) == 0
+        c.f.stop()
+
+    asyncio.run(go())
+
+
+def test_done_whose_reread_failed_opens_again_by_itself():
+    async def go():
+        c = Case()
+        code = (await c.ask("forget")).code
+        c.store.read_fails = True
+        assert (await c.ask("forget", code=code)).done
+        assert not c.keeper.known and len(c.places) == 0
+        c.store.read_fails = False
+        c.go_on.set()
+        await asyncio.wait_for(c.f._reopener, 2)
+        assert c.keeper.known and c.f._closed is None
+
+    asyncio.run(go())
+
+
+def test_a_refusal_whose_deletion_was_not_confirmed_is_looked_up():
+    async def go():
+        c = Case()
+        c.store.refusals["r"] = Refusal("r", (1.0, 0.0), "m")
+        c.keeper.refusals = dict(c.store.refusals)
+        code = (await c.ask("unrefuse", "r")).code
+        c.store.lose_answer = True
+        said = await c.ask("unrefuse", "r", code)
+        return said.done, c.keeper.refusals, c.keeper.known
+
+    assert asyncio.run(go()) == (True, {}, True)
+
+
+def test_not_while_something_is_still_on_its_way_to_a_store():
+    async def go():
+        c = Case()
+        c.storing = True
+        assert (await c.ask("forget")).reason == "roam_just_ended"
+        c.storing = False
+        code = (await c.ask("forget")).code
+        c.storing = True
+        assert (await c.ask("forget", code=code)).reason == "roam_just_ended"
+        assert len(c.places) == 1 and c.keeper.known and c.store.log == []
+
+    asyncio.run(go())
+
+
+def test_the_picture_of_a_row_that_was_never_stored_goes_too():
+    async def go():
+        c = Case()
+        c.lost = ["cc" * 32]
+        c.there.add("cc" * 32)
+        said = await c.ask("forget")
+        assert said.pictures == 2
+        assert (await c.ask("forget", code=said.code)).done and not c.there
+
+    asyncio.run(go())
 
 
 def test_nothing_to_forget_is_said():

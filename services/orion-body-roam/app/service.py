@@ -11,6 +11,8 @@ It reads two channels:
 
 Beside the loop, never waited for by a step: a bet on the way Kev chose, its settling when the stored motor trace
 covers the step, and the learned routes. A bet that could not be placed or settled is counted, not made up.
+Also beside it: every row that names a place is looked up in the database until it is there. Only then is its picture
+kept longer. While one is still on its way, nothing can be forgotten: it would land after the answer.
 
 It writes two: a steer on orion:physical_body:roam:request (chooser planner), and every decision on
 orion:body_roam:decision.
@@ -21,6 +23,7 @@ import asyncio
 import logging
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Coroutine, Optional
 
 from pydantic import ValidationError
@@ -60,8 +63,24 @@ DECISION_PUBLISH_TIMEOUT_S = 30.0
 
 # A bet is settled again once after this long. Else orion-prediction voids it by itself after an hour.
 BET_AGAIN_S = 2.0
+# sql-writer stores a row a moment after it was sent. All rows on their way are asked for together, this often.
+ROWS_ASK_S = 2.0
+# A row not there after this long counts as one that did not land (three in a row hold up the map).
+ROW_LATE_S = 30.0
+# Then it is given up. Its picture's address is remembered for as long as the picture can be there: an hour.
+ROW_LOST_S = 600.0
+PICTURE_LIVES_S = 3600.0
 
 Publish = Callable[[str, BaseEnvelope], Awaitable[Any]]
+
+
+@dataclass
+class _Sent:
+    """A decision row on its way to the database, and the picture that waits for it."""
+    place_id: str
+    look_sha256: Optional[str]
+    picture: Optional[bytes]
+    waited_s: float = 0.0
 
 
 def envelope_correlation_id(raw: str) -> uuid.UUID:
@@ -78,6 +97,7 @@ class RoamService:
                  reread_routes: Optional[Callable[[], Awaitable[None]]] = None,
                  place_bet: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
                  settle_bet: Optional[Callable[[str, str, str, dict[str, Any]], Awaitable[None]]] = None,
+                 rows_stored: Optional[Callable[[list[str]], Awaitable[set[str]]]] = None,
                  mono: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         self.planner, self.publish, self.source = planner, publish, source
@@ -92,8 +112,15 @@ class RoamService:
         self._tasks: set[asyncio.Task] = set()
         self._save_routes, self._reread_routes = save_routes, reread_routes
         self._place_bet, self._settle_bet = place_bet, settle_bet
-        self._bets: dict[str, asyncio.Task] = {}   # placed, or being placed, and not settled yet
-        self.beside = {"bets_placed": 0, "bets_settled": 0, "bets_failed": 0, "routes_saved": 0, "routes_failed": 0}
+        self._bets: dict[str, tuple[str, asyncio.Task]] = {}   # decision id -> (roam, its placing), until settled
+        self._rows_stored = rows_stored
+        self._sent: dict[str, _Sent] = {}                      # rows on their way to the database
+        self._lost: dict[str, tuple[str, str, float]] = {}     # decision id -> (place, picture address, when given up)
+        self._confirming: Optional[asyncio.Task] = None
+        self._storing: set[asyncio.Task] = set()               # routes and bets on their way to their stores
+        self._stepping = False
+        self.beside = {"bets_placed": 0, "bets_settled": 0, "bets_failed": 0, "routes_saved": 0, "routes_failed": 0,
+                       "rows_lost": 0}
         # Set by main once the map's tables can be read. None: nothing can be forgotten, and the answer says so.
         self.forgetting: Any = None
         # A roam may be running that this planner has not heard of yet, so a start counts as one just seen.
@@ -116,6 +143,50 @@ class RoamService:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
+
+    def _to_a_store(self, work: Coroutine[Any, Any, Any]) -> asyncio.Task:
+        task = self._beside_the_loop(work)
+        self._storing.add(task)
+        task.add_done_callback(self._storing.discard)
+        return task
+
+    def still_storing(self) -> bool:
+        """Something that can name a place is on its way: a look, its row, its picture, a route or a bet."""
+        return self._stepping or bool(self._sent) or bool(self._storing) or self.planner.pictures_moving
+
+    def lost_pictures(self, place_id: str) -> list[str]:
+        """Addresses of this place's looks whose rows never reached the database. Their pictures may still be there."""
+        now = self._mono()
+        self._lost = {i: x for i, x in self._lost.items() if now - x[2] <= PICTURE_LIVES_S}
+        return [sha for place, sha, _ in self._lost.values() if place == place_id]
+
+    async def _confirm_rows(self) -> None:
+        """Ask for the rows on their way until each is there or given up."""
+        while self._sent:
+            await self._sleep(ROWS_ASK_S)
+            asked = list(self._sent)
+            try:
+                there = await self._rows_stored(asked)
+            except Exception as exc:  # noqa: BLE001 - not there, as far as anybody can say
+                logger.warning("roam_rows_not_checked n=%s err=%s", len(asked), type(exc).__name__)
+                there = set()
+            keeper = self.planner.keeper
+            for i in asked:
+                row = self._sent[i]
+                before, row.waited_s = row.waited_s, row.waited_s + ROWS_ASK_S
+                if i in there:
+                    del self._sent[i]
+                    keeper.row_landed()
+                    if row.picture is not None:
+                        self.planner.keep(row.picture)
+                    continue
+                if before < ROW_LATE_S <= row.waited_s:
+                    keeper.row_did_not_land()
+                if row.waited_s >= ROW_LOST_S:
+                    del self._sent[i]
+                    self.beside["rows_lost"] += 1
+                    if row.look_sha256:
+                        self._lost[i] = (row.place_id, row.look_sha256, self._mono())
 
     async def settle_tasks(self) -> None:
         """Wait for everything started beside the loop."""
@@ -180,10 +251,10 @@ class RoamService:
             self.roam.correlation_id = seg.correlation_id
         settled = self.planner.keeper.segment(seg.model_dump())
         if settled.routes and self._save_routes is not None:
-            self._beside_the_loop(self._keep_routes(settled.routes))
+            self._to_a_store(self._keep_routes(settled.routes))
         for decision_id, result, outcome, detail in settled.bets:
             if decision_id in self._bets:
-                self._beside_the_loop(self._settle(decision_id, result, outcome, detail))
+                self._to_a_store(self._settle(decision_id, result, outcome, detail))
         if seg.roam_ended_reason is not None and seg.roam_id not in self._learned:
             self._learned.add(seg.roam_id)
             self._beside_the_loop(self._after_roam(seg.roam_id))
@@ -207,7 +278,7 @@ class RoamService:
             return False
 
     async def _settle(self, decision_id: str, result: str, outcome: str, detail: dict[str, Any]) -> None:
-        if not await self._bets.pop(decision_id):
+        if not await self._bets.pop(decision_id)[1]:
             return
         for last in (False, True):
             try:
@@ -224,6 +295,8 @@ class RoamService:
     async def _after_roam(self, roam_id: str) -> None:
         # sql-writer stores the last segment a moment after the Pi sends it.
         await self._sleep(self.learn_delay_s)
+        # A bet nobody will settle now: its place was forgotten, or its roam is no longer followed. The service voids it.
+        self._bets = {i: x for i, x in self._bets.items() if x[0] != roam_id}
         if self._reread_routes is not None and self.since_roam_s() is not None:
             try:
                 await self._reread_routes()
@@ -262,7 +335,12 @@ class RoamService:
             else:
                 bet = self.planner.keeper.bet(d) if self._place_bet is not None else None
                 if bet is not None:
-                    self._bets[d.decision_id] = self._beside_the_loop(self._bet(bet))
+                    self._bets[d.decision_id] = (d.roam_id, self._to_a_store(self._bet(bet)))
+        if d.place_id and self._rows_stored is not None:
+            # Before it is sent. Also when the bus then says no: a message whose sending timed out can still arrive.
+            self._sent[d.decision_id] = _Sent(d.place_id, d.look_sha256, result.picture)
+            if self._confirming is None or self._confirming.done():
+                self._confirming = self._beside_the_loop(self._confirm_rows())
         try:
             await self._publish(DECISION_CHANNEL, BODY_ROAM_DECISION_KIND, d.message(), d.correlation_id,
                                 self.decision_timeout_s)
@@ -293,9 +371,13 @@ class RoamService:
             if self._stale_said_for == roam.roam_id:
                 return None  # said once; no row every three seconds for a car that went quiet
             self._stale_said_for = roam.roam_id
-        result = await self.planner.step(
-            roam, current=lambda: self.roam if self.roam is not None and self.roam.roam_id == roam.roam_id else None)
-        await self.emit(result)
+        self._stepping = True
+        try:
+            result = await self.planner.step(
+                roam, current=lambda: self.roam if self.roam is not None and self.roam.roam_id == roam.roam_id else None)
+            await self.emit(result)
+        finally:
+            self._stepping = False
         return result
 
     async def run(self, stop: asyncio.Event) -> None:

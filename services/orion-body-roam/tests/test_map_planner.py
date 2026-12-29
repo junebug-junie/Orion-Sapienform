@@ -7,12 +7,14 @@ from datetime import timedelta
 import pytest
 
 from app.clients import Frame, StageError
+from app.forgetting import Forgetting
 from app.map_keeper import MAP_MINUTES_CAP, MapKeeper, MapUse, Refusal, Stored, route_rows
 from app.service import DECISION_CHANNEL
 from orion.embodiment.roam import kev as kev_mod
 from orion.embodiment.roam.house_map import rebuild
 from orion.embodiment.roam.places import PlaceMemory
-from orion.schemas.physical_body_roam import PhysicalBodyRoamSegmentV1
+from orion.schemas.physical_body_roam import BodyPlaceRequestV1, PhysicalBodyRoamSegmentV1
+from test_forgetting import Store
 from test_planner_loop import T0, Rig, env, run, status
 
 A, C = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]
@@ -49,6 +51,12 @@ class MapRig(Rig):
         async def settle_bet(*what):
             self.settled.append(what)
 
+        self.not_stored = False  # True: sql-writer is down
+
+        async def rows_stored(ids):
+            return set() if self.not_stored else set(ids)
+
+        self.svc._rows_stored = rows_stored
         p = self.svc.planner
         p.keeper, p.deps.keep_percept, p.deps.drop_percept = self.keeper, keep, drop
         self.svc._save_routes, self.svc._place_bet, self.svc._settle_bet = save_routes, place_bet, settle_bet
@@ -75,8 +83,8 @@ class MapRig(Rig):
         await self.svc.on_envelope(env(seg))
 
     async def done(self):
-        await self.svc.planner.settle_pictures()
         await self.svc.settle_tasks()
+        await self.svc.planner.settle_pictures()
 
     def rows(self):
         return [m.payload for ch, m in self.sent if ch == DECISION_CHANNEL]
@@ -268,3 +276,181 @@ def test_loading_keeps_the_newer_copy_in_memory():
     keeper.load(Stored(places=[old]))
     assert keeper.known and memory.get(old.place_id).visits == 2
     assert asyncio.run(keeper.begin("r")) is None and keeper.state is None  # nobody to ask: it does not write
+
+
+# ------------------------------------------------------------------ the end inside a roam
+@pytest.mark.parametrize("use, minutes, steps", [
+    (MapUse(29.0, FIRST, "writing", "roam-0"), 30, 20),   # one minute left
+    (MapUse(0.0, None, None, None), 2, 40),               # the first roam ever
+    (MapUse(MAP_MINUTES_CAP - 1.0, FIRST, "writing", "roam-0"), 9999, 20),
+    (MapUse(1.0, T0 - timedelta(days=60) + timedelta(minutes=1), "writing", "roam-0"), 30, 20)])  # the 60 days
+def test_the_end_comes_in_the_middle_of_a_roam(use, minutes, steps):
+    async def go():
+        rig = MapRig(use=use, minutes=minutes)
+        rows = []
+        for _ in range(steps + 10):
+            start = rig.clock.t
+            rows.append(await rig.look(A))
+            rig.clock.t = start + 3.0
+        await rig.done()
+        return rig, rows
+
+    rig, rows = run(go())
+    states = [d.map_state for d in rows]
+    n = states.index("ended_now")
+    assert steps - 1 <= n <= steps + 1 and set(states[:n]) == {"writing"} and set(states[n:]) == {"ended_now"}
+    assert all(d.look_embedding is None and d.route_guess is None and d.place_id for d in rows[n:])
+    assert len(rig.kept) == n and len(rig.bets) <= n and rig.keeper.health()["state"] == "ended"
+
+
+def test_rows_that_never_reach_the_database_still_use_up_the_minutes():
+    async def go():
+        rig = MapRig(minutes=1)
+        for roam in range(4):
+            for _ in range(10):
+                start = rig.clock.t
+                d = await rig.look(A, roam_id=f"roam-{roam}")
+                rig.clock.t = start + 3.0
+        return d  # the database still says: nothing was ever written
+
+    assert run(go()).map_state in ("ended", "ended_now")
+
+
+# ------------------------------------------------------------------ rows on their way
+def test_a_picture_is_kept_longer_only_when_its_row_is_stored():
+    async def go(not_stored):
+        rig = MapRig()
+        rig.not_stored = not_stored
+        d = await rig.look(A)
+        assert rig.svc.still_storing() and rig.kept == []
+        await rig.done()
+        return rig, d
+
+    rig, _ = run(go(False))
+    assert len(rig.kept) == 1 and not rig.svc.still_storing() and rig.svc.lost_pictures("x") == []
+    rig, d = run(go(True))
+    assert rig.kept == [] and not rig.svc.still_storing() and rig.svc.beside["rows_lost"] == 1
+    assert rig.svc.lost_pictures(d.place_id) == [d.look_sha256]
+    rig.clock.t += 3601
+    assert rig.svc.lost_pictures(d.place_id) == []
+
+
+def test_three_rows_that_did_not_land_hold_up_the_map_until_one_does():
+    async def go():
+        rig = MapRig()
+        rig.not_stored = True
+        for _ in range(3):
+            await rig.look(A)
+            await rig.done()
+        held = await rig.look(A)
+        said = rig.keeper.health()["held_up"]
+        rig.not_stored = False
+        await rig.done()
+        return held, said, await rig.look(A)
+
+    held, said, after = run(go())
+    assert said is True and held.place_id and held.map_state is None and held.look_embedding is None
+    assert after.map_state == "writing" and after.look_embedding == A
+
+
+def test_no_route_joins_two_looks_across_a_stretch_the_map_was_held_up():
+    async def go():
+        rig = MapRig()
+        await rig.look(A)
+        await rig.done()  # its row landed
+        rig.keeper.rows_lost = 3
+        await rig.look(C)
+        rig.keeper.rows_lost = 0
+        await rig.look(A)
+        for _ in range(3):
+            await rig.drive(60, 160)
+        await rig.done()
+        return rig
+
+    rig = run(go())
+    assert rig.keeper.routes.rows == {} == rebuild(rig.rows(), [s.model_dump(mode="json") for s in rig.segments]).rows
+
+
+def test_a_bet_nobody_will_settle_is_dropped_after_its_roam():
+    async def go():
+        rig = MapRig()
+        await rig.look(A)
+        rig.keeper._trips.clear()  # its place was forgotten: nothing follows this roam any more
+        await rig.drive(60, 160, ended="time_up")
+        await rig.done()
+        return rig
+
+    assert run(go()).svc._bets == {}
+
+
+# ------------------------------------------------------------------ refusals
+def test_a_refusal_of_another_model_is_not_a_yes():
+    keeper = MapKeeper(places=PlaceMemory())
+    keeper.refusals = {"r": Refusal("r", tuple(A), "siglip-old")}
+    assert keeper.refused(A, MODEL) is None
+    keeper.refusals["s"] = Refusal("s", tuple(A), MODEL)
+    assert keeper.refused(A, MODEL) is True and keeper.refused(C, MODEL) is None
+    del keeper.refusals["r"]
+    assert keeper.refused(C, MODEL) is False
+
+
+@pytest.mark.parametrize("fails, dropped", [(2, 1), (3, 0)])
+def test_the_picture_of_a_refused_place_is_tried_three_times(fails, dropped):
+    async def go():
+        rig, left, waits = MapRig(), [fails], []
+        rig.keeper.refusals = {"r": Refusal("r", tuple(A), MODEL)}
+
+        async def drop(_sha):
+            if left[0]:
+                left[0] -= 1
+                raise StageError("percept store: down")
+
+        async def sleep(s):
+            waits.append(s)
+
+        rig.svc.planner.deps.drop_percept, rig.svc.planner._sleep = drop, sleep
+        await rig.look(A)
+        await rig.done()
+        return rig.svc.planner.pictures, waits
+
+    pictures, waits = run(go())
+    assert (pictures["dropped"], pictures["failed"]) == (dropped, 1 - dropped) and waits == [2.0, 10.0]
+
+
+@pytest.mark.parametrize("op", ["forget", "refuse"])
+def test_a_roam_that_starts_during_the_second_step_leaves_nothing_of_the_place(op):
+    """The roam's look is under way while the place goes. Its row must not bring the place back after "done"."""
+    async def go():
+        rig = MapRig()
+        await rig.look(A)
+        await rig.done()
+        place = rig.places.places()[0].place_id
+        store, armed, tick = Store(place), [False], []
+        rig.svc.roam = None
+        rig.clock.t += 100
+
+        async def there(_sha):
+            if armed[0]:
+                armed[0] = False
+                tick.append(await rig.look(A, roam_id="roam-2"))
+            return True
+
+        async def nothing(*_):
+            return 0
+
+        f = Forgetting(keeper=rig.keeper, store=store, picture_there=there, drop_picture=nothing, bets=nothing,
+                       since_roam_s=rig.svc.since_roam_s, db_lock=asyncio.Lock(), mono=rig.clock.mono,
+                       still_storing=rig.svc.still_storing, lost_pictures=rig.svc.lost_pictures)
+        rig.svc.forgetting = f
+
+        async def ask(code=None):
+            return await f.answer(BodyPlaceRequestV1(request_id="q", correlation_id="c", op=op, target_id=place, code=code))
+
+        said = await ask()
+        armed[0] = True
+        done = await ask(said.code)
+        return rig, place, done, tick[0]
+
+    rig, place, done, d = run(go())
+    assert done.done and rig.places.get(place) is None and rig.keeper.known
+    assert (d.place_id, d.look_embedding, d.caption, d.look_sha256, d.belief) == (None,) * 5 and d.outcome == "chose"

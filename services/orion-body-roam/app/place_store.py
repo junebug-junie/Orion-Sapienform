@@ -3,8 +3,7 @@
 orion-body-roam is the only writer of both (config/integration/postgres_table_writers.yaml), under its own
 role orion_body_roam. The tables come from services/orion-sql-db/manual_migration_body_roam_v1.sql.
 
-With no database URL, or a database that cannot be reached, the store says so (available False, why) and the
-planner keeps its places in memory. A database that was down at start is tried again (keep_opening) until it
+With no database URL, or a database that cannot be reached, the store says so (available False, why). A database that was down at start is tried again (keep_opening) until it
 answers. Until then no place is remembered at all: Orion's refusals are in there too, and an unread refusal is not a
 yes (map_keeper.py). Nothing is written elsewhere in their place.
 """
@@ -65,7 +64,7 @@ class PlaceStore:
                                    connect_args={"application_name": "orion-body-roam", "connect_timeout": 5})
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1 FROM body_place LIMIT 1"))
-        except Exception as exc:  # noqa: BLE001 - said in /health; the planner runs with memory-only places
+        except Exception as exc:  # noqa: BLE001 - said in /health; the planner drives on and remembers no place
             self.why_down = f"{type(exc).__name__}: {str(exc)[:160]}"
             logger.warning("place_store_down why=%s", self.why_down)
             if engine is not None:

@@ -3,9 +3,12 @@
 Spec: docs/superpowers/specs/2026-12-29-body-house-map-design.md, part 8. Two steps. A request without a code changes
 nothing: it says what would go and gives a code. The same request with that code does it. There is no undo.
 
-Order: the pictures and the bets first, in their own services, then one database transaction, then memory. A failure
-on the way answers not_finished and keeps the code, so the same request can finish the job. Nothing is said to be gone
-that is not.
+Order: memory closes first, so that a roam that starts now remembers nothing. Then the pictures and the bets go, in
+their own services, then one database transaction, then memory reads the database again and opens. A failure on the way
+answers not_finished and keeps the code, so the same request can finish the job. Nothing is said to be gone that is not.
+
+When the database breaks off during the transaction, nobody knows whether it happened. Then only the database can say:
+memory stays closed until it was read again, by the next request or by the task beside it.
 """
 from __future__ import annotations
 
@@ -13,8 +16,9 @@ import asyncio
 import logging
 import secrets
 import time
-from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Optional
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from orion.schemas.physical_body_roam import BodyPlaceReplyV1, BodyPlaceRequestV1
 
@@ -24,110 +28,206 @@ from app.map_store import MapStore
 logger = logging.getLogger("orion-body-roam.forgetting")
 
 CODE_LIVES_S = 1800.0
-# sql-writer stores the last looks of a roam a moment after it ends.
+# sql-writer stores the last looks of a roam a moment after it ends. Rows that are known to be on their way are waited
+# for by name (still_storing). This is for what the planner cannot see: the last stretch of driving.
 AFTER_ROAM_S = 30.0
+# Memory that could not be read again is tried again after 5 s, 10 s, 20 s ... then every 5 minutes.
+REOPEN_FIRST_S, REOPEN_MAX_S = 5.0, 300.0
+GONE, THERE = "gone", "there"
+COUNTS = ("looks", "routes", "pictures", "bets", "since")
 
 
 @dataclass
 class _Offer:
+    """What the first call said, and what became of it."""
     code: str
     until: float
+    said: dict[str, Any] = field(default_factory=dict)
+    refusal_id: Optional[str] = None  # chosen here, so that a refusal whose commit was not confirmed can be looked up
+    tried: bool = False               # its write was sent to the database
+
+
+@dataclass(frozen=True)
+class _Closed:
+    """Memory is closed until the database was read again. place_id: the place whose deletion was sent, if any."""
+    place_id: Optional[str]
 
 
 class Forgetting:
     def __init__(self, *, keeper: MapKeeper, store: MapStore, picture_there: Callable[[str], Awaitable[bool]],
                  drop_picture: Callable[[str], Awaitable[None]], bets: Callable[[str, bool], Awaitable[int]],
                  since_roam_s: Callable[[], Optional[float]], db_lock: asyncio.Lock,
-                 mono: Callable[[], float] = time.monotonic) -> None:
-        """since_roam_s: None while a roam runs, else the seconds since one was last seen."""
+                 still_storing: Callable[[], bool] = lambda: False,
+                 lost_pictures: Callable[[str], Iterable[str]] = lambda _place: (),
+                 mono: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+        """since_roam_s: None while a roam runs, else the seconds since one was last seen. still_storing: something a
+        roam left is still on its way to a store. lost_pictures: addresses of this place's looks whose rows never
+        reached the database."""
         self.keeper, self.store = keeper, store
         self._picture_there, self._drop_picture, self._bets = picture_there, drop_picture, bets
-        self._since_roam_s, self._mono, self._db = since_roam_s, mono, db_lock
+        self._since_roam_s, self._mono, self._db, self._sleep = since_roam_s, mono, db_lock, sleep
+        self._still_storing, self._lost_pictures = still_storing, lost_pictures
         self._offers: dict[tuple[str, str], _Offer] = {}
         self._one_at_a_time = asyncio.Lock()
+        self._closed: Optional[_Closed] = None
+        self._reopener: Optional[asyncio.Task] = None
 
     def roam_began(self) -> None:
         """What was offered may no longer be what is stored."""
         self._offers.clear()
+
+    def stop(self) -> None:
+        if self._reopener is not None:
+            self._reopener.cancel()
 
     async def answer(self, req: BodyPlaceRequestV1) -> BodyPlaceReplyV1:
         def reply(**over: Any) -> BodyPlaceReplyV1:
             return BodyPlaceReplyV1(request_id=req.request_id, op=req.op, target_id=req.target_id, **over)
 
         async with self._one_at_a_time:
+            if self._closed is not None:
+                await self._reopen()
+            # No await between these checks and known = False: a roam that starts after them names nothing.
             since = self._since_roam_s()
             if since is None:
                 return reply(ok=False, reason="roam_running")
-            if since < AFTER_ROAM_S:
+            if since < AFTER_ROAM_S or self._still_storing():
                 return reply(ok=False, reason="roam_just_ended")
             if not self.keeper.known or not self.store.store.available:
                 return reply(ok=False, reason="store_down")
-            key = (req.op, req.target_id)
+            key, offer = (req.op, req.target_id), None
             if req.code is not None:
                 offer = self._offers.get(key)
                 if offer is None or self._mono() > offer.until or not secrets.compare_digest(
                         offer.code.encode(), req.code.strip().lower().encode()):
                     return reply(ok=False, reason="bad_code")
+                self.keeper.known = False
             try:
-                said = await (self._unrefuse(req) if req.op == "unrefuse" else self._forget(req))
+                if offer is None:
+                    said = await (self._ask_unrefuse(req) if req.op == "unrefuse" else self._ask(req))
+                else:
+                    said = await (self._unrefuse(req, offer) if req.op == "unrefuse" else self._forget(req, offer))
             except Exception as exc:  # noqa: BLE001 - said in the answer. The place's id stays out of the log
                 logger.warning("body_place_not_finished op=%s step=%s err=%s", req.op, "do" if req.code else "ask",
                                type(exc).__name__)
-                return reply(ok=False, reason="not_finished" if req.code is not None else "store_down")
-            if said.get("ok") and req.code is None:
-                code = secrets.token_hex(3)
-                self._offers[key] = _Offer(code, self._mono() + CODE_LIVES_S)
-                said["code"] = code
+                return reply(ok=False, reason="not_finished" if offer is not None else "store_down")
+            finally:
+                if offer is not None and self._closed is None:
+                    self.keeper.known = True  # memory and the database say the same
+            if said.get("ok") and offer is None:
+                offer = _Offer(secrets.token_hex(3), self._mono() + CODE_LIVES_S, {k: said.get(k) for k in COUNTS},
+                               f"refusal-{uuid.uuid4().hex[:12]}" if req.op == "refuse" else None)
+                self._offers[key] = offer
+                said["code"] = offer.code
             elif said.get("ok"):
                 self._offers.pop(key, None)
             return reply(**said)
 
-    async def _unrefuse(self, req: BodyPlaceRequestV1) -> dict[str, Any]:
-        if req.code is None:
-            there = await asyncio.to_thread(self.store.has_refusal, req.target_id)
-            return {"ok": True} if there else {"ok": False, "reason": "unknown_refusal"}
-        async with self._db:
-            gone = await asyncio.to_thread(self.store.unrefuse, req.target_id)
-        self.keeper.refusals.pop(req.target_id, None)
-        return {"ok": True, "done": True} if gone else {"ok": False, "reason": "unknown_refusal"}
+    # ------------------------------------------------------------ the first call
+    async def _ask_unrefuse(self, req: BodyPlaceRequestV1) -> dict[str, Any]:
+        there = await asyncio.to_thread(self.store.has_refusal, req.target_id)
+        return {"ok": True} if there else {"ok": False, "reason": "unknown_refusal"}
 
-    async def _forget(self, req: BodyPlaceRequestV1) -> dict[str, Any]:
+    async def _kept(self, place_id: str, stored: Iterable[str]) -> list[str]:
+        """The addresses of this place's pictures that are still there."""
+        shas = list(dict.fromkeys([*stored, *self._lost_pictures(place_id)]))
+        there = await asyncio.gather(*(self._picture_there(sha) for sha in shas))
+        return [sha for sha, yes in zip(shas, there) if yes]
+
+    async def _ask(self, req: BodyPlaceRequestV1) -> dict[str, Any]:
         holds = await asyncio.to_thread(self.store.holds, req.target_id)
         if holds is None or (req.op == "refuse" and holds.embedding is None):
             return {"ok": False, "reason": "unknown_place"}
-        there = await asyncio.gather(*(self._picture_there(sha) for sha in holds.pictures))
-        kept = [sha for sha, yes in zip(holds.pictures, there) if yes]
+        kept = await self._kept(req.target_id, holds.pictures)
         said: dict[str, Any] = {"ok": True, "looks": holds.looks, "routes": holds.routes, "pictures": len(kept),
-                                "since": holds.since}
-        if req.code is None:
-            said["bets"] = await self._bets(req.target_id, True)
-            if req.op == "refuse":
-                said["would_catch"], said["looks_total"] = await asyncio.to_thread(
-                    self.store.would_catch, req.target_id, holds.embedding, holds.embedding_model,
-                    self.keeper.places.threshold)
-            return said
-        # From here a roam that starts remembers nothing until this is done.
-        self.keeper.known = False
+                                "since": holds.since, "bets": await self._bets(req.target_id, True)}
+        if req.op == "refuse":
+            said["would_catch"], said["looks_total"] = await asyncio.to_thread(
+                self.store.would_catch, req.target_id, holds.embedding, holds.embedding_model,
+                self.keeper.places.threshold)
+        return said
+
+    # ------------------------------------------------------------ the second call
+    async def _unrefuse(self, req: BodyPlaceRequestV1, offer: _Offer) -> dict[str, Any]:
+        done, before = {"ok": True, "done": True}, offer.tried
+        try:
+            async with self._db:
+                self._closed, offer.tried = _Closed(None), True
+                gone = await asyncio.to_thread(self.store.unrefuse, req.target_id)
+        except Exception:
+            if await self._reopen() and req.target_id not in self.keeper.refusals:
+                return done  # it happened, and only the answer was lost
+            raise
+        self.keeper.refusals.pop(req.target_id, None)
+        self._closed = None
+        return done if gone or before else {"ok": False, "reason": "unknown_refusal"}
+
+    async def _forget(self, req: BodyPlaceRequestV1, offer: _Offer) -> dict[str, Any]:
+        place, refuses = req.target_id, req.op == "refuse"
+        done = {**offer.said, "ok": True, "done": True, "refusal_id": offer.refusal_id}
+        holds = await asyncio.to_thread(self.store.holds, place)
+        if holds is None:
+            # An earlier try with this code did it, and its answer was lost.
+            if offer.tried and (not refuses or await asyncio.to_thread(self.store.has_refusal, offer.refusal_id)):
+                return done
+            return {"ok": False, "reason": "unknown_place"}
+        if refuses and holds.embedding is None:
+            return {"ok": False, "reason": "unknown_place"}
+        kept = await self._kept(place, holds.pictures)
         try:
             async with self._db:
                 # Side by side: the verb waits 45 s for the answer, and a big place has many pictures.
                 await asyncio.gather(*(self._drop_picture(sha) for sha in kept))
-                said["bets"] = await self._bets(req.target_id, False)
-                refuse = (holds.embedding, holds.embedding_model) if req.op == "refuse" else None
-                looks, routes, refusal_id = await asyncio.to_thread(
-                    lambda: self.store.forget(req.target_id, pictures=len(kept), refuse=refuse))
-                said.update(looks=looks, routes=routes, refusal_id=refusal_id, done=True)
-                # The place is gone from the database. Memory drops it even if the rest cannot be read again.
-                self.keeper.places.forget(req.target_id)
-                stored = await asyncio.to_thread(self.store.read)
-                self.keeper.forgot(req.target_id, stored)
-                await asyncio.to_thread(lambda: self.store.save_routes(route_rows(self.keeper.routes), replace=True))
+                done.update(pictures=len(kept), since=holds.since, bets=await self._bets(place, False))
+                refuse = (holds.embedding, holds.embedding_model) if refuses else None
+                self._closed, offer.tried = _Closed(place), True
+                done["looks"], done["routes"], _ = await asyncio.to_thread(
+                    lambda: self.store.forget(place, pictures=len(kept), refuse=refuse, refusal_id=offer.refusal_id))
         except Exception:
-            if not said.get("done"):
-                self.keeper.known = True  # nothing in the database changed: the refusals in memory are still true
-                raise
-            # Done, but the map in memory could not be read again: it stays closed until a start reads it.
-            logger.exception("body_place_done_but_not_reread op=%s", req.op)
-            return said
-        self.keeper.known = True
-        return said
+            if self._closed is None:
+                raise  # nothing was sent to the database, so what memory holds is still true
+            if await self._reopen() == GONE:
+                return done
+            raise
+        # The place is gone from the database. Memory drops it even if the rest cannot be read again now.
+        self.keeper.places.forget(place)
+        await self._reopen()
+        return done
+
+    # ------------------------------------------------------------ memory after a write
+    async def _reopen(self) -> Optional[str]:
+        """Read the database again and open memory. gone or there: what became of the place. None: it could not be
+        read. Then memory stays closed, and a task beside this keeps trying."""
+        closed = self._closed
+        if closed is None:
+            return THERE
+        try:
+            async with self._db:
+                gone = closed.place_id is not None and await asyncio.to_thread(self.store.holds, closed.place_id) is None
+                stored = await asyncio.to_thread(self.store.read)
+                if gone:
+                    self.keeper.forgot(closed.place_id, stored)
+                    rows = route_rows(self.keeper.routes)
+                    try:
+                        await asyncio.to_thread(lambda: self.store.save_routes(rows, replace=True))
+                    except Exception as exc:  # noqa: BLE001 - a read copy, without the place: written again after a roam
+                        logger.warning("house_map_routes_not_saved err=%s", type(exc).__name__)
+                else:
+                    self.keeper.take_refusals(stored)
+        except Exception as exc:  # noqa: BLE001 - closed is the safe side. Tried again
+            logger.warning("body_place_memory_stays_closed err=%s", type(exc).__name__)
+            if self._reopener is None or self._reopener.done():
+                self._reopener = asyncio.create_task(self._keep_reopening())
+            return None
+        self._closed, self.keeper.known = None, True
+        return GONE if gone else THERE
+
+    async def _keep_reopening(self) -> None:
+        delay = REOPEN_FIRST_S
+        while self._closed is not None:
+            await self._sleep(delay)
+            async with self._one_at_a_time:
+                await self._reopen()
+            delay = min(delay * 2, REOPEN_MAX_S)
+        logger.info("body_place_memory_open_again")

@@ -7,7 +7,9 @@ Three rules decide what a look may leave behind:
 
 * Orion's refusals come first. A look of a refused place names nothing. While the refusals could not be read, no look
   is remembered either: "we could not check" is not a yes.
-* The map writes only when the roam's start said so (begin): there is driving time left. Unknown is no.
+* The map writes only while there is driving time left. It is asked at the roam's start and counted on every step
+  (begin), so the end can come in the middle of a roam. Unknown is no. It also stops while its rows do not reach the
+  database: what is not stored cannot be counted, and Orion could not find it to forget it.
 * With no map, a look is folded into the plain list of places, as before the map.
 
 A route is learned when the stored motor trace covers the whole step, from the same rows a restart reads. So the live
@@ -48,6 +50,8 @@ BEGIN_AGAIN_S = 10.0
 STATUS_HOLDS_S = 2.0
 STATUSES_KEPT = 900
 TRIPS_KEPT = 3
+# This many decision rows in a row that did not reach the database stop the writing, until one does.
+ROWS_LOST_MAX = 3
 LIVE = "live"
 
 
@@ -74,6 +78,11 @@ class Stored:
     refusals: list[Refusal] = field(default_factory=list)
     looks: list[Mapping[str, Any]] = field(default_factory=list)
     segments: list[Mapping[str, Any]] = field(default_factory=list)
+    # Worked out from the two above by whoever read them, in a thread: it can take seconds. None: not done yet.
+    routes: Optional[Routes] = None
+
+    def all_routes(self) -> Routes:
+        return self.routes if self.routes is not None else rebuild(self.looks, self.segments)
 
 
 @dataclass(frozen=True)
@@ -129,14 +138,24 @@ class MapKeeper:
         self._statuses: deque[tuple[str, float, int, int]] = deque(maxlen=STATUSES_KEPT)
         self.use: Optional[MapUse] = None
         self.why_unknown: Optional[str] = "not read yet"
+        # The minutes used, counted here too. _since_use: since the stored rows were last read. _own: since this
+        # planner first read them (_base), never set back, so that rows which were never stored count as well.
+        self._since_use = self._own = 0.0
+        self._base: Optional[float] = None
+        self._first_look_at: Optional[datetime] = None
+        self._step_mono: Optional[float] = None
+        self.rows_lost = 0  # in a row
 
     # ------------------------------------------------------------ stored state
     def load(self, stored: Stored) -> None:
         """Take what the database holds. A place already in memory is the newer copy."""
         self.places.remember(stored.places)
-        self.refusals = {r.refusal_id: r for r in stored.refusals}
-        self.take_routes(rebuild(stored.looks, stored.segments))
+        self.take_refusals(stored)
+        self.take_routes(stored.all_routes())
         self.known = True
+
+    def take_refusals(self, stored: Stored) -> None:
+        self.refusals = {r.refusal_id: r for r in stored.refusals}
 
     def take_routes(self, routes: Routes) -> None:
         self.routes = self.finder.routes = routes
@@ -144,31 +163,62 @@ class MapKeeper:
     def forgot(self, place_id: str, stored: Stored) -> None:
         """A place is gone from the database: drop it here too, with every step that has not been learned yet."""
         self.places.forget(place_id)
-        self.refusals = {r.refusal_id: r for r in stored.refusals}
+        self.take_refusals(stored)
         self._trips, self.trip = {}, None
         self.finder.start()
-        self.take_routes(rebuild(stored.looks, stored.segments))
+        self.take_routes(stored.all_routes())
 
     # ------------------------------------------------------------ may the map write
     def state_for(self, use: MapUse, roam_id: str) -> Optional[str]:
         """writing, ended_now, ended, or None when the map was never on."""
-        if use.first_look_at is None:
-            return "writing" if self.minutes > 0 else None
-        if use.minutes < self.minutes and self._now() < use.first_look_at + timedelta(days=MAP_DAYS):
+        if use.first_look_at is None and self.minutes <= 0:
+            return None
+        if not self._over():
             return "writing"
         # Told once: in the first roam after the end.
         told = use.last_state == "ended" or (use.last_state == "ended_now" and use.last_state_roam != roam_id)
         return "ended" if told else "ended_now"
 
+    @property
+    def minutes_used(self) -> Optional[float]:
+        """Driving time the map wrote in: what the stored rows say plus what was driven since, or this planner's own
+        count when that is more. A restart in a roam can miss at most the one stretch (30 s) not stored yet."""
+        counts = [] if self.use is None else [self.use.minutes + self._since_use]
+        if self._base is not None:
+            counts.append(self._base + self._own)
+        return max(counts, default=None)
+
+    @property
+    def ends_at(self) -> Optional[datetime]:
+        return self._first_look_at + timedelta(days=MAP_DAYS) if self._first_look_at is not None else None
+
+    def _over(self) -> bool:
+        used = self.minutes_used
+        return used is None or used >= self.minutes or (self.ends_at is not None and self._now() >= self.ends_at)
+
+    def _count_time(self, trip: Trip) -> None:
+        """The time since the last step of this roam. The end can come here, in the middle of a roam."""
+        now, before = self._mono(), self._step_mono
+        self._step_mono = now
+        if trip.state != "writing" or before is None:
+            return
+        self._since_use += (now - before) / 60.0
+        self._own += (now - before) / 60.0
+        if self._over():
+            trip.state = "ended_now"
+            logger.info("house_map_ended roam_id=%s minutes_used=%.1f of=%g", trip.roam_id, self.minutes_used, self.minutes)
+
     async def begin(self, roam_id: str) -> None:
         """Called on every step. The first one of a roam asks how much the map has written. No answer: this step
-        writes nothing, and a later step asks again."""
+        writes nothing, and a later step asks again. Every later step adds the time that passed."""
         if self.trip is None or self.trip.roam_id != roam_id:
             self.trip = self._trips.setdefault(roam_id, Trip(roam_id))
             self.finder.start()  # the car may have been carried
+            self._step_mono = None
             while len(self._trips) > TRIPS_KEPT:
                 self._trips.pop(next(iter(self._trips)))
         trip = self.trip
+        self._count_time(trip)
         if trip.decided or not self.known or self._read_use is None:
             return
         if trip.tried_mono is not None and self._mono() - trip.tried_mono < BEGIN_AGAIN_S:
@@ -177,13 +227,17 @@ class MapKeeper:
         if not await self.refresh_use():
             return
         trip.state, trip.decided = self.state_for(self.use, roam_id), True
-        logger.info("house_map_roam roam_id=%s state=%s minutes_used=%.1f of=%g", roam_id, trip.state, self.use.minutes,
+        logger.info("house_map_roam roam_id=%s state=%s minutes_used=%.1f of=%g", roam_id, trip.state, self.minutes_used,
                     self.minutes)
 
     async def refresh_use(self) -> bool:
         try:
             self.use = await asyncio.wait_for(self._read_use(), BEGIN_WAIT_S)
             self.why_unknown = None
+            self._since_use = 0.0
+            if self._base is None:
+                self._base = self.use.minutes
+            self._first_look_at = self.use.first_look_at or self._first_look_at
             return True
         except Exception as exc:  # noqa: BLE001 - unknown is "do not write", and /health says why
             self.use, self.why_unknown = None, f"{type(exc).__name__}: {exc}"[:200]
@@ -196,26 +250,42 @@ class MapKeeper:
 
     @property
     def writing(self) -> bool:
-        return self.known and self.state == "writing"
+        return self.known and self.state == "writing" and self.rows_lost < ROWS_LOST_MAX
+
+    def row_state(self, roam_id: str) -> Optional[str]:
+        """map_state of a decision row. None while the writing is held up: nobody can say how it stands."""
+        if self.trip is None or self.trip.roam_id != roam_id or self.rows_lost >= ROWS_LOST_MAX:
+            return None
+        return self.trip.state
+
+    def row_landed(self) -> None:
+        self.rows_lost = 0
+
+    def row_did_not_land(self) -> None:
+        self.rows_lost += 1
+        if self.rows_lost == ROWS_LOST_MAX:
+            logger.warning("house_map_held_up why=%s decision rows did not reach the database", ROWS_LOST_MAX)
 
     def health(self) -> dict[str, Any]:
-        use = self.use
-        ends_at = use.first_look_at + timedelta(days=MAP_DAYS) if use is not None and use.first_look_at else None
-        ended = use is not None and (use.minutes >= self.minutes or (ends_at is not None and self._now() >= ends_at))
-        return {"state": "unknown" if use is None else "ended" if ended else "writing",
-                "minutes_used": None if use is None else round(use.minutes, 1), "minutes_allowed": round(self.minutes),
-                "minutes_left": None if use is None else round(max(0.0, self.minutes - use.minutes), 1),
-                "ends_at": ends_at.isoformat() if ends_at else None, "why_unknown": self.why_unknown,
+        used = self.minutes_used if self.use is not None else None
+        return {"state": "unknown" if used is None else "ended" if self._over() else "writing",
+                "minutes_used": None if used is None else round(used, 1), "minutes_allowed": round(self.minutes),
+                "minutes_left": None if used is None else round(max(0.0, self.minutes - used), 1),
+                "ends_at": self.ends_at.isoformat() if self.ends_at else None, "why_unknown": self.why_unknown,
+                "held_up": self.rows_lost >= ROWS_LOST_MAX,
                 "routes": len(self.routes.rows), "refusals": len(self.refusals) if self.known else None}
 
     # ------------------------------------------------------------ one look
     def refused(self, vector: Sequence[float], model: str) -> Optional[bool]:
-        """Is this a place Orion refused? None: the refusals are not known, so nobody can say."""
+        """Is this a place Orion refused? None: nobody can say. Either the refusals are not known, or one of them was
+        made with another embedding model, and nothing compares the two."""
         vec = as_vector(vector)
         if not self.known:
             return None
-        return any(r.embedding_model == model and len(r.embedding) == len(vec)
-                   and cosine_distance(vec, r.embedding) <= self.places.threshold for r in self.refusals.values())
+        same = [r for r in self.refusals.values() if r.embedding_model == model and len(r.embedding) == len(vec)]
+        if any(cosine_distance(vec, r.embedding) <= self.places.threshold for r in same):
+            return True
+        return None if len(same) < len(self.refusals) else False
 
     @property
     def unchecked_look_may_be_named(self) -> bool:
@@ -226,6 +296,7 @@ class MapKeeper:
              caption: Optional[str], look_sha256: Optional[str]) -> tuple[PlaceObservation, Optional[Whereabouts]]:
         """Fold one look in. The second value is None when the map is not writing."""
         if not self.writing:
+            self.no_place(decision_id, taken_at)  # held up: what comes before it and after it are not neighbours
             return self.places.observe(vector, model=model, at=self._now(), caption=caption, look_sha256=look_sha256), None
         trip, at = self.trip, _seconds(taken_at)
         did = None
@@ -234,6 +305,7 @@ class MapKeeper:
         where = self.finder.look(as_vector(vector), model=model, at=self._now(), did=did, caption=caption,
                                  look_sha256=look_sha256)
         trip.placed_at = at
+        self._first_look_at = self._first_look_at or self._now()
         if at is not None:
             trip.looks.append(LookAt(decision_id=decision_id, roam_id=trip.roam_id, at=at,
                                      place_id=where.seen.place.place_id, sure=where.sure))
@@ -242,9 +314,11 @@ class MapKeeper:
     def no_place(self, decision_id: str, taken_at: Optional[datetime]) -> None:
         """A look that names no place: vision failed, or Orion refused it. It stands between its neighbours."""
         trip, at = self.trip, _seconds(taken_at)
-        if trip is None or not self.writing:
+        if trip is None or trip.state != "writing":
             return
         trip.placed_at = None
+        if not self.writing:
+            self.finder.start()  # the looks in between are not followed, so the belief is worth nothing after them
         if at is not None:
             trip.looks.append(LookAt(decision_id=decision_id, roam_id=trip.roam_id, at=at, place_id=None, sure=False))
 

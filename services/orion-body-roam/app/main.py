@@ -18,7 +18,6 @@ from fastapi import FastAPI
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.core.bus.bus_service_chassis import ChassisConfig, Hunter
-from orion.embodiment.roam.house_map import rebuild
 from orion.embodiment.roam.places import PlaceMemory
 
 from app.clients import Clients
@@ -65,8 +64,11 @@ async def lifespan(app: FastAPI):
     async def read_use():
         return await asyncio.to_thread(map_store.use)
 
-    # With no database URL there are no refusals to know. With one, nothing is remembered until they were read.
-    keeper = MapKeeper(places=_places, read_use=read_use, minutes=_settings.map_minutes, known=not _store.dsn)
+    # Nothing is remembered until Orion's refusals were read. An empty database URL is not "there are none".
+    keeper = MapKeeper(places=_places, read_use=read_use, minutes=_settings.map_minutes, known=False)
+
+    async def rows_stored(decision_ids: list[str]) -> set[str]:
+        return await asyncio.to_thread(map_store.decisions_stored, decision_ids)
 
     async def save_routes(rows, *, replace: bool = False) -> None:
         async with map_lock:
@@ -77,7 +79,7 @@ async def lifespan(app: FastAPI):
         async with map_lock:
             stored = await asyncio.to_thread(map_store.read)
             before = route_rows(keeper.routes)
-            keeper.take_routes(rebuild(stored.looks, stored.segments))
+            keeper.take_routes(stored.all_routes())
             after = route_rows(keeper.routes)
             if {_key(r): r["tries"] for r in before} != {_key(r): r["tries"] for r in after}:
                 logger.warning("house_map_routes_differ live=%s reread=%s", len(before), len(after))
@@ -136,10 +138,12 @@ async def lifespan(app: FastAPI):
         source=ServiceRef(name=_settings.service_name, version=_settings.service_version, node=_settings.node_name),
         enabled=_settings.planner_enabled, period_s=_settings.plan_period_s,
         learn=learn if _settings.learn_on_roam_end else None, learn_delay_s=_settings.learn_delay_s,
-        save_routes=save_routes, reread_routes=reread_routes, place_bet=clients.place_bet, settle_bet=clients.settle_bet)
+        save_routes=save_routes, reread_routes=reread_routes, place_bet=clients.place_bet, settle_bet=clients.settle_bet,
+        rows_stored=rows_stored)
     service.forgetting = Forgetting(keeper=keeper, store=map_store, picture_there=clients.percept_there,
                                     drop_picture=clients.drop_percept, bets=clients.forget_bets,
-                                    since_roam_s=service.since_roam_s, db_lock=map_lock)
+                                    since_roam_s=service.since_roam_s, db_lock=map_lock,
+                                    still_storing=service.still_storing, lost_pictures=service.lost_pictures)
 
     # One listener for all channels. It also sends the service heartbeat.
     hunter = Hunter(_chassis_config(), handler=service.on_envelope, patterns=[STATUS_CHANNEL, SEGMENT_CHANNEL, PLACE_REQUEST_CHANNEL])
@@ -154,6 +158,7 @@ async def lifespan(app: FastAPI):
     finally:
         _stop.set()
         loop_task.cancel()
+        service.forgetting.stop()
         if store_task is not None:
             store_task.cancel()
         await asyncio.gather(loop_task, *([store_task] if store_task is not None else []), return_exceptions=True)

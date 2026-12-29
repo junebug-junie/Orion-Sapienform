@@ -182,9 +182,11 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
     holds = maps.holds("place-a")
     assert (holds.looks, holds.routes, holds.since) == (2, 2, T0) and "ee" * 32 in holds.pictures
     assert maps.holds("place-x") is None
+    assert maps.decisions_stored(["d0", "d3", "never"]) == {"d0", "d3"}
     assert maps.would_catch("place-a", holds.embedding, "m", 0.25) == (2, 4)
-    looks, routes, refusal = maps.forget("place-a", pictures=1, refuse=(holds.embedding, holds.embedding_model))
-    assert (looks, routes) == (2, 2) and maps.has_refusal(refusal)
+    looks, routes, refusal = maps.forget("place-a", pictures=1, refuse=(holds.embedding, holds.embedding_model),
+                                         refusal_id="refusal-asked-for")
+    assert refusal == "refusal-asked-for" and (looks, routes) == (2, 2) and maps.has_refusal(refusal)
     assert maps.holds("place-a") is None and maps.holds("place-b").looks == 2
     with admin.connect() as conn:
         everything = {t: conn.execute(text(f"SELECT coalesce(string_agg(to_jsonb(x)::text, ' '), '') FROM {t} x")).scalar_one()

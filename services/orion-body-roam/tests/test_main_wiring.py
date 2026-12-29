@@ -141,11 +141,11 @@ def test_orions_request_is_answered_from_the_store(monkeypatch):
 
 
 @pytest.mark.parametrize("dsn", ["postgres://fake", ""])
-def test_with_the_database_down_nothing_is_remembered_and_with_none_there_is_nothing_refused(monkeypatch, dsn):
+def test_with_the_database_down_or_not_named_nothing_is_remembered(monkeypatch, dsn):
     async def go():
         w = World(monkeypatch, up=False)
         w.dsn = dsn
         async with main.lifespan(main.app):
             return main.service.planner.keeper.known, w.saved
 
-    assert asyncio.run(go()) == (not dsn, [])
+    assert asyncio.run(go()) == (False, [])

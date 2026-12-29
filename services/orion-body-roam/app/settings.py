@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     orion_bus_url: str = Field(..., alias="ORION_BUS_URL")
     orion_bus_enabled: bool = Field(True, alias="ORION_BUS_ENABLED")
     heartbeat_interval_sec: float = Field(10.0, alias="HEARTBEAT_INTERVAL_SEC")
-    # Own role orion_body_roam (compose copies BODY_ROAM_PG_DSN here). Empty: places live in memory only.
+    # Own role orion_body_roam (compose copies BODY_ROAM_PG_DSN here). Empty: nothing is remembered.
     postgres_uri: str = Field("", alias="POSTGRES_URI")
 
     # --- switches ---

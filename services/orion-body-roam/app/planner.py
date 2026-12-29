@@ -61,6 +61,8 @@ logger = logging.getLogger("orion-body-roam.planner")
 
 SOURCE_CONTROLLER = "orion-body-roam"
 ACTIVE_PHASES = frozenset({"cruising", "avoiding", "escaping", "holding"})
+# A picture of a refused place that could not be deleted is tried again after these. Else it goes by itself in an hour.
+DROP_AGAIN_S = (2.0, 10.0)
 TARGET_QUESTION_ID = "intent_target"
 TARGET_NONE = "none_of_these"
 TARGET_INSTRUCTIONS = (
@@ -82,7 +84,7 @@ class Deps:
     ask_kev: Callable[[dict], Awaitable[Any]]
     # Called with the place a view was folded into, to store it. Its failure is logged, never a stage failure.
     save_place: Optional[Callable[[Place], Awaitable[None]]] = None
-    # Beside the step, never waited for: keep a frame for the longer time, and delete one now.
+    # Beside the step, never waited for: keep a frame for the longer time (once its row is stored), and delete one now.
     keep_percept: Optional[Callable[[bytes], Awaitable[None]]] = None
     drop_percept: Optional[Callable[[str], Awaitable[None]]] = None
 
@@ -154,6 +156,9 @@ class RoamView:
 class StepResult:
     decision: BodyRoamDecisionV1
     steer: Optional[PhysicalBodyRoamRequestV1]
+    # The frame, when the map may keep it longer. The service asks for that once the row is in the database: a picture
+    # without a row is one that Orion could not find to forget it.
+    picture: Optional[bytes] = None
 
 
 def frame_age_ms(frame: Frame, nav: Nav) -> Optional[float]:
@@ -221,7 +226,9 @@ class Planner:
     def __init__(self, *, deps: Deps, config: Config, keeper: MapKeeper,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  mono: Callable[[], float] = time.monotonic,
-                 new_id: Callable[[], str] = lambda: uuid.uuid4().hex) -> None:
+                 new_id: Callable[[], str] = lambda: uuid.uuid4().hex,
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+        self._sleep = sleep
         self.deps, self.cfg, self.keeper = deps, config, keeper
         self._now, self._mono, self._new_id = now, mono, new_id
         # Attempts since start, in /health. Every step tries to save its place, so a failed one is tried again.
@@ -231,17 +238,31 @@ class Planner:
         self._beside: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------ helpers
-    def _picture(self, what: str, call: Awaitable[None]) -> None:
+    def _picture(self, what: str, call: Callable[[], Awaitable[None]], again: Sequence[float] = ()) -> None:
         async def go() -> None:
-            try:
-                await call
-                self.pictures[what] += 1
-            except Exception as exc:  # noqa: BLE001 - the store drops every picture after an hour anyway
-                self.pictures["failed"] += 1
-                logger.warning("roam_picture_not_%s err=%s", what, f"{type(exc).__name__}: {exc}"[:200])
+            for wait in (*again, None):
+                try:
+                    await call()
+                    self.pictures[what] += 1
+                    return
+                except Exception as exc:  # noqa: BLE001 - the store drops every picture after an hour anyway
+                    logger.warning("roam_picture_not_%s err=%s", what, f"{type(exc).__name__}: {exc}"[:200])
+                if wait is not None:
+                    await self._sleep(wait)
+            self.pictures["failed"] += 1
         task = asyncio.create_task(go())
         self._beside.add(task)
         task.add_done_callback(self._beside.discard)
+
+    def keep(self, jpeg: bytes) -> None:
+        """Ask the picture store for the longer time."""
+        if self.deps.keep_percept is not None:
+            self._picture("kept", lambda: self.deps.keep_percept(jpeg))
+
+    @property
+    def pictures_moving(self) -> bool:
+        """A picture is being kept or deleted right now."""
+        return bool(self._beside)
 
     async def settle_pictures(self) -> None:
         """Wait for the picture calls beside the steps."""
@@ -265,8 +286,7 @@ class Planner:
             bias=steer.bias if steer is not None else None, pace=steer.pace if steer is not None else None,
             outcome=outcome, timings_ms={k: round(v, 1) for k, v in timings.items()},
             # Every row of a roam says whether the map was writing: that is how the end is told once.
-            map_state=self.keeper.trip.state if self.keeper.trip is not None
-            and self.keeper.trip.roam_id == roam.roam_id else None, **map_fields)
+            map_state=self.keeper.row_state(roam.roam_id), **map_fields)
 
     async def _in_time(self, name: str, call: Awaitable[Any]) -> Any:
         """Wait for one outside call, never longer than a frame can still be steered from. The HTTP
@@ -373,15 +393,14 @@ class Planner:
             self.keeper.no_place(decision_id, frame.taken_at)
             if refused:
                 if self.deps.drop_percept is not None:
-                    self._picture("dropped", self.deps.drop_percept(sha))
+                    self._picture("dropped", lambda: self.deps.drop_percept(sha), DROP_AGAIN_S)
             else:
-                logger.warning("roam_look_not_checked roam_id=%s why=refusals_unknown", roam.roam_id)
+                logger.warning("roam_look_not_checked roam_id=%s why=%s", roam.roam_id,
+                               "refusal_of_another_model" if self.keeper.known else "refusals_unknown")
             return await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=nav_only,
                                       timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=None, place=None,
                                       place_is_new=None, row=dict(look_taken_at=frame.taken_at,
                                                                   place_refused=True if refused else None))
-        if where is not None and self.deps.keep_percept is not None:
-            self._picture("kept", self.deps.keep_percept(frame.jpeg))
         if self.deps.save_place is not None:
             try:
                 save_from = self._mono()
@@ -405,9 +424,11 @@ class Planner:
             # The guess is made here, before Kev is asked and before any steer.
             row.update(look_embedding=[round(float(x), 6) for x in vector], embedding_model=model, belief=where.belief,
                        place_sure=where.sure, route_guess=self.keeper.guess([o.option_id for o in options]) or None)
-        return await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=options,
-                                  timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=caption, place=seen.place,
-                                  place_is_new=seen.is_new, row=row)
+        result = await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=options,
+                                    timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=caption, place=seen.place,
+                                    place_is_new=seen.is_new, row=row)
+        result.picture = frame.jpeg if where is not None else None
+        return result
 
     async def _choose(self, roam: RoamView, *, current: Callable[[], Optional[RoamView]], decision_id: str, intent: str,
                       options: list[BodyRoamOptionV1], timings: dict[str, float], age_ms: float, fetched_at: float,

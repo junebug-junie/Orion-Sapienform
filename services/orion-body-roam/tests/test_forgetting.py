@@ -28,13 +28,13 @@ class Store:
         self.store = type("S", (), {"available": True})()
         self.place_id, self.refusals, self.fail, self.log = place_id, {}, None, []
         self.lose_answer = self.read_fails = False
-        self.old_looks, self.measured, self.receipts = 0, False, {}
+        self.over, self.receipts = {}, {}
 
     def holds(self, pid):
-        return PlaceHolds(5, 3, T0, ("aa" * 32, "bb" * 32), (1.0, 0.0), "m", self.old_looks) if pid == self.place_id else None
+        return PlaceHolds(5, 3, T0, ("aa" * 32, "bb" * 32), (1.0, 0.0), "m", 7) if pid == self.place_id else None
 
     def reach(self, *_):
-        return REACH.model_copy(update={"cut_off_measured": self.measured})
+        return REACH.model_copy(update=self.over)
 
     def has_receipt(self, fid):
         return fid in self.receipts
@@ -196,16 +196,18 @@ def test_what_an_earlier_try_deleted_is_counted_in_the_answer_and_the_receipt():
     asyncio.run(go())
 
 
-def test_a_place_from_before_the_map_can_be_forgotten_but_not_refused_until_the_cut_off_is_measured():
+@pytest.mark.parametrize("bare", [{"caught_by_middle": 1}, {"looks_not_compared": 1}])
+def test_a_reach_with_a_stand_in_gives_no_code_and_a_measured_cut_off_does_not_open_it(bare):
     async def go():
         c = Case()
-        c.store.old_looks = 1
+        c.store.over = {**bare, "cut_off_measured": True}
         said = await c.ask("refuse")
-        assert (said.ok, said.reason, said.code) == (False, "cut_off_not_measured", None) and said.reach == REACH
+        assert (said.ok, said.reason, said.code) == (False, "looks_without_numbers", None)
+        assert said.reach == REACH.model_copy(update=c.store.over)
         assert (await c.ask("refuse", code="c0de42")).reason == "bad_code"
         assert c.store.log == [] and len(c.places) == 1 and c.there and c.bets == 4 and c.keeper.known
-        assert (await c.ask("forget")).code
-        c.store.measured = True
+        assert (await c.ask("forget")).other_routes == 7
+        c.store.over = {}
         assert (await c.ask("refuse")).code
 
     asyncio.run(go())
@@ -311,13 +313,11 @@ def test_a_lost_answer_and_a_late_look_do_not_count_a_picture_twice(op):
     asyncio.run(go())
 
 
-def test_a_place_whose_looks_were_never_stored_is_not_refused_before_the_cut_off_is_measured():
+def test_a_place_whose_looks_were_never_stored_is_not_refused():
     async def go():
         c = Case()
         c.store.holds = lambda pid: PlaceHolds(0, 0, T0, (), (1.0, 0.0), "m")
-        assert (await c.ask("refuse")).reason == "cut_off_not_measured"
-        c.store.measured = True
-        assert (await c.ask("refuse")).code
+        assert (await c.ask("refuse")).reason == "looks_without_numbers"
 
     asyncio.run(go())
 

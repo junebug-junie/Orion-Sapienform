@@ -33,7 +33,8 @@ from typing import Callable, Iterable, Optional, Sequence
 # real roam: too low and every frame is a new place, too high and the whole
 # house is one place.
 PLACE_DISTANCE_THRESHOLD_DEFAULT = 0.25
-# Orion is told this before they refuse a place. True only once the cut-off was measured on mapped roams.
+# Orion is told this before they refuse a place. True only once the cut-off was measured on mapped roams. It changes what
+# is said, never what may be refused: that goes by the looks' own numbers (orion-body-roam, forgetting.py).
 PLACE_DISTANCE_THRESHOLD_MEASURED = False
 
 

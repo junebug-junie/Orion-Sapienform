@@ -247,11 +247,18 @@ def test_a_refusal_names_its_whole_reach_with_old_looks_too(role_dsn):
                                   "WHERE decision_id = :i"), {"i": f"d{100 + n}"})
         conn.execute(text("UPDATE body_roam_decision SET map_state = NULL WHERE look_embedding IS NULL"))
         conn.execute(text("UPDATE body_roam_decision SET map_state = 'ended' WHERE decision_id = 'd101'"))
-    assert maps.holds("big").old_looks == 1  # d100. d101 is a look from after the map's end
     reach = maps.reach("big", at(0.0), "m", 0.25)
     assert (reach.looks_total, reach.looks_caught, reach.caught_by_middle, reach.looks_not_compared) == (10, 6, 3, 2)
     assert (reach.places_total, reach.places_inside, reach.places_inside_looks) == (3, 1, 3)
     assert (round(reach.unlike_median, 3), round(reach.unlike_max, 3)) == (0.1, 0.2)
+    # A place first seen after the map's end is counted by its middle, like an old one. Forgetting gates on that count.
+    with admin.begin() as conn:
+        conn.execute(text("DELETE FROM body_roam_decision WHERE decision_id <> 'd101'"))
+    assert maps.reach("big", at(0.0), "m", 0.25).caught_by_middle == 1
+    with admin.begin() as conn:
+        conn.execute(text("UPDATE body_roam_decision SET look_embedding = CAST('[1.0, 0.0, 0.0]' AS jsonb), embedding_model = 'm'"))
+    reach = maps.reach("big", at(0.0), "m", 0.25)
+    assert (reach.looks_caught, reach.caught_by_middle, reach.looks_not_compared) == (1, 0, 0)
     store.close()
 
 

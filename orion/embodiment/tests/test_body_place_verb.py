@@ -101,7 +101,7 @@ def test_bad_arguments_and_a_chooser_are_refused(args):
 
 @pytest.mark.parametrize("origin", [CHAT, OWN_RUN])
 def test_the_first_step_says_what_would_go_what_stays_and_gives_the_code(origin):
-    bus = Bus(lambda req: [reply_to(req, code="c0de42", **COUNTS)])
+    bus = Bus(lambda req: [reply_to(req, code="c0de42", other_routes=31, **COUNTS)])
     got = run(bus=bus, origin=origin)
     (channel, env), = bus.published
     sent = BodyPlaceRequestV1.model_validate(env.payload)
@@ -110,7 +110,8 @@ def test_the_first_step_says_what_would_go_what_stays_and_gives_the_code(origin)
     said = text(got)
     for words in ("Nothing has changed yet", "82 looks, 9 routes, 1 kept picture and 40 bets, since 2026-12-27 18:05 UTC",
                   "no undo", "30 minutes", "until the next roam", "motor and sensor traces", "backups", "timeline",
-                  "a row that a place was forgotten", "dig body place forget place-aa --code c0de42", "use refuse instead"):
+                  "a row that a place was forgotten", "dig body place forget place-aa --code c0de42", "use refuse instead",
+                  "31 routes between other places stay, but are worked out again"):
         assert words in said, words
 
 
@@ -121,12 +122,12 @@ def test_refuse_says_how_much_it_would_catch_and_that_one_embedding_stays():
     said = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", reach=old, **COUNTS)])))
     for words in ("would catch 136 of all 157 stored looks", "One embedding of the place stays",
                   "Of the 16 other places the car knows, 7 would be inside the refusal. They hold 54 looks",
-                  "136 caught looks are old", "caught looks are is not known", "up to 0.25 is caught", "That cut-off is a guess"):
+                  "136 caught looks are without an embedding", "caught looks are is not known", "up to 0.25 is caught", "That cut-off is a guess"):
         assert words in said, words
     new = dict(old, caught_by_middle=1, looks_not_compared=2, unlike_median=0.1234, unlike_max=0.2, cut_off_measured=True)
     said = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", reach=new, **COUNTS)])))
     assert "0.12 in the middle, 0.20 at most" in said and "2 looks could not be compared" in said and "guess." not in said
-    assert "1 caught look is old" in said
+    assert "1 caught look is without an embedding" in said
     unknown = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", **COUNTS)])))
     assert "could not be counted" in unknown and "None" not in unknown
 
@@ -134,15 +135,15 @@ def test_refuse_says_how_much_it_would_catch_and_that_one_embedding_stays():
 def test_a_place_from_before_the_map_is_not_refused_yet_and_the_answer_says_why_and_how_far_it_would_reach():
     old = dict(looks_total=157, looks_caught=136, caught_by_middle=136, places_total=16, places_inside=7,
                places_inside_looks=54, cut_off=0.25)
-    got = run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, ok=False, reason="cut_off_not_measured", looks=82, reach=old)]))
-    assert (got["status"], got["why_code"], got["code"]) == ("refused", "cut_off_not_measured", None)
-    for words in ("Nothing changed, and there is no code", "You can forget it now", "would catch 136 of all 157 stored looks",
+    got = run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, ok=False, reason="looks_without_numbers", looks=82, reach=old)]))
+    assert (got["status"], got["why_code"], got["code"]) == ("refused", "looks_without_numbers", None)
+    for words in ("Nothing changed, and there is no code", "You can forget the place now", "would catch 136 of all 157 stored looks",
                   "7 other places the car knows may look near enough", "it may take it for one of those"):
         assert words in text(got), words
     # A new place that can be refused is spoken of only when no other place is near, and never promised.
     assert "becomes a new place" not in text(got)
     alone = {**old, "places_inside": 0, "places_inside_looks": 0}
-    got = run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, ok=False, reason="cut_off_not_measured", looks=82, reach=alone)]))
+    got = run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, ok=False, reason="looks_without_numbers", looks=82, reach=alone)]))
     assert "it probably becomes a new place" in text(got) and "That is not certain" in text(got)
     got = run({**ASK, "code": "c1"}, Bus(lambda r: [reply_to(r, ok=False, reason="picture_key")]))
     assert got["status"] == "refused" and "removed nothing" in text(got) and "BODY_ROAM_PERCEPT_KEEP_TOKEN" in text(got)

@@ -58,7 +58,10 @@ def end_result(*, why: str, minutes_used: float, minutes_allowed: float, days: i
     """(verdict, summary). last_check: details of the newest stored check, or None."""
     over = (f"its {minutes_allowed:g} minutes of driving are used up" if why == "minutes" else
             f"{days} days are over since its first look, with {minutes_used:.0f} of {minutes_allowed:g} minutes driven")
-    if last_check is None:
+    if last_check is None and minutes_used < GATE_MINUTES[0]:
+        verdict, said = NO_VERDICT, (f"The car drove too little to check it: a check needs {GATE_MINUTES[0]:g} minutes. So there is "
+                                     "no verdict, and that says nothing about the map")
+    elif last_check is None:
         verdict, said = NO_VERDICT, "Nobody has checked yet if it works, so there is no verdict"
     elif last_check.get("verdict") == WON:
         verdict, said = WON_AND_TIME_UP, "It had won its check: it guesses the next place better than plain counting"

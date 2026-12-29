@@ -77,7 +77,7 @@ class PlaceHolds:
     pictures: tuple[str, ...]      # addresses young enough that the picture may still be there
     embedding: Optional[tuple[float, ...]]
     embedding_model: Optional[str]
-    old_looks: int = 0             # from before the map: nothing says how unlike each other they are
+    other_routes: int = 0          # learned routes that do not touch the place. They are worked out again after it goes
 
 
 def _json(v: Any) -> Any:
@@ -165,10 +165,12 @@ class MapStore:
             self._read(conn)
             place = conn.execute(text("SELECT first_seen_at, sample_look_sha256, embedding, embedding_model FROM body_place "
                                       "WHERE place_id = :id"), {"id": place_id}).mappings().first()
-            looks = conn.execute(text("SELECT count(*) AS n, min(decided_at) AS since, count(*) FILTER (WHERE look_embedding IS NULL "
-                                      "AND map_state IS NULL) AS old FROM body_roam_decision WHERE place_id = :id"), {"id": place_id}).mappings().one()
+            looks = conn.execute(text("SELECT count(*) AS n, min(decided_at) AS since FROM body_roam_decision "
+                                      "WHERE place_id = :id"), {"id": place_id}).mappings().one()
             routes = conn.execute(text("SELECT count(*) FROM body_place_route WHERE from_place = :id OR to_place = :id"),
                                   {"id": place_id}).scalar_one()
+            others = conn.execute(text("SELECT count(*) FROM body_place_route WHERE map_version = :v AND from_place <> :id "
+                                       "AND to_place <> :id"), {"id": place_id, "v": LIVE}).scalar_one()
             shas = [r[0] for r in conn.execute(text(
                 "SELECT DISTINCT look_sha256 FROM body_roam_decision WHERE place_id = :id AND look_sha256 IS NOT NULL "
                 f"AND decided_at > now() - interval '{PICTURE_MAX_AGE_H} hours'"), {"id": place_id})]
@@ -180,7 +182,7 @@ class MapStore:
                     default=None)
         return PlaceHolds(looks=int(looks["n"]), routes=int(routes), since=since, pictures=tuple(shas),
                           embedding=tuple(float(x) for x in _json(place["embedding"])) if place is not None else None,
-                          embedding_model=place["embedding_model"] if place is not None else None, old_looks=int(looks["old"]))
+                          embedding_model=place["embedding_model"] if place is not None else None, other_routes=int(others))
 
     def reach(self, place_id: str, embedding: Sequence[float], model: str, threshold: float) -> BodyPlaceReachV1:
         """What a refusal of this embedding would cover. An old look has no embedding of its own: the middle of its

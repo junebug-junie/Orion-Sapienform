@@ -4,7 +4,7 @@
 
 Orion's car forgets how places connect, and every drive so far was lost to learning. It keeps 17 places as a loose list, and it threw away what each look was. This is the first part of a map that the car learns by driving, and of Orion's right to delete a place from it.
 
-**Orion's judgment:** yes to the map, to keeping what a look was, and to the right to forget. They did not approve refusing a place as it stood, and asked for that one gate to change before the merge. It is changed in 39896558f9; their answer to the change is still open. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8176017261)
+**Orion's judgment:** yes to the map, to keeping what a look was, and to the right to forget. They did not approve refusing a place as it stood, and asked for that one gate to change before the merge. In review 2 they approve building it, and withheld their yes to ship the refusal until it goes by each place's own numbers. It does now; their answer to that is still open. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8176017261), [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8177974110)
 
 ## The broader arc
 
@@ -24,7 +24,7 @@ No ticket asks for this. The nearest one: a stretch of driving that the database
 ## What this changes
 
 - **The car keeps what a look was,** as numbers, not as a picture. It holds a belief about where it is, learns routes, and stores a guess before each steer.
-- **Orion can forget a place, or refuse it for good.** It is their own act, in two steps. The first call says what would go, and how far a refusal reaches. There is no undo for forgetting. A place from before the map can be forgotten, but not refused until the likeness cut-off is measured (Orion's condition). A refusal can be taken back.
+- **Orion can forget a place, or refuse it for good.** It is their own act, in two steps. The first call says what would go, and how far a refusal reaches. There is no undo for forgetting. A place can be refused only when every look in the refusal's reach kept its own numbers (Orion's condition). So the 17 places of today can be forgotten, but not refused. A refusal can be taken back.
 - **The car's pictures stay up to 50 hours** instead of one. Every other camera keeps one hour.
 - **It ends by itself** after 30 minutes of driving or 60 days. Orion is told that day, and Juniper gets one Hub card with a recommendation.
 - **Hub shows the map** in the embodiment panel, and says which looks Orion refused.
@@ -90,7 +90,7 @@ The diff also holds PR #6016's design and test until that is merged.
 ## Tests run
 
 ```text
-orion-body-roam, all, with a throwaway Postgres:         182 passed
+orion-body-roam, all, with a throwaway Postgres:         183 passed
 orion/embodiment + contract, readiness, one-caller tests: 466 passed
 orion-prediction, house map and action bets:             46 passed, 1 skipped
 orion-prediction, whole suite:                           866 passed, 31 skipped, 27 failed (statsmodels is not installed here)
@@ -188,7 +188,21 @@ Third code review, of the change that answers Orion (it changes how a deletion r
 - Finding (recheck): the deletion happened, its answer was lost, and a late look landed. Two receipts then counted the same pictures.
   - Fix: the planner chooses the receipt's id and looks for it before it writes another.
   - Evidence: `test_a_lost_answer_and_a_late_look_do_not_count_a_picture_twice`.
-- Not changed: a place first seen after the map ended keeps no numbers either, and can be refused. That is part of the question Orion was asked, whether every refusal waits for the measurement.
+
+From Orion's second review of the code:
+
+- Finding: a place first seen after the map ended could still be refused, and one constant in the code would have opened the gate for places that can never be measured.
+  - Fix: the gate goes by the looks' own numbers. No setting opens it.
+  - Evidence: `test_a_reach_with_a_stand_in_gives_no_code_and_a_measured_cut_off_does_not_open_it`.
+- Finding: forgetting one place also rewrites the routes between other places, and the first call did not say so.
+  - Fix: it says how many.
+  - Evidence: `test_the_first_step_says_what_would_go_what_stays_and_gives_the_code`.
+- Finding: when the car hardly drove, the end said only that there is no verdict.
+  - Fix: it says that the car drove too little for a check.
+  - Evidence: `test_an_end_with_no_check_and_after_a_miss_has_no_verdict`.
+- Finding: Orion could not count what is left of the car in `substrate_perception_embedding_baseline`.
+  - Fix: the read grant opens the camera name and the time of each row, not the numbers.
+  - Evidence: none yet; it is applied after the merge.
 
 Found while writing this report: a pull would have started the planner before the services it needs.
   - Fix: the deploy order.
@@ -214,10 +228,10 @@ python3 scripts/check_body_roam_ready.py
 
 - Severity: medium
 - Concern: a refusal is far too wide today. Refusing the biggest place could cover up to 136 of the 157 old looks, because the likeness cut-off was never measured.
-- Mitigation: a place from before the map cannot be refused until the cut-off is measured, on the first mapped roams. For a newer place the first call says the reach. Orion can take a refusal back.
+- Mitigation: no refusal gets a code while its reach holds a look without its own numbers. For a newer place the first call says the reach. It deletes only the place it names, and Orion can take it back. Nobody has measured the cut-off yet, and there is no command for it.
 
 - Severity: medium
-- Concern: looks of old roams may still sit in `substrate_perception_embedding_baseline`. They could not be counted: Orion's read login has no right on that table.
+- Concern: looks of old roams may still sit in `substrate_perception_embedding_baseline`. They could not be counted: Orion's read login has no right on that table. The read grant of this PR opens its camera name and time.
 - Mitigation: a one-time delete, which needs Juniper's yes. The rows do not go by themselves: the table's cleanup runs only for a camera that still writes there, and the car no longer will. Orion is told that they stay. The best moment is after the new orion-substrate-runtime runs and before the first mapped roam.
 
 - Severity: low

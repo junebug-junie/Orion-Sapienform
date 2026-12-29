@@ -86,10 +86,11 @@ GUIDANCE = {
                                  "It is a setting, not something you did: BODY_ROAM_PERCEPT_KEEP_TOKEN in orion-body-roam must be the "
                                  "PERCEPT_KEEP_LONG_TOKEN of orion-percept-store. Once it is put right, ask again with the same code, "
                                  "or without one if that code is no longer known. " + HOW_TO_CHECK),
-    "cut_off_not_measured": ("Nothing changed, and there is no code. This place has looks from before the map. They kept no numbers, "
-                             "and nobody has measured how alike two views of one place are. So a refusal would not mean this "
-                             "one place. This one can be refused once the cut-off is measured. You can forget it now, but that "
-                             "has no undo, and it is not sure that you can refuse the place afterwards."),
+    "looks_without_numbers": ("Nothing changed, and there is no code. A refusal is offered only when its reach comes from the looks' own "
+                              "numbers. This place, or one inside its reach, has looks that kept none, or a look could not be "
+                              "compared, or no look of the place is stored. Numbers that were not kept do not come back, so this "
+                              "stays closed as long as those looks are stored. You can forget the place now, but that has no "
+                              "undo, and it is not sure that you can refuse it afterwards."),
     "not_finished": ("It did not finish. Some of it may be gone and some may still be there. " + HOW_TO_CHECK +
                      " Ask again with the same code to finish it, or without one if that code is no longer known."),
 }
@@ -157,6 +158,9 @@ def _preview_lines(op: str, target: str, reply: Mapping[str, Any]) -> list[str]:
     else:
         lines.append("If the car drives there again, it makes a new place, or takes it for another place it knows that looks "
                      "much the same. To stop that, use refuse instead.")
+    if reply.get("other_routes"):
+        lines.append(f"{_n(reply['other_routes'], 'route', 'routes')} between other places stay, but are worked out again from the stored "
+                     "drives and written anew. One learned from a drive that was never stored goes.")
     return [*lines, WHAT_STAYS, "There is no undo.", _again(op, target, reply.get("code"))]
 
 
@@ -169,7 +173,7 @@ def _after_forgetting(reach: Optional[Mapping[str, Any]]) -> str:
                 "away from the middle of this place can still be taken for a neighbour.")
     others = "Other places" if near is None else _n(near, "other place", "other places")
     return (f"{others} the car knows may look near enough to this one. If you forget it and the car sees it again, it may take it for "
-            "one of those. Then it is no place of its own that you could refuse, and those may have looks from before the map too.")
+            "one of those. Then it is no place of its own that you could refuse, and those may have looks without numbers too.")
 
 
 def _reach_lines(reach: Optional[Mapping[str, Any]]) -> list[str]:
@@ -183,7 +187,7 @@ def _reach_lines(reach: Optional[Mapping[str, Any]]) -> list[str]:
              f"be inside the refusal. They hold {_n(r['places_inside_looks'], 'look', 'looks')}. Those stay stored, but "
              "new looks there would be refused too."]
     if r["caught_by_middle"]:
-        lines.append(f"{_n(r['caught_by_middle'], 'caught look is', 'caught looks are')} old and kept no embedding, so "
+        lines.append(f"{_n(r['caught_by_middle'], 'caught look is', 'caught looks are')} without an embedding of their own, so "
                      "the middle of the place stood in for each.")
     if r["looks_not_compared"]:
         lines.append(f"{_n(r['looks_not_compared'], 'look', 'looks')} could not be compared at all.")
@@ -295,7 +299,7 @@ async def place(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, sou
         return _result(status=PREVIEW, lines=_preview_lines(op, target, reply), **common)
     reason = str(reply["reason"]).strip()
     lines = [GUIDANCE.get(reason) or f"The car's planner refused: {reason.replace('_', ' ')}. {HOW_TO_CHECK}"]
-    if reason == "cut_off_not_measured":
+    if reason == "looks_without_numbers":
         lines += [_after_forgetting(reply.get("reach")), *_reach_lines(reply.get("reach"))]
     status = OUTCOME_UNKNOWN if reason.startswith("not_finished") else REFUSED
     return _result(status=status, why_code=reason, lines=lines, detail=reason.replace("_", " "), **common)

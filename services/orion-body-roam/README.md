@@ -82,9 +82,10 @@ Until the refusals were read from the database, no look is remembered or describ
 when the database breaks off during a forget: memory stays closed until it was read again.
 
 A refusal goes by likeness. The first call says its reach: looks and other places it covers, how unlike they are, and that
-the cut-off (0.25) is not measured yet. Old looks have no embedding and are counted by the middle of their place. Until the
-cut-off is measured (`PLACE_DISTANCE_THRESHOLD_MEASURED`), a place with such looks, or with no stored look at all, cannot
-be refused, only forgotten: `cut_off_not_measured`, with the reach and without a code. A forgotten place that the car sees
+the cut-off (0.25) is not measured yet. Looks from before the map, or after its end, have no embedding and are counted by the
+middle of their place. That is a stand-in, so a refusal whose reach holds one such look, or a look that cannot be compared,
+gets no code: `looks_without_numbers`, with the reach. The same holds for a place with no stored look. No setting opens it.
+The place can be forgotten. `PLACE_DISTANCE_THRESHOLD_MEASURED` only changes what is said about the cut-off. A forgotten place that the car sees
 again becomes a new place only when no other known place is within the cut-off. Else it joins that one.
 
 `picture_key` means that the picture store does not take the planner's key, so a kept picture cannot be deleted, and nothing

@@ -564,11 +564,13 @@ class BodyPlaceReplyV1(BaseModel):
     ok: bool
     done: bool = False
     # A word: unknown_place, unknown_refusal, roam_running, roam_just_ended, bad_code, store_down, not_finished,
-    # not_finished_picture_key, picture_key, cut_off_not_measured (refuse: with the reach, and no code).
+    # not_finished_picture_key, picture_key, looks_without_numbers (refuse: with the reach, and no code).
     reason: Optional[str] = None
     # What would go, or what went.
     looks: Optional[int] = Field(default=None, ge=0)
     routes: Optional[int] = Field(default=None, ge=0)
+    # preview: routes between other places. They are worked out again from the stored rows, and then replaced.
+    other_routes: Optional[int] = Field(default=None, ge=0)
     pictures: Optional[int] = Field(default=None, ge=0)
     bets: Optional[int] = Field(default=None, ge=0)
     since: Optional[datetime] = None

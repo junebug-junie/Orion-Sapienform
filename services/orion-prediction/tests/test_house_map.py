@@ -61,10 +61,14 @@ def test_a_win_and_the_end_are_told_as_won_and_time_up(world):
 def test_an_end_with_no_check_and_after_a_miss_has_no_verdict(world):
     c, store = world
     assert "Nobody has checked" in post(c, END)["summary"]
+    # The car drove too little: that is the true sentence, not that the map failed.
+    idle = post(c, {**END, "why": "days", "minutes_used": 7.8, "first_look_at": "2026-10-20T00:00:00+00:00"})
+    assert "60 days are over since its first look, with 8 of 30 minutes driven" in idle["summary"]
+    assert "drove too little to check it: a check needs 25 minutes" in idle["summary"] and idle["verdict"] == "no_verdict"
     assert post(c, {**CHECK, "ci_hi": 0.01})["verdict"] == "not_won"
     got = post(c, {**END, "minutes_allowed": 90, "why": "days"})
     assert got["stored"] and got["verdict"] == "no_verdict" and "not a clear win" in got["summary"]
-    assert all(not e.label.endswith("…") for e in heard(store)) and len(heard(store)) == 3
+    assert all(not e.label.endswith("…") for e in heard(store)) and len(heard(store)) == 4
 
 
 def test_the_first_reading_of_each_check_counts_and_too_little_driving_is_refused(world):

@@ -3,8 +3,9 @@
 Spec: docs/superpowers/specs/2026-12-29-body-house-map-design.md, part 8. Two steps. A request without a code changes
 nothing: it says what would go and gives a code. The same request with that code does it. There is no undo.
 
-A refusal goes by likeness. A place with looks from before the map cannot be refused until the cut-off was measured: those
-looks kept no numbers, so nobody can say what the refusal would mean (Orion, 2026-12-29). It can be forgotten.
+A refusal goes by likeness. It gets a code only when its reach was worked out from the looks' own numbers, every one (Orion,
+2026-12-29): a look that kept none is counted by the middle of its place, and that is a stand-in. Such looks are from before
+the map, from after its end, or never stored. No setting opens this. The place can be forgotten.
 
 Order: memory closes first, so that a roam that starts now remembers nothing. Then the pictures and the bets go, in
 their own services (the pictures while the database still knows their addresses), then one database transaction, then memory reads the database again and opens. A failure on the way
@@ -181,14 +182,16 @@ class Forgetting:
         if req.op == "refuse":
             reach = await asyncio.to_thread(self.store.reach, req.target_id, holds.embedding, holds.embedding_model,
                                             self.keeper.places.threshold)
-            # No stored look at all: its rows were lost, so nothing says how unlike each other its looks are either.
-            if (holds.old_looks or not holds.looks) and not reach.cut_off_measured:
-                return {"ok": False, "reason": "cut_off_not_measured", "looks": holds.looks, "reach": reach}
+            # A place's own looks without numbers are caught by its middle, so they are in the first count. No stored look
+            # at all: its rows were lost, and nothing says what its looks were either.
+            if reach.caught_by_middle or reach.looks_not_compared or not holds.looks:
+                return {"ok": False, "reason": "looks_without_numbers", "looks": holds.looks, "reach": reach}
         kept = await self._kept(req.target_id, holds.pictures)
         if kept and not self._has_picture_key():
             raise PictureKeyError("no key for the picture store")
         said: dict[str, Any] = {"ok": True, "looks": holds.looks, "routes": holds.routes, "pictures": len(kept),
                                 "since": holds.since, "bets": await self._bets(req.target_id, True)}
+        said["other_routes"] = holds.other_routes
         if req.op == "refuse":
             said["reach"] = reach
         return said

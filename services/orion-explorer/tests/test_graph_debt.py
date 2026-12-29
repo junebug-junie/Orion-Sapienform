@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from conftest import NOW, needs_pg, play
+from test_obeys import put, said
 
 from orion.exploration import rules
 
@@ -19,7 +20,24 @@ BROKEN = "unavailable: KeyError: 'the record is not in the graph'"    # a failur
 
 def readable(world) -> None:
     """The newest graph read worked. Until it has, no debt look starts and nothing is written off."""
+    world.graph_read.clear()
     world.graph_read.update(error=None, since=None)
+
+
+def in_order(db) -> list[tuple[str, str]]:
+    """Every look the passes started, oldest first: where from, and by which rule."""
+    return [(r[0], r[1]) for r in db.execute("SELECT start_ref, mode FROM exploration_work WHERE started_at IS NOT NULL "
+                                             "ORDER BY requested_at, started_at").fetchall()]
+
+
+def looked(db, ref: str, at, *, state: str = "done", opened: bool = True, domain: str = "graph") -> None:
+    """A look some other rule made from this start."""
+    db.execute("INSERT INTO work_chain (chain_id, root_ref, root_kind, started_by_prime, limits_json, state, opened_at) VALUES (%s, %s, 'thing', false, '{}', 'closed', %s)",
+               (f"c-{ref}-{at}", ref, at))
+    db.execute("INSERT INTO exploration_work (work_id, kind, chain_id, domain, start_ref, mode, depth, why, limits_json, state, reason, "
+               "waited_seconds, db_seconds, pick_seconds, wall_seconds, steps_json, opened_refs, requested_at, finished_at) "
+               "VALUES (%s, 'explorer', %s, %s, %s, 'coverage', 1, 't', '{}', %s, %s, 0, 0, 0, 0, '[]', %s, %s, %s)",
+               (f"w-{ref}-{at}", f"c-{ref}-{at}", domain, ref, state, "wall_time" if state == "stopped" else None, [ref] if opened else [], at, at))
 
 
 def owe(db, ref: str, *, days_ago: float = 5) -> None:
@@ -63,16 +81,10 @@ def test_a_start_that_has_had_a_graph_look_since_owes_nothing(db):
     async def go(c, world, clock, presence):
         owe(db, "referent:b")
         readable(world)
-        at = NOW - timedelta(hours=2)
-        db.execute("INSERT INTO work_chain (chain_id, root_ref, root_kind, limits_json, state, opened_at) "
-                   "VALUES ('c-done', 'referent:b', 'thing', '{}', 'closed', %s)", (at,))
-        db.execute("INSERT INTO exploration_work (work_id, kind, chain_id, domain, start_ref, mode, depth, why, limits_json, state, "
-                   "waited_seconds, db_seconds, pick_seconds, wall_seconds, steps_json, opened_refs, requested_at, finished_at) "
-                   "VALUES ('w-done', 'explorer', 'c-done', 'graph', 'referent:b', 'due', 1, 't', '{}', 'done', 0, 0, 0, 0, '[]', '{}', %s, %s)",
-                   (at, at))
-        return await c._graph_debt(NOW)
+        looked(db, "referent:b", NOW - timedelta(days=2))
+        return await c._debt_rows(NOW), await c._graph_debt(NOW)
 
-    assert play(go) is None and asked(db, "referent:b") == []
+    assert play(go) == ([], None) and asked(db, "referent:b") == []
 
 
 @needs_pg
@@ -80,13 +92,7 @@ def test_a_memory_look_from_the_same_start_does_not_pay_a_graph_debt(db):
     async def go(c, world, clock, presence):
         owe(db, "referent:m")
         readable(world)
-        at = NOW - timedelta(hours=2)
-        db.execute("INSERT INTO work_chain (chain_id, root_ref, root_kind, limits_json, state, opened_at) "
-                   "VALUES ('c-mem', 'referent:m', 'thing', '{}', 'closed', %s)", (at,))
-        db.execute("INSERT INTO exploration_work (work_id, kind, chain_id, domain, start_ref, mode, depth, why, limits_json, state, "
-                   "waited_seconds, db_seconds, pick_seconds, wall_seconds, steps_json, opened_refs, requested_at, finished_at) "
-                   "VALUES ('w-mem', 'explorer', 'c-mem', 'memory', 'referent:m', 'due', 1, 't', '{}', 'done', 0, 0, 0, 0, '[]', '{}', %s, %s)",
-                   (at, at))
+        looked(db, "referent:m", NOW - timedelta(days=2), domain="memory")
         return await c._graph_debt(NOW)
 
     assert play(go) is not None
@@ -158,3 +164,172 @@ def test_the_switch_leaves_only_the_ordinary_rules(db):
         return await c._graph_debt(NOW), asked(db, "referent:f")
 
     assert play(go, EXPLORER_GRAPH_DEBT_ENABLED="false") == (None, [])
+
+
+# --- the whole pass: what the debt goes before, and what goes before it ------------------------------------------------------------
+
+
+async def a_pass(c, clock, **later) -> int:
+    n = await c.one_pass()
+    await c.settle()
+    clock.on(**(later or {"minutes": 1}))
+    return n
+
+
+def two_debts_and_a_memory(db, world) -> None:
+    owe(db, "referent:a", days_ago=6)
+    owe(db, "referent:b", days_ago=5)
+    for ref in ("referent:a", "referent:b"):
+        world.add(ref)
+        world.start(ref, "graph")
+    for n in range(4):
+        world.add(f"memory_episode:{n}")
+        world.start(f"memory_episode:{n}", "memory")
+    readable(world)
+
+
+@needs_pg
+def test_a_pass_pays_one_debt_before_the_daily_look_and_then_the_other_rules_have_two_hours(db):
+    async def go(c, world, clock, presence):
+        two_debts_and_a_memory(db, world)
+        assert await a_pass(c, clock) == 1
+        first = in_order(db)
+        for _ in range(3):
+            await a_pass(c, clock)
+        between = in_order(db)
+        clock.on(hours=2)
+        await a_pass(c, clock)
+        return first, between, asked(db, "referent:a"), asked(db, "referent:b"), c.health()["graph_debt"]
+
+    first, between, a, b, health = play(go)
+    assert first == [("referent:a", "request")]                                 # memory was due too, and waited one look
+    assert len(between) == 4 and all(mode != "request" for _, mode in between[1:]), "a second debt look came inside two hours"
+    assert [s for s, _ in a] == ["done"]
+    assert len(b) <= 1 and health["debt_looks_24h"] >= 1 and health["all_looks_24h"] >= 4
+
+
+@needs_pg
+def test_two_workers_in_one_pass_get_one_debt_look_and_one_other(db):
+    async def go(c, world, clock, presence):
+        two_debts_and_a_memory(db, world)
+        assert await a_pass(c, clock) == 2
+        return sorted(mode for _, mode in in_order(db))
+
+    assert play(go, EXPLORER_WORKERS="2") == ["due", "request"]
+
+
+@needs_pg
+def test_a_graph_read_that_fails_in_the_middle_of_a_pass_stops_the_debt_in_that_pass(db):
+    async def go(c, world, clock, presence):
+        two_debts_and_a_memory(db, world)
+        before = c._preferred
+
+        async def flips(now):
+            world.graph_read.update(error="AuthenticationError: Authentication failed", since=NOW.isoformat())
+            return await before(now)
+        c._preferred = flips
+        await a_pass(c, clock)
+        return in_order(db), c.health()["graph_debt_error"]
+
+    looks, why = play(go)
+    assert [mode for _, mode in looks] == ["due"] and "can not be read" in why
+
+
+@needs_pg
+def test_a_start_the_agenda_rules_out_is_not_looked_at_until_the_answer_is_gone(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a")
+        world.add("referent:a")
+        world.start("referent:a", "graph")
+        readable(world)
+        put(world, said(about=("referent:a",), avoid_refs=["referent:a"]))
+        for _ in range(3):
+            assert await a_pass(c, clock) == 0
+        held = c.health()["graph_debt"]
+        put(world, said(about=("referent:a",), domains=["memory"]))              # only memory: a graph look is ruled out too
+        await c.read_agenda()
+        assert await c._graph_debt(clock()) is None
+        put(world, said(action="stop", about=("referent:a",), reason="enough"))
+        await c.read_agenda()
+        assert await c._graph_debt(clock()) is None and asked(db, "referent:a") == []
+        put(world)
+        assert await a_pass(c, clock) == 1
+        return held, asked(db, "referent:a")
+
+    held, seen = play(go)
+    assert (held["owing"], held["ruled_out"], held["free_now"]) == (1, 1, 0)
+    assert [s for s, _ in seen] == ["done"]
+
+
+@needs_pg
+def test_a_start_ruled_out_for_21_days_gets_one_receipt_and_the_pass_goes_on(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a", days_ago=22)
+        owe(db, "referent:b", days_ago=5)
+        world.add("referent:b")
+        readable(world)
+        put(world, said(about=("referent:a",), avoid_refs=["referent:a"]))
+        await a_pass(c, clock)
+        await a_pass(c, clock)              # the list is an hour old at most: the receipt is not written again from it
+        clock.on(hours=2)
+        await a_pass(c, clock)
+        return asked(db, "referent:a"), asked(db, "referent:b"), c.health()["graph_debt"]
+
+    a, b, health = play(go)
+    assert len(a) == 1 and a[0][0] == "refused" and a[0][1].startswith("untested_on_purpose: an answer on the agenda rules it out")
+    assert [s for s, _ in b] == ["done"]                                        # in the same pass as the receipt
+    assert health["owing"] == 0 and health["written_off"] == 1
+
+
+@needs_pg
+def test_a_start_older_than_21_days_still_owes(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a", days_ago=60)
+        readable(world)
+        return await c._graph_debt(NOW)
+
+    assert play(go) is not None
+
+
+@needs_pg
+def test_a_start_another_rule_looked_at_since_the_list_was_read_is_left_alone(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a", days_ago=6)
+        owe(db, "referent:b", days_ago=5)
+        readable(world)
+        await c._debt_rows(NOW)
+        looked(db, "referent:a", NOW)
+        return await c._graph_debt(NOW + timedelta(minutes=5))
+
+    work = play(go)
+    assert work.start_ref == "referent:b"
+
+
+@needs_pg
+def test_a_look_that_was_stopped_before_it_opened_its_start_pays_nothing(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a")
+        owe(db, "referent:b")
+        looked(db, "referent:a", NOW - timedelta(days=2), state="stopped", opened=False)
+        looked(db, "referent:b", NOW - timedelta(days=2), state="stopped")
+        return [d.ref for d in await c._debt_rows(NOW)]
+
+    assert play(go) == ["referent:a"]
+
+
+@needs_pg
+def test_a_login_failure_after_a_write_off_is_a_new_debt_with_no_tries(db):
+    async def go(c, world, clock, presence):
+        owe(db, "referent:c")
+        readable(world)
+        for try_no in range(1, rules.DEBT_TRIES + 1):
+            at = NOW + timedelta(days=try_no)
+            await c._graph_debt(at)
+            fail_last_ask(db, "referent:c", BROKEN, at)
+        await c._graph_debt(NOW + timedelta(days=5))
+        written_off = await c._debt_rows(NOW + timedelta(days=6))
+        db.execute("UPDATE exploration_work SET requested_at = %s WHERE work_id = 'w-referent:c-old'", (NOW + timedelta(days=7),))
+        return written_off, await c._debt_rows(NOW + timedelta(days=8))
+
+    written_off, again = play(go)
+    assert written_off == [] and [(d.ref, d.tries, d.last_reason) for d in again] == [("referent:c", 0, None)]

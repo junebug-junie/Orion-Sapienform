@@ -13,7 +13,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence, get_args
 
 from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import Domain, ExplorationRequestV1, ExplorationWorkV1
@@ -42,14 +42,16 @@ ONLY_PRIME_INVESTIGATES = "only_prime_asks_for_an_investigation"
 MODE_TEST_TOO_SHORT = "mode_test_window_closes_too_early"
 
 # --- a graph look that died with the graph login still owes one (issue #6025) --------------------------------------
-# 2026-12-24 to 2026-12-29 the explorers' graph login was gone (issue #5267): 122 graph looks failed from 46 starts. A look that failed
-# leaves its start unvisited (orion-explorer coordinator._finish), so those starts can be drawn again by ``due`` and ``coverage``, which
-# favour what has waited longest, and nothing makes sure of it. This is the making sure: each owes a look until it gets one, and after
-# DEBT_TRIES tries it is written off in its own row instead of owing for ever.
+# While the explorers' graph login was gone (issue #5267) every graph look failed: 200 looks from 84 starts, 2026-12-19 20:33Z to
+# 2026-12-29 01:37Z. A look that failed leaves its start unvisited (orion-explorer coordinator._finish), so ``due`` and ``coverage`` can draw
+# it again, and nothing makes sure of it. This is the making sure. A start stops owing in one of two ways, and both are a stored row: its
+# graph record was opened, or it was written off by reason. Nothing stops owing because time went by. Each login failure is its own debt:
+# only what came after a start's newest one can pay it, count as a try, or write it off.
 GRAPH_DEBT_REF = "graph_debt:"          # asked_by of a look that pays back one lost to the outage, then the start's own ref
-DEBT_OVER = timedelta(days=21)         # how far back an outage failure still counts as debt: 2026-12-24 stays in until 2027-01-14
-DEBT_TRIES = 3                         # tries where the graph could be read; then the start is recorded untested on purpose
-UNTESTED = "untested_on_purpose"       # how a written-off start says so, at the front of its row's reason
+DEBT_TRIES = 3                         # looks that did not open it, all after its newest login failure; then it is written off
+DEBT_OVER = timedelta(days=21)         # a start the agenda still rules out this long after its failure is written off, by that reason
+DEBT_SPACING = timedelta(hours=2)      # between two looks of this repair: at most 12 a day, so coverage and the draw keep their turns
+UNTESTED = "untested_on_purpose"       # how a written-off start says so, at the front of its row's reason. orion/dig/mind.py reads it
 # The failures this debt is made of: the read never happened because the login was gone (issue #5267). A graph look that failed for any
 # other reason is not debt: the ordinary rules already try an unread start again the next day.
 OUTAGE_REASONS: tuple[str, ...] = ("AuthenticationError", "the read-only graph user is not set")
@@ -77,14 +79,15 @@ class Start:
 class DebtStart:
     """A start that still owes the graph look that failed while the login was gone (issue #6025).
 
-    ``tries``: looks this repair already made, refused ones not counted. ``last_fail_at``: its newest outage failure.
-    ``last_ask_at``: when this repair last asked for it, a refused ask included: that is what spaces the tries.
+    ``last_fail_at``: its newest login failure. ``tries``: looks this repair made after that which did not open it, ``last_reason``: what
+    the newest of them said. ``last_ask_at``: when this repair last asked for it, a refused ask included: that is what spaces the tries.
     """
 
     ref: str
     tries: int
     last_fail_at: datetime
     last_ask_at: Optional[datetime] = None
+    last_reason: Optional[str] = None
 
 
 # --- 600 s of database time a day, released evenly --------------------------------------------------------------------
@@ -177,17 +180,28 @@ def full_pass_days(starts: int, looks_per_day: float) -> Optional[float]:
     return round(starts / looks_per_day, 1) if looks_per_day > 0 else None
 
 
+def debt_plan(owing: Iterable[DebtStart], now: datetime, *, ruled_out: Collection[str] = ()) -> tuple[list[DebtStart], list[tuple[DebtStart, str]]]:
+    """``(look, write_off)``: of the starts that owe a graph look, which may get one now, and which end here with the reason to store.
+
+    The oldest failure goes first. ``ruled_out``: the starts an answer on the agenda keeps the graph looks away from. They are not looked at.
+    They go on owing, so a lifted answer brings the look back, and are written off once DEBT_OVER has passed. A start this repair asked
+    for inside REPEAT_WINDOW waits its turn: asking again would only store a ``repeat:`` row."""
+    look, off = [], []
+    for d in sorted(owing, key=lambda d: d.last_fail_at):
+        failed = f"{d.last_fail_at:%Y-%m-%d}"
+        if d.ref in ruled_out:
+            if now - d.last_fail_at >= DEBT_OVER:
+                off.append((d, f"{UNTESTED}: an answer on the agenda rules it out, {DEBT_OVER.days} days after the login failure of {failed} (#6025)"))
+        elif d.last_ask_at is not None and now - d.last_ask_at < REPEAT_WINDOW:
+            continue
+        elif d.tries >= DEBT_TRIES:
+            off.append((d, f"{UNTESTED}: {d.tries} looks after the login failure of {failed} did not open it, the last: {(d.last_reason or 'no reason')[:120]} (#6025)"))
+        else:
+            look.append(d)
+    return look, off
+
+
 # --- a model's choice between tied steps ---------------------------------------------------------------------------------
-
-
-def debt_plan(owing: Sequence[DebtStart], now: datetime, *, tries: int = DEBT_TRIES,
-              window: timedelta = REPEAT_WINDOW) -> tuple[list[DebtStart], list[DebtStart]]:
-    """``(look, give_up)``: of the starts that owe a graph look, which still get one and which have run out of tries (issue #6025).
-
-    A start this repair asked for inside ``window`` waits its turn rather than being turned away: asking it again would only store a
-    ``repeat:`` row. The order of ``owing`` stands, so the oldest failure goes first and cost decides nothing in a repair."""
-    due = [d for d in owing if d.last_ask_at is None or now - d.last_ask_at >= window]
-    return [d for d in due if d.tries < tries], [d for d in due if d.tries >= tries]
 
 
 def pick_refusal(state: Optional[PrimePresenceV1], now: datetime) -> Optional[str]:
@@ -238,6 +252,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "ONLY_PRIME_INVESTIGATES", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
+    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DEBT_OVER", "DEBT_SPACING", "DEBT_TRIES", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "DebtStart", "GRAPH_DEBT_REF", "ONLY_PRIME_INVESTIGATES", "OUTAGE_REASONS", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "UNTESTED", "db_time_left", "debt_plan", "draw_mode", "due_domains",
     "full_pass_days", "held_down", "mode_shares", "pick_refusal", "pick_start", "public_work", "waited", "why_refused",
 ]

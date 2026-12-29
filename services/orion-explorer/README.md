@@ -7,17 +7,19 @@ shown, what code would have taken (`code_took`), what the model took, and the re
 and no tie is asked about for 5 minutes. When the start has no words, nothing is asked for the rest of that look. `EXPLORER_WORDS_ENABLED` (ships `false`): on, the model reads the words of the stored record itself (`orion/exploration/words.py`), so an energy hour, a chat turn, an organ or a named belief can be shown too, a refusal names the kinds that had no words and why, and `GET /exploration/chain/{id}` adds `finding_words`: each finding in one sentence with each ref beside its words, or the reason it has none. What was said in a chat, and what a memory says, are withheld on that route (`private_chat`, `private_memory`), and so is a person's name (`private_name`), because the route asks for no login and its port is published on every address of the host: any machine that reaches athena can read it. Other records can still repeat a memory or a chat; a few do. A belief or a concept has no row that is read: its id is its name, and both readers say so (`known only by its name`, `the belief named`). Each step's `pick.withheld` in `exploration_work.steps_json` keeps the refs that had no words and why, never text. A read that failed or was too slow is `unasked:`, not `start_wordless:` (or `look_time_spent:` when the look's own time ran out), and is logged as `explorer_pick_unasked`. It is stricter too: a reading with no journal words, and a dream cycle whose label is only its trigger, are not shown. Off, only the labels of `orion/exploration/labels.py` are used. `/health` `model_picks` counts each outcome since boot, and `refused_by_reason` splits the refusals: `start_wordless`, `no_labels` (fewer than two options have words), `exploration_share_zero`, `paced`, `unasked` and the others. `look_time_spent`: the look had used up its own database time, so no words were read, or they were not read in what was left; the reason says how many seconds that was. `unasked_by_cause` splits `unasked`: `read_too_slow` (the words were not read in the full 5 s, or 10 s with the switch off), or the name of the error (`UndefinedTable`). It counts with the switch off too. After a refusal other than `start_wordless`, `no_labels` and `look_time_spent` no tie is asked about for 5 minutes, so the counts are no count of all ties: compare shares. `not_asked` counts the ties nobody was asked about because of Prime's state, by the whole reason: `prime: wake`, `prime: body strained`. A stop ends the look only when every tied option was shown. `overridden` says why a look did not do what the model answered: options it was not shown, or a direction that came later. How many a day is
 `MODEL_CALL_EXPLORATION_SHARE` on orion-durable-runs, 0 until Juniper raises it.
 
-A start whose **graph look failed while the graph login was gone** owes that look (issue #6025, after issue #5267 left 122 failed looks from
-46 starts). A failed look leaves its start unvisited, so the daily rules can bring such a start up again and do; on 2026-12-29, five days
-after the login came back, 43 of the 46 had still not been looked at. (The lane says the outage ran from 2026-12-19, not 12-24: 84 starts have
-an auth-error graph failure, and 76 of them still owed one on 2026-12-29.) So before the 24 h rule comes a debt pass: one owed graph look a
-pass, oldest failure first, each start tried again a day after its last try. A **try** is a look the graph could be read for; after 3 of those
-the start is stored once as refused with `untested_on_purpose:` in its reason. That row is the record issue #6025 asked for: the start was not
-looked at, by reason, and it owes nothing more. A debt look is stored as `mode = 'request'` and `asked_by = 'graph_debt:<start>'`, so it counts
-in no comparison of modes; a start already written off is out of the debt for good, which is what makes this safe to run again after a restart.
-While `/health`'s `graph` line says the newest graph read failed — or "not read yet", since FalkorDB forgets the user when it restarts
-(issue #5267) — no debt look starts at all: paying the debt into a broken login would spend tries on the outage instead of on the start. The
-switch is `EXPLORER_GRAPH_DEBT_ENABLED` (ships `true`). `/health` shows `graph_debt` (`owing`, `tried_now`, `out_of_tries`) and `graph_debt_error`.
+A start whose **graph look failed while the graph login was gone** owes that look (issue #6025; the login loss was issue #5267). From
+2026-12-19 20:33Z to 2026-12-29 01:37Z, 200 graph looks failed that way, from 84 starts. The daily rules can bring such a start up again,
+without a guarantee. So there is a debt pass, before the 24 h rule: one owed graph look at most every 2 h, oldest failure first, each
+start tried again a day after its last try. It goes by the agenda like the daily look does: a start that an answer rules out is not looked
+at. It leaves alone a start that any rule looked at in the last 24 h.
+A start stops owing in two ways, and each is a stored row. A graph look opened it. Or it was written off: one `refused` row whose reason starts
+with `untested_on_purpose:`, after 3 debt looks that did not open it, or when the agenda still rules it out 21 days after the failure. Time
+alone ends nothing. Only what came after a start's newest login failure counts, so a second outage makes a new debt, also for a start that
+was written off before. A debt look is stored as `mode = 'request'` and `asked_by = 'graph_debt:<start>'`, so it counts in no comparison of modes.
+While `/health`'s `graph` line is not `ok`, nothing of this runs: a look would only fail on the login again. `/health` `graph_debt` has
+`owing`, `free_now`, `ruled_out` (by the agenda), `to_write_off`, `written_off` (since the beginning), and what the repair takes from the other rules:
+`debt_looks_24h` of `all_looks_24h`. The ledger part is read once an hour. `graph_debt_error` says why nothing runs. The digs command `mind-now` names the starts that were
+written off. The switch is `EXPLORER_GRAPH_DEBT_ENABLED` (ships `true`).
 
 Design: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 9. Issue #5157, tasks C6 to C12, and issue #5158, tasks D2 and D7.
 
@@ -28,7 +30,7 @@ the next step goes by it. A sentinel's change still makes no finding while `SCOU
 
 1. Every 15 s, and at once when Prime's presence changes, the coordinator reads that presence. OFF, or not saved for 3 ticks: nothing
    starts. A look that is running stores its step and waits. It goes on from there when Prime is back, and time in line does not count.
-2. With Prime present it takes one look, in this order: one Prime asked for; one that was cut; a thing an answer says to look at first; a domain not looked at for 24 h (memory, graph, body, organ,
+2. With Prime present it takes one look, in this order: one Prime asked for; one that was cut; a thing an answer says to look at first; a graph look still owed from a lost login (at most every 2 h); a domain not looked at for 24 h (memory, graph, body, organ,
    intention); the oldest request in line; every second time, a possible link to check; else a drawn mode, *coverage* (longest wait
    for each second it costs) or *wandering* (any thing). *Context-led* is refused until the working context passes its replay.
 3. The look opens its start. Each next step is the thing joined to the start by the most separate stored links. Ties go to the least

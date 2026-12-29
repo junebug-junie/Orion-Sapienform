@@ -32,7 +32,8 @@ Nothing on the running system while the switch is off. Once it is on, Juniper's 
 
 - `build_stance_react_plan_request` in orion-thought now passes `head_start` on.
 - A new test runs the real builder and renders the template that travels in the request, with only the client faked.
-- `scripts/analysis/compare_chat_head_start.py` asks one local model about 13 real past turns: as sent, as sent again, and with the head start. A blind judge picks in both orders, and a planted wrong answer checks the judge.
+- `scripts/analysis/compare_chat_head_start.py` asks one local model about 13 real past turns: as sent, as sent again, with the head start, and with a head start whose picture is 16 to 21 hours old. A blind judge picks in both orders. A second question asks if old things are told as new. Each question has a planted fault that checks the judge.
+- The rule that decides is in code (`decision`), committed before any answer was asked for. A failed control voids the whole run.
 - `INTENT_HEAD_START_ENABLED` stays `false`. README and `.env_example` now name the comparison as a condition.
 
 ## Outcome moved
@@ -53,6 +54,7 @@ orion-thought only.
 - `services/orion-thought/.env_example`, `README.md`: what comes before the switch
 - `services/orion-thought/tests/test_intent_head_start.py`: the test for the fault
 - `scripts/analysis/compare_chat_head_start.py` and its test: the blind comparison
+- `.github/workflows/understanding-tests.yml`: runs that test, also when the stance prompt changes
 
 ## Schema / bus / API changes
 
@@ -68,13 +70,14 @@ No key or value changes. The comment above the switch in `.env_example` changed.
 orion-thought, whole suite: 757 passed, 36 skipped in 40.07s
 tests/test_intent_head_start.py: 32 passed
 the same file without the one-line fix: 1 failed (KeyError: 'intent_head_start'), 31 passed
-scripts/analysis/tests/test_compare_chat_head_start.py: 15 passed
+scripts/analysis/tests/test_compare_chat_head_start.py: 32 passed
 ```
 
 ## Evals run
 
 ```text
-Blind comparison, 13 turns, 2 rounds: prompts saved, run started 2026-12-29 08:58Z, waiting for a free GPU seat. NOT READ YET.
+Blind comparison, 13 turns, 2 rounds: prompts saved, waiting for a free GPU seat. NO ANSWER ASKED YET when the rule was committed (2026-12-29 10:43Z).
+The 8 Deep Thinker turns also run on Deep Thinker's own card. 8 turns are under the rule's minimum of 10, so that run alone can fail but not clear the switch.
 Its files hold conversation and stay off GitHub.
 ```
 
@@ -121,6 +124,8 @@ A second review read the comparison script, before it had asked the model anythi
 After the merge, with Juniper's yes: rebuild orion-thought. The switch stays off.
 
 ## Risks / concerns
+
+- Severity: low, only when the switch is on. Turns that used the head start leave no `mind_runs` row, so Hub's Mind panel, the Mind atlas and the `mind_run_phase` view show nothing for them. What stays is one `intent_head_start` row, with the picture's version and age.
 
 - Severity: medium, only when the switch is on. An old claim in the picture could be given as news in a reply.
   - Mitigation: the prompt gives its age and says the message wins. The blind comparison comes first.

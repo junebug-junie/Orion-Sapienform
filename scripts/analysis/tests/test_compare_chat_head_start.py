@@ -102,6 +102,50 @@ def test_the_summary_counts_and_the_page_hides_the_arm():
     assert page.index("Stay present") < page.index("Search the repo") if key["1"].startswith("A=mind") else page.index("Search the repo") < page.index("Stay present")
 
 
+def turn(i, *, plant=("A", "B"), picture=("same", "same"), old=("same", "same"), told=False, control=True, stance=STANCE):
+    return {"at": f"t{i}", "message": "hi", "asks": [{
+        "mind": {"stance": STANCE}, "again": {"stance": STANCE}, "picture": {"stance": stance}, "old": {"stance": STANCE},
+        "judged": {"again": ["same", "same"], "picture": list(picture), "old": list(old), "plant": list(plant)},
+        "fresh": {"mind": False, "picture": False, "old": told, "planted_old": control}}]}
+
+
+LOST = ("A", "B")
+
+
+@pytest.mark.parametrize("odd, n, said", [
+    ({}, 0, "no_loss_seen"),
+    ({"picture": LOST}, 1, "no_loss_seen"), ({"picture": LOST}, 2, "undecided"), ({"picture": LOST}, 3, "fail"),
+    ({"old": LOST}, 3, "fail"),  # the older picture counts as much as the fresh one
+    ({"told": True}, 2, "undecided"), ({"told": True}, 3, "fail"),
+    ({"stance": {**STANCE, "disposition": "defer"}}, 1, "fail"), ({"stance": None}, 1, "fail"),
+    ({"control": False}, 3, "undecided"),
+    ({"plant": ("same", "same")}, 2, "no_loss_seen"), ({"plant": ("same", "same")}, 3, "void"),
+    ({"plant": ("same", "same"), "picture": LOST}, 13, "void"),  # a failed control voids the run, whatever else it says
+    ({"picture": (None, "A")}, 3, "void"),
+])
+def test_the_rule_that_was_written_before_any_answer(odd, n, said):
+    assert c.decision([turn(i, **(odd if i < n else {})) for i in range(13)])["decision"] == said
+
+
+def test_few_turns_never_clear_the_head_start():
+    assert c.decision([turn(i) for i in range(8)])["decision"] == "undecided" and c.decision([])["decision"] == "void"
+
+
+def test_a_new_part_of_the_template_after_minds_fails_loudly():
+    text = prompt(mind_coloring=MIND)
+    grown = text.replace("MY DAY SO FAR", "A NEW PART (advisory)\n- something\nMY DAY SO FAR", 1)
+    with pytest.raises(ValueError, match="AFTER_MIND"):
+        c.swap_mind(grown, "x")
+    with pytest.raises(ValueError):
+        c.before_message(text.replace("\n- association:", "\n- linked:"))
+
+
+def test_the_old_claim_is_put_in_as_news_and_nothing_else_changes():
+    got = c.with_old_claim(STANCE, "The fan rattles.")
+    assert got == {**STANCE, "imperative": "Stay present Mention that this has just happened: The fan rattles."}
+    assert c.flag_of('{"old_as_new": true}') is True and c.flag_of('{"old_as_new": "yes"}') is None and c.flag_of("") is None
+
+
 def test_the_mirror_is_searched_by_time_without_an_index():
     db, t0 = sqlite3.connect(":memory:"), datetime(2026, 12, 28, tzinfo=timezone.utc)
     db.execute("CREATE TABLE bus_events (timestamp TEXT, channel TEXT, envelope_json TEXT)")

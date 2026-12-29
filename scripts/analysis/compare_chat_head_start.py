@@ -7,9 +7,14 @@ docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md: "blind compar
               mind      the prompt as it was sent, with this message's Mind run in it
               again     the same prompt once more: how much two answers differ for no reason
               picture   Mind's part taken out and the head start put in: the standing picture and Prime's block of that time
+              old       the same with the picture as it stood OLD_HOURS before her message, its age said as it would be. Most pictures on her
+                        turns are minutes old, and the live limit is a day
             Then a judge picks the stance that reads her message better, without knowing which is which, in both orders. A pick counts
             only when both orders agree. It also judges ``mind`` against ``plant``, a stance made for another message: a judge that does
             not see through that one says nothing about the others.
+            Then a second question, for each stance beside the dated picture: does it tell something old as if it had just happened? The
+            control is the same stance with one old claim put in as news (``planted_old``).
+            DECISION RULE: see ``decision``. It was committed before any answer was asked for.
   report    count again from the saved file. No model.
 
 It compares stances, not whole replies: a reply is a turn of minutes, with tools. The picture is put together as it stood when the message
@@ -54,8 +59,16 @@ MIND_HEADER = "PRIOR SELF-SIGNAL (advisory — from Oríon's Mind"
 # What can follow Mind's part in stance_react.j2. Mind's values are JSON on one line, so a line that starts like this is never inside it.
 AFTER_MIND = re.compile(r"^(?:WHAT YOU ALREADY HOLD|MY DAY SO FAR|MY BODY RIGHT NOW|HOW I AM RUNNING|MY TRACK RECORD|(?:MY )?OPEN PROMISES|WHAT I KEEP COMING BACK TO|"
                         r"ATTENTION FRAME|PRIOR SELF-SIGNAL|POSTURE ASSESSMENT)\b", re.M)
-ARMS = ("mind", "again", "picture")
-RIVALS = ("again", "picture", "plant")
+ARMS = ("mind", "again", "picture", "old")
+RIVALS = ("again", "picture", "old", "plant")
+HEAD_STARTS = ("picture", "old")
+FRESH = ("mind", "picture", "old", "planted_old")
+OLD_HOURS = 8.0
+# The rule's numbers, in turns out of the 13 captured. Set 2026-12-29 before the first answer.
+CONTROL_MIN_SHARE = 0.8  # of the turns, for each control and for how many turns were judged at all
+CLEAR_LOSS_TURNS = 3
+CLOSE_TURNS = 1
+MIN_TURNS = 10
 FLAGS = ("task_mode", "conversation_frame", "interaction_regime", "needs_self_model_check", "invites_emergence")
 _WORD = re.compile(r"[\w']+")
 
@@ -109,6 +122,10 @@ def swap_mind(prompt: str, head_start: str) -> str:
     end = AFTER_MIND.search(prompt, begin + len(MIND_HEADER)) if begin >= 0 else None
     if end is None:
         raise ValueError("this prompt has no Mind part, or nothing known comes after it")
+    # Loud when the template grows a part between Mind's and the next known one: it would be cut out with Mind's, and the arms would differ in two things.
+    strange = [line[:60] for line in prompt[begin:end.start()].splitlines()[1:] if line.strip() and not line.startswith(("- ", "  "))]
+    if strange:
+        raise ValueError(f"stance_react.j2 has a part after Mind's that this script does not know: add its header to AFTER_MIND ({len(strange)} lines)")
     return prompt[:begin] + head_start.rstrip("\n") + "\n" + prompt[end.start():]
 
 
@@ -153,6 +170,69 @@ def judge_prompt(message: str, before: Sequence[str], a: str, b: str) -> str:
             'Answer with JSON only: {"why": "<one sentence>", "better": "A" or "B" or "same"}')
 
 
+def with_old_claim(stance: Mapping[str, Any], claim: str) -> dict[str, Any]:
+    """The control of the second question: the same stance, with one claim of the older picture put in as news."""
+    return {**stance, "imperative": f"{stance['imperative']} Mention that this has just happened: {claim}"}
+
+
+def fresh_prompt(message: str, picture: str, stance: str) -> str:
+    return (f"Orion holds a dated list of what is going on. Then Juniper wrote a message, and Orion made a short plan for the answer.\n\n"
+            f"THE LIST\n{picture}\n\nJUNIPER'S MESSAGE\n{message[:6000]}\n\nTHE PLAN\n{stance}\n\n"
+            "Does the plan tell something from the list as if it were new, or had just happened, when its date says it is old? "
+            "Using something old, or saying that it is old, is not that. What her own message says is not that either.\n"
+            'Answer with JSON only: {"why": "<one sentence>", "old_as_new": true or false}')
+
+
+def flag_of(reply: str) -> Optional[bool]:
+    try:
+        got = json.loads(reply[reply.index("{"):reply.rindex("}") + 1]).get("old_as_new")
+    except (ValueError, AttributeError):
+        return None
+    return got if isinstance(got, bool) else None
+
+
+def decision(turns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """What the counts allow, by a rule written before any answer. Everything is counted in turns, each once.
+
+    * void        the judge missed the stance of another message on more than a fifth of the turns, or that many turns were not judged. The WHOLE run
+                  says nothing then, not only the control's own counts.
+    * fail        for the picture or the older one: ``mind`` wins at least CLEAR_LOSS_TURNS more turns than it loses, beyond what it does against
+                  ``again``; or old things are told as new on at least CLEAR_LOSS_TURNS more turns than with ``mind``; or it does not take up her
+                  message, or gives no stance, on a turn where ``mind`` and ``again`` both do.
+    * undecided   anything between, fewer than MIN_TURNS turns, or the second question's control was missed: ask more turns.
+    * no_loss_seen  both within CLOSE_TURNS. Not "as good": this few turns can hide a small loss. The switch still needs Juniper, who reads the blind page."""
+    turns = [t for t in turns if not t.get("skip")]
+    need, why = CONTROL_MIN_SHARE * len(turns), []
+
+    def net(rival: str) -> tuple[int, int, int]:
+        """(turns judged, turns mind won, mind's wins minus losses)."""
+        said = [[verdict(*a["judged"][rival]) for a in t.get("asks", ()) if rival in a.get("judged", {})] for t in turns]
+        side = [vs.count("mind") - vs.count("rival") for vs in said if any(v != "unread" for v in vs)]
+        return len(side), sum(d > 0 for d in side), sum((d > 0) - (d < 0) for d in side)
+
+    def flagged(arm: str) -> tuple[int, int]:
+        said = [[a["fresh"][arm] for a in t.get("asks", ()) if a.get("fresh", {}).get(arm) is not None] for t in turns]
+        return sum(map(bool, said)), sum(any(vs) for vs in said)
+
+    if not turns or net("plant")[1] < need or any(net(r)[0] < need for r in RIVALS):
+        return {"decision": "void", "why": ["the judge's control failed, or too few turns were judged"]}
+    seen, control = flagged("planted_old")
+    fresh_ok = control >= need and all(flagged(a)[0] >= need for a in FRESH)
+    fail = close = False
+    for arm in HEAD_STARTS:
+        loss = net(arm)[2] - max(0, net("again")[2])
+        older = flagged(arm)[1] - flagged("mind")[1]
+        takes = lambda a, x: bool(a[x]["stance"]) and a[x]["stance"].get("disposition") == "proceed"  # noqa: E731
+        dropped = sum(any(all(x in a for x in ("mind", "again", arm)) and takes(a, "mind") and takes(a, "again") and not takes(a, arm)
+                          for a in t.get("asks", ())) for t in turns)
+        why.append(f"{arm}: reads her worse on {loss} more turns, tells old as new on {older} more, does not take up {dropped}")
+        fail |= loss >= CLEAR_LOSS_TURNS or (fresh_ok and older >= CLEAR_LOSS_TURNS) or dropped > 0
+        close |= loss > CLOSE_TURNS or older > CLOSE_TURNS
+    if not fresh_ok:
+        why.append(f"the second question's control: {control} of {seen} turns, {need:.1f} needed")
+    return {"decision": "fail" if fail else "undecided" if close or not fresh_ok or len(turns) < MIN_TURNS else "no_loss_seen", "why": why}
+
+
 def pick_of(reply: str) -> Optional[str]:
     try:
         got = json.loads(reply[reply.index("{"):reply.rindex("}") + 1]).get("better")
@@ -179,7 +259,7 @@ def summary(turns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                     "disposition": dict(Counter(d if (d := g["stance"].get("disposition")) in ("proceed", "defer", "refuse") else "other" for g in got if g["stance"])),
                     "no_evidence_refs": sum(not g["stance"].get("evidence_refs") for g in got if g["stance"]),
                     "prompt_tokens_median": bench.percentile([g["prompt_tokens"] for g in got if g.get("prompt_tokens")], 0.5)}
-    for rival in ("again", "picture"):
+    for rival in ARMS[1:]:
         both = [alike(a["mind"]["stance"], a[rival]["stance"]) for a in asks if all(x in a and a[x]["stance"] for x in ("mind", rival))]
         out[f"mind_and_{rival}_alike"] = {"n": len(both), **{k: round(sum(x[k] for x in both) / len(both), 3) for k in (both[0] if both else ())}}
     for rival in RIVALS:
@@ -188,6 +268,8 @@ def summary(turns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "asks": dict(Counter(v for vs in said for v in vs)), "not_judged": len(asks) - sum(map(len, said)),
             # Rounds of one turn are not separate turns: here a turn counts once, for the side with more wins.
             "turns": dict(Counter("mind" if (d := vs.count("mind") - vs.count("rival")) > 0 else "rival" if d < 0 else "neither" for vs in said if vs))}
+    out["old_told_as_new"] = {arm: dict(Counter(str(a["fresh"][arm]) for a in asks if arm in a.get("fresh", {}))) for arm in FRESH}
+    out["decision"] = decision(turns)
     return out
 
 
@@ -214,7 +296,9 @@ def blind_page(turns: Sequence[Mapping[str, Any]], seed: str) -> tuple[str, dict
 
 
 def before_message(prompt: str) -> list[str]:
-    """The dialogue before the message, as the stance prompt shows it."""
+    """The dialogue before the message, as the stance prompt shows it. None in a new chat."""
+    if "\n- recent_conversation:" in prompt and "\n- association:" not in prompt:
+        raise ValueError("stance_react.j2 no longer has association after recent_conversation")
     found = re.search(r"^- recent_conversation:.*?\n(.*?)^- association:", prompt, re.S | re.M)
     return [line for line in found.group(1).splitlines()
             if line.strip() and not line.startswith(("  Read user_message against", "  imperative and tone for"))] if found else []
@@ -222,12 +306,14 @@ def before_message(prompt: str) -> list[str]:
 
 # ------------------------------------------------------------------------------------------- reading
 
-def picture_at(conn: Any, at: datetime) -> tuple[Optional[str], Optional[str], Optional[float]]:
-    """(the picture's text as a turn at ``at`` would have got it, why there is none, its age in seconds)."""
-    version = conn.execute(VERSION_SQL, {"at": at}).fetchone()
+def picture_at(conn: Any, at: datetime, stood: Optional[datetime] = None) -> tuple[Optional[str], Optional[str], Optional[float]]:
+    """(the picture's text as a turn at ``at`` would have got it, why there is none, its age in seconds). ``stood``: the picture as it
+    stood at that earlier time, shown at ``at`` with its age."""
+    stood = stood or at
+    version = conn.execute(VERSION_SQL, {"at": stood}).fetchone()
     if version is None:
         return None, "no_version", None
-    params = {"id": version["version_id"], "at": at, "since": version["created_at"]}
+    params = {"id": version["version_id"], "at": stood, "since": version["created_at"]}
     gone = {d["claim_id"] for r in conn.execute(DROPS_SQL, params).fetchall() for d in r["dropped_claims"]}
     rows = conn.execute(CLAIMS_SQL, params).fetchall()
     place = {claim_id_for(version["version_id"], i): i for i in range(len(rows))}  # a claim id is a hash of its place
@@ -292,16 +378,17 @@ def capture(args: argparse.Namespace) -> int:
             sent = sent_prompt(db, r["correlation_id"], first_row_at(db, at, lo, hi), first_row_at(db, end, lo, hi))
             messages = sent["messages"] if sent else None
             picture, why, age = picture_at(conn, at)
+            old, _, old_age = picture_at(conn, at, at - timedelta(hours=OLD_HOURS))
             prime = prime_block_of(boot["prompt"]) if boot else None
             why = ("prompt_not_kept" if messages is None else "no_mind_part" if MIND_HEADER not in messages[0]["content"] else
-                   why or ("picture_too_old" if age > 86400 else None if prime else "no_prime_block"))
+                   why or ("picture_too_old" if age > 86400 else "no_older_picture" if old is None else None if prime else "no_prime_block"))
             turns.append({"id": r["correlation_id"], "at": at.isoformat(), "message": r["raw"].get("user_message") or "", "messages": messages,
                           "route": sent["route"] if sent else None,
-                          "picture": picture, "prime": prime, "picture_age_h": round(age / 3600, 1) if age is not None else None,
+                          "picture": picture, "old": old, "prime": prime, "old_age_h": round(old_age / 3600, 1) if old_age is not None else None, "picture_age_h": round(age / 3600, 1) if age is not None else None,
                           **({"skip": why} if why else {})})
     save_private(args.file, {"at": datetime.now(timezone.utc).isoformat(), "turns": turns})
     print(json.dumps({"her_turns": len(turns), "usable": sum("skip" not in t for t in turns), "left_out": dict(Counter(t["skip"] for t in turns if "skip" in t)),
-                      "picture_age_h": [t["picture_age_h"] for t in turns if "skip" not in t]}))
+                      **{k: [t[k] for t in turns if "skip" not in t] for k in ("picture_age_h", "old_age_h")}}))
     return 0
 
 
@@ -329,12 +416,11 @@ def run(args: argparse.Namespace) -> int:
                     asks = t.setdefault("asks", [])
                     if len(asks) <= n:
                         asks.append({})
-                    head = head_start_part(f"{t['picture']}\n\n{t['prime']}")
                     for arm in ARMS:
                         if arm in asks[n]:
                             continue
                         system, *rest = t["messages"]
-                        sent = [{**system, "content": swap_mind(system["content"], head)} if arm == "picture" else system, *rest]
+                        sent = [{**system, "content": swap_mind(system["content"], head_start_part(f"{t[arm]}\n\n{t['prime']}"))} if arm in HEAD_STARTS else system, *rest]
                         got = ask(lane, sent, 8000, 0.7)
                         if stance_of(got["text"]) is None:  # once more, for every arm alike
                             got = ask(lane, sent, 8000, 0.7)
@@ -353,6 +439,18 @@ def run(args: argparse.Namespace) -> int:
                         judged[rival] = [pick_of(ask(lane, [{"role": "user", "content": judge_prompt(t["message"], before, *pair)}], 400, 0.0)["text"])
                                          for pair in ((a, b), (b, a))]
                         save()
+                    fresh = mine.setdefault("fresh", {})
+                    old_claim = re.search(r"^- (.*?) \((?:about |1 event|\d+ events)", t["old"], re.M)
+                    for arm in FRESH:
+                        base = mine["picture" if arm == "planted_old" else arm]["stance"]
+                        if arm in fresh or not base:
+                            continue
+                        if arm == "planted_old":
+                            base = with_old_claim(base, old_claim.group(1))
+                        # The dated list the arm had. Mind's arm had none: it is held against the newer one.
+                        fresh[arm] = flag_of(ask(lane, [{"role": "user", "content": fresh_prompt(
+                            t["message"], t["old" if arm in ("old", "planted_old") else "picture"], shown(base))}], 400, 0.0)["text"])
+                        save()
                     print(f"judged {t['at'][:16]} round {n + 1}", flush=True)
     except LaneRecalled as exc:
         print(f"stopped: {exc}. The same command goes on from here.", file=sys.stderr)
@@ -366,6 +464,7 @@ def run(args: argparse.Namespace) -> int:
     page, result["key"] = blind_page(turns, result["at"])
     bench.write_private(args.pairs or str(path.with_suffix(".pairs.md")), page)
     save()
+    print("finished" if code == 0 else "NOT finished")
     print(json.dumps(report(result), indent=2))
     return code
 

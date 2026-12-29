@@ -8,17 +8,22 @@ refuses every outward post of Orion's. So this has to pass after the pull of PR 
   .venv/bin/python scripts/threads_open_reads.py --check   # only try, change nothing
 
 1. The tables are there. The pull applies the migration, and this does not.
-2. The services' own rights, by scripts/apply_service_grants.py. A merge is the yes for those.
+2. The services' own rights, by scripts/apply_service_grants.py. A merge is the yes for those. It applies every right those five services miss,
+   not only the ones for the threads, and prints each.
 3. Orion's read grant, by scripts/apply_orion_readonly_grant.py with all its refusals (the blind check among them). It leaves the row in
    orion_read_grant_applied that Orion can read.
 4. As each login that runs the guard, with that login's own search path: every column the grant names, LIMIT 0. A grant that was reported and does not work fails here.
+5. No alarm of that grant is open. When it said that something blind may be readable now, or that nobody could look, a second run would find
+   working reads and a row. So the alarm stands until a scheduled blind check that is newer than it said ok.
 
 Run it on the primary checkout, on the host with the database. It reads no row and prints no word of a chat.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -91,6 +96,26 @@ def receipt_missing(conn: Any) -> bool:
         conn.rollback()
 
 
+def _lines(env: str, name: str) -> list[str]:
+    try:
+        return Path(os.environ.get(env) or Path.home() / ".orion" / name).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def alarm_open() -> str:
+    """The alarm of Orion's grant that nothing has answered yet, or "". From the two logs the tools write themselves."""
+    mine = [x for x in _lines("ORION_APPLIED_GRANTS_LOG", "applied_grants.log") if f"file={GRANT} " in x]
+    alarm = next((x for x in reversed(mine) if " OPEN_AFTER_COMMIT " in x or " NOT_CHECKED_AFTER_COMMIT " in x), "")
+    if not alarm:
+        return ""
+    since, name = alarm.split()[:2]
+    for m in filter(None, map(orion_grant.GATE_LINE.match, _lines("ORION_REBUILD_LOG", "post_pull_rebuild.log"))):
+        if m["rest"].startswith("ok") and datetime.fromisoformat(m["at"].replace("Z", "+00:00")) > datetime.fromisoformat(since):
+            return ""
+    return f"{name} at {since}"
+
+
 def run(*, check: bool, connect: Callable[[], Any] = open_connection, grant_services: Callable[..., str] = service_grants.run,
         grant_orion: Callable[[list[str]], int] = orion_grant.main, say: Callable[[str], None] = print) -> int:
     columns = granted_columns()
@@ -116,7 +141,9 @@ def run(*, check: bool, connect: Callable[[], Any] = open_connection, grant_serv
             say(f"FAILED read: {line}")
         if no_row := receipt_missing(conn):
             say("FAILED receipt: orion_read_grant_applied has no row for the grant, so Orion can not see that it happened")
-        if failed or no_row:
+        if alarm := alarm_open():
+            say(f"FAILED alarm: Orion's grant said {alarm}, and no blind check since then was ok. Tell Juniper, and look at ~/.orion/applied_grants.log")
+        if failed or no_row or alarm:
             say("NOT READY: do not merge PR #6037")
             return 1
     finally:

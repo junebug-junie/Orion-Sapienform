@@ -580,6 +580,7 @@ async def execute_wonder_sitting_run(
         )
         offered = shown_offers or offered
         if not offered:
+            why = "sources_unread" if tensions_unread else "no_tension"
             await release_wonder_answers(pool, sitting_id=run_id)
             await store.save_sitting(
                 {
@@ -588,12 +589,12 @@ async def execute_wonder_sitting_run(
                     "offered": [],
                     "finished_at": datetime.now(timezone.utc),
                     "outcome": "gave_up_waiting",
-                    "outcome_reason": "no_tension",
-                    "unreadable": {"offers": tensions_unread} if tensions_unread else {},
+                    "outcome_reason": why,
+                    "unreadable": {"offers": tensions_unread},
                 }
             )
-            await store.set_line_state("no_tension", now)
-            return "no_tension"
+            await store.set_line_state(why, now)
+            return why
 
         # Once turn 2 is saved its surprise is the one Orion saw: nothing is drawn again.
         surprise_unread: list[str] = []

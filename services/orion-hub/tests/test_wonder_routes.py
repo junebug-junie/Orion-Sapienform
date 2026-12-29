@@ -425,14 +425,13 @@ def test_remember_says_so_when_no_memory_matches():
 
     pool = _Pool()
     words, source = reach(pool, "the storage failure")
-    assert pool.asked == ([r"\mstorage", r"\mfailure"], 2)
-    assert json.loads(pool.log)[-1]["searched"] == 2, "how many words were searched, never which"
+    assert pool.asked == ("the storage failure",)
+    assert json.loads(pool.log)[-1]["searched"] == 3, "how many words were searched, never which"
     assert "storage" not in pool.log
     assert "No memory with those words" in words and source == "episode_memory:none"
     pool.match = {"id": "m1", "occurred_at": T0, "statement": "The storage died."}
     assert reach(pool, "the storage failure") == ("The storage died.", "episode_memory:m1")
     assert reach(pool, "")[1] == "episode_memory:newest"
-    assert hands._word_patterns("the sky") == [r"\mthe", r"\msky"] and hands._word_patterns("the open sky") == [r"\mopen"]
 
 
 def test_a_hand_that_could_not_be_stamped_says_so(caplog):

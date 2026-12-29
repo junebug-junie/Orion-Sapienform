@@ -5251,7 +5251,7 @@ class CuriosityInvestigation:
             is_idle=self._wonder_is_idle,
         )
         self._wonder_last_monotonic = time.monotonic()
-        if status not in ("no_tension", "gave_up_waiting"):
+        if status not in ("no_tension", "sources_unread", "gave_up_waiting"):
             self._wonder_done_today += 1
         return status
 

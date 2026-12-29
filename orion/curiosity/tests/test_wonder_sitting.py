@@ -142,3 +142,22 @@ def test_the_row_names_the_sources_that_could_not_be_read_and_a_retry_corrects_i
     assert last["offers"] == ["lost_bets"]
     assert not last["surprise"] and not last["surprise_sources"]
     assert _format_unreadable(last) == "offers=['lost_bets']"
+
+
+def test_a_surprise_that_was_never_shown_leaves_no_ref_behind():
+    store = MemoryWonderStore()
+    fail = {"turn": "turn2"}
+
+    async def ask(step: str, prompt: str) -> str:
+        if step == fail["turn"]:
+            raise RuntimeError("wonder_not_idle_between_turns")
+        return {"turn1": "PICK: 1\nAlive.", "turn2": "Still open."}.get(step, "Where I am with this.\n")
+
+    for surprise in ({"ref": "episode_memory:x", "words": "Rain.", "day": "2026-08-01"}, None):
+        try:
+            asyncio.run(WonderSittings(store=store, ask=ask, clock=lambda: T0).sit(
+                "run-6", offered=[{"thread_id": "being-alive", "words": "What is it to be alive?"}], surprise=surprise))
+        except RuntimeError:
+            fail["turn"] = ""
+    assert store.sittings["run-6"]["outcome"] == "page"
+    assert not store.sittings["run-6"]["surprise_ref"] and store.sittings["run-6"]["unreadable"]["surprise"] == "empty"

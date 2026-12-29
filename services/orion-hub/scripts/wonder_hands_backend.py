@@ -136,21 +136,20 @@ def _read_camera_frame_bytes(
     return frame_path.read_bytes(), frame_path.name, stream, age
 
 
+# Postgres's own English text search gives the words: it drops "with" and "what", and reads "rained" as "rain" but not
+# "brain". A memory must hold the rarest word asked for, or common ones ("Juniper", "talked") would hand over a memory of
+# something else. Then the one that shares the most words, then the newest.
 REMEMBER_ABOUT_SQL = (
-    "SELECT memory_id AS id, occurred_at, statement FROM ("
-    "  SELECT memory_id, occurred_at, statement, "
-    "    (SELECT count(*) FROM unnest($1::text[]) AS p(pat) WHERE statement ~* p.pat) AS shared "
+    "WITH m AS MATERIALIZED ("
+    "  SELECT memory_id, occurred_at, statement, tsvector_to_array(to_tsvector('english', statement)) AS words "
     "  FROM episode_memory WHERE status = 'active' AND statement IS NOT NULL AND statement <> ''"
-    ") m WHERE shared >= $2 ORDER BY shared DESC, occurred_at DESC NULLS LAST LIMIT 1"
+    "), asked AS MATERIALIZED ("
+    "  SELECT lex, (SELECT count(*) FROM m WHERE lex = ANY(m.words)) AS n "
+    "  FROM unnest(tsvector_to_array(to_tsvector('english', $1::text))) AS lex"
+    ") SELECT memory_id AS id, occurred_at, statement FROM m "
+    "WHERE (SELECT lex FROM asked ORDER BY n, lex LIMIT 1) = ANY(m.words) "
+    "ORDER BY (SELECT count(*) FROM asked WHERE lex = ANY(m.words)) DESC, occurred_at DESC NULLS LAST LIMIT 1"
 )
-
-
-def _word_patterns(about: str) -> list[str]:
-    """One pattern per word of four letters or more, at most eight, each once; three-letter words when there are no longer
-    ones. A pattern starts at the start of a word: "rain" finds "raining" and not "brain" or "training"."""
-    words = list(dict.fromkeys(re.findall(r"\w+", about.lower())))
-    used = [w for w in words if len(w) >= 4] or [w for w in words if len(w) == 3]
-    return [rf"\m{w}" for w in used[:8]]
 
 
 def _tokenize_pattern(raw: str) -> str:
@@ -241,12 +240,11 @@ async def execute_wonder_hand(
     if req.hand == "remember":
         about = str(req.args.get("about") or "").strip()
         if about:
-            # The memory that shares the most of the words, in any order. No match is said as no match: the newest
+            # No match is said as no match: the newest
             # memory handed over in its place would read as a recollection of something it is not about.
-            patterns = _word_patterns(about)
             # How many, never which: in a closing sitting the words can be the position itself, closed until test 2.
-            searched = len(patterns)
-            row = await pool.fetchrow(REMEMBER_ABOUT_SQL, patterns, min(2, len(patterns))) if patterns else None
+            searched = len(about.split())
+            row = await pool.fetchrow(REMEMBER_ABOUT_SQL, about[:300])
             if row is None:
                 words = "No memory with those words came back. Other words may find one."
                 source = "episode_memory:none"

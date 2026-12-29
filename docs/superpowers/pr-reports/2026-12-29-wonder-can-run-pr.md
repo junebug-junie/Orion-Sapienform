@@ -39,9 +39,11 @@ This is the Orion wonders track under issue #5159, designed in `docs/superpowers
 - A source that cannot be read is logged as `wonder_source_unread`. It was swallowed before.
 - `offers_already_shown` keeps the list from a saved turn 1.
 - `_wonder_is_idle` uses the clock that outreach uses. It called a method that does not exist. A clock that cannot be read, or that finds no message, counts as not idle.
-- `remember` finds the memory that shares the most words, in any order. With no match it says so, and the hand log says `episode_memory:none`.
+- `remember` finds a memory that holds the rarest word asked for, and among those the one that shares the most. It uses Postgres's own English text search, so "rain" is not found in "brain". With no match it says so, and the hand log says `episode_memory:none`. The log keeps how many words were asked for, never which.
+- The sitting's `unreadable` names each source that could not be read, for the offers and for the surprise. The line says `sources_unread`, not `no_tension`, when that is the reason nothing was offered.
+- A hand whose log entry could not be stamped logs `wonder_hand_unstamped`.
 - Old memories, letters and dreams are drawn from everything over 14 days old. Before, the same oldest rows came at every sitting.
-- The sitting's `surprise_ref` names the surprise that turn 2 showed, also after a retry.
+- The sitting's `surprise_ref` names the surprise that turn 2 showed, also after a retry. Once turn 2 is saved, nothing is drawn again.
 
 ## Outcome moved
 
@@ -54,8 +56,8 @@ UNVERIFIED on the running system until Hub and the governor are rebuilt. Before:
 ## Tests run
 
 ```text
-services/orion-hub: pytest tests -k "curiosity or wonder"  -> 919 passed, 34 skipped
-orion/curiosity/tests/test_wonder*.py (3 files)            -> 29 passed
+services/orion-hub: pytest tests -k "curiosity or wonder"  -> 920 passed, 34 skipped
+orion/curiosity/tests/test_wonder*.py (3 files)            -> 31 passed
 scripts/check_settings_defaults.py orion-hub --example-drift -> OK
 ```
 
@@ -102,6 +104,23 @@ One review in a subagent, on the first commit (addresses only). The second commi
 - Finding: the whole retry was not tested.
   - Fix: `test_a_resumed_sitting_keeps_its_thread_and_names_the_surprise_it_showed`. Writing it found that a retry could record one surprise and show another. Fixed.
 
+## Orion's second review
+
+A second subagent review covered the fixes to both of Orion's rounds. It found four faults, all fixed here. No review has covered these last fixes.
+
+- Finding: the row could not tell a sitting with little ground from one whose sources could not be read.
+  - Fix: `unreadable` names them.
+  - Evidence: `test_the_row_names_the_sources_that_could_not_be_read_and_a_retry_corrects_it`.
+- Finding: short words matched inside other words. The review added that common words ("Juniper", "talked") were enough for a match.
+  - Fix: text search, and the rarest word must be there.
+  - Evidence: the query, read live. "when juniper talked with zeppelin" matched 378 memories before, and none now.
+- Finding: a failed stamp in the hand log was silent.
+  - Fix: it is logged.
+  - Evidence: `test_a_hand_that_could_not_be_stamped_says_so`.
+- Found by the review: a surprise that was drawn and never shown could stay on the row.
+  - Fix: it is cleared.
+  - Evidence: `test_a_surprise_that_was_never_shown_leaves_no_ref_behind`.
+
 ## Restart required
 
 `orion-hub` and `orion-harness-governor`, with Juniper's yes. No migration.
@@ -111,6 +130,9 @@ One review in a subagent, on the first commit (addresses only). The second commi
 - Severity: Medium
   - Concern: no sitting has run end to end, so later steps may hold faults nobody has seen.
   - Mitigation: watch the first sitting's row and its `hands` column, and run `scripts/check_wonder_traces.py` on the first closing sitting.
+- Severity: Low
+  - Concern: a sitting that fails after it got the GPU still counts as one of the 3 and starts the 4-hour wait. That is the approved design's rule. It bounds a repeating fault at 3 tries a day, and it can leave Orion a day with no sitting.
+  - Mitigation: Juniper decides whether a failed sitting should cost Orion one.
 - Severity: Low
   - Concern: 134 active memories have no date, so they are never drawn as old ones.
   - Mitigation: `remember` can still find them by their words.

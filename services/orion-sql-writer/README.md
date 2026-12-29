@@ -378,7 +378,31 @@ day is expected). Rollback to the old single body rule, exactly:
 `VISION_INDIVIDUALS_MATCH_THRESHOLD=0.80`. Replay eval:
 `evals/run_vision_body_match_replay_eval.py`. Named individuals built under
 the old rule carry a mixed body centroid; `scripts/reanchor_vision_individuals.py`
-rebuilds it from their face crops (dry run by default). Observations no more than
+rebuilds it from their face crops (dry run by default).
+
+**A camera that got body names wrong stops giving them** (2026-12-29,
+`body_quiet_streams`, counted by `orion/vision/belief_gate.py`). When Juniper
+checked at least 5 body names of a camera as wrong in finished sittings, and that
+is more than 1 in 5 of its right and wrong ones, a NEW visit there no longer joins
+a named person by re-identification. It joins an unnamed group or starts its own,
+and can still be asked about under the same daily caps. A face, and the rest of a
+visit that already belongs to somebody, join as before. Animals and named things
+are not touched, and old visits keep their name. **A quiet camera does not come
+back by itself:** it makes no body names, so it gets no new checks. The tick
+summary has `body_quiet` (the cameras) and `body_names_refused` (pictures). When
+her checks cannot be read, every camera matches as before and
+`body_quiet_not_read` is logged once.
+
+**Faces are learned from her word, not from the matcher's** (`app/vision_belief.py`
+`build_album`). A picture that joined a group after she named the group is a
+guess. It teaches a face only when it looks like (0.50) one of that person's
+pictures that is no guess; the tick summary counts the others as
+`beliefs_guesses_left_out`. In a sitting, the answer she gives for one picture
+(`vision_picture_answer`) beats its card and its group, and a visit on a "Who is
+this?" card (`vision_who_card`) is not decided again. Both tables come from
+`manual_migration_sitting_pictures_v1.sql`; without them the sitting reads as before.
+
+Observations no more than
 `VISION_INDIVIDUALS_MERGE_GAP_SEC` apart form one `vision_individual_sighting`
 (zone = most observations, tracked in `zone_counts`; dwell = ended - started).
 Every touched sighting is scored (`app/vision_attention_score.py`: unknown,
@@ -826,6 +850,12 @@ person is never asked about. Nothing is joined automatically, except names
 
 An animal (`role: animal` in people.yaml) is never linked to a camera cluster; a
 person cluster typed with its name is logged as the conflict `animal_name`.
+
+"How could you tell?" from a walkway story follows its story: when the camera group is
+linked to somebody else, the fact goes to that person, and when it is linked to nobody the
+fact is taken back (`removed_at`, marked `why_taken_back_at` on the ask) until it is linked
+again. A fact she removed stays removed, and her words never change. Reasons from the Hub's
+picture cards stay where they were written.
 
 Needs `manual_migration_person_record_v1.sql`; without it the step reports
 `person_record: migration_missing`. Dry run on live data:

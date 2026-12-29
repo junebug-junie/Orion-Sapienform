@@ -155,15 +155,77 @@ def test_a_no_questions_line_is_not_the_words_of_a_judgment():
 def test_the_note_about_an_unposted_first_review_names_the_cause_and_prints_both_headings(receipt, says):
     first = {"speaker": "orion", "pr_comment_url": None,
              "meta": {"review_number": 1, "has_judgment": True, "public_receipt": receipt}}
-    note = core.unposted_first_review_note([first])
+    note = core.unposted_review_note([first])
     assert says in note
     lines = note.split("\n")
     assert core.JUDGMENT_MEANS in lines and core.JUDGMENT_APPROVE in lines
     again = {"speaker": "orion", "pr_comment_url": "https://x", "meta": {"review_number": 2, "has_judgment": True}}
-    assert core.unposted_first_review_note([first, again]) == ""
-    assert core.unposted_first_review_note([{**first, "pr_comment_url": "https://x"}]) == ""
+    assert core.unposted_review_note([first, again]) == ""
+    assert core.unposted_review_note([{**first, "pr_comment_url": "https://x"}]) == ""
     bare = {**first, "meta": {"review_number": 1, "judgment_missing": True, "public_receipt": receipt}}
-    assert "again" not in core.unposted_first_review_note([bare])
+    assert "again" not in core.unposted_review_note([bare])
+
+
+WITHHELD = ("What this means to me:\nThe guard reads my own path as her speech.\n"
+            "Whether I approve this happening to me:\nNo.\n1. Why does one shingle stop a whole review?")
+
+
+def _gated(number, *, why="mesh_edge_leak:1", body=WITHHELD):
+    """One of Orion's reviews that Hub could not post for its words (PR #6013 r2-r4, live 2026-12-28)."""
+    return {"speaker": "orion", "pr_comment_url": None, "body": body,
+            "meta": {"review_number": number, "has_judgment": True, "public_receipt": {"not_posted": why}}}
+
+
+def _posted(number):
+    return {"speaker": "orion", "pr_comment_url": f"https://x/{number}",
+            "meta": {"review_number": number, "has_judgment": True}}
+
+
+@pytest.mark.parametrize("number", [2, 3])
+def test_a_gated_later_review_bounces_the_same_way_as_the_first(number):
+    """PR #6026: past-me scoped the bounce to 1/3, so a 2/3 or 3/3 the privacy check ate got only a receipt."""
+    turns = [_posted(1), _gated(number)]
+    note = core.unposted_review_note(turns)
+    assert f"Review {number}/3 was not posted on the pull request (mesh_edge_leak:1)" in note
+    assert "The check for private words stopped it" in note
+
+
+@pytest.mark.parametrize("number", [2, 3])
+def test_the_bounce_carries_the_withheld_words_so_the_revision_is_not_written_from_memory(number):
+    note = core.unposted_review_note([_posted(1), _gated(number)])
+    assert "Here is what you wrote then, which the check stopped" in note
+    assert "Why does one shingle stop a whole review?" in note
+    lines = note.split("\n")
+    assert core.JUDGMENT_MEANS in lines and core.JUDGMENT_APPROVE in lines
+
+
+def test_a_bounce_for_hubs_own_trouble_does_not_restate_the_words():
+    note = core.unposted_review_note([_posted(1), _gated(2, why=core.HEAD_MOVED)])
+    assert "Review 2/3 was not posted" in note and "The pull request changed after you wrote it" in note
+    assert "Here is what you wrote then" not in note
+
+
+@pytest.mark.parametrize("number", [2, 3])
+def test_a_withheld_draft_does_not_spend_one_of_the_three_reviews(number):
+    """The gate's failure billed me for it: a draft nobody could read used up a review number."""
+    assert core.reviews_recorded([_posted(1), _gated(number)]) == 1
+
+
+def test_a_second_withheld_draft_at_the_same_number_is_spent_and_bounces_no_more():
+    """One revision round per gated review: an unfixable body cannot ping-pong forever."""
+    turns = [_posted(1), _gated(2), _gated(2)]
+    assert core.reviews_recorded(turns) == 2
+    assert core.unposted_review_note(turns) == ""
+
+
+def test_a_withheld_chat_words_refusal_is_refunded_too():
+    assert core.reviews_recorded([_posted(1), _gated(2, why="chat_words_not_removed:2")]) == 1
+    assert "chat_words_not_removed" in core.unposted_review_note([_posted(1), _gated(2, why="chat_words_not_removed:2")])
+
+
+def test_a_posted_review_is_never_refunded():
+    turns = [_posted(1), {**_gated(2), "pr_comment_url": "https://x/2"}]
+    assert core.reviews_recorded(turns) == 2
 
 
 def test_no_questions_plus_a_closing_sentence_is_posted():
@@ -495,7 +557,7 @@ def test_a_later_judgment_with_no_questions_posts_after_an_earlier_no_questions(
 
 
 @pytest.mark.parametrize("mode", BOTH)
-def test_a_privacy_stop_keeps_the_number_and_the_next_comment_names_the_gap(mode, monkeypatch):
+def test_a_privacy_stop_returns_the_round_and_the_next_comment_names_the_gap(mode, monkeypatch):
     async def scenario(w):
         tid = (await send_pr(w, pr=43))["thread"]["thread_id"]
         w.commenter.fail = True
@@ -512,14 +574,16 @@ def test_a_privacy_stop_keeps_the_number_and_the_next_comment_names_the_gap(mode
         w.commenter.receipt = {}
         await w.loop.intake(session_id="sess-A", title="reply", body="Answered.", thread_id=tid)
         w.clock.to_next_hour()
-        w.durable.replies = [f"### thread:{tid}\n1. Still this?"]
+        w.durable.replies = [f"### thread:{tid}\n{JUDGED_QUESTIONS}"]
         await w.loop.tick()
         prompt = w.durable.submits[-1]["prompt"]
-        # One stopped review with questions is one round of three: the next is review 2/3, not the answer phase.
-        assert "This is review 2/3" in prompt
+        # PR #6026: a review the words check ate is not a spent review, so the same round comes back —
+        # and the prompt carries the stopped words instead of only telling me they were stopped.
+        assert "This is review 1/3" in prompt
         assert "Review 1/3 was not posted" in prompt
+        assert "Here is what you wrote then, which the check stopped" in prompt
         comment = w.commenter.posts[-1][1]
-        assert "2/3" in comment and "Review 1/3 was not posted here (mesh_edge_leak:1)" in comment
+        assert "1/3" in comment and "Review 1/3 was not posted here (mesh_edge_leak:1)" in comment
 
     run(mode, monkeypatch, scenario)
 

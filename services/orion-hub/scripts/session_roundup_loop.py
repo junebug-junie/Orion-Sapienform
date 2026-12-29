@@ -1908,7 +1908,7 @@ class SessionRoundupLoop:
                               f" ({(last.get('meta') or {}).get('judgment_missing_what') or 'a heading'}). "
                               f"{core.KEPT_TRY_MAY_BE_POSTED} "
                               "Here is what you wrote then:\n" + str(last.get("body") or "")[:3000])
-            privacy_note = core.unposted_first_review_note(raw)
+            privacy_note = core.unposted_review_note(raw)
             asked_again = any((t.get("meta") or {}).get(core.JUDGMENT_MISSING_META)
                               and not (t.get("meta") or {}).get("requeued") and t.get("pr_comment_url")
                               for t in raw if t.get("speaker") == core.SPEAKER_ORION)

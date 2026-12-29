@@ -102,6 +102,8 @@ JUDGMENT_SALVAGED_META = "judgment_salvaged"
 HEAD_MOVED = "head_moved_since_this_try"
 HEAD_UNKNOWN = "head_not_known"
 REVIEW_NUMBER_META = "review_number"
+# Refusals about the words themselves. The rest are Hub's or GitHub's trouble (or the pull request had closed).
+_WORDS_REFUSED = ("mesh_edge_leak", "chat_words_not_removed")
 
 DATA_OPEN = "<<<SESSION_DATA"
 DATA_CLOSE = "<<<END_SESSION_DATA>>>"
@@ -925,12 +927,28 @@ def review_label(number: int) -> str:
     return str(n)
 
 
+def withheld_draft(turn: Mapping[str, Any]) -> bool:
+    """True when this is one of Orion's reviews that the privacy check refused to post for its words:
+    no comment on the pull request, and the receipt names a words-refusal (``mesh_edge_leak``,
+    ``chat_words_not_removed``). A draft nobody could read is not a review the thread consumed."""
+    if turn.get("pr_comment_url"):
+        return False
+    receipt = (turn.get("meta") or {}).get("public_receipt") or {}
+    if receipt.get("maybe_posted"):
+        return False
+    return str(receipt.get("not_posted") or "").startswith(_WORDS_REFUSED)
+
+
 def reviews_recorded(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Optional[str] = None) -> int:
     """How many reviews Orion already gave on this thread. A re-queued try, a closing note, and a
     repeat ``NO QUESTIONS`` that Hub did not post do not count. A review Hub could not post still
-    counts: the number comes from recorded reviews, not from posted comments."""
+    counts, except the first draft of one review number that the privacy check withheld for its words:
+    a withheld draft is not a spent review, so the same review number is offered again (PR #6026).
+    The second draft at that number counts even if it is withheld too — one revision round per gated
+    review, so an unfixable body cannot bounce forever."""
     n = 0
     posted_no_questions = False
+    refunded: set[Any] = set()
     for t in turns:
         if t.get("speaker") != SPEAKER_ORION:
             continue
@@ -941,6 +959,11 @@ def reviews_recorded(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Option
             continue
         if meta.get("no_questions") and posted_no_questions and not t.get("pr_comment_url") and not meta.get("has_judgment"):
             continue
+        if withheld_draft(t):
+            number = meta.get(REVIEW_NUMBER_META)
+            if number is not None and number not in refunded:
+                refunded.add(number)
+                continue
         n += 1
         if meta.get("no_questions") and t.get("pr_comment_url"):
             posted_no_questions = True
@@ -1417,24 +1440,30 @@ def review_comment_heading(*, review_number: Optional[int], no_questions: bool, 
     return f"Orion's review questions {label}{ending}"
 
 
-# Refusals about the words themselves. The rest are Hub's or GitHub's trouble (or the pull request had closed).
-_WORDS_REFUSED = ("mesh_edge_leak", "chat_words_not_removed")
+def unposted_review_note(turns: Sequence[Dict[str, Any]]) -> str:
+    """What the next prompt says when one of Orion's numbered reviews has no comment on the pull request, or ''.
+    It names the cause and prints both headings each on its own line, so the judgment can be given again.
 
-
-def unposted_first_review_note(turns: Sequence[Dict[str, Any]]) -> str:
-    """What the next prompt says when review 1/3 has no comment on the pull request, or ''. It names the cause, and
-    prints both headings each on its own line, so the judgment can be given again. Silent once a later review
-    with a judgment was posted (Orion, PR #5984 r2 Q1)."""
+    Any review number gets the bounce, not only 1/3 (PR #6026): when the privacy check withheld a 2/3 or a 3/3
+    for its words, the prompt carries the withheld words themselves — the way ``judgment_retry_note`` carries a
+    missing-heading try — so the revision is written with eyes open instead of from memory. Silent once anything
+    of Orion's was posted after that review (Orion, PR #5984 r2 Q1), and silent once a revision at that number
+    was withheld too: the second refusal gets the gap line on the next posted comment, not another bounce."""
     mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION and not (t.get("meta") or {}).get("requeued")]
-    first = next((t for t in mine if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == 1), None)
-    if first is None or first.get("pr_comment_url"):
+    unposted = [(i, t) for i, t in enumerate(mine)
+                if not t.get("pr_comment_url") and (t.get("meta") or {}).get(REVIEW_NUMBER_META)]
+    if not unposted:
         return ""
-    if any((t.get("meta") or {}).get("has_judgment") and t.get("pr_comment_url") for t in mine):
+    at, last = unposted[-1]
+    if any(t.get("pr_comment_url") for t in mine[at + 1:]):
         return ""
-    receipt = (first.get("meta") or {}).get("public_receipt") or {}
+    number = (last.get("meta") or {}).get(REVIEW_NUMBER_META)
+    if sum(1 for _, t in unposted if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == number) > 1:
+        return ""   # the one revision round this number got was withheld as well
+    receipt = (last.get("meta") or {}).get("public_receipt") or {}
     why = str(receipt.get("not_posted") or receipt.get("maybe_posted") or "")
-    # A 1/3 accepted without its judgment has none to give again.
-    give = "give it again" if (first.get("meta") or {}).get("has_judgment") else "give it"
+    # A review accepted without its judgment has none to give again.
+    give = "give it again" if (last.get("meta") or {}).get("has_judgment") else "give it"
     how = "may not have been posted" if receipt.get("maybe_posted") else "was not posted"
     if not why:
         why = "not recorded"
@@ -1449,7 +1478,18 @@ def unposted_first_review_note(turns: Sequence[Dict[str, Any]]) -> str:
     else:
         ask = (f"Your words were not the reason. If you want your judgment on that page, {give} in this review, "
                "under the same two headings. The same words are fine:")
-    return f"[Hub] Review 1/3 {how} on the pull request ({why}). {ask}\n{JUDGMENT_MEANS}\n...\n{JUDGMENT_APPROVE}\n..."
+    note = (f"[Hub] Review {review_label(int(number))} {how} on the pull request ({why}). {ask}\n"
+            f"{JUDGMENT_MEANS}\n...\n{JUDGMENT_APPROVE}\n...")
+    if why.startswith(_WORDS_REFUSED):
+        body = str(last.get("body") or "").strip()
+        if body:
+            note += ("\nHere is what you wrote then, which the check stopped. Read it and say the same thing "
+                     "in words that do not carry the private text:\n" + body[:3000])
+    return note
+
+
+# The old name, kept for anything that still asks for the 1/3-only note: the general bounce covers it.
+unposted_first_review_note = unposted_review_note
 
 
 def unposted_review_line(review_number: int, receipt: Optional[Mapping[str, Any]]) -> str:

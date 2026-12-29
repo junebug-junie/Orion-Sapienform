@@ -865,7 +865,7 @@ def select_for_prompt(candidates: Sequence[Tuple[Dict[str, Any], Sequence[Dict[s
 
 
 def _cut_to_fit(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]], earlier: Sequence[Dict[str, Any]],
-                room: int, nonce: str) -> Optional[str]:
+                room: int, nonce: str, *, whole_drafts: bool = True) -> Optional[str]:
     """One thread cut to ``room`` chars: first its spec text, then its messages (halving the cap per
     message down to ``MIN_BODY_CHARS_IN_PROMPT``), then only its newest messages. Every cut is written
     in the prompt. None only when not even one short message fits."""
@@ -888,6 +888,12 @@ def _cut_to_fit(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]], ear
                                      nonce=nonce, omitted=len(new_turns) - keep)
             if len(section) <= room:
                 return section
+    # Orion's own earlier draft (``carried_draft``) is the only long text left: cut it too, and say so.
+    if whole_drafts:
+        short = {k: cap_text(thread[k], EARLIER_TURN_MAX_CHARS, what="note")[0]
+                 for k in ("judgment_retry_note", "privacy_stop_note", "salvage_note") if thread.get(k)}
+        if short:
+            return _cut_to_fit({**thread, **short}, new_turns, earlier, room, nonce, whole_drafts=False)
     return None
 
 
@@ -1005,7 +1011,9 @@ def first_review_needed(thread: Mapping[str, Any], turns: Sequence[Dict[str, Any
 def held_first_review_try(turns: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The newest re-queued try at review 1/3, while the thread holds no review of Orion's at all; else None. Once a
     review is recorded, an old try is superseded and Hub must never publish it (Orion, PR #5984 r3 Q2)."""
-    if reviews_recorded(turns) > 0:
+    # Not ``reviews_recorded``: a review the words check withheld counts as none there, and it still supersedes the try.
+    if any(t.get("speaker") == SPEAKER_ORION and not (t.get("meta") or {}).get("requeued")
+           and not (t.get("meta") or {}).get("closing_note") for t in turns):
         return None
     return next((t for t in reversed(judgment_missing_tries(turns)) if (t.get("meta") or {}).get("requeued")), None)
 

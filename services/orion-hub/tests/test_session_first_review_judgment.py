@@ -284,6 +284,44 @@ def test_the_bounce_carries_the_questions_at_the_end_and_names_a_cut():
     assert f"{core.PR_COMMENT_MAX_CHARS} of {len(long)} characters kept" in note
 
 
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_withheld_review_supersedes_an_older_try_without_headings(mode, monkeypatch):
+    """Code review of PR #6046: a withheld 1/3 is not counted as recorded, and Hub then took the older try for the newest
+    one. After dead runs it published that try as Orion's review 1/3."""
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n1. OLD try without headings?"]
+        await w.loop.tick()
+        w.commenter.fail, w.commenter.receipt = True, {"not_posted": "mesh_edge_leak:1"}
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{JUDGED_QUESTIONS}"]
+        await w.loop.tick()
+        w.commenter.fail, w.commenter.receipt = False, {}
+        posted = len(w.commenter.posts)
+        await w.loop.intake(session_id="sess-A", title="reply", body="Answered.", thread_id=tid)
+        await _dead_runs(w)
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "Here is what you wrote then, which the check stopped" in prompt
+        assert "missing a judgment heading" not in prompt and "OLD try without headings?" not in prompt.split(core.DATA_OPEN)[0]
+        assert len(w.commenter.posts) == posted
+        _, turns = await state(w, tid)
+        assert not any((t.get("meta") or {}).get(core.JUDGMENT_SALVAGED_META) for t in turns)
+
+    run(mode, monkeypatch, scenario)
+
+
+def test_a_tight_prompt_cuts_the_carried_draft_instead_of_leaving_the_thread_out():
+    note = core.unposted_review_note([_gated(1, body=WITHHELD + "x" * 11000)])
+    thread = {"thread_id": "t1", "title": "t", "pr_number": 9, "pr_state": "open", "review_number": 1,
+              "first_review": True, "privacy_stop_note": note}
+    new = [{"speaker": "session", "body": "answers", "meta": {}, "turn_id": "a"}]
+    fits = core.select_for_prompt([(thread, new, [])], budget_chars=100000)
+    assert note in fits.sections[0][1]
+    tight = core.select_for_prompt([(thread, new, [])], budget_chars=14000)
+    assert tight.thread_ids == ["t1"] and "Hub cut this note here" in tight.sections[0][1]
+
+
 def test_a_rewrite_stopped_for_another_cause_is_the_one_the_note_names():
     moved = {**_gated(1, why=core.HEAD_MOVED), "body": "the rewrite"}
     note = core.unposted_review_note([_gated(1), moved])

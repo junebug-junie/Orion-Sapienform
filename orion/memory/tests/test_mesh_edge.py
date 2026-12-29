@@ -189,21 +189,18 @@ def test_the_same_stance_row_still_guards_the_humans_own_words():
     assert [(h.source, h.kind) for h in guard.find(hers)] == [("stance:report", "verbatim")]
 
 
-def test_a_quote_named_to_a_person_in_the_row_stays_guarded():
-    """When the row is not clear about whose words a quote holds, the row keeps protecting them."""
-    guard = MeshEdgeGuard.from_texts(
-        [("stance:said", 'Juniper said "the bridge was closed for repairs on Mondays"')], shingle_n=8)
-    assert [(h.source, h.kind) for h in guard.find("the bridge was closed for repairs on mondays")] == [
-        ("stance:said", "shingle")]
-
-
-def test_attribution_is_any_speaker_not_an_enumerated_name():
-    """The speaker rule is generic: any proper noun before a speech verb guards the quote, so no family
-    first name is ever written into source (the denylist gate forbids it) and no attributed speaker is missed."""
-    guard = MeshEdgeGuard.from_texts(
-        [("stance:said", 'Priya told me "the ferry docks close at nine on Sundays"')], shingle_n=8)
-    assert [(h.source, h.kind) for h in guard.find("the ferry docks close at nine on sundays")] == [
-        ("stance:said", "shingle")]
+@pytest.mark.parametrize("summary", [
+    'Juniper said "the bridge was closed for repairs on Mondays"',
+    'Juniper: "the bridge was closed for repairs on Mondays"',
+    '"the bridge was closed for repairs on Mondays", Juniper said.',
+    'The note reads "the bridge was closed for repairs on Mondays"',
+    'The 5" shelf fell and the bridge was closed for repairs on Mondays near the "x" mark.',
+    '#4193 is where the bridge was closed for repairs on Mondays',
+])
+def test_every_quote_and_every_prose_line_of_a_stance_row_stays_guarded(summary):
+    """Only a heading line is taken out. A rule that guessed the speaker of a quote lost most of these."""
+    guard = MeshEdgeGuard.from_texts([("stance:said", summary)], shingle_n=8)
+    assert [h.source for h in guard.find("so the bridge was closed for repairs on mondays then")] == ["stance:said"]
 
 
 def test_strip_carried_text_keeps_prose_and_drops_titles():

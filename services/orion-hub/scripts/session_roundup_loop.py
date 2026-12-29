@@ -1904,7 +1904,10 @@ class SessionRoundupLoop:
                 raw)
             tries = core.judgment_missing_tries(raw)
             retry_note = ""
-            if first_review and tries:
+            newest = next((t for t in reversed(raw) if t.get("speaker") == core.SPEAKER_ORION
+                           and not (t.get("meta") or {}).get("closing_note")), None)
+            # A later draft the words check withheld is the last try then, and ``unposted_review_note`` carries it.
+            if first_review and tries and tries[-1] is newest:
                 last = tries[-1]
                 retry_note = ("[Hub] Your last try at review 1/3 was missing a judgment heading"
                               f" ({(last.get('meta') or {}).get('judgment_missing_what') or 'a heading'}). "
@@ -2489,7 +2492,7 @@ class SessionRoundupLoop:
         for c in cands:
             # Orion, PR #6046 r1 Q6: the bounce leaves a line, never the words.
             note = str(c[0].get("privacy_stop_note") or "")
-            if note and note in sections.get(c[0]["thread_id"], ""):
+            if note and note[:120] in sections.get(c[0]["thread_id"], ""):   # a tight prompt cuts its end
                 logger.info("session_thread_review_bounced roundup=%s thread=%s pr=%s review=%s note_chars=%s", roundup_id,
                             c[0]["thread_id"], c[0].get("pr_number"), c[0].get("review_number"), len(note))
         heads = _diff_heads(cands)

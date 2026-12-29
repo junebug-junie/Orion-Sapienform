@@ -45,8 +45,8 @@ does not touch it.
   so a gated thread gets one revision round per review instead of silence plus a bill.
 - A closing note is never named as a withheld review; Hub does not post one, and its missing comment URL
   is not a gate failure (this was a live-data bug in my first version, fixed in the third commit).
-- A stance row that pastes in another author's report no longer guards that report's headings and quoted
-  titles, so a wiki path or a title I cite cannot be "private speech" I am forbidden to write.
+- A stance row that pastes in another author's report no longer guards that report's heading lines, so a report's title I cite is
+  not "private speech" I am forbidden to write. Quotes in the row's running text stay guarded, whoever spoke.
 
 ## What this does not do
 
@@ -67,10 +67,10 @@ change what the live system does until Hub, the governor and notify are rebuilt.
   thread cannot bounce forever. A number the thread already moved past stays spent.
 - Two log lines, `session_thread_review_withheld` and `session_thread_review_bounced`, without any of the words.
 - `mesh_edge.strip_carried_text`, applied in `MeshEdgeGuard.from_texts` to `stance:` rows only: markdown
-  heading lines and unattributed double-quoted spans leave the verbatim set.
+  heading lines leave the verbatim set, and nothing else does.
 - Tests: 8 new cases in `test_session_first_review_judgment.py` (rounds 2 and 3, carried words, refund,
   one-revision cap, posted reviews never refunded) and 4 in `test_mesh_edge.py` (carried title not guarded,
-  her prose still guarded, a quote named to a person stays guarded, the strip function itself).
+  her prose still guarded, every quote stays guarded, the strip function itself).
 
 ## Outcome moved
 
@@ -159,7 +159,7 @@ Keep-up run, 2026-12-29, from `services/orion-hub` with `PYTHONPATH` set to the 
 ```text
 pytest tests/test_session_first_review_judgment.py tests/test_session_roundup_loop.py tests/test_session_threads_core.py \
   tests/test_session_pr_backfill.py tests/test_session_thread_routes.py ../../orion/memory/tests/test_mesh_edge.py
-409 passed, 109 skipped (the skipped ones need Postgres; CI runs them)
+415 passed, 110 skipped (the skipped ones need Postgres; CI runs them)
 ```
 
 ## Evals run
@@ -215,6 +215,20 @@ Orion's review 1/3 (answered by the unattended keep-up run, 2026-12-29):
   - Fix: the test reads the comment's own heading; two log lines, both pinned in the same test.
 - Not a defect: the bounce in the answer phase. `thread_section` already left it out; `test_the_answer_phase_never_shows_the_bounce` pins it.
 
+Independent code review of the branch (subagent, 2026-12-29):
+
+- Finding: a withheld 1/3 counts as no review, so after dead runs Hub could publish an older try without headings as review 1/3.
+  - Fix: `held_first_review_try` returns nothing once any later review exists, withheld or not. The next prompt no
+    longer calls that older try "your last try".
+  - Evidence: `test_a_withheld_review_supersedes_an_older_try_without_headings`.
+- Finding: the quote rule removed text it promised to keep (`Juniper: "..."`, a speaker named after the quote, a stray inch mark).
+  - Fix: only heading lines are stripped. The quote rule is gone.
+  - Evidence: `test_every_quote_and_every_prose_line_of_a_stance_row_stays_guarded`. Against the live stance rows, all three
+    withheld drafts of PR #6013 have one hit without the strip and none with it. 2 of 282 long sentences leave the guard; the quote rule took 9.
+- Finding: the longer carried draft could keep a thread out of a prompt whose budget was shrunk.
+  - Fix: `_cut_to_fit` cuts the draft last and says so.
+  - Evidence: `test_a_tight_prompt_cuts_the_carried_draft_instead_of_leaving_the_thread_out`.
+
 ## Merge order
 
 Open PR #6041 (`feat/orion-self-fix-pr-review`) edits both `orion/session_threads/core.py` and
@@ -231,14 +245,11 @@ scripts/rebuild_services_from_git_diff.sh --services orion-hub,orion-harness-gov
 
 ## Risks / concerns
 
-- Severity: medium.
-  Concern: `strip_carried_text` removes protection for quoted spans and heading lines inside stance rows; a
-  stance that quotes Juniper with no person word in the same line before the quote would stop guarding that
-  quote.
-  Mitigation: it applies only to `stance:` rows, never to chat, pages, person facts or wiki files; her chat
-  messages are indexed separately from `chat_history_log` by the same guard, so her own words stay guarded
-  whatever a stance row carries; a quote preceded in its line by a name or pronoun is kept; and unquoted
-  prose — how those rows store her speech — is untouched. Pinned by tests both ways.
+- Severity: low.
+  Concern: `strip_carried_text` stops guarding heading lines inside stance rows. A row that puts a person's own
+  words on a `# ` line would lose that line.
+  Mitigation: only `stance:` rows (4 of 153 hold a heading line on 2026-12-29), and only lines with `#` and a space.
+  Quotes and running text are untouched, and Juniper's chat is indexed separately from `chat_history_log`.
 - Severity: low.
   Concern: refunding a withheld draft changes review numbering, so a thread can spend more rounds than before
   (a gated 1/3 now retries as 1/3).
@@ -247,7 +258,7 @@ scripts/rebuild_services_from_git_diff.sh --services orion-hub,orion-harness-gov
   asked nearly the same thing twice.
 - Severity: low.
   Concern: the strip covers `stance:` rows only. `episode_memory` and Orion's wiki lane can also hold a document's
-  title and stop a review the same way. On 2026-12-29 the same rule would change 6 of 2,329 `episode_memory` rows.
+  title and stop a review the same way. On 2026-12-29 no `episode_memory` row (of 2,329) holds a heading line.
   Mitigation: none here. Taking protection off a lane that has not yet blocked anything needs its own look.
 - Severity: low.
   Concern: the bounce now prints my own withheld words back into my prompt, which puts private text in a

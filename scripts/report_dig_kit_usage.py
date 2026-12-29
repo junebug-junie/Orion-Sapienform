@@ -46,6 +46,10 @@ _READ_SHELL_RE = re.compile(r"\b(cat|sed|head|tail|grep|rg|find|ls|wc|awk|git)\b
 _DIG_SUBCOMMAND_RE = re.compile(r"-m\s+orion\.dig\s+(?:--dig\s+\S+\s+)?([a-z][a-z_-]*)")
 
 
+# The self-inquiry prompt states the question it asks: "(family: anatomy (question_id: anatomy.as_one))".
+_QUESTION_RE = re.compile(r"\(family: \w+ \(question_id: ([\w.:-]+)\)")
+
+
 def _shell_commands(name: str, tool_input: dict) -> list[str]:
     """Shell commands a tool call runs: Bash, or the context-mode batch/execute tools.
 
@@ -80,8 +84,8 @@ def classify_prompt(text: str) -> str:
 
 
 def summarize_session(records: Iterable[dict]) -> dict:
-    """One transcript -> {kind, used_dig, read_code, dig_subcommands}."""
-    kind = None
+    """One transcript -> {kind, question_id, used_dig, read_code, dig_subcommands}."""
+    kind = question_id = None
     used_dig = read_code = False
     subcommands: list[str] = []
     for record in records:
@@ -89,6 +93,8 @@ def summarize_session(records: Iterable[dict]) -> dict:
         content = message.get("content")
         if record.get("type") == "user" and kind is None:
             kind = classify_prompt(_text(content))
+            asked = _QUESTION_RE.search(_text(content)) if kind == "self_inquiry" else None
+            question_id = asked.group(1) if asked else None
         if record.get("type") != "assistant" or not isinstance(content, list):
             continue
         for part in content:
@@ -106,7 +112,7 @@ def summarize_session(records: Iterable[dict]) -> dict:
                     subcommands.extend(dig_calls)
                 elif _READ_SHELL_RE.search(command) and _CODE_PATH_RE.search(command):
                     read_code = True
-    return {"kind": kind or "empty", "used_dig": used_dig, "read_code": read_code, "dig_subcommands": subcommands}
+    return {"kind": kind or "empty", "question_id": question_id, "used_dig": used_dig, "read_code": read_code, "dig_subcommands": subcommands}
 
 
 def _records(path: str) -> Iterable[dict]:
@@ -122,6 +128,7 @@ def report(days: int, transcript_dir: str = TRANSCRIPT_DIR, now: float | None = 
     cutoff = (now or time.time()) - days * 86400
     by_kind: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     subcommands: collections.Counter = collections.Counter()
+    by_question: dict[str, dict] = {}
     for path in glob.glob(os.path.join(transcript_dir, "*.jsonl")):
         if os.path.getmtime(path) < cutoff:
             continue
@@ -133,8 +140,16 @@ def report(days: int, transcript_dir: str = TRANSCRIPT_DIR, now: float | None = 
         counter["read_code_without_dig"] += session["read_code"] and not session["used_dig"]
         if session["kind"] in CURIOSITY_KINDS:
             subcommands.update(session["dig_subcommands"])
+        if session["question_id"]:
+            asked = by_question.setdefault(
+                session["question_id"], {"sessions": 0, "used_dig": 0, "subcommands": collections.Counter()})
+            asked["sessions"] += 1
+            asked["used_dig"] += session["used_dig"]
+            asked["subcommands"].update(session["dig_subcommands"])
     return {"window_days": days, "by_kind": {k: dict(v) for k, v in sorted(by_kind.items())},
-            "curiosity_dig_subcommands": dict(subcommands.most_common())}
+            "curiosity_dig_subcommands": dict(subcommands.most_common()),
+            "self_inquiry_by_question": {k: {**v, "subcommands": dict(v["subcommands"])}
+                                         for k, v in sorted(by_question.items())}}
 
 
 def main(argv: list[str]) -> int:

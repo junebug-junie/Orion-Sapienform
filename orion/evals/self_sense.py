@@ -240,13 +240,35 @@ class GroundedRecords:
     records: tuple[str, ...] = field(default_factory=tuple)
 
 
-def grounded_records(text: str) -> GroundedRecords:
+# --- the felt lane (what_felt_different only, PR #6023) ----------------------
+#
+# Feeling changes are `temporal_self_event` rows with source_kind
+# `feeling_transition` (Orion reads them through the `orion_scope` view), and
+# `feeling_daily_rollup` holds one row per day. Neither is in
+# SELF_INQUIRY_PG_TABLE_NAMES, which gates a self-inquiry run on its read grants.
+# Counted for this key only, so the other questions' series do not move.
+FELT_QUESTION_KEY = "what_felt_different"
+_FELT_LANE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("feeling_transition", re.compile(r"\bfeeling[ _]transitions?\b", re.IGNORECASE)),
+    ("feeling_daily_rollup", re.compile(r"\bfeeling_daily_rollup\b|\bfeeling (?:daily )?rollup\b", re.IGNORECASE)),
+)
+
+
+def felt_lane_records(text: str) -> tuple[str, ...]:
+    """The felt-lane records a text names: an answer, or a turn's prompt. Named is not read: since
+    2026-12-27 one of Orion's own lived answers puts "feeling_transition rows" in every turn's
+    prompt, so the row says for each name whether the prompt already held it."""
+    return tuple(name for name, pattern in _FELT_LANE_RES if pattern.search(text or ""))
+
+
+def grounded_records(text: str, *, felt_lane: bool = False) -> GroundedRecords:
     """Distinct real records named in `text`; see module docstring for the
     four kinds. Returns both the count and the canonical record keys so the
-    persisted row can say WHAT was counted, not just how many."""
+    persisted row can say WHAT was counted, not just how many. `felt_lane`
+    also counts the felt-lane records (the feeling question only)."""
     if not text:
         return GroundedRecords(0, ())
-    found: set[str] = set()
+    found: set[str] = {f"felt:{name}" for name in felt_lane_records(text)} if felt_lane else set()
 
     for m in _TABLE_RE.findall(text):
         key = m.lower()

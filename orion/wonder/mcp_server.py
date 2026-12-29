@@ -20,7 +20,8 @@ from mcp.types import ImageContent, TextContent, Tool
 
 from orion.wonder.hands import WonderHands
 
-DEFAULT_HUB_URL = "http://orion-athena-hub:8080"
+# This server runs in the harness-governor container. Hub is on the host network and has no container name.
+DEFAULT_HUB_URL = "http://host.docker.internal:8080"
 HAND_HTTP_TIMEOUT_SEC = 15.0
 
 
@@ -48,7 +49,7 @@ def _post_hand(hub_url: str, payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def make_hub_fetcher(binding: Mapping[str, Any]) -> Callable[[str, Mapping[str, Any]], dict[str, Any]]:
-    hub_url = str(binding.get("hub_url") or os.environ.get("ORION_WONDER_HUB_URL") or DEFAULT_HUB_URL)
+    hub_url = str(binding.get("hub_url") or DEFAULT_HUB_URL)
     sitting_id = str(binding.get("sitting_id") or "")
     turn_id = str(binding.get("turn_id") or "")
     token = str(binding.get("token") or "")

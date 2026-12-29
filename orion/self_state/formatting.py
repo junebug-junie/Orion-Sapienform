@@ -116,4 +116,4 @@ def format_body_pointer_line(record: Any) -> str | None:
     elif status == "old" or getattr(record, "is_old", False):
         note = str(getattr(record, "status_note", "") or "").strip() or _old_note(day, getattr(record, "age_days", None))
         bits.append(note)
-    return f"What I am made of ({', '.join(bits)}): read the full record in {SELF_BODY_WHERE_TO_READ}."
+    return f"About my body ({', '.join(bits)}): read the full record in {SELF_BODY_WHERE_TO_READ}."

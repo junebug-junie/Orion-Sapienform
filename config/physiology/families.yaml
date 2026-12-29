@@ -353,6 +353,16 @@ families:
     deferrable_window_s: 3600
     lanes: [agent, agent-gpu2, agent-deep]
     placement: one_of
+  durable.orion_pr_fix:
+    # 2026-12-29, Orion PR self-fix (orion/schemas/orion_pr_fix_run.py): a fresh single-PR governor turn
+    # chained by Hub when Orion's review on an Orion-authored PR raises questions or defects. Runs in its
+    # own session behind the safe sandbox wall so review context does not rot and Claude keep-up stays off
+    # Orion's own PRs. Tier 1 upkeep, same lanes as durable.session_roundup.
+    tier: 1
+    priority: system
+    deferrable_window_s: 3600
+    lanes: [agent, agent-gpu2, agent-deep]
+    placement: one_of
   durable.reminiscence:
     # 2026-11-07, daily reminiscence Patch 2 (docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md
     # section 6): one durable run a Denver day in which Orion writes five hops about one past week and reads

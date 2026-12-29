@@ -739,7 +739,7 @@ prompt = compile_harness_prefix(
     user_message="hello",
 )
 assert "In chat I answer directly first." in prompt
-assert "What I am made of (self:body, v4, written 2026-12-20)" in prompt
+assert "About my body (self:body, v4, written 2026-12-20)" in prompt
 """
     env = dict(os.environ)
     env["PYTHONPATH"] = str(repo)

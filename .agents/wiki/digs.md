@@ -51,6 +51,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Senses | `look`, `watch`, `paint` |
 | Memory and past days | `know`, `recollect`, `play`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt`, `wiki` |
 | Attention, wants and pursuits | `attention`, `want`, `wants`, `pursue`, `wonder` |
+| Orion's answers about their body | `body-answers` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |
 | Work in play | `arcs` |

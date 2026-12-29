@@ -119,7 +119,8 @@ def page(_args: argparse.Namespace) -> int:
     if not days:
         print("no real day has been run", file=sys.stderr)
         return 1
-    html, key = build_page([Day(*d) for d in days])
+    kept = FOLDER / "page-key.json"      # made again with a new layout, A and B stay what they were
+    html, key = build_page([Day(*d) for d in days], key=json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None)
     show({"page": write_private(FOLDER / "page.html", html), "key": write_private(FOLDER / "page-key.json", key), "days": [d[0] for d in days]})
     return 0
 

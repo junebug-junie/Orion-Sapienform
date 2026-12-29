@@ -139,6 +139,16 @@ def test_the_page_escapes_chat_asks_nobody_and_hides_the_key(good):
     assert "one chat is one thread" not in page and "baseline" not in page and "keeper" not in page
 
 
+@pytest.mark.parametrize("a, b", [("threads", "one chat is one thread"), ("one chat is one thread", "threads")])
+def test_a_new_layout_keeps_what_a_and_b_mean(good, a, b):
+    kept = {"2026-03-02": {"A": a, "B": b}}
+    chats = one_chat_one_thread(score.fixture_turns(), lambda p, o: (_ for _ in ()).throw(Unreadable("cut_off")))
+    page, key = build_page([Day(date(2026, 3, 2), good, chats)], key=kept)
+    way_a, way_b = page.split('class="way" data-way="')[1:]
+    assert json.loads(key) == kept
+    assert ('class="story"' in way_a) == (a == "threads") and ('class="story"' in way_b) == (b == "threads")      # only the threads have stories here
+
+
 def test_private_text_is_readable_by_its_owner_only(tmp_path):
     folder = tmp_path / "private"
     path = write_private(folder / "real" / "day.json", "words", folder)

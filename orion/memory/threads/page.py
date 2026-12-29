@@ -1,4 +1,4 @@
-"""The private page: three real days, each sorted in two ways, side by side.
+"""The private page: three real days, each told in two ways.
 
 One way is the threads. The other is the simplest rule, one chat is one thread. They are called A and B, and nothing on the page
 says which is which: the key is a separate file. The page holds real chat, so it is one file with no request to anywhere.
@@ -17,8 +17,6 @@ from orion.memory.threads.fold import ThreadState
 from orion.memory.threads.replay import World
 from orion.memory.threads.source import TZ
 
-COLOURS = 8
-
 
 @dataclass(frozen=True)
 class Day:
@@ -28,35 +26,27 @@ class Day:
 
 
 CSS = """
-:root{color-scheme:light dark;--bg:#fbfaf8;--card:#fff;--ink:#23211e;--soft:#6b665f;--line:#e2ddd5;
---c0:#c2410c;--c1:#1d4ed8;--c2:#047857;--c3:#9333ea;--c4:#b45309;--c5:#0e7490;--c6:#be185d;--c7:#4d7c0f}
-@media(prefers-color-scheme:dark){:root{--bg:#191816;--card:#22201e;--ink:#ece8e1;--soft:#a39d93;--line:#3a3733;
---c0:#fb923c;--c1:#93b4ff;--c2:#4ade80;--c3:#d8b4fe;--c4:#fbbf24;--c5:#67e8f9;--c6:#f9a8d4;--c7:#bef264}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
-main{max-width:1180px;margin:0 auto;padding:20px 16px 60px}h1{font-size:1.5rem;margin:0 0 4px}h2{font-size:1.2rem;margin:36px 0 8px}
-p{margin:0 0 10px}.soft{color:var(--soft)}.pick{display:flex;gap:8px;margin:10px 0 14px}
-.pick button{font:inherit;padding:8px 20px;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
-.pick button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
-.way[hidden]{display:none}.two{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px;align-items:start}
-@media(max-width:800px){.two{grid-template-columns:minmax(0,1fr)}.stories{order:-1}}
-.msg{display:flex;border-bottom:1px solid var(--line);background:var(--card)}.lanes{display:flex;flex:none;gap:3px;padding:0 6px}
-.lane{width:9px;background:var(--line);opacity:.35}.lane.on{background:var(--c);opacity:1}
-.text{padding:10px 12px;min-width:0;flex:1}.said{white-space:pre-wrap;overflow-wrap:anywhere;margin:2px 0 8px}.who{font-weight:600}.time{color:var(--soft);font-size:.85rem}
-.tag{display:inline-block;font-size:.8rem;border:1px solid var(--c);color:var(--c);border-radius:99px;padding:1px 9px;margin:0 5px 4px 0}
-.story{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--c);border-radius:6px;padding:12px 14px;margin-bottom:12px}
-.story h3{margin:0 0 4px;font-size:1.05rem}.story ol{margin:8px 0 0;padding-left:20px}.mine{font-style:italic}
-details summary{cursor:pointer;min-height:32px}.msg.off{opacity:.3}.story button{font:inherit;font-size:.85rem;border:0;background:none;color:var(--c);padding:6px 0;cursor:pointer;text-decoration:underline}
-:focus-visible{outline:3px solid var(--c1);outline-offset:2px}
+:root{color-scheme:light dark;--bg:#fbfaf8;--card:#fff;--ink:#23211e;--soft:#6b665f;--line:#e2ddd5;--blue:#1d4ed8}
+@media(prefers-color-scheme:dark){:root{--bg:#191816;--card:#22201e;--ink:#ece8e1;--soft:#a39d93;--line:#3a3733;--blue:#93b4ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.6 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:24px 18px 80px}h1{font-size:1.5rem;margin:0 0 8px}h2{font-size:1.35rem;margin:0}
+p{margin:0 0 10px}.soft{color:var(--soft)}section{margin-top:56px}
+.bar{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 0;margin-bottom:18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+.pick{display:flex;gap:8px}.pick button{font:inherit;padding:6px 22px;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+.pick button[aria-pressed=true]{background:var(--ink);color:var(--bg)}.way[hidden]{display:none}
+.story{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:14px}
+.story h3{margin:0 0 6px;font-size:1.1rem;line-height:1.35}.story ol{margin:4px 0 10px;padding-left:22px}.story li{margin-bottom:6px}.mine{font-style:italic}
+details summary{cursor:pointer;color:var(--blue);padding:8px 0;min-height:44px}.short{margin:0;padding-left:22px}.short li{margin-bottom:6px;overflow-wrap:anywhere}
+.said{border-left:3px solid var(--line);padding-left:12px;margin:0 0 14px;font-size:.95rem;overflow-wrap:anywhere}.said p{margin:0 0 6px}.who{font-weight:600}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
 """
 
 JS = """
-document.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var day=b.closest('section');
-if(b.dataset.way){day.querySelectorAll('.way').forEach(function(w){w.hidden=w.dataset.way!==b.dataset.way});
-day.querySelectorAll('.pick button').forEach(function(x){x.setAttribute('aria-pressed',x===b)})}
-if(b.dataset.thread){var way=b.closest('.way'),on=b.getAttribute('aria-pressed')!=='true';
-way.querySelectorAll('.story button').forEach(function(x){x.setAttribute('aria-pressed',on&&x===b)});
-way.querySelectorAll('.msg').forEach(function(m){m.classList.toggle('off',on&&m.dataset.on.split(' ').indexOf(b.dataset.thread)<0)})}});
+document.addEventListener('click',function(e){var b=e.target.closest('button[data-way]');if(!b)return;var day=b.closest('section');
+day.querySelectorAll('.way').forEach(function(w){w.hidden=w.dataset.way!==b.dataset.way});
+day.querySelectorAll('.pick button').forEach(function(x){x.setAttribute('aria-pressed',x===b)});day.scrollIntoView()});
 """
+SHORT = 280      # a message is shown by its start. The whole day in full was unreadable (Juniper, 2026-12-29)
 
 
 def _states(world: World) -> list[ThreadState]:
@@ -64,50 +54,49 @@ def _states(world: World) -> list[ThreadState]:
     return sorted(world.states(end).values(), key=lambda s: (s.opened_at, str(s.thread_id))) if end else []
 
 
+def _start(text: str) -> str:
+    words = " ".join(text.split())
+    return escape(words if len(words) <= SHORT else words[:SHORT].rsplit(" ", 1)[0] + " …")
+
+
 def _way(world: World, name: str, hidden: bool) -> str:
-    states = _states(world)
-    told = {s.thread_id: next((world.tellings[i][-1] for i in (s.thread_id, *s.joined) if world.tellings.get(i)), None) for s in states}
-    title = {s.thread_id: (told[s.thread_id].title if told[s.thread_id] else s.title) for s in states}
-    colour = {s.thread_id: f"--c:var(--c{n % COLOURS})" for n, s in enumerate(states)}
-    on = {t: [s for s in states if any(m.turn_id == t for m in s.moves)] for t in world.turns}
-    number = {s.thread_id: str(n) for n, s in enumerate(states)}
-
-    messages = []
-    for t in sorted(world.turns.values(), key=lambda t: (t.said_at, t.turn_id)):
-        lanes = "".join(f'<span class="lane{" on" if s in on[t.turn_id] else ""}" style="{colour[s.thread_id]}"></span>' for s in states)
-        tags = "".join(f'<span class="tag" style="{colour[s.thread_id]}">{escape(title[s.thread_id])}</span>' for s in on[t.turn_id])
-        halves = "".join(f'<span class="who">{who}</span><div class="said">{escape(text)}</div>' for who, text in (("Juniper", t.juniper), ("Orion", t.orion)) if text.strip())
-        messages.append(f'<div class="msg" data-on="{" ".join(number[s.thread_id] for s in on[t.turn_id])}"><div class="lanes" aria-hidden="true">{lanes}</div>'
-                        f'<div class="text"><div class="time">{t.said_at.astimezone(TZ):%H:%M}</div>{tags}{halves}</div></div>')
-    stories = []
-    for s in states:
-        telling = told[s.thread_id]
-        n = sum(1 for t in world.turns if s in on[t])
-        body = "<p class='soft'>No story was kept for this one.</p>"
-        if telling:
-            lines = "".join(f'<li{" class=mine" if x.basis == "orion_reading" else ""}>{escape(x.text)}{" (Orion&#39;s own reading)" if x.basis == "orion_reading" else ""}</li>'
-                            for x in telling.story)
-            body = f"<p>{escape(telling.gist)}</p><details><summary>The story</summary><ol>{lines}</ol></details>"
-        stories.append(f'<article class="story" style="{colour[s.thread_id]}"><h3>{escape(title[s.thread_id])}</h3>{body}'
-                       f'<button type="button" data-thread="{number[s.thread_id]}" aria-pressed="false">Show its {n} message{"s" if n != 1 else ""}</button></article>')
-    return (f'<div class="way" data-way="{name}"{" hidden" if hidden else ""}><div class="two"><div class="messages">{"".join(messages)}</div>'
-            f'<div class="stories">{"".join(stories)}</div></div></div>')
+    """The subjects with a story first, each as its title and one summary. The rest is folded away."""
+    told, untold = [], []
+    for s in _states(world):
+        telling = next((world.tellings[i][-1] for i in (s.thread_id, *s.joined) if world.tellings.get(i)), None)
+        if telling is None:
+            untold.append(f"<li>{escape(s.title)}</li>")
+            continue
+        lines = "".join(f'<li{" class=mine" if x.basis == "orion_reading" else ""}>{escape(x.text)}{" (Orion&#39;s own reading)" if x.basis == "orion_reading" else ""}</li>'
+                        for x in telling.story)
+        turns = sorted((world.turns[t] for t in {m.turn_id for m in s.moves} if t in world.turns), key=lambda t: (t.said_at, t.turn_id))
+        said = "".join(f'<div class="said"><p class="soft">{t.said_at.astimezone(TZ):%H:%M}</p>'
+                       + "".join(f'<p><span class="who">{who}:</span> {_start(text)}</p>' for who, text in (("Juniper", t.juniper), ("Orion", t.orion)) if text.strip()) + "</div>"
+                       for t in turns)
+        told.append(f'<article class="story"><h3>{escape(telling.title)}</h3><p>{escape(telling.gist)}</p><details><summary>Read the story</summary><ol>{lines}</ol></details>'
+                    f'<details><summary>What was said ({len(turns)})</summary>{said}</details></article>')
+    rest = (f'<details><summary>{len(untold)} more without a story, by title</summary><ul class="short">{"".join(untold)}</ul></details>' if untold else "")
+    return f'<div class="way" data-way="{name}"{" hidden" if hidden else ""}>{"".join(told) or "<p class=soft>No story was kept.</p>"}{rest}</div>'
 
 
-def build_page(days: Sequence[Day], rng: random.Random | None = None) -> tuple[str, str]:
-    """(the page, the key). Which of the two is A is drawn again for each day."""
+def build_page(days: Sequence[Day], rng: random.Random | None = None, *, key: dict[str, dict[str, str]] | None = None) -> tuple[str, str]:
+    """(the page, the key). Which of the two is A is drawn again for each day, or taken from `key`: a new layout must not change what A means."""
     rng = rng or random.SystemRandom()
-    sections, key = [], {}
+    sections, drawn = [], {}
     for d in days:
-        ways = [("threads", d.threads), ("one chat is one thread", d.chats)]
-        rng.shuffle(ways)
-        key[d.day.isoformat()] = {"A": ways[0][0], "B": ways[1][0]}
-        sections.append(f'<section><h2>{d.day:%A %d %B}</h2><div class="pick"><button type="button" data-way="A" aria-pressed="true">A</button>'
-                        f'<button type="button" data-way="B" aria-pressed="false">B</button></div>{_way(ways[0][1], "A", False)}{_way(ways[1][1], "B", True)}</section>')
+        by_name = {"threads": d.threads, "one chat is one thread": d.chats}
+        names = list(by_name)
+        rng.shuffle(names)
+        if key is not None:
+            names = [key[d.day.isoformat()][side] for side in "AB"]
+        drawn[d.day.isoformat()] = dict(zip("AB", names))
+        sections.append(f'<section><div class="bar"><h2>{d.day:%A %d %B}</h2><div class="pick"><button type="button" data-way="A" aria-pressed="true">A</button>'
+                        f'<button type="button" data-way="B" aria-pressed="false">B</button></div></div>{_way(by_name[names[0]], "A", False)}{_way(by_name[names[1]], "B", True)}</section>')
     page = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">"
             f"<title>Three days, sorted two ways</title><style>{CSS}</style></head><body><main><h1>Three days, sorted two ways</h1>"
-            "<p>Each day is sorted once as A and once as B. Which way is which was drawn at random for each day.</p>"
-            "<p class='soft'>For each day: which one is more like the day you had? You do not have to sort anything. This page is private. It stays on this machine.</p>"
+            "<p>Orion told each day twice, as A and as B. Read the summaries of A, press B, and read those. You can skip everything that is folded.</p>"
+            "<p>For each day: which one is more like the day you had? A, B or neither.</p>"
+            "<p class='soft'>Which way is A was drawn at random for each day. This page is private.</p>"
             f"{''.join(sections)}</main><script>{JS}</script></body></html>")
-    return page, json.dumps(key, indent=2)
+    return page, json.dumps(drawn, indent=2)

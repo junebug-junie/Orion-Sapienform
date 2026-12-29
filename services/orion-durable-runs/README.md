@@ -1078,6 +1078,8 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   plus `removed_fact_page_all_dropped` when nothing of the page was left. When that read fails, the tick ends
   `db_unreadable`: no model call, no attempt spent, and the next tick tries again. A claim whose sentence cites
   only live records cannot be found this way. Dry run: `scripts/core_page_dry_run.py --assume-removed <fact_id>`.
+  The same rule holds for a memory Juniper took back with "Forget this" on Hub's page of past questions
+  (`episode_memory.invalid_reason = 'forgotten'`), on every page this folder writes.
 - **LLM:** one gateway call on `CORE_PAGE_FOLD_ROUTE` (`memory_distill`: the agent seat on gpu1; the gateway
   takes its own pool lease). Thinking off. The fast and metacog lanes are refused in settings.
 - **Check** (`check_page`, deterministic): every sentence carries `[S..]` cites, every cite names a record,

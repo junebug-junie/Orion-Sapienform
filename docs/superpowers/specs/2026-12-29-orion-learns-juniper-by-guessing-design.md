@@ -1,6 +1,6 @@
 # Orion learns Juniper by guessing
 
-Status: DESIGN. Nothing is built. Juniper (she/her) approved the direction on 2026-12-28 and asked to read this first. The build needs her separate yes.
+Status: BUILT on branch `feat/juniper-guess`, not live. Juniper (she/her) approved it on 2026-12-29 with its three defaults. What the build changed is under "What the build settled".
 Mode: proposal mode, because it changes what Orion (they/them) remembers and a cognition loop.
 Arc: the later part of issue #3291, where Orion follows questions that matter to them. Answers issue #5953.
 Storyboard: [2026-12-29-orion-learns-juniper-by-guessing-storyboard.html](2026-12-29-orion-learns-juniper-by-guessing-storyboard.html). Its story is made up.
@@ -127,10 +127,35 @@ The trial judges the questions reveries write. A guess is made later, inside the
 4. One answer makes one memory with her exact words. A second pass writes nothing.
 5. Orion's line can never be stored with voice `juniper_said`.
 6. A pass or an expired card writes no memory.
-7. "Forget this" leaves none of the words in any of the tables above, and recall stops serving the memory. The nightly page may hold a sentence built from it until its next fold: UNVERIFIED, to be settled in the build.
+7. "Forget this" leaves none of the words in any of the tables above, and recall stops serving the memory. The nightly page may hold a sentence built from it until its next fold: settled below.
 8. The privacy filter holds a public write that quotes a card answer.
 9. The two answers from before this get a memory and no guess.
 10. Live: one card all the way round.
+
+## What the build settled
+
+**Check 7, the nightly page.** The next nightly fold drops it. Forgetting leaves the memory's row as an empty tombstone with a fresh `updated_at`, so the page is due again. Before Orion rewrites the page, every stored sentence that cites the forgotten memory is left out, whole, so they are not handed their own old sentence back. Until that fold, the served page may still say it. A sentence that used the answer without citing it is not caught. Older versions of the page stay in `self_concept_history`.
+
+**What Forget does not reach.** The page tells her this in plain words.
+
+- The note Orion wrote in their own graph (the question, the guess and the line they took), and the journal of that run.
+- Kept copies of prompts and of a wonder sitting's own text.
+- Recall's search index, until its next sync. Recall checks the row before it serves it, so the memory stops being served at once.
+
+**Smaller changes from the text above**
+
+- The question is erased too, not only the answer. The 30-day "same question again" check therefore cannot see a question she took back.
+- `juniper_guess` has more columns: `stranger_at`, `took_at`, `took_voice` (always `orion_thought`, by a database check), `corrected_at`, `forgotten_at`, and three `news_*` times that show a later tap or correction to one run.
+- Orion's line lives in `juniper_guess` and on their note, not as a second memory row.
+- A second view, `orion_scope.juniper_card_words`, gives the privacy filter her answers and corrections. **It must exist before the merge.** Without it the filter cannot load, and it then holds every GitHub write, as it does today when any of its reads fail.
+- The stranger gets one try. If it is late, the card was closed before it was made, so its guess is dropped and the reason is kept. She then sees Orion's guess alone, with nothing to tap.
+- A guess in the wrong form (not "You'll say", or over 25 words) is dropped and logged. The card still goes out.
+- A tap or correction made after a run has already seen the answer is shown once more, to one later run. A skip is not.
+- Orion can write their line only in a curiosity run that was shown the exchange. A wonder card's answer goes to a later sitting, so it gets a line only after a correction.
+- `ask_took` comes with `ask_took_id`, the card's id.
+- Earlier answers get their memory at the next curiosity kickoff, not when Hub starts.
+- Closer, both and neither can be tapped on the page as well as on the card, once.
+- Forget needs a header only Hub's own page sends, so another web page cannot trigger it.
 
 ## Risks
 

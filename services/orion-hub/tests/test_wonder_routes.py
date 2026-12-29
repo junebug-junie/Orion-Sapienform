@@ -285,7 +285,6 @@ def test_wonder_addresses_resolve_from_where_they_are_used(monkeypatch):
 
     from app.settings import Settings
     from orion.schemas.durable_run import CuriosityTurnRequestV1
-    from orion.wonder import mcp_server
     from scripts import wonder_run
     from scripts.curiosity_investigation import CuriosityInvestigation
 
@@ -300,7 +299,10 @@ def test_wonder_addresses_resolve_from_where_they_are_used(monkeypatch):
         assert urlparse(url).hostname in ("127.0.0.1", "localhost")
 
     # Governor's container -> Hub: the host gateway, and the one setting that already names it.
-    assert urlparse(mcp_server.DEFAULT_HUB_URL).hostname == "host.docker.internal"
+    # Read, not imported: the module needs the `mcp` package, which only the governor's image has.
+    source = (hub.parents[1] / "orion/wonder/mcp_server.py").read_text()
+    default_hub_url = next(ln.split('"')[1] for ln in source.splitlines() if ln.startswith("DEFAULT_HUB_URL = "))
+    assert urlparse(default_hub_url).hostname == "host.docker.internal"
     seen = {}
 
     async def _run(**kwargs):

@@ -1,0 +1,41 @@
+## Why this exists
+
+Understanding's standing picture (step 1b, PR #5924) has been live and switched off (`UNDERSTANDING_REACHES_PRIME_ENABLED=false`) since 2026-12-25. With the attention winner test closed (`2026-12-h`, `open: false`), Understanding healthy (85% supported claims, 0% false support on wrong pairs), and step 9d (PR #6011) waiting on the step 9c choice-prediction rerun, Juniper approved turning `UNDERSTANDING_REACHES_PRIME_ENABLED=true` now and keeping `.env_example`, code defaults, compose, and local `.env` in lockstep.
+
+## The broader arc
+
+This activates step 1b of `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md` (epic issue #5159): Prime reads Understanding's standing picture in place of its last reading on 70% of thoughts, with 30% held back blindly (`prime_picture_arm`) to test whether the picture changes Prime's choices.
+
+## What came before
+
+- PR #5924 built and deployed step 1b switched off (`UNDERSTANDING_REACHES_PRIME_ENABLED=false`) with `prime_picture_arm` and `scripts/analysis/prime_picture_holdback.py`.
+- PR #6011 built and deployed step 9d (`PRIME_READS_SELF_ENABLED=false`) with a code-level non-overlap guard (`picture_trial_active`) so step 9d cannot overlap with step 1b.
+
+## Related tickets
+
+- Epic tracking how Orion's mind faculties connect, including step 1b: issue #5159.
+
+## What this changes
+
+- Flips `UNDERSTANDING_REACHES_PRIME_ENABLED` from `false` to `true` across `.env_example`, `settings.py`, `docker-compose.yml`, `README.md`, and the default-value tests in both `orion-durable-runs` and `orion-mind`, and syncs the local `.env` files on athena.
+- Keeps `UNDERSTANDING_PRIME_HOLDBACK_FRACTION=0.3` so the blind holdback comparison runs cleanly before step 9d begins.
+
+## What this does not do
+
+- It does **not** restart or deploy `orion-durable-runs` or `orion-mind` yet; live containers still have `UNDERSTANDING_REACHES_PRIME_ENABLED=false` until Juniper merges and pulls (live runtime with the switch on is `UNVERIFIED`).
+- It does **not** change `PRIME_READS_SELF_ENABLED` (stays `false`) or `UNDERSTANDING_READS_SELF_ENABLED` (stays `false`).
+
+---
+
+## Summary
+
+Switches `UNDERSTANDING_REACHES_PRIME_ENABLED` to `true` in `orion-durable-runs` and `orion-mind` (`.env_example`, `settings.py`, `docker-compose.yml`, `README.md`, unit tests, and local `.env`).
+
+## Review findings fixed
+
+Config-only default flip across 2 services (10 files, 12 lines changed); verified against `test_prime_picture.py`, `test_prime_self.py`, `test_understanding_picture_postgres.py`, `test_check_service_env_compose_parity.py`, and `check_env_template_parity.py`.
+
+## Rollout / rollback
+
+- **Deploy:** merge and `git pull` on athena (rebuilds/restarts `orion-durable-runs` and `orion-mind` with Juniper's yes).
+- **Rollback:** set `UNDERSTANDING_REACHES_PRIME_ENABLED=false` in `orion-durable-runs` and `orion-mind` and restart both.

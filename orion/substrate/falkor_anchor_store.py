@@ -121,6 +121,13 @@ KINDS_CYPHER = (
     "MATCH (n:SubstrateNode) WHERE n.anchor_scope IN $anchors AND n.payload_json IS NULL AND n.node_kind <> 'concept' "
     "RETURN n.node_kind AS kind, count(n) AS stored"
 )
+# The properties BEST_CONCEPTS_CYPHER ranks by. Without one of them every concept ranks the same: the read is not short, and a full read
+# goes as flat, so neither the floor below nor the parity check sees it (Orion's review 3 of PR #6061).
+RANKED_BY_CYPHER = (
+    "MATCH (n:SubstrateNode) WHERE n.anchor_scope IN $anchors AND n.payload_json IS NULL AND n.node_kind = 'concept' "
+    "RETURN n.anchor_scope AS anchor, count(n) AS concepts, count(n.salience) AS salience, count(n.confidence) AS confidence, "
+    "count(n.provenance_tier_rank) AS provenance_tier_rank"
+)
 # What a read must bring back to count as good (Orion's review 2 of PR #6061: a blank one passed, and became the last good one).
 # Of the nodes the scoped reads named, more than this many and more than this share not coming back is a short read; below that it is
 # a node deleted between two reads, or one bad row.
@@ -138,8 +145,9 @@ CONCEPT_COUNTS_CYPHER = (
     "RETURN n.anchor_scope AS anchor, count(n) AS concepts"
 )
 GRAPH_NODES_CYPHER = "MATCH (n) RETURN count(n) AS nodes"
-# How long the last good read may stand in for one that failed. Builds came 10.6 minutes apart at most on 2026-12-29 (median 1.6), so a
-# single failed read finds one young enough. Past it the read raises and the turn is built with no beliefs from the graph, never old ones.
+# How long the last good read may stand in for one that failed. Every turn reads the graph first, so this only matters while that fails.
+# In the week to 2026-12-29 25 of 6,891 gaps between rows of chat_stance_belief_log were longer (31 minutes at most): a read that fails
+# right after one finds nothing young enough. Past it the read raises and the turn is built with no beliefs from the graph, never old ones.
 LAST_GOOD_SEC = 900.0
 NODE_ID_BY_IDENTITY_CYPHER = (
     "MATCH (n:SubstrateNode) WHERE n.identity_key = $identity_key AND n.payload_json IS NULL "
@@ -226,8 +234,9 @@ class FalkorAnchorStanceStore:
         return due | found[region_at], due, named, held
 
     def _refuse_a_short_read(self, due: set[int], came: set[int], named: dict[str, set[int]], held: dict[str, int]) -> None:
-        """Raise when the reads answered but can not have given a stance what it should hold: a renamed property, another spelling of
-        a kind, a scope gone. Without this such a read passes as calm, blanks the stance, and is kept as the last good one."""
+        """Raise when the reads answered but can not have given a stance what it should hold: a renamed property that a concept
+        can not be shown without (label, id, scope, kind), another spelling of a kind, a scope gone. A renamed ranking property is not
+        caught here: ``_count_unread_kinds`` warns of it. Without this such a read passes as calm, blanks the stance, and is kept as the last good one."""
         missing = len(due - came)
         if missing and (missing == len(due) or missing > max(MISSING_NODES, MISSING_SHARE * len(due))):
             raise ShortSnapshotRead(f"short_read {missing} of {len(due)} named nodes did not come back or could not be read")
@@ -254,7 +263,11 @@ class FalkorAnchorStanceStore:
 
     def _count_unread_kinds(self) -> None:
         """Say in the log when the graph stores a kind that a stance shows and that no read here asks for (goals, drives, ...).
-        Without this such a kind would be missing from every stance and nothing would tell. Never fails a snapshot."""
+        Without this such a kind would be missing from every stance and nothing would tell. Never fails a snapshot.
+
+        ``flat``: how many concepts lack a property they are ranked by, and ``without`` which one. Every concept is written with a salience
+        and a confidence, so one without is a fault. Most have no tier rank (17 of 13,511 had one on 2026-12-29), so that one counts only
+        when no concept of a graph that is not new has it."""
         now = time.monotonic()
         if self._kinds_counted_at is not None and now - self._kinds_counted_at < UNREAD_KINDS_EVERY_SEC:
             return
@@ -262,13 +275,20 @@ class FalkorAnchorStanceStore:
         try:
             rows = self._query(KINDS_CYPHER, {"anchors": sorted(self.snapshot_anchor_scopes)}, ("kind", "stored"))
             stored = {str(row["kind"]): int(row["stored"]) for row in rows}
+            ranked = self._query(RANKED_BY_CYPHER, {"anchors": sorted(self.snapshot_anchor_scopes)},
+                                 ("anchor", "concepts", "salience", "confidence", "provenance_tier_rank"))
+            without = {f"{row['anchor']}.{name}": int(row["concepts"]) - int(row[name]) for row in ranked for name in ("salience", "confidence")}
+            total = sum(int(row["concepts"]) for row in ranked)
+            if total > NEW_GRAPH_NODES and not any(int(row["provenance_tier_rank"]) for row in ranked):
+                without["all.provenance_tier_rank"] = total
+            without = {name: n for name, n in without.items() if n}
         except Exception as exc:  # noqa: BLE001
             logger.warning("falkor_anchor_unread_kinds_not_counted err=%s", type(exc).__name__)
             return
         missed = {kind: n for kind, n in stored.items() if kind not in KINDS_NEVER_SHOWN}
         logger.log(
-            logging.WARNING if missed else logging.INFO, "falkor_anchor_unread_kinds missed=%s never_shown=%s",
-            missed, {kind: n for kind, n in stored.items() if kind in KINDS_NEVER_SHOWN},
+            logging.WARNING if missed or without else logging.INFO, "falkor_anchor_unread_kinds missed=%s never_shown=%s flat=%d without=%s",
+            missed, {kind: n for kind, n in stored.items() if kind in KINDS_NEVER_SHOWN}, sum(without.values()), without,
         )
 
     def snapshot(self) -> MaterializedSubstrateGraphState:

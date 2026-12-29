@@ -103,8 +103,8 @@ def test_snapshot_is_one_bounded_read_with_no_page_scan() -> None:
     assert snap.edges == {}
     assert snap.node_identity_index == {"concept:o1": "o1", "concept:j1": "j1"}
     # Every read of ids has a limit, so FalkorDB's 10,000-row cap can not cut one short unseen. Then one read by id.
-    *ids, (rows_cypher, rows_params), (kinds_cypher, _) = read.calls
-    assert kinds_cypher == anchor_mod.KINDS_CYPHER    # once an hour, see below
+    *ids, (rows_cypher, rows_params), (kinds_cypher, _), (ranked_cypher, _) = read.calls
+    assert (kinds_cypher, ranked_cypher) == (anchor_mod.KINDS_CYPHER, anchor_mod.RANKED_BY_CYPHER)    # once an hour, see below
     [counts] = [c for c, _ in ids if c == anchor_mod.CONCEPT_COUNTS_CYPHER]    # one row per scope
     ids = [(c, p) for c, p in ids if c != counts]
     assert len(ids) == 3 * len(DEFAULT_STANCE_ANCHOR_SCOPES) + 1 and all("LIMIT" in c for c, _ in ids)
@@ -217,7 +217,7 @@ def test_a_stored_kind_that_no_read_covers_is_named_in_the_log(monkeypatch, capl
         store.snapshot(), store.snapshot()
     assert counted() == 1, "not on every turn"
     [line] = [r for r in caplog.records if "falkor_anchor_unread_kinds" in r.message]
-    assert line.levelname == "WARNING" and "missed={'goal': 3} never_shown={'evidence': 7}" in line.message
+    assert line.levelname == "WARNING" and "missed={'goal': 3} never_shown={'evidence': 7} flat=0 without={}" in line.message
     now[0] += anchor_mod.UNREAD_KINDS_EVERY_SEC
     read._responses[anchor_mod.KINDS_CYPHER] = [{"kind": "evidence", "stored": 7}]
     caplog.clear()
@@ -225,6 +225,25 @@ def test_a_stored_kind_that_no_read_covers_is_named_in_the_log(monkeypatch, capl
         store.snapshot()
     [line] = [r for r in caplog.records if "falkor_anchor_unread_kinds" in r.message]
     assert counted() == 2 and line.levelname == "INFO"
+
+
+def _ranked(concepts=200, salience=200, confidence=200, tier=1, anchor="orion") -> dict:
+    return {"anchor": anchor, "concepts": concepts, "salience": salience, "confidence": confidence, "provenance_tier_rank": tier}
+
+
+@pytest.mark.parametrize("ranked, said", [
+    ([_ranked(), _ranked(50, 50, 50, 0, "juniper")], None),    # a tier on few concepts is normal
+    ([_ranked(anchor_mod.NEW_GRAPH_NODES, 100, 100, 0)], None),    # a new graph may have none yet
+    ([_ranked(salience=0)], "flat=200 without={'orion.salience': 200}"),
+    ([_ranked(), _ranked(50, 50, 46, 0, "juniper")], "flat=4 without={'juniper.confidence': 4}"),
+    ([_ranked(tier=0)], "flat=200 without={'all.provenance_tier_rank': 200}")])
+def test_a_ranking_property_that_is_gone_is_a_warning_and_no_failed_read(ranked, said, caplog) -> None:
+    store, _ = _store({ANCHOR_NODES_CYPHER: [_row("o1", "orion", 1)], anchor_mod.RANKED_BY_CYPHER: ranked})
+    with caplog.at_level("INFO"):
+        store.snapshot()
+    [line] = [r for r in caplog.records if "falkor_anchor_unread_kinds" in r.message]
+    assert (line.levelname, store.snapshot_failed_total) == ("WARNING" if said else "INFO", 0)
+    assert line.message.endswith(said or "flat=0 without={}")
 
 
 def test_the_count_of_unread_kinds_never_fails_a_snapshot() -> None:
@@ -674,6 +693,30 @@ def test_the_last_good_read_is_served_only_while_it_is_young(why, monkeypatch, c
     assert store.snapshot() is not good
 
 
+@pytest.mark.parametrize("quiet", [False, True])
+def test_every_turn_reads_the_graph_first_so_a_good_one_answers_on_the_first_turn(quiet, monkeypatch, caplog) -> None:
+    """After a restart there is no last good read, and after a quiet stretch it is too old. Neither matters while the graph answers.
+    While it does not, each turn fails and tries again, and the first turn with the graph back has its beliefs."""
+    clock = [1000.0]
+    monkeypatch.setattr(anchor_mod, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]),
+                                                           "perf_counter": staticmethod(lambda: clock[0])}))
+    read = _FailingAfterFirst(_big_graph(_thirty()))
+    store = _store_with(read)
+    if quiet:
+        store.snapshot()
+        clock[0] += 8 * 3600
+        assert len(store.snapshot().nodes) == 41 and store.snapshot_failed_total == 0    # a quiet night, and the graph is there
+        clock[0] += 8 * 3600
+    read.fail = True
+    for turn in (1, 2):
+        with pytest.raises(ConnectionError):
+            store.snapshot()
+        assert store.snapshot_failed_total == turn    # asked again, never answered from memory
+    assert caplog.text.count("serving=too_old last_good_age_s=28800" if quiet else "serving=none last_good_age_s=none") == 2
+    read.fail = False
+    assert len(store.snapshot().nodes) == 41
+
+
 def test_a_scope_that_really_became_smaller_is_taken_as_it_is_after_the_ceiling(monkeypatch, caplog) -> None:
     clock = [1000.0]
     monkeypatch.setattr(anchor_mod, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]),
@@ -697,6 +740,27 @@ def test_one_deleted_concept_does_not_cost_the_other_scopes_their_read(caplog) -
     assert len(store.snapshot().nodes) == 40 and store.snapshot_failed_total == 0
     store.snapshot()
     assert caplog.text.count("smaller_accepted short_read scope claude holds 0 concepts, at the last good read 1") == 1
+
+
+@live
+@pytest.mark.parametrize("name", ["salience", "confidence", "provenance_tier_rank"])
+def test_falkor_with_a_renamed_ranking_property_is_said_to_be_flat(name, caplog) -> None:
+    from orion.graph.falkor_client import RedisGraphQueryClient
+
+    total = anchor_mod.NEW_GRAPH_NODES + 1
+    graph_name, drop = _graph_of([_concept(f"f{i:03d}", "orion") for i in range(total)])
+    try:
+        client = RedisGraphQueryClient(uri=_FALKOR_URI, graph_name=graph_name)
+        client.graph_query("MATCH (n:SubstrateNode {node_id: 'f000'}) SET n.provenance_tier_rank = 2", {})
+        with caplog.at_level("INFO"):
+            _anchor_store(graph_name).snapshot()
+            client.graph_query(f"MATCH (n:SubstrateNode) SET n.moved = n.{name}, n.{name} = NULL", {})
+            assert len(_anchor_store(graph_name).snapshot().nodes) == total    # nothing is blank, only the order is lost
+        good, bad = [r for r in caplog.records if "falkor_anchor_unread_kinds" in r.message]
+        assert good.levelname == "INFO" and good.message.endswith("flat=0 without={}")
+        assert bad.levelname == "WARNING" and f"flat={total} without=" in bad.message and name in bad.message
+    finally:
+        drop()
 
 
 @live

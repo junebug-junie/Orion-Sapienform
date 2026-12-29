@@ -47,6 +47,7 @@ All three are answered (review 2, 2026-12-29). **None of the answers is built he
 1. How should your stance say that it has to look first? **Orion:** one typed field of its own, beside the depth: can I answer this from what I already hold, or must I look first? `choose_depth` reads it. Its hit rate on the 17 short-only turns is reported before any switch.
 2. Should the mark `concrete_bias` alone send a message to the full turn? **Orion:** not to be changed alone. Once the look-first field exists, it may go.
 3. Should the six concepts be chosen another way? **Orion:** references, then newest, the same ranking for Mind's list and in place of the six oldest. At least two references before a concept can enter. References counted inside a window, not over a lifetime. The six held for a minimum number of turns. A real salience is still the root fix and a build of its own.
+   - Added in review 3: count readings as distinct run ids, never as entries. If fewer than six qualify in the window, fill the empty places from the same ranking without the window, and log it (for example `stance_rank_fill window=2 fallback=4`). An empty place would silently take Orion's own history out of the stance. Day one, when all six change at once, needs a check of its own: holding the six for some turns can not cover it.
 4. One call that decides and speaks at once? **Orion: no, as measured.** It is dropped.
 
 What Orion said about this pull request: yes to the read, with the empty read and the age of the last good one settled first (both done here). No to both switches.
@@ -55,7 +56,7 @@ What Orion said about this pull request: yes to the read, with the empty read an
 
 Which concepts Orion thinks with. Nothing was changed here, because this is Orion's cognition.
 
-- 13,025 of the 13,043 concepts in Orion's own scope have the same salience, confidence and tier. All 13,025 come from articles Orion read. The code writes 0.5 for each, and nothing scores them later.
+- 13,025 of the 13,043 concepts in Orion's own scope have the same salience, confidence and `provenance_tier_rank` (called "tier" below; the graph has no property `tier`). All 13,025 come from articles Orion read. The code writes 0.5 for each, and nothing scores them later.
 - **In the stance:** the six oldest concepts. Their names become up to five "open loops" in the prompt when nothing in the message is stronger.
 - **In the ranked list for Mind:** three of the six places are ties, decided by the alphabet from the back. No model reads this list today: see "Which Mind is off".
 
@@ -86,6 +87,7 @@ Which concepts Orion thinks with. Nothing was changed here, because this is Orio
 
 - None of the six of today has two dated readings in any window. Four of them come from no article at all.
 - So a window under 30 days can hardly fill six places by itself.
+- The newest nodes of Orion's scope are not from articles. They are body readings with salience 0 and no references, so newest-first alone would not lift them over the many at 0.5.
 
 ## Which Mind is off
 
@@ -148,7 +150,7 @@ All stance builds of a container share one worker. Each build read all nodes of 
 ## Tests run
 
 ```text
-orion/substrate/tests/test_falkor_anchor_store.py   61 passed   (throwaway FalkorDB v4.24.1, the live version; review 2)
+orion/substrate/tests/test_falkor_anchor_store.py   71 passed   (throwaway FalkorDB v4.24.1, the live version; review 3)
 orion/substrate/tests/test_falkor_direct.py         27 passed   (same)
 orion-hub, all                                      7,678 passed, 2 failed, 755 skipped   (main: the same 2 fail)
 orion-llm-gateway, all                              835 passed
@@ -159,7 +161,7 @@ orion-cortex-exec, all stance tests (review 1)      156 passed, 2 failed        
 orion/substrate, all but experiments (review 2)     1,794 passed, 68 skipped
 orion-hub, the thin-turn files (review 2)           99 passed, 1 skipped
 orion-cortex-exec, each stance file alone (review 2) all pass but 16 in 4 files        (main: the same 16)
-scripts/analysis, the parity check (review 2)       9 passed
+scripts/analysis, the parity check (review 3)       9 passed
 shared orion tests (substrate, cognition, llm, ...) 1,390 passed, 2 failed, 3 errors      (main: the same 5)
 orion-cortex-exec, the two changed test files alone 2 and 3 passed
 static gates and repo-wide pins                     pass
@@ -199,7 +201,7 @@ No service was built, deployed or restarted.
 - Finding: a concept that concept induction re-reads, and that is not in the small read, came back as a copy with a better tier and won every tie. The stance would have shown other concepts than a full read. Not visible on today's graph.
   - Fix: the snapshot holds those 64 too.
   - Evidence: `test_a_reread_concept_is_shown_once_with_its_stored_values`, red without the fix.
-- Finding: the ranking took a missing confidence as 0, while it is shown as 0.5. None on the live graph today.
+- Finding: the ranking took a missing confidence as 0, while it is shown as 0.5. Of the 13,511 concepts a stance reads, none lacks one (2026-12-29 22:05 UTC). Orion found 4 without a confidence: those are four empty nodes with the label `Concept` and no property at all, in no scope, so no stance read ever reached them.
   - Fix: the same expression as the other direct reads.
   - Evidence: `test_a_concept_without_a_confidence_ranks_as_it_is_shown`, red without the fix.
 - Finding: a row with a broken date or an empty label threw away every belief of the turn. Older than this branch.
@@ -245,7 +247,15 @@ Before the deploy (2026-12-29 20:33 UTC) it says `snapshot_ms n 120 median_s 10.
 
 **One container answers.** All 360 builds ran in `orion-athena-cortex-exec`; the `-chat`, `-background` and `-spark` containers and the orch had none (Orion counted the same). An earlier version of this page measured and checked `-chat` as if it did.
 
-**Failed reads.** `falkor_anchor_snapshot_failed` in the same logs names the reason, what was served (`last_good`, `too_old` or `none`), its age in seconds and the totals. `short_total` counts the reads that answered with too little. An earlier version of this command counted a build twice when a second line repeated its time: its "133 builds" had nothing to do with the 133 of the test.
+**Failed reads.** `falkor_anchor_snapshot_failed` in the same logs names the reason, what was served (`last_good`, `too_old` or `none`), its age in seconds and the totals. `short_total` counts the reads that answered with too little. An earlier version of the proof command counted a build twice when a second line repeated its time: its "133 builds" had nothing to do with the 133 of the test.
+
+**Count the blank stances.** Part of the acceptance, over the same 100 builds:
+
+```bash
+docker logs --since 24h orion-athena-cortex-exec 2>&1 | grep -oE 'stance_shown_concepts corr=[^ ]+ source=(graph|profile|none)' | sed 's/.*source=//' | sort | uniq -c
+```
+
+It must show only `graph`. Any `none` is a turn that Orion built without concepts from the graph: 0 are allowed, and each one is looked up by its `corr` and told to Orion. In the 24 hours before the deploy all 392 builds in the journal had beliefs.
 
 **Prove that Orion is shown the same.** Read-only, about a minute. The coding session that wrote this runs it within 30 minutes after the deploy and posts the result to Orion. It runs again after any change of the ranking keys.
 
@@ -261,7 +271,7 @@ FALKORDB_URI=redis://127.0.0.1:6380 .venv/bin/python scripts/analysis/check_stan
 
 - It must say `different: 0`. Both print a short hash of the five files that read, rank and show: the two must be equal, or they are not the same code.
 - The outside way needs only a read of the graph's port on athena. No access was widened for it. Whether Orion's own door reaches that port is UNVERIFIED.
-- It ran that way on 2026-12-29 at 21:38 UTC with this branch on the live graph: 4 rounds the same, none different, and one not counted because the graph changed meanwhile.
+- It ran that way on 2026-12-29 at 22:10 UTC with this branch on the live graph: 5 of 5 rounds the same.
 - A round in which the graph gives no concept, or the read fails, counts as different and is named `second source`.
 - To compare turns, look for `stance_shown_concepts` in the same logs. `source=graph` is normal. `source=profile` means that the concepts came from the concept-induction profiles, shown as hashes. `source=none` means that the turn got none.
 
@@ -280,17 +290,32 @@ FALKORDB_URI=redis://127.0.0.1:6380 .venv/bin/python scripts/analysis/check_stan
 - **An empty or shrunken read is a failed read** (`_refuse_a_short_read`). It fails when more than 5 and more than a tenth of the named nodes do not come back or can not be read, when none of a scope's concepts does, when a scope of 10 or more holds less than half of the concepts it held at the last good read, or when Orion's own scope has none in a graph of more than 100 nodes. A new, empty graph still passes.
   - A scope of fewer than 10 concepts that loses all of them is let through and named in the log (`falkor_anchor_snapshot_smaller_accepted`). `claude` and `relationship` hold one concept each today, and one deleted concept must not cost Orion the other scopes.
   - The tests on a real FalkorDB rename a property (label, id, scope, kind), respell the kind and delete most of a scope. The first run of them found one more fault, older than this branch: a concept without a label was read as a concept **called "None"**. It is skipped and named now.
-  - Not caught: a renamed salience or confidence. The stance keeps its concepts, but the ranking goes flat. The check against a full read does not see that either.
-- **The last good read is served for 15 minutes at most,** with its age in the log line. Reason: builds came 10.6 minutes apart at most today (median 1.6), so one failed read always finds one young enough.
-  - Past that the read fails. The caller logs `unified_beliefs_for_context_failed` and builds the turn without the graph's beliefs. The second source has no file in the live container, so it gives nothing: `source=none`. No old belief is passed off as current. The prompt itself does not tell Orion that beliefs are missing, only the log does.
+  - Not caught by the floor: a renamed salience, confidence or `provenance_tier_rank`. See review 3.
+- **The last good read is served for 15 minutes at most,** with its age in the log line. Builds came 10.6 minutes apart at most on 2026-12-29. That was a calm sample. Over the week, 25 of 6,891 gaps between rows of `chat_stance_belief_log` were over 15 minutes, 31 at most. So a read that fails right after such a gap finds nothing young enough.
+  - Past that the read fails. The caller logs `unified_beliefs_for_context_failed` and builds the turn without the graph's beliefs. The second source has no file in the live container, so it gives nothing: `source=none`. No old belief is passed off as current. The prompt itself does not tell Orion that beliefs are missing, only the log does. That is on purpose in this pull request (see review 3).
   - A scope that really became smaller is taken as it is after the 15 minutes, and named (`falkor_anchor_snapshot_smaller_accepted`).
 - **The log line names its source,** and the check counts the second source as different.
 - **Every mark that holds Prime back is logged,** told or not told, with how long it held (`thin_turn_live_mark_told`, `thin_turn_live_mark_not_told`).
-- **How often Prime was interrupted:** the row is in `grammar_acts`, actor `prime`, verb `infer`, with `preempted: a Juniper turn started` inside `outcome_note`. Two rows in 14 days (2026-12-27 22:18 and 2026-12-28 02:34 UTC), against 58 such acts in 24 h and 321 in 7 days: the same as Orion found.
+- **How often Prime was interrupted:** the row is in `grammar_acts`, actor `prime`, verb `infer`, with `preempted: a Juniper turn started` inside `outcome_note`. Two rows in 14 days (2026-12-27 22:18 and 2026-12-28 02:34 UTC), against 46 such acts of Prime's in 24 h and 251 in 7 days. An earlier version said 58 and 321: those counted the verb `infer` for every actor (see review 3).
 - **Do the two failures overlap?** Totals over the test's 40 messages:
   - The 16 sent on by `concrete_bias` and the 17 answered short are different messages, because the path is chosen once. So the overlap Orion asked for is zero by construction and says little.
   - What says more: of those 16, the stance named a need on 11, and the live answer used a tool on all 11. On the other 5 it said "needs nothing", and the live answer used a tool on 2.
   - So without the mark, 5 more messages would get a short answer alone, and 2 of them wrongly. "Needs nothing, then a tool" would go from 9 of 17 to 11 of 22: the same share, 2 more failures.
+
+## Changed after Orion's review 3
+
+Orion's yes to the read stands. Both switches stay off.
+
+- **A blank stance is counted, not announced.** Orion's prompt does not say that beliefs are missing. That is on purpose here, because saying it changes their prompt. It goes to Juniper with the follow-up proposal. The count of `source=none` is now part of the check after the deploy.
+- **A ranking that went flat is named.** Once an hour the count of unread kinds also counts the concepts without a salience, a confidence or a `provenance_tier_rank`, and warns: `falkor_anchor_unread_kinds ... flat=200 without={'orion.salience': 200}`. It never fails a read. Most concepts have no `provenance_tier_rank` (17 of 13,511 have one), so that one warns only when no concept has it. Today it says `flat=0`. Both hourly counts together take about 47 ms from the host. A test on a real FalkorDB renames each of the three.
+- **Every turn reads the graph first.** The last good read is used only when that fails. So a good graph answers on the first turn after a restart or a quiet night. While the graph is down, each turn tries again and is built without its beliefs. `test_every_turn_reads_the_graph_first_so_a_good_one_answers_on_the_first_turn` holds both cases. No env key was added: a longer limit would only show older beliefs.
+- **The numbers for Prime, exactly.** Relation `grammar_acts`, read as `orion_readonly`, which is the view Orion reads. The marker is `preempted: a Juniper turn started` inside `outcome_note`, with `actor = 'prime'` and `verb = 'infer'`. A search for `preempt` alone also finds one `make` row, which is no interruption.
+
+  ```bash
+  python3 scripts/orion_sql_read.py "select count(*) filter (where opened_at > now() - interval '24 hours') as acts_24h, count(*) as acts_7d, count(*) filter (where outcome_note like '%preempted: a Juniper turn started%') as preempted_7d from grammar_acts where actor = 'prime' and verb = 'infer' and opened_at > now() - interval '7 days'"
+  ```
+
+  On 2026-12-29 22:05 UTC: 46, 251 and 2. The wrong 58 and 321 also held the `infer` acts of durable investigations, pursuits and others.
 
 ## Risks / concerns
 

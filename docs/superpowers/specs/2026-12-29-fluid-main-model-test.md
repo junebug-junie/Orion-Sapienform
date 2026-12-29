@@ -224,11 +224,11 @@ the time, and a true 5% passes 81% of the time. (Exact binomial. A true 3% passe
 1. The bars above pass, with the number of replies above.
 2. Orion has said yes to the shape, and Juniper to the switch.
 3. **How often Prime was interrupted is reported to Orion**, for the week before and then for each week with it on:
-   `select count(*) from grammar_acts where outcome_note like '%preempted: a Juniper turn started%' and opened_at > now() - interval '7 days'`.
+   `select count(*) from grammar_acts where actor = 'prime' and verb = 'infer' and outcome_note like '%preempted: a Juniper turn started%' and opened_at > now() - interval '7 days'`.
    Prime's calls ride the main model since 2026-12-26. From then to 2026-12-29 there were 2 in 41 turns of Juniper's. Full turns mark themselves
    already, so Fluid moves the start of the mark forward and does not add a new kind. At her 9 turns a day that is about 1 every 2 days, and about 1 on
    her busiest day (20 turns). 2 is a small count: the true share of turns can be anywhere from 1% to 17%. More messages, sent faster, mean more.
-   The row has actor `prime` and verb `infer`.
+   It is reported beside the number of all Prime's `infer` acts of the same week (251 on 2026-12-29).
 4. **The marks themselves are reported per day**, because a mark that was not told means that Prime was not held back, and a mark that was told costs
    Prime time that the interruptions do not show:
    `docker logs --since 24h orion-athena-hub 2>&1 | grep -oE 'thin_turn_live_mark_(told|not_told) corr=[^ ]+ seconds=[0-9.]+( held_s=[0-9.]+)?'`.

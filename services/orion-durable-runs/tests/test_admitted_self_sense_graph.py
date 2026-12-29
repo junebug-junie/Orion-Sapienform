@@ -436,7 +436,8 @@ def test_near_the_deadline_the_rest_are_skipped_and_the_answers_in_hand_are_publ
 def test_a_question_cut_short_by_the_deadline_says_so_on_its_row(monkeypatch):
     """Live 2026-12-28 (run 20261228T161451Z-486ad2): the last questions got 9 s and 1 s of a 2,210 s
     share, and their rows said only that the answer was empty. A turn that fails with time to spare
-    keeps its own error; Hub stops a held turn up to 340 s before its limit, and that is still the cut."""
+    keeps its own error. Hub stops a held turn early on purpose, and that is still the cut: the numbers
+    are at HUB_EARLY_STOP_SEC."""
     import app.self_sense_graph as ssg
 
     keys = [k for k, _ in SELF_SENSE_QUESTIONS]

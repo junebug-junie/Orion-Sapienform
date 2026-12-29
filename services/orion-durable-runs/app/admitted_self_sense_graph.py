@@ -36,9 +36,10 @@ from app.self_sense_graph import (
 )
 from orion.schemas.durable_run import SELF_SENSE_EVAL_NODES
 
-# Hub ends a held turn this much before the limit it is given: a 330 s finalize reserve
-# (HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC) and 10 s of transit (orion/hub/turn_orchestrator.py
-# _held_turn_budgets), plus 10 s of clock slack. Only used to word an empty answer's error.
+# An empty turn that ran to within this much of its limit counts as cut by the limit. Hub itself stops
+# a held turn up to 340 s early: a 330 s finalize reserve (HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC)
+# and 10 s of transit (orion/hub/turn_orchestrator.py _held_turn_budgets). The other 10 s are clock
+# slack. If the reserve changes, change this with it. Only used to word an empty answer's error.
 HUB_EARLY_STOP_SEC = 350.0
 
 

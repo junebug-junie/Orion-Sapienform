@@ -186,7 +186,10 @@ Run in the keep-up worktree on 2026-12-29, with `origin/main` merged in:
 - `build_stories` was run over four real runs (score rows and admission times as `orion_readonly`, the
   question list from Hub's own page for the run, because the `request` column is closed to that role):
   `20261228T191502Z-8ebce8` 5, `20261228T161451Z-486ad2` 5, `20261218T160903Z-c46e12` 4,
-  `20260921T144902Z-cc2d21` unknown. Live Hub says 5 for all four.
+  `20260921T144902Z-cc2d21` unknown. That number is the "of N questions scored" count
+  (`questions_expected`), and live Hub says 5 there for all four. Live Hub's separate list of the
+  run's questions already shows 4 for `20261218T160903Z-c46e12`, because it is read from the run's
+  stored brief.
 - The Postgres-backed tests were not run here. CI runs them.
 - No live answer to the new question exists yet: UNVERIFIED until it is deployed.
 

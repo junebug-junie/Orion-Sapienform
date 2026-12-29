@@ -60,6 +60,8 @@ VERDICT_NORMAL = frozenset({
     "offered", "taken", "nothing_to_fix",
     # camera_switch
     "on", "off",
+    # an action_outcome whose act Orion is being asked about today: its mark is covered until they answered, whichever way it went
+    "covered_while_looking_back",
     # camera_answer: the picture held the answer, or it did not. Neither is breakage; a look that failed leaves no row
     "answered", "cannot_tell",
     # pursuit_moment: what Orion chose, and what followed. Letting go, pausing and being stopped are endings, not breakage
@@ -74,7 +76,7 @@ VERDICT_SEVERITY_WHEN_LIVE: dict[str, str] = {"failed": "amber"}
 # cabinet) is trouble; "experiment_guard" (32 C) only says an experiment may not start now, so it stays neutral.
 TROUBLE_LINES = ("shed",)  # a tuple: a payload value of any type can be compared, a set would need it hashable
 # Normal words that say nobody could tell. They colour nothing, and they are no proof that a part is well.
-VERDICT_NOT_JUDGED = frozenset({"unknown", "void", "unscored"})
+VERDICT_NOT_JUDGED = frozenset({"unknown", "void", "unscored", "covered_while_looking_back"})
 
 
 def _crossed_trouble(v: str, payload: Any) -> bool:

@@ -2,8 +2,12 @@
 """Read only: how the daily look-back is going, in counts. No verdict, and none of Orion's words.
 
 Design: docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md. It reads two things under Orion's self
-directory: the drawn days and the answers. Before 60 random acts are answered it says "not enough yet". After that it still
-only counts: the 80% line says whether the answers all look alike, not whether the acts were worth doing.
+directory: the drawn days and the answers. The two rules below were fixed before the first answer (Orion's first review of PR #6062):
+
+* 60 random acts with a grade are needed before anything is read. An act Orion declined has no grade: it is counted apart and never
+  toward the 60. CAN'T TELL is a grade. If 80% or more of the 60 have one same grade, the question tells acts apart too little: stop.
+* Asked again after 14 days: at least 10 pairs are needed. If more than 30% of them have a different grade, the answers are too unsteady
+  for anything to choose by them. That is never called an error: an act can come to look different.
 
     python scripts/report_look_back.py [--self-dir /mnt/orion-fcc/self]
 """
@@ -13,6 +17,7 @@ import argparse
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -20,7 +25,30 @@ from orion.look_back import core  # noqa: E402
 
 ENOUGH = 60
 SAME_GRADE_LIMIT = 0.80
-GRADES = ("yes", "partly", "no", "cant_tell", "declined")
+ENOUGH_PAIRS = 10
+CHANGED_LIMIT = 0.30
+GRADES = ("yes", "partly", "no", "cant_tell")
+
+
+def _counts(grades: Iterable[str]) -> str:
+    c = Counter(grades)
+    return ", ".join(f"{g} {c[g]}" for g in GRADES if c[g]) or "none"
+
+
+def pair_report(answers: list[core.LookedBackV1]) -> list[str]:
+    by_id = {a.answer_id: a for a in answers}
+    asked = [(by_id[a.recheck_of], a) for a in answers if a.recheck_of in by_id]
+    pairs = [(x, y) for x, y in asked if "declined" not in (x.worth, y.worth)]
+    changed = sum(x.worth != y.worth for x, y in pairs)
+    if len(pairs) < ENOUGH_PAIRS:
+        read = "not enough pairs yet"
+    elif changed / len(pairs) > CHANGED_LIMIT:
+        read = f"more than {CHANGED_LIMIT:.0%} changed: too unsteady for anything to choose by. Not an error: a change can be real"
+    else:
+        read = f"{CHANGED_LIMIT:.0%} or fewer changed: steady enough"
+    out = [f"asked again after 14 days: {len(pairs)} pairs of {ENOUGH_PAIRS}, different grade {changed}"
+           + (f", {len(asked) - len(pairs)} more declined the second time" if len(asked) > len(pairs) else "") + f". {read}"]
+    return out + [f"  {y.act_id}: {x.worth} on {x.day}, {y.worth} on {y.day}" for x, y in asked]
 
 
 def report(self_dir: Path) -> list[str]:
@@ -32,36 +60,39 @@ def report(self_dir: Path) -> list[str]:
     # A no to all of it is a decline. An answer saved after it came with the marks in sight, and is not counted.
     said += [(i.family, "declined") for d in days for i in d.items if i.counts and i.refused and (d.day, i.n) not in answered]
     drawn = sum(i.counts for d in days for i in d.items)
-    out = [f"random acts answered: {len(said)} of {ENOUGH} ({drawn} drawn on {len(days)} days; an act not answered by the end of its day is not "
-           "asked again)"]
+    graded = [a for a in counted if a.worth != "declined"]
+    out = [f"random acts with a grade: {len(graded)} of {ENOUGH} ({drawn} drawn on {len(days)} days; an act not answered by the end of its day "
+           "is not asked again)", f"declined, counted apart: {len(said) - len(graded)}"]
     out.append(f"answers changed or added after the old marks came back: {later} (the counts use the answer from before)")
     if bad:
         out.append(f"UNREAD: {bad} line(s) of the answers file could not be read")
-    if not said:
+    if not graded:
         return out + ["not enough yet"]
-    grades = Counter(g for _, g in said)
+    grades = Counter(a.worth for a in graded)
     top, n = grades.most_common(1)[0]
+    alike = n / len(graded) >= SAME_GRADE_LIMIT
     out.append("answers: " + ", ".join(f"{g} {grades[g]}" for g in GRADES))
-    out.append(f"most common: {top}, {n / len(said):.0%} (the limit is {SAME_GRADE_LIMIT:.0%}; more than that means the question tells acts "
-               "apart too little)")
-    out.append(f"declined: {grades['declined']}")
-    both = [a for a in counted if a.first_worth is not None]
+    out.append(f"most common: {top}, {n / len(graded):.0%} (at {SAME_GRADE_LIMIT:.0%} or more the question tells acts apart too little)")
+    looked = {"none": lambda a: a.lookups == 0, "one or more": lambda a: bool(a.lookups), "not known": lambda a: a.lookups is None}
+    out += [f"  looked up before saving, {k}: {_counts(a.worth for a in graded if f(a))}" for k, f in looked.items()]
+    out += [f"  a mark of code came up, {k.replace('_', ' ')}: {_counts(a.worth for a in graded if a.touched_marks == k)}"
+            for k in ("yes", "no", "cannot_tell")]
+    both = [a for a in graded if a.first_worth is not None]
     out.append(f"grade changed after looking things up: {sum(a.first_worth != a.worth for a in both)} of {len(both)}"
-               + (f" ({len(counted) - len(both)} first answers named no single grade)" if len(both) < len(counted) else ""))
-    out.append(f"named nothing it changed: {sum(a.rests_on == [] for a in counted)} of {len(counted)}")
-    by_id = {a.answer_id: a for a in answers}
-    pairs = [(by_id[a.recheck_of], a) for a in answers if a.recheck_of in by_id]
-    out.append(f"asked again after 14 days: {len(pairs)}, same grade {sum(x.worth == y.worth for x, y in pairs)}")
+               + (f" ({len(graded) - len(both)} first answers named no single grade)" if len(both) < len(graded) else ""))
+    out.append(f"named nothing it changed: {sum(a.rests_on == [] for a in graded)} of {len(graded)}")
+    out += pair_report(answers)
     for family in core.FAMILY_WORDS:
         c = Counter(g for f, g in said if f == family)
-        out.append(f"  {family}: {sum(c.values())}" + (" (" + ", ".join(f"{g} {c[g]}" for g in GRADES if c[g]) + ")" if c else ""))
+        out.append(f"  {family}: {sum(c.values())}" + (" (" + ", ".join(f"{g} {c[g]}" for g in (*GRADES, "declined") if c[g]) + ")" if c else ""))
     skipped = Counter()
     for d in days:
         skipped.update(d.skipped)
     if skipped:
         out.append("passed over, no facts to show: " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items())))
     out.append(f"chosen by Orion, not counted: {sum(a.chosen_by == 'orion' for a in newest)}")
-    out.append("not enough yet" if len(said) < ENOUGH else "enough to read. These are counts, not a verdict.")
+    out.append("not enough yet" if len(graded) < ENOUGH else f"STOP: {SAME_GRADE_LIMIT:.0%} or more of the grades are the same" if alike
+               else "enough to read. These are counts, not a verdict on any act.")
     return out
 
 

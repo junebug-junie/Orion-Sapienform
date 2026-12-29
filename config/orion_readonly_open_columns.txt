@@ -21,7 +21,6 @@ compression_jobs: error finished_at job_id llm_tokens_used region_id started_at 
 curiosity_finding_bet: clamped created_at deadline expected_a expected_b expected_op line no_bet_reason observable placed_at prior_ids prior_link_reason returned_at returned_prior_ids returned_run_id run_id stated_p status why
 curiosity_finding_register: answer_chars corpus_size corpus_version created_at embed_model judge_error judge_model judge_route judged_at line nearest_ref novelty novelty_error prompt_sha256 question_ref register register_reason run_id
 curiosity_focus_request: chat_correlation_id created_at disposition disposition_raw expires_at focus_id offered_at offered_run_id origin outcome_stamped_at question refs refused_act_id refused_by refused_reason replaced_by status status_at turn_ok why
-curiosity_run_outcomes: completed_at n_formed n_invalid_confidence n_moved n_moved_untested n_tested n_unattributed per_prior realized_nats revision_agreement run_id turn_ok unknown_reason
 curiosity_self_questions: ask_count created_at door door_attempts door_demoted_by_run door_judge_model door_judged_at door_prompt_sha256 door_reason family last_asked_at last_skip_at last_skip_reason minted_by pinned question_id skip_count status text words_by
 dream_replay_item: cycle_id rank reason ref_id source_kind weight
 dreams: created_at dream_date fragments id metrics narrative symbols themes tldr

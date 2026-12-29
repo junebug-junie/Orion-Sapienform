@@ -11,9 +11,13 @@ from typing import Any, Sequence
 
 logger = logging.getLogger("orion-durable-runs.look_back_marks")
 
+#: A curiosity run has a second copy of its score, found by the run's id: the row keeps that id too. An act that is not on the ledger is
+#: covered all the same.
 OPEN_SQL = """
-INSERT INTO public.look_back_open (act_id, cover_until) SELECT unnest(%(ids)s::text[]), %(until)s
-ON CONFLICT (act_id) DO UPDATE SET cover_until = EXCLUDED.cover_until
+INSERT INTO public.look_back_open (act_id, run_id, cover_until)
+SELECT i.act_id, CASE WHEN a.actor = 'durable.curiosity_investigate' THEN nullif(split_part(a.object_ref, ':', 2), '') END, %(until)s
+  FROM unnest(%(ids)s::text[]) AS i(act_id) LEFT JOIN public.grammar_acts a ON a.act_id = i.act_id
+ON CONFLICT (act_id) DO UPDATE SET cover_until = EXCLUDED.cover_until, run_id = EXCLUDED.run_id
 """
 # Rows past their time go too, so the table never grows.
 CLOSE_SQL = "DELETE FROM public.look_back_open WHERE act_id = ANY(%(ids)s) OR cover_until <= now()"
@@ -23,6 +27,8 @@ IS_OPEN_SQL = "SELECT 1 AS open FROM public.look_back_open WHERE act_id = %(id)s
 COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
 #: Who writes a close note that is itself a mark. A note a run or Prime wrote ("carried: ...", "settled: ...") is a fact and stays.
 AUTOMATIC_SOURCES = ("resolver", "expired")
+#: outcome_source of every covered act, here and in the view, so an empty number is never taken for "it produced nothing".
+SOURCE_COVERED = "covered_while_looking_back"
 #: The view says the same words.
 NOTE_COVERED = "an automatic mark, covered while Orion looks back at this act; it comes back after the answer is saved"
 
@@ -56,7 +62,7 @@ async def is_covered(pool: Any, act_id: str) -> bool:
 
 
 def covered_row(row: dict[str, Any]) -> dict[str, Any]:
-    out = {**row, **dict.fromkeys(COVERED)}
+    out = {**row, **dict.fromkeys(COVERED), "outcome_source": SOURCE_COVERED}
     if row.get("outcome_source") in AUTOMATIC_SOURCES:
-        out.update(outcome_source=None, outcome_note=NOTE_COVERED)
+        out["outcome_note"] = NOTE_COVERED
     return out

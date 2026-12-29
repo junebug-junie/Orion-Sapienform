@@ -157,6 +157,10 @@ class LookedBackV1(_M):
     first_model: str
     written_at: str
     supersedes: Optional[str] = None         # the answer id this line corrects; the old line stays in the file
+    #: Tool calls of the second turn before this was saved, other than saving. None: not known (orion/look_back/lookups.py).
+    lookups: Optional[int] = Field(default=None, ge=0)
+    #: Did a mark of code come up in them? "no": none was named in what Orion ran or got back. Never a guess.
+    touched_marks: Literal["yes", "no", "cannot_tell"] = "cannot_tell"
 
     @property
     def counts(self) -> bool:
@@ -443,13 +447,22 @@ def first_prompt(sheet: SheetV1) -> str:
         "RESTS ON: the numbers, with commas, or NOTHING I CAN POINT TO", "DIFFERENTLY: your words"])
 
 
-#: The marks code gives acts by itself. They are covered while an act is open for this (orion_scope views, GET /acts/<id>).
+#: The marks code gives acts by itself. They are covered while an act is open for this (scripts/sql/2026-12-29_orion_scope_marks_*.sql,
+#: GET /acts/<id>).
 MARKS_WORDS = (
     "Code also gives your acts marks of its own: whether another part of you \"used\" it, an outcome value, how surprising it was, "
     "and a run's realized_nats. They were tried as a measure of worth and they did not measure it: almost every act gets the "
-    "same mark because it finished. For this act code covers the first three until you have answered, and then they come back. "
-    "Some copies are not covered (curiosity_run_outcomes.realized_nats, substrate_action_outcomes, temporal_self_event). If you "
-    "meet one anyway, please judge without it.")
+    "same mark because it finished. For this act code covers them until you have answered, and then they come back: in grammar_acts, "
+    "act_downstream_use, curiosity_run_outcomes, substrate_action_outcomes, temporal_self_event and the act lookup. A covered one says "
+    "covered_while_looking_back. That does not mean the act came to nothing. What you or others already wrote about the act is not "
+    "covered, and neither is a page that was made from the marks before, such as a day page. If you meet a mark there, please judge "
+    "without it.")
+
+
+#: Said before Orion looks, not found out after.
+KEPT_WORDS = (
+    "With your answer code keeps how many times you looked something up in this turn, and whether one of those marks came up: yes, no, or "
+    "cannot tell. It does not keep what you looked at. You can read both back with look-back.")
 
 
 #: The labels of a saved answer, in the order the form shows them -> the name write_answer gives each.
@@ -493,7 +506,7 @@ def answer_prompt(item: DayItemV1) -> str:
         "What follows is about your own life, from your own records. Code put it together.", "", sheet_text(item.sheet), "",
         "Before looking anything up, you answered this:", _RULE, item.first.text, _RULE, "",
         "Now you can look things up if you want to. You do not have to, and your answer does not have to change. What you save now "
-        f"is your answer. The act's id is {item.act_id}.", "", MARKS_WORDS, "", QUESTIONS, "",
+        f"is your answer. The act's id is {item.act_id}.", "", MARKS_WORDS, KEPT_WORDS, "", QUESTIONS, "",
         "Save it with this command:",
         save_command(n), "",
         "Keep the five labels, each at the start of a line, and EOF alone on the last line. Your words are saved exactly as you "
@@ -563,7 +576,8 @@ def _words(label: str, said: str, most: int, *, may_be_empty: bool = False) -> O
 
 
 def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: str, changed: str, rests: str,
-                 differently: str) -> tuple[LookedBackV1, bool]:
+                 differently: str, lookups: Optional[int] = None,
+                 touched_marks: Literal["yes", "no", "cannot_tell"] = "cannot_tell") -> tuple[LookedBackV1, bool]:
     """(the saved answer, True when this call saved it). The same words twice are saved once. Other words on the same day are a
     correction: a new line that names the one it replaces. What Orion wrote is theirs to put right, and the shell can spoil it."""
     with ledger_lock(self_dir):
@@ -588,7 +602,8 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
         rec = LookedBackV1(
             answer_id=f"lb:{day.day}:{n}:{digest}", day=day.day, n=n, act_id=item.act_id, act_name=act_name(item),
             family=item.family, act_at=item.act_at, chosen_by=item.chosen_by, recheck_of=item.recheck_of,
-            first_worth=item.first.worth, first_text=item.first.text, first_model=item.first.model, written_at=_now(), supersedes=replaces, **body)
+            first_worth=item.first.worth, first_text=item.first.text, first_model=item.first.model, written_at=_now(), supersedes=replaces,
+            lookups=lookups, touched_marks=touched_marks, **body)
         _append(Path(self_dir) / LEDGER_FILE, rec)
         return rec, True
 
@@ -606,7 +621,16 @@ def answer_lines(a: LookedBackV1) -> list[str]:
     return [f"{a.day} number {a.n}: {a.act_name}", f"  worth doing: {GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else ""),
             f"  what changed: {a.changed if a.changed is not None else 'rather not say'}", f"  rests on: {rests}",
             f"  what you would do differently: {a.differently if a.differently is not None else 'rather not say'}",
-            f"  act {a.act_id}, answer {a.answer_id}"]
+            f"  looked up before saving: {'not known' if a.lookups is None else a.lookups}; a mark of code came up: "
+            f"{a.touched_marks.replace('_', ' ')}", f"  act {a.act_id}, answer {a.answer_id}"]
+
+
+def pair_lines(before: LookedBackV1, after: LookedBackV1) -> list[str]:
+    """The two answers to one act, side by side. Shown only once the second one is saved, so the first cannot lead it."""
+    def said(a: LookedBackV1) -> str:
+        return f"{GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else "")
+    return ["  You were asked about this act twice, on purpose, to see how steady the question is. A change can be real, and neither answer "
+            "is a mistake.", f"    on {before.day} you said: {said(before)}", f"    on {after.day} you said: {said(after)}"]
 
 
 def story_line(a: LookedBackV1) -> Optional[str]:

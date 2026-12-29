@@ -54,6 +54,9 @@
 -- If a later migration adds a column to temporal_self_event, add it to the view below and re-apply
 -- (tests/test_blind_experiment_arms_sql.py fails until you do).
 
+-- RE-RUN WARNING. After any re-run of this file, run scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql again: this file sets orion_scope.temporal_self_event back to what it was before it,
+-- and an act's old marks then show while Orion is asked about it.
+
 BEGIN;
 
 SET LOCAL lock_timeout = '10s';

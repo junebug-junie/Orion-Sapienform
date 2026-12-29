@@ -6,7 +6,8 @@
     look-back choose <act id>    ask to be asked about one act of your own; it comes up in a later daily run
 
 Design: docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md. The words are kept as Orion wrote them, one
-line each in $ORION_DIG_HOME/self/looked_back.jsonl. Nothing here grades them, counts them or sends them anywhere."""
+line each in $ORION_DIG_HOME/self/looked_back.jsonl. Nothing here grades them, counts them or sends them anywhere. Beside the words code
+keeps how many lookups came before the save and whether a mark came up (orion/look_back/lookups.py)."""
 from __future__ import annotations
 
 import re
@@ -14,7 +15,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from orion.look_back import core
+from orion.harness import session_resume
+from orion.look_back import core, lookups
 
 FORMS = f"""look-back forms:
   look-back [YYYY-MM-DD]   your answers, newest days first, or one day's.
@@ -35,14 +37,15 @@ NOT_SHOWN = {"not_on_the_ledger": "the act was not found", "curiosity_no_run_id"
              "not_an_act_that_can_be_asked_about": "it is not an act that can be asked about"}
 
 
-def write(args: list[str], *, home: Path, today: date, said: str) -> str:
+def write(args: list[str], *, home: Path, today: date, said: str, claude_home: Optional[Path] = None) -> str:
     if len(args) != 1 or not args[0].isdigit():
         raise core.LookBackError(f"look-back write takes the number and nothing else; the answer goes in on stdin. Nothing saved.\n{FORMS}")
     try:
         form = core.read_form(said)
     except core.LookBackError as exc:
         raise core.LookBackError(f"{exc}\n{FORMS}") from exc
-    rec, new = core.write_answer(home / "self", today, int(args[0]), **form)
+    seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, int(args[0]))
+    rec, new = core.write_answer(home / "self", today, int(args[0]), **form, lookups=seen.count, touched_marks=seen.marks)
     note = "" if new and not rec.supersedes else "\n(it replaces your earlier answer of today, which is kept)" if new else (
         "\n(it was already saved, with the same words)")
     return f"look-back {rec.n} saved {rec.answer_id}{note}"
@@ -62,7 +65,10 @@ def read(day: Optional[date], *, home: Path) -> tuple[list[str], dict[str, Any]]
     else:
         days = sorted({a.day for a in answers}, reverse=True)[:READ_DAYS]
         shown = [a for d in days for a in answers if a.day == d]
-    lines = [line for a in shown for line in core.answer_lines(a)] or [
+    # A second asking is compared with the answer it was drawn from: the last one from before the marks came back.
+    before = {a.answer_id: a for a in core.load_counted(home / "self")[0]}
+    lines = [line for a in shown for line in (*core.answer_lines(a), *(
+        core.pair_lines(before[a.recheck_of], a) if a.recheck_of in before else ()))] or [
         f"no look-back answers {'on ' + day.isoformat() if day else 'yet'}"]
     choices, days_drawn = core.load_choices(home / "self"), core.load_days(home / "self")
     waiting = core.waiting_choice(choices, days_drawn)

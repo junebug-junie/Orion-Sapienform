@@ -21,6 +21,9 @@
 --   ORION_DEPLOY_ASK="<what changes for Orion>" python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_hide_cooling_arm_markers.sql --ask-juniper
 -- Until then the blind check says row_mark, and the standing yes waits for it.
 -- Not a migration. Safe to run again.
+-- RE-RUN WARNING. After any re-run of this file, run scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql again: this file sets two views back to what they were before it,
+-- and an act's old marks then show while Orion is asked about it.
+
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 

@@ -115,7 +115,7 @@ GRANT SELECT ON public.prediction_exceedance TO orion_readonly;
 GRANT SELECT ON public.orion_metacog TO orion_readonly;
 GRANT SELECT ON public.field_dominance_run TO orion_readonly;
 GRANT SELECT ON public.attention_salience_trace TO orion_readonly;
-GRANT SELECT ON public.curiosity_run_outcomes TO orion_readonly;
+-- curiosity_run_outcomes: read through the view of 2026-12-29_orion_scope_marks_covered_while_looking_back.sql, no longer whole.
 GRANT SELECT ON public.memory_consolidation_windows TO orion_readonly;
 GRANT SELECT ON public.reverie_visual_attempt TO orion_readonly;
 GRANT SELECT ON public.orion_day_letter TO orion_readonly;

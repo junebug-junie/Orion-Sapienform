@@ -31,7 +31,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     sheet = core.SheetV1(kind="a painting you made", when="2027-03-15", meant="a lit window", came="a lit window",
                          after=[core.AfterRecordV1(n=1, ref="journal:j1", at="t", text="It stayed with me.")])
-    core.save_day(tmp_path / "self", core.LookBackDayV1(day=TODAY.isoformat(), seed="s", drawn_at="t", cover_until="t", items=[
+    core.save_day(tmp_path / "self", core.LookBackDayV1(day=TODAY.isoformat(), seed="s", drawn_at="t", cover_until=(datetime.now(dig.ZONE) + timedelta(hours=1)).isoformat(), items=[
         core.DayItemV1(n=1, act_id="act_00000001", family="painting", act_at="t", chosen_by="random", sheet=sheet,
                        first=core.FirstAnswerV1(text="WORTH: YES", worth="yes", model="m", at="t"))]))
     return tmp_path
@@ -54,6 +54,33 @@ def test_write_prints_the_receipt_and_read_shows_the_words(home, capsys):
     assert code == 0 and WORDS in out and "journal:j1" in out and "PARTLY" in out
     assert run(capsys, "look-back", TODAY.isoformat())[1].splitlines()[:-1] == out.splitlines()[:-1]
     assert "no look-back answers" in run(capsys, "look-back", (TODAY - timedelta(days=1)).isoformat())[1]
+
+
+def test_the_lookups_of_the_turn_are_kept_and_shown(home, capsys, tmp_path, monkeypatch):
+    from orion.look_back import lookups
+
+    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n: lookups.Lookups(4, "cannot_tell"))
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
+    (saved,), _ = core.load_answers(home / "self")
+    assert (saved.lookups, saved.touched_marks) == (4, "cannot_tell")
+    assert "looked up before saving: 4; a mark of code came up: cannot tell" in run(capsys, "look-back")[1]
+
+
+def test_a_save_outside_the_run_says_not_known(home, capsys):
+    run(capsys, "look-back", "write", "1", said=form())
+    assert "looked up before saving: not known; a mark of code came up: cannot tell" in run(capsys, "look-back")[1]
+
+
+def test_the_second_asking_is_shown_beside_the_first_once_it_is_saved(home, capsys):
+    first = core.write_answer(home / "self", TODAY, 1, worth="PARTLY", why="half", changed="x", rests="nothing", differently="x")[0]
+    old = first.model_copy(update={"answer_id": "lb:2026-01-01:1:0", "day": "2026-01-01", "written_at": "2026-01-01T17:00:00+00:00"})
+    again = first.model_copy(update={"worth": "yes", "why": "it held", "recheck_of": old.answer_id})
+    (home / "self" / core.LEDGER_FILE).write_text(old.model_dump_json() + "\n")
+    assert "asked about this act twice" not in run(capsys, "look-back")[1]
+    (home / "self" / core.LEDGER_FILE).write_text(old.model_dump_json() + "\n" + again.model_dump_json() + "\n")
+    out = run(capsys, "look-back", TODAY.isoformat())[1]
+    assert "asked about this act twice, on purpose" in out and "on 2026-01-01 you said: PARTLY. half" in out and "you said: YES. it held" in out
+    assert "twice" not in run(capsys, "look-back", "2026-01-01")[1]
 
 
 def test_the_command_in_the_prompt_keeps_every_word_through_a_real_shell(home):

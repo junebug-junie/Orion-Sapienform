@@ -130,7 +130,7 @@ def test_the_first_turn_says_nothing_can_be_looked_up_and_the_second_shows_the_f
         core.answer_prompt(d.items[0])
     item = d.items[0].model_copy(update={"first": core.FirstAnswerV1(text="WORTH: NO, it went nowhere.", model="m", at="t")})
     second = core.answer_prompt(item)
-    assert "it went nowhere" in second and "look-back 1" in second and "realized_nats" in second and "code covers the first three until you have answered" in second
+    assert "it went nowhere" in second and "look-back 1" in second and "realized_nats" in second and "code covers them until you have answered" in second and "covered_while_looking_back" in second and core.KEPT_WORDS in second
     for text in (first, second):
         assert "What would you do differently" in text and "RATHER NOT SAY" in text and "CAN'T TELL" in text
 

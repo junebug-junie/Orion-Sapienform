@@ -27,11 +27,34 @@ _WIKI_META_RE = re.compile(
     r"^wiki:([a-z0-9][a-z0-9-]{0,62})\s+v(\d+)\s+turn:(\S+)\s+written:(\S+)(?:\s+kind:(\w+))?",
 )
 # Blind-arm words that must never enter the projection. Covers every word the view orion_scope.act_links hides:
-# the loop reads public.act_links, and orion_emergence sits in a FalkorDB that Orion can read (issue #5268).
+# the loop reads the raw table public.act_links. tests/test_projector.py checks these words against that view's own file.
 _BLIND_ARM_RE = re.compile(
     r"\b(?:holdback|hold-back|held-back|control|treated|replica_order|attention_win)\b|\barm\s*[=:]",
     re.IGNORECASE,
 )
+
+# The one rule for acts the projection leaves out: Prime's asks and regulate moves (their experiments can show in them) and
+# replica plans (the plan names the arm). The loop reads the raw table, so its SQL uses it too. It is stricter than the
+# view orion_scope.grammar_acts, which shows Prime's asks. tests/test_projector.py checks it against the view's own file.
+HIDDEN_REF_PREFIX = "curiosity_replica_plan:"
+_HIDDEN_PRIME_VERBS = ("ask", "regulate")
+
+# Turns are the one heavy read (every tool step of every turn), so they get their own window. It is a time, not a row
+# count: when Orion talks more, the window must not shrink. unprompted_drilldown is therefore a two-day count.
+TURN_WINDOW_DAYS = 2
+
+
+def is_hidden_act(act: Mapping[str, Any]) -> bool:
+    actor, verb = (str(act.get(k) or "").strip().lower() for k in ("actor", "verb"))
+    return (actor == "prime" and verb in _HIDDEN_PRIME_VERBS) or str(act.get("object_ref") or "").strip().startswith(HIDDEN_REF_PREFIX)
+
+
+def hidden_act_sql(alias: str) -> str:
+    """``is_hidden_act`` as SQL for psycopg (doubled %). Never NULL, so a row that a LEFT JOIN did not find is not hidden."""
+    verbs = ", ".join(f"'{v}'" for v in _HIDDEN_PRIME_VERBS)
+    return (f"((coalesce(lower({alias}.actor), '') = 'prime' AND coalesce(lower({alias}.verb), '') IN ({verbs})) "
+            f"OR coalesce({alias}.object_ref, '') LIKE '{HIDDEN_REF_PREFIX}%%')")
+
 
 # Tables that represent routine metadata inspection rather than primary-record drilldown.
 _METADATA_TABLES = frozenset({"information_schema", "pg_catalog", "pg_tables", "pg_class", "pg_attribute", "tables", "columns"})
@@ -267,10 +290,7 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
         act_id = str(act.get("act_id") or "").strip()
         if not act_id:
             continue
-        actor = str(act.get("actor") or "").strip().lower()
-        verb = str(act.get("verb") or "").strip().lower()
-        obj_ref = str(act.get("object_ref") or "").strip()
-        if (actor == "prime" and verb in ("ask", "regulate")) or obj_ref.startswith("curiosity_replica_plan:"):
+        if is_hidden_act(act):
             graph.excluded_refs.add(f"act:{act_id}")
 
     for act in act_list:
@@ -378,7 +398,7 @@ def project_act_links(graph: EmergenceGraph, links: Iterable[Mapping[str, Any]])
         if src_ref in graph.excluded_refs or dst_ref in graph.excluded_refs:
             continue
         ev_ref = str(link.get("evidence_ref") or "").strip()
-        if ev_ref.startswith("curiosity_replica_plan:") or is_blind_arm_text(ev_ref):
+        if ev_ref.startswith(HIDDEN_REF_PREFIX) or is_blind_arm_text(ev_ref):
             continue
         kind = str(link.get("kind") or "cites").lower()
         written_by = str(link.get("written_by") or "")

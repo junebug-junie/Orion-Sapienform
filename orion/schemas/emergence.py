@@ -1,8 +1,7 @@
 """Typed schemas for Swing 1 of the emergence graph backbone.
 
 Spec: docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md.
-No bus channel: orion-durable-runs writes directly to Postgres (closed to orion_readonly)
-and FalkorDB (``orion_emergence``).
+No bus channel: orion-durable-runs writes directly to Postgres (closed to orion_readonly).
 """
 from __future__ import annotations
 
@@ -56,7 +55,8 @@ class EmergenceProjectorRunV1(BaseModel):
     schema_version: Literal["emergence.projector_run.v1"] = EMERGENCE_PROJECTOR_RUN_KIND
     run_id: str = Field(min_length=4, max_length=80)
     window_days: int = Field(ge=1, le=365)
-    graph_name: str = Field(min_length=1, max_length=128)
+    #: Turns have their own, shorter window: unprompted_drilldown counts these days, not window_days.
+    turn_window_days: int = Field(ge=1, le=365)
     node_count: int = Field(ge=0)
     edge_count: int = Field(ge=0)
     designed_edge_count: int = Field(ge=0)
@@ -65,12 +65,9 @@ class EmergenceProjectorRunV1(BaseModel):
     routine_zero_episodes: int = Field(ge=0)
     routine_zero_ratio: float = Field(ge=0.0, le=1.0)
     sightings_by_invariant: dict[str, int] = Field(default_factory=dict)
-    falkor_nodes_written: int = Field(ge=0)
-    falkor_edges_written: int = Field(ge=0)
-    falkor_pruned_stale: bool = False
     elapsed_sec: float = Field(ge=0.0)
     status: Literal["ok", "partial", "skipped", "error"] = "ok"
     error: str | None = None
-    #: surface -> time of the oldest row read. A row limit can stop a read short of window_days.
+    #: surface -> time of the oldest row read. A read that hit its row limit makes the run ``partial``.
     read_back_to: dict[str, str | None] = Field(default_factory=dict)
     stored_at: datetime | None = None

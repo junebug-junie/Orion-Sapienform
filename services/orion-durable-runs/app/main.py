@@ -1548,7 +1548,7 @@ async def health() -> dict[str, Any]:
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
-        # Emergence graph backbone Swing 1: last periodic projection run (FalkorDB orion_emergence + Postgres receipts).
+        # Emergence graph backbone Swing 1: last periodic projection run (Postgres receipts).
         "emergence_projector": emergence_projector.health() if emergence_projector is not None else None,
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,

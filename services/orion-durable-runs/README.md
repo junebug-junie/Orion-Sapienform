@@ -2879,10 +2879,14 @@ rolling `ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS` (default `30`) window from Postg
 `experience_edge`, `cockpit_turn_sighting`, `orion_want_event`, `orion_pursuit` + steps/moments,
 `curiosity_run_outcomes`, `causal_geometry_snapshots`, `self_concept_history`), reads `orion_bus_synapse` via
 `GRAPH.RO_QUERY` when `FALKORDB_URI` is set, optionally scans `ORION_EMERGENCE_WIKI_DIR` read-only,
-computes the six structural invariants (`orion/emergence/invariants.py`), syncs `ORION_EMERGENCE_GRAPH`
-(default `orion_emergence`, name-guarded and generation-pruned with a 256 MiB memory-growth cap), and writes
+computes the six structural invariants in memory (`orion/emergence/invariants.py`), and writes
 receipts to `public.emergence_projector_run` and `public.emergence_sighting`
 (`services/orion-sql-db/manual_migration_emergence_v1.sql`). Both tables stay closed to `orion_readonly` until
-Swing 2 adds scoped unlocks through Orion's Asking in Hub. `GET /health` → `emergence_projector` shows when it last ran and
-how it ended, never a count, because Orion can read it. A run that could not read the designed bus wiring is `partial`, not `ok`.
-`read_back_to` on the run row says how far back each read went: turns stop at the last 600 turn starts, about two days. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.
+Swing 2 adds scoped unlocks through Orion's Asking in Hub. It writes nothing to FalkorDB: nothing would read the graph before
+Swing 2, and FalkorDB lets anyone in without a password (issue #5268). `GET /health` → `emergence_projector` shows when it
+last ran and how it ended, never a count, because Orion can read it.
+
+A run is `ok` only if every read was whole. It is `partial`, with the reason in `error`, when the designed bus wiring was not
+read, when a read reached its row limit, or when no act was read. Turns are read for the last 2 days only
+(`TURN_WINDOW_DAYS` in `orion/emergence/projector.py`, stored as `turn_window_days`), so `unprompted_drilldown` is a two-day
+count. `read_back_to` on the run row says how far back every read went. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.

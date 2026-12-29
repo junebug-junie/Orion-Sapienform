@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,8 @@ import pytest
 from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
+    HIDDEN_REF_PREFIX,
+    hidden_act_sql,
     is_blind_arm_text,
     BUS_WIRING_CYPHER,
     project_act_links,
@@ -272,3 +275,17 @@ def test_bus_wiring_uses_the_names_the_bus_graph_stores_and_leaves_traffic_order
     assert {(e.src, e.dst, e.layer) for e in g.edges} == {
         ("organ:orion-hub", "channel:orion:chat", "designed"), ("organ:orion-hub", "verb:reply", "designed"),
     }
+
+
+def test_the_hidden_row_rule_covers_what_orions_views_hide() -> None:
+    """The loop reads the raw tables. Whatever the orion_scope views hide by row, the projection must hide too."""
+    root = Path(__file__).resolve().parents[3] / "scripts" / "sql"
+    links = (root / "2026-12-20_grant_orion_readonly_act_links.sql").read_text(encoding="utf-8")
+    acts = (root / "2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql").read_text(encoding="utf-8")
+    words = set(re.findall(r"\\y(\w+)\\y", links + acts))
+    assert {"treated", "control", "holdback", "replica_order"} <= words
+    assert [w for w in sorted(words) if not is_blind_arm_text(f"x {w} y")] == []
+    assert is_blind_arm_text("arm = b") and is_blind_arm_text("arm: b")
+    for view in (links, acts):
+        assert f"'{HIDDEN_REF_PREFIX}%'" in view
+    assert HIDDEN_REF_PREFIX in hidden_act_sql("a")

@@ -17,6 +17,7 @@ from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
     BUS_WIRING_CYPHER,
+    TURN_WINDOW_DAYS,
     project_act_links,
     project_bus_synapse_edges,
     project_causal_geometry,
@@ -141,9 +142,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
           SELECT correlation_id, ts, raw
           FROM cockpit_turn_sighting
           WHERE stage = 'ingress' AND seq = 0
-            AND ts > now() - interval '{interval}'
-          ORDER BY ts DESC
-          LIMIT 600
+            AND ts > now() - interval '{min(int(days), TURN_WINDOW_DAYS)} days'
         ),
         recent_corrs AS (
           SELECT correlation_id, ts
@@ -151,7 +150,7 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
           WHERE raw->>'source' IN ('chat', 'endogenous_outreach', 'curiosity_investigation')
              OR raw->>'source' LIKE 'pursuit%'
           ORDER BY ts DESC
-          LIMIT 150
+          LIMIT 600
         ),
         boots AS (
           SELECT s.correlation_id, min(s.ts) AS ts,
@@ -191,17 +190,17 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
 
     wants = _run_readonly_json(
         f"SELECT want_id, action, words, turn_corr, supersedes_event_id, at, stored_at "
-        f"FROM orion_want_event WHERE stored_at > now() - interval '{interval}' ORDER BY stored_at DESC LIMIT 500"
+        f"FROM orion_want_event WHERE stored_at > now() - interval '{interval}' ORDER BY stored_at DESC LIMIT 2000"
     )
     pursuits = _run_readonly_json(
         "SELECT pursuit_id, words, about_ref, opened_by, opened_turn_id, want_id, state, opened_at "
-        "FROM orion_pursuit ORDER BY opened_at DESC LIMIT 100"
+        "FROM orion_pursuit ORDER BY opened_at DESC LIMIT 500"
     )
     steps = _run_readonly_json(
-        "SELECT step_id, pursuit_id, turn_id, kind, words, at FROM orion_pursuit_step ORDER BY at DESC LIMIT 300"
+        "SELECT step_id, pursuit_id, turn_id, kind, words, at FROM orion_pursuit_step ORDER BY at DESC LIMIT 2000"
     )
     moments = _run_readonly_json(
-        "SELECT moment_id, pursuit_id, verdict, said_by, self_started, at FROM orion_pursuit_moment ORDER BY at DESC LIMIT 300"
+        "SELECT moment_id, pursuit_id, verdict, said_by, self_started, at FROM orion_pursuit_moment ORDER BY at DESC LIMIT 2000"
     )
     project_wants_and_pursuits(g, wants, pursuits, steps, moments)
 
@@ -246,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = evaluate_all_invariants(g)
 
     print(f"=== Emergence Graph Swing 0 Replay ({args.days}d, read-only) ===")
+    print(f"Turns (unprompted_drilldown): last {min(args.days, TURN_WINDOW_DAYS)}d only")
     print(f"Nodes: {summary.node_count} | Edges: {summary.edge_count} (designed={summary.designed_edge_count}, observed={summary.observed_edge_count})")
     print(f"Episodes: {summary.total_episodes} | Routine zero-rest: {summary.routine_zero_episodes} ({summary.routine_zero_ratio:.1%})")
     print("Surfaces:", json.dumps(dict(sorted(summary.nodes_by_surface.items(), key=lambda kv: -kv[1]))))

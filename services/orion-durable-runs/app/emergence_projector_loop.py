@@ -7,15 +7,15 @@ On each tick (default every 1800s):
   2. Loads the rolling N-day window inside a read-only, statement-timeout-bounded
      transaction across all Orion surfaces (filtering blind acts in both SQL and Python),
      plus FalkorDB ``orion_bus_synapse`` via ``GRAPH.RO_QUERY`` (using ``FALKORDB_URI``)
-     and optional scratch wiki.
-  3. Projects ``G_designed`` + ``G_observed`` into ``EmergenceGraph`` and evaluates all six
-     structural invariants.
-  4. Syncs ``orion_emergence`` in FalkorDB via ``sync_emergence_graph_to_falkor`` (name-guarded,
-     valid OpenCypher params, fail-closed on empty input, per-batch RSS memory cap,
-     generation-pruned) when ``FALKORDB_URI`` is set.
-  5. Validates all models upfront, then atomically writes one ``emergence_projector_run`` row
+     and optional scratch wiki. Turns have their own, shorter window (``TURN_WINDOW_DAYS``).
+  3. Projects ``G_designed`` + ``G_observed`` into an in-memory ``EmergenceGraph`` and evaluates all
+     six structural invariants.
+  4. Validates all models upfront, then atomically writes one ``emergence_projector_run`` row
      and upserts content-addressed ``emergence_sighting`` rows in a single Postgres transaction
      (both tables stay closed to ``orion_readonly``).
+
+It writes nothing to FalkorDB. Nothing reads a stored graph before Swing 2, and FalkorDB lets anyone in without a
+password (issue #5268), so an account of Orion does not go there yet.
 """
 from __future__ import annotations
 
@@ -27,15 +27,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 
-from orion.emergence.falkor_sync import (
-    DEFAULT_EMERGENCE_GRAPH,
-    EmergenceFalkorSyncResult,
-    sync_emergence_graph_to_falkor,
-)
 from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
     BUS_WIRING_CYPHER,
+    HIDDEN_REF_PREFIX,
+    TURN_WINDOW_DAYS,
+    hidden_act_sql,
     project_act_links,
     project_bus_synapse_edges,
     project_causal_geometry,
@@ -58,30 +56,33 @@ logger = logging.getLogger("orion-durable-runs.emergence_projector")
 # Deterministic int64 advisory lock key: int.from_bytes(b"ORIONEMG", "big").
 EMERGENCE_ADVISORY_LOCK_KEY = 5_715_711_618_910_096_711
 READ_STATEMENT_TIMEOUT_MS = 30_000
-# The time column of each read. The oldest value read goes on the run row, because a row limit can stop a read short of
-# the window: turns stop at the last 600 turn starts, about two days on 2026-12-29.
+# The most rows each read may return. A read that returns this many may have been cut short, so the run is ``partial``.
+_ROW_LIMITS = {
+    "causal_geometry": 200, "grammar_acts": 20_000, "act_links": 2_000, "experience_edges": 20_000, "turns": 600,
+    "wants": 2_000, "pursuits": 500, "pursuit_steps": 2_000, "pursuit_moments": 2_000, "curiosity": 2_000,
+    "self_concepts": 2_000,
+}
+# The time column of each read. The oldest value read goes on the run row.
 _TIME_COLUMN = {
     "causal_geometry": "generated_at", "grammar_acts": "opened_at", "act_links": "observed_at",
     "experience_edges": "observed_at", "turns": "ts", "wants": "stored_at", "pursuits": "opened_at",
     "pursuit_steps": "at", "pursuit_moments": "at", "curiosity": "completed_at", "self_concepts": "created_at",
 }
-_HEALTH_KEYS = ("at", "run_id", "status", "reason", "error", "elapsed_sec", "falkor_synced")
+_HEALTH_KEYS = ("at", "run_id", "status", "reason", "error", "elapsed_sec")
 
 _TRY_LOCK_SQL = "SELECT pg_try_advisory_lock(%s) AS locked"
 _UNLOCK_SQL = "SELECT pg_advisory_unlock(%s) AS unlocked"
 
 _INSERT_RUN_SQL = """
 INSERT INTO public.emergence_projector_run (
-    run_id, window_days, graph_name, node_count, edge_count,
+    run_id, window_days, turn_window_days, node_count, edge_count,
     designed_edge_count, observed_edge_count, total_episodes,
     routine_zero_episodes, routine_zero_ratio, sightings_by_invariant,
-    falkor_nodes_written, falkor_edges_written, falkor_pruned_stale,
     elapsed_sec, status, error, read_back_to, stored_at
 ) VALUES (
     %s, %s, %s, %s, %s,
     %s, %s, %s,
     %s, %s, %s::jsonb,
-    %s, %s, %s,
     %s, %s, %s, %s::jsonb, %s
 )
 """
@@ -155,7 +156,7 @@ async def _fetch_all(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> list[
     return [dict(zip(cols, r)) for r in rows]
 
 
-async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dict[str, Any]]]:
+async def load_surface_rows(conn: Any, *, since: datetime, turns_since: datetime) -> dict[str, list[dict[str, Any]]]:
     """Load the rolling emergence-graph window inside a timeout-bounded read-only transaction."""
     async with conn.transaction():
         await conn.execute(f"SET LOCAL statement_timeout = {int(READ_STATEMENT_TIMEOUT_MS)}")
@@ -163,21 +164,18 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
         causal_geo = await _fetch_all(
             conn,
             "SELECT snapshot_id, generated_at, divergence FROM public.causal_geometry_snapshots "
-            "WHERE generated_at > %s ORDER BY generated_at DESC LIMIT 200",
+            f"WHERE generated_at > %s ORDER BY generated_at DESC LIMIT {_ROW_LIMITS['causal_geometry']}",
             (since,),
         )
-        # Filter blind-experiment rows in SQL as well as Python (Prime ask/regulate + curiosity_replica_plan).
+        # Hidden acts are dropped in SQL as well as in Python (one rule: orion/emergence/projector.py).
         acts = await _fetch_all(
             conn,
             # A child of such a row loses its parent_act_id here: the id alone would put the hidden act back in the graph.
-            "SELECT a.act_id, CASE WHEN (lower(p.actor) = 'prime' AND lower(p.verb) IN ('ask', 'regulate')) "
-            "         OR p.object_ref LIKE 'curiosity_replica_plan:%%' THEN NULL ELSE a.parent_act_id END AS parent_act_id, "
+            f"SELECT a.act_id, CASE WHEN {hidden_act_sql('p')} THEN NULL ELSE a.parent_act_id END AS parent_act_id, "
             "       a.actor, a.verb, a.object_ref, a.correlation_id, a.opened_at "
             "FROM public.grammar_acts a LEFT JOIN public.grammar_acts p ON p.act_id = a.parent_act_id "
-            "WHERE a.opened_at > %s "
-            "  AND NOT (lower(a.actor) = 'prime' AND lower(a.verb) IN ('ask', 'regulate')) "
-            "  AND coalesce(a.object_ref, '') NOT LIKE 'curiosity_replica_plan:%%' "
-            "ORDER BY a.opened_at DESC LIMIT 20000",
+            f"WHERE a.opened_at > %s AND NOT {hidden_act_sql('a')} "
+            f"ORDER BY a.opened_at DESC LIMIT {_ROW_LIMITS['grammar_acts']}",
             (since,),
         )
         act_links = await _fetch_all(
@@ -187,19 +185,16 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
             "LEFT JOIN public.grammar_acts fa ON fa.act_id = l.from_act_id "
             "LEFT JOIN public.grammar_acts ta ON ta.act_id = l.to_act_id "
             "WHERE l.observed_at > %s "
-            "  AND coalesce(l.evidence_ref, '') NOT LIKE 'curiosity_replica_plan:%%' "
-            "  AND (fa.act_id IS NULL OR (NOT (lower(fa.actor) = 'prime' AND lower(fa.verb) IN ('ask', 'regulate')) "
-            "       AND coalesce(fa.object_ref, '') NOT LIKE 'curiosity_replica_plan:%%')) "
-            "  AND (ta.act_id IS NULL OR (NOT (lower(ta.actor) = 'prime' AND lower(ta.verb) IN ('ask', 'regulate')) "
-            "       AND coalesce(ta.object_ref, '') NOT LIKE 'curiosity_replica_plan:%%')) "
-            "ORDER BY l.observed_at DESC LIMIT 2000",
+            f"  AND coalesce(l.evidence_ref, '') NOT LIKE '{HIDDEN_REF_PREFIX}%%' "
+            f"  AND NOT {hidden_act_sql('fa')} AND NOT {hidden_act_sql('ta')} "
+            f"ORDER BY l.observed_at DESC LIMIT {_ROW_LIMITS['act_links']}",
             (since,),
         )
         exp_edges = await _fetch_all(
             conn,
             "SELECT from_ref, to_ref, kind, weight, origin, observed_at "
             "FROM public.experience_edge WHERE observed_at > %s AND origin = 'earned' "
-            "ORDER BY observed_at DESC LIMIT 20000",
+            f"ORDER BY observed_at DESC LIMIT {_ROW_LIMITS['experience_edges']}",
             (since,),
         )
         turns = await _fetch_all(
@@ -209,8 +204,6 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
               SELECT correlation_id, ts, raw
               FROM public.cockpit_turn_sighting
               WHERE stage = 'ingress' AND seq = 0 AND ts > %s
-              ORDER BY ts DESC
-              LIMIT 600
             ),
             recent_corrs AS (
               SELECT correlation_id, ts
@@ -218,7 +211,7 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
               WHERE raw->>'source' IN ('chat', 'endogenous_outreach', 'curiosity_investigation')
                  OR raw->>'source' LIKE 'pursuit%%'
               ORDER BY ts DESC
-              LIMIT 150
+              LIMIT %s
             ),
             boots AS (
               SELECT s.correlation_id, min(s.ts) AS ts,
@@ -253,39 +246,42 @@ async def load_surface_rows(conn: Any, *, since: datetime) -> dict[str, list[dic
             LEFT JOIN cmds c USING (correlation_id)
             ORDER BY b.ts DESC
             """,
-            (since,),
+            (turns_since, _ROW_LIMITS["turns"]),
         )
         wants = await _fetch_all(
             conn,
             "SELECT want_id, action, words, turn_corr, supersedes_event_id, at, stored_at "
-            "FROM public.orion_want_event WHERE stored_at > %s ORDER BY stored_at DESC LIMIT 500",
+            "FROM public.orion_want_event WHERE stored_at > %s ORDER BY stored_at DESC "
+            f"LIMIT {_ROW_LIMITS['wants']}",
             (since,),
         )
         pursuits = await _fetch_all(
             conn,
             "SELECT pursuit_id, words, about_ref, opened_by, opened_turn_id, want_id, state, opened_at "
-            "FROM public.orion_pursuit ORDER BY opened_at DESC LIMIT 100",
+            f"FROM public.orion_pursuit ORDER BY opened_at DESC LIMIT {_ROW_LIMITS['pursuits']}",
         )
         steps = await _fetch_all(
             conn,
             "SELECT step_id, pursuit_id, turn_id, kind, words, at "
-            "FROM public.orion_pursuit_step ORDER BY at DESC LIMIT 300",
+            f"FROM public.orion_pursuit_step ORDER BY at DESC LIMIT {_ROW_LIMITS['pursuit_steps']}",
         )
         moments = await _fetch_all(
             conn,
             "SELECT moment_id, pursuit_id, verdict, said_by, self_started, at "
-            "FROM public.orion_pursuit_moment ORDER BY at DESC LIMIT 300",
+            f"FROM public.orion_pursuit_moment ORDER BY at DESC LIMIT {_ROW_LIMITS['pursuit_moments']}",
         )
         curiosity = await _fetch_all(
             conn,
             "SELECT run_id, completed_at, n_tested, n_moved, n_formed "
-            "FROM public.curiosity_run_outcomes WHERE completed_at > %s ORDER BY completed_at DESC LIMIT 2000",
+            "FROM public.curiosity_run_outcomes WHERE completed_at > %s ORDER BY completed_at DESC "
+            f"LIMIT {_ROW_LIMITS['curiosity']}",
             (since,),
         )
         self_concepts = await _fetch_all(
             conn,
             "SELECT entry_id, created_at, concept_id, version, prior_entry_id, change_note, withdrawn_at, withdrawn_reason "
-            "FROM public.self_concept_history WHERE created_at > %s ORDER BY created_at DESC LIMIT 2000",
+            "FROM public.self_concept_history WHERE created_at > %s ORDER BY created_at DESC "
+            f"LIMIT {_ROW_LIMITS['self_concepts']}",
             (since,),
         )
     return {
@@ -310,6 +306,24 @@ def read_back_to(rows: Mapping[str, list[dict[str, Any]]]) -> dict[str, Optional
         times = [str(r[column]) for r in rows.get(surface, ()) if r.get(column)]
         out[surface] = min(times) if times else None
     return out
+
+
+def run_problems(rows: Mapping[str, list[Any]], bus_rows: Optional[list[Any]]) -> list[str]:
+    """Why a run must not be stored as ``ok``. Empty: every read was whole and there were acts to score.
+
+    Row limits are compared, not ``read_back_to``: a quiet surface also starts later than the window, and that is no fault.
+    Surface names only, never a count: Orion can read this on GET /health.
+    """
+    problems = []
+    if not bus_rows:
+        # Without the designed wiring, wired links look unwired.
+        problems.append("designed bus wiring not read" if bus_rows is None else "designed bus wiring is empty")
+    cut = [name for name, limit in _ROW_LIMITS.items() if len(rows.get(name, ())) >= limit]
+    if cut:
+        problems.append("row limit reached: " + ", ".join(cut))
+    if not rows.get("grammar_acts"):
+        problems.append("no act was read")  # about 8,800 in a normal window, so none means the read is broken
+    return problems
 
 
 def assemble_graph(
@@ -341,7 +355,7 @@ def assemble_graph(
 
 
 class EmergenceProjectorLoop:
-    """Periodic Swing 1 projector populating FalkorDB ``orion_emergence`` + Postgres receipts."""
+    """Periodic Swing 1 projector: scores the graph in memory and writes Postgres receipts."""
 
     def __init__(
         self,
@@ -362,7 +376,7 @@ class EmergenceProjectorLoop:
         now = self._now()
         run_id = f"emg_{now.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
         window_days = int(getattr(self.settings, "emergence_projector_window_days", 30))
-        graph_name = str(getattr(self.settings, "emergence_projector_graph", DEFAULT_EMERGENCE_GRAPH))
+        turn_window_days = min(window_days, TURN_WINDOW_DAYS)
         wiki_dir = str(getattr(self.settings, "emergence_projector_wiki_dir", "") or "")
         falkor_uri = str(getattr(self.settings, "falkordb_uri", "") or "").strip()
         bus_graph = str(getattr(self.settings, "falkordb_bus_graph", "orion_bus_synapse") or "orion_bus_synapse")
@@ -378,7 +392,7 @@ class EmergenceProjectorLoop:
             client: Any = None
             try:
                 since = now - timedelta(days=window_days)
-                rows = await load_surface_rows(conn, since=since)
+                rows = await load_surface_rows(conn, since=since, turns_since=now - timedelta(days=turn_window_days))
 
                 bus_rows: Optional[list[dict[str, Any]]] = None
                 if falkor_uri:
@@ -391,28 +405,15 @@ class EmergenceProjectorLoop:
                     bus_synapse_rows=bus_rows or [],
                     wiki_dir=wiki_dir,
                 )
-                # Without the designed wiring, wired links look unwired. Say so instead of storing an "ok" run.
-                status = "ok" if bus_rows else "partial"
-                problem = None if bus_rows else (
-                    "designed bus wiring not read" if bus_rows is None else "designed bus wiring is empty"
-                )
                 summary = await asyncio.to_thread(evaluate_all_invariants, graph)
-
-                falkor_res: Optional[EmergenceFalkorSyncResult] = None
-                if client is not None:
-                    falkor_res = await asyncio.to_thread(
-                        sync_emergence_graph_to_falkor,
-                        graph,
-                        client,
-                        graph_name=graph_name,
-                        prune_stale=True,
-                    )
+                problem = "; ".join(run_problems(rows, bus_rows)) or None
+                status = "partial" if problem else "ok"
 
                 elapsed = round(time.monotonic() - started, 3)
                 run_model = EmergenceProjectorRunV1(
                     run_id=run_id,
                     window_days=window_days,
-                    graph_name=graph_name,
+                    turn_window_days=turn_window_days,
                     node_count=summary.node_count,
                     edge_count=summary.edge_count,
                     designed_edge_count=summary.designed_edge_count,
@@ -421,9 +422,6 @@ class EmergenceProjectorLoop:
                     routine_zero_episodes=summary.routine_zero_episodes,
                     routine_zero_ratio=round(summary.routine_zero_ratio, 6),
                     sightings_by_invariant=dict(summary.sightings_by_invariant),
-                    falkor_nodes_written=falkor_res.nodes_written if falkor_res else 0,
-                    falkor_edges_written=falkor_res.edges_written if falkor_res else 0,
-                    falkor_pruned_stale=falkor_res.pruned_stale if falkor_res else False,
                     elapsed_sec=elapsed,
                     status=status,
                     error=problem,
@@ -460,7 +458,7 @@ class EmergenceProjectorLoop:
                         (
                             run_model.run_id,
                             run_model.window_days,
-                            run_model.graph_name,
+                            run_model.turn_window_days,
                             run_model.node_count,
                             run_model.edge_count,
                             run_model.designed_edge_count,
@@ -469,9 +467,6 @@ class EmergenceProjectorLoop:
                             run_model.routine_zero_episodes,
                             run_model.routine_zero_ratio,
                             json.dumps(run_model.sightings_by_invariant),
-                            run_model.falkor_nodes_written,
-                            run_model.falkor_edges_written,
-                            run_model.falkor_pruned_stale,
                             run_model.elapsed_sec,
                             run_model.status,
                             run_model.error,
@@ -506,24 +501,23 @@ class EmergenceProjectorLoop:
                     "run_id": run_id,
                     "status": status,
                     "error": problem,
-                    "graph_name": graph_name,
                     "nodes": summary.node_count,
                     "edges": summary.edge_count,
                     "routine_zero_ratio": round(summary.routine_zero_ratio, 4),
                     "sightings_upserted": upserted,
                     "sightings_by_invariant": dict(summary.sightings_by_invariant),
-                    "falkor_synced": falkor_res is not None,
                     "elapsed_sec": elapsed,
                 }
                 logger.info(
-                    "emergence_projector_done run=%s nodes=%d edges=%d zero_rest=%.3f sightings=%d falkor=%s elapsed=%.2fs",
+                    "emergence_projector_done run=%s nodes=%d edges=%d zero_rest=%.3f sightings=%d status=%s elapsed=%.2fs rows=%s",
                     run_id,
                     summary.node_count,
                     summary.edge_count,
                     summary.routine_zero_ratio,
                     upserted,
-                    falkor_res is not None,
+                    status,
                     elapsed,
+                    {name: len(got) for name, got in rows.items()},
                 )
                 return self.last
             finally:

@@ -60,7 +60,11 @@ class _FakeConn:
         fail_on_sighting: bool = False,
         long_url: bool = False,
         tuple_rows: bool = False,
+        no_acts: bool = False,
+        many_wants: int = 0,
     ) -> None:
+        self.no_acts = no_acts
+        self.many_wants = many_wants
         self.locked = locked
         self.fail_on_sighting = fail_on_sighting
         self.long_url = long_url
@@ -87,6 +91,12 @@ class _FakeConn:
             if self.fail_on_sighting:
                 raise RuntimeError("boom_sighting")
             return _FakeCursor([])
+        if "FROM public.grammar_acts a" in sql and not self.no_acts:
+            return _FakeCursor([{"act_id": "a1", "parent_act_id": None, "actor": "hub.chat_reply", "verb": "make",
+                                 "object_ref": "chat:c1", "correlation_id": "c1", "opened_at": "2026-12-28T02:00:00Z"}])
+        if "FROM public.orion_want_event" in sql and self.many_wants:
+            return _FakeCursor([{"want_id": f"w{i}", "action": "spoke", "words": "w", "stored_at": "2026-12-28T02:40:00Z"}
+                                for i in range(self.many_wants)])
         if "FROM public.orion_want_event" in sql:
             wid = ("want_" + "x" * 300) if self.long_url else "want_abc"
             row = {
@@ -213,8 +223,10 @@ async def test_projector_uses_real_settings_falkordb_uri_atomic_tx_and_truncates
     assert seen_uris == ["redis://localhost:6380"]
     assert res["status"] == "ok"
     run = next(params for sql, params, _ in conn.executed if "INSERT INTO public.emergence_projector_run" in sql)
-    assert '"pursuits": "2026-12-28T04:41:00Z"' in run[17] and '"turns": null' in run[17]
-    assert res["falkor_synced"] is True
+    assert '"pursuits": "2026-12-28T04:41:00Z"' in run[14] and '"turns": null' in run[14]
+    assert run[1:3] == (30, 2)
+    # Nothing is written to FalkorDB: anyone can read and change it (issue #5268), and nothing reads the graph yet.
+    assert {c[0] for c in falkor.commands} == {"GRAPH.RO_QUERY"}
     # Orion can read GET /health, and the counts are closed to them.
     health = loop.health()
     assert health["status"] == "ok" and health["run_id"] == res["run_id"]
@@ -232,6 +244,31 @@ async def test_projector_uses_real_settings_falkordb_uri_atomic_tx_and_truncates
     acts_sql = next(sql for sql, _, _ in conn.executed if "FROM public.grammar_acts a" in sql)
     assert "THEN NULL ELSE a.parent_act_id END" in acts_sql
     assert any("curiosity_replica_plan:" in sql for sql, _, _ in conn.executed)
+    # Turns are bounded by time, two days back, not by how many turns there were.
+    turns_sql, turns_params = next((sql, p) for sql, p, _ in conn.executed if "recent_ingress" in sql)
+    assert turns_params == (datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc), 600)
+    assert turns_sql.count("LIMIT") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conn_args, why", [
+    ({"no_acts": True}, "no act was read"),
+    ({"many_wants": 2_000}, "row limit reached: wants"),
+])
+async def test_an_empty_or_cut_short_run_is_partial_not_ok(conn_args: dict[str, Any], why: str) -> None:
+    conn = _FakeConn(**conn_args)
+    settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
+    loop = EmergenceProjectorLoop(settings=settings, pool=_FakePool(conn), falkor_client_factory=lambda uri: _FakeFalkor())
+    res = await loop.tick_once()
+    assert (res["status"], res["error"]) == ("partial", why)
+    (run,) = [params for sql, params, _ in conn.executed if "INSERT INTO public.emergence_projector_run" in sql]
+    assert run[12:14] == ("partial", why)
+
+
+def test_every_read_has_a_row_limit_that_is_checked() -> None:
+    from app.emergence_projector_loop import _ROW_LIMITS, _TIME_COLUMN
+
+    assert set(_ROW_LIMITS) == set(_TIME_COLUMN)
 
 
 @pytest.mark.asyncio

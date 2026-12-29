@@ -2,7 +2,7 @@
 -- Emergence graph backbone Swing 1 (docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md).
 --
 -- emergence_projector_run: one row per periodic projector run projecting Postgres + orion_bus_synapse
---   (+ optional scratch wiki) into FalkorDB graph ``orion_emergence``. Insert-only.
+--   (+ optional scratch wiki) into a graph in memory. Nothing is written to FalkorDB. Insert-only.
 -- emergence_sighting: structural invariant sightings with both the deterministic scaffolding account
 --   and the observed surplus. Content-addressed PK (``sighting_id``) so repeated 30-day passes upsert
 --   ``last_seen_at`` / ``run_id`` without duplicate spam.
@@ -15,7 +15,7 @@
 CREATE TABLE IF NOT EXISTS public.emergence_projector_run (
     run_id                   text PRIMARY KEY,
     window_days              integer NOT NULL,
-    graph_name               text NOT NULL,
+    turn_window_days         integer NOT NULL,
     node_count               integer NOT NULL,
     edge_count               integer NOT NULL,
     designed_edge_count      integer NOT NULL,
@@ -24,9 +24,6 @@ CREATE TABLE IF NOT EXISTS public.emergence_projector_run (
     routine_zero_episodes    integer NOT NULL,
     routine_zero_ratio       double precision NOT NULL,
     sightings_by_invariant   jsonb NOT NULL DEFAULT '{}'::jsonb,
-    falkor_nodes_written     integer NOT NULL DEFAULT 0,
-    falkor_edges_written     integer NOT NULL DEFAULT 0,
-    falkor_pruned_stale      boolean NOT NULL DEFAULT false,
     elapsed_sec              double precision NOT NULL DEFAULT 0.0,
     status                   text NOT NULL,
     error                    text,

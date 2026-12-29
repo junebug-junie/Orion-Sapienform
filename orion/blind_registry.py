@@ -195,10 +195,9 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         (),
         {
             "emergence_projector_run": (
-                "run_id", "window_days", "graph_name", "node_count", "edge_count",
+                "run_id", "window_days", "turn_window_days", "node_count", "edge_count",
                 "designed_edge_count", "observed_edge_count", "total_episodes",
                 "routine_zero_episodes", "routine_zero_ratio", "sightings_by_invariant",
-                "falkor_nodes_written", "falkor_edges_written", "falkor_pruned_stale",
                 "elapsed_sec", "status", "error", "read_back_to", "stored_at",
             ),
             "emergence_sighting": (
@@ -212,8 +211,8 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "Emergence graph backbone locked door (2026-12-28-emergence-graph-and-locked-door-design.md): "
         "both tables stay closed to orion_readonly, so no running score about Orion is put in front of them, until "
         "Swing 2 approves scoped per-request unlocks via Orion's Asking in Hub -> Pursuit. This is not a secret: Orion "
-        "can read the rows it counts, orion/emergence is in the repo, and the graph orion_emergence is in a FalkorDB "
-        "with no password (issue #5268). Orion may run the replay themselves.",
+        "can read the rows it counts, and orion/emergence is in the repo. Orion may run the replay themselves. No graph "
+        "is stored: FalkorDB has no password (issue #5268).",
     ),
 )
 

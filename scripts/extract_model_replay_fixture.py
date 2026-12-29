@@ -8,8 +8,10 @@ is only written outside any git checkout.
     PYTHONPATH=. .venv/bin/python scripts/extract_model_replay_fixture.py --out /somewhere/private/tasks.jsonl
     PYTHONPATH=. .venv/bin/python scripts/extract_model_replay_fixture.py --check
 
---check: build in memory and compare with the committed orion/evals/model_replay/fixtures/tasks.v1.jsonl; exit 1
-on drift. It names the tasks that differ and never prints their text.
+--check: build in memory and compare with the committed orion/evals/model_replay/fixtures/tasks.v2.jsonl; exit 1
+on drift. It names the tasks that differ and never prints their text. A task marked redacted uses
+brackets in places, so its text and origin are not compared with the fresh ones. Its text must match the hash in
+tasks.v2.replaced.json instead, and must not equal the fresh text.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.evals.model_replay import extract  # noqa: E402
-from orion.evals.model_replay.fixture import dump_tasks, load_tasks  # noqa: E402
+from orion.evals.model_replay.fixture import REPLACED_TEXT_PATH, dump_tasks, load_tasks, text_sha256  # noqa: E402
 
 PG_CONTAINER = "orion-athena-sql-db"
 
@@ -30,6 +32,29 @@ PG_CONTAINER = "orion-athena-sql-db"
 def in_git_checkout(path: Path) -> bool:
     """True inside any checkout or worktree (a worktree's .git is a file)."""
     return any((p / ".git").exists() for p in path.resolve().parents)
+
+
+def comparable(task, text_differs: frozenset[str]) -> dict:
+    """What a committed task and its fresh extract must agree on. ``text_differs`` = the committed "mixed" tasks."""
+    row = task.model_dump(mode="json")
+    if task.task_id in text_differs:
+        for field in ("user_message", "stance_prompt", "origin", "redacted"):
+            row.pop(field)
+    return row
+
+
+def replaced_text_problems(kept, fresh) -> list[str]:
+    """The "mixed" tasks are exempt from the text compare, so each is watched on its own."""
+    want = json.loads(REPLACED_TEXT_PATH.read_text(encoding="utf-8"))
+    mixed = {t.task_id: t for t in kept if t.origin == "mixed"}
+    live = {t.task_id: t for t in fresh}
+    out = [f"{k}: listed in {REPLACED_TEXT_PATH.name} or marked mixed, not both" for k in sorted(want.keys() ^ mixed.keys())]
+    for k, t in sorted(mixed.items()):
+        if k in want and text_sha256(t) != want[k]:
+            out.append(f"{k}: replaced text changed")
+        if k in live and (t.user_message == live[k].user_message or t.stance_prompt == live[k].stance_prompt):
+            out.append(f"{k}: marked mixed, but its text equals the fresh extract")
+    return out
 
 
 def ro_query(sql: str, container: str = PG_CONTAINER) -> list[dict]:
@@ -79,7 +104,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{len(tasks)} tasks: {extract.task_counts(tasks)}")
     if args.check:
         kept = load_tasks()
-        committed, fresh = {t.task_id: t for t in kept}, {t.task_id: t for t in tasks}
+        problems = replaced_text_problems(kept, tasks)
+        if problems:
+            print("DRIFT: " + "; ".join(problems))
+            return 1
+        mixed = frozenset(t.task_id for t in kept if t.origin == "mixed")
+        committed = {t.task_id: comparable(t, mixed) for t in kept}
+        fresh = {t.task_id: comparable(t, mixed) for t in tasks}
         if [t.task_id for t in kept] != [t.task_id for t in tasks]:
             print("DRIFT: the task ids or their order differ from a fresh extraction")
             return 1
@@ -87,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         if differ:
             print(f"DRIFT: {len(differ)} tasks differ from a fresh extraction: {', '.join(differ)}")
             return 1
-        print("fixture matches")
+        print(f"fixture matches ({len(mixed)} redacted tasks checked by hash)")
         return 0
     dump_tasks(tasks, args.out)
     print(f"wrote {args.out}")

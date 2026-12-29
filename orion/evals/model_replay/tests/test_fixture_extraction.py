@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
 
 from orion.evals.model_replay import extract
-from orion.evals.model_replay.fixture import FIXTURE_PATH, HARNESS_TOOLS, READING_TOOLS, load_tasks
+from orion.evals.model_replay.fixture import (
+    FIXTURE_PATH, HARNESS_TOOLS, READING_TOOLS, REPLACED_TEXT_PATH, load_tasks, text_sha256,
+)
 
 
 def _brief_row(run_id: str, line: str = "investigate", **brief):
@@ -113,18 +116,62 @@ def test_a_fresh_extract_is_never_written_inside_a_checkout(monkeypatch, tmp_pat
     assert len(load_tasks(tmp_path / "t.jsonl")) == 30
 
 
+def _as_extracted(task):
+    """A fresh extract of a mixed task: other text, and an origin the check does not compare."""
+    if task.origin != "mixed":
+        return task
+    return task.model_copy(update={"user_message": "live text", "stance_prompt": "live text", "origin": "operator",
+                                    "redacted": False})
+
+
+def test_check_watches_the_tasks_whose_text_was_replaced(monkeypatch, tmp_path, capsys):
+    import scripts.extract_model_replay_fixture as cli
+
+    kept = load_tasks(FIXTURE_PATH)
+    i = next(i for i, x in enumerate(kept) if x.origin == "mixed")
+
+    def check(committed, fresh):
+        monkeypatch.setattr(cli, "load_tasks", lambda: committed)
+        monkeypatch.setattr(cli, "build", lambda: fresh)
+        code = cli.main(["--check"])
+        return code, capsys.readouterr().out
+
+    live = [_as_extracted(x) for x in kept]
+    assert check(kept, live)[0] == 0
+    edited = [*kept]
+    edited[i] = kept[i].model_copy(update={"user_message": "an edit"})
+    code, out = check(edited, live)
+    assert code == 1 and "replaced text changed" in out and "an edit" not in out
+    code, out = check(kept, [*live[:i], kept[i], *live[i + 1:]])
+    assert code == 1 and "equals the fresh extract" in out
+    moved = [*kept]
+    moved[i] = kept[i].model_copy(update={"origin": "system"})
+    assert check(moved, live)[0] == 1
+    other = [*live]
+    other[i] = live[i].model_copy(update={"timeout_sec": 1.0})
+    assert check(kept, other)[0] == 1
+
+
+def test_every_replaced_text_matches_its_stored_hash():
+    want = json.loads(REPLACED_TEXT_PATH.read_text(encoding="utf-8"))
+    assert want == {x.task_id: text_sha256(x) for x in load_tasks(FIXTURE_PATH) if x.origin == "mixed"}
+
+
 def test_check_names_the_tasks_that_drift_and_never_their_text(monkeypatch, capsys):
     import scripts.extract_model_replay_fixture as cli
 
     tasks = load_tasks(FIXTURE_PATH)
-    monkeypatch.setattr(cli, "build", lambda: tasks)
+    tasks_live = [_as_extracted(x) for x in tasks]
+    monkeypatch.setattr(cli, "build", lambda: tasks_live)
     assert cli.main(["--check"]) == 0
-    fresh = [tasks[0].model_copy(update={"user_message": "PRIVATE LINE"}), *tasks[1:]]
+    at = next(i for i, x in enumerate(tasks) if x.origin == "system")
+    fresh = [*tasks_live]
+    fresh[at] = tasks[at].model_copy(update={"user_message": "PRIVATE LINE"})
     monkeypatch.setattr(cli, "build", lambda: fresh)
     assert cli.main(["--check"]) == 1
     out = capsys.readouterr().out
-    assert tasks[0].task_id in out and tasks[1].task_id not in out and "PRIVATE LINE" not in out
-    for other in (tasks[::-1], tasks[1:], [*tasks, tasks[0]]):
+    assert tasks[at].task_id in out and tasks[at + 1].task_id not in out and "PRIVATE LINE" not in out
+    for other in (tasks_live[::-1], tasks_live[1:], [*tasks_live, tasks_live[0]]):
         monkeypatch.setattr(cli, "build", lambda: other)
         assert cli.main(["--check"]) == 1
 
@@ -135,6 +182,48 @@ def test_a_bad_task_is_reported_without_its_text():
     with pytest.raises(ValueError) as err:
         ReplayTaskV1.model_validate({"task_id": "a", "user_message": ["PRIVATE LINE"]})
     assert "user_message" in str(err.value) and "PRIVATE LINE" not in str(err.value)
+
+
+def test_a_fresh_extract_says_which_tasks_need_brackets(rows):
+    cur, ss, rd = rows
+    cur["8998e10d39ff"] = _brief_row("8998e10d39ff", line="self_inquiry")
+    origin = {t.task_id: t.origin for t in extract.build_tasks(cur, ss, rd)}
+    assert origin["curiosity-dc425159dfcc"] == origin["stance-curiosity-dc425159dfcc"] == "operator"
+    assert origin["curiosity-8998e10d39ff"] == origin["stance-curiosity-8998e10d39ff"] == "system"
+    assert {o for k, o in origin.items() if "curiosity" not in k} == {"system"}
+
+
+def test_every_committed_task_says_where_its_words_come_from():
+    """No task is marked operator. A brief that uses brackets is mixed."""
+    tasks = {t.task_id: t for t in load_tasks(FIXTURE_PATH)}
+    assert {t.origin for t in tasks.values()} == {"mixed", "system"}
+    assert {k for k, t in tasks.items() if t.origin == "mixed"} == (
+        {k for k, t in tasks.items() if t.kind == "curiosity"}
+        | {"stance-curiosity-dc425159dfcc", "stance-curiosity-8998e10d39ff"})
+
+
+def test_a_task_without_an_origin_does_not_load(tmp_path):
+    row = json.loads(FIXTURE_PATH.read_text(encoding="utf-8").splitlines()[0])
+    row.pop("origin")
+    (tmp_path / "t.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="origin"):
+        load_tasks(tmp_path / "t.jsonl")
+
+
+def test_every_changed_task_says_it_is_redacted():
+    for t in load_tasks(FIXTURE_PATH):
+        assert t.redacted == (t.origin == "mixed"), t.task_id
+
+
+def test_a_removed_dream_link_is_gone_whole():
+    gone = 0
+    for t in load_tasks(FIXTURE_PATH):
+        lines = t.user_message.split("\n")
+        for a, b in zip(lines, lines[1:]):
+            assert a.startswith("  hypothesis dh-") == b.startswith("    why the dream linked them:"), t.task_id
+        if t.kind == "curiosity":
+            gone += sum(x.startswith("  [a dream link was removed") for x in lines)
+    assert gone == 5
 
 
 def test_a_stance_prompt_holds_its_own_brief_exactly():

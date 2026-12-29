@@ -1,0 +1,210 @@
+"""Orion fixes their own pull request: review with questions -> a fix turn -> Hub checks the head -> the thread is held
+again -> the next review. Driven by the live calls (``intake``, ``tick``), on the in-memory store and on the real SQL
+(see test_session_roundup_loop.py). The run rows have the shape of durable-runs' GET /runs/{id}: the text is under
+``harness_steps``, and there is no ``state`` key."""
+from __future__ import annotations
+
+import pytest
+
+from test_session_roundup_loop import BOTH, FakeDiffReader, answer, run, send_pr, srl, state
+from session_thread_fakes import FakeCommenter
+
+from orion.session_threads import core
+
+ORION = "orion-sapienform"
+OLD, NEW = "a" * 40, "b" * 40
+
+
+class Commenter(FakeCommenter):
+    """With the one GitHub read that says whose pull request it is. ``authors``: consumed one per read, the last one stays."""
+
+    def __init__(self, *authors, pr_state="open"):
+        super().__init__()
+        self.authors, self.pr_state_now = list(authors), pr_state
+
+    async def pr_meta(self, pr_number, **_kw):
+        author = self.authors.pop(0) if len(self.authors) > 1 else self.authors[0]
+        return (self.pr_state_now, author) if author else (None, None)
+
+
+def world(monkeypatch, mode, scenario, *authors, **kw):
+    commenter = Commenter(*(authors or (ORION,)))
+
+    async def go(w):
+        w.commenter, w.reader = commenter, FakeDiffReader(OLD, "diff")
+        w.loop = w.make_loop(commenter=commenter, diff_reader=w.reader, **kw)
+        await scenario(w)
+
+    run(mode, monkeypatch, go)
+
+
+async def review(w, tid, text="1. Is the claim true?"):
+    """The next bucket's round: started on one tick, answered, applied on the next."""
+    w.clock.to_next_hour()
+    started = await w.loop.tick()
+    w.durable.finish(started["started"], answer((tid, text)))
+    return await w.loop.tick()
+
+
+async def fix_of(w, tid):
+    """The record on Orion's newest review of the thread that has one."""
+    _, turns = await state(w, tid)
+    return next((t["meta"]["orion_pr_fix"] for t in reversed(turns) if (t["meta"] or {}).get("orion_pr_fix")), None)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_review_with_questions_starts_a_fix_and_its_end_is_checked_told_and_read_again(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        assert (await review(w, tid))["orion_pr_fixes"] == 1
+        [req] = w.durable.fix_submits
+        fix = await fix_of(w, tid)
+        assert (fix["state"], fix["run_id"], fix["head_before"]) == ("running", req.run_id, OLD)
+        assert req.brief.head_before == OLD and req.brief.branch == "feat/a" and "Is the claim true?" in req.brief.prompt
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["state"] == "running" and len(w.commenter.posts) == 1   # the review only
+
+        # A Hub restart in the middle: the new process finds the run from the stored record alone.
+        w.loop = w.make_loop(commenter=w.commenter, diff_reader=w.reader)
+        w.reader.head = NEW
+        w.durable.finish(req.run_id, "Fixed in abc1234. Thanks @claude for #6024.")
+        await w.loop.tick()
+        fix = await fix_of(w, tid)
+        assert (fix["state"], fix["status"], fix["head_after"], fix["pushed"]) == ("ended", "completed", NEW, True)
+        assert fix["comment_url"].endswith("issuecomment-2")
+        _, comment = w.commenter.posts[-1]
+        assert f"moved from `{OLD[:12]}` to `{NEW[:12]}`" in comment and "Fixed in abc1234" in comment
+        assert "@claude" not in comment and "#6024" not in comment
+        thread, turns = await state(w, tid)
+        assert thread["status"] == "held" and [t["body"] for t in turns if t["session_id"] == srl.PR_FIX_SESSION_ID] == [comment]
+        await w.loop.tick()
+        assert len(w.commenter.posts) == 2 and len(w.durable.fix_submits) == 1
+
+        # The next review is content: no other fix turn.
+        await review(w, tid, "NO QUESTIONS")
+        assert len(w.durable.fix_submits) == 1
+
+    world(monkeypatch, mode, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_confident_summary_with_no_commit_is_recorded_as_not_pushed(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        w.durable.finish(w.durable.fix_submits[0].run_id, "Fixed everything, all tests pass.")
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["pushed"] is False
+        assert "No commit was pushed" in w.commenter.posts[-1][1]
+
+    world(monkeypatch, mode, scenario)
+
+
+def test_a_head_nobody_could_read_is_unknown_not_pushed(monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        w.reader.head = None
+        w.durable.finish(w.durable.fix_submits[0].run_id, "Fixed.")
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["pushed"] is None and "cannot say whether a commit was pushed" in w.commenter.posts[-1][1]
+
+    world(monkeypatch, "fake", scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_fix_turns_stop_after_the_rounds_of_questions_even_when_each_one_fails(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        for n in range(1, core.MAX_QUESTION_ROUNDS_PER_THREAD + 1):
+            await review(w, tid, f"{n}. Still wrong?")
+            assert len(w.durable.fix_submits) == n
+            w.durable.runs[w.durable.fix_submits[-1].run_id] = {"status": "failed", "error": "HarnessTurnNotRun: no seat"}
+            await w.loop.tick()
+            fix = await fix_of(w, tid)
+            assert (fix["state"], fix["status"], fix["pushed"]) == ("ended", "failed", False)
+            assert "ended `failed`" in w.commenter.posts[-1][1] and "no seat" in w.commenter.posts[-1][1]
+            assert (await state(w, tid))[0]["status"] == "held"   # Orion reads that it failed, and may ask again
+        await review(w, tid, "1. Still wrong?")
+        assert len(w.durable.fix_submits) == core.MAX_QUESTION_ROUNDS_PER_THREAD
+        assert (await state(w, tid))[0]["status"] == core.STATUS_CLOSED
+
+    world(monkeypatch, mode, scenario)
+
+
+def test_a_cancelled_fix_turn_is_not_followed_by_another(monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        await w.durable.cancel(w.durable.fix_submits[0].run_id)
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["status"] == "cancelled" and (await state(w, tid))[0]["status"] == "asked"
+
+    world(monkeypatch, "fake", scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_github_silent_about_the_author_is_recorded_and_tried_again(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        fix = await fix_of(w, tid)
+        assert (fix["state"], fix["reason"], fix["tries"]) == ("due", "author_unread", 1) and w.durable.fix_submits == []
+        w.commenter.authors = [ORION]
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["state"] == "running" and len(w.durable.fix_submits) == 1
+
+    world(monkeypatch, mode, scenario, None)
+
+
+def test_a_fix_that_never_starts_ends_as_a_reason_not_as_silence(monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        for _ in range(srl.PR_FIX_START_TRIES + 2):
+            await w.loop.tick()
+        fix = await fix_of(w, tid)
+        assert (fix["state"], fix["reason"], fix["tries"]) == ("not_started", "author_unread", srl.PR_FIX_START_TRIES)
+
+    world(monkeypatch, "fake", scenario, None)
+
+
+def test_a_refused_submit_is_tried_again(monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        started = await w.loop.tick()
+        w.durable.finish(started["started"], answer((tid, "1. Why?")))
+        w.durable.refuse_with = 503
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["reason"] == "submit_refused:http_503"
+        w.durable.refuse_with = 0
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["state"] == "running"
+
+    world(monkeypatch, "fake", scenario)
+
+
+def test_a_run_marked_but_never_submitted_is_submitted_under_its_own_id(monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        run_id = w.durable.fix_submits[0].run_id
+        del w.durable.runs[run_id]
+        await w.loop.tick()
+        assert [q.run_id for q in w.durable.fix_submits] == [run_id, run_id]
+
+    world(monkeypatch, "fake", scenario)
+
+
+@pytest.mark.parametrize(("authors", "loop_kw", "reason"), [
+    (("junebug-junie",), {}, None),                                   # not Orion's: no fix turn and no record
+    ((ORION,), {"orion_pr_fix_enabled": False}, "switched_off"),
+])
+def test_no_fix_turn(monkeypatch, authors, loop_kw, reason):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        assert w.durable.fix_submits == [] and ((await fix_of(w, tid)) or {}).get("reason") == reason
+
+    world(monkeypatch, "fake", scenario, *authors, **loop_kw)

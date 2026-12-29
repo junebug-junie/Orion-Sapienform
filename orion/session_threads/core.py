@@ -631,6 +631,8 @@ ORION_OWN_PR_REVIEW_NOTE = (
     "[Hub] YOU AUTHORED THIS PULL REQUEST (orion-sapienform). Hold it to a higher bar and check that it "
     "conforms to the safe sandbox design principles (no broadened host reach, Docker access, container mounts, "
     "or Postgres privileges; every claim backed by code or runtime evidence; real tests for changed behavior). "
+    "An independent Claude review of the newest commit may be in the pull request's comments "
+    "(`gh pr view <number> --comments`): judge its findings too, and raise the ones you agree with. "
     "Claude keep-up does not touch your PRs: if you raise questions or defects here, Hub will chain a fresh "
     "fix turn for you in your sandbox so you can make the fixes yourself."
 )
@@ -665,6 +667,7 @@ def orion_pr_fix_prompt(*, thread: Mapping[str, Any], review_text: str, roundup_
         f"`gh pr checks {pr_number}`), including any independent Claude code review comments.\n"
         f"2. In `/mnt/orion-fcc/repo`, check out your branch (`git fetch origin {branch} && "
         f"git checkout -B {branch} origin/{branch}`). Merge `origin/main` if needed to resolve conflicts. "
+        "An earlier try of this turn may have pushed already: read the branch's newest commits first. "
         "Never commit to `main`, never force-push, never merge the PR, and never deploy.\n"
         "3. Fix every valid defect or overstated claim from your review and any independent Claude review. "
         "Keep the PR strictly conforming to the safe sandbox design principles (no edits to sandbox walls, "
@@ -680,12 +683,24 @@ def orion_pr_fix_prompt(*, thread: Mapping[str, Any], review_text: str, roundup_
     )
 
 
-def orion_pr_fix_comment_body(*, run_id: str, reply_text: str) -> str:
-    """PR comment body for a completed ``orion_pr_fix.orion_turn``. Breaks ``@mentions`` and ``#123``
-    refs so Orion's summary never triggers bots or pings users, and caps to ``PR_COMMENT_MAX_CHARS``."""
-    safe = _ISSUE_REF_RE.sub("#\u200b", _MENTION_RE.sub("@\u200b", str(reply_text or "").strip()))
+def orion_pr_fix_comment_body(*, run_id: str, reply_text: str, status: str = "completed", error: Optional[str] = None,
+                              head_before: Optional[str] = None, head_after: Optional[str] = None) -> str:
+    """What Hub says when an ``orion_pr_fix.orion_turn`` ends, on the thread and on the pull request: how it ended,
+    whether the pull request got a commit (Hub's own reading of its head, never the summary's word), and Orion's summary.
+    Breaks ``@mentions`` and ``#123`` refs so it never triggers bots or pings users; capped to ``PR_COMMENT_MAX_CHARS``."""
+    if not head_before or not head_after:
+        head = "Hub could not read the pull request's head before and after the turn, so it cannot say whether a commit was pushed."
+    elif head_before == head_after:
+        head = f"No commit was pushed: the pull request's head is still `{head_after[:12]}`."
+    else:
+        head = f"The pull request's head moved from `{head_before[:12]}` to `{head_after[:12]}`."
+    how = "finished" if status == "completed" else f"ended `{one_line(status, 40)}`"
+    safe = str(reply_text or "").strip()
+    if not safe:
+        safe = "The turn left no summary." + (f" Reason: {one_line(error, 200)}" if error else "")
+    safe = _ISSUE_REF_RE.sub("#\u200b", _MENTION_RE.sub("@\u200b", safe))
     safe, _ = cap_text(safe, PR_COMMENT_MAX_CHARS, what="fix summary")
-    return f"Orion self-fix turn (`{one_line(run_id, 80)}`) finished:\n\n{safe}"
+    return f"Orion self-fix turn (`{one_line(run_id, 80)}`) {how}. {head}\n\n{safe}"
 
 
 def time_left_note(work_minutes: int) -> str:

@@ -29,6 +29,8 @@ Contract: orion/schemas/harness_step_run.py.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any, TypedDict
 
 from app.admitted_graph import (
@@ -60,6 +62,8 @@ from orion.schemas.chat_turn_run import (
 from orion.schemas.harness_step_run import (
     HARNESS_ECHO_SMOKE_SESSION_ID, HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_ECHO_SMOKE_TAG, HarnessEchoSmokeBriefV1,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # ``last_error`` of a cut-short attempt starts with this (after the exception type).
@@ -172,6 +176,9 @@ class HarnessSmokeState(TypedDict, total=False):
     steps: dict[str, dict[str, Any]]    # step_key -> the step's result record (harness_step.py)
     harness_turn_meta: dict[str, Any]   # the last issued turn's identity (failed-run detail, cancel)
     cut_short_text: str | None          # retry_cut_short: what the cut attempts found, for the next prompt
+    produced: bool          # graded runs (orion_pr_fix): did the run make its thing? run_acts closes the act on this
+    produced_note: str
+    head_after: str | None  # orion_pr_fix: the pull request's head commit after the turn
     listener_in_flight_resends: int     # session_roundup: turns whose Hub vanished mid-reply, re-sent (#4127)
 
 
@@ -240,8 +247,30 @@ def orion_pr_fix_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     """orion_pr_fix.orion_turn's finish detail. Hub reads the full text from ``GET /runs/{run_id}``."""
     out = _finish_detail(state, line="orion_pr_fix", step_key=ORION_PR_FIX_STEP_KEY)
     brief = state.get("brief") or {}
-    out.update({k: brief.get(k) for k in ("run_id", "thread_id", "pr_number", "branch")})
+    out.update({k: brief.get(k) for k in ("run_id", "thread_id", "pr_number", "branch", "head_before")})
+    out.update({k: state.get(k) for k in ("head_after", "produced", "produced_note")})
     return out
+
+
+def pr_fix_grade(head_of: Any):
+    """The grade of a finished fix turn: 1 only when the pull request's head commit moved while it ran. The summary's
+    word is never enough (Orion, PR #6041 r1 Q2). ``head_of(pr_number)`` reads GitHub and may block or raise; a head
+    nobody could read grades 0, and the note says so. It proves that a commit landed, not who pushed it or that it is right."""
+    async def grade(state: dict[str, Any]) -> dict[str, Any]:
+        brief = state.get("brief") or {}
+        before, after = str(brief.get("head_before") or ""), ""
+        try:
+            after = str(await asyncio.to_thread(head_of, int(brief["pr_number"])) or "")
+        except Exception as exc:  # noqa: BLE001 -- the turn is done; an unread head only leaves the fix unproven
+            logger.warning("orion_pr_fix_head_unread run=%s err=%s", state.get("run_id"), type(exc).__name__)
+        if not before or not after:
+            note = "no proof of a fix: the pull request's head could not be read " + ("after" if before else "before") + " the turn"
+        elif before == after:
+            note = f"no commit pushed: the pull request's head is still {after[:12]}"
+        else:
+            note = f"the pull request's head moved {before[:12]} -> {after[:12]}"
+        return {"produced": bool(before and after and before != after), "produced_note": note, "head_after": after or None}
+    return grade
 
 
 def chat_turn_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
@@ -340,13 +369,13 @@ def build_session_roundup_graph(run_turn: RunTurn, admission: AdmissionDeps, che
                                            carry_prompt=roundup_continue_prompt, carry_drafts=True)
 
 
-def build_orion_pr_fix_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
+def build_orion_pr_fix_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any, *, head_of: Any):
     """orion_pr_fix.orion_turn: fresh single-PR turn where Orion fixes their own PR after review.
     Writable turn (git commit/push inside the safe sandbox), so in_flight_resends=0 and
     retry_cut_short=False: never blindly re-sent mid-flight."""
     return build_single_step_harness_graph(run_turn, admission, checkpointer, step_key=ORION_PR_FIX_STEP_KEY,
                                            brief_model=OrionPrFixBriefV1, step_args=_orion_pr_fix_step,
-                                           retry_cut_short=False, in_flight_resends=0)
+                                           retry_cut_short=False, in_flight_resends=0, grade=pr_fix_grade(head_of))
 
 
 def build_harness_smoke_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
@@ -378,7 +407,8 @@ def build_pursuit_turn_graph(run_turn: RunTurn, admission: AdmissionDeps, checkp
 def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any, *,
                                     step_key: str, brief_model: Any, step_args: Any, retry_cut_short: bool = False,
                                     in_flight_resends: int = 0, carry_prompt: Any = continue_prompt,
-                                    carry_drafts: bool = False, keep_cut_on_failure: bool = False):
+                                    carry_drafts: bool = False, keep_cut_on_failure: bool = False,
+                                    grade: Any = None):
     """One admitted run, one harness turn: the graph harness.echo_smoke and consult.orion_turn share.
     ``step_args(brief)`` gives the turn's prompt, source_tag, session_id and optional
     retrieval_query / require_lookup / workdir. ``retry_cut_short``: see the module docstring.
@@ -389,7 +419,8 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
     last attempt it is kept as the step's cut-short text, so it is carried on to the threads' next round.
     ``keep_cut_on_failure`` (chat): a run that would fail while holding a cut-short reply completes with that
     labelled text instead (attempts spent, take-back limit). The driver's own failure exits (deadline while
-    waiting, resume failures) skip the ``failed`` node: ``AdmissionRuntime._fail_run`` does the same there."""
+    waiting, resume failures) skip the ``failed`` node: ``AdmissionRuntime._fail_run`` does the same there.
+    ``grade(state)`` (orion_pr_fix): after the GPU is given back, what a finished run really made, as state fields."""
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
@@ -487,7 +518,8 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
 
     async def finish(state: HarnessSmokeState) -> dict:
         released = await admission.release(dict(state), "completed")
-        return {**released, "status": "completed"}
+        graded = await grade(dict(state)) if grade is not None else {}
+        return {**released, **graded, "status": "completed"}
 
     async def failed(state: HarnessSmokeState) -> dict:
         released = await admission.release(dict(state), "failed")

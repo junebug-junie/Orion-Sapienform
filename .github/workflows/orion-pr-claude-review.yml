@@ -9,12 +9,14 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+# A new push cancels the review of the older commit and starts one of the new commit (types: synchronize).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   claude-review:
     if: github.event.pull_request.user.login == 'orion-sapienform'
-    concurrency:
-      group: orion-pr-claude-review-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

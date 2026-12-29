@@ -143,6 +143,10 @@ WARMUP_ALLOWANCE_SEC = 360.0
 # How often the loop runs the nothing-is-lost recon (core.recon), and how far back it looks.
 RECON_INTERVAL_SEC = 3600.0
 RECON_LOOKBACK_HOURS = 14 * 24
+# A fix turn that could not start is tried again each tick (2 min), this many times in all; then the record says why not.
+PR_FIX_START_TRIES = 10
+# Who "sends" a fix turn's summary on its thread. No coding session has this id.
+PR_FIX_SESSION_ID = "orion-pr-fix"
 # A diff attachment's header names the commit it was taken at (pr_message.diff_attachment).
 _DIFF_HEAD_RE = re.compile(r"\bat head ([0-9a-f]{7,40})\b")
 
@@ -790,6 +794,25 @@ async def set_public_receipt(pool, turn_id: str, receipt: Dict[str, Any]) -> Non
         "WHERE turn_id = $1", turn_id, json.dumps(receipt))
 
 
+async def set_pr_fix(pool, turn_id: str, record: Dict[str, Any]) -> None:
+    """What became of the fix turn that follows this review (``meta.orion_pr_fix``): the newest record only."""
+    await pool.execute(
+        "UPDATE orion_session_turn SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{orion_pr_fix}', $2::jsonb) "
+        "WHERE turn_id = $1", turn_id, json.dumps(record))
+
+
+async def open_pr_fixes(pool) -> List[Dict[str, Any]]:
+    """Orion's review turns whose fix turn is running or still has to start, oldest first, with their thread."""
+    rows = await pool.fetch(
+        "SELECT t.turn_id, t.body, t.roundup_id, t.meta->'orion_pr_fix' AS fix, h.thread_id, h.title, h.branch, h.pr_number "
+        "FROM orion_session_turn t JOIN orion_session_thread h ON h.thread_id = t.thread_id "
+        "WHERE t.speaker = 'orion' AND t.meta->'orion_pr_fix'->>'state' IN ('due', 'running') ORDER BY t.seq")
+    out = [dict(r) for r in rows]
+    for row in out:
+        _json_field(row, "fix")
+    return out
+
+
 async def set_pr_comment_url(pool, turn_id: str, url: str) -> None:
     await pool.execute("UPDATE orion_session_turn SET pr_comment_url = $2 WHERE turn_id = $1", turn_id, url)
 
@@ -1077,11 +1100,6 @@ class GitHubCommenter:
         state, _ = await self.pr_meta(pr_number, timeout_sec=timeout_sec)
         return state
 
-    async def pr_author(self, pr_number: int, *, timeout_sec: float = 5.0) -> Optional[str]:
-        """GitHub login of the user who opened ``pr_number``, or None."""
-        _, author = await self.pr_meta(pr_number, timeout_sec=timeout_sec)
-        return author
-
     @staticmethod
     def state_of(status_code: int, pull: Dict[str, Any]) -> Optional[str]:
         """A pull request's state from GitHub's ``GET /pulls/<n>``; None when it is not readable."""
@@ -1158,8 +1176,6 @@ class SessionRoundupLoop:
         self.review_brief_enabled = bool(review_brief_enabled)
         # Fresh-session self-fix turns for Orion-authored PRs (orion_pr_fix.orion_turn).
         self.orion_pr_fix_enabled = bool(orion_pr_fix_enabled)
-        self._pr_fix_runs: Dict[str, Dict[str, Any]] = {}
-        self._pr_fix_rehydrated = False
         self.interval_sec = max(60.0, float(interval_sec))
         self.tick_sec = tick_sec
         self.orion_timeout_sec = orion_timeout_sec
@@ -1746,10 +1762,7 @@ class SessionRoundupLoop:
             logger.info("session_roundup_budget_restored budget=%s", self.prompt_max_chars)
             self.budget_chars, self._budget_cut_at = self.prompt_max_chars, None
         results: List[Dict[str, Any]] = []
-        if not self._pr_fix_rehydrated:
-            await self._rehydrate_orion_pr_fixes(pool)
-        if self._pr_fix_runs:
-            results.extend(await self._poll_orion_pr_fixes(pool))
+        results.extend(await self._advance_pr_fixes(pool))
         # Every round in flight advances on its own: one round's failure or slow run never blocks another.
         for roundup_id in await self._in_flight(pool):
             try:
@@ -1948,7 +1961,6 @@ class SessionRoundupLoop:
         and when Orion authored the PR themselves. Best effort."""
         meta_of = getattr(self._commenter, "pr_meta", None)
         state_of = getattr(self._commenter, "pr_state", None)
-        author_of = getattr(self._commenter, "pr_author", None)
         numbers = sorted({int(c[0]["pr_number"]) for c in cands if c[0].get("pr_number")})
         if not self.pr_comments or (meta_of is None and state_of is None) or not numbers:
             return cands
@@ -1965,20 +1977,11 @@ class SessionRoundupLoop:
         else:
             results = await asyncio.gather(*(state_of(n) for n in numbers), return_exceptions=True)
             states = {n: r for n, r in zip(numbers, results) if isinstance(r, str)}
-            if author_of is not None:
-                author_results = await asyncio.gather(*(author_of(n) for n in numbers), return_exceptions=True)
-                authors = {n: r for n, r in zip(numbers, author_results) if isinstance(r, str) and r.strip()}
         stamped = []
         for thread, new, earlier in cands:
             if thread.get("pr_number"):
                 n = int(thread["pr_number"])
-                turn_author = next(
-                    (str((t.get("meta") or {}).get("pr_author") or "").strip()
-                     for t in list(new) + list(earlier) if (t.get("meta") or {}).get("pr_author")),
-                    "",
-                )
-                thread = {**thread, "pr_state": states.get(n),
-                          "pr_author": thread.get("pr_author") or authors.get(n) or turn_author}
+                thread = {**thread, "pr_state": states.get(n), "pr_author": authors.get(n)}
                 if thread.get("pr_state") == "merged":
                     thread["first_review"] = False
             stamped.append((thread, new, earlier))
@@ -3015,193 +3018,180 @@ class SessionRoundupLoop:
                 continue
             if await self._comment(pool, by_id[answer.thread_id], turn, answer):
                 counts["pr_comments"] += 1
-            if (self.orion_pr_fix_enabled and core.is_orion_authored_pr(thread_now)
-                    and thread_now.get("branch") and thread_now.get("pr_state") not in core.PR_NOT_OPEN_STATES
-                    and not answer.no_questions and not answer.closing and not answer.unparsed and not findings):
-                fix_run_id = await self._submit_orion_pr_fix(
-                    pool, thread=thread_now, review_text=answer.text, roundup_id=roundup_id,
-                    review_turn_id=turn.get("turn_id"))
-                if fix_run_id:
+            if not answer.no_questions and not answer.closing and not answer.unparsed:
+                if await self._start_pr_fix(pool, thread=thread_now, turn_id=turn["turn_id"], review_text=answer.text,
+                                            roundup_id=roundup_id):
                     counts["orion_pr_fixes"] = counts.get("orion_pr_fixes", 0) + 1
         logger.info("session_roundup_applied roundup=%s %s", roundup_id, counts)
         self._round_heads.pop(roundup_id, None)
         return {"applied": roundup_id, **counts}
 
-    async def _rehydrate_orion_pr_fixes(self, pool) -> None:
-        """Reload any in-flight ``orion_pr_fix`` runs persisted in turn meta across a Hub restart."""
-        self._pr_fix_rehydrated = True
-        if not hasattr(pool, "fetch"):
-            return
-        try:
-            rows = await pool.fetch(
-                "SELECT turn_id, meta->'orion_pr_fix_pending' AS pending FROM orion_session_turn "
-                "WHERE speaker = 'orion' AND meta ? 'orion_pr_fix_pending' ORDER BY seq DESC LIMIT 50"
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("session_roundup_orion_pr_fix_rehydrate_failed err=%s", type(exc).__name__)
-            return
-        for row in rows:
-            pending = row["pending"]
-            if isinstance(pending, str):
-                try:
-                    pending = json.loads(pending)
-                except ValueError:
-                    continue
-            if isinstance(pending, dict) and pending.get("run_id"):
-                self._pr_fix_runs.setdefault(str(pending["run_id"]), {
-                    **pending, "review_turn_id": row["turn_id"],
-                })
+    # --- Orion fixes their own pull request (orion_pr_fix.orion_turn) ----------------------------------------
+    #
+    # The whole life of one fix turn is one record on Orion's review turn, ``meta.orion_pr_fix``, so a Hub restart loses
+    # nothing and Orion can read what became of it. ``state``: ``due`` (could not start, tried again next tick),
+    # ``running``, ``ended``, or ``not_started`` (with ``reason``). An ended one holds the pull request's head before
+    # and after: a pushed commit is what proves a fix, not the words of the summary (Orion, PR #6041 r1 Q2).
+    # At most core.MAX_QUESTION_ROUNDS_PER_THREAD fix turns a pull request (plus one per review Juniper asks for in
+    # chat): each needs a round of questions, and past the last round Orion's answer is a closing note.
 
-    async def _persist_pr_fix_pending(self, pool, turn_id: Optional[str], info: Dict[str, Any]) -> None:
-        if not turn_id or not hasattr(pool, "execute"):
-            return
-        try:
-            await pool.execute(
-                "UPDATE orion_session_turn SET meta = COALESCE(meta, '{}'::jsonb) || "
-                "jsonb_build_object('orion_pr_fix_pending', $2::jsonb) WHERE turn_id = $1",
-                turn_id, json.dumps(info),
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("session_roundup_orion_pr_fix_persist_failed turn=%s err=%s", turn_id, type(exc).__name__)
+    async def _keep_pr_fix(self, pool, turn_id: str, record: Dict[str, Any]) -> None:
+        await set_pr_fix(pool, turn_id, {**record, "at": self._clock().isoformat()})
+        logger.info("session_roundup_orion_pr_fix turn=%s state=%s reason=%s run=%s pushed=%s", turn_id,
+                    record.get("state"), record.get("reason"), record.get("run_id"), record.get("pushed"))
 
-    async def _clear_pr_fix_pending(self, pool, turn_id: Optional[str], run_id: str, status: str) -> None:
-        if not turn_id or not hasattr(pool, "execute"):
-            return
+    async def _start_pr_fix(self, pool, *, thread: Dict[str, Any], turn_id: str, review_text: str, roundup_id: str,
+                            tries: int = 0) -> Optional[str]:
+        """Start Orion's fix turn for a review with questions on Orion's own pull request, or record why it did not
+        start. Returns the run id once durable-runs has it. None with no record: the pull request is not Orion's.
+        Never raises: the review is stored already."""
         try:
-            await pool.execute(
-                "UPDATE orion_session_turn SET meta = (COALESCE(meta, '{}'::jsonb) - 'orion_pr_fix_pending') || "
-                "jsonb_build_object('orion_pr_fix_done', $2::jsonb) WHERE turn_id = $1",
-                turn_id, json.dumps({"run_id": run_id, "status": status}),
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("session_roundup_orion_pr_fix_clear_failed turn=%s err=%s", turn_id, type(exc).__name__)
+            return await self._start_pr_fix_or_say_why(pool, thread=thread, turn_id=turn_id, review_text=review_text,
+                                                       roundup_id=roundup_id, tries=tries)
+        except Exception as exc:  # noqa: BLE001 -- a store failure: a record written before it is polled next tick
+            logger.warning("session_roundup_orion_pr_fix_start_failed turn=%s err=%s", turn_id, type(exc).__name__)
+            return None
 
-    async def _submit_orion_pr_fix(self, pool, *, thread: Dict[str, Any], review_text: str,
-                                   roundup_id: str, review_turn_id: Optional[str] = None) -> Optional[str]:
-        """Chain a fresh single-PR governor turn so Orion fixes their own PR without review context rot."""
+    async def _start_pr_fix_or_say_why(self, pool, *, thread, turn_id, review_text, roundup_id, tries) -> Optional[str]:
+        from orion.schemas.orion_pr_fix_run import orion_pr_fix_run_id
+
+        pr_meta = getattr(self._commenter, "pr_meta", None)
+        if not thread.get("pr_number") or pr_meta is None:
+            return None
+        pr_number = int(thread["pr_number"])
+
+        async def not_started(reason: str, *, again: bool = False) -> None:
+            state = "due" if again and tries + 1 < PR_FIX_START_TRIES else "not_started"
+            await self._keep_pr_fix(pool, turn_id, {"state": state, "reason": reason, "tries": tries + 1,
+                                                    "roundup_id": roundup_id})
+
+        if not thread.get("pr_author"):   # GitHub did not answer when the round was read: ask once more
+            state, author = await pr_meta(pr_number)
+            thread = {**thread, "pr_state": state, "pr_author": author}
+        if not thread.get("pr_author"):
+            # Nobody else picks up a pull request of Orion's, so "cannot tell whose it is" is written down, never dropped.
+            return await not_started("author_unread", again=self.orion_pr_fix_enabled)
+        if not core.is_orion_authored_pr(thread):
+            return await not_started("not_orions_pull_request") if tries else None
+        if not self.orion_pr_fix_enabled:
+            return await not_started("switched_off")
+        if thread.get("pr_state") in core.PR_NOT_OPEN_STATES:
+            return await not_started(f"pull_request_{thread['pr_state']}")
+        if not str(thread.get("branch") or "").strip():
+            return await not_started("no_branch")
+        run_id = orion_pr_fix_run_id(pr_number, roundup_id)
+        for other in await open_pr_fixes(pool):   # never two writers on one branch
+            fix = other["fix"]
+            if other["pr_number"] == pr_number and fix.get("state") == "running" and fix.get("run_id") != run_id:
+                return await not_started("another_fix_running")
+        record = {"state": "running", "run_id": run_id, "roundup_id": roundup_id, "tries": tries + 1,
+                  "started_at": self._clock().isoformat(), "head_before": await self._head_now(pr_number) or None}
+        # Marked BEFORE the submit, like a round: a restart in between finds the id and submits that same id again.
+        await self._keep_pr_fix(pool, turn_id, record)
+        try:
+            code, _ = await self._durable.submit(self._pr_fix_request(
+                run_id, thread=thread, review_text=review_text, roundup_id=roundup_id, head_before=record["head_before"]))
+        except Exception as exc:  # noqa: BLE001 -- unreachable, or a brief that does not validate
+            return await not_started(f"submit_failed:{type(exc).__name__}", again=True)
+        if code not in (200, 201, 202, 409):
+            return await not_started(f"submit_refused:http_{code}", again=code >= 500 or code in (408, 429))
+        return run_id
+
+    def _pr_fix_request(self, run_id: str, *, thread: Dict[str, Any], review_text: str, roundup_id: str,
+                        head_before: Optional[str]) -> Dict[str, Any]:
         from orion.schemas.durable_run import DurableRunRequestV1
         from orion.schemas.orion_pr_fix_run import (
-            ORION_PR_FIX_WORKFLOW, OrionPrFixBriefV1, orion_pr_fix_run_id, orion_pr_fix_session_id,
+            ORION_PR_FIX_WORKFLOW, OrionPrFixBriefV1, orion_pr_fix_session_id,
         )
         from orion.schemas.resource_admission import ResourceRequirementV1
 
         pr_number = int(thread["pr_number"])
-        thread_id = str(thread["thread_id"])
-        run_id = orion_pr_fix_run_id(pr_number, roundup_id)
-        if run_id in self._pr_fix_runs:
-            return run_id
-        # Never run two writable fix turns concurrently on the same PR / branch.
-        if any(info.get("pr_number") == pr_number or info.get("thread_id") == thread_id
-               for info in self._pr_fix_runs.values()):
-            logger.info("session_roundup_orion_pr_fix_already_in_flight pr=%s thread=%s", pr_number, thread_id)
-            return None
-        branch = str(thread.get("branch") or "").strip()
-        title = core.one_line(thread.get("title"), 120)
-        prompt = core.orion_pr_fix_prompt(
-            thread=thread, review_text=review_text, roundup_id=roundup_id, work_minutes=self.work_minutes())
-        try:
-            request = DurableRunRequestV1(
-                run_id=run_id,
-                workflow=ORION_PR_FIX_WORKFLOW,
-                correlation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"orion:orion_pr_fix:{run_id}")),
-                brief=OrionPrFixBriefV1(
-                    pr_fix=ORION_PR_FIX_WORKFLOW,
-                    run_id=run_id,
-                    thread_id=thread_id,
-                    pr_number=pr_number,
-                    branch=branch,
-                    prompt=prompt,
-                    session_id=orion_pr_fix_session_id(run_id),
-                    retrieval_query=f"PR #{pr_number} {title}"[:1000] or None,
-                    timeout_sec=self.orion_timeout_sec,
-                ),
-                admission=ResourceRequirementV1(
-                    preferred_lane="agent",
-                    resource="llm.route.agent",
-                    priority="system",
-                    deadline_at=self._clock() + timedelta(seconds=self.run_deadline_sec),
-                ),
-            )
-            code, _ = await self._durable.submit(request.model_dump(mode="json"))
-        except Exception as exc:  # noqa: BLE001 -- review already landed; fix chain is best-effort
-            logger.warning("session_roundup_orion_pr_fix_submit_failed pr=%s run=%s err=%s",
-                           pr_number, run_id, type(exc).__name__)
-            return None
-        if code not in (200, 201, 202, 409):
-            logger.warning("session_roundup_orion_pr_fix_submit_rejected pr=%s run=%s http=%s",
-                           pr_number, run_id, code)
-            return None
-        info = {
-            "run_id": run_id,
-            "thread_id": thread_id,
-            "pr_number": pr_number,
-            "branch": branch,
-            "title": title,
-            "roundup_id": roundup_id,
-            "review_turn_id": review_turn_id,
-        }
-        self._pr_fix_runs[run_id] = info
-        await self._persist_pr_fix_pending(pool, review_turn_id, info)
-        logger.info("session_roundup_orion_pr_fix_submitted pr=%s thread=%s run=%s",
-                    pr_number, thread_id, run_id)
-        return run_id
+        return DurableRunRequestV1(
+            run_id=run_id,
+            workflow=ORION_PR_FIX_WORKFLOW,
+            correlation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"orion:orion_pr_fix:{run_id}")),
+            brief=OrionPrFixBriefV1(
+                pr_fix=ORION_PR_FIX_WORKFLOW, run_id=run_id, thread_id=str(thread["thread_id"]), pr_number=pr_number,
+                branch=str(thread["branch"]).strip(), head_before=head_before,
+                prompt=core.orion_pr_fix_prompt(thread=thread, review_text=review_text, roundup_id=roundup_id,
+                                                work_minutes=self.work_minutes()),
+                session_id=orion_pr_fix_session_id(run_id),
+                retrieval_query=f"PR #{pr_number} {core.one_line(thread.get('title'), 120)}",
+                timeout_sec=self.orion_timeout_sec),
+            admission=ResourceRequirementV1(
+                preferred_lane="agent", resource="llm.route.agent", priority="system",
+                deadline_at=self._clock() + timedelta(seconds=self.run_deadline_sec)),
+        ).model_dump(mode="json")
 
-    async def _poll_orion_pr_fixes(self, pool) -> List[Dict[str, Any]]:
-        """Advance chained ``orion_pr_fix.orion_turn`` runs; completed fixes reply to the thread for re-review."""
+    async def _advance_pr_fixes(self, pool) -> List[Dict[str, Any]]:
+        """Try the fix turns that could not start again, and read the running ones. One failure never blocks another."""
+        try:
+            rows = await open_pr_fixes(pool)
+        except Exception as exc:  # noqa: BLE001 -- the round-up itself still runs
+            logger.warning("session_roundup_orion_pr_fix_read_failed err=%s", type(exc).__name__)
+            return []
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            try:
+                if row["fix"].get("state") == "due":
+                    started = await self._restart_pr_fix(pool, row)
+                    out.append({"orion_pr_fix": started or row["turn_id"], "status": "started" if started else "not_started"})
+                else:
+                    out.append(await self._poll_pr_fix(pool, row))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("session_roundup_orion_pr_fix_step_failed turn=%s err=%s", row["turn_id"], type(exc).__name__)
+                out.append({"orion_pr_fix": row["turn_id"], "status": f"error:{type(exc).__name__}"})
+        return out
+
+    async def _restart_pr_fix(self, pool, row: Dict[str, Any]) -> Optional[str]:
+        # No pr_author: GitHub is asked again, so a pull request merged in the meantime gets no fix turn.
+        return await self._start_pr_fix(pool, thread={k: row[k] for k in ("thread_id", "title", "branch", "pr_number")},
+                                        turn_id=row["turn_id"], review_text=row["body"], roundup_id=row["roundup_id"],
+                                        tries=int(row["fix"].get("tries") or 0))
+
+    async def _poll_pr_fix(self, pool, row: Dict[str, Any]) -> Dict[str, Any]:
+        """Read one running fix turn. At its end: Hub compares the pull request's head with the one before the turn, the
+        summary (or the failure) goes on the thread, which holds it for Orion's next review, and on the pull request."""
         from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_STEP_KEY
 
-        out: List[Dict[str, Any]] = []
-        for run_id, info in list(self._pr_fix_runs.items()):
+        fix, run_id, pr_number = row["fix"], str(row["fix"]["run_id"]), int(row["pr_number"])
+        try:
+            run = await self._durable.get_run(run_id)
+        except Exception as exc:  # noqa: BLE001 -- unreachable: ask again next tick
+            return {"orion_pr_fix": run_id, "waiting": type(exc).__name__}
+        if run is None:   # marked but never submitted (a restart in between): the same id again
+            started = await self._restart_pr_fix(pool, row)
+            return {"orion_pr_fix": run_id, "status": "resubmitted" if started else "not_started"}
+        status = str(run.get("status") or "")
+        if status not in _FINAL_RUN_STATUSES:
+            age = (self._clock() - datetime.fromisoformat(fix["started_at"])).total_seconds()
+            if age <= self.run_deadline_sec + OVERDUE_GRACE_SEC or not await self._cancel_run(run_id):
+                return {"orion_pr_fix": run_id, "status": status or "running"}
+            status = "overdue"   # durable-runs ends a run at its deadline; this one it did not
+        # GET /runs/{id} gives a harness run's text under harness_steps (admission_runtime.status), as for a round.
+        step = (run.get("harness_steps") or {}).get(ORION_PR_FIX_STEP_KEY) or {}
+        text = str(step.get("text") or "").strip() if status == "completed" else ""
+        before, after = fix.get("head_before"), await self._head_now(pr_number) or None
+        pushed = before != after if before and after else None
+        error = None if status == "completed" else core.one_line(run.get("error") or status, 200)
+        body = core.orion_pr_fix_comment_body(run_id=run_id, reply_text=text, status=status, error=error,
+                                              head_before=before, head_after=after)
+        ended = {**fix, "state": "ended", "status": status, "error": error, "summary": bool(text),
+                 "head_after": after, "pushed": pushed, "turn_correlation_id": step.get("turn_correlation_id")}
+        if status != "cancelled":   # someone stopped it on purpose: held again, it would start the next fix turn
             try:
-                run = await self._durable.get_run(run_id)
-            except Exception as exc:  # noqa: BLE001
-                out.append({"orion_pr_fix": run_id, "waiting": type(exc).__name__})
-                continue
-            if not isinstance(run, dict):
-                continue
-            status = str(run.get("status") or "")
-            if status not in _FINAL_RUN_STATUSES:
-                out.append({"orion_pr_fix": run_id, "status": status or "running"})
-                continue
-            self._pr_fix_runs.pop(run_id, None)
-            await self._clear_pr_fix_pending(pool, info.get("review_turn_id"), run_id, status)
-            if status != "completed":
-                logger.warning("session_roundup_orion_pr_fix_ended run=%s pr=%s status=%s",
-                               run_id, info["pr_number"], status)
-                out.append({"orion_pr_fix": run_id, "status": status})
-                continue
-            state = run.get("state") or {}
-            step = (state.get("step_outputs") or {}).get(ORION_PR_FIX_STEP_KEY) or {}
-            reply_text = str(step.get("text") or "").strip()
-            if not reply_text:
-                logger.warning("session_roundup_orion_pr_fix_empty run=%s pr=%s", run_id, info["pr_number"])
-                out.append({"orion_pr_fix": run_id, "status": "completed_empty"})
-                continue
-            summary = core.orion_pr_fix_comment_body(run_id=run_id, reply_text=reply_text)
-            try:
-                await self.intake(
-                    thread_id=info["thread_id"],
-                    session_id="orion-pr-fix",
-                    session_name="Orion PR self-fix turn",
-                    branch=info["branch"],
-                    pr_number=info["pr_number"],
-                    title=info["title"],
-                    body=summary,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("session_roundup_orion_pr_fix_intake_failed run=%s pr=%s err=%s",
-                               run_id, info["pr_number"], type(exc).__name__)
-            if self.pr_comments and self._commenter is not None:
-                try:
-                    receipt: Dict[str, Any] = {}
-                    await self._commenter.post(int(info["pr_number"]), summary, branch=info["branch"], receipt=receipt)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("session_roundup_orion_pr_fix_comment_failed run=%s pr=%s err=%s",
-                                   run_id, info["pr_number"], type(exc).__name__)
-            logger.info("session_roundup_orion_pr_fix_applied run=%s pr=%s thread=%s",
-                        run_id, info["pr_number"], info["thread_id"])
-            out.append({"orion_pr_fix": run_id, "status": "applied"})
-        return out
+                await self.intake(thread_id=row["thread_id"], session_id=PR_FIX_SESSION_ID,
+                                  session_name="Orion PR self-fix turn", branch=row["branch"], pr_number=pr_number,
+                                  title=row["title"], body=body)
+            except IntakeRefused as exc:   # a cap: the comment below still says how it ended
+                ended["not_held_again"] = str(exc)[:200]
+        await self._keep_pr_fix(pool, row["turn_id"], ended)   # before the comment, so it is never posted twice
+        if self.pr_comments and self._commenter is not None:
+            receipt: Dict[str, Any] = {}
+            url = await self._commenter.post(pr_number, body, branch=row["branch"], receipt=receipt)
+            receipt.pop("posted_text", None)
+            await self._keep_pr_fix(pool, row["turn_id"], {**ended, "comment_url": url, "comment_receipt": receipt or None})
+        return {"orion_pr_fix": run_id, "status": status, "pushed": pushed}
 
     async def _keep_receipt(self, pool, turn: Dict[str, Any], receipt: Dict[str, Any]) -> None:
         """Never fails the caller: what was posted, and its URL, must not be lost to a missing receipt. An empty

@@ -183,9 +183,10 @@ FAMILIES: dict[str, RunActFamily] = {
         "bound is the 27000s run deadline plus margin, not yet re-measured"),
     "orion_pr_fix": RunActFamily(
         "orion_pr_fix", "durable.orion_pr_fix", "make", 14400.0,
-        "artifact_produced (the durable run ends completed: Orion's fresh-session fix turn on an Orion-authored "
-        "PR finished and returned its summary for Hub) by 14400s after its first GPU pool grant. ESTIMATE, not "
-        "measured (no completed runs yet, 2026-12-29)"),
+        "artifact_produced (the durable run ends completed AND the pull request's head commit moved while the turn ran: a "
+        "summary with no pushed commit grades 0) by 14400s after its first GPU pool grant, or by the run's own admission "
+        "deadline + 600s when that is later. ESTIMATE, not measured (no completed runs yet, 2026-12-29)",
+        graded_by_run=True),
     # The day dream (2026-11-18, orion/schemas/dream_day.py): one sleep a night that reads the whole closed day. It
     # is a dream, so it bids and is graded as the EXISTING family dream.cycle (the spec: no new family), with its
     # own act per run (key = run_id; the sleep cycle's acts key on cycle_id). Graded by the run (pillar 5): 1 only

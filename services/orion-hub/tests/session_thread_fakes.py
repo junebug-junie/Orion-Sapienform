@@ -16,7 +16,7 @@ from scripts import session_roundup_loop as srl
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
                    "requeue_judgment_missing", "accept_salvaged_review",
-                   "set_pr_comment_url", "set_post_merge_issue_url", "set_public_receipt", "pending_for", "mark_delivered", "add_hub_line",
+                   "set_pr_comment_url", "set_post_merge_issue_url", "set_public_receipt", "set_pr_fix", "open_pr_fixes", "pending_for", "mark_delivered", "add_hub_line",
                    "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief",
                    "load_prior_review_reason", "fail_pending_review_brief")
 
@@ -262,6 +262,14 @@ class FakeStore:
     async def set_public_receipt(self, pool, turn_id, receipt):
         next(u for u in self.turns if u["turn_id"] == turn_id)["meta"]["public_receipt"] = dict(receipt)
 
+    async def set_pr_fix(self, pool, turn_id, record):
+        next(u for u in self.turns if u["turn_id"] == turn_id)["meta"]["orion_pr_fix"] = copy.deepcopy(record)
+
+    async def open_pr_fixes(self, pool):
+        return [dict(turn_id=u["turn_id"], body=u["body"], roundup_id=u["roundup_id"], fix=copy.deepcopy(u["meta"]["orion_pr_fix"]),
+                     **{k: self.threads[u["thread_id"]].get(k) for k in ("thread_id", "title", "branch", "pr_number")})
+                for u in self.turns if u["speaker"] == "orion" and (u["meta"].get("orion_pr_fix") or {}).get("state") in ("due", "running")]
+
     async def set_pr_comment_url(self, pool, turn_id, url):
         next(u for u in self.turns if u["turn_id"] == turn_id)["pr_comment_url"] = url
 
@@ -402,6 +410,7 @@ class FakeDurable:
         self.previews: Dict[int, Any] = {}
         self.preview_exc: Optional[BaseException] = None
         self.brief_submits: List[Dict[str, Any]] = []
+        self.fix_submits: List[Any] = []   # orion_pr_fix.orion_turn requests, as durable-runs validates them
 
     async def body_map_preview(self, pr_number: int):
         self.preview_calls.append(int(pr_number))
@@ -427,6 +436,12 @@ class FakeDurable:
             self.brief_submits.append(req.model_dump(mode="json"))
             if self.refuse_with:
                 return self.refuse_with, "refused"
+            return 202, "{}"
+        if req.workflow == "orion_pr_fix.orion_turn":
+            self.fix_submits.append(req)
+            if self.refuse_with:
+                return self.refuse_with, "refused"
+            self.runs.setdefault(req.run_id, {"status": "running"})
             return 202, "{}"
         assert req.workflow == "session_roundup.orion_turn" and req.admission is not None
         self.submits.append(dict(run_id=req.run_id, prompt=req.brief.prompt, thread_ids=list(req.brief.thread_ids),

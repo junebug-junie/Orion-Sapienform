@@ -394,7 +394,8 @@ class AdmissionRuntime:
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
             # Orion self-fix turn: fresh single-PR turn for an Orion-authored PR (orion/schemas/orion_pr_fix_run.py).
             ORION_PR_FIX_WORKFLOW: build_orion_pr_fix_graph(
-                lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
+                lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
+                head_of=self._pr_head),
             # Durable chat turns: Juniper's Hub chat turns (orion/schemas/chat_turn_run.py).
             CHAT_ORION_TURN_WORKFLOW: build_chat_turn_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
@@ -527,6 +528,13 @@ class AdmissionRuntime:
             return ckpt_id, "checkpoint"
         return (f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}:{self._runtime_boot_id()}",
                 "next+attempt+boot")
+
+    def _pr_head(self, number: int) -> str | None:
+        """A pull request's head commit now, from GitHub (public, no login). Blocking; raises when GitHub does not answer."""
+        from app.pr_field_note_poll import GitHubPublic
+
+        repo = getattr(self.settings, "field_note_github_repo", "junebug-junie/Orion-Sapienform")
+        return (GitHubPublic(repo).pull(number).get("head") or {}).get("sha")
 
     def _carry_grace_sec(self) -> float:
         return float(getattr(self.settings, "dream_carry_finish_grace_sec", DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC))

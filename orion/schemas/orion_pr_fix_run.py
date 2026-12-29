@@ -53,3 +53,6 @@ class OrionPrFixBriefV1(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
     retrieval_query: Optional[str] = Field(default=None, max_length=1000)
     timeout_sec: float = Field(ge=60.0, le=7200.0)
+    # The pull request's head commit when Hub submitted the run. The run is graded by whether the head moved. None: Hub
+    # could not read it, and no fix can be proven.
+    head_before: Optional[str] = Field(default=None, max_length=64)

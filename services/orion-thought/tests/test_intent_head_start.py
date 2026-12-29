@@ -1,4 +1,4 @@
-"""Intent starts from what Orion already holds (Understanding Step 2, INTENT_HEAD_START_ENABLED). On by default."""
+"""Intent starts from what Orion already holds (Understanding Step 2, INTENT_HEAD_START_ENABLED). Ships OFF."""
 from __future__ import annotations
 
 import asyncio
@@ -99,9 +99,9 @@ class Turn:
         return rec
 
 
-def test_it_ships_on():
-    assert ThoughtSettings.model_fields["intent_head_start_enabled"].default is True
-    assert "INTENT_HEAD_START_ENABLED=true" in (REPO / "services/orion-thought/.env_example").read_text()
+def test_it_ships_off():
+    assert ThoughtSettings.model_fields["intent_head_start_enabled"].default is False
+    assert "INTENT_HEAD_START_ENABLED=false" in (REPO / "services/orion-thought/.env_example").read_text()
 
 
 @pytest.mark.asyncio

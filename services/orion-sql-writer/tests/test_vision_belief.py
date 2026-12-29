@@ -118,15 +118,18 @@ def test_a_guess_teaches_only_what_agrees_with_her_own_pictures_in_any_order():
     # Like the good guess (0.92), not like her own pictures (0.4): one guess never vouches for another.
     chain = vb.Face("chain", T0, vb.unit(0.5 * who(1) + np.sqrt(0.75) * who(100 + 40 + 9)), 90.0, 0.99)
     assert like.vec @ chain.vec > 0.9 and named[0].vec @ chain.vec < 0.45
+    # Like one picture of hers (0.81) and none of the others (0.24): one is enough.
+    one = vb.Face("one", T0, vb.unit(0.3 * who(1) + np.sqrt(0.91) * who(100 + 40 + 0)), 90.0, 0.99)
+    assert named[0].vec @ one.vec > 0.8 and named[1].vec @ one.vec < 0.25
     # The same picture as a guess and as her yes in a sitting: her yes counts, whichever row comes first.
-    both = look(2, 5, crop="both")
-    rows = album_rows(*[(f, False) for f in named], (like, True), (other, True), (chain, True), (both, True), (both, False),
+    both = look(4, 5, crop="both")
+    rows = album_rows(*[(f, False) for f in named], (like, True), (other, True), (chain, True), (one, True), (both, True), (both, False),
                       (look(3, 1, crop="lone"), True, "p3"))
     seen = set()
     for seed in range(20):
         random.Random(seed).shuffle(rows)
         al = vb.build_album(rows, {}, frozenset())
-        assert {p: {f.crop_id for f in pics} for p, pics in al.faces.items()} == {"p1": {"said0", "said1", "said2", "like", "both"}}
+        assert {p: {f.crop_id for f in pics} for p, pics in al.faces.items()} == {"p1": {"said0", "said1", "said2", "like", "one", "both"}}
         assert al.left_out == {"p1": 2, "p3": 1}, "nobody ever said who p3 is by a picture of their own"
         seen.add((vb.album_version(al, {}), str(vb.score_people([look(1, 30)], al))))
     assert len(seen) == 1
@@ -300,7 +303,7 @@ def test_a_picture_that_joined_after_she_named_the_group_is_a_guess(conn):
                       "VALUES ('vb-g', 'walkway', 'person', '{1,0}', 1, :t, :t, 'p1', :t)"), {"t": T0})
     before = [look(1, k, crop=f"before{k}", at=T0 - timedelta(minutes=k + 1)) for k in range(3)]
     after = [look(1, 9, crop="after-same", at=T0 + timedelta(minutes=1)), look(2, 9, crop="after-other", at=T0 + timedelta(minutes=2))]
-    checked = look(2, 8, crop="after-said", at=T0 + timedelta(minutes=3))
+    checked = look(4, 8, crop="after-said", at=T0 + timedelta(minutes=3))
     for f in [*before, *after, checked]:
         conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, added_at) "
                           "VALUES (:c, 'p1', :c, 1, 'cluster_label', now())"), {"c": crop(conn, f)})

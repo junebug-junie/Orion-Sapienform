@@ -235,7 +235,9 @@ def build_album(rows: Sequence[Sequence[Any]], kept: Mapping[str, str], not_peop
             album.refused.setdefault(person, []).append(f)
     for person, pics in guesses.items():
         seed = album.faces.get(person, [])
-        agree = [f for f in pics if seed and _top(f.vec, seed, TOP_K) >= SAME_FACE_AT]
+        # One picture of hers is enough: most of them are from another camera. Live 2026-12-29, somebody else's picture passes 7 times in
+        # 1,372 (4 with the mean of three, which took two names away that she had called right).
+        agree = [f for f in pics if seed and _top(f.vec, seed, 1) >= SAME_FACE_AT]
         if agree:
             album.faces[person] = seed + agree
         if len(agree) < len(pics):

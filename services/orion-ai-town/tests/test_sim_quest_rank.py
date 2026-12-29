@@ -1,7 +1,7 @@
 """Goal ranking inside ``legalResults``: an open shared quest changes the list order.
 
-The order reaches the model that picks scene results as part of its prompt; no town code
-applies the head of the list. So these tests pin the order and nothing about the choice.
+The order reaches the model that picks scene results, and the one that forecasts them, as
+part of the prompt; no town code applies the head of the list. So these tests pin the order and nothing about the choice.
 
 1. the same results stay legal, with the same effects;
 2. with no shared open quest the list is in the order it is built;
@@ -32,6 +32,11 @@ EXPECTED = {
     "no_quest": PLAIN,
     "not_shared": PLAIN,
     "quest_closed": PLAIN,
+    # A malformed saved quest must not stop the scene.
+    "broken_null": PLAIN,
+    "broken_no_participants": PLAIN,
+    "broken_no_goal": PLAIN,
+    "broken_condition": PLAIN,
     # Sofia's trust in Cam: lend_parts +0.1, lend_cash +0.06, agree_back +0.05.
     "trust_up": ["lend_parts", "lend_cash", "agree_back", "buy_part", "agree"],
     "trust_up_strict_at_value": ["lend_parts", "lend_cash", "agree_back", "buy_part", "agree"],

@@ -37,10 +37,21 @@ const fixable = (s: State) => { s.stock[`${SOF}.parts`] = 3; };
 const closed = open(world(), [c('trust', REV, '>=', 0.4)]);
 for (const q of Object.values(closed.quests)) q.status = 'succeeded';
 
+// Saved states the current code would never write. 'ask_favor' reads no quest itself.
+const broken = (quest: unknown): string[] => {
+  const s = world();
+  (s.quests as Record<string, unknown>).e99 = quest;
+  return legalResults(s, [CAM, SOF], 'ask_favor').map((r) => r.id);
+};
+
 const cases: Record<string, string[]> = {
   no_quest: ids(world()),
   not_shared: ids(open(world(), [c('trust', REV, '>=', 0.4)], [CAM, NICO])),
   quest_closed: ids(closed),
+  broken_null: broken(null),
+  broken_no_participants: broken({ status: 'open', goal: [] }),
+  broken_no_goal: broken({ status: 'open', participants: [CAM, SOF] }),
+  broken_condition: broken({ status: 'open', participants: [CAM, SOF], goal: [null, { kind: 'need' }] }),
   trust_up: ids(open(world(), [c('trust', REV, '>=', 0.4)])),
   trust_up_strict_at_value: ids(open(world(trusts(0.4)), [c('trust', REV, '>', 0.4)])),
   trust_already_holds: ids(open(world(trusts(0.5)), [c('trust', REV, '>=', 0.4)])),

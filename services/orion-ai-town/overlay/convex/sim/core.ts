@@ -947,8 +947,8 @@ export function choosePurpose(state: State, participants: string[]): { purpose: 
 // When an open quest includes BOTH participants, results that bring its goal closer are
 // listed first. Nothing in the town applies the head of the list: the list goes, in this
 // order, into the prompt of the model that picks 0-2 ids (scenes.ts scenePrompt and
-// resolveLive), and the pick is checked by id. So this is a hint to a model, not a rule
-// about what happens. Only the order changes: the same results stay legal with the same
+// resolveLive) and into the forecast request, and the pick is checked by id. So this is a
+// hint to a model, not a rule about what happens. Only the order changes: the same results stay legal with the same
 // effects, and with no shared open quest the list is returned as it was built.
 
 // How far a condition is from holding: 0 once it holds. A value that is not a number has
@@ -970,8 +970,12 @@ function rankBySharedQuest(s: State, participants: string[], out: LegalResult[])
   if (out.length < 2) return out;
   const goals = keys(s.quests)
     .map((qid) => s.quests[qid])
-    .filter((q) => q.status === 'open' && participants.every((p) => q.participants.includes(p)))
-    .flatMap((q) => q.goal);
+    // A malformed saved quest is skipped here and abandoned by the next tick (resolveQuests):
+    // a hint about order must never cost the scene.
+    .filter((q) => q?.status === 'open' && Array.isArray(q.participants) && Array.isArray(q.goal)
+      && participants.every((p) => q.participants.includes(p)))
+    .flatMap((q) => q.goal)
+    .filter((c) => typeof c?.target === 'string');
   if (goals.every((c) => checkCondition(s, c))) return out;
   const before = goals.map((c) => goalGap(s, c));
   const advancing: LegalResult[] = [];

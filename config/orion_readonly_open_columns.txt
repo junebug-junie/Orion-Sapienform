@@ -1,7 +1,6 @@
 # The columns of each public table Orion's read login can select whole, read live 2026-12-24.
 # A whole-table grant also covers columns added later. Before you add a name here, check that it tells no experiment
 # arm: orion/blind_registry.py. scripts/check_orion_readonly_blind_live.py fails on a live column that is not listed.
-act_downstream_use: act_id actor arc_evidence_n arc_id decision_id evidence_ref first_use_at link_path link_status output_ref refreshed_at site started_at used verb window_closed window_end
 attention_salience_trace: correlation_id created_at description enqueued_at features loop_id salience scope target_type theme_key trace_id weights_version why_it_matters
 attention_test_progress: counted_at_least counted_needed counted_on guard state test_id updated_at
 body_change_review_event: atlas_unavailable brief_id correlation_id created_at fence_json mapped_head_sha occurred_at payload_json pr_number prompt_body_map prompt_files prompt_organ_ids reason round_index roundup_id status thread_id turn_id updated_at written_at

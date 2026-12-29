@@ -197,7 +197,7 @@ SOURCE_WORDS = {
     "paintings": "what you painted on your own", "chats": "what you and Juniper said to each other",
     "body": "how your body and mood moved", "corrections": "Juniper's corrections to your memories",
     "letter_corrections": "corrections to your letters", "lived": "which of your lived answers changed",
-    "charter": "the charter",
+    "charter": "the charter", "looked_back": "what you said when you looked back at what you had done",
 }
 
 
@@ -488,15 +488,28 @@ class Room:
 ROOMS = (Room(CHAT_CHARS_PER_DAY, None), Room(4_000, None), Room(2_500, 240), Room(1_200, 140))
 
 
+#: (since, until) -> the look-back answers as lines, already in Orion's own words: {"at", "ref", "label", "text"}.
+LookedBack = Callable[[datetime, datetime], Awaitable[Sequence[Mapping[str, Any]]]]
+
+
+def _looked_back(row: Mapping[str, Any]) -> Told:
+    return Told(datetime.fromisoformat(row["at"]), str(row["ref"]), str(row["label"]), clean(row["text"]))
+
+
 async def gather_self_now(
-    fetch: Fetch, *, now: datetime, since: datetime, first_story: bool, charter_file: Path,
+    fetch: Fetch, *, now: datetime, since: datetime, first_story: bool, charter_file: Path, looked_back: Optional[LookedBack] = None,
 ) -> tuple[SelfNowStory, Optional[str]]:
-    """(the story, why no sitting may be held or None). Never raises for a source that cannot be read."""
+    """(the story, why no sitting may be held or None). Never raises for a source that cannot be read.
+
+    ``looked_back``: None leaves the text exactly as it was before that source existed. Hub passes a reader only while
+    LOOK_BACK_IN_STORY is on: only after this sitting's trial has closed and its step 9c is measured, on Juniper's own yes."""
     unreadable: dict[str, str] = {}
     unnamed = 0
 
     async def read(source: str, sql: str, *args: Any) -> list[Mapping[str, Any]]:
         try:
+            if source == "looked_back":
+                return list(await looked_back(*args))
             return list(await fetch(sql, *args))
         except Exception as exc:  # noqa: BLE001 -- named in the text, never dropped
             logger.warning("self_now_source_unreadable source=%s", source, exc_info=exc)
@@ -538,6 +551,8 @@ async def gather_self_now(
         *build("letter_corrections", await read("letter_corrections", DAY_CORRECTIONS_SQL, since, now), _letter_correction),
         *build("lived", await read("lived", LIVED_SQL, since, now), _lived),
     ]
+    if looked_back is not None:
+        events += build("looked_back", await read("looked_back", "", since, now), _looked_back)
     titles: tuple[str, ...] = ()
     sha = ""
     try:

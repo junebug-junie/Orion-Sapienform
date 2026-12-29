@@ -469,6 +469,10 @@ services:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/relief_store.py
+    # Which acts Orion is being asked about today (scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql).
+    - name: public.look_back_open
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/look_back_marks.py
     - name: public.checkpoint_blobs
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/checkpoint_prune.py

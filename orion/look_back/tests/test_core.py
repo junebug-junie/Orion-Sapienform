@@ -1,0 +1,198 @@
+"""The draw, the two prompts, the checked answer and its ledger (orion/look_back/core.py, draw.py)."""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from orion.look_back import core, gather as g
+from orion.look_back.draw import day_for, draw_day
+from orion.look_back.tests.fake import NOW, Life, act
+from orion.schemas.look_back_run import LOOK_BACK_RECEIPT_RE
+
+DAY = NOW.date()
+FAMS = ("concern", "curiosity", "message", "painting")
+
+
+def acts(n=12, **kw):
+    return [act(i, FAMS[i % 4], **kw) for i in range(1, n + 1)]
+
+
+def draw(tmp_path, life, *, day=DAY, now=NOW, save=True):
+    return asyncio.run(day_for(life.fetch, tmp_path, day=day, now=now, cover_until=now + timedelta(hours=9), save=save))
+
+
+def answered(tmp_path, n=1, *, day=DAY, first="WORTH: PARTLY. It helped.", **kw):
+    d = core.load_day(tmp_path, day)
+    items = [i.model_copy(update={"first": core.FirstAnswerV1(text=first, worth=core.first_grade(first), model="m", at="t")}) for i in d.items]
+    core.save_day(tmp_path, d.model_copy(update={"items": items}))
+    said = {"worth": "YES", "why": "It held.", "changed": "I sleep better.", "rests": "nothing", "differently": "Nothing", **kw}
+    return core.write_answer(tmp_path, day, n, **said)
+
+
+def test_three_acts_a_day_the_same_ones_again_and_never_one_twice(tmp_path):
+    life = Life(acts(30))
+    first, new = draw(tmp_path, life)
+    assert new and len(first.items) == 3 and all(i.counts for i in first.items)
+    again, new = draw(tmp_path, Life([]))                     # a retry reads the file, whatever the ledger says now
+    assert not new and again == first
+    seen = {i.act_id for i in first.items}
+    for d in range(1, 4):
+        day, _ = draw(tmp_path, life, day=DAY + timedelta(days=d))
+        assert not seen & {i.act_id for i in day.items}
+        seen |= {i.act_id for i in day.items}
+
+
+def test_a_dry_draw_writes_nothing(tmp_path):
+    draw(tmp_path, Life(acts()), save=False)
+    assert list(tmp_path.rglob("*")) == []
+
+
+def test_an_act_without_facts_is_passed_over_and_counted(tmp_path):
+    d, _ = draw(tmp_path, Life(acts(12), rows={g.MESSAGE_SQL: [], g.PICTURE_SQL: []}))
+    assert len(d.items) == 3 and {i.family for i in d.items} <= {"concern", "curiosity"}
+    assert set(d.skipped) <= {"message_no_text", "painting_no_picture"}
+    assert d.eligible == {f: 3 for f in FAMS}
+
+
+def test_every_act_is_as_likely_as_any_other():
+    ids = [f"a{i}" for i in range(10)]
+    hits = dict.fromkeys(ids, 0)
+    for n in range(4000):
+        for a in core.shuffled(ids, f"s{n}")[:3]:
+            hits[a] += 1
+    assert all(1050 < h < 1350 for h in hits.values()), hits   # 1200 each
+
+
+def test_an_act_orion_chose_is_added_once_and_stands_apart(tmp_path):
+    life = Life(acts(20))
+    chosen = core.choose(tmp_path, act(5, FAMS[1]), DAY)
+    assert core.choose(tmp_path, act(5, FAMS[1]), DAY) == chosen   # said twice, saved once
+    with pytest.raises(core.LookBackError, match="one act a day"):
+        core.choose(tmp_path, act(6, FAMS[2]), DAY)
+    d, _ = draw(tmp_path, life)
+    assert len(d.items) == 4 and [i.act_id for i in d.items if i.chosen_by == "orion"] == [chosen.act_id]
+    assert not next(i for i in d.items if i.chosen_by == "orion").counts
+    assert all(i.chosen_by == "random" for i in draw(tmp_path, life, day=DAY + timedelta(days=1))[0].items)
+    with pytest.raises(core.LookBackError, match="already"):
+        core.choose(tmp_path, act(5, FAMS[1]), DAY + timedelta(days=1))
+
+
+@pytest.mark.parametrize("kw,why", [({"goal_ref": "want:w1"}, "want"), ({"verb": "ask"}, "only something"),
+                                    ({"actor": "curiosity.replica"}, "only something")])
+def test_some_acts_cannot_be_chosen(tmp_path, kw, why):
+    with pytest.raises(core.LookBackError, match=why):
+        core.choose(tmp_path, act(1, **kw), DAY)
+    assert core.load_choices(tmp_path) == []
+
+
+def test_a_choice_that_cannot_be_shown_is_said_and_not_kept_waiting(tmp_path):
+    core.choose(tmp_path, act(99, "message"), DAY)
+    d, _ = draw(tmp_path, Life(acts(), rows={g.ACT_SQL: []}))
+    assert d.choice_not_shown == {act(99)["act_id"]: "not_on_the_ledger"} and len(d.items) == 3
+    assert core.waiting_choice(core.load_choices(tmp_path), core.load_days(tmp_path)) is None
+
+
+def test_one_answered_act_in_ten_is_asked_again_after_14_days_on_the_same_sheet(tmp_path, monkeypatch):
+    share = sum(core.is_rechecked(f"act_{i:08x}") for i in range(5000)) / 5000
+    assert 0.08 < share < 0.12
+    life = Life(acts(12))
+    d, _ = draw(tmp_path, life)
+    rec, _ = answered(tmp_path)
+    monkeypatch.setattr(core, "is_rechecked", lambda a: a == rec.act_id)
+    day13, _ = draw(tmp_path, Life([]), day=DAY + timedelta(days=13), save=False)
+    assert day13.items == []
+    day14, _ = draw(tmp_path, Life([]), day=DAY + timedelta(days=14))
+    (item,) = day14.items
+    assert item.recheck_of == rec.answer_id and not item.counts and item.sheet == d.items[0].sheet
+    assert draw(tmp_path, Life([]), day=DAY + timedelta(days=15))[0].items == []      # once
+    # No hint: nothing Orion is shown differs from a first asking of the same act.
+    asked = item.model_copy(update={"first": core.FirstAnswerV1(text="x", model="m", at="t")})
+    plain = asked.model_copy(update={"recheck_of": None})
+    assert core.answer_prompt(asked) == core.answer_prompt(plain)
+    again, _ = answered(tmp_path, day=DAY + timedelta(days=14))
+    assert again.recheck_of == rec.answer_id and not again.counts
+
+
+def test_the_first_turn_says_nothing_can_be_looked_up_and_the_second_shows_the_first_answer(tmp_path):
+    d, _ = draw(tmp_path, Life(acts()))
+    first = core.first_prompt(d.items[0].sheet)
+    assert "nothing to look up in this turn" in first and "None of these is the expected answer" in first and "orion.dig" not in first
+    with pytest.raises(core.LookBackError):
+        core.answer_prompt(d.items[0])
+    item = d.items[0].model_copy(update={"first": core.FirstAnswerV1(text="WORTH: NO, it went nowhere.", model="m", at="t")})
+    second = core.answer_prompt(item)
+    assert "it went nowhere" in second and "look-back 1" in second and "realized_nats" in second and "covered until you have answered" in second
+    for text in (first, second):
+        assert "What would you do differently" in text and "RATHER NOT SAY" in text and "CAN'T TELL" in text
+
+
+def test_an_answer_is_kept_as_written_with_its_records_and_the_first_beside_it(tmp_path):
+    life = Life(acts(), rows={g.LINKS_SQL: [{"act_id": "act_0000aaaa", "actor": "prime", "verb": "predict", "opened_at": NOW, "kind": "caused"}]})
+    draw(tmp_path, life)
+    rec, new = answered(tmp_path, rests="1", why="It  held,\nmostly.", differently="Nothing")
+    assert new and rec.worth == "yes" and rec.first_worth == "partly" and rec.first_text == "WORTH: PARTLY. It helped."
+    assert rec.rests_on == ["act:act_0000aaaa"] and "It" in rec.why and "mostly." in rec.why and rec.differently == "Nothing"
+    m = LOOK_BACK_RECEIPT_RE.search(f"look-back {rec.n} saved {rec.answer_id}")
+    assert m and m.group(2) == rec.answer_id
+    line = json.loads((tmp_path / core.LEDGER_FILE).read_text())
+    assert line["act_id"] == rec.act_id and "score" not in line and "grade" not in line
+
+
+@pytest.mark.parametrize("kw,words", [
+    ({"rests": "7"}, "7"), ({"rests": "the journal"}, "numbers"), ({"rests": ""}, "rests"), ({"worth": "YES, PARTLY"}, "more than one"),
+    ({"worth": "MAYBE"}, "one of"), ({"why": "x" * 900}, "why"), ({"changed": "x" * 1600}, "changed"), ({"differently": ""}, "differently")])
+def test_a_refused_answer_says_why_and_saves_nothing(tmp_path, kw, words):
+    draw(tmp_path, Life(acts()))
+    with pytest.raises(core.LookBackError) as exc:
+        answered(tmp_path, **kw)
+    assert words in str(exc.value) and "othing saved" in str(exc.value)
+    assert core.load_answers(tmp_path) == ([], 0)
+
+
+def test_any_question_and_all_of_them_can_be_declined_and_a_no_is_not_a_decline(tmp_path):
+    draw(tmp_path, Life(acts()))
+    rec, _ = answered(tmp_path, worth="rather not say", why="", changed="RATHER NOT SAY", rests="RATHER NOT SAY", differently="Rather not say")
+    assert (rec.worth, rec.changed, rec.rests_on, rec.differently) == ("declined", None, None, None)
+    no, _ = answered(tmp_path, 2, worth="NO")
+    assert no.worth == "no" and no.rests_on == []
+    assert core.story_line(rec) is None and "not worth doing" in core.story_line(no)
+
+
+def test_the_same_answer_twice_is_one_line_and_another_one_is_refused(tmp_path):
+    draw(tmp_path, Life(acts()))
+    rec, _ = answered(tmp_path)
+    assert answered(tmp_path) == (rec, False)
+    with pytest.raises(core.LookBackError, match="already answered"):
+        answered(tmp_path, worth="NO")
+    assert len(core.load_answers(tmp_path)[0]) == 1
+
+
+def test_no_answer_before_the_first_one_or_without_a_day(tmp_path):
+    with pytest.raises(core.LookBackError):
+        core.write_answer(tmp_path, DAY, 1, worth="YES", why="x", changed="x", rests="nothing", differently="x")
+    draw(tmp_path, Life(acts()))
+    with pytest.raises(core.LookBackError, match="no first answer"):
+        core.write_answer(tmp_path, DAY, 1, worth="YES", why="x", changed="x", rests="nothing", differently="x")
+
+
+@pytest.mark.parametrize("said,grade", [
+    ("WORTH: YES. It held.", "yes"), ("**WORTH:** PARTLY, because", "partly"), ("WORTH: CAN’T TELL", "cant_tell"), ("worth: no", "no"),
+    ("WORTH: RATHER NOT SAY", "declined"), ("WORTH: YES, PARTLY", None), ("WORTH: YES and NO", None), ("I liked it.", None),
+    ("WORTH: NOTHING came of it", None)])
+def test_a_first_answer_is_read_only_when_it_names_one_grade(said, grade):
+    assert core.first_grade(said) == grade
+
+
+def test_a_line_that_cannot_be_read_is_counted_and_a_lost_day_stops_the_draw(tmp_path):
+    draw(tmp_path, Life(acts()))
+    answered(tmp_path)
+    with (tmp_path / core.LEDGER_FILE).open("a") as fh:
+        fh.write("{broken\n")
+    answers, bad = core.load_answers(tmp_path)
+    assert (len(answers), bad) == (1, 1)
+    core.day_path(tmp_path, DAY).write_text("{")
+    with pytest.raises(ValueError):
+        asyncio.run(draw_day(Life(acts()).fetch, tmp_path, day=DAY + timedelta(days=1), now=NOW, cover_until=NOW))

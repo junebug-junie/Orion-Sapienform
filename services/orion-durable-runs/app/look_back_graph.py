@@ -11,7 +11,10 @@ Two steps for each sheet of the day (orion/schemas/look_back_run.py ``look_back_
   done only when the reply holds this number's save receipt AND the ledger holds that id. Then the act's old marks come back.
 
 The files are the checkpoint: what is already there takes no turn. The run's rows and checkpoints hold receipts, never the
-words of a sheet or an answer."""
+words of a sheet or an answer.
+
+A reply that is RATHER NOT SAY and nothing else, in either call, is Orion's no to all of it. It ends that act: no second call,
+no retry, no other run."""
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +30,7 @@ from app.harness_step import (
     TURN_REPLY_GRACE_SEC, HarnessStepFailed, RunTurn, harness_step_correlation_id, run_harness_step, step_detail,
 )
 from app.reminiscence_poll import ZONE
-from orion.look_back.core import answer_prompt, first_prompt
+from orion.look_back.core import answer_prompt, declines_all, first_prompt
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.look_back_run import (
     LOOK_BACK_RECEIPT_RE, LOOK_BACK_SESSION_ID, LOOK_BACK_TAG_PREFIX, LookBackRunBriefV1, look_back_steps,
@@ -105,9 +108,12 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
         return admission.now().astimezone(ZONE).date()
 
     def done_on_file(day: date, items: int) -> dict[str, dict[str, Any]]:
-        answered, firsts = store.answered(day), store.firsts(day)
+        answered, firsts, refused = store.answered(day), store.firsts(day), store.refused(day)
         out: dict[str, dict[str, Any]] = {}
         for n in range(1, items + 1):
+            if n in refused:
+                out.update({k: {"step_key": k, "outcome": "declined"} for k in (f"first:{n}", f"answer:{n}")})
+                continue
             if n in firsts:
                 out[f"first:{n}"] = {"step_key": f"first:{n}", "outcome": "already_written"}
             if n in answered:
@@ -155,17 +161,26 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
         correlation_id = harness_step_correlation_id(state, step_key)
         turn_meta = {"turn_correlation_id": correlation_id, "step_key": step_key} if kind == "answer" else {}
 
+        async def declined(record: dict[str, Any]) -> dict[str, Any]:
+            await asyncio.to_thread(store.refuse, brief.day, n)
+            await uncover([item.act_id])
+            return {**record, "outcome": "declined", "text": ""}
+
         async def first(held: dict[str, Any]) -> dict[str, Any]:
             lease = GpuLeaseRefV1.model_validate({k: held["lease"][k] for k in ("lease_id", "generation", "role", "holder")})
             got = await ask(FIRST_VERB, {"purpose": "look_back_first"}, brief.llm_route, gpu_lease=lease, timeout_sec=turn_timeout,
                             user_text=first_prompt(item.sheet), options=FIRST_OPTIONS)
             await asyncio.to_thread(store.save_first, brief.day, n, text=got["text"], model=got["model"])
+            if declines_all(got["text"]):
+                return await declined({"step_key": step_key, "model": got["model"]})
             return {"step_key": step_key, "outcome": "written", "text": "", "final_len": len(got["text"]), "model": got["model"]}
 
         async def answer(held: dict[str, Any]) -> dict[str, Any]:
             record = await run_harness_step(
                 run_turn, held, step_key=step_key, prompt=answer_prompt(item), correlation_id=correlation_id,
                 timeout_sec=turn_timeout, source_tag=f"{LOOK_BACK_TAG_PREFIX}{n}", session_id=LOOK_BACK_SESSION_ID)
+            if declines_all(record["text"]):
+                return await declined(record)
             saved = await asyncio.to_thread(store.answered, brief.day)
             record["answer_id"] = verify_receipt(record["text"], brief.day, n, saved)
             record["outcome"], record["text"] = "written", f"look-back {n} saved {record['answer_id']}"
@@ -192,6 +207,8 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
                                         extra={"harness_turn_meta": turn_meta}, attempt_sec=brief.timeout_sec)
         record["attempts"] = int(state.get("attempt") or 0) + 1
         steps[step_key] = record
+        if record["outcome"] == "declined":
+            steps[f"answer:{n}"] = record if kind == "answer" else {"step_key": f"answer:{n}", "outcome": "declined"}
         return {"steps": steps, "harness_turn_meta": turn_meta, "status": "running", "attempt": 0, "retry_at": None, "last_error": None}
 
     def after_step(state: LookBackState) -> str:
@@ -205,11 +222,12 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
         brief = LookBackRunBriefV1.model_validate(state["brief"])
         try:
             answered = await asyncio.to_thread(store.answered, brief.day)
-        except OSError as exc:
+            refused = await asyncio.to_thread(store.refused, brief.day)
+        except (OSError, ValueError) as exc:
             released = await admission.release(state, "failed")
             return {**released, "status": "failed", "last_error": f"look_back_files_unreadable: {exc}"[:500]}
         ids = {str(n): i for n, i in sorted(answered.items())}
-        missing = [str(n) for n in range(1, brief.items + 1) if n not in answered]
+        missing = [str(n) for n in range(1, brief.items + 1) if n not in answered and n not in refused]
         if missing:
             released = await admission.release(state, "failed")
             return {**released, "status": "failed", "answer_ids": ids, "last_error": f"look_back_incomplete:{','.join(missing)}"}

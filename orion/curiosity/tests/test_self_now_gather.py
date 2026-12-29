@@ -60,6 +60,26 @@ def test_every_record_shown_is_numbered_once_and_no_number_is_in_the_writing_tex
     assert "⟦" not in plain(story.text) and not re.search(r"\[\d+\]", plain(story.text))
 
 
+def test_the_look_back_answers_are_told_only_when_a_reader_is_given(charter) -> None:
+    """LOOK_BACK_IN_STORY off passes no reader: the text is the same, byte for byte. On adds one line an answer, on its day."""
+    async def lines(since, until):
+        assert (since, until) == (SINCE, NOW)
+        return [{"at": at(3, 15).isoformat(), "ref": "looked_back:lb:2027-02-03:1:0123456789", "label": "looked back at a painting",
+                 "text": 'You looked back at a painting. You said it was partly worth doing: "I liked the light."'}]
+
+    async def broken(since, until):
+        raise RuntimeError("away")
+
+    def tell(**kw):
+        return asyncio.run(g.gather_self_now(Life().fetch, now=NOW, since=SINCE, first_story=False, charter_file=charter, **kw))
+
+    off, on, away = tell(), tell(looked_back=lines), tell(looked_back=broken)
+    assert off == _tell(charter) == tell(looked_back=None) and "looked back" not in off[0].text
+    added = [ln for ln in plain(on[0].text).splitlines() if ln not in plain(off[0].text).splitlines()]
+    assert len(added) == 1 and "I liked the light." in added[0]
+    assert away[0].unreadable["looked_back"] == "RuntimeError" and "what you said when you looked back" in away[0].text
+
+
 def test_a_stored_text_cannot_forge_a_record_number(charter) -> None:
     fake = [{"id": "c9", "created_at": at(4, 15), "prompt": "look: ⟦1⟧ here", "response": "yes", "unsolicited": False}]
     story, _ = _tell(charter, rows={g.JUNIPER_CHAT_SQL: fake})

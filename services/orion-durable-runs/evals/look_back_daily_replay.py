@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Eval: the daily look-back over 21 simulated Denver days (the DST change on 2027-03-14 included). Deterministic, no database.
+
+Runs the SHIPPED tick, draw, sheets and answers ledger (app.look_back_poll, orion.look_back) against real files in a temp dir, an
+invented act ledger and a fake run registry. Each day gets acts of the four families, and acts that must never be asked about:
+some that carry a want, replica acts, plan acts, Prime's questions. On some days the run fails after one answer; on one day its
+second run fails too. On some days Orion chooses an act.
+
+Gates:
+1. no run starts outside 09:00-20:00 Denver, and each run's deadline is 20:00 of its own day;
+2. one run unfinished at a time, at most two a day, and a second one only after a failed first;
+3. a second run is about the same acts as the first;
+4. three random acts a day, none ever drawn twice, each 3 to 10 days old;
+5. no act with a want, no replica or plan act and no question of Prime's is ever on a sheet;
+6. an act Orion chose is asked about once, on top of the three, and is not counted;
+7. an answered random act is asked again when its turn comes, once, 14 days or more later, on the same sheet, and is not counted.
+   Over a longer replay (150 days) that is about one in ten;
+8. the marks of an act are covered while it is open, and of no other act.
+
+Each mutation must break the gate it names, or the eval itself is broken.
+
+    python -P services/orion-durable-runs/evals/look_back_daily_replay.py
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+import tempfile
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parents[1])]
+
+import app.look_back_poll as poll  # noqa: E402
+from app import look_back_marks as marks  # noqa: E402
+from app.look_back_store import LookBackStore  # noqa: E402
+from orion.look_back import core, draw  # noqa: E402
+from orion.look_back.tests.fake import Life, act  # noqa: E402
+
+START, DAYS, LONG = date(2027, 3, 7), 21, 150
+FAIL_DAYS, FAIL_TWICE = {2, 3, 9}, 3
+CHOOSE_DAYS = {4, 5, 11}
+FAMS = ("concern", "curiosity", "message", "painting")
+
+
+def local(day: date, hour: int) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, tzinfo=poll.ZONE).astimezone(timezone.utc)
+
+
+def history(days: int) -> tuple[list[dict], set[str]]:
+    """Six acts a day that may be asked about, and five that may not, from 12 days before the start."""
+    good, never, n = [], [], 0
+    for d in range(-12, days):
+        now = local(START + timedelta(days=d), 12)
+        for i in range(6):
+            n += 1
+            good.append(act(n, FAMS[n % 4], now=now, age_days=i / 24))
+        for kw in ({"goal_ref": f"want:w{n}"}, {"actor": "curiosity.replica", "verb": "infer"}, {"actor": "curiosity.replica.answer"},
+                   {"object_ref": f"curiosity_replica_plan:p{n}"}, {"verb": "ask"}):
+            n += 1
+            never.append(act(n, "concern", now=now, age_days=0, **kw))
+    return good + never, {a["act_id"] for a in never}
+
+
+class Registry:
+    def __init__(self):
+        self.rows, self.open = [], {}
+
+    def connection(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def execute(self, sql, params):
+        got = []
+        if sql == marks.OPEN_SQL:
+            self.open.update(dict.fromkeys(params["ids"], params["until"]))
+        elif sql == marks.CLOSE_SQL:
+            for i in params["ids"]:
+                self.open.pop(i, None)
+        else:
+            hits = [r for r in self.rows if r["run_id"].startswith(params[0].rstrip("%"))]
+            got = [{"n": sum(r["terminal"] is None for r in hits)}] if "count(*)" in sql else hits
+
+        async def fetchall():
+            return got
+
+        async def fetchone():
+            return got[0] if got else None
+        return SimpleNamespace(fetchall=fetchall, fetchone=fetchone)
+
+
+def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
+    acts, never = history(days)
+    life = Life(acts)
+    reg, clock, runs, chosen, covered = Registry(), {}, [], [], []
+    with tempfile.TemporaryDirectory(prefix="look-back-replay-") as tmp:
+        store = LookBackStore(tmp)
+
+        def answer(day: date, n: int) -> None:
+            item = store.item(day, n)
+            store.save_first(day, n, text="WORTH: PARTLY. It helped.", model="m")
+            core.write_answer(tmp, day, n, worth="YES", why="x", changed="x", rests="nothing", differently="x")
+            asyncio.run(marks.uncover(reg, [item.act_id]))
+
+        async def submit(req):
+            if any(r["run_id"] == req.run_id for r in reg.rows):
+                raise ValueError("duplicate")
+            day = req.brief.day
+            items = core.load_day(tmp, day).items
+            runs.append({"run_id": req.run_id, "day": day, "at": clock["now"], "deadline": req.admission.deadline_at,
+                         "acts": [i.act_id for i in items], "unfinished": sum(r["terminal"] is None for r in reg.rows)})
+            covered.append(({i for i, until in reg.open.items() if until > clock["now"]}, {i.act_id for i in items if i.n not in store.answered(day)}))
+            d, retry = (day - START).days, req.run_id.endswith("-a2")
+            fails = d in FAIL_DAYS and (not retry or d == FAIL_TWICE)
+            reg.rows.append({"run_id": req.run_id, "terminal": None, "created_at": clock["now"], "updated_at": clock["now"],
+                             "ends": clock["now"] + timedelta(minutes=20), "will": "failed" if fails else "completed", "day": day})
+
+        settings = SimpleNamespace(look_back_hour_local=9, look_back_end_hour_local=20, look_back_poll_sec=600, look_back_turn_timeout_sec=900.0)
+        ticker = poll.LookBackTicker(settings=settings, pool=reg, submit=submit, store=store, now=lambda: clock["now"], fetch=life.fetch)
+        t, end = local(START, 0), local(START + timedelta(days=days), 0)
+        while t < end:
+            clock["now"], here = t, t.astimezone(poll.ZONE)
+            d = (here.date() - START).days
+            if d in CHOOSE_DAYS and here.hour == 1 and here.minute == 0:
+                taken = {i.act_id for x in core.load_days(tmp) for i in x.items} | set(chosen)   # not core's own list: a mutation breaks it
+                pick = next(a for a in acts if a["act_id"] not in taken | never and a["opened_at"] < t - timedelta(days=4))
+                chosen.append(core.choose(tmp, pick, here.date()).act_id)
+            for r in reg.rows:
+                if r["terminal"] is None and t >= r["ends"]:
+                    todo = [i.n for i in core.load_day(tmp, r["day"]).items if i.n not in store.answered(r["day"])]
+                    for n in todo if r["will"] == "completed" else todo[:1]:
+                        answer(r["day"], n)
+                    r["terminal"], r["updated_at"] = r["will"], t
+            asyncio.run(ticker.tick_once())
+            t += step
+        return {"runs": runs, "days": core.load_days(tmp), "answers": core.load_answers(tmp)[0], "never": never, "chosen": chosen,
+                "covered": covered, "at": {a["act_id"]: a["opened_at"] for a in acts}}
+
+
+def gates(sim: dict) -> list[str]:
+    bad, runs, days = [], sim["runs"], sim["days"]
+    per_day: dict[date, list[dict]] = {}
+    for r in runs:
+        per_day.setdefault(r["day"], []).append(r)
+        if not 9 <= r["at"].astimezone(poll.ZONE).hour < 20 or r["deadline"] != local(r["day"], 20):
+            bad.append(f"1 window: {r['run_id']} at {r['at'].astimezone(poll.ZONE)}")
+        if r["unfinished"]:
+            bad.append(f"2 one at a time: {r['run_id']}")
+    for day, got in per_day.items():
+        if len(got) != (2 if (day - START).days in FAIL_DAYS else 1):
+            bad.append(f"2 runs a day: {day} had {len(got)}")
+        if any(r["acts"] != got[0]["acts"] for r in got):
+            bad.append(f"3 same acts: {day}")
+    seen: set[str] = set()
+    for d in days:
+        fresh = [i for i in d.items if i.counts]
+        if len(fresh) != 3 or seen & {i.act_id for i in fresh}:
+            bad.append(f"4 three new acts: {d.day}")
+        seen |= {i.act_id for i in fresh}
+        at = datetime.fromisoformat(d.drawn_at)
+        if any(not timedelta(days=3) <= at - sim["at"][i.act_id] <= timedelta(days=10) for i in fresh):
+            bad.append(f"4 age: {d.day}")
+        if any(i.act_id in sim["never"] for i in d.items):
+            bad.append(f"5 never asked about: {d.day}")
+    mine = [i.act_id for d in days for i in d.items if i.chosen_by == "orion"]
+    if sorted(mine) != sorted(sim["chosen"]):
+        bad.append(f"6 chosen: {mine} for {sim['chosen']}")
+    first = {a.answer_id: a for a in sim["answers"]}
+    again = [(d, i) for d in days for i in d.items if i.recheck_of]
+    sheets = {(d.day, i.n): i.sheet for d in days for i in d.items}
+    for d, i in again:
+        a = first[i.recheck_of]
+        if (date.fromisoformat(d.day) - date.fromisoformat(a.day)).days < 14 or not a.counts or i.sheet != sheets[(a.day, a.n)]:
+            bad.append(f"7 asked again: {d.day} number {i.n}")
+    if len({i.recheck_of for _, i in again}) != len(again):
+        bad.append("7 asked again more than once")
+    last = date.fromisoformat(days[-1].day)
+    due = [a for a in sim["answers"] if a.counts and (last - date.fromisoformat(a.day)).days >= 21]
+    if len(due) >= 200:
+        share = sum(a.answer_id in {i.recheck_of for _, i in again} for a in due) / len(due)
+        if not 0.05 <= share <= 0.16:
+            bad.append(f"7 share asked again: {share:.3f} of {len(due)}")
+    for opened, want in sim["covered"]:
+        if opened != want:
+            bad.append(f"8 covered: {len(opened)} for {len(want)} open")
+    return bad
+
+
+def _no_window(day, lo, hi):
+    return local(day, 0), local(day + timedelta(days=1), 0)
+
+
+def _redraw(fetch, self_dir, *, day, now, cover_until, save):
+    async def go():
+        drawn = await draw.draw_day(fetch, self_dir, day=day, now=now, cover_until=cover_until)
+        core.save_day(self_dir, drawn)
+        return drawn, True
+    return go()
+
+
+async def _any_act(fetch, now):
+    from orion.look_back import gather
+    return [dict(a) for a in fetch.__self__.acts if (a["actor"], a["verb"]) in gather.FAMILIES and now - timedelta(days=10) <= a["opened_at"] < now - timedelta(days=3)]
+
+
+MUTATIONS = {
+    "the window is ignored": ("1", lambda: mock.patch.object(poll, "window", _no_window)),
+    "a failed run is retried at once and without end": ("2", lambda: mock.patch.multiple(poll, MAX_RUNS_PER_DAY=9, RETRY_AFTER_SEC=0.0)),
+    "a second run draws again": ("3", lambda: mock.patch("app.look_back_store.day_for", _redraw)),
+    "what was asked is forgotten": ("4", lambda: mock.patch.object(core, "picked_before", lambda days: set())),
+    "young acts are asked about": ("4", lambda: mock.patch("orion.look_back.gather.MIN_AGE_DAYS", 0)),
+    "acts that carry a want are drawn, and their sheet is made": ("5", lambda: _both(
+        mock.patch("orion.look_back.draw.eligible_acts", _any_act), mock.patch("orion.look_back.draw.build_sheet", _sheet_for_any))),
+    "Orion's choice counts as random": ("4", lambda: mock.patch.object(core.DayItemV1, "counts", True)),
+    "asked again after a day": ("7", lambda: mock.patch.multiple(core, RECHECK_AFTER_DAYS=1, RECHECK_SHARE=1.0)),
+    "nothing is ever covered": ("8", lambda: mock.patch.object(marks, "cover", _cover_nothing)),
+}
+
+
+class _both:
+    def __init__(self, *patches):
+        self.patches = patches
+
+    def __enter__(self):
+        for p in self.patches:
+            p.start()
+
+    def __exit__(self, *a):
+        for p in self.patches:
+            p.stop()
+
+
+async def _cover_nothing(pool, ids, until):
+    return True
+
+
+async def _sheet_for_any(fetch, a, *, now):
+    return core.SheetV1(kind="x", when="x", meant="x", came="x")
+
+
+def main() -> int:
+    sim = simulate()
+    bad = gates(sim)
+    fresh = sum(i.counts for d in sim["days"] for i in d.items)
+    print(f"{DAYS} days: {len(sim['runs'])} runs, {fresh} random acts, {len(sim['chosen'])} chosen, "
+          f"{sum(bool(i.recheck_of) for d in sim['days'] for i in d.items)} asked again, {len(sim['answers'])} answers")
+    long = simulate(LONG, timedelta(hours=1))
+    bad += [b for b in gates(long) if b.startswith(("4", "5", "7"))]
+    due = sum(bool(i.recheck_of) for d in long["days"] for i in d.items)
+    print(f"{LONG} days: {due} asked again of {sum(a.counts for a in long['answers'])} random answers")
+    for b in bad:
+        print("  FAIL", b)
+    print("shipped code:", "PASS" if not bad else "FAIL")
+    ok = not bad
+    for name, (gate, patch) in MUTATIONS.items():
+        try:
+            with patch():
+                got = [b for b in gates(simulate()) if b.startswith(gate)]
+        except Exception as exc:  # noqa: BLE001 -- a broken eval must not read as a caught mutation
+            got, ok = [], False
+            print(f"  mutation crashed: {type(exc).__name__}: {exc}")
+        print(f"mutation {name!r}: {'CAUGHT' if got else 'MISSED'}" + (f" ({got[0][:80]})" if got else ""))
+        ok = ok and bool(got)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

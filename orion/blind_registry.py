@@ -264,6 +264,11 @@ OPEN_EXPERIMENTS: tuple[OpenExperiment, ...] = (
 
 #: Random, and not an experiment on Orion. Reason -> the draws ("path:function") it covers.
 NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
+    "Which past acts Orion is asked about, in what order, and which one is asked about twice. No arm: every act drawn is treated the same.": (
+        "orion/look_back/core.py:is_rechecked",
+        "orion/look_back/core.py:shuffled",
+        "orion/look_back/draw.py:draw_day",
+    ),
     "A picked name or shard, not a treatment.": (
         "orion/dev_universe/control/server.py:Control._prime_name",
         "orion/dev_universe/resume.py:cc_name",

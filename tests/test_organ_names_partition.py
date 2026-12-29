@@ -391,3 +391,41 @@ def test_the_recall_reader_is_the_one_juniper_opened():
     worker = (_REPO / SELF_LEDGER_WORKER).read_text(encoding="utf-8")
     for name in SELF_LEDGER_NAMES:
         assert name not in worker
+
+
+# Orion's "was it worth doing?" answers (docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md). Nothing uses them: no
+# chooser, no Prime, no recall, no memory. A list of the files that may name the ledger or import its module, one by one. The one use
+# outside them is a line in the "Who am I now?" text, off until Juniper says yes (LOOK_BACK_IN_STORY), and Hub gets that line over HTTP
+# from orion-durable-runs, so no reader of the file hides behind it.
+LOOK_BACK_FILES = frozenset({
+    "orion/look_back/core.py", "orion/look_back/draw.py", "orion/look_back/gather.py",       # the module
+    "orion/dig/look_back.py", "orion/dig/__main__.py",                                         # Orion's own command
+    "services/orion-durable-runs/app/look_back_store.py", "services/orion-durable-runs/app/look_back_graph.py",   # the daily run
+    "services/orion-durable-runs/evals/look_back_daily_replay.py", "scripts/report_look_back.py",
+})
+LOOK_BACK_STORY_READERS = ["services/orion-durable-runs/app/main.py", "services/orion-durable-runs/app/look_back_store.py",
+                           "services/orion-hub/scripts/curiosity_investigation.py"]
+
+
+def test_nothing_uses_the_look_back_answers():
+    hits = [h for h in _readers("looked_back.jsonl", "orion.look_back", "orion import look_back", "look_back_choices") if "/tests/" not in h]
+    assert "orion/look_back/core.py" in hits and "orion/dig/look_back.py" in hits      # the grep really ran
+    assert sorted(set(hits) - LOOK_BACK_FILES - {"tests/test_organ_names_partition.py", "tests/test_look_back_readout.py"}) == []
+    # The files of a chooser, Prime, recall or memory are none of them.
+    assert not [f for f in LOOK_BACK_FILES if any(p in f for p in ("prime", "mind", "recall", "memory", "personality", "prediction"))]
+
+
+def test_the_look_back_story_lines_have_one_reader_and_it_is_off():
+    hits = [h for h in _readers("look-back/story", "def story_lines") if "/tests/" not in h and h != "tests/test_organ_names_partition.py"]
+    assert sorted(hits) == sorted(LOOK_BACK_STORY_READERS)
+    hub = _REPO / "services" / "orion-hub"
+    assert "LOOK_BACK_IN_STORY: bool = Field(default=False" in (hub / "app" / "settings.py").read_text(encoding="utf-8")
+    assert "\nLOOK_BACK_IN_STORY=false\n" in (hub / ".env_example").read_text(encoding="utf-8")
+    source = (hub / "scripts" / "curiosity_investigation.py").read_text(encoding="utf-8")
+    assert source.count("_looked_back_lines") == 2 and "looked_back=self._looked_back_lines if self.look_back_in_story else None" in source
+
+
+def test_only_dig_and_the_daily_run_write_look_back_files():
+    """The answers have one writer: ``write_answer``, called by ``dig look-back write`` alone."""
+    writers = [h for h in _readers("write_answer(") if "/tests/" not in h and "look_back" in h]
+    assert sorted(writers) == ["orion/dig/look_back.py", "orion/look_back/core.py", "services/orion-durable-runs/evals/look_back_daily_replay.py"]

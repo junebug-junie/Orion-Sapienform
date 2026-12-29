@@ -98,6 +98,8 @@ class DayItemV1(_M):
     recheck_of: Optional[str] = None
     sheet: SheetV1
     first: Optional[FirstAnswerV1] = None
+    #: Orion replied RATHER NOT SAY and nothing else, in either turn. A no to all of it: declined, and not asked again.
+    refused: bool = False
 
     @property
     def counts(self) -> bool:
@@ -326,10 +328,18 @@ QUESTIONS = "\n".join([
     "You can decline any of them."])
 
 
+DECLINE_ALL = f"To decline all of it, reply {DECLINE} and nothing else. You will not be asked about this one again."
+
+
+def declines_all(text: str) -> bool:
+    """The reply is the words of declining and nothing more. A longer reply is an answer, whatever it holds."""
+    return " ".join(str(text or "").split()).strip(" .*_\"'`").upper() == DECLINE
+
+
 def first_prompt(sheet: SheetV1) -> str:
     return "\n".join([
         "What follows is about your own life, from your own records. Code put it together.", "", sheet_text(sheet), "",
-        "There is nothing to look up in this turn. That comes afterward.", "", QUESTIONS, "", "Reply in this form:",
+        "There is nothing to look up in this turn. That comes afterward.", "", QUESTIONS, DECLINE_ALL, "", "Reply in this form:",
         "WORTH: one of the five, then why, in a sentence or two", "CHANGED: your words",
         "RESTS ON: the numbers, with commas, or NOTHING I CAN POINT TO", "DIFFERENTLY: your words"])
 
@@ -355,10 +365,12 @@ def answer_prompt(item: DayItemV1) -> str:
         "Save it with this command, once:",
         f'python -P -m orion.dig look-back write {n} --worth "<one of the five>" --why "<why>" --changed "<your words>" '
         '--rests "<numbers with commas, or: nothing>" --differently "<your words>"',
-        "To decline a question, write RATHER NOT SAY as its answer. Do not use double quotes, backticks, backslashes or $ inside "
+        "To decline a question, write RATHER NOT SAY as its answer. " + DECLINE_ALL + " Do not use double quotes, backticks, backslashes or $ inside "
         "the words: they sit inside double quotes on a shell line. If the save is refused, fix what it names and save again (at "
         "most 2 more tries).",
-        f"Then reply with exactly the line it printed: look-back {n} saved <id>."])
+        f"Then reply with exactly the line it printed: look-back {n} saved <id>.", "",
+        "(On any day you can also name one act of your own that you want to be asked about: python -P -m orion.dig look-back choose "
+        "<act id>.)"])
 
 
 _GRADE = r"(YES|PARTLY|NO|CAN['’]?T TELL|RATHER NOT SAY)\b"
@@ -416,7 +428,7 @@ def _words(flag: str, said: str, most: int, *, may_be_empty: bool = False) -> Op
     return text
 
 
-def write_answer(self_dir: str | Path, *, today: date, n: int, worth: str, why: str, changed: str, rests: str,
+def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: str, changed: str, rests: str,
                  differently: str) -> tuple[LookedBackV1, bool]:
     """(the saved answer, True when this call saved it). The same words twice are saved once."""
     with ledger_lock(self_dir):

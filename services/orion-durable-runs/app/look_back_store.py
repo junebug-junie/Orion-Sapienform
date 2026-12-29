@@ -53,6 +53,20 @@ class LookBackStore:
             items = [i.model_copy(update={"first": first}) if i.n == n and i.first is None else i for i in drawn.items]
             core.save_day(self.dir, drawn.model_copy(update={"items": items}))
 
+    def refuse(self, day: date, n: int) -> None:
+        """Orion said no to all of it. Kept on the day's item: it is an answer, so it is not asked again."""
+        with core.ledger_lock(self.dir):
+            drawn = core.load_day(self.dir, day)
+            if drawn is None:
+                raise FileNotFoundError(f"no sheets for {day}")
+            items = [i.model_copy(update={"refused": True}) if i.n == n else i for i in drawn.items]
+            core.save_day(self.dir, drawn.model_copy(update={"items": items}))
+
+    def refused(self, day: date) -> set[int]:
+        self._mounted()
+        drawn = core.load_day(self.dir, day)
+        return {i.n for i in drawn.items if i.refused} if drawn else set()
+
     def answered(self, day: date) -> dict[int, str]:
         """number -> the id of its saved answer."""
         self._mounted()

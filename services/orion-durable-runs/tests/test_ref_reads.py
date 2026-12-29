@@ -57,7 +57,9 @@ def test_act_by_id_reads_one_row_and_refuses_a_bad_id_before_querying(monkeypatc
     assert exc.value.status_code == 404
     with pytest.raises(HTTPException) as exc:
         asyncio.run(app_main.act_by_id("x'; drop table grammar_acts; --"))
-    assert exc.value.status_code == 422 and len(pool.seen) == 2
+    assert exc.value.status_code == 422
+    # Two reads of the ledger, and one of look_back_open for the act that was found. None for the bad id.
+    assert [("grammar_acts" in q[0]) for q in pool.seen] == [True, False, True]
 
 
 def _read_act(monkeypatch, row):
@@ -129,10 +131,11 @@ def test_the_lookup_and_the_database_view_cover_the_same_actors():
 
     from orion.temporal_self.sources import REPLICA_ACTORS
 
-    sql = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql").read_text()
+    sql = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql").read_text()
+    # The view of record is the newest file that makes it. An older one run again would show the five numbers.
     body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
-    lists = re.findall(r"\bactor (?:NOT )?IN \(([^)]*)\)", body)
-    assert len(lists) == 2  # one for each covered field
+    lists = re.findall(r"\ba\.actor (?:NOT )?IN \(([^)]*)\)", body)
+    assert len(lists) == 7  # one for each covered field
     assert all(set(re.findall(r"'([^']+)'", names)) == set(REPLICA_ACTORS) for names in lists)
 
     from app.main import REPLICA_COVERED
@@ -142,11 +145,12 @@ def test_the_lookup_and_the_database_view_cover_the_same_actors():
 
     assert PLAN_REF_PREFIX == BLIND_GATE_REPLICA_PLAN_PREFIX and f"NOT LIKE '{PLAN_REF_PREFIX}%'" in body
     assert ANSWER_ACTOR in REPLICA_ACTORS
-    # Field by field. The lookup covers these beyond the view: a known, open difference. A view that comes to cover
-    # them, or a field added to one side only, fails here and has to be written down.
-    in_view = set(re.findall(r"\bEND AS (\w+)", body))
-    assert in_view == {"test_before", "outcome_note"}
-    assert set(REPLICA_COVERED) - in_view == {"outcome_value", "predicted", "error", "surprise_nats", "surprise_kind"}
+    # Field by field: what the view covers on a replica act is what the lookup covers. A field added to one side only fails here.
+    # outcome_source is a CASE in the view for another reason (an act Orion is looking back at), and names no replica actor.
+    acts_view = body.partition("CREATE OR REPLACE VIEW orion_scope.act_downstream_use")[0]
+    in_view = set(re.findall(r"\bEND AS (\w+)", acts_view)) - {"outcome_source"}
+    assert in_view == {"test_before", "outcome_note", "outcome_value", "predicted", "error", "surprise_nats", "surprise_kind"}
+    assert set(REPLICA_COVERED) | {"test_before", "outcome_note"} == in_view
 
 
 @pytest.mark.parametrize("actor", ["prime", "curiosity", "curiosity.replicate", None])

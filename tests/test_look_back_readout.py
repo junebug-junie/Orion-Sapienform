@@ -1,0 +1,48 @@
+"""scripts/report_look_back.py: counts only, "not enough yet" below 60, never a verdict and never Orion's words."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from orion.look_back import core
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "report_look_back.py"
+FAMS = ("concern", "curiosity", "message", "painting")
+
+
+def answer(n, worth, *, first=None, chosen_by="random", recheck_of=None):
+    return core.LookedBackV1(answer_id=f"lb:2027-01-01:1:{n:010x}", day="2027-01-01", n=1, act_id=f"act_{n}", act_name="SECRET WORDS",
+                             family=FAMS[n % 4], act_at="t", chosen_by=chosen_by, recheck_of=recheck_of, worth=worth, why="SECRET WORDS",
+                             changed="SECRET WORDS", rests_on=[], differently=None, first_worth=first, first_text="SECRET WORDS",
+                             first_model="m", written_at="t")
+
+
+def run(tmp_path, answers):
+    (tmp_path / core.LEDGER_FILE).write_text("".join(a.model_dump_json() + "\n" for a in answers))
+    got = subprocess.run([sys.executable, str(SCRIPT), "--self-dir", str(tmp_path)], capture_output=True, text=True)
+    assert got.returncode == 0, got.stderr
+    assert "SECRET" not in got.stdout
+    return got.stdout
+
+
+def test_below_sixty_it_says_not_enough_yet_and_leaves_out_what_does_not_count(tmp_path):
+    base = [answer(i, "partly", first="yes") for i in range(8)] + [answer(8, "yes", first="yes"), answer(9, "declined")]
+    extra = [answer(20, "no", chosen_by="orion"), answer(21, "partly", recheck_of=base[0].answer_id), answer(22, "no", recheck_of=base[1].answer_id)]
+    out = run(tmp_path, base + extra)
+    assert "answered: 10 of 60" in out and "partly 8, no 0" in out and "partly, 80%" in out and "declined: 1" in out
+    assert "looking things up: 8 of 9" in out and "(1 first answers named no single grade)" in out
+    assert "asked again after 14 days: 2, same grade 1" in out and "chosen by Orion, not counted: 1" in out
+    assert out.strip().endswith("not enough yet")
+
+
+def test_sixty_random_answers_are_enough_to_read_and_still_no_verdict(tmp_path):
+    out = run(tmp_path, [answer(i, "yes" if i % 2 else "no", first="yes") for i in range(60)])
+    assert "answered: 60 of 60" in out and "not enough yet" not in out and "not a verdict" in out
+
+
+def test_an_empty_ledger_and_a_missing_directory_are_told_apart(tmp_path):
+    assert run(tmp_path, []).strip().endswith("not enough yet")
+    got = subprocess.run([sys.executable, str(SCRIPT), "--self-dir", str(tmp_path / "gone")], capture_output=True, text=True)
+    assert got.returncode == 2 and "could not look" in got.stderr

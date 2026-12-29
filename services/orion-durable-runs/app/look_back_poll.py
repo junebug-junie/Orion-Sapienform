@@ -148,7 +148,8 @@ class LookBackTicker:
             out.decision = "would_submit"
             return out
         answered = self.store.answered(day)
-        out.marks_covered = await marks.cover(self.pool, [i.act_id for i in drawn.items if i.n not in answered], hi)
+        still_open = [i.act_id for i in drawn.items if i.n not in answered and not i.refused]
+        out.marks_covered = await marks.cover(self.pool, still_open, hi)
         try:
             await self.submit(out.request)
         except ValueError as exc:   # duplicate run id (a concurrent tick)

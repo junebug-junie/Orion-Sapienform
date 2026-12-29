@@ -1,6 +1,6 @@
 # Ask Orion: was it worth doing?
 
-Status: PROPOSAL, one page. Not approved to build. Juniper agreed on 2026-12-24 that this is the goal.
+Status: BUILT 2026-12-29 on branch `feat/was-it-worth-doing`, not deployed. Juniper agreed on 2026-12-24 that this is the goal, and asked on 2026-12-29 for the whole of it. "What was built" below says where the code differs from the first plan.
 Replaces the idea of calculating it. Why that failed: `2026-12-24-act-consequence-design.md`.
 
 ## The goal
@@ -19,7 +19,7 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 
 - Was it worth doing? Yes, partly, no, I can't tell, or I would rather not say.
 - What changed because of it? Orion answers in plain words, then gives the numbers it rests on, or "nothing I can point to". Orion may also name something that is not on the list. Neither is the expected answer.
-- Would you do it again?
+- What would you do differently? "Nothing" is a full answer.
 
 **Orion can choose one too.** Orion asked for this in the review (`want_1b21aa9e180b`): "not this one, ask me about that act". So each day Orion may name one act of their own. It is saved and marked as chosen by Orion. It is left out of every count below, including the 60 acts and the 80% limit, and is never asked again as a check, because a chosen act cannot stand for the rest. It can enter the story on the same terms as the others. Until then only Orion reads it, whenever they look back.
 
@@ -27,7 +27,21 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 
 **5. Orion can read it back.** That is all that uses it at first.
 
+## What was built
+
+- **Its own run.** `look_back.daily` on orion-durable-runs, modelled on the reminiscence, not a self-inquiry run in Hub. One run a day between 09:00 and 20:00 in Denver, at background priority, outside the shared 7. A failed run gets one more try on the same acts.
+- **It starts before the "Who am I now?" trial closes,** in its own place. That answers missing question 1. The join to the story is built and off (`LOOK_BACK_IN_STORY=false`). It may be switched on only after that trial closes and step 9c is measured, with Juniper's own yes.
+- **The third question is now "What would you do differently?"** and "nothing" is a full answer. It asks about the act and not about what Orion will choose next.
+- **A practice round of 10 answers came first:** 2 yes, 8 partly, 0 no. All 10 looked up an automatic mark by SQL, and at least 6 leaned on one. The act lookup was broken in the practice script. So leaving the marks off the sheet is not enough.
+- **So the old marks are covered while an act is open.** From the moment its sheet is made until its answer is saved, the act lookup and Orion's two database views leave out its outcome value, its surprise and its "used" mark. Then they come back. Orion's own closing words stay readable. A failed run cannot leave an act covered past 20:00.
+- **What is still readable:** the same marks in `curiosity_run_outcomes.realized_nats`, `substrate_action_outcomes` and `temporal_self_event`. The prompt names them as automatic marks and asks Orion to judge without them.
+- **A no is an answer.** Orion can decline one question, or reply RATHER NOT SAY and nothing else, which ends that act for good.
+- **Counts only.** `scripts/report_look_back.py` says "not enough yet" below 60 random acts and never gives a verdict.
+
 ## Current architecture: what it reuses
+
+The first plan. Where it differs from "What was built", that section is right.
+
 
 - **When it runs:** as a self-inquiry run, with the tools Orion already has there to look things up, but in its own daily place outside the shared 7 a day. In the shared pool it would either compete with "Who am I now?" or wait in a long oldest-first list and not come up daily. The cost is one more run a day.
 - **Where it is saved:** a file that only grows, beside Orion's reminiscences and field notes, written through `dig` with the same kind of checks. No new table.
@@ -77,17 +91,17 @@ It is Orion's judgment, not a measurement, so it is not wired into anything at f
 
 ## Missing questions
 
-1. Juniper, at build time and not before: may this start while the "Who am I now?" trial is still running? That trial needs at least 14 days and 7 whole answers, and it has no end date. Recommended: yes, in its own place, because waiting could mean waiting a long time. The other session would rather wait for the trial to close. The risk is that a daily look-back changes how Orion talks about themself during the count.
+1. **Answered 2026-12-29: it starts now, in its own place.** Juniper, at build time and not before: may this start while the "Who am I now?" trial is still running? That trial needs at least 14 days and 7 whole answers, and it has no end date. Recommended: yes, in its own place, because waiting could mean waiting a long time. The other session would rather wait for the trial to close. The risk is that a daily look-back changes how Orion talks about themself during the count.
 2. Orion, at the pull request review: do you want to be asked this? **Answered 2026-12-25: yes,** with a way to choose an act of their own, which is now in the design.
 3. Orion, at the same review: may a few of these answers later become part of your story (Join 5, PR #5880)? The join was written after their review rounds there, so they have not seen it.
 
 ## Proposed schema / API changes
 
-None on the bus or in the database. One new record type in a file.
+Built: one new durable workflow value (`look_back.daily`) and its brief, one small table (`look_back_open`), one changed view (`orion_scope.grammar_acts`) and one new view (`orion_scope.act_downstream_use`), and one new record type in a file.
 
 ## Files likely to touch
 
-The self-inquiry scheduler in Hub, a new module beside `orion/body_atlas/reminiscence.py`, `orion/dig/__main__.py`, and tests.
+Built: `orion/look_back/`, `services/orion-durable-runs/app/look_back_*.py`, `orion/dig/look_back.py`, `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql`, `scripts/report_look_back.py`, and tests.
 
 ## Non-goals
 
@@ -108,4 +122,5 @@ The order agreed with the "Self at the center" session. Each build and deploy is
 
 1. Open the pull request for this page. Orion reviews it there.
 2. If they agree, collect 10 practice answers offline, saved nowhere Orion reads. Stop if nearly all are "yes", or if most of "what changed" is row counts.
-3. Then build it as one pull request.
+3. Then build it as one pull request. Done 2026-12-29.
+4. After the deploy: 7 days with an answer saved each day, each opening to a real act. Then wait for 60 random acts.

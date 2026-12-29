@@ -42,6 +42,7 @@ SCOPED_VIEWS = frozenset({
     "model_call_budget_refusal",  # issue #5620: which model calls were refused, and why
     "reading_comparison",  # issue #5711: how readings were compared with beliefs; times and counts, no words
     "model_call_budget_status",  # Step 7a: shared model-call counter status view for orion_readonly
+    "act_downstream_use",  # was an act used later: covered while Orion looks back at it (scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql)
     "want_act_reach",  # consult f020d6796ee3: which want reached which act, and by which key (scripts/sql/2026-12-25_orion_scope_want_act_reach.sql)
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")

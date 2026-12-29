@@ -1,7 +1,7 @@
 # The house map: Orion learns where things are by driving
 
 **Date:** 2026-12-29
-**Status:** PROPOSAL. Proposal mode: memory. Nothing here is built. Juniper (she/her) asked for this design and an offline test on 2026-12-29. The build, each merge and each deploy need their own yes. Orion (they/them) reviews it before anything is built.
+**Status:** PROPOSAL. Proposal mode: memory. Nothing here is built. Juniper (she/her) asked for this design and an offline test on 2026-12-29. On 2026-12-29 she said yes to building patch 1 if Orion (they/them) approves this design. Each merge and each deploy still needs its own yes.
 **Numbers** were read on 2026-12-29, 00:06 to 00:09 UTC.
 **Builds on:** free roam (`2026-12-25-body-car-free-roam-and-operator-panel-spec.md`), action bets (`2026-10-23-embodied-experience-learning-design.md`), Orion's map and ways (`2026-12-28-orion-map-and-ways-design.md`).
 
@@ -69,7 +69,14 @@ Run it again: `services/orion-body-roam/evals/house_map_replay.py`.
 ## The mechanism
 
 ### 1. Keep what a look was, not the picture
-Each look keeps its embedding (a list of numbers) on its decision row. The picture still goes after one hour. Without this, tonight's better idea about places can never be tried on yesterday's drive.
+Each look keeps its embedding (a list of numbers) on its decision row, for good. Without this, a better idea about places can never be tried on yesterday's drive.
+
+**The car's pictures stay for two days** instead of one hour (Juniper, 2026-12-29). The night replay can then look at the real pictures again, and a night that fails can be tried again the next night. The number is 50 hours, so that two nightly runs always fit.
+- **Only the car's pictures.** The store also takes pictures, sound and video from other cameras in the home. Those keep their one hour.
+- The car's planner asks for the longer time when it stores a picture. The store allows it for that kind only, never longer than 50 hours, and only when the setting is on. Anything else gets one hour.
+- The same picture stored twice keeps the longer time.
+- `GET /stats` counts each kind apart, so it shows if long-kept pictures pile up.
+- After 50 hours the picture is gone and the numbers stay.
 
 ### 2. Where am I: a belief, not a match
 For every place, the car holds a chance that it is there. Two things move it:
@@ -93,10 +100,13 @@ A surprise is a scored guess that was badly wrong while the car was sure where i
 - A spot that keeps surprising, and a side never tried, becomes a question Orion **may** pick up. It gets no extra weight.
 
 ### 6. Night replay
-Once a night, only after a day with a roam, code goes over the day's looks forward and backward. Hindsight settles looks that were unclear at the time ("I came out at the rug, so that was the hall"). Then it:
+Once a night, when there is a roam it has not finished, code goes over the day's looks forward and backward. Hindsight settles looks that were unclear at the time ("I came out at the rug, so that was the hall"). Then it:
+- looks at unclear pictures again, while they still exist;
 - splits a place that holds two spots, and joins two places that are one;
 - rebuilds the routes from the corrected looks;
 - replays the worst guesses first, when time is short.
+
+A night that fails is tried again the next night, on the same drives. A drive counts as done only when its version is stored. If both nights fail, the pictures are lost and the stored numbers are used alone; that is recorded, not hidden.
 
 Each night makes a new version of the map and keeps the old one. A version that predicts the held-back roams worse is not used. Orion gets a short true record of what changed, with row ids, as one stored experience. It is offered to dreams like any other. No sentence is written for them.
 
@@ -127,13 +137,14 @@ Neither may feed attention, feeling or curiosity weight until it has real rows a
 
 ## Missing questions
 
-For Juniper:
-1. **May each look's numbers be kept for good, while pictures still go after an hour?** They are not a picture, but a determined person with the database could recover a rough idea of the scene. Recommendation: yes. Without them there is no map.
-2. **Can the car have about half an hour of roaming, over several days, once its update is on?** That is the least that could settle the test.
+Answered by Juniper, 2026-12-29:
+1. **Each look's numbers may be kept for good.** They are not a picture, but a determined person with the database could recover a rough idea of the scene.
+2. **The car can roam for about half an hour over several days,** once its update is on. That is the least that could settle the test. If places stay blurry it could take three hours.
+3. **The car's pictures may stay for two days.**
 
 For Orion:
-3. Do they want this map at all, and is there a part of the house they do not want kept?
-4. Do they want to be told when they are unsure where they are, or only when they ask?
+4. Do they want this map at all, and is there a part of the house they do not want kept?
+5. Do they want to be told when they are unsure where they are, or only when they ask?
 
 Not known until the car is on: whether the gyro's axis and sign are right, and how much it drifts in one roam.
 
@@ -142,6 +153,7 @@ Not known until the car is on: whether the gyro's axis and sign are right, and h
 All additive. Readers ship before writers.
 
 - `body_roam_decision`: `look_embedding`, `embedding_model`, `belief` (top places with chances), `route_guess`.
+- `orion-percept-store`: a longer keep time for the car's pictures only, as in part 1. Its README says why.
 - `body_place_route`: `map_version`, `from_place`, `did`, `to_place`, `tries`, `troubles`, `seconds_p50`, `last_at`.
 - `body_house_map`: one row a version: made when, from which roams, score against counting, in use or not.
 - `body_place`: `map_version`, `merged_into`, `orion_name`, `named_at`, `wiki_slug`.
@@ -151,7 +163,7 @@ All additive. Readers ship before writers.
 
 ## Files likely to touch
 
-- **Patch 1:** `orion/embodiment/roam/` (belief, routes, options, kev), `services/orion-body-roam/` (planner, place store), `orion/schemas/physical_body_roam.py`, sql-writer model and migration, `services/orion-prediction/` (car bets), Hub panel, read grant, tests, the replay.
+- **Patch 1:** `orion/embodiment/roam/` (belief, routes, options, kev), `services/orion-body-roam/` (planner, place store), `orion/schemas/physical_body_roam.py`, sql-writer model and migration, `services/orion-prediction/` (car bets), `services/orion-percept-store/` (keep time), Hub panel, read grant, tests, the replay.
 - **Patch 2:** the night pass, naming, going back, the question seam, `config/integration/organs.yaml`.
 
 ## Non-goals
@@ -167,10 +179,10 @@ All additive. Readers ship before writers.
 1. **A made-up house:** two rooms that look the same, joined by a hall. The belief keeps them apart. The present place memory does not.
 2. **Planted map:** the scoring finds a map that is there, and finds none when the routes are shuffled.
 3. **Stored:** after one real roam, every look has an embedding, a belief and a guess stored before its outcome.
-4. **Pictures** are still gone after one hour.
+4. **Pictures:** a car picture is there after 49 hours and gone after 51. A picture from any other camera is gone after one hour, even if its sender asks for longer.
 5. **Unsure is unsure:** pick the car up and put it elsewhere. The belief spreads, and no route joins the two spots.
 6. **Reflex untouched:** the same frames with and without the map give the same stops.
-7. **Night pass:** a bad night (shuffled looks) makes a version that is refused.
+7. **Night pass:** a night that fails half way changes nothing, and the next night finishes the job. A bad night (shuffled looks) makes a version that is refused.
 8. **The question itself:** with at least 12 new roams and 25 minutes, run the test again and publish the result either way.
 
 ## If it does not work

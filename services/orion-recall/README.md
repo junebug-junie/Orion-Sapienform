@@ -220,6 +220,15 @@ already deleted in May 2026 -- see `app/source_policy.py`
 Kept here only because the remaining knobs (`RECALL_VECTOR_BASE_URL`, etc.)
 are still recognized settings, not because vector retrieval is live.
 
+### Recall by thread (`app/lived_threads.py`)
+- After the lived memories, in the time they left, on the same searches: at most 2 subjects Orion followed with Juniper before, in at
+  most 900 characters. Each has its story while it is vivid and its gist later, its dates, what is still owed and any doubt.
+- The newest move is read at each turn, so a fix Orion made a second ago holds. If the tables can not be read, or there was no time, no
+  thread is given and the prompt says so.
+- A memory that quotes a message of a thread found here is shown under it, once. Which memories are found does not change.
+- Trace: `recall_telemetry.lived_trace.threads` (every thread scored, which were shown and how; ids, never a title).
+- `RECALL_CHAT_THREADS_ENABLED=false` turns it off. `RECALL_CHAT_THREADS_MIN_FIT` is the bar; no replay has tuned it for threads yet.
+
 ### Bounded retrieval (query intake, capped expansion, deadline)
 
 Design: `docs/superpowers/specs/2026-09-29-recall-retrieval-query-architecture-design.md`. Recall used to search the whole prompt: a 30,663-char self-inquiry prompt became 268 sub-queries, each re-running every backend in sequence, and took 72s. Now:

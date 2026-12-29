@@ -326,6 +326,7 @@ class LivedRecall:
     # search hit (``orion.dig know`` shows the below-bar ones that share words as weak matches).
     candidates: List[LivedRecord] = field(default_factory=list)
     lexical_scores: Dict[str, float] = field(default_factory=dict)
+    threads: Any = None  # app/lived_threads.py FoundThreads. None: recall by thread is off, or did not get its turn
 
     @property
     def degraded(self) -> bool:
@@ -1747,6 +1748,8 @@ def trace_of(debug: Dict[str, Any] | None) -> Dict[str, Any]:
         out["window"] = {k: v for k, v in dict(d["window"]).items()
                          if k in ("start", "end", "kind", "past_state", "in_window", "as_of_rows",
                                   "out_of_window_kept", "empty", "dense_error", "as_of_error")}
+    if d.get("threads"):  # conversation threads: every thread that was scored, and which were shown and how. Ids, never a title
+        out["threads"] = dict(d["threads"])
     for key in ("degraded", "skipped", "outer", "error", "know_recheck_error"):
         if d.get(key):
             out[key] = d[key] if key == "degraded" else str(d[key])[:200]

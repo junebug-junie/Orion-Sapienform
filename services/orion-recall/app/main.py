@@ -35,7 +35,7 @@ from .storage.falkor_entity_relatedness import (
 )
 from . import worker as _worker
 from .lived_time import local_zone
-from .worker import handle_recall, process_recall, persist_decision_async, set_lived_memory, set_recall_pg_pool
+from .worker import handle_recall, process_recall, persist_decision_async, set_lived_memory, set_lived_threads, set_recall_pg_pool
 
 from orion.core.contracts.recall import RecallDecisionV1, RecallQueryV1
 
@@ -119,12 +119,18 @@ async def lifespan(app: FastAPI):
 
     lived_stop = asyncio.Event()
     lived_task = None
+    lived_threads = None
     if pool is not None and lived_enabled:
         lived_task = _start_lived_memory(pool, rabbit.bus, lived_stop)
+        if lived_task is not None and settings.RECALL_CHAT_THREADS_ENABLED:
+            lived_threads = _start_lived_threads(pool)
 
     yield
 
     lived_stop.set()
+    if lived_threads is not None:
+        set_lived_threads(None)
+        lived_threads.close()
     if lived_task is not None:
         lived_task.cancel()
         try:
@@ -140,6 +146,18 @@ async def lifespan(app: FastAPI):
             pass
         set_recall_pg_pool(None)
     await rabbit.stop()
+
+
+def _start_lived_threads(pool):
+    """Recall by thread (app/lived_threads.py). It rides on the memory search, on the same embedder and reranker."""
+    from .lived_threads import LivedThreads
+
+    reader = LivedThreads(pool, embed_url=settings.RECALL_LIVED_MEMORY_EMBED_URL, rerank_url=settings.RECALL_LIVED_MEMORY_RERANK_URL,
+                          min_fit=settings.RECALL_CHAT_THREADS_MIN_FIT)
+    reader.start()
+    set_lived_threads(reader)
+    logger.info("lived_threads_enabled min_fit=%s", settings.RECALL_CHAT_THREADS_MIN_FIT)
+    return reader
 
 
 def _start_lived_memory(pool, bus, stop: "asyncio.Event"):

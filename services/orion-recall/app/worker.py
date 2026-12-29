@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
@@ -174,6 +175,24 @@ def set_lived_memory(reader: Any) -> None:
     _lived_memory = reader
 
 
+# Recall by thread (app/lived_threads.py). None = off.
+_lived_threads: Any = None
+
+
+def set_lived_threads(reader: Any) -> None:
+    global _lived_threads
+    _lived_threads = reader
+
+
+async def _recall_both(reader: Any, query_text: str, budget: float, **kw: Any) -> Any:
+    """The memories, and then the threads in the time that is left. The memories are found first, so threads change none of them."""
+    started = time.perf_counter()
+    lived = await reader.recall(query_text, timeout_sec=budget, **kw)
+    if _lived_threads is not None:
+        lived.threads = await _lived_threads.find(query_text, lived, budget - (time.perf_counter() - started))
+    return lived
+
+
 LIVED_TIMEOUT_GRACE_SEC = 0.5
 # Below this the reader cannot do anything but the exact-word fallback anyway.
 LIVED_MIN_BUDGET_SEC = 0.5
@@ -203,8 +222,7 @@ def _start_lived_recall(
         budget = max(LIVED_MIN_BUDGET_SEC, min(budget, budget_s))
     return asyncio.ensure_future(
         asyncio.wait_for(
-            reader.recall(query_text, session_id=session_id, exclude_ids=list(exclude_ids or []),
-                          timeout_sec=budget),
+            _recall_both(reader, query_text, budget, session_id=session_id, exclude_ids=list(exclude_ids or [])),
             timeout=budget + LIVED_TIMEOUT_GRACE_SEC,
         )
     )
@@ -264,9 +282,21 @@ async def _add_lived_memories(
         {"id": c.rec.doc_id, "fit": round(c.fit, 4), "score": round(c.score, 4), "link": c.link}
         for c in lived.chosen
     ]
-    rendered = lived.rendered  # a degraded search that found nothing still says so (#3573)
+    # The threads that fit, below the memories. A memory of a thread found here is shown under it, once.
+    threads, threads_rendered, memories = getattr(lived, "threads", None), "", lived
+    if threads is not None:
+        debug["threads"], threads_rendered = threads.debug, threads.rendered
+        below = {line for lines in threads.under.values() for line in lines}
+        if below:
+            memories = replace(lived, lines=[x for x in lived.lines if x not in below], quiet_empty=True)
+    elif outer and _lived_threads is not None:
+        from .lived_threads import NOT_LOOKED as threads_rendered
+        debug["threads"] = {"outcome": "no_time"}
+    rendered = "\n\n".join(x for x in (memories.rendered, threads_rendered) if x)  # a degraded search that found nothing still says so (#3573)
     if rendered:
         bundle.rendered = (bundle.rendered + "\n\n" + rendered).strip() if bundle.rendered else rendered
+    if threads is not None:
+        bundle.items = list(bundle.items) + [MemoryItemV1(**kw) for kw in threads.items()]
     from .lived_memory import rewrite_label
 
     if lived.lines:

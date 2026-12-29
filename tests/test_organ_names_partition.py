@@ -417,6 +417,19 @@ def test_nothing_uses_the_look_back_answers():
     assert not [f for f in LOOK_BACK_FILES if any(p in f for p in ("prime", "mind", "recall", "memory", "personality", "prediction"))]
 
 
+def test_the_chronology_is_told_that_orion_looked_back_and_nothing_else():
+    """The one thing that leaves the look-back files on its own (PR #6062): a day and act ids, from the daily run alone."""
+    from orion.schemas.look_back_run import LookBackDayMomentV1
+    from orion.temporal_self.sources import look_back_day
+
+    assert set(LookBackDayMomentV1.model_fields) == {"day", "act_ids"} and LookBackDayMomentV1.model_config["extra"] == "forbid"
+    bad = {"event_id": "look_back_day:2027-03-20", "occurred_at": "2027-03-20T18:00:00+00:00", "payload_json": {"day": "2027-03-20", "act_ids": ["act_1"]}}
+    assert look_back_day(bad).payload == bad["payload_json"]
+    assert look_back_day({**bad, "payload_json": {**bad["payload_json"], "worth": "no"}}) is None      # a grade in the row drops the row
+    hits = [h for h in _readers("looked_back_at") if "/tests/" not in h and not h.startswith(("docs/", "tests/"))]
+    assert sorted(hits) == ["services/orion-durable-runs/app/look_back_event.py", "services/orion-durable-runs/app/look_back_store.py"]
+
+
 LOOK_BACK_WORDS = ("PARTLY", "kettle")
 _LB_FORM = "WORTH: PARTLY\nWHY: the kettle's song, $5\nCHANGED: kettle\nRESTS ON: 1\nDIFFERENTLY: kettle"
 

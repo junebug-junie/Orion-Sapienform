@@ -201,7 +201,8 @@ organs:
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
-    temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
+    temporal_sources: [memory_episode, consolidation_window_close, body_change_review, look_back_day]
+    # look_back_day (2026-12-29): that Orion looked back at things they did, and at which acts. Never what they said of them.
     families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, durable.look_back, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
     workflows: [memory.episode_distill, journal.compose, reminiscence.episode, look_back.daily, compactor.digest, pr.field_note, pr.review_brief]
@@ -592,6 +593,7 @@ chronology:
     goal_episode: {category: point_receipt, why: "single field-goal verdict record; not a stretch of activity"}
     hub_browse: {category: high_frequency, why: "high-frequency Hub page pings; reaches chronology only when winning broadcast attention ticks"}
     integration_measure: {category: point_receipt, why: "weekly whole-mind integration census number"}
+    look_back_day: {category: point_receipt, why: "receipt that Orion looked back at a few of their own acts that day; the acts themselves are already in the chronology"}
     name_correction: {category: point_receipt, why: "single face-name correction by Juniper"}
     name_told: {category: point_receipt, why: "single camera face-name carried into a turn"}
     orion_want: {category: standing_state, why: "long-lived commitment with its own multi-week story (dig want); daily work makes pursuit and carry arcs"}

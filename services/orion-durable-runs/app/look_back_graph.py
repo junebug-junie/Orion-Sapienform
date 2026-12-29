@@ -100,8 +100,9 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[str, str]]], admission: AdmissionDeps, checkpointer: Any,
-                          *, store: Any, uncover: Callable[[list[str]], Awaitable[None]]):
-    """``ask``: runner._call_verb_reply. ``store``: app.look_back_store.LookBackStore. ``uncover(act_ids)`` ends the covering of marks."""
+                          *, store: Any, uncover: Callable[[list[str]], Awaitable[None]], chronicle: Callable[[date], Awaitable[Any]]):
+    """``ask``: runner._call_verb_reply. ``store``: app.look_back_store.LookBackStore. ``uncover(act_ids)`` ends the covering of marks.
+    ``chronicle(day)`` puts the finished day in Orion's chronology (app/look_back_event.py)."""
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
@@ -250,6 +251,7 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
         if missing:
             released = await admission.release(state, "failed")
             return {**released, "status": "failed", "answer_ids": ids, "last_error": f"look_back_incomplete:{','.join(missing)}"}
+        await chronicle(brief.day)      # a day that ends unfinished gets its row from the tick after the window
         released = await admission.release(state, "completed")
         return {**released, "status": "completed", "outcome": "complete", "answer_ids": ids}
 

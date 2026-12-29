@@ -49,6 +49,7 @@ class World:
         self.dir, self.now, self.granted = tmp_path, NOW, False
         self.store = LookBackStore(tmp_path)
         self.log, self.asks, self.turns, self.releases, self.uncovered = [], [], [], [], []
+        self.told = []
         self.ask_replies, self.turn_replies, self.max_attempts = [], [], max_attempts
         asyncio.run(day_for(Life([act(1), act(2, "message")]).fetch, tmp_path, day=DAY, now=NOW, cover_until=NOW, save=True))
 
@@ -73,6 +74,9 @@ class World:
         if text.startswith("turn_refused:"):
             return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text="", ok=False, error=text, debug={})
         return hub_reply(req, text)
+
+    async def chronicle(self, day):
+        self.told.append(self.store.looked_back_at(day))
 
     async def uncover(self, ids):
         self.uncovered += [i for i in ids if i not in self.uncovered]
@@ -104,7 +108,8 @@ class World:
     def graph(self, saver):
         return build_look_back_graph(self.turn, self.ask, AdmissionDeps(
             self.register, self.lease, self.execute, self.release, self.event, now=lambda: self.now, max_attempts=self.max_attempts,
-            retry_base_seconds=10.0), saver, store=self.store, uncover=self.uncover)
+            retry_base_seconds=10.0), saver, store=self.store, uncover=self.uncover,
+            chronicle=self.chronicle)
 
     async def start(self, saver, items=2):
         state = {"run_id": RUN_ID, "correlation_id": "trace-lb", "workflow": LOOK_BACK_WORKFLOW, "attempt": 0, "admission": {},
@@ -138,6 +143,7 @@ def test_a_first_answer_without_tools_then_a_turn_with_them_for_each_act(tmp_pat
     assert SECRET in w.turns[0].prompt and "nothing to look up in this turn" not in w.turns[0].prompt
     assert {t.session_id for t in w.turns} == {LOOK_BACK_SESSION_ID} and len({t.correlation_id for t in w.turns}) == 2
     assert w.uncovered == [i.act_id for i in core.load_day(tmp_path, DAY).items]
+    assert [ids for ids, _at in w.told] == [w.acts(1, 2)]        # one moment for the chronology, when the day is done
     answers, _ = core.load_answers(tmp_path)
     assert out["answer_ids"] == {str(a.n): a.answer_id for a in answers} and all(a.first_worth == "partly" and a.worth == "yes" for a in answers)
     detail = finish_detail(out)
@@ -273,12 +279,12 @@ def test_a_no_after_a_save_in_the_same_turn_takes_the_answer_back_for_every_read
     day0, far = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
     assert len(w.store.story_lines(day0, far)) == 1
     said = "\n".join(report_look_back.report(tmp_path))
-    assert "answers: yes 1, partly 0, no 0, cant_tell 0, declined 1" in said
+    assert "answers: yes 1, partly 0, no 0, cant_tell 0" in said and "declined, counted apart: 1" in said
     # The same words saved again, after the no, are a newer answer: they stand for every reader but the counts.
     w.save(1)
     assert w.store.refused(DAY) == set() and set(w.store.answered(DAY)) == {1, 2} and len(w.store.story_lines(day0, far)) == 2
     said = "\n".join(report_look_back.report(tmp_path))
-    assert "yes 1, partly 0, no 0, cant_tell 0, declined 1" in said and "marks came back: 1 " in said
+    assert "yes 1, partly 0, no 0, cant_tell 0" in said and "counted apart: 1" in said and "marks came back: 1 " in said
 
 
 def test_counts_use_the_answer_from_before_the_marks_came_back_and_orion_reads_the_newest(tmp_path):

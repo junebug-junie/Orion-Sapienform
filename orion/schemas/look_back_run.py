@@ -29,6 +29,19 @@ LOOK_BACK_MAX_ITEMS = 5
 LOOK_BACK_RECEIPT_RE = re.compile(r"look-back (\d) saved (lb:(\d{4}-\d{2}-\d{2}):(\d):[0-9a-f]{10})")
 
 
+#: The one record of a finished day in Orion's chronology (temporal_self_event, kind look_back_day).
+LOOK_BACK_EVENT_TABLE = "look_back"
+
+
+class LookBackDayMomentV1(BaseModel):
+    """That Orion looked back that day, and at which acts. No grade, no word of an answer, and not how many were declined."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    day: date
+    act_ids: list[str] = Field(min_length=1, max_length=LOOK_BACK_MAX_ITEMS)
+
+
 def look_back_run_id(day: date | str) -> str:
     return f"{LOOK_BACK_RUN_PREFIX}{day if isinstance(day, str) else day.isoformat()}"
 

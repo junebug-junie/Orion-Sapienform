@@ -65,7 +65,7 @@ from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW
 from app.reminiscence_graph import build_reminiscence_graph, finish_detail as reminiscence_finish_detail, pending_step
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
-from app import look_back_marks
+from app import look_back_event, look_back_marks
 from app.look_back_graph import build_look_back_graph, finish_detail as look_back_finish_detail, pending_step as look_back_pending_step
 from app.look_back_store import LookBackStore
 from orion.schemas.look_back_run import LOOK_BACK_WORKFLOW
@@ -427,7 +427,10 @@ class AdmissionRuntime:
             LOOK_BACK_WORKFLOW: build_look_back_graph(
                 lambda request: runner._run_turn(request), lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
                 admission_deps, runner._checkpointer, store=LookBackStore(getattr(settings, "look_back_ledger_dir", "/mnt/orion-fcc/self")),
-                uncover=lambda act_ids: look_back_marks.uncover(self.pool, act_ids)),
+                uncover=lambda act_ids: look_back_marks.uncover(self.pool, act_ids), 
+                chronicle=lambda day: look_back_event.store_day(
+                    self.pool, LookBackStore(getattr(settings, "look_back_ledger_dir", "/mnt/orion-fcc/self")), day,
+                    getattr(settings, "orion_situation_timezone", "America/Denver"))),
             # The day dream Patch 2: one turn that reads the closed Denver day; code keeps what it remembers.
             DREAM_DAY_WORKFLOW: build_dream_day_graph(
                 self._dream_day_deps(runner), admission_deps, runner._checkpointer,

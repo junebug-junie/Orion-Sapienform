@@ -9,6 +9,9 @@ self-inquiry runs a day):
    what is already answered.
 3. Anything else: nothing.
 
+Outside the window, with no run going, a day whose run did not finish still gets its one row in Orion's chronology
+(app/look_back_event.py), for today and yesterday.
+
 The run's admission deadline is the end of the window. An act left unanswered then is not asked again."""
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from app import look_back_marks as marks
+from app.look_back_event import store_day
 from app.reminiscence_poll import ZONE, window
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.look_back_run import LOOK_BACK_RUN_PREFIX, LOOK_BACK_WORKFLOW, LookBackRunBriefV1, look_back_run_id
@@ -81,6 +85,7 @@ class TickResult:
     eligible: dict[str, int] = field(default_factory=dict)
     skipped: dict[str, int] = field(default_factory=dict)
     marks_covered: bool | None = None
+    chronicled: list[str] = field(default_factory=list)      # days this tick put in the chronology
     deadline_at: str | None = None
     dry_run: bool = False
     error: str | None = None
@@ -124,6 +129,10 @@ class LookBackTicker:
         inside = lo <= now < hi
         if not inside and not ignore_window:
             out.decision = "outside_window"
+            if not dry_run and not (await self._runs(day))[1]:
+                for past in (day - timedelta(days=1), *((day,) if now >= hi else ())):
+                    if await store_day(self.pool, self.store, past, str(ZONE)):
+                        out.chronicled.append(past.isoformat())
             return out
         timeout = float(self.settings.look_back_turn_timeout_sec)
         runs, in_flight = await self._runs(day)

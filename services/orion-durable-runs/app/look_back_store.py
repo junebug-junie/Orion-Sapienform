@@ -83,6 +83,13 @@ class LookBackStore:
         no = self.refused(day)
         return {n: a.answer_id for (d, n), a in core.newest_lines(self.dir)[0].items() if d == day.isoformat() and n not in no}
 
+    def looked_back_at(self, day: date) -> tuple[list[str], str] | None:
+        """(the acts with a saved answer, when the last of them was saved), or None. Ids and a time: the one thing the chronology is told."""
+        self._mounted()
+        no = self.refused(day)
+        saved = [a for (d, n), a in sorted(core.newest_lines(self.dir)[0].items()) if d == day.isoformat() and n not in no]
+        return ([a.act_id for a in saved], max(a.written_at for a in saved)) if saved else None
+
     def story_lines(self, since: datetime, until: datetime) -> list[dict[str, str]]:
         self._mounted()
         out = []

@@ -351,6 +351,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Used only when a stored version has an empty label, which the adapter never writes. Counts, never a claim.
     "understanding_version": lambda p: (f"the standing picture changed: {p['claims']} claims" if p.get("claims") is not None
                                         else "the standing picture changed"),
+    # Used only when a stored row has an empty label, which the adapter never writes.
+    "look_back_day": lambda p: f"looked back at {len(p.get('act_ids') or [])} earlier acts",
     "wonder_sitting": lambda p: f"a wonder sitting ended as {p.get('outcome') or 'unknown'}",
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
@@ -399,7 +401,7 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
                             "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
-                            "wonder_sitting"}),
+                            "wonder_sitting", "look_back_day"}),
     "play": frozenset({"name_told", "name_correction"}),
 }
 

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import look_back_marks as marks
+from app.look_back_event import INSERT_SQL
 from app.look_back_poll import LookBackTicker, next_run_id
 from app.look_back_store import LookBackStore
 from app.reminiscence_poll import window
@@ -29,7 +30,7 @@ class Pool:
     """durable_admission_runs, and the marks table as a dict."""
 
     def __init__(self, rows=(), *, table=True):
-        self.rows, self.open, self.table = list(rows), {}, table
+        self.rows, self.open, self.table, self.told = list(rows), {}, table, {}
 
     def connection(self):
         return self
@@ -49,6 +50,12 @@ class Pool:
         elif sql == marks.CLOSE_SQL:
             for i in params["ids"]:
                 self.open.pop(i, None)
+        elif sql == INSERT_SQL:
+            if not self.table:
+                raise RuntimeError("the database is away")
+            new = params["event_id"] not in self.told
+            self.told.setdefault(params["event_id"], params)
+            return SimpleNamespace(rowcount=int(new))
         else:
             hits = [r for r in self.rows if r["run_id"].startswith(params[0].rstrip("%"))]
             got = [{"n": sum(r["terminal"] is None for r in hits)}] if "count(*)" in sql else hits
@@ -116,6 +123,40 @@ def test_a_failed_day_gets_one_more_run_on_the_same_acts_and_covers_only_what_is
     assert set(pool.open) == {i.act_id for i in first.items if i.n != 1}
     pool.rows[1].update(terminal="failed", updated_at=NOW - timedelta(hours=2))
     assert asyncio.run(t.tick_once()).decision == "nothing_due"
+
+
+def test_a_day_that_did_not_finish_is_in_the_chronology_once_the_window_is_over(tmp_path):
+    """One row a day: that Orion looked back, and at which acts. No grade, no word, and nothing about what they declined."""
+    t, pool, _ = ticker(tmp_path)
+    asyncio.run(t.tick_once())
+    store, acts = LookBackStore(tmp_path), {i.n: i.act_id for i in core.load_day(tmp_path, DAY).items}
+    for n in (1, 2):
+        store.save_first(DAY, n, text="WORTH: YES", model="m")
+        core.write_answer(tmp_path, DAY, n, worth="NO", why="SECRET", changed="SECRET", rests="nothing", differently="SECRET")
+    store.refuse(DAY, 3)
+    assert not pool.told                                            # the day is not over
+    evening = window(DAY, 9, 20)[1] + timedelta(minutes=5)
+    t.now = lambda: evening
+    assert asyncio.run(t.tick_once()).chronicled == [] and not pool.told      # its run still goes
+    pool.rows[0]["terminal"] = "failed"
+    pool.table = False
+    assert asyncio.run(t.tick_once()).chronicled == []                        # not stored is tried again, and breaks nothing
+    pool.table = True
+    assert asyncio.run(t.tick_once()).chronicled == [DAY.isoformat()] and asyncio.run(t.tick_once()).chronicled == []
+    (row,) = pool.told.values()
+    assert json.loads(row["payload"]) == {"day": DAY.isoformat(), "act_ids": [acts[1], acts[2]]}
+    assert row["related_refs"] == [f"act:{acts[1]}", f"act:{acts[2]}"] and row["label"] == "looked back at 2 earlier acts and said what came of them"
+    assert "SECRET" not in str(row) and "NO" not in row["label"]
+
+
+def test_a_day_with_no_answer_and_a_dry_run_leave_no_moment(tmp_path):
+    t, pool, _ = ticker(tmp_path)
+    asyncio.run(t.tick_once())
+    pool.rows[0]["terminal"] = "failed"
+    t.now = lambda: window(DAY, 9, 20)[1] + timedelta(hours=10)               # the next morning, before nine
+    for n in (1, 2, 3):
+        LookBackStore(tmp_path).refuse(DAY, n)
+    assert asyncio.run(t.tick_once()).decision == "outside_window" and not pool.told
 
 
 def test_no_run_when_two_steps_do_not_fit_any_more():

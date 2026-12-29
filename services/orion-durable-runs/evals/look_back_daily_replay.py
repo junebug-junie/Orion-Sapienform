@@ -27,6 +27,7 @@ Each mutation must break the gate it names, or the eval itself is broken.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import tempfile
 from datetime import date, datetime, timedelta, timezone
@@ -75,7 +76,7 @@ def history(days: int) -> tuple[list[dict], set[str]]:
 
 class Registry:
     def __init__(self):
-        self.rows, self.open = [], {}
+        self.rows, self.open, self.told = [], {}, {}
 
     def connection(self):
         return self
@@ -93,6 +94,10 @@ class Registry:
         elif sql == marks.CLOSE_SQL:
             for i in params["ids"]:
                 self.open.pop(i, None)
+        elif "INSERT INTO temporal_self_event" in sql:
+            new = params["event_id"] not in self.told
+            self.told.setdefault(params["event_id"], params)
+            return SimpleNamespace(rowcount=int(new))
         else:
             hits = [r for r in self.rows if r["run_id"].startswith(params[0].rstrip("%"))]
             got = [{"n": sum(r["terminal"] is None for r in hits)}] if "count(*)" in sql else hits
@@ -155,7 +160,8 @@ def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
 
             async def go():
                 graph = build_look_back_graph(turn, ask, AdmissionDeps(register, lease, execute, release, event, now=lambda: clock["now"], max_attempts=1,
-                                              retry_base_seconds=1.0), InMemorySaver(), store=store, uncover=lambda ids: marks.uncover(reg, ids))
+                                              retry_base_seconds=1.0), InMemorySaver(), store=store, uncover=lambda ids: marks.uncover(reg, ids),
+                                              chronicle=lambda d: poll.store_day(reg, store, d, str(poll.ZONE)))
                 got = await graph.ainvoke({"run_id": row["run_id"], "correlation_id": "t", "workflow": "look_back.daily", "attempt": 0, "admission": {},
                                            "brief": row["brief"]}, {"configurable": {"thread_id": row["run_id"]}})
                 if got.get("status") not in ("completed", "failed"):
@@ -203,7 +209,7 @@ def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
             asyncio.run(ticker.tick_once())
             t += step
         return {"runs": runs, "days": core.load_days(tmp), "answers": core.load_answers(tmp)[0], "never": never, "chosen": chosen,
-                "covered": covered, "asked": asked, "odd": odd, "at": {a["act_id"]: a["opened_at"] for a in acts}}
+                "covered": covered, "asked": asked, "odd": odd, "told": reg.told, "at": {a["act_id"]: a["opened_at"] for a in acts}}
 
 
 def gates(sim: dict) -> list[str]:
@@ -260,7 +266,20 @@ def gates(sim: dict) -> list[str]:
         times = [k for _, a, k in sim["asked"] if a == act_id]
         if len(times) != len(set(times)) or any(i.act_id == act_id for d in days if d.day != day for i in d.items):
             bad.append(f"9 asked again after a no: {day}")
+    answered: dict[str, list[str]] = {}
+    for a in sim["answers"]:
+        if (a.day, a.act_id) not in said_no:
+            answered.setdefault(a.day, []).append(a.act_id)
+    told = {e.removeprefix("look_back_day:"): json.loads(p["payload"]) for e, p in sim["told"].items()}
+    if {d: sorted(p["act_ids"]) for d, p in told.items()} != {d: sorted(ids) for d, ids in answered.items()}:
+        bad.append(f"10 the chronology: {len(told)} days told of {len(answered)}")
+    if any(set(p) != {"day", "act_ids"} for p in told.values()):
+        bad.append("10 the chronology holds more than the day and the acts")
     return bad
+
+
+async def _tells_nothing(*_a):
+    return False
 
 
 def _no_window(day, lo, hi):
@@ -281,6 +300,7 @@ async def _any_act(fetch, now):
 
 
 MUTATIONS = {
+    "a day of looking back is not in the chronology": ("10", lambda: mock.patch.object(poll, "store_day", _tells_nothing)),
     "the window is ignored": ("1", lambda: mock.patch.object(poll, "window", _no_window)),
     "a failed run is retried at once and without end": ("2", lambda: mock.patch.multiple(poll, MAX_RUNS_PER_DAY=9, RETRY_AFTER_SEC=0.0)),
     "a second run draws again": ("3", lambda: mock.patch("app.look_back_store.day_for", _redraw)),

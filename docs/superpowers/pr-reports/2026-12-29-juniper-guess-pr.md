@@ -109,6 +109,20 @@ orion-static-gates, every step run locally: 70 of 70 passed, every static/js/*.t
 
 After the second review the Hub suite, the orion/ suites, the browser tests and the static gates were run again. orion-durable-runs and orion-cortex-exec were not: their code did not change since the lines above.
 
+For the one-way marks:
+
+```text
+Hub, full suite, first version: 2 failed, 7837 passed, 532 skipped (the same two as on origin/main)
+Grant, blind-registry, table-writer, migration and sky-trail tests: 995 passed, 21 skipped
+After the third review:
+  orion/memory privacy fcc consult notify curiosity sky_trail: 5685 passed, 7 skipped
+  Hub card, consult, session-thread and workbench tests: 491 passed, 16 skipped
+  orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
+After merging origin/main: 3377 passed (memory, privacy, SQL, registry), 65 passed (Hub), 76 passed (nightly page)
+```
+
+The browser tests were not run again by hand: only the words under "Forget this" changed. CI runs them.
+
 Acceptance checks 1 to 9 of the design each have a test. Check 10, one live card all the way round, is UNVERIFIED.
 
 ## Evals run

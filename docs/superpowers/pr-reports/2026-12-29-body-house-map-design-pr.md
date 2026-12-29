@@ -21,20 +21,21 @@ No issue covers this. I searched the open issues for the body car. The nearest o
 
 ## What this changes
 
-Nothing runs differently. It adds a design to review, and a read-only script that scores a map against simple counting on stored drives.
+Nothing runs differently. It adds a design to review, a read-only script that scores a map against simple counting on stored drives, and a test of that script.
 
 If it is built, Orion could tell similar spots apart, say what they expect before a move, name places, and go back to one on purpose. Code would replay the day's drives at night.
 
 ## What this does not do
 
-- It does not show that a map helps. The test cannot tell yet: about 8 minutes of driving is too little, and one place holds 81 of 151 looks.
+- It does not prove that a map helps. The old drives lean that way by about 1 percent, but under 8 minutes of driving is too little, and one place holds more than half of the looks.
 - It builds, migrates and deploys nothing.
 - It does not change the car's reflexes, STOP or the remote.
 
 ## Summary
 
 - The design: `docs/superpowers/specs/2026-12-29-body-house-map-design.md`.
-- The test: `services/orion-body-roam/evals/house_map_replay.py`.
+- The test: `services/orion-body-roam/evals/house_map_replay.py`. Its own checks: `services/orion-body-roam/tests/test_house_map_replay.py`. The car's CI job now installs numpy for them.
+- When the map may speak to Kev, and when it is dropped, are fixed in advance: at most three checks, on new drives only.
 - Two privacy choices, both Juniper's on 2026-12-29: each look's embedding is kept for good, and the car's pictures stay about two days (50 hours) instead of one hour. Every other camera keeps one hour.
 
 ## Questions for Orion
@@ -44,12 +45,32 @@ If it is built, Orion could tell similar spots apart, say what they expect befor
 
 ## Tests run
 
-- The replay, on 151 stored looks from 12 roams: a tie with counting. A planted map was found in 43 to 58 percent of runs at this size, when 1 move in 10 is mistaken.
+- The replay, on 157 stored looks from 12 roams: next place 1.041 with the map against 1.055 for counting (difference -0.014, -0.022 to -0.006). The setting was picked after these drives were seen, so this is a lean and not a proof. Predicting trouble: no help.
+- The replay on made-up drives, 200 a row: with 1 look in 10 misread, a real map is found in 50 percent of drives at this size and 98 percent at 22 minutes. With no map, it invents one in 5 percent at this size and none in the longer ones.
+- `services/orion-body-roam/tests/test_house_map_replay.py`: 6 passed.
 - `tests/test_no_personal_terms.py`: 7 passed.
 
 ## Review findings fixed
 
-No code review pass yet. The only code is the offline script.
+- Finding: the planted drives moved the car at random instead of misreading its looks, so the driving times in the design were wrong.
+  - Fix: a made-up house with the real place sizes and roam lengths, where looks are misread. New table.
+  - Evidence: `test_a_planted_map_is_found`, `test_no_map_is_not_found`.
+- Finding: counting learned that new places happen, and the map could not. That made the map look worse than it is.
+  - Fix: both learn it. The score is also split into "did it move" and "where to".
+  - Evidence: `test_a_new_place_is_learned_by_the_map_too`.
+- Finding (from the new test, not the review): counting did not know that a big place is seen twice in a row more often, so pure noise looked like a map.
+  - Fix: a rival that knows it.
+  - Evidence: `test_misread_looks_blur_the_places_but_do_not_move_the_car` failed 10 of 10 before, and passes now.
+- Finding: the result hung on one unstated setting.
+  - Fix: it is fixed for later drives, and all three settings are printed.
+- Finding: steps ran from decision to decision, about 2 seconds after the pictures.
+  - Fix: they run from picture to picture, in the script and in the design of a route.
+- Finding: the stop rule could drop a map that works, and unlimited checks could pass by luck.
+  - Fix: a stop needs a test that could have seen the map, and there are at most three checks.
+- Finding: nothing proved that a sender asking for 50 hours is the car.
+  - Fix, in the design: the planner's own key, a written end time, a hard limit from the first storing.
+- Finding: car bets would mix left, ahead and right from one place.
+  - Fix, in the design: the bet's place is the place plus the way.
 
 ## Restart required
 

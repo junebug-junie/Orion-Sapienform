@@ -11,7 +11,7 @@ Orion's car remembers 17 places as a loose list. Nothing says how they connect, 
 
 This gives Orion a map: places, the routes between them, and what happened on each route. While driving, they keep a running belief about where they are and say what they expect next. A wrong guess changes the map. At night the day's drives are replayed to fix places that were mixed up. Orion names the places, and can go back to one on purpose.
 
-**The first test did not show that a map helps yet.** It could not have: there are about 8 minutes of driving, and the car mixes many spots into one place. So the first patch makes places sharper and keeps the data the test needs. The map steers nothing until it beats simple counting.
+**The first test leans toward a map, and does not prove one.** There are under 8 minutes of driving, and the car mixes many spots into one place. So the first patch makes places sharper and keeps the data the test needs. The map steers nothing until it beats simple counting on new drives.
 
 "House map" is this one. "Orion's map" is their wiki. A named place is where the two meet.
 
@@ -30,9 +30,9 @@ This gives Orion a map: places, the routes between them, and what happened on ea
 | Part | What is true today |
 |---|---|
 | Place memory (`orion/embodiment/roam/places.py`) | A place is the mean picture-embedding of looks that were alike. The cut-off (0.25) was a guess and was never checked |
-| One place swallows many | One place holds 81 of the 151 scored looks. The captions of those looks are nearly all different (76 of 81) |
+| One place swallows many | One place holds more than half of the looks: 81 of the 151 that were followed by driving. The captions of those looks are nearly all different (76 of 81) |
 | Pictures | Deleted after one hour, on purpose (`orion-percept-store`). The embedding of each look is **not** kept, only the running mean. So the past drives cannot be sorted into better places |
-| Kev's options (`options.py`) | Only "ahead" carries any history. Left and right always say "not scored". Kev chose ahead 131 of 151 times |
+| Kev's options (`options.py`) | Only "ahead" carries any history. Left and right carry none. Kev chose ahead 131 of 151 times |
 | Choice and movement | When Kev chose "ahead", the Pi's reflex still turned the car on 84 of 131 steps. So a route must be filed under what the car **did**, not what was chosen |
 | Car sensors | Turn rate and front distance are ready on athena (PR #5998). The car does not send them until its program and firmware are updated |
 | Action bets (`orion-prediction`) | Store a chance before an act, settle it after, and compare with a plain rate. Used for Zelda |
@@ -43,26 +43,34 @@ This gives Orion a map: places, the routes between them, and what happened on ea
 
 **Question:** knowing the place, can we predict the next place, or trouble (stuck or camera blind), better than counting?
 
-**How:** 12 stored roams, 151 looks about 3 seconds apart. Each look is predicted only from the looks before it. The rival to beat is "stay where you are, or go to a place in proportion to how often it is seen". Ranges are 90 percent, by resampling whole roams.
+**How:** 12 stored roams, 157 looks about 3 seconds apart, 7.6 minutes. A step runs from one picture to the next. Each is predicted only from the steps before it. The rival to beat is counting: "nothing changed, or any place in proportion to how often it is seen". It learns how often nothing changes. Ranges are 90 percent, by resampling whole roams.
+
+One number decides how slowly the map is trusted over counting. The most cautious value (64) is now fixed for later roams, because it did best in the made-up drives below. It was picked after these 12 roams were seen, so they cannot prove it.
 
 | Prediction | Counting | With the map | Difference (below 0 = the map is better) |
 |---|---|---|---|
-| Next place (log loss, 145 steps) | 1.045 | 1.080 | +0.035 (-0.040 to +0.102) |
-| Next place, only when it changed (45 steps) | 2.317 | 2.772 | +0.455 (+0.285 to +0.593) |
-| Trouble before the next look (Brier, 151 steps) | 0.188 | 0.194 | +0.005 (-0.002 to +0.010) |
+| Next place (log loss, 145 steps) | 1.055 | 1.041 | -0.014 (-0.022 to -0.006) |
+| of that: did it move | 0.646 | 0.643 | -0.002 (-0.005 to +0.001) |
+| of that: where to, when it moved (45 steps) | 1.319 | 1.281 | -0.039 (-0.064 to -0.016) |
+| Trouble before the next look (Brier, 157 steps) | 0.176 | 0.177 | +0.001 (-0.000 to +0.002) |
 
-- **The map did not win anything.** On steps where the place changed, it was worse. Part of that is unfair to it: 15 steps went to a brand-new place, which no map can know.
-- **Being fairer gives a tie, not a win.** With those 15 left out, counting scores 0.855. The map scores 0.919, 0.864, 0.845 or 0.845, from trusting it fast to trusting it slowly. Picking the best of the four afterwards would prove nothing.
-- **Most routes were driven once.** Of 28 routes, 5 were seen twice or more.
+- **It leans toward a map, and does not prove one.** The gain is about 1 percent. With the map trusted faster it is a tie (16: -0.016, -0.029 to +0.003) or nothing (4: +0.004, -0.025 to +0.054).
+- **Knowing the place does not help predict trouble.**
+- **Most routes were driven once.** Of 28 routes, 5 were driven twice or more.
 
-**Could this test have seen a real map?** I planted one in made-up drives of the same kind and ran the same scoring, 40 times for each row.
+**Could this test have seen a real map?** I planted one in made-up drives with the real place sizes and roam lengths, and misread some of the looks. The share of 200 drives where the test found it:
 
-| How often the car mistakes where it is | 7 min | 23 min | 91 min | 3 h |
-|---|---|---|---|---|
-| 1 move in 10 | found in 43 to 58% of runs | 100% | 100% | 100% |
-| 4 moves in 10 | 3 to 8% | 0 to 3% | 33 to 35% | 88 to 100% |
+| Looks that name the wrong place | 7 min | 22 min | 45 min | 90 min | 3 h |
+|---|---|---|---|---|---|
+| none | 91% | 100% | 100% | 100% | 100% |
+| 1 in 10 | 50% | 98% | 100% | 100% | 100% |
+| 2 in 10 | 18% | 74% | 98% | 100% | 100% |
+| 4 in 10 | 3% | 6% | 25% | 76% | 100% |
+| there is no map (false finds) | 5% | 0% | 0% | 0% | 0% |
 
-**What follows:** the result is "cannot tell", not "no". Sharp places are worth more than more driving: they cut the driving needed from about three hours to under half an hour. Made-up drives are tidier than a house, so read those times as the best case.
+**What follows:** sharp places are worth more than more driving. Half an hour settles it if at most about 1 look in 10 is misread. At 4 in 10 it takes one and a half to three hours. We do not know the real share yet. Made-up drives are tidier than a house, and they do not copy one fault we do have: several real spots stored as one place. So read the times as the best case.
+
+**Corrected on 2026-12-29.** The first version of this test said the map lost. A code review and a new test found three faults: counting could learn that new places happen and the map could not; the planted drives moved the car at random instead of misreading its looks; and counting did not know that a big place is seen twice in a row more often.
 
 Run it again: `services/orion-body-roam/evals/house_map_replay.py`.
 
@@ -73,8 +81,10 @@ Each look keeps its embedding (a list of numbers) on its decision row, for good.
 
 **The car's pictures stay for two days** instead of one hour (Juniper, 2026-12-29). The night replay can then look at the real pictures again, and a night that fails can be tried again the next night. The number is 50 hours, so that two nightly runs always fit.
 - **Only the car's pictures.** The store also takes pictures, sound and video from other cameras in the home. Those keep their one hour.
-- The car's planner asks for the longer time when it stores a picture. The store allows it for that kind only, never longer than 50 hours, and only when the setting is on. Anything else gets one hour.
-- The same picture stored twice keeps the longer time.
+- **Only the car's planner can ask for it.** It gets its own key to the store. Today one key is shared by every sender, and it is empty, so anyone who can reach the store could claim to be the car. With no key set, nobody gets the longer time.
+- Each long-kept picture has its first-stored time and its end time written beside it. The end is never later than 50 hours after the first storing, also when it is stored again. A missing or unreadable end time means one hour.
+- Pictures that the car's other camera service sends (`orion-body-retina`: single looks and drive witnesses) stay at one hour. The replay does not use them.
+- Turning the setting off brings every kept picture back to one hour at the next sweep.
 - `GET /stats` counts each kind apart, so it shows if long-kept pictures pile up.
 - After 50 hours the picture is gone and the numbers stay.
 
@@ -86,11 +96,11 @@ For every place, the car holds a chance that it is there. Two things move it:
 So two spots that look the same stay apart when the car got to them differently. A place is created when no known place explains the look. When the belief is spread thin, the car says "I am not sure where I am", and that look teaches no route.
 
 ### 3. Routes
-One route is: from this place, doing this (turned left, straight, turned right, backed out), I got to that place. It holds tries, arrivals, troubles and typical seconds. Its label comes from the motors, and from the gyro once that is proven. A route seen once is shown as seen once.
+One route is: from this place, doing this (turned left, straight, turned right, backed out), I got to that place. It holds tries, arrivals, troubles and typical seconds. It runs from the moment one picture was taken to the moment the next was taken, not from decision to decision: a decision comes about 2 seconds after its picture, and that would file a third of the steps under the wrong movement. Its label comes from the motors, and from the gyro once that is proven. A route seen once is shown as seen once.
 
 ### 4. Guess first, then look
 Before a steer is sent, the planner stores one guess for each way it offers: the likely next places, and the chance of getting somewhere without trouble. The next look scores the guess for the way the car really went. The others are not scored.
-- The chance goes to `orion-prediction` as an action bet with `body=car`. That service already compares each body with a plain rate.
+- The chance goes to `orion-prediction` as an action bet with `body=car`. The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. A bet on a way not taken is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
 - **Needs PR #6014 first.** Today the bets' skill level is pooled over every body, so car bets would shift Zelda's odds. PR #6014 separates them.
 
 ### 5. What a surprise does
@@ -119,7 +129,7 @@ Each night makes a new version of the map and keeps the old one. A version that 
 
 - The Pi's reflex, STOP, the remote and the window rules do not change. The map cannot make the car faster, or drive where the reflex says no.
 - Kev sees plain history from the first day: "this way: 3 tries, 1 got stuck". Those are counts, not predictions.
-- The map's **predictions** reach Kev only after they beat counting on roams they never saw: the whole 90 percent range below zero, at least 12 roams. The switch is that comparison. If it later stops winning, the predictions drop out by themselves.
+- The map's **predictions** reach Kev only after they beat counting on roams driven after today: the whole range below zero, at least 12 roams. It is checked at most three times, at 25 minutes, 90 minutes and 3 hours of new driving, with a 97 percent range, so that checking often cannot win by luck. The switch is that comparison. If it later stops winning, the predictions drop out by themselves.
 - People are not places. A look with a person in front does not create a place, and no name of a person goes on the map.
 
 ## Metric gate
@@ -179,15 +189,20 @@ All additive. Readers ship before writers.
 1. **A made-up house:** two rooms that look the same, joined by a hall. The belief keeps them apart. The present place memory does not.
 2. **Planted map:** the scoring finds a map that is there, and finds none when the routes are shuffled.
 3. **Stored:** after one real roam, every look has an embedding, a belief and a guess stored before its outcome.
-4. **Pictures:** a car picture is there after 49 hours and gone after 51. A picture from any other camera is gone after one hour, even if its sender asks for longer.
+4. **Pictures:** a car picture is there after 49 hours and gone after 51, also when it was stored twice. A picture sent without the planner's key is gone after one hour, even if its sender asks for longer.
 5. **Unsure is unsure:** pick the car up and put it elsewhere. The belief spreads, and no route joins the two spots.
 6. **Reflex untouched:** the same frames with and without the map give the same stops.
 7. **Night pass:** a night that fails half way changes nothing, and the next night finishes the job. A bad night (shuffled looks) makes a version that is refused.
-8. **The question itself:** with at least 12 new roams and 25 minutes, run the test again and publish the result either way.
+8. **The question itself:** with at least 12 new roams and 25 minutes, run the test again on the new roams and publish the result either way.
 
 ## If it does not work
 
-If the map still loses to counting after about 90 minutes of driving with sensors, stop. The belief, routes and guesses are removed, not hidden. The kept embeddings and a plain list of places stay.
+First measure how often a look names the wrong place. Two looks with the motors off must name the same place; the share that do not is the least it can be.
+
+- At 90 minutes: stop if the map has not beaten counting **and** the planted test, run at that share, finds a real map at least 8 times in 10. Otherwise a miss proves nothing, and the car drives on.
+- At 3 hours: stop if it has not won, whatever the share.
+
+Stopping means the belief, routes and guesses are removed, not hidden. The kept embeddings and a plain list of places stay. Juniper's yes covers about half an hour of roaming. More needs a new one.
 
 ## Recommended next patch
 

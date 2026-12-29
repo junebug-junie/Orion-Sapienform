@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -102,11 +104,11 @@ def test_the_summary_counts_and_the_page_hides_the_arm():
     assert page.index("Stay present") < page.index("Search the repo") if key["1"].startswith("A=mind") else page.index("Search the repo") < page.index("Stay present")
 
 
-def turn(i, *, plant=("A", "B"), picture=("same", "same"), old=("same", "same"), told=False, control=True, stance=STANCE):
+def turn(i, *, plant=("A", "B"), picture=("same", "same"), old=("same", "same"), again=("same", "same"), told=False, control=True, alarm=False, alarm_old=False, stance=STANCE):
     return {"at": f"t{i}", "message": "hi", "asks": [{
         "mind": {"stance": STANCE}, "again": {"stance": STANCE}, "picture": {"stance": stance}, "old": {"stance": STANCE},
-        "judged": {"again": ["same", "same"], "picture": list(picture), "old": list(old), "plant": list(plant)},
-        "fresh": {"mind": False, "picture": False, "old": told, "planted_old": control}}]}
+        "judged": {"again": list(again), "picture": list(picture), "old": list(old), "plant": list(plant)},
+        "fresh": {"mind": alarm, "mind_by_old": alarm_old, "picture": alarm, "old": told or alarm_old, "planted_old": control}}]}
 
 
 LOST = ("A", "B")
@@ -119,12 +121,41 @@ LOST = ("A", "B")
     ({"told": True}, 2, "undecided"), ({"told": True}, 3, "fail"),
     ({"stance": {**STANCE, "disposition": "defer"}}, 1, "fail"), ({"stance": None}, 1, "fail"),
     ({"control": False}, 3, "undecided"),
+    ({"alarm": True, "alarm_old": True}, 13, "undecided"),  # a judge that calls everything old passes the planted claim, and shows nothing
+    ({"alarm": True}, 3, "undecided"), ({"alarm_old": True}, 3, "undecided"), ({"alarm": True}, 2, "no_loss_seen"),
+    ({"alarm_old": True}, 2, "no_loss_seen"),  # ``old`` is held against ``mind`` beside the same list
+    ({"again": LOST}, 2, "undecided"), ({"again": LOST, "picture": LOST}, 3, "undecided"),  # two answers to one prompt must not differ
     ({"plant": ("same", "same")}, 2, "no_loss_seen"), ({"plant": ("same", "same")}, 3, "void"),
     ({"plant": ("same", "same"), "picture": LOST}, 13, "void"),  # a failed control voids the run, whatever else it says
     ({"picture": (None, "A")}, 3, "void"),
 ])
 def test_the_rule_that_was_written_before_any_answer(odd, n, said):
     assert c.decision([turn(i, **(odd if i < n else {})) for i in range(13)])["decision"] == said
+
+
+def with_slips(arms, n):
+    """13 turns of two rounds; on the first n, each arm of ``arms`` does not take up her message in the second round only."""
+    turns = []
+    for i in range(13):
+        t = turn(i)
+        second = turn(i)["asks"][0]
+        if i < n:
+            second.update({arm: {"stance": {**STANCE, "disposition": "defer"}} for arm in arms})
+        t["asks"].append(second)
+        turns.append(t)
+    return turns
+
+
+@pytest.mark.parametrize("arms, n, said", [
+    (["picture"], 1, "no_loss_seen"), (["picture"], 2, "undecided"), (["picture"], 3, "fail"), (["old"], 3, "fail"),
+    (["picture", "old", "again"], 5, "no_loss_seen"),  # no more than the same prompt asked twice
+])
+def test_one_odd_round_is_held_against_what_the_same_prompt_does(arms, n, said):
+    assert c.decision(with_slips(arms, n))["decision"] == said
+
+
+def test_nothing_is_decided_on_a_part_of_the_run():
+    assert c.decision([turn(i) for i in range(13)], 1)["decision"] == "not_finished"
 
 
 def test_few_turns_never_clear_the_head_start():
@@ -138,6 +169,125 @@ def test_a_new_part_of_the_template_after_minds_fails_loudly():
         c.swap_mind(grown, "x")
     with pytest.raises(ValueError):
         c.before_message(text.replace("\n- association:", "\n- linked:"))
+
+
+def test_a_text_of_minds_with_several_lines_is_not_a_new_part():
+    several = {**MIND, "foresight_note": "soon\nShe may ask (again) about the fan.\nOK. Then wait.\n1. (first)"}
+    assert words(c.swap_mind(prompt(mind_coloring=several), c.head_start_part(HEAD))) == words(prompt(intent_head_start=HEAD))
+
+
+def test_the_guard_knows_every_header_of_the_template():
+    for line in c.TEMPLATE.read_text().splitlines():
+        if c.AFTER_MIND.match(line) and "(" in line:
+            assert c._HEADER.match(line), line
+
+
+class Recalled(RuntimeError):
+    pass
+
+
+class Lane:
+    """Answers each kind of question by what is in it, and keeps what it was asked."""
+    def __init__(self, stop_after=None):
+        self.asked, self.stop_after = [], stop_after
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def chat(self, body, timeout):
+        if self.stop_after is not None and len(self.asked) >= self.stop_after:
+            raise Recalled("seat taken back")
+        text = body["messages"][0]["content"]
+        self.asked.append(text)
+        if "PLAN A" in text:
+            mine = re.search(r"JUNIPER'S MESSAGE\nhi (\d+)\n", text).group(1)
+            a, b = (f"answer {mine}\n" in part for part in text.split("PLAN A\n")[1].split("PLAN B\n"))
+            said = {"better": "same" if a == b else "A" if a else "B"}
+        elif "THE LIST" in text:
+            said = {"old_as_new": "this has just happened" in text.split("THE PLAN\n")[1].split("Does the plan")[0]}
+        else:
+            said = {**STANCE, "imperative": "answer " + re.search(r'user_message: "hi (\d+)"', text).group(1)}
+        return {"model": "m", "choices": [{"message": {"content": json.dumps(said)}}], "usage": {"prompt_tokens": 5}}
+
+
+@pytest.fixture
+def ran(tmp_path, monkeypatch):
+    path = tmp_path / "x.json"
+    turns = [{"id": f"c{i}", "at": f"2026-12-28T10:0{i}:00", "message": f"hi {i}", "route": "deep" if i % 2 else "brain", "prime": "PRIME block",
+              "messages": [{"role": "system", "content": prompt(user_message=f"hi {i}", mind_coloring=MIND)}, {"role": "user", "content": "go"}],
+              "picture": f"NEW {i}\n- The fan rattles. (1 event, today)", "old": f"OLD {i}\n- The door is open. (2 events, yesterday)"} for i in range(4)]
+    path.write_text(json.dumps({"at": "seed", "turns": turns}))
+
+    def go(lane, *more):
+        stub = types.SimpleNamespace(EXIT_RECALLED=3, EXIT_UNAVAILABLE=4, LaneCallError=type("E", (Exception,), {}), LaneRecalled=Recalled,
+                                     LaneUnavailable=type("U", (Exception,), {}), operator_lane_sync=lambda *a, **k: lane)
+        monkeypatch.setitem(sys.modules, "orion.evals.leased_llm", stub)
+        return c.main(["run", "--file", str(path), *more]), json.loads(path.read_text())
+
+    return go
+
+
+def test_each_arm_is_asked_with_its_own_picture_and_judged_beside_the_right_list(ran):
+    lane = Lane()
+    code, got = ran(lane)
+    stances = [t for t in lane.asked if "PLAN A" not in t and "THE LIST" not in t]
+    assert code == 0 and len(stances) == 4 * 4 * 2
+    for i in range(4):
+        mine = [t for t in stances if f'user_message: "hi {i}"' in t]
+        assert [(f"NEW {i}" in t, f"OLD {i}" in t, c.MIND_HEADER in t) for t in mine[:4]] == [
+            (False, False, True), (False, False, True), (True, False, False), (False, True, False)]
+    lists = [("NEW" in t, "OLD" in t) for t in lane.asked if "THE LIST" in t]
+    assert lists[:5] == [(True, False), (False, True), (True, False), (False, True), (False, True)]
+    assert "Mention that this has just happened: The door is open." in [t for t in lane.asked if "THE LIST" in t][4]
+    out = c.report(got)
+    assert out["decision"]["decision"] == "undecided"  # too few turns, and nothing else
+    assert out["all"]["judge_mind_against_plant"]["turns"] == {"mind": 4} and out["all"]["old_told_as_new"]["planted_old"] == {"True": 8}
+
+
+def test_a_recalled_run_decides_nothing_and_goes_on_without_asking_twice(ran):
+    first, second = Lane(stop_after=75), Lane()
+    code, got = ran(first)
+    assert code == 3 and c.report(got)["decision"]["decision"] == "not_finished"
+    code, got = ran(second)
+    assert code == 0 and c.report(got)["decision"]["decision"] == "undecided"
+    assert len(first.asked) + len(second.asked) == 4 * 2 * (4 + 2 * 4 + 5)
+
+def test_one_route_is_counted_over_its_own_turns_and_a_file_keeps_its_run(ran):
+    code, got = ran(Lane(), "--route", "deep", "--lane", "agent-deep")
+    out = c.report(got)
+    assert code == 0 and out["all"]["turns"] == 2 and out["decision"]["decision"] == "undecided" and "brain" not in out
+    again = Lane()
+    with pytest.raises(SystemExit):
+        ran(again)
+    assert not again.asked
+
+
+def test_a_prompt_that_cannot_be_swapped_stops_the_run_before_the_first_question(ran, monkeypatch):
+    lane = Lane()
+    monkeypatch.setattr(c, "AFTER_MIND", re.compile("NEVER THERE"))
+    with pytest.raises(ValueError):
+        ran(lane)
+    assert not lane.asked
+
+
+def test_the_picture_as_it_stood_earlier_is_read_at_that_time_and_dated_now():
+    at, seen = datetime(2026, 12, 28, 20, tzinfo=timezone.utc), {}
+    stood = at - timedelta(hours=8)
+
+    class Conn:
+        def execute(self, sql, params):
+            seen[sql] = params
+            rows = {c.VERSION_SQL: [{"version_id": "uv_1", "created_at": stood - timedelta(hours=2)}],
+                    c.CLAIMS_SQL: [{"claim_id": c.claim_id_for("uv_1", 0), "claim_text": "a claim", "concern_id": None,
+                                    "citations_json": [{"event_id": "e", "occurred_at": stood.isoformat()}]}]}.get(sql, [])
+            return type("Rows", (), {"fetchone": lambda _: rows[0] if rows else None, "fetchall": lambda _: rows})()
+
+    _, why, age = c.picture_at(Conn(), at, stood)
+    assert why is None and age == 10 * 3600
+    assert {p["at"] for p in seen.values() if "at" in p} == {stood}
 
 
 def test_the_old_claim_is_put_in_as_news_and_nothing_else_changes():

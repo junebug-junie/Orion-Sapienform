@@ -33,7 +33,7 @@ Nothing on the running system while the switch is off. Once it is on, Juniper's 
 - `build_stance_react_plan_request` in orion-thought now passes `head_start` on.
 - A new test runs the real builder and renders the template that travels in the request, with only the client faked.
 - `scripts/analysis/compare_chat_head_start.py` asks one local model about 13 real past turns: as sent, as sent again, with the head start, and with a head start whose picture is 16 to 21 hours old. A blind judge picks in both orders. A second question asks if old things are told as new. Each question has a planted fault that checks the judge.
-- The rule that decides is in code (`decision`), committed before any answer was asked for. A failed control voids the whole run.
+- The rule that decides is in code (`decision`), committed before any answer was asked for. If the first question's control fails, the whole run is void. If the second one's fails, that question decides nothing, and the result is at best "undecided".
 - `INTENT_HEAD_START_ENABLED` stays `false`. README and `.env_example` now name the comparison as a condition.
 
 ## Outcome moved
@@ -70,13 +70,14 @@ No key or value changes. The comment above the switch in `.env_example` changed.
 orion-thought, whole suite: 757 passed, 36 skipped in 40.07s
 tests/test_intent_head_start.py: 32 passed
 the same file without the one-line fix: 1 failed (KeyError: 'intent_head_start'), 31 passed
-scripts/analysis/tests/test_compare_chat_head_start.py: 32 passed
+scripts/analysis/tests/test_compare_chat_head_start.py: 52 passed
 ```
 
 ## Evals run
 
 ```text
-Blind comparison, 13 turns, 2 rounds: prompts saved, waiting for a free GPU seat. NO ANSWER ASKED YET when the rule was committed (93ef22a103, 2026-12-29 10:42Z).
+Blind comparison, 13 turns, 2 rounds: prompts saved, waiting for a free GPU seat. NO ANSWER ASKED YET when the rule was committed (93ef22a103, 2026-12-29 10:42Z),
+nor when a review changed it (the commit after a22a56856e). Both waiting runs were stopped first; their files held 0 answers.
 The 8 Deep Thinker turns also run on Deep Thinker's own card. 8 turns are under the rule's minimum of 10, so that run alone can fail but not clear the switch.
 Its files hold conversation and stay off GitHub.
 ```
@@ -118,6 +119,26 @@ A second review read the comparison script, before it had asked the model anythi
 - Finding: on a new chat, Prime's block could have taken the live stance with it.
   - Fix: only the block's own lines are read, with a test. It had not happened in the 13 turns.
 - Smaller ones, fixed: split picks are not counted as ties, a failed answer is asked once more, two rounds of one turn count as one turn, the private file is replaced in one step and never overwritten by a new capture, and no model text or gateway error reaches the terminal.
+
+A third review read the decision rule, again before the model had been asked anything. It found the arms, the blind page and going on after a stop to be right. The rule itself had holes. **So the rule changed after its first commit, and before any answer.** No question to the model about a plan changed.
+
+- Finding: a judge that says "old told as new" to everything passed the control, and the switch could be cleared.
+  - Fix: Mind's plan never saw the list, so it must mostly pass. If it is flagged on more than a fifth of the turns, the question decides nothing.
+- Finding: with the old picture, the two plans were held against different lists.
+  - Fix: Mind's plan is also judged beside the old list, and the old picture is compared with that.
+- Finding: one odd answer in one round failed the whole run, and at this temperature that can be chance.
+  - Fix: it fails when no round of a turn takes up her message while Mind's plans all do, or when single slips are on 3 more turns than the same prompt asked twice. **This part is softer than before.**
+- Finding: noise between two answers to the same prompt could hide a real loss.
+  - Fix: if those two are more than 1 turn apart, the result is "undecided".
+- Finding: a run that was stopped half way still printed a decision, and the Deep Thinker run could only say "void".
+  - Fix: a stopped run says `not_finished`. The one decision counts only the turns that run asks.
+- Finding: the check for an unknown part of the prompt refused a normal text of Mind's with several lines.
+  - Fix: it looks for headers only. All saved prompts are checked before the wait for a GPU seat; the 13 pass.
+- Finding: a file with answers could be run again on another model, and the old answers were reported as new.
+  - Fix: refused.
+- Finding: the asking itself had no test.
+  - Fix: tests with a stand-in for the model cover which picture each arm gets, which list the judge sees, a stop and going on, and one route.
+- Not fixed: the planted old claim is easy to see. Passing it does not show that the judge catches a subtle case.
 
 ## Restart required
 

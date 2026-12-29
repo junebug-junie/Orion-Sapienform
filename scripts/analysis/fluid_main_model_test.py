@@ -158,7 +158,7 @@ def stance(values: dict[str, Any], association: Any, bundle: Any, capsule: Any) 
     if raw is None:
         return {**out, "said": None}, None
     out["said"] = raw.get("disposition")
-    corr = str(uuid.uuid4())
+    corr = association.correlation_id    # the turn's own anchor is in the frame under this id, and the gate looks for it
     try:
         thought = parse_stance_react_payload(raw, correlation_id=corr, session_id="eval")
     except ValueError as exc:

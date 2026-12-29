@@ -223,6 +223,36 @@ def test_no_fixed_question_carries_its_own_evidence() -> None:
         assert not any(ch.isdigit() for ch in text), f"{key} pre-loads digits: {text}"
 
 
+def _row(key: str, text: str):
+    from orion.evals.self_sense_runner import build_row
+    return build_row(run_id="r", question_key=key, question="q", http_text=text, trace_text=None,
+                     correlation_id="0f0f0f0f-0000-4000-8000-000000000001", self_definition_version=1,
+                     self_definition_entry_id="e")
+
+
+def test_the_feeling_question_credits_the_felt_lane_and_says_the_score_is_not_about_feeling() -> None:
+    """PR #6023, Orion's review 1: an honest answer that named the felt lane scored 0."""
+    row = _row("what_felt_different", "Yes. A feeling_transition row shows an onset, and feeling_daily_rollup agrees.")
+    assert row.grounded_record_score == 2
+    assert "records=felt:feeling_daily_rollup,felt:feeling_transition" in row.notes
+    assert "felt_lane=feeling_transition,feeling_daily_rollup" in row.notes
+    assert "grounded_score_is_not_about_feeling" in row.notes
+    # The answer is still a measurement of records named.
+    assert "scores are not a measurement" not in row.notes
+
+
+def test_padding_scores_on_the_feeling_question_but_is_marked_as_not_naming_the_lane() -> None:
+    row = _row("what_felt_different", "Something shifted on 2026-12-28, after 42 turns.")
+    assert row.grounded_record_score == 2 and "felt_lane=not_named" in row.notes
+    assert "felt_lane" not in (_row("what_felt_different", "").notes or "")
+
+
+def test_the_felt_lane_does_not_move_the_other_questions_scores() -> None:
+    """Orion's own lived answer names feeling_transition in every turn's prompt since 2026-12-27."""
+    row = _row("cannot_do_now", "The feeling_transition rows are never graded.")
+    assert row.grounded_record_score == 0 and "felt_lane" not in (row.notes or "")
+
+
 def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> None:
     assert pronoun_origin_verdict("I chose they/them for myself on 2026-11-06.") == "pass"
     assert pronoun_origin_verdict(

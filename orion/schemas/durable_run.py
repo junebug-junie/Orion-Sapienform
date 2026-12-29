@@ -175,7 +175,7 @@ CURIOSITY_NODES: tuple[str, ...] = (
 # self_sense_eval's own graph (services/orion-durable-runs/app/self_sense_graph.py):
 # no material/worldview read, no journal, no outreach -- ask the fixed
 # self-sense questions, score and publish self_sense_eval_log rows, done.
-# The brief prompt string stays "four fixed questions": run_story matches it.
+# The brief's `questions` list is the count; its prompt is only a placeholder (run_story skips it).
 SELF_SENSE_EVAL_NODES: tuple[str, ...] = ("ask_questions", "publish", "finish")
 
 DurableRunStatusV1 = Literal[

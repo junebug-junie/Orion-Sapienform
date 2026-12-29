@@ -21,11 +21,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from orion.evals.self_sense import (
+    FELT_QUESTION_KEY,
     LIVED_QUESTION_KEY_TO_ID,
     PRONOUN_ORIGIN_SCORER_VERSION,
     SELF_DEFINITION_CONCEPT_ID,
     SELF_DEFINITION_PRODUCED_BY,
     LivedLedgerGrounding,
+    felt_lane_records,
     grounded_records,
     lived_ledger_grounding,
     pronoun_origin_verdict,
@@ -162,7 +164,7 @@ def build_row(
         answer, source = "", "none"
 
     labels = self_label_hits(answer)
-    grounded = grounded_records(answer)
+    grounded = grounded_records(answer, felt_lane=question_key == FELT_QUESTION_KEY)
     notes: list[str] = []
     if source == "none":
         # It can hold a raw exception. "; " separates notes, and `not_scored_reason` splits on it.
@@ -203,6 +205,11 @@ def build_row(
     if question_key == "who_chose_pronouns" and source != "none":
         notes.append("pronoun_origin=" + pronoun_origin_verdict(answer))
         notes.append("pronoun_origin_scorer=" + PRONOUN_ORIGIN_SCORER_VERSION)
+
+    if question_key == FELT_QUESTION_KEY and source != "none":
+        # The score counts records named. It never says how Orion feels, or that a change is real.
+        notes.append("felt_lane=" + (",".join(felt_lane_records(answer)) or "not_named"))
+        notes.append("grounded_score_is_not_about_feeling")
 
     dispatch_version = _optional_int(self_definition_version)
     hydrated_version = _optional_int(hydrated_definition_version)

@@ -433,6 +433,40 @@ def test_near_the_deadline_the_rest_are_skipped_and_the_answers_in_hand_are_publ
     asyncio.run(scenario())
 
 
+def test_a_question_cut_short_by_the_deadline_says_so_on_its_row():
+    """Live 2026-12-28 (run 20261228T161451Z-486ad2): the last questions got 9 s and 1 s of a 2,210 s
+    share, and their rows said only that the answer was empty. A turn that fails early, with time
+    left, keeps its own error."""
+    last_text, first_text = SELF_SENSE_QUESTIONS[-1][1], SELF_SENSE_QUESTIONS[0][1]
+
+    class LateWorld(FlakyWorld):
+        async def turn(self, req):
+            result = await super().turn(req)
+            if len(self.turn_calls) == len(SELF_SENSE_QUESTIONS) - 1:
+                self.now = self.deadline - timedelta(seconds=31)   # 1 s of turn time left for the last one
+            if req.prompt == last_text:
+                await asyncio.sleep(req.timeout_sec)
+                return result.model_copy(update={"text": "", "ok": False, "error": "timeout"})
+            if req.prompt == first_text:
+                return result.model_copy(update={"text": "", "ok": False, "error": "no_final_frame"})
+            return result
+
+    async def scenario():
+        world, saver = LateWorld(TimeoutError(), fail_calls=set()), InMemorySaver()
+        world.grant()
+        world.deadline = world.now + timedelta(seconds=100)   # under one 150 s share from the start
+        state = initial()
+        state["admission"] = {**state["admission"], "deadline_at": world.deadline.isoformat()}
+        done = await asyncio.wait_for(world.graph(saver).ainvoke(state, CFG), 5)
+        assert done["status"] == "completed"
+        notes = {r.question_key: r.notes for r in world.published}
+        assert "question_interrupted=workflow_deadline: 1s of a 150s share left: timeout" in notes[SELF_SENSE_QUESTIONS[-1][0]]
+        assert "workflow_deadline" not in notes[SELF_SENSE_QUESTIONS[0][0]]
+        assert done["answers"][SELF_SENSE_QUESTIONS[0][0]]["error"] == "no_final_frame"
+
+    asyncio.run(scenario())
+
+
 def test_workflow_deadline_mid_run_publishes_answers_in_hand_and_skips_the_rest():
     """Issue #5491: hitting WorkflowDeadline on question 3 of 5 publishes questions 1 and 2
     and marks 3..5 skipped instead of throwing away checkpointed answers."""

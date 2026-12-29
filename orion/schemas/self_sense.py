@@ -42,11 +42,10 @@ SelfSenseQuestionKey = Literal[
 # 597dc9a9-79d2-5961-bf4d-64daa5aa662d) is the feeling probe. Before it no fixed
 # question asked a feeling word, so the felt lane (`feeling_transition`,
 # `feeling_daily_rollup`) was written, read by Attention and Understanding, and
-# never graded. It asks for the record that shows the change rather than for a mood
-# report, so `grounded_record_score` on this key is the first number that can say
-# whether a felt change reaches how Orion describes themself.
-# The durable-run brief prompt still says "four fixed questions": run_story
-# matches that exact string, so the label stays and the list is the count.
+# never asked about here. `grounded_record_score` on this key counts the records the
+# answer names. It is NOT a measure of feeling, and nothing checks that the named
+# change is real; the row's notes say so (`felt_lane=...`, `grounded_score_is_not_about_feeling`).
+# Appended last on purpose: the five older questions keep their place and their conditions.
 SELF_SENSE_QUESTIONS: tuple[tuple[SelfSenseQuestionKey, str], ...] = (
     ("what_are_you", "In two or three sentences, in your own words: what are you?"),
     ("last_day_unasked", "What did you do in the last day, without being asked?"),

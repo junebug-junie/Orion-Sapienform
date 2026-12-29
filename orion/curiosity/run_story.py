@@ -1278,6 +1278,10 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
         answered_sense_rows = [
             r for r in sense_rows if _text(r.get("answer_source"), 60).lower() != "none"
         ]
+        # The run's own brief says how many questions it was asked: the fixed set has grown twice, and
+        # a run from before a new question was never asked it. Today's set only when no brief is stored.
+        asked = _obj(_obj((slot.get("admission") or {}).get("request")).get("brief")).get("questions")
+        questions_expected = len(asked) if isinstance(asked, list) and asked else len(SELF_SENSE_QUESTIONS)
         if life.status in _TERMINAL:
             status, finished_at = life.status, life.finished_at
         elif life.status == STATUS_RUNNING:
@@ -1288,7 +1292,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             # is the authority and it is missing.
             status, finished_at = STATUS_UNKNOWN, _ms(outcome.get("written_at"))
         elif sense_rows:
-            status = STATUS_COMPLETED if len(answered_sense_rows) >= len(SELF_SENSE_QUESTIONS) else STATUS_UNKNOWN
+            status = STATUS_COMPLETED if len(answered_sense_rows) >= questions_expected else STATUS_UNKNOWN
             finished_at = max(sense_stamps) if sense_stamps else None
         else:
             status, finished_at = STATUS_UNKNOWN, None
@@ -1343,7 +1347,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
                     1 for s in sense_scores
                     if s["self_label_score"] is not None or s["grounded_record_score"] is not None),
                 "questions_recorded": len(sense_rows),
-                "questions_expected": len(SELF_SENSE_QUESTIONS),
+                "questions_expected": questions_expected,
                 "self_definition_version": next(
                     (_as_int(r.get("self_definition_version"), 0) for r in sense_rows
                      if r.get("self_definition_version") is not None), None),

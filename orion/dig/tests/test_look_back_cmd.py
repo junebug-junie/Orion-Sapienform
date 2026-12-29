@@ -1,17 +1,29 @@
 """`dig look-back`: read, save today's answer, choose an act (orion/dig/look_back.py)."""
 from __future__ import annotations
 
+import io
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from orion.dig import __main__ as dig
+from orion.dig import look_back
 from orion.look_back import core
 from orion.look_back.tests.fake import act
 from orion.schemas.look_back_run import LOOK_BACK_RECEIPT_RE
 
 TODAY = datetime.now(dig.ZONE).date()
-SAID = ["--worth", "PARTLY", "--why", "It's half done.", "--changed", "I know where the leak is.", "--rests", "1", "--differently", "Nothing"]
+WORDS = """It's half done: "$5" of `tape`, \\ and $HOME."""
+SAID = {"WORTH": "PARTLY", "WHY": WORDS, "CHANGED": "I know where the leak is.\n\nAnd it's \"wet\".", "RESTS ON": "1", "DIFFERENTLY": "Nothing"}
+
+
+def form(**over):
+    said = {**SAID, **{k.replace("_", " "): v for k, v in over.items()}}
+    return "".join(f"{k}: {v}\n" for k, v in said.items() if v is not None)
 
 
 @pytest.fixture
@@ -25,32 +37,77 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def run(capsys, *argv):
-    code = dig.main(list(argv))
+def run(capsys, *argv, said=""):
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(sys, "stdin", io.StringIO(said))
+        code = dig.main(list(argv))
     out = capsys.readouterr()
     return code, out.out, out.err
 
 
 def test_write_prints_the_receipt_and_read_shows_the_words(home, capsys):
-    code, out, err = run(capsys, "look-back", "write", "1", *SAID)
+    code, out, err = run(capsys, "look-back", "write", "1", said=form())
     assert code == 0, err
     m = LOOK_BACK_RECEIPT_RE.search(out)
     assert m and m.group(1) == "1"
     code, out, _ = run(capsys, "look-back")
-    assert code == 0 and "It's half done." in out and "journal:j1" in out and "PARTLY" in out
+    assert code == 0 and WORDS in out and "journal:j1" in out and "PARTLY" in out
     assert run(capsys, "look-back", TODAY.isoformat())[1].splitlines()[:-1] == out.splitlines()[:-1]
     assert "no look-back answers" in run(capsys, "look-back", (TODAY - timedelta(days=1)).isoformat())[1]
 
 
-@pytest.mark.parametrize("argv,words", [
-    (["write"], "number first"), (["write", "1"], "missing --worth"), (["write", "9", *SAID], "no number 9"),
-    (["write", "1", *SAID, "loose"], "unexpected"), (["write", "1", *SAID, "--why", "x"], "twice"),
-    (["write", "1", *SAID[:-1]], "no words after"), (["what"], "look-back forms"), (["choose"], "one act id"),
-    (["write", "1", "--worth", "YES, PARTLY", *SAID[2:]], "more than one"), (["write", "1", *SAID[:7], "4", *SAID[8:]], "4")])
-def test_a_refusal_says_why_and_saves_nothing(home, capsys, argv, words):
-    code, _, err = run(capsys, "look-back", *argv)
+def test_the_command_in_the_prompt_keeps_every_word_through_a_real_shell(home):
+    """What the prompt tells Orion to type, typed into bash. $5, backticks, quotes and backslashes come through as they are."""
+    day = core.load_day(home / "self", TODAY)
+    command = core.save_command(1)
+    assert command in core.answer_prompt(day.items[0])
+    for shown, said in (("one of the five", "PARTLY"), ("WHY: your words", f"WHY: {WORDS}"), ("CHANGED: your words", f"CHANGED: {SAID['CHANGED']}"),
+                        ("numbers with commas, or: nothing", "1"), ("DIFFERENTLY: your words", "DIFFERENTLY: Nothing")):
+        assert shown in command
+        command = command.replace(shown, said)
+    root = Path(__file__).resolve().parents[3]
+    got = subprocess.run(["bash", "-c", command.replace("python -P", f"{sys.executable} -P", 1)], capture_output=True, text=True, cwd=root,
+                         env={**os.environ, "PYTHONPATH": str(root), "ORION_DIG_HOME": str(home)})
+    assert got.returncode == 0, got.stderr
+    (saved,), bad = core.load_answers(home / "self")
+    assert (saved.why, saved.changed, saved.rests_on, bad) == (WORDS, SAID["CHANGED"], ["journal:j1"], 0)
+
+
+def test_orion_can_put_a_saved_answer_right_and_the_old_line_stays(home, capsys):
+    first = run(capsys, "look-back", "write", "1", said=form(WHY="It cost ."))[1]
+    code, out, err = run(capsys, "look-back", "write", "1", said=form(WHY="It cost $5."))
+    assert code == 0 and "replaces" in out, err
+    assert LOOK_BACK_RECEIPT_RE.search(out).group(2) != LOOK_BACK_RECEIPT_RE.search(first).group(2)
+    shown = run(capsys, "look-back")[1]
+    assert "It cost $5." in shown and "It cost ." not in shown
+    assert len((home / "self" / core.LEDGER_FILE).read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize("argv,said,words", [
+    (["write"], form(), "takes the number"), (["write", "1"], "", "no answer came in"), (["write", "9"], form(), "no number 9"),
+    (["write", "1", "--worth", "YES"], form(), "takes the number"), (["write", "1"], form() + "WHY: x\n", "twice"),
+    (["write", "1"], form(DIFFERENTLY=None), "missing DIFFERENTLY:"), (["what"], "", "look-back forms"), (["choose"], "", "one act id"),
+    (["write", "1"], "It went well.\n" + form(), "before the first label"), (["write", "1"], form(WHY=""), "WHY: is empty"),
+    (["write", "1"], form(WORTH="YES, PARTLY"), "more than one"), (["write", "1"], form(RESTS_ON="4"), "4")])
+def test_a_refusal_says_why_and_saves_nothing(home, capsys, argv, said, words):
+    code, _, err = run(capsys, "look-back", *argv, said=said)
     assert code == 1 and words in err
     assert not (home / "self" / core.LEDGER_FILE).exists()
+
+
+def test_a_choice_that_could_not_be_shown_is_said_in_words(home, capsys):
+    core.choose(home / "self", act(7, "curiosity"), TODAY)
+    day = core.load_day(home / "self", TODAY)
+    core.save_day(home / "self", day.model_copy(update={"choice_not_shown": {"act_00000007": "curiosity_no_writeup"}}))
+    out = run(capsys, "look-back")[1]
+    assert "act_00000007 could not be shown" in out and "the run left no write-up" in out and "not used up" in out and "waiting" not in out
+
+
+def test_every_reason_has_words():
+    import re
+    source = "".join((Path(core.__file__).parent / f).read_text() for f in ("gather.py", "draw.py"))
+    codes = set(re.findall(r'NoFacts\("(\w+)"\)', source))
+    assert codes and codes <= set(look_back.NOT_SHOWN)
 
 
 def test_choose_reads_the_act_and_keeps_its_id_only(home, capsys, monkeypatch):

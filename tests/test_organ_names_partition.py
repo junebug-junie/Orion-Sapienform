@@ -19,6 +19,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[1]
 ALLOWED = ("orion/body_atlas/", "orion/dig/", "tests/test_organ_names_partition.py")
 # The one named exception, for the field-notes ledger ONLY (spec 2026-11-04-pr-field-notes-design.md,
@@ -413,6 +415,52 @@ def test_nothing_uses_the_look_back_answers():
     assert sorted(set(hits) - LOOK_BACK_FILES - {"tests/test_organ_names_partition.py", "tests/test_look_back_readout.py"}) == []
     # The files of a chooser, Prime, recall or memory are none of them.
     assert not [f for f in LOOK_BACK_FILES if any(p in f for p in ("prime", "mind", "recall", "memory", "personality", "prediction"))]
+
+
+LOOK_BACK_WORDS = ("PARTLY", "kettle")
+_LB_FORM = "WORTH: PARTLY\nWHY: the kettle's song, $5\nCHANGED: kettle\nRESTS ON: 1\nDIFFERENTLY: kettle"
+
+
+@pytest.mark.parametrize("command", [
+    f"python -P -m orion.dig look-back write 1 <<'EOF'\n{_LB_FORM}\nEOF",
+    f"cat > /tmp/a.txt <<'EOF'\n{_LB_FORM}\nEOF\npython -P -m orion.dig look-back write 1 < /tmp/a.txt",
+    "printf 'WORTH: PARTLY kettle' | python -P -m orion.dig look-back write 1",
+    'python -P -m orion.dig look-back write 1 --worth "PARTLY" --why "kettle"',
+    'python -P -m orion.dig look-back write 1 PARTLY kettle && python -P -m orion.dig body',
+    'python -P -m orion.dig body; python -P -m orion.dig look-back write 1 "PARTLY kettle"',
+    'bash -c "python -P -m orion.dig look-back write 1 PARTLY kettle"',
+    "python -P -m orion.dig look-back",
+    "cat self/looked_back.jsonl; python -P -m orion.dig body",
+])
+@pytest.mark.parametrize("source", ["transcript", "chat"])
+def test_nothing_uses_the_look_back_answers_through_the_night_page(tmp_path, monkeypatch, command, source):
+    """The dream turn reads the day's digs and can write memories. By behaviour: the real page and every file it writes, after a
+    turn that saved or read an answer. The call is still listed; the words are nowhere."""
+    import csv
+    import io
+
+    from orion.dig import __main__ as dig
+    from orion.dig.tests.test_digs import CORR, DAY, HELP_PROMPT, _event, _res, _Runner, _use, _write_transcript
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "dighome"))
+    result = "2026-11-16 number 1: a painting\n  worth doing: PARTLY. the kettle's song"
+    result = "PARTLY kettle: " + result           # also when the first line holds them
+    out = io.StringIO()
+    rows = csv.writer(out)
+    rows.writerow("ts,correlation_id,id,command,has_result,is_error,result,chat_id,session_id".split(","))
+    if source == "chat":
+        rows.writerow(["2026-11-16 09:00:04", CORR, "t1", command, "t", "false", result, "c1", "s1"])
+    else:
+        _write_transcript(tmp_path / "claude", "sess-a", [
+            _event("user", "2026-11-16T09:00:00Z", HELP_PROMPT), _event("assistant", "2026-11-16T09:00:04Z", [_use("t1", command)]),
+            _event("user", "2026-11-16T09:00:09Z", [_res("t1", result)])])
+    (tmp_path / "claude" / "projects").mkdir(parents=True, exist_ok=True)
+    text = dig.cmd_dream_day(DAY, dig.Out("t"), runner=_Runner({"FROM cockpit_turn_sighting": out.getvalue()}), claude_home=tmp_path / "claude")
+    assert "1 dig command(s)" in text and "02:00:04" in text and "not shown here" in text
+    written = {p: p.read_text(encoding="utf-8") for p in (tmp_path / "dighome").rglob("*") if p.is_file()}
+    assert any(p.name.startswith("digs-") for p in written)
+    for where, words in {"page": text, **written}.items():
+        assert not [w for w in LOOK_BACK_WORDS if w in words], where
 
 
 def test_the_look_back_story_lines_have_one_reader_and_it_is_off():

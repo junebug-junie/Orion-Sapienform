@@ -3196,7 +3196,7 @@ def cmd_project(args: list[str], out: Out, runner=None) -> str:
 
 
 # One dig command per reference kind (orion/refs.py KINDS); orion/dig/tests/test_refs_contract.py checks the match.
-def cmd_look_back(args: list[str], out: Out, find=None) -> str:
+def cmd_look_back(args: list[str], out: Out, find=None, stdin=None) -> str:
     """`look-back`: Orion's own "was it worth doing?" answers: read, save today's, or choose an act (orion/dig/look_back.py)."""
     from orion import refs
     from orion.dig import look_back as lb
@@ -3216,7 +3216,9 @@ def cmd_look_back(args: list[str], out: Out, find=None) -> str:
     today = datetime.now(ZONE).date()
     try:
         if args[:1] == ["write"]:
-            return lb.write(args[1:], home=home(), today=today)
+            source = stdin or sys.stdin
+            # A terminal has nothing to send, so it is not waited for.
+            return lb.write(args[1:], home=home(), today=today, said="" if source is None or source.isatty() else source.read())
         if args[:1] == ["choose"]:
             return lb.choose(args[1:], home=home(), today=today, find=find or ledger_row)
         if len(args) > 1 or (args and not lb.is_day(args[0])):

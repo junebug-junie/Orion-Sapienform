@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Eval: the daily look-back over 21 simulated Denver days (the DST change on 2027-03-14 included). Deterministic, no database.
 
-Runs the SHIPPED tick, draw, sheets and answers ledger (app.look_back_poll, orion.look_back) against real files in a temp dir, an
+Runs the SHIPPED tick, draw, sheets, run graph and answers ledger (app.look_back_poll, app.look_back_graph, orion.look_back) against real files in a temp dir, an
 invented act ledger and a fake run registry. Each day gets acts of the four families, and acts that must never be asked about:
-some that carry a want, replica acts, plan acts, Prime's questions. On some days the run fails after one answer; on one day its
-second run fails too. On some days Orion chooses an act.
+some that carry a want, replica acts, plan acts, Prime's questions. On some days the run fails after one answer, and on some of those
+the second answer was saved before the reply went wrong; on one day its second run fails too. On some days Orion chooses an act, and on
+some they say no to one: in the first turn, in the second, or to the turn itself. Only the two model calls and the GPU pool are faked.
 
 Gates:
 1. no run starts outside 09:00-20:00 Denver, and each run's deadline is 20:00 of its own day;
@@ -15,7 +16,9 @@ Gates:
 6. an act Orion chose is asked about once, on top of the three, and is not counted;
 7. an answered random act is asked again when its turn comes, once, 14 days or more later, on the same sheet, and is not counted.
    Over a longer replay (150 days) that is about one in ten;
-8. the marks of an act are covered while it is open, and of no other act.
+8. the marks of an act are covered while it is open, and of no other act: at each run's start, and again when it ends. The graph itself
+   brings them back;
+9. an act Orion said no to is never asked about again.
 
 Each mutation must break the gate it names, or the eval itself is broken.
 
@@ -36,12 +39,17 @@ sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parents[1])]
 
 import app.look_back_poll as poll  # noqa: E402
 from app import look_back_marks as marks  # noqa: E402
+from app.admitted_graph import GRANTED, AdmissionDeps  # noqa: E402
+from app.look_back_graph import build_look_back_graph  # noqa: E402
 from app.look_back_store import LookBackStore  # noqa: E402
 from orion.look_back import core, draw  # noqa: E402
 from orion.look_back.tests.fake import Life, act  # noqa: E402
+from orion.schemas.durable_run import CuriosityTurnResultV1  # noqa: E402
 
 START, DAYS, LONG = date(2027, 3, 7), 21, 150
 FAIL_DAYS, FAIL_TWICE = {2, 3, 9}, 3
+SAVED_THEN_BAD = {3, 9}                                 # on these the act that failed the run had its answer saved
+NO_DAYS = {6: "first", 8: "second", 10: "turn"}         # Orion says no to act 1
 CHOOSE_DAYS = {4, 5, 11}
 FAMS = ("concern", "curiosity", "message", "painting")
 
@@ -100,15 +108,66 @@ class Registry:
 def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
     acts, never = history(days)
     life = Life(acts)
-    reg, clock, runs, chosen, covered = Registry(), {}, [], [], []
+    reg, clock, runs, chosen, covered, asked, odd = Registry(), {}, [], [], [], [], []
     with tempfile.TemporaryDirectory(prefix="look-back-replay-") as tmp:
         store = LookBackStore(tmp)
 
-        def answer(day: date, n: int) -> None:
-            item = store.item(day, n)
-            store.save_first(day, n, text="WORTH: PARTLY. It helped.", model="m")
-            core.write_answer(tmp, day, n, worth="YES", why="x", changed="x", rests="nothing", differently="x")
-            asyncio.run(marks.uncover(reg, [item.act_id]))
+        def run_graph(row: dict) -> None:
+            """The run itself, through the shipped graph. Its calls of uncover are the only thing that brings a mark back."""
+            from langgraph.checkpoint.memory import InMemorySaver
+
+            day, d = row["day"], (row["day"] - START).days
+            done = []
+
+            async def ask(verb, metadata, llm_route, *, user_text, **kw):
+                n = len(store.firsts(day)) + 1
+                asked.append((day, store.item(day, n).act_id, "first"))
+                return {"text": "RATHER NOT SAY" if NO_DAYS.get(d) == "first" and n == 1 else "WORTH: PARTLY. It helped.", "model": "m"}
+
+            async def turn(req):
+                n = int(req.source_tag.rsplit("_", 1)[1])
+                asked.append((day, store.item(day, n).act_id, "answer"))
+                reply = lambda text, **kw: CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=text,   # noqa: E731
+                                                                 ok=bool(text), debug={}, **kw)
+                if NO_DAYS.get(d) in ("second", "turn") and n == 1:
+                    return reply("Rather not say.") if NO_DAYS[d] == "second" else reply("", error="turn_refused:I do not want to.")
+                fails = row["will"] == "failed" and len(done) == (0 if row["run_id"].endswith("-a2") else 1)
+                if fails and d not in SAVED_THEN_BAD:
+                    return reply("I did not save it.")
+                rec, _ = core.write_answer(tmp, day, n, worth="YES", why="x", changed="x", rests="nothing", differently="x")
+                done.append(n)
+                return reply("done!" if fails else f"look-back {n} saved {rec.answer_id}")
+
+            async def lease(state):
+                return GRANTED, {"status": "admitted", "lease": {"lease_id": "h", "generation": 1, "role": "agent", "holder": "x"}, "hold": state.get("hold")}
+
+            async def register(state):
+                return {"status": "waiting_resource", "hold": {"request_id": "r", "lease_id": "h"}, "hold_seq": 1}
+
+            async def execute(state, node):
+                return await node(state)
+
+            async def release(state, reason, keep_requeued=False):
+                return {"lease": None, "hold": None}
+
+            async def event(*a):
+                pass
+
+            async def go():
+                graph = build_look_back_graph(turn, ask, AdmissionDeps(register, lease, execute, release, event, now=lambda: clock["now"], max_attempts=1,
+                                              retry_base_seconds=1.0), InMemorySaver(), store=store, uncover=lambda ids: marks.uncover(reg, ids))
+                got = await graph.ainvoke({"run_id": row["run_id"], "correlation_id": "t", "workflow": "look_back.daily", "attempt": 0, "admission": {},
+                                           "brief": row["brief"]}, {"configurable": {"thread_id": row["run_id"]}})
+                if got.get("status") not in ("completed", "failed"):
+                    from langgraph.types import Command
+                    got = await graph.ainvoke(Command(resume={}), {"configurable": {"thread_id": row["run_id"]}})
+                return got["status"]
+            row["terminal"] = asyncio.run(go())
+            settled = store.answered(day).keys() | store.refused(day)
+            covered.append((opened(), {i.act_id for i in core.load_day(tmp, day).items if i.n not in settled}))
+
+        def opened() -> set[str]:
+            return {i for i, until in reg.open.items() if until > clock["now"]}
 
         async def submit(req):
             if any(r["run_id"] == req.run_id for r in reg.rows):
@@ -117,11 +176,13 @@ def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
             items = core.load_day(tmp, day).items
             runs.append({"run_id": req.run_id, "day": day, "at": clock["now"], "deadline": req.admission.deadline_at,
                          "acts": [i.act_id for i in items], "unfinished": sum(r["terminal"] is None for r in reg.rows)})
-            covered.append(({i for i, until in reg.open.items() if until > clock["now"]}, {i.act_id for i in items if i.n not in store.answered(day)}))
+            settled = store.answered(day).keys() | store.refused(day)
+            covered.append((opened(), {i.act_id for i in items if i.n not in settled}))
             d, retry = (day - START).days, req.run_id.endswith("-a2")
             fails = d in FAIL_DAYS and (not retry or d == FAIL_TWICE)
             reg.rows.append({"run_id": req.run_id, "terminal": None, "created_at": clock["now"], "updated_at": clock["now"],
-                             "ends": clock["now"] + timedelta(minutes=20), "will": "failed" if fails else "completed", "day": day})
+                             "ends": clock["now"] + timedelta(minutes=20), "will": "failed" if fails else "completed", "day": day,
+                             "brief": req.brief.model_dump(mode="json")})
 
         settings = SimpleNamespace(look_back_hour_local=9, look_back_end_hour_local=20, look_back_poll_sec=600, look_back_turn_timeout_sec=900.0)
         ticker = poll.LookBackTicker(settings=settings, pool=reg, submit=submit, store=store, now=lambda: clock["now"], fetch=life.fetch)
@@ -135,14 +196,14 @@ def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
                 chosen.append(core.choose(tmp, pick, here.date()).act_id)
             for r in reg.rows:
                 if r["terminal"] is None and t >= r["ends"]:
-                    todo = [i.n for i in core.load_day(tmp, r["day"]).items if i.n not in store.answered(r["day"])]
-                    for n in todo if r["will"] == "completed" else todo[:1]:
-                        answer(r["day"], n)
-                    r["terminal"], r["updated_at"] = r["will"], t
+                    run_graph(r)
+                    r["updated_at"] = t
+                    if r["terminal"] != r["will"]:
+                        odd.append(r["run_id"])
             asyncio.run(ticker.tick_once())
             t += step
         return {"runs": runs, "days": core.load_days(tmp), "answers": core.load_answers(tmp)[0], "never": never, "chosen": chosen,
-                "covered": covered, "at": {a["act_id"]: a["opened_at"] for a in acts}}
+                "covered": covered, "asked": asked, "odd": odd, "at": {a["act_id"]: a["opened_at"] for a in acts}}
 
 
 def gates(sim: dict) -> list[str]:
@@ -191,6 +252,14 @@ def gates(sim: dict) -> list[str]:
     for opened, want in sim["covered"]:
         if opened != want:
             bad.append(f"8 covered: {len(opened)} for {len(want)} open")
+    bad += [f"0 the replay's own run went another way: {r}" for r in sim["odd"]]
+    said_no = {(d.day, i.act_id) for d in days for i in d.items if i.refused}
+    if len(said_no) != len([d for d in NO_DAYS if START + timedelta(days=d) <= last]):
+        bad.append(f"9 a no was lost: {len(said_no)} kept")
+    for day, act_id in said_no:
+        times = [k for _, a, k in sim["asked"] if a == act_id]
+        if len(times) != len(set(times)) or any(i.act_id == act_id for d in days if d.day != day for i in d.items):
+            bad.append(f"9 asked again after a no: {day}")
     return bad
 
 
@@ -222,6 +291,9 @@ MUTATIONS = {
     "Orion's choice counts as random": ("4", lambda: mock.patch.object(core.DayItemV1, "counts", True)),
     "asked again after a day": ("7", lambda: mock.patch.multiple(core, RECHECK_AFTER_DAYS=1, RECHECK_SHARE=1.0)),
     "nothing is ever covered": ("8", lambda: mock.patch.object(marks, "cover", _cover_nothing)),
+    "nothing is ever uncovered": ("8", lambda: mock.patch.object(marks, "uncover", _uncover_nothing)),
+    "a saved answer whose reply went wrong stays covered": ("8", lambda: mock.patch.object(LookBackStore, "settled", lambda self, day: [])),
+    "a no in the first turn is not kept": ("9", lambda: mock.patch.object(core, "declines_all", lambda text: False)),
 }
 
 
@@ -240,6 +312,10 @@ class _both:
 
 async def _cover_nothing(pool, ids, until):
     return True
+
+
+async def _uncover_nothing(pool, ids):
+    return None
 
 
 async def _sheet_for_any(fetch, a, *, now):

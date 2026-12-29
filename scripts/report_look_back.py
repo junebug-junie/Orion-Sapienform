@@ -27,7 +27,9 @@ def report(self_dir: Path) -> list[str]:
     days, (answers, bad) = core.load_days(self_dir), core.load_answers(self_dir)
     counted = [a for a in answers if a.counts]
     said = [(a.family, a.worth) for a in counted]
-    said += [(i.family, "declined") for d in days for i in d.items if i.counts and i.refused]     # a no to all of it is a decline
+    answered = {(a.day, a.n) for a in counted}
+    # A no to all of it is a decline, unless Orion saved an answer after it.
+    said += [(i.family, "declined") for d in days for i in d.items if i.counts and i.refused and (d.day, i.n) not in answered]
     drawn = sum(i.counts for d in days for i in d.items)
     out = [f"random acts answered: {len(said)} of {ENOUGH} ({drawn} drawn on {len(days)} days; an act not answered by the end of its day is not "
            "asked again)"]

@@ -93,6 +93,12 @@ def test_a_choice_that_cannot_be_shown_is_said_and_not_kept_waiting(tmp_path):
     d, _ = draw(tmp_path, Life(acts(), rows={g.ACT_SQL: []}))
     assert d.choice_not_shown == {act(99)["act_id"]: "not_on_the_ledger"} and len(d.items) == 3
     assert core.waiting_choice(core.load_choices(tmp_path), core.load_days(tmp_path)) is None
+    # It was never asked about, so the choice is not used up: another act the same day, or the same one again.
+    core.choose(tmp_path, act(98, "message"), DAY)
+    with pytest.raises(core.LookBackError, match="one act a day"):
+        core.choose(tmp_path, act(99, "message"), DAY)
+    core.choose(tmp_path, act(99, "message"), DAY + timedelta(days=1))
+    assert core.is_waiting(act(99)["act_id"], core.load_choices(tmp_path), core.load_days(tmp_path))
 
 
 def test_one_answered_act_in_ten_is_asked_again_after_14_days_on_the_same_sheet(tmp_path, monkeypatch):
@@ -142,8 +148,8 @@ def test_an_answer_is_kept_as_written_with_its_records_and_the_first_beside_it(t
 
 
 @pytest.mark.parametrize("kw,words", [
-    ({"rests": "7"}, "7"), ({"rests": "the journal"}, "numbers"), ({"rests": ""}, "rests"), ({"worth": "YES, PARTLY"}, "more than one"),
-    ({"worth": "MAYBE"}, "one of"), ({"why": "x" * 900}, "why"), ({"changed": "x" * 1600}, "changed"), ({"differently": ""}, "differently")])
+    ({"rests": "7"}, "7"), ({"rests": "the journal"}, "numbers"), ({"rests": ""}, "RESTS ON:"), ({"worth": "YES, PARTLY"}, "more than one"),
+    ({"worth": "MAYBE"}, "one of"), ({"why": "x" * 900}, "WHY:"), ({"changed": "x" * 1600}, "CHANGED:"), ({"differently": ""}, "DIFFERENTLY:")])
 def test_a_refused_answer_says_why_and_saves_nothing(tmp_path, kw, words):
     draw(tmp_path, Life(acts()))
     with pytest.raises(core.LookBackError) as exc:
@@ -161,13 +167,28 @@ def test_any_question_and_all_of_them_can_be_declined_and_a_no_is_not_a_decline(
     assert core.story_line(rec) is None and "not worth doing" in core.story_line(no)
 
 
-def test_the_same_answer_twice_is_one_line_and_another_one_is_refused(tmp_path):
+def test_the_same_answer_twice_is_one_line_and_another_one_replaces_it(tmp_path):
     draw(tmp_path, Life(acts()))
     rec, _ = answered(tmp_path)
     assert answered(tmp_path) == (rec, False)
-    with pytest.raises(core.LookBackError, match="already answered"):
-        answered(tmp_path, worth="NO")
-    assert len(core.load_answers(tmp_path)[0]) == 1
+    new, saved = answered(tmp_path, worth="NO")
+    assert saved and new.supersedes == rec.answer_id
+    back, _ = answered(tmp_path)                                  # and back again: a third line, with an id of its own
+    assert core.load_answers(tmp_path) == ([back], 0) and len({rec.answer_id, new.answer_id, back.answer_id}) == 3
+    assert len((tmp_path / core.LEDGER_FILE).read_text().splitlines()) == 3
+
+
+def test_a_no_is_never_asked_again_after_14_days(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "is_rechecked", lambda act_id: True)
+    draw(tmp_path, Life(acts()))
+    answered(tmp_path, worth="RATHER NOT SAY", why="")
+    due = lambda: core.due_recheck(core.load_answers(tmp_path)[0], core.load_days(tmp_path), DAY + timedelta(days=14))   # noqa: E731
+    assert due() is None
+    rec, _ = answered(tmp_path, 2)
+    assert due()[0] == rec                                        # the look itself works
+    day = core.load_day(tmp_path, DAY)
+    core.save_day(tmp_path, day.model_copy(update={"items": [i.model_copy(update={"refused": i.n == 2}) for i in day.items]}))
+    assert due() is None
 
 
 def test_no_answer_before_the_first_one_or_without_a_day(tmp_path):

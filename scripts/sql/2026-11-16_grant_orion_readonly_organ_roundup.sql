@@ -18,6 +18,9 @@
 --   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
 --     < scripts/sql/2026-11-16_grant_orion_readonly_organ_roundup.sql
 
+-- RE-RUN WARNING. After any re-run of this file, run scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql again: the
+-- lines for grammar_acts and act_downstream_use below give Orion's role the raw table back, and an act's old marks then show while Orion is asked about it.
+
 BEGIN;
 
 -- Superseded for temporal_self_event by 2026-11-18_blind_experiment_arms_orion_readonly.sql (#3458): the role reads

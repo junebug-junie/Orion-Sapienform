@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 from orion.look_back import core
@@ -13,7 +14,8 @@ FAMS = ("concern", "curiosity", "message", "painting")
 
 
 def answer(n, worth, *, first=None, chosen_by="random", recheck_of=None):
-    return core.LookedBackV1(answer_id=f"lb:2027-01-01:1:{n:010x}", day="2027-01-01", n=1, act_id=f"act_{n}", act_name="SECRET WORDS",
+    day = (date(2027, 1, 1) + timedelta(days=n)).isoformat()          # one answer a day: a second line for a number replaces the first
+    return core.LookedBackV1(answer_id=f"lb:{day}:1:{n:010x}", day=day, n=1, act_id=f"act_{n}", act_name="SECRET WORDS",
                              family=FAMS[n % 4], act_at="t", chosen_by=chosen_by, recheck_of=recheck_of, worth=worth, why="SECRET WORDS",
                              changed="SECRET WORDS", rests_on=[], differently=None, first_worth=first, first_text="SECRET WORDS",
                              first_model="m", written_at="t")
@@ -40,6 +42,16 @@ def test_below_sixty_it_says_not_enough_yet_and_leaves_out_what_does_not_count(t
 def test_sixty_random_answers_are_enough_to_read_and_still_no_verdict(tmp_path):
     out = run(tmp_path, [answer(i, "yes" if i % 2 else "no", first="yes") for i in range(60)])
     assert "answered: 60 of 60" in out and "not enough yet" not in out and "not a verdict" in out
+
+
+def test_a_corrected_answer_and_one_saved_after_a_no_are_each_counted_once(tmp_path):
+    old, other = answer(1, "no", first="yes"), answer(2, "yes", first="yes")
+    new = old.model_copy(update={"answer_id": old.answer_id[:-1] + "f", "worth": "partly", "supersedes": old.answer_id})
+    sheet = core.SheetV1(kind="k", when="w", meant="m", came="c")
+    core.save_day(tmp_path, core.LookBackDayV1(day=other.day, seed="s", drawn_at="t", cover_until="t", items=[
+        core.DayItemV1(n=1, act_id="act_2", family="message", act_at="t", chosen_by="random", sheet=sheet, refused=True)]))
+    out = run(tmp_path, [old, other, new])
+    assert "answered: 2 of 60" in out and "yes 1, partly 1, no 0" in out and "declined: 0" in out
 
 
 def test_an_empty_ledger_and_a_missing_directory_are_told_apart(tmp_path):

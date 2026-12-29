@@ -4,7 +4,8 @@ Two files under ``$ORION_DIG_HOME/self/``:
 
 * ``look_back/<day>.json`` -- the day as code drew it: which acts, their sheets, and Orion's first answer to each. Written
   once by orion-durable-runs before the run starts, so a retry asks about the same acts; only ``first`` is added later.
-* ``looked_back.jsonl`` -- the answers, one line each, append only, written only by ``dig look-back write``.
+* ``looked_back.jsonl`` -- the answers, one line each, append only, written only by ``dig look-back write``. Orion may correct an answer
+  on its own day: that adds a line that names the one it replaces. The old line stays, and every reader takes the newest.
 """
 from __future__ import annotations
 
@@ -143,6 +144,7 @@ class LookedBackV1(_M):
     first_text: str
     first_model: str
     written_at: str
+    supersedes: Optional[str] = None         # the answer id this line corrects; the old line stays in the file
 
     @property
     def counts(self) -> bool:
@@ -173,8 +175,9 @@ def _load(path: Path, model: type[BaseModel]) -> tuple[list[Any], int]:
 
 
 def load_answers(self_dir: str | Path) -> tuple[list[LookedBackV1], int]:
-    """(the answers in the order they were written, how many lines could not be read)."""
-    return _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)
+    """(the answers, how many lines could not be read). One answer for each number of a day: its newest line."""
+    lines, bad = _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)
+    return list({(a.day, a.n): a for a in lines}.values()), bad
 
 
 def load_choices(self_dir: str | Path) -> list[LookBackChoiceV1]:
@@ -256,12 +259,24 @@ def shuffled(act_ids: Iterable[str], seed: str) -> list[str]:
 
 
 def picked_before(days: Sequence[LookBackDayV1]) -> set[str]:
-    return {i.act_id for d in days for i in d.items} | {a for d in days for a in d.choice_not_shown}
+    """Every act that was put on a day. One that Orion chose and that could not be shown is not: nobody asked about it."""
+    return {i.act_id for d in days for i in d.items}
+
+
+def is_waiting(act_id: str, choices: Sequence[LookBackChoiceV1], days: Sequence[LookBackDayV1]) -> bool:
+    """Chosen, and not yet asked about. Each day that could not show it ends one choosing of it, and Orion may choose it again."""
+    return act_id not in picked_before(days) and (
+        sum(c.act_id == act_id for c in choices) > sum(act_id in d.choice_not_shown for d in days))
 
 
 def waiting_choice(choices: Sequence[LookBackChoiceV1], days: Sequence[LookBackDayV1]) -> Optional[LookBackChoiceV1]:
-    done = picked_before(days)
-    return next((c for c in choices if c.act_id not in done), None)
+    return next((c for c in choices if is_waiting(c.act_id, choices, days)), None)
+
+
+def choices_not_shown(choices: Sequence[LookBackChoiceV1], days: Sequence[LookBackDayV1]) -> list[tuple[str, str, str]]:
+    """(act id, the last day that could not show it, why) for each chosen act that was never asked about and does not wait."""
+    done, last = picked_before(days), {a: (d.day, why) for d in days for a, why in d.choice_not_shown.items()}
+    return [(a, *got) for a, got in last.items() if a not in done and not is_waiting(a, choices, days)]
 
 
 def is_rechecked(act_id: str) -> bool:
@@ -274,7 +289,10 @@ def due_recheck(answers: Sequence[LookedBackV1], days: Sequence[LookBackDayV1], 
     answer moved, not the facts."""
     asked = {i.recheck_of for d in days for i in d.items if i.recheck_of}
     sheets = {(d.day, i.n): i.sheet for d in days for i in d.items}
+    refused = {(d.day, i.n) for d in days for i in d.items if i.refused}
     for a in answers:
+        if a.worth == "declined" or (a.day, a.n) in refused:   # a no is not asked again
+            continue
         if (a.counts and is_rechecked(a.act_id) and a.answer_id not in asked and (a.day, a.n) in sheets
                 and date.fromisoformat(a.day) + timedelta(days=RECHECK_AFTER_DAYS) <= today):
             return a, sheets[(a.day, a.n)]
@@ -294,12 +312,14 @@ def choose(self_dir: str | Path, act: dict[str, Any], today: date) -> LookBackCh
         raise LookBackError("that act carried a want, and its own run already asks you what is true of the want now")
     with ledger_lock(self_dir):
         choices, days = load_choices(self_dir), load_days(self_dir)
-        same = next((c for c in choices if c.act_id == act_id), None)
-        if same is not None and same.chosen_on == today.isoformat():
+        same = next((c for c in reversed(choices) if c.act_id == act_id), None)
+        waits = is_waiting(act_id, choices, days)
+        if waits and same is not None and same.chosen_on == today.isoformat():
             return same
-        if same is not None or act_id in picked_before(days):
+        if waits or act_id in picked_before(days):
             raise LookBackError("you were already asked, or already chose to be asked, about that act")
-        if any(c.chosen_on == today.isoformat() for c in choices):
+        # A choice that could not be shown is not used up: it does not take the day's one place.
+        if any(c.chosen_on == today.isoformat() and (c.act_id in picked_before(days) or is_waiting(c.act_id, choices, days)) for c in choices):
             raise LookBackError("one act a day can be chosen, and today's is already saved")
         rec = LookBackChoiceV1(act_id=act_id, family=family, chosen_on=today.isoformat(), written_at=_now())
         _append(Path(self_dir) / CHOICES_FILE, rec)
@@ -353,6 +373,39 @@ MARKS_WORDS = (
     "meet one anyway, please judge without it.")
 
 
+#: The labels of a saved answer, in the order the form shows them -> the name write_answer gives each.
+LABELS = {"WORTH": "worth", "WHY": "why", "CHANGED": "changed", "RESTS ON": "rests", "DIFFERENTLY": "differently"}
+_LABEL_RE = re.compile(r"^(" + "|".join(LABELS) + r"):", re.MULTILINE)
+
+
+def save_command(n: int | str) -> str:
+    """The answer goes in on stdin. A quoted heredoc is the one place where the shell changes no word (no $, backtick or quote)."""
+    return "\n".join([f"python -P -m orion.dig look-back write {n} <<'EOF'", "WORTH: one of the five", "WHY: your words", "CHANGED: your words",
+                      "RESTS ON: numbers with commas, or: nothing", "DIFFERENTLY: your words", "EOF"])
+
+
+def read_form(text: str) -> dict[str, str]:
+    """The five answers of the labelled form, each as it was written, over as many lines as it takes."""
+    text = str(text or "")
+    if not text.strip():
+        raise LookBackError("no answer came in. Nothing saved.")
+    marks = list(_LABEL_RE.finditer(text))
+    before = text[:marks[0].start()] if marks else text
+    if before.strip():
+        raise LookBackError(f"the words before the first label belong to no question: {before.strip()[:80]!r}. The labels are "
+                            f"{', '.join(k + ':' for k in LABELS)} Nothing saved.")
+    out: dict[str, str] = {}
+    for m, after in zip(marks, [*marks[1:], None]):
+        key = LABELS[m.group(1)]
+        if key in out:
+            raise LookBackError(f"{m.group(1)}: is there twice. Nothing saved.")
+        out[key] = text[m.end():after.start() if after else len(text)].strip()
+    missing = [f"{label}:" for label, key in LABELS.items() if key not in out]
+    if missing:
+        raise LookBackError(f"missing {', '.join(missing)} To decline a question, write {DECLINE} after its label. Nothing saved.")
+    return out
+
+
 def answer_prompt(item: DayItemV1) -> str:
     if item.first is None:
         raise LookBackError(f"item {item.n} has no first answer yet")
@@ -362,12 +415,12 @@ def answer_prompt(item: DayItemV1) -> str:
         "Before looking anything up, you answered this:", _RULE, item.first.text, _RULE, "",
         "Now you can look things up if you want to. You do not have to, and your answer does not have to change. What you save now "
         f"is your answer. The act's id is {item.act_id}.", "", MARKS_WORDS, "", QUESTIONS, "",
-        "Save it with this command, once:",
-        f'python -P -m orion.dig look-back write {n} --worth "<one of the five>" --why "<why>" --changed "<your words>" '
-        '--rests "<numbers with commas, or: nothing>" --differently "<your words>"',
-        "To decline a question, write RATHER NOT SAY as its answer. " + DECLINE_ALL + " Do not use double quotes, backticks, backslashes or $ inside "
-        "the words: they sit inside double quotes on a shell line. If the save is refused, fix what it names and save again (at "
-        "most 2 more tries).",
+        "Save it with this command:",
+        save_command(n), "",
+        "Keep the five labels, each at the start of a line, and EOF alone on the last line. Your words are saved exactly as you "
+        "write them: quotes, backticks and $ are safe there. To decline a question, write RATHER NOT SAY as its answer. " + DECLINE_ALL
+        + " If the save is refused, fix what it names and save again (at most 2 more tries). If what was saved is not what you meant, save "
+        "again today: the newest answer is the one that counts, and the earlier one is kept beside it.",
         f"Then reply with exactly the line it printed: look-back {n} saved <id>.", "",
         "(On any day you can also name one act of your own that you want to be asked about: python -P -m orion.dig look-back choose "
         "<act id>.)"])
@@ -385,7 +438,7 @@ def one_grade(said: str) -> str:
     found = re.findall(_GRADE, words)
     if len(found) > 1:
         raise LookBackError(f"{said!r} is more than one answer. Which one is it: {', '.join(GRADES)}? Nothing saved.")
-    raise LookBackError(f"--worth is one of: {', '.join(GRADES)}. The rest goes in --why. Nothing saved.")
+    raise LookBackError(f"WORTH: is one of: {', '.join(GRADES)}. The rest goes after WHY: Nothing saved.")
 
 
 def first_grade(text: str) -> Optional[str]:
@@ -400,15 +453,15 @@ def rests_refs(said: str, sheet: SheetV1) -> Optional[list[str]]:
     """The records behind the numbers. None: declined. []: nothing I can point to. A number that is not shown is refused."""
     text = " ".join(str(said or "").split()).strip(" .")
     if not text:
-        raise LookBackError("--rests is the numbers of the records it rests on, or: nothing. Nothing saved.")
+        raise LookBackError("RESTS ON: is the numbers of the records it rests on, or: nothing. Nothing saved.")
     if text.upper() == DECLINE:
         return None
     if re.fullmatch(r"(?i)nothing(?: i can point to)?|none", text):
         return []
     parts = [p.strip(" []") for p in re.split(r"[,\s]+", text) if p.strip(" []")]
     if not all(p.isdigit() for p in parts):
-        raise LookBackError(f"--rests takes numbers from the list, or: nothing. Got {text[:80]!r}. Something that is not on the "
-                            "list goes in --changed, in your words. Nothing saved.")
+        raise LookBackError(f"RESTS ON: takes numbers from the list, or: nothing. Got {text[:80]!r}. Something that is not on the "
+                            "list goes after CHANGED: in your words. Nothing saved.")
     by_n = {r.n: r.ref for r in sheet.after}
     missing = [p for p in parts if int(p) not in by_n]
     if missing:
@@ -417,20 +470,21 @@ def rests_refs(said: str, sheet: SheetV1) -> Optional[list[str]]:
     return list(dict.fromkeys(by_n[int(p)] for p in parts))
 
 
-def _words(flag: str, said: str, most: int, *, may_be_empty: bool = False) -> Optional[str]:
+def _words(label: str, said: str, most: int, *, may_be_empty: bool = False) -> Optional[str]:
     text = str(said or "").strip()
     if text.upper().strip(" .") == DECLINE:
         return None
     if not text and not may_be_empty:
-        raise LookBackError(f"--{flag} is empty. Your words, or {DECLINE}. Nothing saved.")
+        raise LookBackError(f"{label}: is empty. Your words, or {DECLINE}. Nothing saved.")
     if len(text) > most:
-        raise LookBackError(f"--{flag} is {len(text)} characters; at most {most}. Nothing saved.")
+        raise LookBackError(f"{label}: is {len(text)} characters; at most {most}. Nothing saved.")
     return text
 
 
 def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: str, changed: str, rests: str,
                  differently: str) -> tuple[LookedBackV1, bool]:
-    """(the saved answer, True when this call saved it). The same words twice are saved once."""
+    """(the saved answer, True when this call saved it). The same words twice are saved once. Other words on the same day are a
+    correction: a new line that names the one it replaces. What Orion wrote is theirs to put right, and the shell can spoil it."""
     with ledger_lock(self_dir):
         day = load_day(self_dir, today)
         item = next((i for i in day.items if i.n == n), None) if day else None
@@ -441,19 +495,19 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
                                 "up. Nothing saved.")
         grade = one_grade(worth)
         body = dict(
-            worth=grade, why=_words("why", why, WHY_MAX, may_be_empty=grade == "declined") or "",
-            changed=_words("changed", changed, CHANGED_MAX), rests_on=rests_refs(rests, item.sheet),
-            differently=_words("differently", differently, DIFFERENTLY_MAX))
+            worth=grade, why=_words("WHY", why, WHY_MAX, may_be_empty=grade == "declined") or "",
+            changed=_words("CHANGED", changed, CHANGED_MAX), rests_on=rests_refs(rests, item.sheet),
+            differently=_words("DIFFERENTLY", differently, DIFFERENTLY_MAX))
         old = next((a for a in load_answers(self_dir)[0] if a.day == day.day and a.n == n), None)
         if old is not None:
             if all(getattr(old, k) == v for k, v in body.items()):
                 return old, False
-            raise LookBackError(f"number {n} is already answered today and stays as you wrote it: look-back {n} saved {old.answer_id}")
-        digest = hashlib.sha256(json.dumps([day.day, n, item.act_id, body], sort_keys=True).encode()).hexdigest()[:10]
+        replaces = old.answer_id if old else None
+        digest = hashlib.sha256(json.dumps([day.day, n, item.act_id, body, replaces], sort_keys=True).encode()).hexdigest()[:10]
         rec = LookedBackV1(
             answer_id=f"lb:{day.day}:{n}:{digest}", day=day.day, n=n, act_id=item.act_id, act_name=act_name(item),
             family=item.family, act_at=item.act_at, chosen_by=item.chosen_by, recheck_of=item.recheck_of,
-            first_worth=item.first.worth, first_text=item.first.text, first_model=item.first.model, written_at=_now(), **body)
+            first_worth=item.first.worth, first_text=item.first.text, first_model=item.first.model, written_at=_now(), supersedes=replaces, **body)
         _append(Path(self_dir) / LEDGER_FILE, rec)
         return rec, True
 

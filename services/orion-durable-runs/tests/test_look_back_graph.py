@@ -16,6 +16,9 @@ pytest.importorskip("langgraph")
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
+from pathlib import Path
+import re
+
 from app.admitted_graph import GRANTED, WAITING, AdmissionDeps
 from app.look_back_graph import FIRST_OPTIONS, FIRST_VERB, build_look_back_graph, finish_detail, pending_step
 from app.look_back_store import LookBackStore
@@ -30,6 +33,15 @@ RUN_ID = f"look-back-{DAY}"
 CFG = {"configurable": {"thread_id": RUN_ID}}
 REF = {"lease_id": "hold-lb", "generation": 1, "role": "agent", "holder": f"durable-runs:{RUN_ID}"}
 SECRET = "The kettle sang all morning."
+HUB = (Path(__file__).resolve().parents[2] / "orion-hub/scripts/curiosity_investigation.py").read_text(encoding="utf-8")
+MIN_STEPS = int(re.search(r"^MIN_HARNESS_STEPS = (\d+)", HUB, re.M).group(1))
+
+
+def hub_reply(req, text, *, steps=1):
+    """What Hub sends back for this turn: its own rule blanks a turn with too few steps, unless the request says a lookup is not needed."""
+    if req.require_lookup is not False and steps < MIN_STEPS:
+        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text="", ok=False, error="no_lookup", debug={})
+    return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=text, ok=bool(text), debug={})
 
 
 class World:
@@ -58,10 +70,15 @@ class World:
         self.turns.append(req)
         reply = self.turn_replies.pop(0) if self.turn_replies else None
         text = self.save(n) + f" {SECRET}" if reply is None else reply(n) if callable(reply) else reply
-        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=text, ok=bool(text), debug={})
+        if text.startswith("turn_refused:"):
+            return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text="", ok=False, error=text, debug={})
+        return hub_reply(req, text)
 
     async def uncover(self, ids):
-        self.uncovered += ids
+        self.uncovered += [i for i in ids if i not in self.uncovered]
+
+    def acts(self, *numbers):
+        return [i.act_id for i in core.load_day(self.dir, DAY).items if i.n in numbers]
 
     async def register(self, state):
         return {"status": "waiting_resource", "hold": {"request_id": f"{RUN_ID}:1", "lease_id": "hold-lb"}, "hold_seq": 1}
@@ -117,6 +134,7 @@ def test_a_first_answer_without_tools_then_a_turn_with_them_for_each_act(tmp_pat
     verb, _, route, kw = w.asks[0]
     assert (verb, route) == (FIRST_VERB, "agent") and kw["options"] == {**FIRST_OPTIONS, "gateway_read_timeout_sec": kw["timeout_sec"]} and kw["gpu_lease"].lease_id == "hold-lb"
     assert "nothing to look up in this turn" in kw["user_text"] and SECRET not in kw["user_text"]
+    assert all(t.require_lookup is False for t in w.turns)       # looking things up is a choice
     assert SECRET in w.turns[0].prompt and "nothing to look up in this turn" not in w.turns[0].prompt
     assert {t.session_id for t in w.turns} == {LOOK_BACK_SESSION_ID} and len({t.correlation_id for t in w.turns}) == 2
     assert w.uncovered == [i.act_id for i in core.load_day(tmp_path, DAY).items]
@@ -152,15 +170,73 @@ def test_a_reply_without_a_true_receipt_is_a_failed_step_and_the_marks_stay_cove
 def test_an_answer_saved_by_a_turn_that_then_replied_badly_is_not_asked_again(tmp_path):
     w, saver = World(tmp_path), InMemorySaver()
     w.turn_replies = [lambda n: (w.save(n), "done!")[1]]
-    assert asyncio.run(w.start(saver))["status"] == "retrying"
+    assert asyncio.run(w.start(saver))["status"] == "retrying" and w.uncovered == w.acts(1)     # not after the retry's wait
     assert asyncio.run(w.again(saver))["status"] == "completed"
-    assert w.log == ["first", "answer:1", "first", "answer:2"]
+    assert w.log == ["first", "answer:1", "first", "answer:2"] and w.uncovered == w.acts(1, 2)
 
 
-@pytest.mark.parametrize("turn", ["first", "second"])
-def test_a_no_to_all_of_it_ends_that_act_and_is_not_asked_again(tmp_path, turn):
+def test_an_answer_saved_by_the_last_attempt_brings_its_marks_back_although_the_run_fails(tmp_path):
+    w = World(tmp_path, max_attempts=1)
+    w.turn_replies = [lambda n: (w.save(n), "done!")[1]]
+    assert asyncio.run(w.start(InMemorySaver()))["status"] == "failed" and w.uncovered == w.acts(1)
+
+
+def test_a_new_run_of_the_day_brings_back_the_marks_of_what_was_settled_before_it(tmp_path):
+    w = World(tmp_path)
+    w.store.save_first(DAY, 1, text="WORTH: NO", model="m")
+    w.save(1, "NO")                                                  # saved, and then the worker stopped
+    w.store.save_first(DAY, 2, text="RATHER NOT SAY", model="m")
+    assert asyncio.run(w.start(InMemorySaver()))["status"] == "completed" and w.log == [] and w.uncovered == w.acts(1, 2)
+
+
+def test_a_no_is_in_the_same_write_as_the_words_of_it(tmp_path, monkeypatch):
+    """The worker stops right after the first write. The no is on file, and nothing is asked again."""
     w, saver = World(tmp_path), InMemorySaver()
-    (w.ask_replies if turn == "first" else w.turn_replies).append("Rather not say.")
+    w.ask_replies = ["RATHER NOT SAY"]
+    real, writes = core.save_day, []
+
+    def once(*a):
+        if writes:
+            raise RuntimeError("the worker stopped")
+        writes.append(1)
+        real(*a)
+    monkeypatch.setattr(core, "save_day", once)
+    asyncio.run(w.start(saver))
+    monkeypatch.setattr(core, "save_day", real)
+    assert w.store.refused(DAY) == {1}
+    w.log.clear()
+    w.granted = False
+    again = {"run_id": RUN_ID, "correlation_id": "t", "workflow": LOOK_BACK_WORKFLOW, "attempt": 0, "admission": {},
+             "brief": {"look_back": "look_back.daily", "day": DAY.isoformat(), "items": 1, "timeout_sec": 900}}
+    assert asyncio.run(w.graph(InMemorySaver()).ainvoke(again, CFG))["status"] == "completed" and w.log == []
+
+
+def test_a_first_answer_on_file_without_its_checkpoint_is_not_asked_for_again(tmp_path):
+    """The worker stopped between the file and the checkpoint: the step runs again and finds the words."""
+    w, saver = World(tmp_path), InMemorySaver()
+    real = w.ask
+
+    class Stopped(BaseException):
+        pass
+
+    async def ask(*a, **kw):
+        got = await real(*a, **kw)
+        if len(w.asks) == 1:
+            w.store.save_first(DAY, 1, text=got["text"], model="m")
+            raise Stopped
+        return got
+    w.ask = ask
+    with pytest.raises(Stopped):
+        asyncio.run(w.start(saver))
+    out = asyncio.run(w.graph(saver).ainvoke(None, CFG))             # another worker takes the checkpoint up at the same step
+    assert out["status"] == "completed" and w.log == ["first", "answer:1", "first", "answer:2"]
+
+
+@pytest.mark.parametrize("turn", ["first", "second", "refused"])
+def test_a_no_to_all_of_it_ends_that_act_and_is_not_asked_again(tmp_path, turn):
+    """The second-turn replies come through Hub's own rule for a turn that looked nothing up (hub_reply)."""
+    w, saver = World(tmp_path), InMemorySaver()
+    (w.ask_replies if turn == "first" else w.turn_replies).append("turn_refused:I do not want to." if turn == "refused" else "Rather not say.")
     out = asyncio.run(w.start(saver))
     assert out["status"] == "completed" and w.store.refused(DAY) == {1} and len(w.uncovered) == 2
     assert w.log == (["first", "first", "answer:2"] if turn == "first" else ["first", "answer:1", "first", "answer:2"])

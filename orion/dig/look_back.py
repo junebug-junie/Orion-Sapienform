@@ -2,7 +2,7 @@
 
     look-back                    the last days' answers (read only)
     look-back <YYYY-MM-DD>       that day's answers (read only)
-    look-back write <n> ...      save today's answer to number n; the daily run asks (orion-durable-runs look_back.daily)
+    look-back write <n> <<'EOF'  save today's answer to number n, from stdin; the daily run asks (orion-durable-runs look_back.daily)
     look-back choose <act id>    ask to be asked about one act of your own; it comes up in a later daily run
 
 Design: docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md. The words are kept as Orion wrote them, one
@@ -16,46 +16,35 @@ from typing import Any, Callable, Optional
 
 from orion.look_back import core
 
-FORMS = """look-back forms:
+FORMS = f"""look-back forms:
   look-back [YYYY-MM-DD]   your answers, newest days first, or one day's.
-  look-back write <n> --worth "YES|PARTLY|NO|CAN'T TELL|RATHER NOT SAY" --why "..." --changed "..." --rests "1,3" or "nothing" --differently "..."
-                           saves today's answer to number n, once. RATHER NOT SAY declines a question. Only in the daily run.
+  look-back write <n>      saves today's answer to number n, from stdin, with the words exactly as written. Only in the daily run.
+                           WORTH: is one of {', '.join(core.GRADES)}. RATHER NOT SAY declines a question.
+                           Saving other words again on the same day replaces the answer; the earlier one is kept in the file.
   look-back choose <act id>   one act a day that you want to be asked about: a concern you took on, a curiosity run, a message to
-                           Juniper or a painting. It comes up in the next daily run and is left out of every count."""
+                           Juniper or a painting. It comes up in the next daily run and is left out of every count.
+
+{core.save_command('<n>')}"""
 READ_DAYS = 7
-FLAGS = ("worth", "why", "changed", "rests", "differently")
+#: Why a chosen act could not be shown, in words. The codes are orion/look_back/gather.py NoFacts.
+NOT_SHOWN = {"not_on_the_ledger": "the act was not found", "curiosity_no_run_id": "its run could not be found",
+             "curiosity_no_writeup": "the run left no write-up", "message_no_text": "the message's text was not found",
+             "painting_no_picture": "the picture was not found", "painting_no_description": "the picture has no description",
+             "concern_no_words": "the concern's words were not found",
+             "not_an_act_that_can_be_asked_about": "it is not an act that can be asked about"}
 
 
-def _flags(args: list[str]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    i = 0
-    while i < len(args):
-        name, eq, value = args[i].partition("=")
-        key = name[2:] if name.startswith("--") else ""
-        if key not in FLAGS:
-            raise core.LookBackError(f"unexpected {args[i][:60]!r}. Put each answer in double quotes after its flag. Nothing saved.\n{FORMS}")
-        if key in out:
-            raise core.LookBackError(f"--{key} is there twice. Nothing saved.")
-        if not eq:
-            i += 1
-            if i >= len(args):
-                raise core.LookBackError(f"--{key} has no words after it. Nothing saved.")
-            value = args[i]
-        out[key] = value
-        i += 1
-    missing = [f"--{f}" for f in FLAGS if f not in out]
-    if missing:
-        raise core.LookBackError(f"missing {', '.join(missing)}. To decline a question, write RATHER NOT SAY. Nothing saved.")
-    return out
-
-
-def write(args: list[str], *, home: Path, today: date) -> str:
-    if not args or not args[0].isdigit():
-        raise core.LookBackError(f"look-back write takes the number first. Nothing saved.\n{FORMS}")
-    said = _flags(args[1:])
-    rec, new = core.write_answer(home / "self", today, int(args[0]), worth=said["worth"], why=said["why"], changed=said["changed"],
-                                 rests=said["rests"], differently=said["differently"])
-    return f"look-back {rec.n} saved {rec.answer_id}" + ("" if new else "\n(it was already saved, with the same words)")
+def write(args: list[str], *, home: Path, today: date, said: str) -> str:
+    if len(args) != 1 or not args[0].isdigit():
+        raise core.LookBackError(f"look-back write takes the number and nothing else; the answer goes in on stdin. Nothing saved.\n{FORMS}")
+    try:
+        form = core.read_form(said)
+    except core.LookBackError as exc:
+        raise core.LookBackError(f"{exc}\n{FORMS}") from exc
+    rec, new = core.write_answer(home / "self", today, int(args[0]), **form)
+    note = "" if new and not rec.supersedes else "\n(it replaces your earlier answer of today, which is kept)" if new else (
+        "\n(it was already saved, with the same words)")
+    return f"look-back {rec.n} saved {rec.answer_id}{note}"
 
 
 def choose(args: list[str], *, home: Path, today: date, find: Callable[[str], dict[str, Any]]) -> str:
@@ -74,9 +63,14 @@ def read(day: Optional[date], *, home: Path) -> tuple[list[str], dict[str, Any]]
         shown = [a for d in days for a in answers if a.day == d]
     lines = [line for a in shown for line in core.answer_lines(a)] or [
         f"no look-back answers {'on ' + day.isoformat() if day else 'yet'}"]
-    waiting = core.waiting_choice(core.load_choices(home / "self"), core.load_days(home / "self"))
+    choices, days_drawn = core.load_choices(home / "self"), core.load_days(home / "self")
+    waiting = core.waiting_choice(choices, days_drawn)
     if day is None and waiting is not None:
         lines.append(f"waiting to be asked, your choice: {waiting.act_id}")
+    for act_id, on, why in core.choices_not_shown(choices, days_drawn):
+        if day is None or on == day.isoformat():
+            lines.append(f"your choice {act_id} could not be shown on {on}: {NOT_SHOWN.get(why, why)}. You were not asked about it, and the "
+                         "choice is not used up: you can choose it again, or another act.")
     if bad:
         lines.append(f"({bad} line(s) of the answers file could not be read)")
     return lines, {"answers": [a.model_dump() for a in shown]}

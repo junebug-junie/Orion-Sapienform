@@ -32,12 +32,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from orion.dig.invocation import DIG_RE, dig_invocation, is_dig_command  # noqa: F401 — DIG_RE re-export
+from orion.dig.invocation import DIG_RE, dig_invocation, dig_invocations, is_dig_command  # noqa: F401 — DIG_RE re-export
 from orion.dig.organs import ZONE, day_bounds
 
 # The run's own correlation id in its motor prompt (orion/harness/prefix.py: "Strain refs: ...";
@@ -74,7 +75,7 @@ WITH hop AS (
    WHERE b->>'type' = 'tool_use' AND b->'input'->>'command' LIKE '%orion.dig%'
      AND ts < ('{hi}'::timestamptz AT TIME ZONE 'UTC')
 )
-SELECT u.ts, u.correlation_id, coalesce(u.id, '') AS id, left(u.command, 2000) AS command,
+SELECT u.ts, u.correlation_id, coalesce(u.id, '') AS id, left(u.command, 8000) AS command,
        (r.b IS NOT NULL) AS has_result, coalesce(r.b->>'is_error', 'false') AS is_error,
        left(CASE jsonb_typeof(r.b->'content')
               WHEN 'string' THEN r.b->>'content'
@@ -199,6 +200,34 @@ def first_line(text: Optional[str]) -> str:
         if line.strip():
             return " ".join(line.split())
     return ""
+
+
+# --------------------------------------------------------------------------- Orion's "was it worth doing?" answers
+# This page is read by the night's dream turn, which writes memories. Nothing may use those answers (orion/look_back/core.py), so a
+# call that touches them is listed with its time and its ref, and without its words, wherever they stood on the shell line, and
+# without its result (reading them back prints them).
+LOOK_BACK_RE = re.compile(r"look[-_]back|looked_back", re.IGNORECASE)
+LOOK_BACK_HIDDEN = "(not shown here: your own look back)"
+_LOOK_BACK_ARG_RE = re.compile(r"write|choose|help|\d{1,2}|\d{4}-\d\d-\d\d")
+
+
+def without_look_back_words(call: Call) -> Call:
+    if not LOOK_BACK_RE.search(call.command):
+        return call
+    kept = []
+    for _, one in dig_invocations(call.command):
+        words = shlex.split(one)
+        at = words.index("orion.dig") + 1
+        if LOOK_BACK_RE.search(one):
+            shown = 1 if words[at:at + 1] == ["look-back"] else 0
+            while shown and at + shown < len(words) and _LOOK_BACK_ARG_RE.fullmatch(words[at + shown]):
+                shown += 1
+            words = words[:at + shown]
+        kept.append(shlex.join(words))
+    call.command = "; ".join(kept) or "python -m orion.dig look-back"
+    if call.result is not None:
+        call.result = LOOK_BACK_HIDDEN
+    return call
 
 
 # --------------------------------------------------------------------------- source 1: cockpit rows
@@ -362,7 +391,7 @@ def merge(cockpit: list[Call], transcript: list[Call]) -> list[Call]:
             continue
         if c.tool_use_id:
             seen.add(c.tool_use_id)
-        out.append(c)
+        out.append(without_look_back_words(c))
     return sorted(out, key=lambda c: (c.at, c.tool_use_id))
 
 

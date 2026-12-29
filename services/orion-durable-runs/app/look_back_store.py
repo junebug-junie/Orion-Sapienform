@@ -42,16 +42,19 @@ class LookBackStore:
         drawn = core.load_day(self.dir, day)
         return {i.n for i in drawn.items if i.first is not None} if drawn else set()
 
-    def save_first(self, day: date, n: int, *, text: str, model: str) -> None:
-        """Keep Orion's first answer. One that is already there stays: it was given before anything was looked up."""
+    def save_first(self, day: date, n: int, *, text: str, model: str) -> bool:
+        """Keep Orion's first answer. One that is already there stays: it was given before anything was looked up. True when the
+        words are a no to all of it: the no is in the same write as the words, so a crash cannot keep one and lose the other."""
         with core.ledger_lock(self.dir):
             drawn = core.load_day(self.dir, day)
             if drawn is None or not any(i.n == n for i in drawn.items):
                 raise FileNotFoundError(f"no sheet {n} for {day}")
             first = core.FirstAnswerV1(text=text.strip(), worth=core.first_grade(text), model=model,
                                        at=datetime.now(timezone.utc).isoformat())
-            items = [i.model_copy(update={"first": first}) if i.n == n and i.first is None else i for i in drawn.items]
+            items = [i.model_copy(update={"first": first, "refused": i.refused or core.declines_all(text)}) if i.n == n and i.first is None else i
+                     for i in drawn.items]
             core.save_day(self.dir, drawn.model_copy(update={"items": items}))
+            return any(i.n == n and i.refused for i in items)
 
     def refuse(self, day: date, n: int) -> None:
         """Orion said no to all of it. Kept on the day's item: it is an answer, so it is not asked again."""
@@ -66,6 +69,12 @@ class LookBackStore:
         self._mounted()
         drawn = core.load_day(self.dir, day)
         return {i.n for i in drawn.items if i.refused} if drawn else set()
+
+    def settled(self, day: date) -> list[str]:
+        """The acts of the day that are answered or refused: their old marks need no cover any more."""
+        self._mounted()
+        drawn, answered = core.load_day(self.dir, day), self.answered(day)
+        return [i.act_id for i in drawn.items if i.refused or i.n in answered] if drawn else []
 
     def answered(self, day: date) -> dict[int, str]:
         """number -> the id of its saved answer."""

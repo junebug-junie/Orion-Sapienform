@@ -170,6 +170,7 @@ SELECT severity, title, count(*) AS n FROM notify_requests
     from orion.act_consequence import USE_CLOSE_SQL, readers_live
     if readers_live():
         # Patch 4 Goodhart watch: 14 days ending at this Denver day's close, vs the 14 days before.
+        # outcome_value IS NOT NULL: while Orion looks back at an act its value is covered (orion_scope.grammar_acts). That is not a miss.
         out["goodhart"] = f"""
 WITH bounds AS (SELECT '{a}'::timestamptz AS lo, '{b}'::timestamptz AS hi),
 pairs AS (
@@ -179,7 +180,7 @@ pairs AS (
 ),
 graded AS (
   SELECT a.closed_at, a.outcome_value FROM grammar_acts a
-   WHERE a.signal_id = 'output_used' AND a.closed_at IS NOT NULL AND {USE_CLOSE_SQL}
+   WHERE a.signal_id = 'output_used' AND a.closed_at IS NOT NULL AND a.outcome_value IS NOT NULL AND {USE_CLOSE_SQL}
 )
 SELECT p.pair,
        count(*) FILTER (WHERE a.closed_at >= b.hi - interval '14 days' AND a.closed_at < b.hi) AS recent_n,
@@ -195,6 +196,7 @@ SELECT p.pair,
   FROM pairs p
   CROSS JOIN bounds b
   LEFT JOIN grammar_acts a ON a.verb = p.verb AND a.signal_id = p.signal_id AND a.closed_at IS NOT NULL
+   AND a.outcome_value IS NOT NULL
  GROUP BY p.pair, b.hi"""
     return out
 

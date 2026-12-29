@@ -732,10 +732,11 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
 - **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
   has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
   look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that
-  is RATHER NOT SAY and nothing else ends that act: it is not asked again.
+  is RATHER NOT SAY and nothing else, or a no to the turn itself (`turn_refused:`), ends that act: it is not asked again, also
+  not after 14 days. The turn runs with `require_lookup=False`: looking things up is Orion's choice.
 - **Covered marks** (`app/look_back_marks.py`, table `look_back_open`). While an act is open, `GET /acts/<id>` and Orion's views
   `orion_scope.grammar_acts` and `orion_scope.act_downstream_use` leave out its outcome value, surprise and used mark. They come back
-  when the answer is saved, or at the end of the window. With the table missing the run still asks, and `/health` says
+  when the act is answered or refused (the graph reads the files at every start, failure and end), or at the end of the window. With the table missing the run still asks, and `/health` says
   `marks_covered: false`. Not covered: `curiosity_run_outcomes.realized_nats`, `substrate_action_outcomes`, `temporal_self_event`.
 - **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and
   changes nothing. `GET /runs/<id>` shows `look_back`. `GET /look-back/story` serves Hub's "Who am I now?" text, only while

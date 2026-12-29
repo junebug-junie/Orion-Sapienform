@@ -325,6 +325,23 @@ class ActionBetSettleV1(BaseModel):
     settled_by: Literal["code", "orion"] | None = None
 
 
+class ActionBetForgetV1(BaseModel):
+    """Orion forgot a place of the car's house map: its bets go too. Car bets only, so there is no body field."""
+    model_config = ConfigDict(extra="forbid")
+
+    domain: Literal["car:home"]
+    # A bet's place is "<place_id>|<way>", so an id never holds a "|".
+    place_id: str = Field(..., min_length=1, max_length=120, pattern=r"^[^|]+$")
+    dry_run: bool                    # true: only count. No default: a delete is asked for in words
+
+
+class ActionBetForgottenV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bets: int = Field(..., ge=0)     # how many would go (dry run), or how many went
+    deleted: bool
+
+
 class ActionBetV1(BaseModel):
     """One stored bet, as returned by place, settle and the list endpoints."""
     model_config = ConfigDict(extra="forbid")

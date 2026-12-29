@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import copy
+import os
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -32,12 +34,13 @@ class FakeStore:
         per_place: dict[tuple, int] = {}
         for r in self.rows.values():
             if r["result"] in SETTLED and r["place"] is not None:
-                per_place[(r["domain"], r["place"])] = per_place.get((r["domain"], r["place"]), 0) + 1
+                key = (r["body"], r["domain"], r["place"])
+                per_place[key] = per_place.get(key, 0) + 1
         for r in self.rows.values():
             if r["result"] not in SETTLED:
                 continue
-            w = 1.0 if r["place"] is None else 1.0 / per_place[(r["domain"], r["place"])]   # one unit per place
-            if skills is None or r["skill"] in skills:
+            w = 1.0 if r["place"] is None else 1.0 / per_place[(r["body"], r["domain"], r["place"])]   # one unit per place
+            if (skills is None or r["skill"] in skills) and (body is None or r["body"] == body):
                 add(("skill", r["skill"], None, None, None), r, w)
             in_scope = (domain is None or r["domain"] == domain) and (body is None or r["body"] == body)
             if in_scope and (skills is None or r["skill"] in skills):
@@ -75,6 +78,19 @@ class FakeStore:
                 r.update(result="void", outcome=outcome, settled_at=now)
                 out.append(r["bet_id"])
         return out
+
+    def _car_place(self, domain, place_id):
+        return [k for k, r in self.rows.items()
+                if r["body"] == "car" and r["domain"] == domain and (r["place"] or "").startswith(f"{place_id}|")]
+
+    def count_car_place_bets(self, domain, place_id):
+        return len(self._car_place(domain, place_id))
+
+    def delete_car_place_bets(self, domain, place_id):
+        gone = self._car_place(domain, place_id)
+        for k in gone:
+            del self.rows[k]
+        return len(gone)
 
     def _match(self, r, domain=None, body=None, session_id=None):
         return ((domain is None or r["domain"] == domain) and (body is None or r["body"] == body)
@@ -564,3 +580,123 @@ def test_mind_bets_do_not_affect_retro_verdict_and_use_14_day_expiry():
     assert q_after["quotes"][0]["p"] == q_before["quotes"][0]["p"]
     assert v_after["verdict"] == v_before["verdict"]
     assert "mind" in svc.health()["supported_bodies"]
+
+
+# --- the body car (docs/superpowers/specs/2026-12-29-body-house-map-design.md, parts 4 and 8) ------------------------
+def car_bet(n, place="place-a", way="left", roam="roam-1"):
+    """What the car's planner sends."""
+    return {"bet_id": f"car-brd-{n}", "domain": "car:home", "body": "car", "skill": "roam_step", "context": {"way": way},
+            "place": f"{place}|{way}", "action": {"decision_id": f"brd-{n}"}, "session_id": roam}
+
+
+def test_car_bets_leave_the_other_bodies_odds_alone():
+    _check_bodies_stay_apart(make()[0])
+
+
+def _check_bodies_stay_apart(svc):
+    # Same skill word, context and place on purpose: only the body tells them apart.
+    ask = [{"option_id": "o", "skill": "roam_step", "context": {"way": "left"}, "place": "place-a|left"}]
+    for body, domain in (("retro", "car:home"), ("mind", "car:home")):
+        svc.place({**car_bet(body), "body": body, "domain": domain})
+        svc.settle(f"car-brd-{body}", "success", "no_trouble", {})
+    before = {b: svc.quote("car:home", ask, body=b)["quotes"][0] for b in ("retro", "mind")}
+    assert svc.quote("car:home", ask, body="car")["quotes"][0]["level"] == "prior"      # theirs do not reach the car
+    for i in range(30):
+        svc.place(car_bet(i, roam=f"roam-{i}"))
+        svc.settle(f"car-brd-{i}", "failure", "trouble", {"did": "left"})
+    assert {b: svc.quote("car:home", ask, body=b)["quotes"][0]["p"] for b in before} == {b: q["p"] for b, q in before.items()}
+    assert svc.quote("car:home", ask, body="car")["quotes"][0]["p"] < 0.3
+    health = svc.health()
+    assert health["supported_bodies"] == ["retro", "mind", "car"]
+    assert {b: v["n_scored"] for b, v in health["verdicts_by_body"].items()} == {"retro": 1, "mind": 1, "car": 30}
+
+
+@pytest.mark.parametrize("result,outcome", [
+    ("success", "no_trouble"), ("failure", "trouble"), ("void", "other_way"), ("void", "not_measured"),
+    ("void", "roam_ended"), ("void", "not_sent")])
+def test_the_planners_bets_and_outcomes_pass_over_http(client, result, outcome):
+    c, _, _ = client
+    r = c.post("/action-bets", json=car_bet(1, way="straight"))
+    assert r.status_code == 200 and (r.json()["body"], r.json()["place"]) == ("car", "place-a|straight")
+    r = c.post("/action-bets/car-brd-1/settle", json={"result": result, "outcome": outcome, "detail": {"did": "left"}})
+    assert r.status_code == 200 and (r.json()["result"], r.json()["outcome"]) == (result, outcome)
+
+
+def test_forgetting_a_place_takes_its_car_bets_and_no_others(client, caplog):
+    c, svc, _ = client
+    c.post("/action-bets", json=car_bet(1, "place_a", "left"))
+    c.post("/action-bets", json=car_bet(2, "place_a", "right"))
+    c.post("/action-bets/car-brd-1/settle", json={"result": "success", "outcome": "no_trouble"})
+    c.post("/action-bets", json=car_bet(3, "place_ab", "left"))                     # a longer id
+    c.post("/action-bets", json=car_bet(4, "placeXa", "left"))                      # LIKE's "_" would take it
+    c.post("/action-bets", json={**car_bet(5, "place_a"), "body": "retro"})         # another body
+    c.post("/action-bets", json={**car_bet(6, "place_a"), "domain": "car:shed"})    # another domain
+    ask = {"domain": "car:home", "place_id": "place_a"}
+    before = set(svc.store.rows)
+    assert c.post("/action-bets/forget", json={**ask, "dry_run": True}).json() == {"bets": 2, "deleted": False}
+    assert set(svc.store.rows) == before
+    svc.verdict_ttl_sec = 60.0
+    assert svc.verdict(force=True, body="car")["n_scored"] == 1 and svc.verdict(force=True)["n_scored"] == 1
+    with caplog.at_level("INFO"):
+        caplog.clear()
+        assert c.post("/action-bets/forget", json={**ask, "dry_run": False}).json() == {"bets": 2, "deleted": True}
+    assert "bets=2" in caplog.text and "place_a" not in caplog.text
+    assert set(svc.store.rows) == before - {"car-brd-1", "car-brd-2"}
+    assert svc.verdict(body="car")["n_scored"] == 0 and svc.verdict()["n_scored"] == 0      # not the cached ones
+    assert c.post("/action-bets/forget", json={**ask, "dry_run": False}).json() == {"bets": 0, "deleted": True}
+
+
+@pytest.mark.parametrize("change", [
+    {"body": "retro"}, {"domain": "retro:zelda"}, {"place_id": ""}, {"place_id": "a|left"}, {"dry_run": None}])
+def test_forgetting_refuses_anything_but_one_car_place(client, change):
+    c, svc, _ = client
+    c.post("/action-bets", json=car_bet(1))
+    body = {k: v for k, v in {"domain": "car:home", "place_id": "place-a", "dry_run": False, **change}.items() if v is not None}
+    assert c.post("/action-bets/forget", json=body).status_code == 422
+    assert len(svc.store.rows) == 1
+
+
+DSN = os.getenv("ORION_SCOUT_TEST_DSN")
+
+
+@pytest.mark.skipif(not DSN, reason="ORION_SCOUT_TEST_DSN (throwaway database) required")
+def test_the_real_sql_as_the_services_own_role():
+    """The table from its migrations, the rights from the role file: a missing DELETE fails here, not at Orion's act."""
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from app.store import PostgresStore
+
+    repo = Path(__file__).resolve().parents[3]
+    role = "orion_prediction_bets_test"
+    grants = [line.replace("TO orion_prediction;", f"TO {role};")
+              for line in (repo / "scripts/sql/2026-12-11_create_role_orion_prediction.sql").read_text().splitlines()
+              if line.startswith("GRANT ") and "public.prediction_action_bet " in line]
+    assert grants
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        assert conn.info.dbname != "conjourney", "never the live database"
+        conn.execute("DROP TABLE IF EXISTS prediction_action_bet")
+        for part in ("", "_shadow", "_ways"):
+            conn.execute((repo / f"services/orion-sql-db/manual_migration_prediction_action_bet{part}_v1.sql").read_text())
+        conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD 'test-only'")
+        for g in grants:
+            conn.execute(g)
+        store = PostgresStore(make_conninfo(DSN, user=role, password="test-only"))
+        try:
+            svc = ActionBets(store)
+            for n, place in enumerate(("place_a", "place_ab", "placeXa", "pl%", "plus")):
+                svc.place(car_bet(n, place))
+            svc.settle("car-brd-0", "success", "no_trouble", {"did": "left"})
+            svc.place({**car_bet("z", "place_a"), "body": "retro"})
+            assert svc.forget_car_place("car:home", "place_a", dry_run=True) == {"bets": 1, "deleted": False}
+            assert svc.forget_car_place("car:home", "place_a", dry_run=False) == {"bets": 1, "deleted": True}
+            assert svc.forget_car_place("car:home", "pl%", dry_run=False) == {"bets": 1, "deleted": True}
+            left = {r[0] for r in conn.execute("SELECT bet_id FROM prediction_action_bet").fetchall()}
+            assert left == {"car-brd-1", "car-brd-2", "car-brd-4", "car-brd-z"}
+            conn.execute("TRUNCATE prediction_action_bet")
+            _check_bodies_stay_apart(ActionBets(store, verdict_ttl_sec=0.0))
+        finally:
+            store.close()
+            conn.execute("DROP TABLE prediction_action_bet")
+            conn.execute(f"DROP OWNED BY {role}")
+            conn.execute(f"DROP ROLE {role}")

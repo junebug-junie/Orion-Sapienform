@@ -11,7 +11,7 @@ success/failure bets (void never counts), strength K = 4. At the skill and situa
 counts as ONE unit (each of its n bets weighs 1/n; a bet without a place weighs 1): live 2026-10-23,
 seven failed walks into one wall made every untried exit read 0.20 under raw pooled counts.
 
-    skill      Beta(1 + s, 1 + f)                            pooled over every domain and body
+    skill      Beta(1 + s, 1 + f)                            same body, pooled over every domain
     situation  Beta(K p_skill + s, K (1 - p_skill) + f)      same domain, same skill, exact context
     place      Beta(K p_situation + s, K (1 - p_situation) + f)  same domain, same place
 
@@ -55,7 +55,8 @@ K = 4.0
 EXPIRY = timedelta(hours=1)
 MIND_BODY = "mind"
 MIND_EXPIRY = timedelta(days=14)
-SUPPORTED_BODIES = ("retro", "mind")
+CAR_BODY = "car"
+SUPPORTED_BODIES = ("retro", "mind", CAR_BODY)
 NEVER_SETTLED = "never_settled"
 MIN_REPORTED = 10          # Brier is not reported below this many settled bets
 VERDICT_ROWS = 5000        # most recent settled bets read for the live verdict
@@ -396,6 +397,18 @@ class ActionBets:
         if row["result"] == result:
             return row
         raise ConflictError(row)
+
+    # forget ------------------------------------------------------------------------------------------
+    def forget_car_place(self, domain: str, place_id: str, *, dry_run: bool) -> dict:
+        """Orion forgot a place of the body car's house map: its bets go, open and settled. A car bet's place is
+        "<place_id>|<way>". Only the car's bets: the store's SQL pins the body. dry_run only counts them."""
+        if dry_run:
+            return {"bets": self.store.count_car_place_bets(domain, place_id), "deleted": False}
+        n = self.store.delete_car_place_bets(domain, place_id)
+        for body in (CAR_BODY, None):       # None: the verdict over every body holds car bets too
+            self._verdicts.pop(body, None)
+        logger.info("action_bets_forgotten body=%s bets=%d", CAR_BODY, n)   # never which place
+        return {"bets": n, "deleted": True}
 
     # reads -------------------------------------------------------------------------------------------
     def session_bets(self, session_id: str) -> list[dict]:

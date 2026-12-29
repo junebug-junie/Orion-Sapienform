@@ -55,7 +55,8 @@ from app.store import PostgresStore
 from orion.energy.tariff import load_tariff
 from orion.rest_mode.state import RESTABLE_HOSTS
 from orion.schemas.expecting import MindExpectationV1
-from orion.schemas.prediction import ActionBetPlaceV1, ActionBetQuoteRequestV1, ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1
+from orion.schemas.prediction import (ActionBetForgetV1, ActionBetForgottenV1, ActionBetPlaceV1, ActionBetQuoteRequestV1,
+                                      ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1)
 
 _settings = get_settings()
 logging.basicConfig(level=getattr(logging, _settings.log_level.upper(), logging.INFO))
@@ -1286,6 +1287,13 @@ async def post_action_bet_settle(bet_id: str, body: ActionBetSettleV1) -> dict[s
     if row is None:
         raise HTTPException(404, "unknown bet")
     return _bet_out(row)
+
+
+@app.post("/action-bets/forget")
+async def post_action_bets_forget(body: ActionBetForgetV1) -> dict[str, Any]:
+    """Orion forgot a place of the car's house map: count (dry_run) or delete the car's bets on it. No undo."""
+    out = await _bets_call(_bets().forget_car_place, body.domain, body.place_id, dry_run=body.dry_run)
+    return ActionBetForgottenV1.model_validate(out).model_dump(mode="json")
 
 
 @app.get("/action-bets/live")

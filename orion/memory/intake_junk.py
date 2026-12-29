@@ -135,7 +135,7 @@ def is_low_info_prompt(prompt: str) -> bool:
 
     Never junk: text with letters these English lists cannot judge
     (non-Latin scripts, accented Latin), and any negation ("I'm not ok").
-    A short *statement* is kept -- "I've got the blues." and "sleepy" are real.
+    A short *statement* is kept: "I've got the hiccups.", "sleepy".
     """
     text = str(prompt or "").strip()
     if not text:

@@ -25,7 +25,7 @@ Replay of 30 days of real chat intake windows (`services/orion-memory-consolidat
 | 13 synthetic must-keep messages | — | 13 of 13 kept |
 
 - **The 6 dropped windows** are all commands and greetings: "Run github compactor." ×6 across windows, "Compact the last 24 hours of chat into a memory digest." ×3, "Do a journal pass." ×2, "ty!", "sup". The same result comes from the real, unredacted text of the same 107 windows.
-- **What the named keepers prove.** Only the two trip messages are checked against their text. The other two are stored as redacted placeholders, which the rule can never call junk. In the fixture they only prove the window was not dropped for some other reason.
+- **What the named keepers prove.** Only the two trip messages are checked on text (example text now, of the same length). The other two are stored as redacted placeholders, which the rule can never call junk. In the fixture they only prove the window was not dropped for some other reason.
 
   The real protection against dropping messages like theirs is a synthetic, non-private set the eval judges on real text every run:
   - non-Latin scripts: Cyrillic, Japanese, Hebrew, accented Spanish;
@@ -35,7 +35,7 @@ Replay of 30 days of real chat intake windows (`services/orion-memory-consolidat
   - a greeting in front of real news: "hi, my son was diagnosed today".
 
   All 13 are kept.
-- **The spec's live check of "0 new active rows under 40 characters"** would still not pass: 13 kept rows have a short summary, for example "sleepy", "meow", "another test", "I've got the blues.", "hey, which queue?". The rule keeps short statements and any question with a real topic in it, following Juniper's "over-index on remembering". If Juniper wants these gone, Stage 1's writer is the place to do it.
+- **The spec's live check of "0 new active rows under 40 characters"** would still not pass: 13 kept rows have a short summary, for example "sleepy", "meow", "another test", "I've got the hiccups.", "hey, which queue?". The rule keeps short statements and any question with a real topic in it, following Juniper's "over-index on remembering". If Juniper wants these gone, Stage 1's writer is the place to do it.
 - **The novelty and significance floors no longer decide anything.** After the junk check, every window with at least one non-junk prompt is proposed. The floors in `consolidation_gate.py` only choose which reason is recorded on the row. Whether a real window deserves a memory is now the Stage 1 writer's job; a note to that effect is in the gate code and in the spec's Stage 1 section.
 - The spec's ~96% repair figure counted grammar atoms. The replay's 75.7% counts turns that have an appraisal row. Both measure the same defect.
 
@@ -150,7 +150,7 @@ same 107 windows replayed on their live, unredacted text: kept 101, dropped 6 (i
 pytest services/orion-memory-consolidation/evals -q   -> 7 passed
 ```
 
-**Fixture privacy.** A prompt is stored word for word only if the new rule calls it junk, or if the spec already quotes it (the two trip messages). Every other prompt is stored as `[redacted prompt: N chars]`. The other two keepers are checked by correlation id only.
+**Fixture privacy.** A prompt is stored word for word only if the new rule calls it junk. The two trip messages are example text. Every other prompt is stored as `[redacted prompt: N chars]`. The other two keepers are checked by correlation id only.
 
 **Known limit:** this fixture cannot catch a future rule that over-drops private content. `--refresh` re-judges the real text and warns when the real-text and redacted replays disagree.
 

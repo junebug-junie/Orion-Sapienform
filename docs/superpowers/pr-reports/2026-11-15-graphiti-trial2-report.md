@@ -371,7 +371,7 @@ Runs:
 - [CURRENT] [subject] -[DEPARTS_FROM]-> [trip city]: "[subject] has a 7:30am flight home from [trip city]." valid_at=2026-10-07T12:30:00+00:00 invalid_at=None expired_at=None
 - [invalid] [subject] -[LOCATED_IN]-> [trip city]: "[subject] is still in [trip city] for another night." valid_at=2026-10-06T23:25:50.041841+00:00 invalid_at=2026-10-07T07:30:00+00:00 expired_at=2026-11-15T04:38:49.940679+00:00
 - [invalid] [subject] -[TRAVELED_TO]-> [trip city]: "[subject] is in [trip city] this week." valid_at=2026-10-05T00:00:00+00:00 invalid_at=2026-10-07T07:30:00+00:00 expired_at=2026-11-15T04:38:45.608152+00:00
-- [CURRENT] [subject] -[TRAVELLED_TO]-> [trip city]: "[subject] got out to [trip city] earlier today for a team meeting." valid_at=2026-10-05T00:00:00+00:00 invalid_at=None expired_at=None
+- [CURRENT] [subject] -[TRAVELLED_TO]-> [trip city]: "[subject] got out to [trip city] earlier today for [reason]." valid_at=2026-10-05T00:00:00+00:00 invalid_at=None expired_at=None
 - [invalid] [subject] -[STAYING_IN]-> [trip city]: "[subject] will be in [trip city] till Wednesday." valid_at=2026-10-05T02:55:06.332103+00:00 invalid_at=2026-10-07T07:30:00+00:00 expired_at=2026-11-15T03:34:39.254639+00:00
 - [CURRENT] [subject] -[STAYING_AT]-> The [trip hotel]: "[subject] is staying at The [trip hotel] hotel in [trip city]." valid_at=2026-10-05T03:13:21.891349+00:00 invalid_at=None expired_at=None
 - [CURRENT] The [trip hotel] -[LOCATED_IN]-> [trip city]: "The [trip hotel] hotel is located in [trip city]." valid_at=None invalid_at=None expired_at=None
@@ -381,7 +381,7 @@ Runs:
 
 - [CURRENT] [subject] -[DEPARTS_FROM]-> [trip city]: "[subject] has a 7:30am flight home from [trip city]." valid_at=2026-10-07T12:30:00+00:00 invalid_at=None expired_at=None
 - [invalid] [subject] -[LOCATED_IN]-> [trip city]: "[subject] is still in [trip city] for another night." valid_at=2026-10-06T23:25:50.041841+00:00 invalid_at=2026-10-07T07:30:00+00:00 expired_at=2026-11-15T04:38:49.940679+00:00
-- [CURRENT] [subject] -[TRAVELLED_TO]-> [trip city]: "[subject] got out to [trip city] earlier today for a team meeting." valid_at=2026-10-05T00:00:00+00:00 invalid_at=None expired_at=None
+- [CURRENT] [subject] -[TRAVELLED_TO]-> [trip city]: "[subject] got out to [trip city] earlier today for [reason]." valid_at=2026-10-05T00:00:00+00:00 invalid_at=None expired_at=None
 - [CURRENT] [subject] -[STAYING_AT]-> The [trip hotel]: "[subject] is staying at The [trip hotel] hotel in [trip city]." valid_at=2026-10-05T03:13:21.891349+00:00 invalid_at=None expired_at=None
 - [CURRENT] The [trip hotel] -[LOCATED_IN]-> [trip city]: "The [trip hotel] hotel is located in [trip city]." valid_at=None invalid_at=None expired_at=None
 

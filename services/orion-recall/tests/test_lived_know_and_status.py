@@ -73,7 +73,7 @@ def test_know_degraded_shows_exact_word_hits_labelled(no_dense):
         raise ConnectionError("rerank unreachable")
 
     reader = LivedMemoryRecall(Pool({"episode_memory": [RIBBON, GARDEN]}), _cfg(), reranker=down, clock=lambda: NOW)
-    got = asyncio.run(reader.know("dog vet"))
+    got = asyncio.run(reader.know("dog show"))
     assert got.status == "degraded" and got.recall.backend == "degraded"
     ids = [s.rec.record_id for s in got.strong + got.weak]
     assert ids == ["p1"]

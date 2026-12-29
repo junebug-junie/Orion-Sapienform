@@ -42,7 +42,7 @@ REAL = [
     "yep, away all week :(",
     "My labs came back and the doctor wants a follow-up next month.",
     "My sister is visiting this weekend with the kids.",
-    "I've got the blues.",
+    "I've got the hiccups.",
     "no, that literal title is incorrect.",
     # Contains a workflow alias but is a sentence, not a command.
     "I keep wondering what have we been building, and whether the curiosity work is worth it.",

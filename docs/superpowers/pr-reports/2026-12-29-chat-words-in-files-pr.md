@@ -15,7 +15,7 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 ## Related tickets
 
-- The 58 files that might still quote private chat, and whether to clean them: issue #6033. This change does that work. Some shorter leftovers in other files remain, so the ticket should stay open until they are decided.
+- The 58 files that might still quote private chat, and whether to clean them: issue #6033. This change does that work, and a second pass over shorter leftovers in other files. A few are left for a decision, so the ticket should stay open until then.
 
 ## What this changes
 
@@ -27,14 +27,16 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 - **It does not remove anything from git history.** Older versions of these files are still in the public history. Removing them would mean rewriting history, which was not asked for.
 - It does not edit text written by Orion, or text that running code depends on.
-- It does not cover files where only a few words of a story remain. The census needs eight words in a row, so it cannot see those.
+- It does not promise that nothing is left. The census needs eight words in a row, and the second pass searched for known words. Shorter or reworded mentions can still be there.
+- It does not change a prompt or an eval check that depends on the words. Those need their own measurement.
 - It does not add a check that stops new private text being committed.
 
 ## Summary
 
-- Read all 58 files. Changed 38. Left 20, where the matching words were commands, hardware notes, links, product text or already anonymised text.
+- Read all 58 files. Changed 41. Left 17, where the matching words were commands, hardware notes, links, product text or already anonymised text.
 - Changed 8 more files that import the changed examples or write the changed fixtures.
-- Census matches in the 58 files went from 143 to 64. The 38 changed files went from 123 to 44. What is left there is commands, engineering instructions and test prompts.
+- Second pass: changed 43 files (3 of them from the 58) with shorter leftovers of the same kind.
+- Census matches in the 58 files went from 143 to 64. The 41 changed files went from 126 to 47. What is left there is commands, engineering instructions and test prompts.
 
 ## Outcome moved
 
@@ -46,7 +48,7 @@ Tests and evals keep example messages next to the code. Some evals replay a stor
 
 ## Architecture touched
 
-Tests, eval inputs, two offline scripts, two docstrings, one code comment, one config comment block and seven documents.
+Tests, eval inputs and labels, offline eval scripts, comments and docstrings in service code, one config comment block and older documents.
 
 ## Files changed
 
@@ -56,13 +58,14 @@ This report does not list which files held private text. The diff shows every ch
 - Eval fixtures: invented chat lines. Ids, scores and structure are unchanged.
 - The model replay extractor: needs `--out PATH` or `--check`. It refuses a path inside any git checkout.
 - The intake replay's `--refresh`: stores a stand-in of the same length for two turns.
+- Eval labels and result summaries: some episode and check names are now neutral. No number changed.
 - Older specs and reports: messages reworded or restated. Dates, doubts and measured numbers are kept.
 
 ## Schema / bus / API changes
 
 - Added, removed, renamed: none.
 - Behavior changed: none.
-- Compatibility notes: the intake replay report renames `named_keepers_verbatim` to `named_keepers_with_text`, and two of its row labels. Only its own test reads them.
+- Compatibility notes: the intake replay report renames `named_keepers_verbatim` to `named_keepers_with_text`, and its four row labels. The boundary, rescore and distill evals rename one or two labels each, in the script, its test and the stored summary together. Nothing else reads them.
 
 ## Env/config changes
 
@@ -79,16 +82,19 @@ referents                           27 passed     27 passed
 Prime                             1387 passed   1387 passed
 harness prefix                      39 passed     39 passed
 model replay                       124 passed    127 passed (3 new)
-cortex-exec, changed files          76 passed     76 passed
-durable-runs, changed files        129 passed    129 passed
-Hub tests                            7 passed      7 passed
-Hub evals                            9 passed      9 passed
-memory-consolidation               124 passed    126 passed (2 new)
-recall                             101 passed    101 passed
-No failures on either side.
+cortex-exec, changed files          91 passed     91 passed
+durable-runs, changed files        162 passed    162 passed
+Hub tests, changed files           100 passed    100 passed
+Hub evals, changed files            12 passed     12 passed
+memory-consolidation, all          440 passed    442 passed (2 new)
+recall, changed files              244 passed    244 passed
+situational, thought, formation    555 passed    555 passed (19 skipped on both)
+mind, changed file                   5 passed      5 passed
+No failures from this change.
+One Prime test passes on main in this worktree and fails in a bare checkout of main. It does not fail on this branch.
+UNVERIFIED: the vector-host rerank test. It skips here on main and on this branch.
 
 Static gates, every runnable step of orion-static-gates.yml, on the final code: 71 of 71 passed.
-(The Hub frontend step needed RUNNER_TEMP pointed at a scratch folder on this machine: 858 passed.)
 ```
 
 ## Evals run
@@ -98,7 +104,9 @@ Compared with origin/main at 4c315cfb5355, before and after:
 Prime wake replay            identical output
 Prime choice labels replay   PASS; only the example line differs
 Prime intention replay       ok; only prompt_chars differs, 991 to 987
-Intake gate replay           same decisions; only the two example texts and the renamed labels differ
+Intake gate replay           same decisions; only example texts and the renamed labels differ
+Episode boundary replay      same numbers; one label renamed
+Turn signal eval             18 of 18 on both; one example renamed
 Model replay                 dry run only, exit 0
 ```
 
@@ -106,11 +114,11 @@ UNVERIFIED: the extractor's `--check` against the live database. It ran once and
 
 UNVERIFIED: the live disclosure eval needs the GPU and was not run. One of its messages changed, so compare its scores only with runs that used the same text. The full model replay was not run either. It compares two models on the same text, so it stays fair, but scores recorded before this change used other text.
 
-Census: 2026-12-29T07:42:19Z before and 2026-12-29T08:30:54Z after, shingle length 8, 2,973 phrases, 22,590 shingles, 1,047 chat rows before and 1,049 after. It read the database only.
+Census: 2026-12-29T07:42:19Z before and 2026-12-29T09:17:42Z after, shingle length 8, 2,973 phrases, 22,590 shingles, 1,047 chat rows before and 1,049 after. It read the database only.
 
 ## Docker/build/smoke checks
 
-Not run. No service code changes. The Postgres and FalkorDB tests ran against throwaway containers.
+Not run. Service code changed only in comments and docstrings. The Postgres and FalkorDB tests ran against throwaway containers.
 
 ## Review findings fixed
 
@@ -119,7 +127,8 @@ Not run. No service code changes. The Postgres and FalkorDB tests ran against th
 - Finding: a refresh of the intake replay judged only the stand-ins. Fix: it also fails when the live text is dropped. Evidence: new test.
 - Finding: one memory-loss test had lost its near miss. Fix: the sentence names the lost thing again, without saying it was lost.
 - Finding: a few comments and notes were loose or half reworded. Fix: corrected.
-- Left: text the dream model or Orion wrote, and files outside the 58. They were reported for a decision, not edited.
+- Finding (second pass): one test was half reworded, one search query no longer matched two words, and one old privacy note was out of date. Fix: all three corrected.
+- Left: text the dream model or Orion wrote, and checks that depend on the words. They were reported for a decision, not edited.
 
 ## Restart required
 

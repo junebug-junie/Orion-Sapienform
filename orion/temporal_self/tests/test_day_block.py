@@ -77,7 +77,7 @@ def test_cap_drops_lowest_priority_lines_and_says_so():
     block = render_closed_day_block(day_1009(), max_chars=900)
     assert len(block.text) <= 900 and block.lines_dropped > 0
     assert block.text.startswith("Closed day 2026-10-09")
-    assert "left out to fit) [day:2026-10-09]" in block.text.splitlines()[-1]
+    assert re.search(r"lines cut to fit: .+\) \[day:2026-10-09\]$", block.text.splitlines()[-1])
     assert set(re.findall(r"\[((?:arc|day):[^\]]+)\]", block.text)) == set(block.records)
 
 
@@ -195,10 +195,8 @@ def test_company_seen_by_two_cameras_is_not_counted_as_two_visits():
     assert "2 company [day" in header("cam0", "cam0")
 
 
-def test_heavy_binding_strain_threads_and_faculties_cap_and_preserve_day_sections():
-    """Regression for live 2026-12-24..28 cliff: uncapped binding/strain lines (>1200 chars) used to
-    evict Sleep, Expectations, Refusals, Threads, Play, Track record, and Pursuits, then drop
-    themselves leaving >1000 empty chars."""
+def _heavy_day():
+    """The live 2026-12-24..28 shape: many strains, bindings, threads and faculties on one day."""
     from datetime import timedelta
     from orion.schemas.temporal_self import ArcBindingV1, TemporalSelfArcV1
 
@@ -262,8 +260,14 @@ def test_heavy_binding_strain_threads_and_faculties_cap_and_preserve_day_section
             began_at=b, ended_at=b + timedelta(minutes=30), last_seen_at=b + timedelta(minutes=30),
         ))
 
-    heavy = base.model_copy(update={"arcs": list(base.arcs) + extra})
-    block = render_closed_day_block(heavy)
+    return base.model_copy(update={"arcs": list(base.arcs) + extra})
+
+
+def test_heavy_binding_strain_threads_and_faculties_cap_and_preserve_day_sections():
+    """Regression for live 2026-12-24..28 cliff: uncapped binding/strain lines (>1200 chars) used to
+    evict Sleep, Expectations, Refusals, Threads, Play, Track record, and Pursuits, then drop
+    themselves leaving >1000 empty chars."""
+    block = render_closed_day_block(_heavy_day())
     assert len(block.text) <= DAY_BLOCK_MAX_CHARS
     assert len(block.text) > 1900, f"unexpected empty cliff: {len(block.text)}/2400\n{block.text}"
     lines = block.text.splitlines()
@@ -349,7 +353,7 @@ def test_priority_first_packing_keeps_smaller_same_priority_line_and_drops_orpha
     # Baseline size up through Refusals + footer + Pursuits, strictly less than adding Track record.
     kept_before_track = [ln for ln in full.text.splitlines()
                          if ln.startswith(("Closed day", "Sleep cycles:", "Expectations resolved:", "Refused"))]
-    tight_cap = len("\n".join(kept_before_track)) + len(pursuit_ln) + 75
+    tight_cap = len("\n".join(kept_before_track)) + len(pursuit_ln) + 100
     assert tight_cap < len("\n".join(kept_before_track)) + len(track_ln) + 60
     tight = render_closed_day_block(day, max_chars=tight_cap)
     assert "Pursuits (1):" in tight.text and "Track record:" not in tight.text
@@ -357,8 +361,9 @@ def test_priority_first_packing_keeps_smaller_same_priority_line_and_drops_orpha
 
 
 def test_curiosity_more_bullet_never_renders_orphan_or_skips_earlier_runs():
-    """Review Finding 1 & 2: when >10 curiosity runs exist under a tight cap, '- and N more' must
-    never appear without all 10 bullets above it, and bullet #1 must never jump ahead of bullet #0."""
+    """A curiosity list the cap stops early always says how many runs are missing (Orion, PR #6043 q3: live
+    2026-12-22..25 showed "Curiosity runs (N):" with a few bullets and no count), the count line never stands
+    alone, and bullet #1 never jumps ahead of bullet #0."""
     from datetime import timedelta
     from orion.schemas.temporal_self import TemporalSelfArcV1
 
@@ -393,22 +398,91 @@ def test_curiosity_more_bullet_never_renders_orphan_or_skips_earlier_runs():
         }),
     })
     header_len = len(render_closed_day_block(day).text.splitlines()[0])
-    # Sweep tight caps around header + heading + 1..4 bullets: never orphan "- and 4 more" or skip #0.
-    for extra in (40, 80, 120, 180, 260, 400):
+    seen = set()
+    for extra in range(40, 800, 10):
         blk = render_closed_day_block(day, max_chars=header_len + extra)
         lines = blk.text.splitlines()
-        assert not any(ln.startswith("- and ") for ln in lines), blk.text
-        if any(ln.startswith("Curiosity runs") for ln in lines):
+        shown = sum("[arc:cu" in ln for ln in lines)
+        counts = [int(ln.split()[2]) for ln in lines if ln.startswith("- and ")]
+        assert counts == ([14 - shown] if shown else []), blk.text
+        assert any(ln.startswith("Curiosity runs (14):") for ln in lines) == bool(shown)
+        if shown:
             assert "[arc:cu00000000000000]" in blk.text, f"bullet #0 skipped under cap={header_len + extra}:\n{blk.text}"
+        seen.add(shown)
+    assert {0, 1, 5, 10} <= seen  # the sweep really stopped the list at different places
+
+
+def test_stopped_stuck_gauge_list_counts_what_is_missing():
+    many = [_finding(node=f"node:substrate.n{i}", kind="constant",
+                     start=f"2026-10-09T0{i}:00:00+00:00") for i in range(8)]
+    seen = set()
+    for cap in range(1300, 2400, 20):
+        lines = render_closed_day_block(day_1009(), immune_findings=many, max_chars=cap).text.splitlines()
+        shown = sum("gauge looked stuck" in ln for ln in lines)
+        assert [ln for ln in lines if ln.startswith("And ")] == (
+            [f"And {8 - shown} more stuck gauges [day:2026-10-09]."] if shown else [])
+        seen.add(shown)
+    assert len(seen) > 2
+
+
+def test_one_line_too_long_for_the_cap_never_takes_the_lines_below_it():
+    """Orion, PR #6043 q2: a skipped high-priority line used to drop every line of lower priority."""
+    from datetime import timedelta
+
+    base = day_1009()
+    talk = next(a for a in base.arcs if a.kind == "conversation")
+    talks = [talk.model_copy(update={
+        "arc_id": f"ta{i:014x}", "began_at": talk.began_at + timedelta(minutes=i),
+        "last_seen_at": talk.last_seen_at + timedelta(minutes=i)}) for i in range(90)]
+    text = render_closed_day_block(base.model_copy(update={"arcs": list(base.arcs) + talks})).text
+    for heading in ("Attention, most time first:", "Sleep cycles:", "Expectations resolved:",
+                    "Refused or made to wait:", "Conversation threads:", "Curiosity runs (8):"):
+        assert heading in text, f"missing {heading}\n{text}"
+    assert "\nTalked with Juniper:" not in text
+    assert "cut to fit: Talked with Juniper" in text.splitlines()[-1]
+
+
+def test_at_any_cap_every_reference_is_whole_and_every_missing_section_is_named():
+    """Orion, PR #6043 q2 and q6."""
+    day = _heavy_day()
+    sections = {"Talked with Juniper:": "Talked with Juniper", "Attention, most": "attention",
+                "Curiosity runs (": "curiosity", "Strained:": "Strained", "Body limits binding:": "body limits",
+                "Sleep cycles:": "Sleep cycles", "Expectations resolved:": "expectations",
+                "Refused or made to wait:": "refusals", "Conversation threads:": "threads",
+                "Instrument warnings:": "Instrument warnings", "Track record:": "Track record",
+                "Pursuits (": "Pursuits"}
+    for cap in range(40, DAY_BLOCK_MAX_CHARS + 1, 7):
+        block = render_closed_day_block(day, max_chars=cap)
+        assert len(block.text) <= cap
+        assert block.text.count("[") == block.text.count("]"), f"cut inside a reference at cap={cap}:\n{block.text}"
+        assert set(re.findall(r"\[((?:arc|day):[^\]]+)\]", block.text)) <= set(block.records)
+        footer = block.text.splitlines()[-1]
+        if cap < 700:  # too small for the first line plus all the names
+            continue
+        whole = footer.split("cut to fit: ")[1].split(")")[0].split("some ")[0]
+        for heading, name in sections.items():
+            present = any(ln.startswith(heading) for ln in block.text.splitlines())
+            assert present != (name in whole), f"{name} at cap={cap}: {footer}"
+
+
+def test_faculty_severity_covers_every_status_a_faculty_arc_can_hold():
+    """One order, worst first; a new or renamed status fails here instead of ranking as harmless."""
+    from orion.self_monitor.cue import NOTABLE
+    from orion.self_monitor.host import NOTABLE_STATUSES
+    from orion.temporal_self.arcs import FACULTY_ARC_STATUSES
+    from orion.temporal_self.day_block import _faculty_severity
+
+    assert set(NOTABLE) == FACULTY_ARC_STATUSES == NOTABLE_STATUSES
+    arc = day_1009().arcs[0]
+    rank = {s: _faculty_severity(arc.model_copy(update={"subject_label": f"act.hub.x.look {s}"}))
+            for s in FACULTY_ARC_STATUSES}
+    assert rank["broken"] > rank["unreliable"] > rank["miscalibrated"] > 0
 
 
 def test_attention_heading_packs_atomically_and_preserves_rank_order():
     """Review Findings 2 & 3: 'Attention, most time first:' never appears without its #1 bullet,
     and a shorter lower-ranked attention bullet never jumps over an unkept higher-ranked bullet."""
     base = day_1009()
-    # At max_chars=1055, priority-3 summary lines cannot all fit so priority-4/5 curiosity must not jump in.
-    blk = render_closed_day_block(base, max_chars=1055)
-    assert "Curiosity runs" not in blk.text
     # Even under extreme caps (< header + attention heading + #1), no orphan Attention heading.
     for cap in (200, 320, 420, 520, 700, 900):
         b = render_closed_day_block(base, max_chars=cap)
@@ -416,6 +490,9 @@ def test_attention_heading_packs_atomically_and_preserves_rank_order():
         for i, ln in enumerate(lines):
             if ln.endswith(":") and not ln.startswith("- "):
                 assert i + 1 < len(lines) and lines[i + 1].startswith("- "), f"orphan at cap={cap}:\n{b.text}"
+        full = [ln for ln in BLOCK_1009.splitlines() if " prediction error: " in ln]
+        shown = [ln for ln in lines if ln in full]
+        assert shown == full[:len(shown)], f"hole in the attention list at cap={cap}:\n{b.text}"
 
 
 def test_track_record_prioritizes_midnight_broken_faculty_over_earlier_miscalibrated():

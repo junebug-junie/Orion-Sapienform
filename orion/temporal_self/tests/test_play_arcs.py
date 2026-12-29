@@ -267,4 +267,4 @@ def test_the_day_block_play_line_has_a_cap() -> None:
     assert "for 10 min" not in line and "for 15 min" not in line and len(line) < 220
     # among lines of its own priority it is the one the cap drops first, so it cannot evict a conversation line
     tight = render_closed_day_block(day, max_chars=len(block.text) - 1).text
-    assert "Play on the Retro service" not in tight and "left out to fit" in tight
+    assert "Play on the Retro service" not in tight and "(1 line cut to fit: play)" in tight

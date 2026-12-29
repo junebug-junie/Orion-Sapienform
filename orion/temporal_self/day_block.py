@@ -15,6 +15,9 @@ record is as it stood at close.
 ``orion.regulation.immune``), recorded before the close. Each renders as one plain sentence naming
 the gauge, what was wrong with it and when; at most ``MAX_IMMUNE_LINES``, then "and N more".
 None or empty renders nothing.
+
+The cap (PR #6043): sections are kept by priority, a list stops from its bottom and still counts what is
+missing, and the last line names every section that is missing or cut ("some <section>").
 """
 
 from __future__ import annotations
@@ -30,7 +33,9 @@ from orion.schemas.temporal_self import (
     TemporalSelfDayBlockV1,
     TemporalSelfDayV1,
 )
+from orion.self_monitor.cue import NOTABLE
 from orion.self_monitor.names import faculty_arc_words, faculty_of, plain_name
+from orion.temporal_self.arcs import faculty_status_of
 from orion.temporal_self.day import DEFAULT_TZ
 from orion.temporal_self.stance_cue import binding_words, span_words, strain_cause_text
 
@@ -41,7 +46,6 @@ MAX_STRAIN_ITEMS = 2
 MAX_BINDING_ITEMS = 2
 MAX_THREAD_ITEMS = 2
 MAX_FACULTY_ITEMS = 2
-FACULTY_SEVERITY = {"broken": 3, "unreliable": 2, "miscalibrated": 1}
 PLAY_LINE_ITEMS = 2
 IMMUNE_KIND_WORDS = {"constant": "constant", "floor_locked": "floor-locked", "replayed": "replayed",
                      "decayed_to_zero": "decayed to zero"}
@@ -50,6 +54,10 @@ KIND_ORDER = ("attention", "conversation", "curiosity", "sleep", "imagery", "con
 MAX_SUMMARY_CITES = 3
 WORK_LINE_ITEMS = 2
 WORK_LABEL_MAX = 56
+# Shorter names for the footer that says what the cap cut. A section not listed goes by its own heading.
+CUT_NAMES = {"Image attempts": "images", "Play on the Retro service": "play", "Body limits binding": "body limits",
+             "Expectations resolved": "expectations", "Refused or made to wait": "refusals",
+             "Conversation threads": "threads"}
 
 
 def _clock(at: datetime | None, day_id: str, tz: ZoneInfo) -> str:
@@ -97,6 +105,12 @@ def _immune_rows(raw: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]
     return sorted(out, key=lambda x: (x["start"], x["metric_id"], x["kind"]))
 
 
+def _faculty_severity(arc: TemporalSelfArcV1) -> int:
+    """Higher is worse. The one order is ``self_monitor.cue.NOTABLE`` (worst first); 0 for no known status."""
+    status = faculty_status_of(arc)
+    return len(NOTABLE) - NOTABLE.index(status) if status in NOTABLE else 0
+
+
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
@@ -131,9 +145,12 @@ def render_closed_day_block(
 
     # (priority, line). Lower priority number survives the cap longer; lines keep their order.
     lines: list[tuple[int, str]] = []
-    # List groups whose heading packs atomically with its first bullet and preserves rank order.
+    # A list is kept from its top down, with no holes. Its heading (if any) comes with its first line, and
+    # its count line ("- and N more") is written at the end from what was really shown, so a list the cap
+    # stops early still says how many are missing.
     group_heading: dict[str, int] = {}
     line_group: dict[int, str] = {}
+    group_count: dict[str, tuple[int, str]] = {}  # group -> (items on the day, count line with {n})
     closed_local = day.closed_at.astimezone(tz).strftime("%Y-%m-%d %H:%M")
     kinds = Counter(a.kind for a in arcs)
     # Each room camera keeps its own company stretch, so one sit-down can be two (issue #5770).
@@ -193,9 +210,7 @@ def render_closed_day_block(
             start = clock(a, a.began_at)
             line_group[len(lines)] = "curiosity"
             lines.append((4 + i, f"- {start}, {took}{doubt} {ref(a, start)}."))
-        if len(runs) > MAX_CURIOSITY_LINES:
-            line_group[len(lines)] = "curiosity"
-            lines.append((4 + MAX_CURIOSITY_LINES, f"- and {len(runs) - MAX_CURIOSITY_LINES} more {day_ref}."))
+        group_count["curiosity"] = (len(runs), f"- and {{n}} more {day_ref}.")
 
     strains = [a for a in arcs if a.kind == "strain"]
     if strains:
@@ -332,7 +347,7 @@ def render_closed_day_block(
             faculties,
             key=lambda a: (
                 a.closed_reason == "day_boundary",
-                FACULTY_SEVERITY.get(a.subject_label.rsplit(" ", 1)[-1], 0),
+                _faculty_severity(a),
                 ((a.ended_at or a.last_seen_at) - (a.episode_began_at or a.began_at)).total_seconds(),
                 a.arc_id,
             ),
@@ -364,9 +379,11 @@ def render_closed_day_block(
         immune_lines.append((f"My {_gauge_name(f['node'], f['channel'])} gauge looked stuck "
                              f"({IMMUNE_KIND_WORDS[f['kind']]}) from {_clock(f['start'], day.day_id, tz)} "
                              f"to {_clock(f['end'], day.day_id, tz)} {day_ref}.", f))
-    lines.extend((3, text) for text, _ in immune_lines)
-    if len(immune) > MAX_IMMUNE_LINES:
-        lines.append((3, f"And {len(immune) - MAX_IMMUNE_LINES} more stuck gauges {day_ref}."))
+    for text, _ in immune_lines:
+        line_group[len(lines)] = "stuck gauges"
+        lines.append((3, text))
+    if immune:
+        group_count["stuck gauges"] = (len(immune), f"And {{n}} more stuck gauges {day_ref}.")
 
     # Compact priority 3-4 summary lines for Orion's lived work placed AFTER Track record and stuck
     # gauges, with labels clipped so broken faculties and immune findings are never evicted first.
@@ -393,55 +410,67 @@ def render_closed_day_block(
     _compact_work_line("review", "PR reviews", 3)
     _compact_work_line("carry", "Carried work", 3)
 
-    if len("\n".join(t for _, t in lines)) <= max_chars:
-        kept = list(lines)
-        dropped = 0
-    else:
-        # Priority-first packing: keep lines in (priority, original_index) order whenever they fit
-        # alongside the footer note. Oversized standalone lines can be skipped within their own
-        # priority tier so smaller same-priority lines fit, without letting strictly lower-priority
-        # lines jump over an unkept summary line. List headings pack atomically with their first
-        # bullet and preserve rank order (never leaving holes or an orphan "- and N more" line).
-        def _note(n: int) -> str:
-            return f"({n} line{'s' if n != 1 else ''} left out to fit) {day_ref}"
+    # Priority-first packing: take lines in (priority, original order) whenever the block, with its count
+    # lines and its footer, still fits. A line that does not fit is skipped, and the smaller ones after it
+    # still get their chance: they only use room it could not. The footer names every section that is missing
+    # or cut, so nothing leaves the day unnamed.
+    members: dict[str, list[int]] = defaultdict(list)
+    for i, name in line_group.items():
+        members[name].append(i)
+    headings = {i: name for name, i in group_heading.items()}
 
-        heading_indices = set(group_heading.values())
+    def _footer(kept: set[int], named: bool) -> str:
+        left = [i for i in range(len(lines)) if i not in kept]
+        note = f"{_plural(len(left), 'line')} cut to fit"
+        if named:
+            names = []
+            for i in left:
+                own = lines[i][1].split(" [")[0].split(":")[0].split(" (")[0]
+                names.append(headings.get(i) or line_group.get(i) or CUT_NAMES.get(own, own))
+            some = [n for n in dict.fromkeys(names) if any(i in kept for i in members.get(n, ()))]
+            whole = [n for n in dict.fromkeys(names) if n not in some]
+            note += ": " + "; ".join(filter(None, (", ".join(whole), "some " + ", ".join(some) if some else "")))
+        return f"({note}) {day_ref}"
+
+    def _compose(kept: set[int], named: bool = True) -> str:
+        out = []
+        for i in sorted(kept):
+            out.append(lines[i][1])
+            name = line_group.get(i)
+            if name in group_count and i == max(m for m in members[name] if m in kept):
+                total, count_line = group_count[name]
+                missing = total - sum(m in kept for m in members[name])
+                if missing:
+                    out.append(count_line.format(n=missing))
+        if len(kept) < len(lines):
+            out.append(_footer(kept, named))
+        return "\n".join(out)
+
+    kept_idx = set(range(len(lines)))
+    text = _compose(kept_idx)
+    if len(text) > max_chars:
+        kept_idx = {0}
         order = sorted(range(len(lines)), key=lambda i: (lines[i][0], i))
-        kept_idx: set[int] = {0}
-        used = len(lines[0][1])
-        stopped_groups: set[str] = set()
-        first_skipped_tier: int | None = None
-        for idx in order:
-            if idx == 0 or idx in heading_indices:
-                continue
-            prio = lines[idx][0]
-            if first_skipped_tier is not None and prio > first_skipped_tier:
-                break
-            grp = line_group.get(idx)
-            if grp is not None and grp in stopped_groups:
-                continue
-            if grp is not None and group_heading[grp] not in kept_idx:
-                to_add = [group_heading[grp], idx]
-            else:
-                to_add = [idx]
-            add_len = sum(1 + len(lines[i][1]) for i in to_add)
-            rem = max(1, len(lines) - (len(kept_idx) + len(to_add)))
-            footer_len = 1 + len(_note(rem))
-            if used + add_len + footer_len <= max_chars:
-                kept_idx.update(to_add)
-                used += add_len
-            elif grp is not None:
-                stopped_groups.add(grp)
-            elif first_skipped_tier is None:
-                first_skipped_tier = prio
-        kept = [lines[i] for i in sorted(kept_idx)]
-        dropped = len(lines) - len(kept)
-        if dropped:
-            while len("\n".join([t for _, t in kept] + [_note(dropped)])) > max_chars and len(kept) > 1:
-                kept.pop(max(range(len(kept)), key=lambda i: (kept[i][0], i)))
-                dropped += 1
-            kept.append((0, _note(dropped)))
-    text = "\n".join(t for _, t in kept)[:max_chars]
+        grew = True
+        while grew:  # again after a pass that kept something: a shorter footer can make room for a skipped line
+            grew = False
+            for i in order:
+                if i in kept_idx or i in headings:
+                    continue
+                name = line_group.get(i)
+                if name and any(m < i and m not in kept_idx for m in members[name]):
+                    continue
+                trial = kept_idx | {i} | ({group_heading[name]} if name in group_heading else set())
+                if len(_compose(trial)) <= max_chars:
+                    kept_idx, grew = trial, True
+        text = _compose(kept_idx)
+        if len(text) > max_chars:  # only the first line is left, and it does not fit with the names
+            text = _compose(kept_idx, named=False)
+        if len(text) > max_chars:
+            text = text[:max_chars]
+            if text.rfind("[") > text.rfind("]"):  # never end inside a reference
+                text = text[:text.rfind("[")].rstrip()
+    dropped = len(lines) - len(kept_idx)
 
     shown = {a_id for a_id in cited if f"[arc:{a_id}]" in text}
     records: dict[str, dict[str, Any]] = {f"arc:{a_id}": _arc_record(cited[a_id]) for a_id in sorted(shown)}

@@ -169,7 +169,11 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
             if stored is not None and reason is None and with_guess and ask.guess:
                 from scripts.juniper_guess import store_guess
 
-                await store_guess(conn, ask_id_for(run_id), ask)
+                try:
+                    async with conn.transaction():   # a savepoint: a guess that cannot be stored must not cost the card
+                        await store_guess(conn, ask_id_for(run_id), ask)
+                except Exception as exc:  # noqa: BLE001 -- the card goes out without it
+                    logger.warning("juniper_guess_not_stored run=%s err=%s", run_id, type(exc).__name__)
     if stored is None:
         return None
     logger.info("curiosity_ask_juniper run=%s asked=%s reason=%s known_by=%s", run_id, reason is None, reason or "-",

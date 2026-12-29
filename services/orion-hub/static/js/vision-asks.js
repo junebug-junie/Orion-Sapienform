@@ -245,6 +245,7 @@
     if (detail === "same_person_takes_one_name") return "Same person takes one name.";
     if (detail === "name_too_long") return "That name is too long (120 characters at most).";
     if (detail === "dont_know_only_on_who_is_this_cards") return "I don't know is only for \"who is this?\" questions.";
+    if (detail === "juniper_guess_off") return "Guessing is switched off right now, so there is nothing to tap.";
     if (detail === "nothing_to_tap") return "That was tapped already, or the exchange was taken back.";
     if (detail === "pick_an_answer") return "Pick Same person, Different people, or Not sure first.";
     if (detail === "ask_not_open:withdrawn") return "I no longer ask this about them. Your answer was not kept.";

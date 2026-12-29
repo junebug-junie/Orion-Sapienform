@@ -3,7 +3,7 @@
 static/js/between-us.js. The words and the rules are in scripts/juniper_guess.py.
 
 GET  /questions-between-us
-GET  /api/asks/between-us
+GET  /api/asks/between-us         ?offset=0, newest first, 100 at a time; "more" says there are older ones
 POST /api/asks/{ask_id}/closer    {"pick": "left|right|both|neither|skip"}   once
 POST /api/asks/{ask_id}/correct   {"words": "..."}
 POST /api/asks/{ask_id}/forget    Hub's own page only
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -56,9 +56,9 @@ async def between_us_page() -> HTMLResponse:
 
 
 @router.get("/api/asks/between-us")
-async def between_us(request: Request) -> JSONResponse:
+async def between_us(request: Request, offset: int = Query(default=0, ge=0, le=1_000_000)) -> JSONResponse:
     try:
-        page = await juniper_guess.between_us(ask_routes._pool(request))
+        page = await juniper_guess.between_us(ask_routes._pool(request), offset=offset)
     except HTTPException:
         raise
     except Exception as exc:

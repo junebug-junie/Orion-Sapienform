@@ -88,23 +88,23 @@ Hub's own rights on `juniper_guess`, `episode_memory`, `episode_memory_event` an
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: yes.
-- Local `.env` synced: no, on purpose. This build was told not to edit a live `.env`.
+- Local `.env` synced: yes, by the coordinating session. This build did not edit it.
 
 ## Tests run
 
 On a throwaway Postgres 15 and with `/mnt/scripts/Orion-Sapienform/.venv/bin/python`:
 
 ```text
-Hub, full suite: 2 failed, 7823 passed, 530 skipped (both failures are on origin/main too)
-Hub, every static/js/*.test.js: 861 pass, 0 fail
+Hub, full suite: 2 failed, 7826 passed, 532 skipped (both failures are on origin/main too)
 orion-durable-runs, full suite: 1963 passed, 637 skipped
 orion-cortex-exec, file by file: 1534 passed, 30 failed (the same 30 fail on origin/main)
 orion/curiosity orion/memory orion/dig orion/temporal_self orion/sky_trail orion/privacy: 6646 passed, 10 skipped, 1 failed. Fixed.
   Run again after the fix (orion/curiosity, orion/memory/tests, orion/memory/episode, orion/privacy, test_memories.py): 4333 passed
-Guess and page in Firefox and WebKit (Playwright container): 8 passed
-Hub home, card and page in Chromium and Firefox: 24 passed, 4 skipped (WebKit, run in the container instead)
-orion-static-gates, every step run locally: 69 of 70 passed; the last (node:test) needs the CI runner's own folder and was run by hand: the 861 above
+Hub home, card and page in Chromium, Firefox and WebKit (Playwright container): 30 passed
+orion-static-gates, every step run locally: 70 of 70 passed, every static/js/*.test.js included
 ```
+
+After the second review the Hub suite, the orion/ suites, the browser tests and the static gates were run again. orion-durable-runs and orion-cortex-exec were not: their code did not change since the lines above.
 
 Acceptance checks 1 to 9 of the design each have a test. Check 10, one live card all the way round, is UNVERIFIED.
 
@@ -137,6 +137,41 @@ No service image was built. Browser checks ran against the real markup with the 
   - Fix: they open first.
   - Evidence: `test_the_guesses_open_even_when_the_list_cannot_be_read_again`
 
+Second review, ten findings, all fixed:
+
+- Finding: the graph workbench still passed on Orion's line, which can name the guess.
+  - Fix: `ask_took` and `ask_took_id` are left out too.
+  - Evidence: `test_a_sealed_guess_is_not_shown`
+- Finding: the guess could reach her through text Hub shows: a run's notes, a later run's stored prompt, or chat.
+  - Fix: the kickoff asks Orion to keep it out until her tap. A run before her tap is not shown the guess, and the tap brings it to a later run. The view has a `sealed` column.
+  - Evidence: `test_a_later_run_sees_it_all_and_leaves_one_line_of_its_own`, `test_a_skip_opens_the_guess_to_one_more_run`, `test_orions_own_login_reads_the_words_and_not_the_table`
+- Finding: a guess that could not be stored cost the card.
+  - Fix: it is stored in a savepoint. The card goes out, and no second guess is asked for.
+  - Evidence: `test_a_guess_that_cannot_be_stored_does_not_cost_the_card`
+- Finding: with the switch off, the page still showed guesses, and a tap said the question no longer exists.
+  - Fix: no guesses and no tally on the page. A stale tap says that guessing is switched off.
+  - Evidence: `test_switched_off_no_card_says_there_is_a_guess`
+- Finding: with no second guess and no stored reason, Orion was told for ever that a tap was pending.
+  - Fix: the wording follows whether a second guess exists.
+  - Evidence: `test_with_no_second_guess_the_next_run_sees_the_guess_at_once`
+- Finding: a second correction pushed the first out of the privacy filter.
+  - Fix: earlier corrections are kept for the filter, and Forget erases them. The six-word limit is in the docs.
+  - Evidence: `test_forget_this_leaves_none_of_the_words`
+- Finding: the filter's reads had no time limit.
+  - Fix: 2 seconds for a lock, 8 seconds for a statement, set before the first read.
+  - Evidence: `test_a_locked_table_ends_the_load_in_seconds_and_nothing_leaves`
+- Finding: the rollback notes were unsafe.
+  - Fix: both SQL files name the order: code, views, table.
+  - Evidence: the end of `test_orions_own_login_reads_the_words_and_not_the_table`
+- Finding: the page stopped at 100 questions.
+  - Fix: "Show older questions".
+  - Evidence: `test_every_exchange_can_be_reached_a_page_at_a_time`, `test_an_old_exchange_can_still_be_forgotten`
+- Finding: this report did not say that a missing view also holds consults, and an empty view was silent.
+  - Fix: said below, and the load log carries `card_words=N`.
+  - Evidence: `test_the_load_log_counts_the_card_words_and_holds_none`
+
+Found while testing these: a tap within a day of a correction that had been told was held back for up to 24 hours. It is now told at the next run.
+
 ## Restart required
 
 Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hub, orion-harness-governor, orion-cortex-exec, orion-cortex-orch, orion-durable-runs.
@@ -144,12 +179,20 @@ Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hu
 ## Risks / concerns
 
 - Severity: High
-- Concern: if the second SQL file is not applied before the new code runs, the privacy filter cannot load. It then holds every GitHub write.
+- Concern: if the second SQL file is not applied before the new code runs, the privacy filter cannot load. It then holds every GitHub write and every consult Hub sends to Claude.
 - Mitigation: apply it before the merge. The filter fails closed, so nothing leaks.
 
 - Severity: Medium
 - Concern: after Forget, the filter has nothing to compare with. If Orion quotes the forgotten words from a run journal, the check would not stop it.
 - Mitigation: the page says so. Keeping one-way marks of the words would close it. That is Juniper's choice.
+
+- Severity: Low
+- Concern: before her tap, only the kickoff's request keeps the guess out of Orion's own notes and chat. No check enforces it.
+- Mitigation: Orion can see `sealed` in the view. A tap swayed that way would count, so read the tally with that in mind.
+
+- Severity: Low
+- Concern: a card answer or correction of under six words is not guarded by the privacy filter, as with every other text it reads.
+- Mitigation: none here. A lower limit would hold ordinary phrases.
 
 - Severity: Low
 - Concern: Orion may write few guesses, or guesses in the wrong form, which are dropped.

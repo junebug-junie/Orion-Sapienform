@@ -146,15 +146,23 @@ The trial judges the questions reveries write. A guess is made later, inside the
 **Smaller changes from the text above**
 
 - The question is erased too, not only the answer. A later question that was held back as "the same as one before" quotes it, so that row's text goes as well. The 30-day "same question again" check therefore cannot see a question she took back.
-- `juniper_guess` has more columns: `stranger_at`, `took_at`, `took_voice` (always `orion_thought`, by a database check), `corrected_at`, `forgotten_at`, and three `news_*` times that show a later tap or correction to one run.
+- `juniper_guess` has more columns: `stranger_at`, `took_at`, `took_voice` (always `orion_thought`, by a database check), `corrected_at`, `forgotten_at`, and `earlier_corrections`, and three `news_*` fields that show a later tap or correction to one run.
 - The line waits for her tap on the page, because it can say which guess was Orion's. A tap made late is then still blind.
-- Hub's graph workbench leaves the guess fields out of its export, for the same reason.
+- Hub's graph workbench leaves the guess fields and the line out of its export, for the same reason.
 - No picture is shown on these cards yet. A question card carries no picture Hub serves.
 - Orion's line lives in `juniper_guess` and on their note, not as a second memory row.
-- A second view, `orion_scope.juniper_card_words`, gives the privacy filter her answers and corrections. **It must exist before the merge.** Without it the filter cannot load, and it then holds every GitHub write, as it does today when any of its reads fail.
+- A second view, `orion_scope.juniper_card_words`, gives the privacy filter her answers and corrections. **It must exist before the merge.** Without it the filter cannot load, and it then holds every GitHub write and every consult Hub sends to Claude, as it does today when any of its reads fail.
+- The filter compares sentences of six words or more. A shorter answer or correction is not guarded.
+- When she corrects Orion twice, the first correction stays guarded. Forget erases it too.
+- The filter's reads now stop after 2 seconds on a locked table and 8 seconds in all others. The write is then held, not sent. The load log counts her card words, so a view that shows no rows is visible.
 - The stranger gets one try. If it is late, the card was closed before it was made, so its guess is dropped and the reason is kept. She then sees Orion's guess alone, with nothing to tap.
 - A guess in the wrong form (not "You'll say", or over 25 words) is dropped and logged. The card still goes out.
-- A tap or correction made after a run has already seen the answer is shown once more, to one later run. A skip is not.
+- Until she taps, a run that is shown her answer is not shown Orion's guess, because Hub keeps the prompt and she can read it. Her tap, a skip included, brings the guess and how it did to one later run. So does a correction, without the guess if she has not tapped.
+- The kickoff asks Orion to keep the guess out of hop notes, findings and the closing text until she has tapped. This is a request, not a check.
+- `orion_scope.juniper_guess` has a column `sealed`: true while hearing the guess could still sway her. A card she never answers stays sealed.
+- A guess that cannot be stored is dropped and logged. The card still goes out.
+- With `HUB_JUNIPER_GUESS_ENABLED` off, the page shows no guesses and no tally. The memory, the correction and Forget keep working.
+- The page loads 100 questions at a time, with a button for older ones.
 - Orion can write their line only in a curiosity run that was shown the exchange. A wonder card's answer goes to a later sitting, so it gets a line only after a correction.
 - `ask_took` comes with `ask_took_id`, the card's id.
 - Earlier answers get their memory at the next curiosity kickoff, not when Hub starts.

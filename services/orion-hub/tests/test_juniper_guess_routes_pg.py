@@ -88,13 +88,17 @@ def test_forget_this_leaves_none_of_the_words(monkeypatch):
         await stranger(pool, Bus(), ask_id)
         await client.post(f"/api/asks/{ask_id}/answer", json={"answer": ANSWER})
         await client.post(f"/api/asks/{ask_id}/closer", json={"pick": "both"})
+        assert (await client.post(f"/api/asks/{ask_id}/correct", json={"words": "First the ZEBRA stripes."})).status_code == 200
         assert (await client.post(f"/api/asks/{ask_id}/correct", json={"words": "It is the NOISE it makes."})).status_code == 200
+        assert await pool.fetchval("SELECT earlier_corrections FROM juniper_guess") == ["First the ZEBRA stripes."]  # still guarded
+        await client.post(f"/api/asks/{ask_id}/correct", json={"words": "It is the NOISE it makes."})  # the same again adds none
+        assert await pool.fetchval("SELECT cardinality(earlier_corrections) FROM juniper_guess") == 1
         await caj.take_answers(pool, run_id="b1b1b1")
         assert await jg.keep_what_was_taken(pool, run_id="b1b1b1", ask_id=ask_id, line="She picks by sound.")
         question = await pool.fetchval("SELECT question FROM orion_ask WHERE ask_id = $1", ask_id)
         assert await caj.open_card(pool, run_id="d4d4d4", ask=AskForJuniper(question + " Again?", "The rattle.", "", "")) is not None
         assert (await pool.fetchrow("SELECT status FROM orion_ask WHERE ask_id = 'curiosity-question-d4d4d4'"))["status"] == "withdrawn"
-        words = ("kettle", "rattle", "tin one", "blue one", "loud one", "shelf", "NOISE", "by sound", "belief-7", "picture")
+        words = ("kettle", "rattle", "tin one", "blue one", "loud one", "shelf", "NOISE", "ZEBRA", "by sound", "belief-7", "picture")
         before = await _every_word_in_the_database(pool)
         assert all(w in before for w in words)
 
@@ -171,6 +175,20 @@ def test_a_wonder_card_and_an_old_answer_are_on_the_page_without_a_guess(monkeyp
     _run(body, monkeypatch)
 
 
+def test_every_exchange_can_be_reached_a_page_at_a_time(monkeypatch):
+    async def body(pool, client, published):
+        await ready(pool, guess=False)
+        monkeypatch.setattr(jg.between_us, "__kwdefaults__", {"offset": 0, "limit": 2})
+        for i in range(5):  # the same answered_at for all of them, one of them forgotten
+            await card(pool, f"c{i}", status="answered", answer="The blue door.")
+        assert (await client.post("/api/asks/c4/forget", json={}, headers=HERS)).status_code == 200
+        pages = [(await client.get(f"/api/asks/between-us?offset={n}")).json() for n in (0, 2, 4)]
+        assert [p["more"] for p in pages] == [True, True, False]
+        assert sorted(c["ask_id"] for p in pages for c in p["cards"]) == ["c0", "c1", "c2", "c3", "c4"]
+        assert (await client.get("/api/asks/between-us?offset=-1")).status_code == 422
+    _run(body, monkeypatch)
+
+
 def test_switched_off_no_card_says_there_is_a_guess(monkeypatch):
     async def body(pool, client, published):
         ask_id = await ready(pool)
@@ -179,5 +197,12 @@ def test_switched_off_no_card_says_there_is_a_guess(monkeypatch):
         monkeypatch.setattr(settings, "HUB_JUNIPER_GUESS_ENABLED", False)
         assert (await client.get("/api/asks")).json()["asks"][0]["has_guess"] is False
         assert "guesses" not in (await client.post(f"/api/asks/{ask_id}/answer", json={"answer": ANSWER})).json()
-        assert (await client.post(f"/api/asks/{ask_id}/closer", json={"pick": "left"})).status_code == 404
+        r = await client.post(f"/api/asks/{ask_id}/closer", json={"pick": "left"})
+        assert (r.status_code, r.json()["detail"]) == (404, "juniper_guess_off")
+        page = await _page(client)
+        assert page["counts"] is None and page["cards"][0]["guesses"] is None and page["cards"][0]["answer"] == ANSWER
+        assert MINE not in str(page) and THEIRS not in str(page)
+        assert await pool.fetchval("SELECT count(*) FROM episode_memory") == 1  # the memory has its own switch
+        assert (await client.post(f"/api/asks/{ask_id}/correct", json={"words": "x"})).status_code == 200
+        assert (await client.post(f"/api/asks/{ask_id}/forget", json={}, headers=HERS)).status_code == 200
     _run(body, monkeypatch)

@@ -1257,7 +1257,8 @@ class Settings(BaseSettings):
     HUB_ASK_ANSWER_MEMORY_ENABLED: bool = Field(default=True, alias="HUB_ASK_ANSWER_MEMORY_ENABLED")
     # A run that asks may write down what it thinks she will say; a second call to the same model, without Orion's
     # memories, guesses too; she taps the closer one after answering (scripts/juniper_guess.py). Off = no guess is asked
-    # for, stored or shown, and no model is called. Rows stay.
+    # for, stored or shown, here or on the page of past questions, and no model is called. Rows stay, and so do the memory,
+    # "Correct this" and "Forget this".
     HUB_JUNIPER_GUESS_ENABLED: bool = Field(default=True, alias="HUB_JUNIPER_GUESS_ENABLED")
     # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
     # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this

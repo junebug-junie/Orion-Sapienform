@@ -57,6 +57,9 @@ def test_only_a_run_that_can_ask_can_guess_and_it_is_told_where_not_to():
     assert "t.ask_guess = " in text and "GUESSING HER ANSWER" in text
     assert "Do not guess about her health or about people close to her" in text
     assert "No guess is fine" in text
+    assert "Until she has answered and tapped, keep the guess in those three fields only" in text
+    assert all(w in text for w in ("not in hop notes", "not in your findings", "not in your closing text"))
+    assert "orion_scope.juniper_guess marks" in text and "sealed = true" in text
     for other in (_prompt(FOCUS, ask_juniper_enabled=True), _prompt(None, ask_juniper_enabled=True, juniper_guess_enabled=True),
                   _prompt(FOCUS, juniper_guess_enabled=True)):
         assert "ask_guess" not in other
@@ -78,8 +81,11 @@ def test_a_later_run_is_shown_the_guess_the_tap_and_the_correction():
                                                 correction="It is not about the shelf.\n\nIt is the NOISE.", took="A made-up line.")]))
     for words in ("You'll say the blue one.", "It is on the shelf.", PICKS["stranger"], "It is the NOISE.", "A made-up line."):
         assert words in text
-    assert "has not said yet" in "\n".join(answers_section([_answered(guess="You'll say x y.")]))
-    assert "no second guess" in "\n".join(answers_section([_answered(guess="You'll say x y.", stranger_missing_reason="late")]))
+    # No second guess, whether or not a reason was kept (Hub stopped, or guessing was off): never "she has not said yet".
+    alone = "\n".join(answers_section([_answered(guess="You'll say x y.")]))
+    assert "no second guess" in alone and "has not said yet" not in alone
+    waits = "\n".join(answers_section([_answered(guess=None, guess_waits=True)]))
+    assert "has not said yet" in waits and "no second guess" not in waits
     assert "guess" not in "\n".join(answers_section([_answered()]))
 
 

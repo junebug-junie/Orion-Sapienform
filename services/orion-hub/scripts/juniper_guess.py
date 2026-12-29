@@ -45,6 +45,7 @@ STORE_GUESS_SQL = (
     "INSERT INTO juniper_guess (ask_id, guess, because, rests_on, made_at) VALUES ($1, $2, nullif($3, ''), nullif($4, ''), now()) "
     "ON CONFLICT (ask_id) DO NOTHING"
 )
+HAS_GUESS_SQL = "SELECT 1 FROM juniper_guess WHERE ask_id = $1 AND guess IS NOT NULL AND stranger_at IS NULL"
 WAITING_SQL = (
     "SELECT g.ask_id, a.question, a.answer_detail ->> 'why' AS why, a.answer_detail ->> 'found' AS found FROM juniper_guess g "
     "JOIN orion_ask a USING (ask_id) WHERE a.status = 'open' AND (a.expires_at IS NULL OR a.expires_at > now()) "
@@ -74,7 +75,7 @@ PAGE_SQL = (
     "SELECT a.ask_id, a.source_kind, a.status, a.question, a.answer, a.created_at, a.answered_at, g.guess, g.because, "
     "g.stranger_guess, g.stranger_missing_reason, g.left_is, g.pick, g.took, g.took_at, g.correction, g.corrected_at, "
     "g.forgotten_at FROM orion_ask a LEFT JOIN juniper_guess g USING (ask_id) WHERE a.source_kind = ANY($1::text[]) "
-    "AND a.status IN ('answered', 'taken_back') ORDER BY coalesce(a.answered_at, a.created_at) DESC LIMIT $2"
+    "AND a.status IN ('answered', 'taken_back') ORDER BY coalesce(a.answered_at, a.created_at) DESC, a.ask_id LIMIT $2 OFFSET $3"
 )
 COUNTS_SQL = (
     "SELECT count(*) FILTER (WHERE pick = 'orion') AS orion, count(*) FILTER (WHERE pick = 'stranger') AS stranger, "
@@ -87,7 +88,9 @@ COUNTS_SQL = (
 OWN_CARD_SQL = "SELECT status FROM orion_ask WHERE ask_id = $1 AND source_kind = ANY($2::text[])"
 CORRECT_SQL = (
     "INSERT INTO juniper_guess (ask_id, correction, corrected_at) VALUES ($1, $2, now()) ON CONFLICT (ask_id) DO UPDATE "
-    "SET correction = excluded.correction, corrected_at = excluded.corrected_at, news_run_id = NULL, news_claimed_at = NULL "
+    "SET earlier_corrections = CASE WHEN juniper_guess.correction <> excluded.correction "
+    "THEN array_append(juniper_guess.earlier_corrections, juniper_guess.correction) ELSE juniper_guess.earlier_corrections END, "
+    "correction = excluded.correction, corrected_at = excluded.corrected_at, news_run_id = NULL, news_claimed_at = NULL "
     "WHERE juniper_guess.forgotten_at IS NULL RETURNING ask_id"
 )
 FORGET_ASK_SQL = (
@@ -104,20 +107,23 @@ FORGET_GUESS_SQL = (
     "INSERT INTO juniper_guess (ask_id, forgotten_at) VALUES ($1, now()) ON CONFLICT (ask_id) DO UPDATE SET guess = NULL, "
     "because = NULL, rests_on = NULL, stranger_guess = NULL, stranger_missing_reason = NULL, left_is = NULL, pick = NULL, "
     "picked_at = NULL, took = NULL, took_run_id = NULL, took_at = NULL, correction = NULL, corrected_at = NULL, "
-    "news_run_id = NULL, news_claimed_at = NULL, forgotten_at = now()"
+    "earlier_corrections = '{}', news_run_id = NULL, news_claimed_at = NULL, forgotten_at = now()"
 )
 FOR_RUN_SQL = (
-    "SELECT ask_id, guess, because, rests_on, stranger_missing_reason, pick, took, correction FROM juniper_guess "
+    "SELECT ask_id, guess, because, rests_on, pick, took, correction, "
+    "(stranger_guess IS NOT NULL AND picked_at IS NULL) AS guess_waits FROM juniper_guess "
     "WHERE ask_id = ANY($1::text[]) AND forgotten_at IS NULL"
 )
-# A tap or a correction that came after a run was shown her answer. A skip is not news. Both kinds of card.
+# A tap or a correction that came after a run was shown her answer. Both kinds of card. A skip counts: until any tap the run was
+# shown her answer without Orion's guess (add_guesses).
 _SHOWN = "greatest(coalesce((a.answer_detail ->> 'claimed_at')::timestamptz, a.applied_at), g.news_shown_at)"
 TAKE_NEWS_SQL = (
     "UPDATE juniper_guess SET news_run_id = $1, news_claimed_at = now() WHERE ask_id IN ("
     "SELECT g.ask_id FROM juniper_guess g JOIN orion_ask a USING (ask_id) WHERE a.status = 'answered' "
     "AND a.applied_at IS NOT NULL AND g.forgotten_at IS NULL "
-    f"AND greatest(CASE WHEN g.pick <> 'skip' THEN g.picked_at END, g.corrected_at) > {_SHOWN} "
-    "AND (g.news_claimed_at IS NULL OR g.news_run_id IS NULL OR g.news_claimed_at < now() - make_interval(hours => $2)) "
+    f"AND greatest(g.picked_at, g.corrected_at) > {_SHOWN} "
+    # A claim that ended (shown = claimed) is no claim: a tap after a correction was told is told at once, not a day later.
+    "AND (g.news_claimed_at IS NULL OR g.news_run_id IS NULL OR g.news_shown_at = g.news_claimed_at OR g.news_claimed_at < now() - make_interval(hours => $2)) "
     "ORDER BY g.ask_id LIMIT 5 FOR UPDATE OF g SKIP LOCKED) RETURNING ask_id"
 )
 NEWS_ROWS_SQL = (
@@ -209,6 +215,8 @@ async def ask_the_stranger(pool: Any, bus: Any, card: Dict[str, Any], *, route: 
                            result_prefix: str) -> Optional[str]:
     """One card, one try. Returns "guessed", the reason there is none, or None when the row had moved on."""
     ask_id = str(card["ask_id"])
+    if not await pool.fetchval(HAS_GUESS_SQL, ask_id):   # the card went out without its guess: no pair, no call
+        return None
     prompt = stranger_prompt(str(card["question"]), str(card.get("why") or ""), str(card.get("found") or ""))
     guess: Optional[str] = None
     reason: Optional[str] = None
@@ -256,7 +264,7 @@ def _iso(value: Any) -> Optional[str]:
     return value.astimezone(timezone.utc).isoformat() if isinstance(value, datetime) else None
 
 
-def _page_row(row: Any) -> Dict[str, Any]:
+def _page_row(row: Any, with_guesses: bool = True) -> Dict[str, Any]:
     out: Dict[str, Any] = {"ask_id": row["ask_id"], "kind": row["source_kind"], "asked_at": _iso(row["created_at"])}
     if row["status"] == TAKEN_BACK:
         return {**out, "forgotten": True, "forgotten_at": _iso(row["forgotten_at"])}
@@ -265,6 +273,8 @@ def _page_row(row: Any) -> Dict[str, Any]:
             "corrected_at": _iso(row["corrected_at"]), "guesses": None, "pick": None}
     if not row["guess"]:
         return out
+    if not with_guesses:
+        return out if row["pick"] or row["stranger_guess"] is None else out | {"took": None, "took_at": None}
     if row["stranger_guess"] is None:
         return {**out, "guesses": {"orion": row["guess"], "alone": True}}
     out["guesses"] = _left_right(row)      # no names, and nothing that gives them away, until she has tapped
@@ -274,11 +284,15 @@ def _page_row(row: Any) -> Dict[str, Any]:
     return out | {"took": None, "took_at": None}
 
 
-async def between_us(pool: Any, limit: int = PAGE_LIMIT) -> Dict[str, Any]:
-    rows = await pool.fetch(PAGE_SQL, list(CARD_KINDS), limit)
-    counts = {k: int(v or 0) for k, v in dict(await pool.fetchrow(COUNTS_SQL)).items()}
-    counts["pairs"] = counts["orion"] + counts["stranger"]
-    return {"cards": [_page_row(r) for r in rows], "counts": counts, "look_at": LOOK_AT_PAIRS}
+async def between_us(pool: Any, *, offset: int = 0, limit: int = PAGE_LIMIT) -> Dict[str, Any]:
+    """One page, newest first. ``more``: there are older ones. Switched off: no guesses and no tally."""
+    rows = await pool.fetch(PAGE_SQL, list(CARD_KINDS), limit + 1, offset)
+    on = enabled()
+    out = {"cards": [_page_row(r, on) for r in rows[:limit]], "more": len(rows) > limit, "counts": None, "look_at": LOOK_AT_PAIRS}
+    if on:
+        counts = {k: int(v or 0) for k, v in dict(await pool.fetchrow(COUNTS_SQL)).items()}
+        out["counts"] = {**counts, "pairs": counts["orion"] + counts["stranger"]}
+    return out
 
 
 async def correct(pool: Any, ask_id: str, words: str) -> str:
@@ -314,8 +328,12 @@ async def forget(pool: Any, ask_id: str) -> str:
 
 
 async def add_guesses(pool: Any, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Her answers as a run is shown them, with the guess, the tap, Orion's line and any correction beside each."""
+    """Her answers as a run is shown them, with the guess, the tap, Orion's line and any correction beside each. While she still has
+    a pair to tap, the guess and the line that can name it are held back: Hub keeps the prompt and shows it to her."""
     found = {r["ask_id"]: dict(r) for r in await pool.fetch(FOR_RUN_SQL, [r["ask_id"] for r in rows])}
+    for r in found.values():
+        if r["guess_waits"]:
+            r.update(guess=None, because=None, rests_on=None, took=None)
     return [{**found.get(r["ask_id"], {}), **r} for r in rows]
 
 

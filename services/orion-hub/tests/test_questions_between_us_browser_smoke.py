@@ -20,7 +20,7 @@ class Api:
     """As scripts/ask_routes.py and juniper_guess_routes.py answer (tests/test_juniper_guess_routes_pg.py pins the real shapes)."""
 
     def __init__(self, alone: bool = False):
-        self.alone, self.fail_next, self.posts = alone, False, []
+        self.alone, self.fail_next, self.posts, self.older = alone, False, [], []
         self.card = {"ask_id": "q1", "kind": "curiosity_question", "asked_at": "2026-12-28T02:00:00+00:00", "forgotten": False,
                      "question": f"Which kettle? {BOLD}", "answer": None, "guesses": None, "pick": None, "took": None, "correction": None}
 
@@ -46,10 +46,18 @@ class Api:
             mine = [{"ask_id": "q1", "question": self.card["question"], "source_kind": "curiosity_question", "source_ref": "curiosity_run:r",
                      "why": "I only have the picture.", "found": "", "has_guess": True, "evidence_refs": []}]
             return send({"ok": True, "asks": checks + (mine if self.card["answer"] is None else [])})
-        if path == "/api/asks/between-us":
-            return send(self.page())
-        what = re.fullmatch(r"/api/asks/q1/(\w+)", path).group(1)
+        if path.startswith("/api/asks/between-us?offset="):
+            start = int(path.rsplit("=", 1)[1])
+            page = self.page()
+            cards = page["cards"] + self.older
+            return send({**page, "cards": cards[start:start + 2], "more": len(cards) > start + 2})
+        ask_id, what = re.fullmatch(r"/api/asks/(\w+)/(\w+)", path).groups()
         body = route.request.post_data_json
+        if ask_id != "q1":      # an older one, taken back
+            old = next(c for c in self.older if c["ask_id"] == ask_id)
+            self.posts.append((what, ask_id))
+            old.update({"forgotten": True, "question": None, "answer": None})
+            return send({"ok": True})
         if self.fail_next:
             self.fail_next = False
             return send({"detail": "ask_store_unavailable"}, 503)
@@ -188,3 +196,27 @@ def test_the_page_tap_correct_and_forget_with_a_second_look_first(browser):
     expect(card).to_contain_text("Forgotten.")
     assert "tin one" not in page.content()
     assert api.posts[-1] == ("forget", {}, "orion-hub")
+
+
+def test_an_old_exchange_can_still_be_forgotten(browser):
+    from playwright.sync_api import expect
+
+    api = Api()
+    api.older = [{"ask_id": f"old{i}", "kind": "curiosity_question", "asked_at": "2026-11-02T18:00:00+00:00", "forgotten": False,
+                  "question": f"Old question {i}?", "answer": f"Old answer {i}.", "guesses": None, "pick": None, "took": None,
+                  "correction": None} for i in range(4)]
+    page = browser(api, "/questions-between-us")
+    older = page.get_by_role("button", name="Show older questions")
+    expect(page.locator("[data-between-us]")).to_have_count(2)
+    older.click()
+    expect(page.locator("[data-between-us]")).to_have_count(4)
+    older.click()
+    expect(page.locator("[data-between-us]")).to_have_count(5)
+    expect(older).to_have_count(0)
+    last = page.locator('[data-between-us="old3"]')
+    last.get_by_role("button", name="Forget this").click()
+    last.get_by_role("button", name="Yes, forget it").click()
+    expect(last).to_contain_text("Forgotten.")
+    expect(page.locator("[data-between-us]")).to_have_count(5)   # still on the page she had opened
+    assert api.posts == [("forget", "old3")]
+    _fits(page)

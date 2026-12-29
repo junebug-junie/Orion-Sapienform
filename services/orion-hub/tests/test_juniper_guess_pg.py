@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import asyncpg
 import pytest
-from test_ask_names_pg import ADMIN_DSN, _run
+from test_ask_names_pg import ADMIN_DSN, SQL_DIR, _run
 from test_juniper_card_memory_pg import ANSWER, card, memory_tables
 
-from orion.curiosity.ask_juniper import AskForJuniper, stranger_prompt
+from orion.curiosity.ask_juniper import AskForJuniper, answers_section, stranger_prompt
 from scripts import curiosity_ask_juniper as caj
 from scripts import curiosity_investigation as ci
 from scripts import juniper_guess as jg
@@ -101,6 +101,34 @@ def test_a_guess_that_comes_after_her_answer_is_not_kept(monkeypatch):
     _run(body, monkeypatch)
 
 
+def test_with_no_second_guess_the_next_run_sees_the_guess_at_once(monkeypatch):
+    async def body(pool, client, published):
+        ask_id = await ready(pool)
+        # Answered while the second guess was never made and no reason was kept.
+        await pool.execute("UPDATE orion_ask SET status = 'answered', answer = $1, answered_at = now()", ANSWER)
+        (shown,) = await _loop(pool, {})._take_juniper_answers("b1b1b1")
+        assert shown["guess"] == MINE and "There was no second guess" in "\n".join(answers_section([shown])), ask_id
+    _run(body, monkeypatch)
+
+
+def test_a_guess_that_cannot_be_stored_does_not_cost_the_card(monkeypatch, caplog):
+    async def body(pool, client, published):
+        await memory_tables(pool)
+        await pool.execute("CREATE TABLE orion_want_event (event_id text PRIMARY KEY, want_id text, about text[] DEFAULT '{}')")
+        await pool.execute("DROP TABLE juniper_guess")
+        assert await caj.open_card(pool, run_id="aa11", ask=ASK, with_guess=True) == "asked"
+        assert await pool.fetchval("SELECT status FROM orion_ask") == "open"
+        lines = [r.getMessage() for r in caplog.records if "juniper_guess_not_stored" in r.getMessage()]
+        assert lines == ["juniper_guess_not_stored run=aa11 err=UndefinedTableError"]
+        # With the table there and no row in it, no model is asked for a second guess.
+        await pool.execute((SQL_DIR / "manual_migration_juniper_guess_v1.sql").read_text())
+        bus = Bus()
+        assert await jg.ask_the_stranger(pool, bus, {"ask_id": caj.ask_id_for("aa11"), "question": "x"}, route="agent",
+                                         source=None, request_channel="q", result_prefix="r") is None
+        assert bus.sent == []
+    _run(body, monkeypatch)
+
+
 def test_no_guess_no_envelope_and_the_card_still_goes_out(monkeypatch):
     async def body(pool, client, published):
         await ready(pool, guess=False)
@@ -121,7 +149,9 @@ def test_a_later_run_sees_it_all_and_leaves_one_line_of_its_own(monkeypatch):
         await client.post(f"/api/asks/{ask_id}/answer", json={"answer": ANSWER})
         loop = _loop(pool, {"ask_took": "She picks by sound, not by looks.", "ask_took_id": ask_id})
         (shown,) = await loop._take_juniper_answers("b1b1b1")
-        assert (shown["answer"], shown["guess"], shown["pick"]) == (ANSWER, MINE, None)
+        # She has not tapped, and Hub shows her the prompts it kept: no guess in this one.
+        assert (shown["answer"], shown["guess"], shown["because"], shown["rests_on"]) == (ANSWER, None, None, None)
+        assert MINE not in "\n".join(answers_section([shown])) and "not said yet" in "\n".join(answers_section([shown]))
         await loop._confirm_juniper_answers("b1b1b1")
         row = await pool.fetchrow("SELECT took, took_run_id, took_voice FROM juniper_guess")
         assert tuple(row) == ("She picks by sound, not by looks.", "b1b1b1", "orion_thought")
@@ -141,6 +171,8 @@ def test_a_later_run_sees_it_all_and_leaves_one_line_of_its_own(monkeypatch):
         assert await jg.correct(pool, ask_id, "It is the NOISE.") == "ok"
         (again,) = await loop._take_juniper_answers("d3d3d3")
         assert again["news"] and (again["pick"], again["correction"]) == ("both", "It is the NOISE.")
+        assert (again["guess"], again["because"], again["rests_on"]) == (MINE, "It is on the shelf.", "belief-7")
+        assert again["took"] == "She picks by sound, not by looks."
         await loop._release_juniper_answers("d3d3d3")  # that run never saw it
         assert len(await loop._take_juniper_answers("e4e4e4")) == 1
         await loop._confirm_juniper_answers("e4e4e4")
@@ -148,7 +180,7 @@ def test_a_later_run_sees_it_all_and_leaves_one_line_of_its_own(monkeypatch):
     _run(body, monkeypatch)
 
 
-def test_a_skip_is_not_news(monkeypatch):
+def test_a_skip_opens_the_guess_to_one_more_run(monkeypatch):
     async def body(pool, client, published):
         ask_id = await ready(pool)
         await stranger(pool, Bus(), ask_id)
@@ -156,8 +188,16 @@ def test_a_skip_is_not_news(monkeypatch):
         loop = _loop(pool, {})
         await loop._take_juniper_answers("b1b1b1")
         await loop._confirm_juniper_answers("b1b1b1")
+        # A correction alone is told, and still without the guess.
+        assert await jg.correct(pool, ask_id, "It is the NOISE.") == "ok"
+        (told,) = await loop._take_juniper_answers("c2c2c2")
+        assert told["news"] and told["guess"] is None and told["guess_waits"]
+        await loop._confirm_juniper_answers("c2c2c2")
         assert (await jg.pick_closer(pool, ask_id, "skip"))["pick"] == "skip"
-        assert await loop._take_juniper_answers("c2c2c2") == ()
+        (last,) = await loop._take_juniper_answers("d3d3d3")
+        assert (last["guess"], last["pick"]) == (MINE, "skip")
+        await loop._confirm_juniper_answers("d3d3d3")
+        assert await loop._take_juniper_answers("e4e4e4") == ()
     _run(body, monkeypatch)
 
 

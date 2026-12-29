@@ -18,12 +18,13 @@ What is guarded (loaded from Postgres, read-only):
   person facts. Retired text is still private.
 - every answer Juniper typed on one of Orion's own question cards (kinds ``curiosity_question`` and
   ``wonder_question``), and every correction she made to what Orion took from one, through the view
-  ``orion_scope.juniper_card_words``. A role that cannot read it loads no guard at all.
+  ``orion_scope.juniper_card_words``: earlier corrections too, not only the last. A role that cannot read it loads no guard
+  at all. What she took back with "Forget this" is not guarded: nothing holds the words any more.
 - every scratch-wiki page and every saved version under ``$ORION_DIG_HOME/wiki/``, metadata line
   stripped. Source ids are ``wiki:<slug>`` and ``wiki:<slug>:vN``.
 
 A sentence counts only when it has at least ``MIN_WORDS`` words: "she/her" or "7" in a public PR
-is not a leak of anything. Two matches run on the same text (issue #3554):
+is not a leak of anything. So a short card answer ("The blue one, always.") is not guarded. Two matches run on the same text (issue #3554):
 
 - **Verbatim.** A whole guarded sentence, after normalization (case, quotes, punctuation and
   whitespace folded), so shell quoting or a Markdown wrap does not hide a quoted sentence.
@@ -243,6 +244,7 @@ class MeshEdgeGuard:
     # for. ``chat_unread`` says why they could not be loaded; only the GitHub writers are held then.
     chat: Optional["MeshEdgeGuard"] = None
     chat_unread: str = ""
+    card_words: int = 0   # rows read from orion_scope.juniper_card_words, for the load log
 
     @classmethod
     def from_texts(cls, items: Iterable[tuple[str, str]], *, min_words: int = MIN_WORDS,
@@ -421,9 +423,7 @@ def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
 
 
 def _load_chat(cur: Any) -> MeshEdgeGuard:
-    # The email and the consult wait for this too, and do not need it: a locked table must not stop them.
-    cur.execute("SET lock_timeout = '2s'")
-    cur.execute("SET statement_timeout = '8s'")
+    # The email and the consult wait for this too, and do not need it. The time limits are set in _load_sync.
     cur.execute(CHAT_MESSAGES_SQL)
     messages = [str(r["text"] or "") for r in cur.fetchall()]
     if not messages:   # a view or a grant that hides rows, as for the names below
@@ -444,12 +444,16 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     try:
         conn.set_session(readonly=True, autocommit=True)
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            # First, so every read below has them. A locked table then ends the load, and the writer holds: it never waits on.
+            cur.execute("SET lock_timeout = '2s'")
+            cur.execute("SET statement_timeout = '8s'")
             cur.execute(CORE_PAGES_SQL)
             items = [(str(r["concept_id"]), str(r["content"] or "")) for r in cur.fetchall()]
             cur.execute(GUARD_MEMORY_SQL)
             items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
             cur.execute(CARD_WORDS_SQL)
-            items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
+            cards = [(str(r["source"]), str(r["text"] or "")) for r in cur.fetchall()]
+            items.extend(cards)
             cur.execute(PERSON_NAMES_SQL)
             labels = [str(r["text"] or "") for r in cur.fetchall()]
             chat, chat_unread = None, ""
@@ -461,6 +465,7 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     finally:
         conn.close()
     guard = MeshEdgeGuard.from_texts(items)
+    guard.card_words = len(cards)
     guard.names = name_hashes(labels)
     guard.chat, guard.chat_unread = chat, chat_unread
     if chat:
@@ -636,9 +641,10 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
         if isinstance(exc, MeshEdgeUnavailable):
             raise
         raise MeshEdgeUnavailable(f"mesh-edge guard load failed: {type(exc).__name__}") from exc
+    # card_words=0 after she has answered a card means the view hides rows: its words are then not guarded.
     # Size and cost of every (re)load, so growth of the guarded set is visible (thread cf5d4218097a).
-    logger.info("mesh_edge_guard_loaded rows=%d sentences=%d phrases=%d shingles=%d load_ms=%d",
-                guard.source_rows, guard.source_sentences, len(guard.phrases), len(guard.shingles),
+    logger.info("mesh_edge_guard_loaded rows=%d card_words=%d sentences=%d phrases=%d shingles=%d load_ms=%d",
+                guard.source_rows, guard.card_words, guard.source_sentences, len(guard.phrases), len(guard.shingles),
                 (time.monotonic() - started) * 1000)
     if not guard.chat_unread:   # kept, one short database error would hold every GitHub post for the whole ttl
         with _cache_lock:

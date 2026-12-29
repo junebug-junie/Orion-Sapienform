@@ -21,8 +21,10 @@
   }
 
   // The tally in words. Only taps on one of the two are counted; the rest are named beside it.
+  // No tally (guessing is switched off): no lines.
   function countLines(counts, lookAt) {
-    const c = counts || {};
+    if (!counts) return [];
+    const c = counts;
     const n = function (k) { return Number(c[k]) || 0; };
     const lines = [];
     lines.push(n("pairs") ? "Orion was closer in " + n("orion") + " of " + n("pairs") + "." : "No pair has been counted yet.");
@@ -36,6 +38,7 @@
   }
 
   function errorLine(status, detail) {
+    if (detail === "juniper_guess_off") return "Guessing is switched off right now, so there is nothing to tap.";
     if (detail === "nothing_to_tap") return "That was tapped already, or the exchange was taken back.";
     if (detail === "ask_taken_back") return "That exchange was already taken back.";
     if (detail === "correction_empty") return "Write the correction first.";
@@ -206,14 +209,33 @@
     const root = doc.getElementById("betweenUsRoot");
     if (!root) return null;
     const drafts = {};
+    let pages = 1;   // how many pages of older questions she has opened
+    // Every opened page again, so a change on an old one is drawn in its place. null and a line when one cannot be read.
+    async function load() {
+      const all = { cards: [], more: false, counts: null, look_at: 0 };
+      const seen = {};
+      let read = 0;
+      for (let i = 0; i < pages; i++) {
+        const resp = await fetchFn("/api/asks/between-us?offset=" + read);
+        const body = await resp.json();
+        if (!resp.ok) return { line: errorLine(resp.status, body && body.detail) };
+        const cards = body.cards || [];
+        read += cards.length;
+        // An answer given between two reads moves the rest one down: the same question must not stand here twice.
+        cards.forEach(function (c) { if (!seen[c.ask_id]) { seen[c.ask_id] = true; all.cards.push(c); } });
+        all.more = body.more === true;
+        if (!i) { all.counts = body.counts; all.look_at = body.look_at; }
+        if (!all.more) break;
+      }
+      return { data: all };
+    }
     async function refresh() {
       let data = null;
       let line = "Can't reach the Hub to load these.";
       try {
-        const resp = await fetchFn("/api/asks/between-us");
-        const body = await resp.json();
-        if (resp.ok) data = body;
-        else line = errorLine(resp.status, body && body.detail);
+        const got = await load();
+        data = got.data || null;
+        line = got.line || line;
       } catch (_e) { /* the line says it */ }
       while (root.firstChild) root.removeChild(root.firstChild);
       if (!data) {
@@ -227,6 +249,11 @@
       }
       countLines(data.counts, data.look_at).forEach(function (text, i) { root.appendChild(el(doc, "p", i ? "quiet" : "", text)); });
       cards.forEach(function (card) { root.appendChild(renderCard(doc, card, fetchFn, refresh, drafts)); });
+      if (data.more) {
+        const older = button(doc, "Show older questions", "older");
+        older.addEventListener("click", function () { older.disabled = true; pages += 1; return refresh(); });
+        root.appendChild(older);
+      }
     }
     return { refresh: refresh, ready: refresh() };
   }

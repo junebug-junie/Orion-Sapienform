@@ -9,6 +9,11 @@ test('only taps on one of the two are counted, and the rest are named', () => {
   assert.equal(rest, 'Not counted: both close 1, neither 0, skipped 2, no second guess 1, not tapped yet 4.');
   assert.match(look, /40 counted pairs: 26 or more/);
   assert.equal(page.countLines({}, 0)[0], 'No pair has been counted yet.');
+  assert.deepEqual(page.countLines(null, 40), []);   // guessing is switched off
+});
+
+test('a tap while guessing is switched off does not say the question is gone', () => {
+  for (const line of [page.errorLine(404, 'juniper_guess_off'), asks.errorLine(404, 'juniper_guess_off')]) assert.match(line, /switched off/);
 });
 
 test('a side is named by who stood on the left', () => {

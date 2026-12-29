@@ -3,7 +3,10 @@
 -- One row per card, made when Orion guesses, when Juniper corrects Orion, or when she takes an answer back.
 -- Writer: orion-hub. Her answer itself stays in orion_ask; her words here are only `correction`.
 -- Orion reads it through orion_scope.juniper_guess, a separate file: this auto-apply list takes no GRANT and no VIEW.
--- Rollback (additive): DROP TABLE juniper_guess;
+-- Rollback, in this order. Another order fails, or holds every GitHub write and every consult Hub sends to Claude:
+--   1. the code: Hub and the harness governor go back to a version that does not read orion_scope.juniper_card_words;
+--   2. the views: DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words;
+--   3. the table: DROP TABLE juniper_guess;   (this erases the guesses and her corrections)
 CREATE TABLE IF NOT EXISTS juniper_guess (
     ask_id text PRIMARY KEY,
     guess text,
@@ -23,11 +26,12 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
     took_at timestamptz,
     correction text,
     corrected_at timestamptz,
+    earlier_corrections text[] NOT NULL DEFAULT '{}',   -- the ones a later correction replaced; only the privacy filter reads them
     news_run_id text,
     news_claimed_at timestamptz,
     news_shown_at timestamptz,
     forgotten_at timestamptz,
     CONSTRAINT juniper_guess_forgotten_chk CHECK (
         forgotten_at IS NULL OR (guess IS NULL AND because IS NULL AND rests_on IS NULL AND stranger_guess IS NULL
-                                 AND took IS NULL AND correction IS NULL))
+                                 AND took IS NULL AND correction IS NULL AND earlier_corrections = '{}'))
 );

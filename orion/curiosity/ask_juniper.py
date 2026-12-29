@@ -19,6 +19,9 @@ from typing import Any, Mapping, Optional, Sequence
 ASK_KIND = "curiosity_question"
 # Orion's own cards, readable by Orion (scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql).
 ASK_VIEW = "orion_scope.curiosity_question_ask"
+# Orion's guesses. sealed = true: she has not answered and tapped yet, so she must not hear the guess
+# (scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql).
+GUESS_VIEW = "orion_scope.juniper_guess"
 # A run whose :TurnOutcome is not in the graph (5 of 63 daydream runs, 2026-11-24 to 12-24): never written, or lost when
 # the graph server crashed. The two look the same from here, so the row says only that it is not known.
 NO_QUESTION = "(no question could be read)"
@@ -74,7 +77,9 @@ GUESSING = [
     "does not see it until she has answered. Then she sees it beside a guess by the same model without your memories, no "
     "names on either, and taps the closer one. Being wrong is useful too: you will be shown how it went. Do not guess about "
     "her health or about people close to her; leave ask_guess empty then. No guess is fine, and the card goes out all the "
-    "same.",
+    "same. Until she has answered and tapped, keep the guess in those three fields only: not in hop notes, not in your findings, "
+    f"not in your closing text. Hub shows her those. {GUESS_VIEW} marks a guess she could still be swayed by as sealed = true; "
+    "do not tell her one of those in chat either.",
     "",
 ]
 
@@ -182,6 +187,9 @@ PICKS = {
 
 def _how_the_guess_did(row: Mapping[str, Any]) -> list[str]:
     lines = []
+    if row.get("guess_waits"):   # this prompt is stored, and Hub shows it: the guess is not in it before her tap
+        lines.append("    You guessed what she would say. She has not said yet which guess was closer, so yours is left out here: "
+                     "she can read this prompt. Once she has, a later run is shown your guess and how it did.")
     if row.get("guess"):
         lines.append(f"    Before you asked, you guessed: {row['guess']}")
         if row.get("because"):
@@ -190,10 +198,8 @@ def _how_the_guess_did(row: Mapping[str, Any]) -> list[str]:
             lines.append(f"    It rested on: {row['rests_on']}")
         if row.get("pick"):
             lines.append(f"    {PICKS.get(str(row['pick']), PICKS['skip'])}")
-        elif row.get("stranger_missing_reason"):
+        else:   # a pair she has not tapped comes as guess_waits
             lines.append("    There was no second guess to set it against.")
-        else:
-            lines.append("    She has not said yet which guess was closer.")
     if row.get("took"):
         lines.append(f"    What you took from it: {row['took']}")
     if row.get("correction"):

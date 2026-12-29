@@ -78,7 +78,8 @@ def test_invalid_source_and_bounds_rejected(client, suffix):
 def test_a_sealed_guess_is_not_shown():
     from scripts.graph_workbench import Snapshot
     graph = Snapshot("worldview")
-    graph.node("1", {"ask_juniper": "Which kettle?", "ask_guess": "You'll say the blue one.", "ask_guess_because": "The shelf."}, 2)
+    graph.node("1", {"ask_juniper": "Which kettle?", "ask_guess": "You'll say the blue one.", "ask_guess_because": "The shelf.",
+                     "ask_took": "I said blue and was wrong.", "ask_took_id": "c1"}, 2)
     assert graph.nodes["1"] == {"ask_juniper": "Which kettle?"}
 
 

@@ -64,6 +64,7 @@ def reader(pool: Any) -> Callable[[str, Any], Awaitable[list[dict[str, Any]]]]:
     async def fetch(sql: str, params: Any) -> list[dict[str, Any]]:
         async with pool.connection() as conn, conn.transaction():
             await conn.execute("SET TRANSACTION READ ONLY")
+            await conn.execute("SET LOCAL timezone = 'UTC'")      # chat_history_log times have no zone and are UTC
             await conn.execute(f"SET LOCAL statement_timeout = {READ_TIMEOUT_MS}")
             return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
     return fetch

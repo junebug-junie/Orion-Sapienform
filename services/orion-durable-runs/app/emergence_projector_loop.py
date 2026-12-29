@@ -120,20 +120,18 @@ def _default_falkor_client(uri: str) -> Any:
 
 
 def _read_bus_synapse_sync(client: Any, bus_graph: str = "orion_bus_synapse") -> list[dict[str, Any]]:
+    from orion.graph.compact_reply import read_rows
+
     try:
-        res = client.execute_command(
-            "GRAPH.RO_QUERY",
+        rows = read_rows(
+            client,
             bus_graph,
-            "MATCH (a)-[r]->(b) RETURN coalesce(a.name, a.id, ''), type(r), coalesce(b.name, b.id, '') LIMIT 2500",
+            "MATCH (a)-[r]->(b) RETURN coalesce(a.name, a.id, '') AS src, type(r) AS rel, coalesce(b.name, b.id, '') AS dst LIMIT 2500",
         )
     except Exception:
         logger.debug("emergence_projector_bus_synapse_unavailable", exc_info=True)
         return []
-    rows = []
-    for item in res[1] if len(res) > 1 else []:
-        if len(item) >= 3 and item[0] and item[2]:
-            rows.append({"src": item[0], "rel": item[1], "dst": item[2]})
-    return rows
+    return [row for row in rows if row.get("src") and row.get("dst")]
 
 
 async def _fetch_all(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:

@@ -146,7 +146,10 @@ class _FakeFalkor:
     def execute_command(self, *args: object) -> list[object]:
         self.commands.append(args)
         if args and args[0] == "GRAPH.RO_QUERY":
-            return [[], [["orion-hub", "PUB", "orion:chat"]]]
+            from orion.graph.compact_reply import compact_reply
+
+            assert "--compact" in args
+            return compact_reply(["src", "rel", "dst"], [["orion-hub", "PUB", "orion:chat"]])
         return []
 
     def info(self, section: str = "memory") -> dict[str, int]:

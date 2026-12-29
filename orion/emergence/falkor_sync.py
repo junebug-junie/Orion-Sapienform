@@ -169,7 +169,7 @@ def sync_emergence_graph_to_falkor(
 
     # Ensure index on EmergenceNode(ref); ignore only already-indexed errors, propagate connection/ACL errors.
     try:
-        client.execute_command("GRAPH.QUERY", target, "CREATE INDEX FOR (n:EmergenceNode) ON (n.ref)")
+        client.execute_command("GRAPH.QUERY", target, "CREATE INDEX FOR (n:EmergenceNode) ON (n.ref)", "--compact")
     except Exception as exc:
         msg = str(exc).lower()
         if "already indexed" not in msg and "already exists" not in msg:
@@ -185,7 +185,7 @@ def sync_emergence_graph_to_falkor(
             + "n.label = row.label, n.source_table = row.source_table, "
             + "n.source_id = row.source_id, n.sync_generation = $gen"
         )
-        client.execute_command("GRAPH.QUERY", target, q)
+        client.execute_command("GRAPH.QUERY", target, q, "--compact")
         _check_memory_cap(mem_before, read_mem, max_memory_growth_bytes)
 
     # Group edges by sanitized relationship type so each UNWIND uses one static Cypher rel type.
@@ -214,7 +214,7 @@ def sync_emergence_graph_to_falkor(
                 + f"MERGE (a)-[r:{rel_safe} {{layer: row.layer, source_id: row.source_id}}]->(b) "
                 + "SET r.ts = row.ts, r.source_table = row.source_table, r.sync_generation = $gen"
             )
-            client.execute_command("GRAPH.QUERY", target, q)
+            client.execute_command("GRAPH.QUERY", target, q, "--compact")
             edges_written += len(batch)
             _check_memory_cap(mem_before, read_mem, max_memory_growth_bytes)
 
@@ -225,12 +225,14 @@ def sync_emergence_graph_to_falkor(
             target,
             format_cypher_param_header({"gen": gen})
             + "MATCH ()-[r]->() WHERE r.sync_generation IS NULL OR r.sync_generation <> $gen DELETE r",
+            "--compact",
         )
         client.execute_command(
             "GRAPH.QUERY",
             target,
             format_cypher_param_header({"gen": gen})
             + "MATCH (n:EmergenceNode) WHERE n.sync_generation IS NULL OR n.sync_generation <> $gen DETACH DELETE n",
+            "--compact",
         )
         pruned = True
 

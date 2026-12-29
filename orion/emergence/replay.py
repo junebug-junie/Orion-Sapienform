@@ -59,20 +59,20 @@ def _fetch_bus_synapse(host: str, port: int) -> list[dict[str, Any]]:
         import redis  # type: ignore[import-untyped]
     except ImportError:
         return []
+    from orion.graph.compact_reply import read_rows
+
     r = redis.Redis(host=host, port=port, decode_responses=True, socket_timeout=10)
     try:
-        res = r.execute_command(
-            "GRAPH.RO_QUERY",
+        rows = read_rows(
+            r,
             "orion_bus_synapse",
-            "MATCH (a)-[r]->(b) RETURN coalesce(a.name, a.id, ''), type(r), coalesce(b.name, b.id, '') LIMIT 2500",
+            "MATCH (a)-[r]->(b) RETURN coalesce(a.name, a.id, '') AS src, type(r) AS rel, coalesce(b.name, b.id, '') AS dst LIMIT 2500",
         )
     except Exception:
         return []
-    rows = []
-    for item in res[1] if len(res) > 1 else []:
-        if len(item) >= 3 and item[0] and item[2]:
-            rows.append({"src": item[0], "rel": item[1], "dst": item[2]})
-    return rows
+    finally:
+        r.close()
+    return [row for row in rows if row.get("src") and row.get("dst")]
 
 
 def _export_shadow_falkor(graph: EmergenceGraph, graph_name: str, host: str, port: int) -> tuple[int, int]:

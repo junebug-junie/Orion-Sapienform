@@ -4,7 +4,8 @@ Design: docs/superpowers/specs/2026-12-24-conversation-threads-design.md. The fi
 to become a training example come from section 1 of the untangler design (docs/superpowers/specs/2026-12-25-thread-
 untangler-design.md): they cannot be rebuilt once the turn is over.
 
-Patch 1 has no table and no bus channel for these. The producer is ``orion/memory/threads/`` and the reader is its replay.
+Tables: services/orion-sql-db/manual_migration_chat_threads_v1.sql, one column for each field here. The keeper in
+orion-memory-consolidation writes them through ``orion/memory/threads/store.py``.
 """
 
 from __future__ import annotations
@@ -21,8 +22,9 @@ MadeBy = Literal["keeper", "night", "orion", "code"]
 RightPlace = Literal["thread", "new", "none", "unsure"]
 MoveKind = Literal["opens", "adds", "asks", "answers", "proposes", "decides", "happens", "doubts",
                    "cut", "cut_cause", "join", "split", "stands", "settle", "reopen", "let_go", "again", "changed"]
-KeepOutcome = Literal["kept", "nothing", "failed"]
-NightOutcome = Literal["done", "partly_read", "failed"]
+KeepOutcome = Literal["kept", "nothing", "failed", "waiting"]      # waiting: refused by the GPU pool, and not a try
+NightOutcome = Literal["done", "partly_read", "failed", "not_run"]  # not_run: it had not started by the end of its hours
+OutageReason = Literal["no_receipt", "block_unread", "not_kept", "too_hot"]
 
 TALK_KINDS = ("opens", "adds", "asks", "answers", "proposes", "decides", "happens", "doubts")
 FIX_KINDS = ("cut", "cut_cause", "join", "split", "stands", "settle", "reopen", "let_go", "again", "changed")
@@ -49,9 +51,10 @@ class ThreadMoveV1(_Model):
 
     move_id: UUID
     seq: Optional[int] = None                 # the order it was saved in. The table gives it; the replay counts
-    thread_id: Optional[UUID] = None          # empty only for "this belongs to no thread"
+    thread_id: Optional[UUID] = None          # empty only on Orion's "I looked, and this belongs to no thread"
     kind: MoveKind
-    turn_id: Optional[str] = None             # on a fix: the message named as the evidence
+    # On cut, join, split and stands: the message named as the evidence. On place, and on the copy that a cut makes: where the words are from
+    turn_id: Optional[str] = None
     side: Optional[Side] = None
     quote: Optional[str] = None
     owed_by: Optional[OwedBy] = None
@@ -63,20 +66,22 @@ class ThreadMoveV1(_Model):
     source_ref: Optional[str] = None
     because: Optional[str] = None
     made_by: MadeBy
-    by_model: Optional[str] = None            # the model that answered, not the one that was asked for
+    by_model: Optional[str] = None            # the model that answered, not the one asked for. Empty on Orion's rows: read it by made_in_turn
     made_in_turn: Optional[str] = None
     fix_id: Optional[UUID] = None             # one for each fix command, on every row it writes
     right_place: Optional[RightPlace] = None  # on a cut: where that part does belong
-    prompted_by: Optional[UUID] = None        # the doubt that led to this fix. Empty: Orion noticed alone
-    read_turns: Optional[list[str]] = None    # the messages the dig had shown Orion before the fix
-    said_at: datetime
+    # The doubt that led to this fix. Empty: not known at the time. Her doubt in the same exchange is saved after the fix, so look for a
+    # doubts move on made_in_turn's message before calling it "Orion noticed alone"
+    prompted_by: Optional[UUID] = None
+    read_turns: Optional[list[str]] = None    # the messages the dig had shown Orion before the fix. []: none. None: the list could not be read
+    said_at: datetime                         # of a fix: when it was made. Of its copies: when the words were said
     created_at: datetime
 
     @model_validator(mode="after")
     def _shape(self) -> "ThreadMoveV1":
         k = self.kind
-        if self.thread_id is None and self.right_place != "none":
-            raise ValueError("only a part that belongs to no thread may have no thread")
+        if self.thread_id is None and not (self.made_by == "orion" and k == "stands" and self.right_place == "none"):
+            raise ValueError("only Orion saying that a part belongs to no thread may have no thread")
         if self.turn_id is None and self.source_ref is None and k not in NEEDS_NO_MESSAGE:
             raise ValueError(f"{k} names no message and no record")
         if (self.owed_by is not None) != (k in ("asks", "proposes")):
@@ -94,14 +99,39 @@ class ThreadMoveV1(_Model):
             raise ValueError("cut_cause names both moves")
         if k in ("join", "split") and self.other_thread is None:
             raise ValueError(f"{k} names the other thread")
-        if self.right_place is not None and k != "cut":
-            raise ValueError("only a cut says where the part belongs")
+        if self.right_place is not None and not (k == "cut" or (k == "split" and self.right_place == "new")
+                                                 or (k == "stands" and self.right_place == "none" and self.thread_id is None)):
+            raise ValueError("only a cut or a split says where the part belongs")
         if k == "cut" and self.right_place is None:
             raise ValueError("a cut says where the part belongs. unsure is allowed")
-        if k == "cut" and (self.right_place == "thread") != (self.other_thread is not None):
-            raise ValueError("a cut names the other thread when, and only when, the part belongs to one")
-        if k in FIX_KINDS and self.made_by == "orion" and self.fix_id is None:
+        if self.right_place == "thread" and self.other_thread is None or k == "cut" and self.right_place in ("none", "unsure") and self.other_thread is not None:
+            raise ValueError("a cut names the other thread when the part belongs to one")
+        if self.made_by == "orion" and self.fix_id is None:
             raise ValueError("a fix carries the id of its command")
+        if self.made_by == "orion" and not (self.made_in_turn and (self.because or "").strip()):
+            raise ValueError("a fix carries the turn it was made in and Orion's reason")
+        if self.made_by != "orion" and self.fix_id is not None:
+            raise ValueError("only Orion makes a fix")
+        return self
+
+
+class ThreadFixV1(_Model):
+    """One ``recollect fix`` command, as the dig publishes it. All of it is saved, or none."""
+
+    fix_id: UUID
+    new_thread: Optional[ChatThreadV1] = None
+    moves: list[ThreadMoveV1] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_command(self) -> "ThreadFixV1":
+        if any(m.fix_id != self.fix_id or m.made_by != "orion" for m in self.moves):
+            raise ValueError("every row of a fix is Orion's and carries its id")
+        if len({m.made_in_turn for m in self.moves}) != 1:
+            raise ValueError("a fix is made in one turn")
+        if len({m.move_id for m in self.moves}) != len(self.moves):
+            raise ValueError("two rows of a fix are the same row")
+        if self.new_thread is not None and not any(self.new_thread.thread_id in (m.thread_id, m.other_thread) for m in self.moves):
+            raise ValueError("the new thread is used by none of the moves")
         return self
 
 
@@ -156,6 +186,8 @@ class FoundThreadV1(_Model):
 class KeeperShownV1(_Model):
     """What the keeper was looking at, by id. With the moves up to ``seen_through_seq`` the prompt can be built again."""
 
+    now: Optional[datetime] = None                                 # the clock its "2 hours ago" was counted from
+    tellings: dict[UUID, int] = Field(default_factory=dict)        # which telling of a thread the search read
     recent_turns: list[str] = Field(default_factory=list)
     open_threads: list[UUID] = Field(default_factory=list)
     older_threads: list[FoundThreadV1] = Field(default_factory=list)
@@ -175,23 +207,37 @@ class DroppedV1(_Model):
 
 
 class ThreadKeepV1(_Model):
-    """One row for every turn looked at, so "nothing to say" is not the same as "did not run".
+    """One row for every turn looked at and read of it, so "nothing to say" is not the same as "did not run".
     ``raw_answer`` and ``dropped`` hold chat words: private, like the chat."""
 
     turn_id: str = Field(min_length=1)
+    read_no: int = Field(default=1, ge=1, le=2)      # 2: Orion's reply was saved after the first read
     outcome: KeepOutcome
-    attempts: int = Field(ge=1)
-    shown: KeeperShownV1
-    input_sha256: str
-    juniper_sha256: str
-    orion_sha256: str
+    attempts: int = Field(ge=0)                      # real tries. A call the pool refused is not one
+    refused: int = Field(default=0, ge=0)            # calls the pool refused
+    last_refusal: Optional[str] = None
+    asked_at: Optional[datetime] = None              # the last time it was asked or refused
+    shown: Optional[KeeperShownV1] = None
+    input_sha256: Optional[str] = None
+    juniper_sha256: Optional[str] = None             # of the half that was read. A half with no text has none
+    orion_sha256: Optional[str] = None
     raw_answer: Optional[str] = None
     dropped: list[DroppedV1] = Field(default_factory=list)
     left_out: LeftOutV1 = Field(default_factory=LeftOutV1)
-    model: Optional[str] = None
-    prompt_version: str
-    latency_ms: int = Field(ge=0)
-    finished_at: datetime
+    model: Optional[str] = None                      # the one that answered, never the one asked for
+    prompt_version: Optional[str] = None
+    latency_ms: int = Field(default=0, ge=0)
+    finished_at: Optional[datetime] = None
+
+    @model_validator(mode="after")
+    def _finished_or_waiting(self) -> "ThreadKeepV1":
+        if (self.outcome == "waiting") != (self.finished_at is None):
+            raise ValueError("a row is finished unless it is waiting")
+        if self.outcome != "waiting" and not (self.attempts and self.shown and self.input_sha256 and self.prompt_version):
+            raise ValueError("a finished row says what was asked, and how often")
+        if self.outcome == "waiting" and not self.refused:
+            raise ValueError("only a refused turn waits")
+        return self
 
 
 class CheckedMoveV1(_Model):
@@ -217,11 +263,33 @@ class ThreadNightV1(_Model):
     waiting: int = 0          # over the limit of the night, for the next one
     untold: int = 0           # asked for and refused, or not read. They wait too
     checked: list[CheckedMoveV1] = Field(default_factory=list)
-    refused: list[DroppedV1] = Field(default_factory=list)
+    refused: list[DroppedV1] = Field(default_factory=list)      # chat words, private like the chat. On not_run: why
     model: Optional[str] = None
     prompt_version: str
     latency_ms: int = Field(ge=0)
     finished_at: datetime
+
+
+class ThreadOutageV1(_Model):
+    """One time that threads stopped working. Counts and times, never words from a chat. One is open at a time."""
+
+    outage_id: UUID
+    reason: OutageReason
+    started_at: datetime
+    detail: dict[str, Any] = Field(default_factory=dict)
+    notified_at: Optional[datetime] = None
+    notice_id: Optional[str] = None
+    notify_tries: int = Field(default=0, ge=0)
+    closed_at: Optional[datetime] = None
+    recovery_notified_at: Optional[datetime] = None
+
+    @model_validator(mode="after")
+    def _in_order(self) -> "ThreadOutageV1":
+        if self.closed_at is not None and self.closed_at < self.started_at:
+            raise ValueError("an outage closes after it starts")
+        if self.recovery_notified_at is not None and (self.closed_at is None or self.notified_at is None):
+            raise ValueError("'works again' is said only after the outage was told and has closed")
+        return self
 
 
 __all__ = [name for name in dir() if name.endswith("V1")] + ["FIX_KINDS", "TALK_KINDS", "MAX_STORY_SENTENCES", "MAX_GIST_SENTENCES"]

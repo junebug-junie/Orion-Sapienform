@@ -90,7 +90,7 @@ class CachedStaleV1(BaseModel):
 
 
 class CachedUnwornNameV1(BaseModel):
-    """An organ name Orion gave that no organ wears now, and the live organs most of its parts are in."""
+    """An organ name Orion gave that no organ wears now, and the live organs that hold parts of it, at most three."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -98,6 +98,7 @@ class CachedUnwornNameV1(BaseModel):
     name: str
     written_at: str
     parts_now_in: list[str] = Field(default_factory=list)
+    blind: str = ""  # sources not read this time: a part they would show is missing here, not gone
 
 
 class CachedWordsV1(BaseModel):

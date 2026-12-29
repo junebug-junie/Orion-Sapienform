@@ -93,6 +93,8 @@ class BodyLensCacheTicker:
         if cache is None:
             # When an unreadable/skewed prior file was left untouched on disk, still honor unread backoff.
             pub = last_publish(cache_path.parent)
+            if pub and not self._include_words() and pub.get("words_status") != "off":
+                return True  # the switch is off and the log does not say so yet: a writer that follows it would not know
             if pub and pub.get("status") != "ok" and self._in_unread_backoff(pub.get("written_at")):
                 return False
             return True

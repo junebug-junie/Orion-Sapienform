@@ -224,7 +224,9 @@ def read_words(
     organ_names = {o.organ_id: o.name for o in named_atlas.organs if len(o.members) > 1 and o.name}
     since = named_since(atlas, name_recs) if name_recs else {}
     written_at = {oid: since[oid] for oid in organ_names if oid in since}
-    unworn_names = [CachedUnwornNameV1(organ_id=rec.organ_id, name=rec.name, written_at=rec.named_at, parts_now_in=now_in)
+    blind = _blind_evidence(atlas)
+    unworn_names = [CachedUnwornNameV1(organ_id=rec.organ_id, name=rec.name, written_at=rec.named_at,
+                                       parts_now_in=now_in, blind=blind[:200])
                     for rec, now_in in unworn(atlas, name_recs)]
     organ_named_by = {o.organ_id: o.named_by for o in named_atlas.organs if len(o.members) > 1 and o.name and o.named_by}
 
@@ -273,8 +275,7 @@ def read_words(
     cap_sentences: dict[str, str] = {}
     cap_status: dict[str, Literal["written", "stale", "not written", "gap", "cannot be checked"]] = {}
     stale: list[CachedStaleV1] = []
-    unchecked: list[CachedStaleV1] = []
-    blind = _blind_evidence(atlas)  # a line that holds on a blind read still holds: its evidence was seen
+    unchecked: list[CachedStaleV1] = []  # only failed lines: one that holds on a blind read has its evidence
     cap_at = {w.cap_id: w.at for w in written_caps}  # the last line per cap_id reads, as in attach_ledgers
     for cv in full_reading.capacities:
         cap_status[cv.cap_id] = cv.status
@@ -419,7 +420,7 @@ def _append_publish_log(
         "history_status": cache.history_status,
         "history_detail": cache.history_detail,
         "words_status": words_status or (cache.words.ledgers_status if cache.words else "off"),
-        "words_line": words_line(cache.words),
+        "words_line": "unknown: the file on disk was left as it is" if kept_existing else words_line(cache.words),
         "words_detail": words_detail,
         "bytes": byte_count,
         "writer_models": cache.writer_models,
@@ -565,7 +566,8 @@ def write_cache(
         resolved_self = Path(env_self) if env_self else Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
 
     words_detail = ""
-    if include_words is None:
+    follows = include_words is None
+    if follows:
         include_words, words_detail = _words_were_on(target)
         if words_detail:
             log.warning("body_lens_words_setting detail=%s", words_detail)
@@ -601,6 +603,10 @@ def write_cache(
         history_detail=history.detail,
     )
     with _cache_lock(target):
+        if follows and cache.words is not None and not _words_were_on(target)[0]:
+            # The ticker took the words down while this atlas was being read: its switch wins.
+            cache = cache.model_copy(update={
+                "words": None, "capacities": strip_capacities(capacities or read_capacities(clean_atlas))})
         _publish(target, cache, writer, words_detail=words_detail)
     return cache
 

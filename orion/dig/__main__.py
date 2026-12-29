@@ -852,7 +852,7 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
             f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']})" for s in lens.unchecked[:6]))
     if lens.unworn_names:
         lines.append(f"names no organ wears now ({len(lens.unworn_names)}): " + ", ".join(
-            f"\"{u['name']}\" written {u['written_at'][:10]} -> {', '.join(u['parts_now_in']) or 'its parts are in no organ'}"
+            f"\"{u['name']}\" written {u['written_at'][:10]} -> {', '.join(u['parts_now_in']) or 'its parts are in no organ' + (' (' + u['blind'] + ')' if u['blind'] else '')}"
             for u in lens.unworn_names[:4]))
     if lens.reader_change:
         lines.append("READER CHANGED: " + ", ".join(f"{u.source} ({u.detail})" for u in lens.reader_change[:6]))

@@ -600,3 +600,41 @@ def test_the_publish_log_says_what_words_went_up_without_quoting_them(tmp_path: 
     assert line == ("1 organ names (0 more that no organ wears now); 1 capacity sentences; 0 portrait lines; "
                     "STALE: cap:s1; cannot be checked: none")
     assert "turn spine" not in (target.parent / "publishes.jsonl").read_text()
+
+
+# --- the code review of ffcfcd3157 ----------------------------------------------------------------
+
+def test_a_file_left_as_it_is_is_never_logged_as_no_words(tmp_path: Path):
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, self_dir=_word_ledgers(tmp_path), now_root=tmp_path, include_words=True)
+    target.write_text("{")
+    C.write_unread_receipt("timeout", target, include_words=True)
+    assert C.last_publish(target.parent)["words_line"].startswith("unknown")
+
+
+def test_words_taken_down_while_another_writer_was_reading_stay_down(tmp_path: Path, monkeypatch):
+    self_dir = _word_ledgers(tmp_path)
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, include_words=True)
+    real = C.read_words
+
+    def slow(*a, **k):
+        got = real(*a, **k)
+        C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, include_words=False)  # the ticker
+        return got
+
+    monkeypatch.setattr(C, "read_words", slow)
+    assert C.write_cache(_atlas(), target, self_dir=self_dir, now_root=tmp_path, writer="dig").words is None
+    assert "turn spine" not in target.read_text()
+
+
+def test_a_name_whose_parts_are_missing_says_when_the_read_was_blind(tmp_path: Path):
+    self_dir = _word_ledgers(tmp_path)
+    with (self_dir / "organ_names.jsonl").open("a") as fh:
+        fh.write(json.dumps({"organ_id": "organ:9999999999", "name": "old loop", "because": "x", "cites": ["q"],
+                             "members": ["part:q", "part:x"], "named_at": "2026-12-01T00:00:00+00:00",
+                             "dig": "d"}) + "\n")
+    blind, _ = C.read_words(_sources(_atlas(), postgres="unread"), self_dir, now_root=tmp_path)
+    seen, _ = C.read_words(_sources(_atlas(), postgres="read"), self_dir, now_root=tmp_path)
+    assert blind.unworn_names[0].parts_now_in == [] and "live:postgres" in blind.unworn_names[0].blind
+    assert seen.unworn_names[0].blind == ""

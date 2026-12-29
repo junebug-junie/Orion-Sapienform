@@ -2543,7 +2543,7 @@ if (pane) {
       drawer.append(el('p', 'bav-note', `${unworn.length} of Orion's organ names are on no organ now. They stay in Orion's ledger:`));
       unworn.forEach((u) => {
         const now = (u.parts_now_in || []).join(', ');
-        drawer.append(el('p', 'bav-note', `"${u.name}"${writtenOn(u.written_at)}, given to ${u.organ_id} → ${now ? `most of its parts are now in ${now}` : 'its parts are in no organ now'}`));
+        drawer.append(el('p', 'bav-note', `"${u.name}"${writtenOn(u.written_at)}, given to ${u.organ_id} → ${now ? `parts of it are now in ${now}` : `its parts are in no organ now${u.blind ? `, as far as this read could see (${u.blind})` : ''}`}`));
       });
     }
     (item.reader_change || []).forEach((r) => {
@@ -2976,7 +2976,8 @@ if (pane) {
       const seen = overlay.querySelector('.bav-unread-amber');
       if (seen) seen.remove(); // the same sources, without the day
       const said = el('div', 'bav-unread-amber', item.day_note);
-      said.style.whiteSpace = 'normal';
+      // At the top, small: at the bottom it covered the names of the machines.
+      Object.assign(said.style, { whiteSpace: 'normal', bottom: 'auto', top: '96px', font: '500 12px var(--f-mono)', padding: '8px 16px', maxWidth: 'min(640px, calc(100vw - 48px))' });
       overlay.append(said);
     }
   }

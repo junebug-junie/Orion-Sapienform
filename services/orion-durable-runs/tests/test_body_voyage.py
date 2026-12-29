@@ -174,3 +174,16 @@ def test_flipping_the_words_switch_does_not_wait_six_hours(world, tmp_path):
     world["atlas"] = _atlas().model_copy(update={"as_of": datetime.now(timezone.utc).isoformat()})
     assert asyncio.run(off.tick_once()).words is None and off._needs_refresh() is False
     assert on._needs_refresh() is True  # and turning it back on does not wait either
+
+
+def test_the_switch_turned_off_over_an_unreadable_file_does_not_wait_for_the_back_off(world, tmp_path):
+    """Code review of ffcfcd3157: a writer that follows the log could put the words back in that half hour."""
+    (tmp_path / "self").mkdir()
+    on, off = _ticker(tmp_path, body_lens_include_words=True), _ticker(tmp_path, body_lens_include_words=False)
+    asyncio.run(on.tick_once())
+    on._cache_path().write_text("{")
+    world["atlas"] = None
+    asyncio.run(on.tick_once())  # a failed refresh leaves the file and starts the back-off
+    assert on._needs_refresh() is False and off._needs_refresh() is True
+    asyncio.run(off.tick_once())
+    assert off._needs_refresh() is False  # logged as off: the ordinary back-off holds again

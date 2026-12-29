@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 import app.walkway_forecast as wf
 from app.daily_retry_gate import DailyAttemptGate, DailyAttemptResult
 from app.walkway_forecast import (
+    GRADE_SEED_MAX_CALIBRATION,
+    GRADE_SEED_MAX_CHARS,
     VERDICT_BY_STATUS,
     build_forecast_seed,
     build_grade_seed,
@@ -120,6 +122,96 @@ def test_grade_uses_verdicts_and_separates_pending() -> None:
 
 def test_grade_with_no_rows_is_none() -> None:
     assert build_grade_seed([], [], day=FRI, tz=TZ) is None
+
+
+def _busy_day_rows(n: int) -> list[dict]:
+    """A day where the street kept making expectations: n rows, mixed verdicts."""
+    statuses = ("met", "missed", "unscorable")
+    return [
+        _exp(f"vehicle:{i}", f"vehicle #{i:06d}", 360 + (7 * i) % 1200, status=statuses[i % 3])
+        for i in range(n)
+    ]
+
+
+def _calibration(n: int) -> list[dict]:
+    return [
+        {"subject_key": f"vehicle:{i}", "subject_label": f"vehicle #{i:06d}",
+         "met": n - i, "missed": 0, "unscorable": 0}
+        for i in range(n)
+    ]
+
+
+def test_an_ordinary_grade_seed_is_not_trimmed() -> None:
+    rows = [
+        _exp("individual:d1", "the black dog", 460, status="met"),
+        _exp("label:vehicle", "the mail truck", 850, status="missed"),
+    ]
+    seed = build_grade_seed(rows, _calibration(3), day=FRI, tz=TZ)
+    assert "seed_trimmed" not in seed
+    assert seed["graded_rows"] == 2
+    assert seed["graded"][0]["expectation_id"] == "e-individual:d1-460"
+
+
+def test_a_busy_day_grade_seed_fits_the_room_the_compose_has() -> None:
+    """A busy street used to grow the grade seed without limit, and the compose
+    prompt (which renders that seed twice) then exceeded the context of the lane
+    journal.compose is seated on: the compose returned nothing and no entry was
+    written. The seed has to stay inside its budget however many rows the day made."""
+    seed = build_grade_seed(_busy_day_rows(300), _calibration(136), day=FRI, tz=TZ)
+    assert len(json.dumps(seed, sort_keys=True, default=str)) <= GRADE_SEED_MAX_CHARS
+    assert seed["graded_rows"] == 300
+    assert seed["seed_trimmed"]
+    assert len(seed["graded"]) < 300
+    # still readable as JSON, because the guard re-reads the serialised seed.
+    assert json.loads(json.dumps(seed, sort_keys=True, default=str))["kind"] == "walkway_grade"
+
+
+def test_a_trimmed_grade_seed_still_says_what_the_whole_day_held() -> None:
+    """Trimming is allowed to shorten the detail, not to make the day look quiet."""
+    seed = build_grade_seed(_busy_day_rows(300), _calibration(136), day=FRI, tz=TZ)
+    text = "\n".join(seed["lines"])
+    assert seed["graded_rows"] == 300 and seed["not_scored_yet_rows"] == 0
+    # 300 rows split over three verdicts is 100 names each; 20 are named, the rest counted.
+    assert "(+80 more)" in text
+    assert seed["calibration_subjects_kept"] == GRADE_SEED_MAX_CALIBRATION
+    # the best-evidenced subjects are kept, not whichever rows were read first.
+    assert seed["calibration_last_14_days"][0]["confirmed"] == 136
+    assert len(seed["calibration_last_14_days"]) == GRADE_SEED_MAX_CALIBRATION
+
+
+def test_a_trimmed_grade_seed_counts_the_rows_it_actually_kept() -> None:
+    """The draft guard admits every number the seed holds, so a kept-rows figure
+    has to be a count of what is there and not the cap: on a day of 5 graded rows
+    the seed must not carry a 40 that the entry could repeat."""
+    seed = build_grade_seed(_busy_day_rows(5), _calibration(500), day=FRI, tz=TZ)
+    assert seed["seed_trimmed"] == "row_ids_dropped_rows_capped_names_counted"
+    assert seed["graded_rows_kept"] == len(seed["graded"]) == 5
+    assert seed["not_scored_yet_rows_kept"] == len(seed["not_scored_yet"]) == 0
+
+
+def test_long_subject_labels_cannot_outgrow_the_grade_seed_budget() -> None:
+    """Subject labels are free text of no fixed length and the line summary is
+    built out of them, so the last tier fits the prose too: the budget cannot be
+    beaten by a day that names things at length."""
+    rows = [
+        _exp(f"s:{i}", "the " + "thing " * 300 + str(i), 360 + i,
+             status=("met", "missed", "unscorable")[i % 3])
+        for i in range(600)
+    ]
+    seed = build_grade_seed(rows, _calibration(500), day=FRI, tz=TZ)
+    assert seed["seed_trimmed"] == "per_row_detail_dropped_prose_fitted"
+    assert len(json.dumps(seed, sort_keys=True, default=str)) <= GRADE_SEED_MAX_CHARS
+    assert seed["graded_rows"] == 600
+    assert seed["graded_rows_kept"] == 0
+
+
+def test_the_kept_rows_do_not_shift_between_retries() -> None:
+    """The act retries the same night several times; rows sharing a window must
+    not land in a different handful each pass."""
+    rows = _busy_day_rows(300)
+    forward = build_grade_seed(rows, _calibration(136), day=FRI, tz=TZ)
+    reversed_rows = build_grade_seed(list(reversed(rows)), _calibration(136), day=FRI, tz=TZ)
+    assert forward["graded"] == reversed_rows["graded"]
 
 
 def test_trigger_kinds_are_registered_digest_and_not_emailed() -> None:

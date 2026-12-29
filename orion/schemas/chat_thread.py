@@ -22,7 +22,8 @@ MadeBy = Literal["keeper", "night", "orion", "code"]
 RightPlace = Literal["thread", "new", "none", "unsure"]
 MoveKind = Literal["opens", "adds", "asks", "answers", "proposes", "decides", "happens", "doubts",
                    "cut", "cut_cause", "join", "split", "stands", "settle", "reopen", "let_go", "again", "changed"]
-KeepOutcome = Literal["kept", "nothing", "failed", "waiting"]      # waiting: refused by the GPU pool, and not a try
+# waiting: refused by the GPU pool, and not a try. missed: 72 hours went by and nobody ever read it
+KeepOutcome = Literal["kept", "nothing", "failed", "waiting", "missed"]
 NightOutcome = Literal["done", "partly_read", "failed", "not_run"]  # not_run: it had not started by the end of its hours
 OutageReason = Literal["no_receipt", "block_unread", "not_kept", "too_hot"]
 
@@ -235,7 +236,7 @@ class ThreadKeepV1(_Model):
     def _finished_or_waiting(self) -> "ThreadKeepV1":
         if (self.outcome == "waiting") != (self.finished_at is None):
             raise ValueError("a row is finished unless it is waiting")
-        if self.outcome != "waiting" and not (self.attempts and self.shown and self.input_sha256 and self.prompt_version):
+        if self.outcome not in ("waiting", "missed") and not (self.attempts and self.shown and self.input_sha256 and self.prompt_version):
             raise ValueError("a finished row says what was asked, and how often")
         if self.outcome == "waiting" and not self.refused:
             raise ValueError("only a refused turn waits")

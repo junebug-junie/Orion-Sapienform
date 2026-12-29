@@ -694,3 +694,16 @@ def test_a_name_at_the_cut_is_still_found(world):
     ordered(world)
     world.run, world.traces = completed("BLOCKED: " + "x" * (lc.REASON_CAP - 4) + " Zebulon has the key"), [trace()]
     assert "Zeb" not in go(world.intentions().deliver(deliver_req())).detail
+
+
+def test_chore_and_letter_chore_events_stamp_canonical_subject_refs():
+    captured = []
+    assert chore_events.write_chore_event(
+        issue=42, verdict="taken", day=DAY, occurred_at=NOW, writer=lambda b: captured.append(b) or True
+    )
+    assert captured[-1]["subject_ref"] == "chore:42"
+    assert chore_events.write_letter_chore_event(
+        day=DAY, verdict="taken", occurred_at=NOW, facts={}, writer=lambda b: captured.append(b) or True,
+        hashes_loader=lambda: set(),
+    )
+    assert captured[-1]["subject_ref"] == f"letter_chore:{DAY}"

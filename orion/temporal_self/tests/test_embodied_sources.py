@@ -86,7 +86,7 @@ def test_body_events_only_now_worthy_kinds_emit():
 
 
 def test_registrations_context_day_and_available_at():
-    assert {"embodied_action", "embodied_body_event"} <= CONTEXT_KINDS
+    assert "embodied_body_event" in CONTEXT_KINDS and "embodied_action" not in CONTEXT_KINDS
     assert "embodied_body_event" in _DAY_CONTEXT_KINDS and "embodied_action" not in _DAY_CONTEXT_KINDS
     assert {"embodied_action", "embodied_body_event"} <= AVAILABLE_AT_KINDS
     assert not ({"embodied_action", "embodied_body_event"} & S.EXPERIENCE_ONLY_KINDS)

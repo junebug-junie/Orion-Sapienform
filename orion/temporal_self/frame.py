@@ -24,11 +24,13 @@ from orion.schemas.temporal_self import (
     TemporalSelfStateV1,
 )
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX
-from orion.temporal_self.arcs import DAY_LIST_CAP, ReducerConfig, tick_gap_sec
+from orion.temporal_self.arcs import DAY_LIST_CAP, ReducerConfig, _DAY_CONTEXT_KINDS, tick_gap_sec
 from orion.temporal_self.day import day_phase_for, day_window
 
 ACTIVE_KINDS = ("attention", "conversation")
-PREVIOUS_KINDS = ("attention", "conversation", "curiosity", "sleep", "imagery")
+# Only "roam" joins PREVIOUS_KINDS: review, pursuit, carry, and wonder stay out so stance cue cites
+# via POST /temporal-self/arcs/use do not shift output_used grades.
+PREVIOUS_KINDS = ("attention", "conversation", "curiosity", "sleep", "imagery", "roam")
 
 
 def summarize(arc: TemporalSelfArcV1) -> ArcSummaryV1:
@@ -64,7 +66,9 @@ def build_frame(state: TemporalSelfStateV1, now: datetime, cfg: ReducerConfig = 
     # push Orion's own arcs (sleep, conversation, strain, company) out of a busy day's frame.
     # Faculty arcs (self-monitor patch 2) are days-long facts about Orion's track record, read by the
     # Day letter from the closed day's full arc list: in the frame they also only fill leftover slots.
-    ranked = sorted(arcs, key=lambda a: (a.kind in ("reverie", "street", "faculty"), -a.began_at.timestamp(),
+    # Review arcs (up to ~51 PRs/day on peak review days) also fill leftover slots so evening review bursts
+    # never evict morning conversation or sleep arcs from ARCS_IN_FRAME_CAP.
+    ranked = sorted(arcs, key=lambda a: (a.kind in ("reverie", "street", "faculty", "review"), -a.began_at.timestamp(),
                                          a.arc_id))[:ARCS_IN_FRAME_CAP]
 
     def _latest(kind: str):
@@ -79,8 +83,11 @@ def build_frame(state: TemporalSelfStateV1, now: datetime, cfg: ReducerConfig = 
     # Orion's own, so the stance cue can still say Orion played (it reads arcs_today; a closed play
     # arc has no active_by_kind entry to fall back on), and today's latest sitting of a person, pinned
     # apart so neither pushes the other out. Street: today's latest outside event, so recent arcs can
-    # still name it.
-    pins = [a for a in (_latest_play(False), _latest_play(True), _latest("street")) if a is not None]
+    # still name it. Roam and open pursuits (max 5): pinned so Orion's body roams and live pursuits stay visible.
+    open_pursuits = sorted((a for a in arcs if a.kind == "pursuit" and a.status != "closed"),
+                           key=lambda a: (a.last_seen_at, a.arc_id), reverse=True)[:5]
+    pins = [a for a in (_latest_play(False), _latest_play(True), _latest("street"), _latest("roam"), *open_pursuits)
+            if a is not None]
     if any(a not in ranked for a in pins):
         rest = [a for a in ranked if a not in pins]
         ranked = rest[: ARCS_IN_FRAME_CAP - len(pins)] + pins
@@ -112,7 +119,7 @@ def build_frame(state: TemporalSelfStateV1, now: datetime, cfg: ReducerConfig = 
     unbound = set(state.day_context_event_ids)
     unbound.update(
         i.event_id for i in state.context_buffer
-        if i.source_kind in ("metacog_observation", "memory_episode", "chat_turn") and not i.bound_arc_ids
+        if i.source_kind in _DAY_CONTEXT_KINDS and not i.bound_arc_ids
         and i.at <= now
     )
     unbound_sorted = sorted(unbound)

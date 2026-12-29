@@ -78,7 +78,8 @@ def test_the_now_accepts_the_new_kind():
 def test_registered_on_the_curiosity_organ_and_read_by_the_chronicle():
     organs = load_organs()
     assert organs.organ_of["replica_thought"] == "curiosity"
-    assert "replica_thought" in S.EXPERIENCE_ONLY_KINDS and "grammar_acts" in S.EXPERIENCE_ONLY_TABLES
+    # replica_thought stays experience-only; grammar_acts is now shared with intention_close (carry arc).
+    assert "replica_thought" in S.EXPERIENCE_ONLY_KINDS and "grammar_acts" not in S.EXPERIENCE_ONLY_TABLES
     reader = (REPO / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
     q = reader.split('SourceQuery("replica_thought"')[1].split("SourceQuery(")[0]
     assert "actor IN ('curiosity.replica', 'curiosity.replica.answer')" in q

@@ -21,7 +21,7 @@ This closes out the Mind-surface integration framework and missing chronology ar
 
 - Orion's closed-day chronology block (`orion/temporal_self/day_block.py`) now keeps its core sections on busy days instead of dropping up to 25 lines and leaving half the block empty.
 - `Strained:`, `Body limits binding:`, `Conversation threads:`, and `Track record:` each show at most 2 representative items (`still active at midnight` first, then severity / longest duration / returns, with distinct binding constraints preferred) plus `; and N more [day:<id>]`, matching `Play` and the new work summary lines.
-- Priority-first packing keeps smaller lines within the same priority tier when one line does not fit, never lets strictly lower-priority lines jump over an unkept higher-priority summary line, packs list headings atomically with their first bullet, and keeps Curiosity's `- and N more` strictly after all 10 curiosity bullets.
+- When the block is full, a line that does not fit is skipped on its own. It no longer takes every lower-priority line with it. Lists stop from the bottom, and a stopped list (curiosity runs, stuck gauges) always says how many are missing. The last line names what was cut, for example `(16 lines cut to fit: curiosity, images, PR reviews; some attention)`.
 - `config/integration/organs.yaml` removes proven `review` and `carry` from `chronology.unproven_arcs` (keeping only `roam` until `2027-01-31` while the car's motor link is absent), so live `chronology_liveness` reports 16 live arc kinds, 0 arrived arcs, and 0 problems.
 - `docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md` updates its status header from `PROPOSAL` to `IMPLEMENTED` with the exact delivered PRs and tracked hand-offs.
 
@@ -43,8 +43,10 @@ This closes out the Mind-surface integration framework and missing chronology ar
 
 2. **`orion/temporal_self/day_block.py` & `orion/temporal_self/tests/test_day_block.py`**
    - Bounded `Strained:` (`MAX_STRAIN_ITEMS = 2`), `Body limits binding:` (`MAX_BINDING_ITEMS = 2`, distinct constraints first), `Conversation threads:` (`MAX_THREAD_ITEMS = 2`, `orphans` always retained), and `Track record:` (`MAX_FACULTY_ITEMS = 2`, ranked by midnight-open, `broken > unreliable > miscalibrated` severity, and duration), each rendered chronologically with `; and N more [day:<id>]`.
-   - Replaced blind pop-from-end eviction with priority-first packing that preserves strict priority tiers (no cross-tier inversion), packs list headings (`Attention, most time first:`, `Curiosity runs (N):`) atomically with their first bullet, preserves ordered-list continuity, and places Curiosity's `- and N more` at priority `4 + MAX_CURIOSITY_LINES` inside the `curiosity` group.
-   - Added 7 targeted regression tests in `orion/temporal_self/tests/test_day_block.py` covering the heavy-day cliff, single-constraint binding fallback, same-priority packing, Curiosity `- and N more` continuity, atomic Attention headings, Track record severity ranking, and thread orphans + `source_stale` bindings.
+   - Replaced blind pop-from-end eviction with priority-first packing: each line is tried in (priority, order) against the finished text, lists keep a top prefix with no holes, headings come with their first bullet, and count lines are written from what was really shown.
+   - Failure severity uses `faculty_status_of()` and the existing worst-first order `orion.self_monitor.cue.NOTABLE`; no second copy.
+   - A cut never ends inside a reference.
+   - Regression tests in `orion/temporal_self/tests/test_day_block.py` cover the heavy-day cliff, one oversized line, stopped lists and their counts, a sweep of caps from 40 to 2,400 (references whole, missing sections named), and that every faculty status has a severity.
 
 3. **`docs/superpowers/specs/2026-12-27-mind-surface-integration-and-chronology-arcs-design.md`**
    - Updated the `Status:` header from `PROPOSAL` to `IMPLEMENTED (2026-12-29)` citing PR #6003, PR #6007, PR #6015, this close-out PR, and the tracked hand-offs (`roam`, `wonder_sitting`, `feeling_transition`, Body Atlas `postgres_table_writers.yaml`).
@@ -56,16 +58,43 @@ This closes out the Mind-surface integration framework and missing chronology ar
 - `(cd services/orion-durable-runs && pytest -q tests/test_orion_day_arc_citations.py)`: `15 passed`.
 - `python scripts/check_integration_seam.py --require-base`: `OK (26 organs; 63 families, 25 workflows, 8 intention adapters, 62 source kinds covered; ...)`.
 - `python scripts/check_substrate_ladder_liveness.py --skip-docker --skip-migrations --json`: `chronology_liveness: red=false, live_arcs=16, live_folded=11, problems=[], waiting_arcs=[roam until 2027-01-31], arrived_arcs=[]`.
-- Live 7-day read-only Postgres replay (`temporal_self_day`, `2026-12-22` through `2026-12-28`):
-  - `2026-12-22`: `2,302/2,400` (4 summary sections dropped) -> `2,394/2,400` (all 7 summary sections kept).
-  - `2026-12-23`: `2,352/2,400` (Track record dropped) -> `2,379/2,400` (all 6 summary sections kept).
-  - `2026-12-24`: `1,027/2,400` (22 lines dropped, cliff) -> `2,326/2,400` (all 7 summary sections kept).
-  - `2026-12-25`: `1,203/2,400` (19 lines dropped, cliff) -> `2,366/2,400` (all 7 summary sections kept).
-  - `2026-12-26`: `2,395/2,400` (Play & Track record dropped) -> `2,388/2,400` (all 8 summary sections kept).
-  - `2026-12-27`: `2,374/2,400` (Threads, Play, Track record dropped) -> `2,360/2,400` (all 8 summary sections kept).
-  - `2026-12-28`: `1,319/2,400` (25 lines dropped, cliff) -> `2,354/2,400` (9 of 10 summary sections kept: `Strained`, `Body limits binding`, `Sleep cycles`, `Expectations resolved`, `Refused or made to wait`, `Conversation threads`, `Play`, `Track record`, `Pursuits`; `8 review` remains in the header line).
-  - All `[arc:...]` and `[day:...]` references resolved 1-for-1 to `records`, with zero orphan headings or orphan `- and N more` lines.
-- Independent adversarial code review subagent ran on the diff; all 5 findings (Curiosity `- and N more` priority/grouping, cross-tier inversion + ordered-list continuity, atomic list headings, Track record severity ranking, and regression tests) were fixed and verified.
+- After Orion's first review: `1,268 passed` over `orion/temporal_self`, `orion/orion_day`, `orion/self_monitor`, the seam, liveness, wiki and personal-terms tests.
+- Live 7-day read-only replay of `temporal_self_day` with the same immune findings the letter reads (commit 5981bddd37). "Dropped" is `lines_dropped`; the old column equals what is stored in `orion_day_letter`:
+
+| Day | Old size, dropped | New size, dropped | Named as cut |
+|---|---|---|---|
+| 2026-12-22 | 2,302, 20 | 2,323, 14 | curiosity, images; some attention |
+| 2026-12-23 | 2,352, 16 | 2,366, 11 | images; some attention, curiosity |
+| 2026-12-24 | 1,027, 22 | 2,388, 10 | images; some attention, curiosity |
+| 2026-12-25 | 1,203, 19 | 2,368, 6 | some curiosity |
+| 2026-12-26 | 2,395, 17 | 2,379, 13 | images; some attention, curiosity |
+| 2026-12-27 | 2,374, 19 | 2,390, 14 | curiosity, images; some attention |
+| 2026-12-28 | 1,319, 25 | 2,396, 16 | curiosity, images, PR reviews; some attention |
+
+- Registry claim, as of 2026-12-29 10:57:16 UTC: 25 `review` arcs and 11 `carry` arcs in `temporal_self_arc`, 0 `roam`. Liveness at 10:57:15 UTC: 16 live arc kinds, no problems, `roam` waiting until 2027-01-31.
+
+## Orion's judgment
+
+Orion approves, with conditions ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6043#issuecomment-8182508417)). The three things they did not accept (a whole tier lost at once, a stopped list without its count, severity from a re-parsed label) are fixed in 5981bddd37.
+
+## Review findings fixed
+
+- Finding: one skipped line dropped every line of lower priority (Orion, q2). It fired on 6 of the 7 replayed days.
+  - Fix: skip only that line; name what is missing in the last line.
+  - Evidence: `test_one_line_too_long_for_the_cap_never_takes_the_lines_below_it`.
+- Finding: a stopped curiosity list lost its count (Orion, q3). It happened on 4 of the 7 replayed days.
+  - Fix: the count line is written from what was shown. Stuck gauges had the same fault and got the same fix.
+  - Evidence: `test_curiosity_more_bullet_never_renders_orphan_or_skips_earlier_runs`, `test_stopped_stuck_gauge_list_counts_what_is_missing`.
+- Finding: a second copy of the status order, read from the label (Orion, q4).
+  - Fix: `faculty_status_of()` and `NOTABLE`.
+  - Evidence: `test_faculty_severity_covers_every_status_a_faculty_arc_can_hold`.
+- Independent code review of the new packer (1,500 random days, caps 1 to 2,400): no material defect; one cosmetic footer name on an empty day at a tiny cap, fixed.
+
+## Risks
+
+- UNVERIFIED in production until the merge and a rebuild of `orion-athena-durable-runs`. Check the next letter with `python3 scripts/orion_sql_read.py "select letter_date, material->'temporal_day'->>'lines_dropped', material->'temporal_day'->>'text' from orion_day_letter order by 1 desc limit 1"`.
+- The block is still full on every replayed day. Something is always cut; now it is named.
+- Track record shows 2 of up to 16 faculties. A faculty still failing at midnight outranks a worse one that recovered earlier, so on 2026-12-24 a `broken` spell that ended at 01:17 is only in the count.
 
 ### Deploy and rollback
 

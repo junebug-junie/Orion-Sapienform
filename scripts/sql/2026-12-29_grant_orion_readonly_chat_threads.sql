@@ -7,8 +7,9 @@
 -- Not a migration. Idempotent. THE ORDER MATTERS, because these tables hold chat words:
 --   1. services/orion-sql-db/manual_migration_chat_threads_v1.sql is live, and the keeper is still OFF
 --      (CHAT_THREADS_KEEP_ENABLED=false in the live .env of orion-memory-consolidation). The tables are empty.
---   2. This file, once it is on origin/main:
---        python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql
+--   2. This file, once it is on origin/main, with the service grants and a try as each login that runs the guard:
+--        .venv/bin/python scripts/threads_open_reads.py
+--      Exit 0, or the pull request in step 3 is not merged.
 --      It must be live BEFORE the pull request that puts these tables in the leak guard is merged. The guard
 --      (GUARD_MEMORY_SQL, orion/memory/mesh_edge.py) runs as orion_readonly and refuses every outward post when it cannot
 --      read a table it names.

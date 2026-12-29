@@ -3,7 +3,7 @@ from random import Random
 
 import pytest
 
-from orion.curiosity.self_question_pool import SelfQuestion, load_seed_questions, pick_question
+from orion.curiosity.self_question_pool import SelfQuestion, load_seed_questions, pick_question, with_ask_recorded
 
 
 def _q(**kwargs) -> SelfQuestion:

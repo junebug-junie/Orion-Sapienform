@@ -45,6 +45,7 @@ def db(monkeypatch):
         cur.execute(f"CREATE ROLE {role}")
     cur.execute(f"ALTER ROLE {logins['orion_readonly']} SET search_path = orion_scope, public")
     monkeypatch.setattr(opener, "READER", logins["orion_readonly"])
+    monkeypatch.setenv("ORION_APPLIED_GRANTS_LOG", "/nowhere/grants.log")      # never this host's own
     monkeypatch.setattr(opener, "LOGINS", tuple(logins.values()))
 
     def run_sql(sql):
@@ -63,7 +64,7 @@ def db(monkeypatch):
 
 
 @postgres
-def test_it_is_ready_only_when_every_login_can_read_and_orion_can_see_that_it_happened(db):
+def test_it_is_ready_only_when_every_login_can_read_and_orion_can_see_that_it_happened(db, tmp_path, monkeypatch):
     import psycopg2
 
     dsn, logins, run_sql = db
@@ -95,6 +96,21 @@ def test_it_is_ready_only_when_every_login_can_read_and_orion_can_see_that_it_ha
     run_sql(f"INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES ('{opener.GRANT}', 'x', 'standing_yes', 'y')")
     assert go(check=True) == 0 and said[-1].startswith("READY")
     assert go() == 0 and asked == ["services"]      # Orion's grant is live and has its row, so it is not applied again
+
+    # Orion's grant went through and then said that something blind may be open. The reads work and the row is there, so only the log knows.
+    log, checks = tmp_path / "grants.log", tmp_path / "checks.log"
+    monkeypatch.setenv("ORION_APPLIED_GRANTS_LOG", str(log))
+    monkeypatch.setenv("ORION_REBUILD_LOG", str(checks))
+    for alarm in ("OPEN_AFTER_COMMIT", "NOT_CHECKED_AFTER_COMMIT"):
+        checks.write_text("2027-01-01T10:00:00Z post_pull BLIND_GATE ok findings=0\n")      # from before the alarm
+        log.write_text(f"2027-01-01T11:00:00+00:00 GRANTED orion_readonly host=h file={opener.GRANT} blob=x\n2027-01-01T11:00:05+00:00 {alarm} file={opener.GRANT} blob=x what='y'\n")
+        assert go() == 1 and any(alarm in s for s in said) and go(check=True) == 1
+        with checks.open("a") as f:
+            f.write("2027-01-01T12:00:00Z post_pull BLIND_GATE failed kinds=label_readable\n")
+        assert go(check=True) == 1
+        with checks.open("a") as f:
+            f.write("2027-01-01T14:00:00Z post_pull BLIND_GATE ok findings=0\n")
+        assert go(check=True) == 0
 
     run_sql(f"REVOKE SELECT (raw_answer) ON chat_thread_keep FROM {logins['orion_readonly']}")
     assert go(check=True) == 1 and sum("FAILED read" in s for s in said) == 1      # one column is enough

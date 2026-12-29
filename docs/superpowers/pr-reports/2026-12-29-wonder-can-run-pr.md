@@ -91,7 +91,7 @@ No eval covers a live sitting. The first one after the deploy is the check.
 
 ## Review findings fixed
 
-One review in a subagent, on the first commit (addresses only). The second commit fixes its findings; that commit has tests but no second review.
+Four reviews in subagents. The last commit fixes the fourth one's findings. It has tests and no review of its own.
 
 - Finding: `config/curiosity` was missing from the image, and the error would have ended curiosity's tick.
   - Fix: the image copies it, the build checks it, and the tick contains the fault.

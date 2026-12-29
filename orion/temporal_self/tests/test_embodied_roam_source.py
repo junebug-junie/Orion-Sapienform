@@ -51,7 +51,7 @@ def test_one_event_carries_the_roams_numbers_and_ids():
     assert p["segment_ids"] == ["seg-0", "seg-1"] and p["decision_ids"] == ["brd-1", "brd-2", "brd-3"]
     assert (p["duration_s"], p["stuck_count"], p["escapes"], p["ended_reason"]) == (40.0, 1, 1, "time_up")
     assert p["kev_choices"] == {"left": 2} and p["reflex_only"] == {"kev_down": 1}
-    assert p["places_new"] == ["p1"] and p["things_seen"] == ["door"] and p["segments_missing"] == 0
+    assert p["places_new"] == 1 and p["things_seen"] == ["door"] and p["segments_missing"] == 0
     assert p["available_at"] == (T + timedelta(seconds=45)).isoformat()
     # Every clause of the label is one of those numbers or words.
     assert ev.label == ("I chose to roam for 40 s (find the door); ended: time up; motors on 80% of the time, camera shift 80 px; "
@@ -77,7 +77,7 @@ def test_the_database_hands_json_text_or_lists_alike():
 def test_a_roam_with_no_planner_rows_says_so_and_invents_nothing():
     ev = S.embodied_roam(_row([_seg(0, last="stopped_by_juniper", started_by="juniper")], []))
     assert "the planner stored no looks" in ev.label and ev.label.startswith("Juniper started a roam of my car")
-    assert ev.payload["decision_ids"] == [] and ev.payload["things_seen"] == [] and ev.payload["places_new"] == []
+    assert ev.payload["decision_ids"] == [] and ev.payload["things_seen"] == [] and ev.payload["places_new"] == 0
     assert "saw" not in ev.label and "place" not in ev.label
 
 

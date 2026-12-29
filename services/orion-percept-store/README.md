@@ -16,7 +16,7 @@ have been fewer moving parts, and it is the wrong call:
 | | Hub chat attachments | percept store |
 | :--- | :--- | :--- |
 | content | files a person chose to upload | camera frames of a private home |
-| retention | indefinite | **1 hour**, swept in-process |
+| retention | indefinite | **1 hour**, swept in-process (the car's pictures: up to 50 hours, see below) |
 | served by | Hub, which holds the docker socket | its own process, no socket |
 
 Three different answers, so: two stores. The separation is enforced by
@@ -28,13 +28,15 @@ matter.
 ## Contract
 
 ```
-POST /percepts            raw bytes  -> {"sha256", "mime", "bytes"}
-GET  /percepts/{sha256}   -> the bytes, or 404 if absent/expired
-GET  /stats               count, bytes, oldest age, retention  (never hashes)
-GET  /healthz /readyz
+POST   /percepts            raw bytes  -> {"sha256", "mime", "bytes", "keep_seconds"}
+GET    /percepts/{sha256}   -> the bytes, or 404 if absent/expired
+DELETE /percepts/{sha256}   -> {"deleted": true|false}  (needs the keep key)
+GET    /stats               count, bytes, oldest age, also for long-kept and
+                            normal apart; retention  (never hashes)
+GET    /healthz /readyz
 ```
 
-`X-Orion-Percept-Token` gates both if `PERCEPT_STORE_TOKEN` is set. Empty
+`X-Orion-Percept-Token` gates POST, GET and DELETE of percepts if `PERCEPT_STORE_TOKEN` is set. Empty
 disables the check, which is acceptable only on a closed tailnet.
 
 Accepted content is an explicit allow-list (`PERCEPT_ALLOWED_MIMES`),
@@ -44,6 +46,39 @@ sniffed from the bytes themselves, never the caller-declared Content-Type
 `audio/wav`, `video/mp4` added 2026-08-22 for
 `services/orion-vision-retina/app/clip_capture.py`'s AffectGPT clips
 (live-verified round-trip both ways, see that service's README).
+
+## The car's pictures may stay longer
+
+A picture from Orion's car can stay for up to **50 hours** instead of one. At
+night the day's drives are replayed, and a look that was unclear is looked at
+again. 50 hours lets two nightly runs fit, so a night that fails can be tried
+again. Juniper said yes to this on 2026-12-29. The design is
+`docs/superpowers/specs/2026-12-29-body-house-map-design.md`, parts 1 and 8.
+
+**Every other camera keeps one hour.** So do all sound and video, whoever sends
+them.
+
+- **Asking:** send `X-Orion-Percept-Keep-Token` on the POST. It must equal
+  `PERCEPT_KEEP_LONG_TOKEN`, a key only the car's planner has. A wrong key, or no
+  key configured, is not an error: the picture gets the normal time.
+  `keep_seconds` in the answer says which it was.
+- **The end is fixed at the first storing.** It is written beside the picture in
+  `<sha>.keep`. Storing it again, with or without the key, never moves the end.
+  Near its end, a picture that is stored again can be gone before it is read:
+  check `keep_seconds`.
+- **First storing** is the mtime of `<sha>.mime`. That file is written once, while
+  the picture's own mtime is refreshed by every store. If plain stores kept a
+  picture alive for so long that the 50 hours are nearly over, the key gives no
+  more than the normal time, and never past 50 hours plus one normal retention.
+- **The cap is in the code** (`KEEP_LONG_CAP_SECONDS`). A higher setting is cut to
+  it, with a warning at start.
+- **Turning it off** (`PERCEPT_KEEP_LONG_SECONDS=0` or an empty key) brings kept
+  pictures back to one hour at the next sweep. A lower setting shortens them.
+  A setting that is not longer than the normal retention counts as off.
+- **A missing, broken or absurd `.keep`** means the normal retention.
+- **Deleting:** `DELETE` needs the same key, and the shared token if one is set.
+  Without the key, or with none configured, the answer is 403. This is how the
+  pictures of a place that Orion forgets are removed.
 
 ## The properties that matter
 

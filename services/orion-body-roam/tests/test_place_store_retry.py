@@ -1,4 +1,4 @@
-"""A database that is down when the service starts: tried again until it answers, and no place is lost."""
+"""A database that is down when the service starts: tried again until it answers."""
 from __future__ import annotations
 
 import asyncio
@@ -43,40 +43,6 @@ def test_a_plain_postgres_url_finds_an_installed_driver():
     assert store.why_down.startswith("OperationalError"), store.why_down
 
 
-def test_the_store_comes_up_later_and_both_sets_of_places_are_kept():
-    stored = _place([1.0, 0.0])
-    store, memory, waits = LateStore(3, [stored]), PlaceMemory(), []
-
-    async def sleep(s):
-        waits.append(s)
-
-    async def go():
-        assert store.open() is None  # the start: down
-        made = memory.observe([0.0, 1.0], model="m", at=T0).place  # a roam goes on without it
-        await ps.keep_opening(store, memory, sleep=sleep)
-        return made
-
-    made = asyncio.run(go())
-    assert store.available and waits == [5.0, 10.0, 20.0]
-    assert {p.place_id for p in memory.places()} == {stored.place_id, made.place_id}
-    assert store.saved == [made.place_id]
-    # The stored place is known again.
-    assert memory.observe([1.0, 0.0], model="m", at=T0).place.place_id == stored.place_id
-
-
-def test_the_wait_grows_to_a_limit_and_no_url_is_not_retried():
-    waits = []
-
-    async def sleep(s):
-        waits.append(s)
-
-    asyncio.run(ps.keep_opening(LateStore(12, []), PlaceMemory(), sleep=sleep))
-    assert waits[-1] == ps.RETRY_MAX_S and max(waits) == ps.RETRY_MAX_S
-    waits.clear()
-    asyncio.run(ps.keep_opening(ps.PlaceStore(""), PlaceMemory(), sleep=sleep))
-    assert waits == []
-
-
 def test_a_table_that_cannot_be_read_is_down_and_not_a_crash():
     class Unreadable(LateStore):
         def connect(self):
@@ -118,25 +84,6 @@ def test_a_save_that_hangs_does_not_collect_threads(monkeypatch):
         store.save_place(_place([0.0, 1.0]))
 
 
-def test_a_visit_while_the_unsaved_places_are_written_is_not_written_back_older():
-    memory = PlaceMemory()
-    first = memory.observe([1.0, 0.0], model="m", at=T0).place
-    second = memory.observe([0.0, 1.0], model="m", at=T0).place
-
-    class Visited(LateStore):
-        def save_place(self, place):
-            if not self.saved:  # during the first save, the planner sees the other place again
-                memory.observe([0.0, 1.0], model="m", at=T0)
-            self.saved.append((place.place_id, place.visits))
-
-    async def sleep(_s):
-        return None
-
-    store = Visited(0, [])
-    asyncio.run(ps.keep_opening(store, memory, sleep=sleep))
-    assert store.saved == [(first.place_id, 1), (second.place_id, 2)] and store.late_saves_ok == 2
-
-
 def test_the_place_in_memory_wins_over_an_older_stored_copy():
     memory = PlaceMemory()
     old = memory.observe([1.0, 0.0], model="m", at=T0).place
@@ -145,17 +92,27 @@ def test_the_place_in_memory_wins_over_an_older_stored_copy():
     assert memory.get(old.place_id).visits == 2
 
 
-def test_a_save_that_fails_when_the_database_comes_back_is_counted():
-    memory = PlaceMemory()
-    memory.observe([1.0, 0.0], model="m", at=T0)
+def test_a_store_that_comes_up_later_hands_over_what_it_holds():
+    stored = _place([1.0, 0.0])
+    store, waits, taken = LateStore(3, [stored]), [], []
 
-    class Failing(LateStore):
-        def save_place(self, place):
-            raise RuntimeError("the database went away again")
+    async def sleep(s):
+        waits.append(s)
 
-    async def sleep(_s):
-        return None
+    assert store.open() is None  # the start: down
+    asyncio.run(ps.keep_opening(store, store.open, taken.append, sleep=sleep))
+    assert store.available and waits == [5.0, 10.0, 20.0] and taken == [[stored]]
 
-    store = Failing(0, [])
-    asyncio.run(ps.keep_opening(store, memory, sleep=sleep))
-    assert (store.late_saves_ok, store.late_saves_failed) == (0, 1)  # /health adds them to place_saves
+
+def test_the_wait_grows_to_a_limit_and_no_url_is_not_retried():
+    waits = []
+
+    async def sleep(s):
+        waits.append(s)
+
+    late, none = LateStore(12, []), ps.PlaceStore("")
+    asyncio.run(ps.keep_opening(late, late.open, lambda _: None, sleep=sleep))
+    assert waits[-1] == ps.RETRY_MAX_S and max(waits) == ps.RETRY_MAX_S
+    waits.clear()
+    asyncio.run(ps.keep_opening(none, none.open, lambda _: None, sleep=sleep))
+    assert waits == []

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from orion.cognition.skill_markers import (
     ACTUATING_SKILL_MARKERS,
     BODY_MOVE_SKILL_MARKER,
+    BODY_PLACE_SKILL_MARKER,
     BODY_ROAM_SKILL_MARKER,
     HOST_MUTATING_SKILL_MARKERS,
     COMMISSION_LOOK_SKILL_MARKER,
@@ -95,6 +96,9 @@ def _family_for_skill(skill_id: str) -> str:
     # Free roam: its own family too, for the same reason. Must stay above the "skills.body." branch.
     if BODY_ROAM_SKILL_MARKER in sid:
         return "physical_body_roam"
+    # Forgetting a place: its own family, for the same reason. Must stay above the "skills.body." branch.
+    if BODY_PLACE_SKILL_MARKER in sid:
+        return "physical_body_place"
     # Body car (Phase 3 §3.4): its own family, so skills.body.inspect.v1 never
     # lands in system_inspection (the bridge's default family) by sort order.
     if "skills.body." in sid:

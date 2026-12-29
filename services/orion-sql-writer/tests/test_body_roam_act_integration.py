@@ -33,6 +33,7 @@ pytestmark = pytest.mark.integration
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_v1.sql"
 SENSE_TRACE = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_sense_trace_v1.sql"
+HOUSE_MAP = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_house_map_v1.sql"
 ROLLBACK = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_v1_rollback.sql"
 T0 = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 # 8 s with the motors on, camera shift 3 px per second: the roam moved.
@@ -57,7 +58,7 @@ def session():
         conn.execute(text(f"CREATE SCHEMA {schema}"))
     engine = create_engine(uri, connect_args={"options": f"-csearch_path={schema}"})
     with engine.begin() as conn:
-        for stmt in (L10_DDL + ";" + RUNG3_DDL).split(";") + _statements(MIGRATION) + _statements(SENSE_TRACE):
+        for stmt in (L10_DDL + ";" + RUNG3_DDL).split(";") + _statements(MIGRATION) + _statements(SENSE_TRACE) + _statements(HOUSE_MAP):
             if stmt.strip():
                 conn.execute(text(stmt))
     Base.metadata.create_all(bind=engine, tables=[GrammarActSQL.__table__, GrammarEventSQL.__table__,
@@ -241,3 +242,25 @@ def test_the_rollback_file_removes_exactly_what_the_migration_made(session):
         session.execute(text(stmt))
     session.commit()
     assert session.execute(q).scalar() == 0
+
+
+def test_a_map_field_the_planner_left_out_is_sql_null_and_a_given_one_is_json(session, monkeypatch):
+    """An insert of None into a jsonb column writes the JSON word null unless the model says otherwise. Then a look
+    from before the map would read as one with an empty belief."""
+    import app.db as db
+
+    monkeypatch.setattr(db, "get_session", lambda: sessionmaker(bind=session.get_bind())())
+    monkeypatch.setattr(db, "remove_session", lambda: None)
+    base = dict(roam_id="m1", correlation_id="c", decided_at=T0, intent="look around", chosen_by="reflex_only",
+                options=[BodyRoamOptionV1(option_id="hold", summary="stay")], outcome="kev_down")
+    old = BodyRoamDecisionV1(decision_id="old", **base)
+    new = BodyRoamDecisionV1(decision_id="new", look_embedding=[0.5, -0.5], embedding_model="m", belief={"p1": 1.0},
+                             place_sure=True, route_guess={"left": {"way": "left"}}, map_state="writing", **base)
+    for dec in (old, new):
+        assert brp.db_store_decision(brp.decision_row(dec, now=T0)) is True
+    rows = {r["decision_id"]: r for r in session.execute(text(
+        "SELECT decision_id, look_embedding IS NULL AS a, belief IS NULL AS b, route_guess IS NULL AS c, place_sure,"
+        " look_embedding, belief, map_state FROM body_roam_decision WHERE roam_id = 'm1'")).mappings()}
+    assert (rows["old"]["a"], rows["old"]["b"], rows["old"]["c"], rows["old"]["place_sure"]) == (True, True, True, None)
+    assert rows["new"]["look_embedding"] == [0.5, -0.5] and rows["new"]["belief"] == {"p1": 1.0}
+    assert rows["new"]["place_sure"] is True and rows["new"]["map_state"] == "writing"

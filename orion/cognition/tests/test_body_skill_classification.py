@@ -19,6 +19,7 @@ VERBS_DIR = REPO / "orion" / "cognition" / "verbs"
 INSPECT = "skills.body.inspect.v1"
 TRAVERSE = "skills.body.traverse.v1"
 ROAM = "skills.body.roam.v1"
+PLACE = "skills.body.place.v1"
 
 
 def _exec_registry_module():
@@ -72,6 +73,11 @@ def test_roam_is_an_opt_in_actuation_in_its_own_family_in_both_registries():
     assert [e.skill_id for e in reg.by_family("physical_body_roam")] == [ROAM]
     roam = _exec_entries()[ROAM]
     assert (roam.risk_class, roam.observational, roam.requires_execute_opt_in) == ("benign_actuation", False, True)
+
+
+def test_forgetting_a_place_is_a_state_change_in_its_own_family_in_both_registries():
+    for entry in (_manifest()[PLACE], _exec_entries()[PLACE]):
+        assert (entry.risk_class, entry.read_only, entry.idempotent, entry.family) == ("state_change", False, False, "physical_body_place")
 
 
 def test_the_capability_bridge_family_physical_body_can_only_resolve_to_the_read():

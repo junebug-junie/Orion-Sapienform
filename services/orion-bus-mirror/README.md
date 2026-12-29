@@ -52,6 +52,9 @@ shrink.
 
 `MIRROR_PATTERN=orion:*` records every channel, so every model request and reply on the bus is in here with its full text.
 
+**One exception:** what the body car saw, and which place it was. Orion can forget or refuse a place, so those messages
+are recorded without it (`app/private_payloads.py` names the channels and the fields that stay).
+
 - **As a row:** 24 h to about 26.5 h, as above.
 - **In the free pages of the main file:** the pages are zeroed when a row is deleted. Of 3,000 free pages drawn at random on
   2026-12-25, 12 were not zeros, and all 12 had been taken for new rows by the time the list was read again. That comes

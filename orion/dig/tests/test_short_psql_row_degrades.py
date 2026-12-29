@@ -38,6 +38,7 @@ def _no_network(*_a, **_k):
 # name -> (call(out, runner, tmp_path), does the command stop with a DigError?)
 COMMANDS = {
     "body car": (lambda out, r, tmp: dig.cmd_body_car([], out, runner=r), True),
+    "body places": (lambda out, r, tmp: dig.cmd_body_places([], out, runner=r), True),
     "mind now": (lambda out, r, tmp: dig.cmd_mind_now(out, runner=r, get=_no_network), True),
     "thread": (lambda out, r, tmp: dig.cmd_thread("t1", out, runner=r, get=_no_network), True),
     "watch": (lambda out, r, tmp: dig.cmd_watch(["status"], out, runner=r), True),
@@ -100,7 +101,7 @@ def test_every_psql_rows_caller_in_dig_main_is_named_here():
                 isinstance(n, ast.Call) and getattr(n.func, "id", "") == "psql_rows" for n in ast.walk(fn)):
             readers.add(fn.name)
     covered = {
-        "cmd_body_car", "_cmd_mind", "cmd_watch", "cmd_days", "_memory_rows", "cmd_consult", "cmd_gpt",
+        "cmd_body_car", "cmd_body_places", "_cmd_mind", "cmd_watch", "cmd_days", "_memory_rows", "cmd_consult", "cmd_gpt",
         "cmd_attention", "cmd_turn_steps", "cmd_day_letter", "cmd_take_ons", "cmd_organs", "_read_digs",
         "cmd_dream_day", "_lived_day", "cmd_play",
     }

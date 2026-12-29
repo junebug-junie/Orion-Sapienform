@@ -755,13 +755,13 @@ class PostgresStore:
 
     def action_bet_counts(self, domain: str | None, skills: Sequence[str] | None, places: Sequence[str] | None,
                           body: str | None = None, combos: bool = False) -> list[dict]:
-        """Settled success/failure counts in ONE query: per skill over every domain and body, per
+        """Settled success/failure counts in ONE query: per skill over every domain, per
         (domain, skill, context), per (domain, place). ``None`` for skills/places/domain = all.
-        ``body`` narrows the situation and place levels only (the skill level pools every body).
+        ``body`` narrows every level: no body's bets move another's. None = every body.
         ``combos`` adds each distinct (domain, skill, context, place) that has a place (for /live)."""
         parts, args = [], []
         # Skill and situation levels weigh each place as one unit (1/n per bet), see action_bets.py.
-        weighted = ("(SELECT *, CASE WHEN place IS NULL THEN 1.0 ELSE 1.0 / count(*) OVER (PARTITION BY domain, place) "
+        weighted = ("(SELECT *, CASE WHEN place IS NULL THEN 1.0 ELSE 1.0 / count(*) OVER (PARTITION BY body, domain, place) "
                     f"END AS w FROM prediction_action_bet WHERE {_SETTLED}) AS weighted")
         wsum = ("COALESCE(sum(w) FILTER (WHERE result = 'success'), 0) AS successes, "
                 "COALESCE(sum(w) FILTER (WHERE result = 'failure'), 0) AS failures")
@@ -880,6 +880,10 @@ class PostgresStore:
         self._all("INSERT INTO self_answer_check_reading (check_id, read_at, value, holds, unread_reason) "
                   "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING check_id",
                   (row["check_id"], row["read_at"], row["value"], row["holds"], row["unread_reason"]))
+
+    def effects_of(self, action: str) -> list[dict]:
+        return self._all("SELECT estimate_id, details, created_at FROM prediction_effect_estimate WHERE action = %s "
+                         "ORDER BY created_at", (action,))
 
     def effect_exists(self, estimate_id: str) -> bool:
         return bool(self._all("SELECT 1 AS one FROM prediction_effect_estimate WHERE estimate_id = %s", (estimate_id,)))
@@ -1178,6 +1182,19 @@ class PostgresStore:
             rows = self._all("UPDATE prediction_action_bet SET result = 'void', outcome = %s, settled_at = %s "
                              "WHERE result IS NULL AND placed_at < %s RETURNING bet_id", (outcome, now, placed_before))
         return [r["bet_id"] for r in rows]
+
+    # A forgotten place of the car's house map. A car bet's place is "<place_id>|<way>". starts_with, not LIKE: an id
+    # may hold _ or %. The body is written in the SQL, so no caller can reach another body's bets.
+    _CAR_PLACE = "body = 'car' AND domain = %s AND starts_with(place, %s)"
+
+    def count_car_place_bets(self, domain: str, place_id: str) -> int:
+        rows = self._all(f"SELECT count(*) AS n FROM prediction_action_bet WHERE {self._CAR_PLACE}",
+                         (domain, f"{place_id}|"))
+        return int(rows[0]["n"])
+
+    def delete_car_place_bets(self, domain: str, place_id: str) -> int:
+        return len(self._all(f"DELETE FROM prediction_action_bet WHERE {self._CAR_PLACE} RETURNING bet_id",
+                             (domain, f"{place_id}|")))
 
     def _bet_where(self, domain: str | None, body: str | None, session_id: str | None = None) -> tuple[list, list]:
         where, args = [], []

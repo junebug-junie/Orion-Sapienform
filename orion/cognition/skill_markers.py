@@ -53,6 +53,9 @@ INTEGRATION_MEASURE_SKILL_MARKER = "skills.integration.measure"
 PRIME_LOOK_SKILL_MARKER = "skills.perception.prime_look"
 # skills.pursuit.v1 stores a choice of Orion's about a pursuit (spec 2026-12-25-orion-pursuit-design.md). Only a running turn or Juniper's button.
 PURSUIT_SKILL_MARKER = "skills.pursuit"
+# skills.body.place.v1 deletes what is stored about a place of Orion's car (spec 2026-12-29-body-house-map-design.md, part 8).
+# No undo. Only Orion's own running turn.
+BODY_PLACE_SKILL_MARKER = "skills.body.place"
 STATE_CHANGING_SKILL_MARKERS = (
     "compose_service_bringup",
     MESH_REST_SKILL_MARKER,
@@ -61,6 +64,7 @@ STATE_CHANGING_SKILL_MARKERS = (
     COMMISSION_WORK_SKILL_MARKER,
     INTEGRATION_MEASURE_SKILL_MARKER,
     PURSUIT_SKILL_MARKER,
+    BODY_PLACE_SKILL_MARKER,
 )
 
 # Body car Phase 6: the one skill that moves Orion's car

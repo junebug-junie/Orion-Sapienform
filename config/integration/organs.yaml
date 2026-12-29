@@ -221,13 +221,13 @@ organs:
     # conversation, a trigger or a PR, and other organs' experiences would mix into it.
     reads_now: services/orion-durable-runs/app/reminiscence_now.py
   chat:
-    acts: [hub.chat_reply, hub.outreach, hub.promise, durable.consult_orion_turn, durable.session_roundup]
+    acts: [hub.chat_reply, hub.outreach, hub.promise, durable.consult_orion_turn, durable.session_roundup, durable.orion_pr_fix]
     # Stance arc cites (patch 7d): Juniper's chat, consult turns, session roundups and outreach (hub.outreach is a chat family). When their stance cites a day arc, the experiences behind it
     # count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>).
-    stance_workflows: [chat, consult_orion_turn, session_roundup, endogenous_outreach]
+    stance_workflows: [chat, consult_orion_turn, session_roundup, orion_pr_fix, endogenous_outreach]
     temporal_sources: [chat_turn, hub_browse]
-    families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, turn]
-    workflows: [consult.orion_turn, session_roundup.orion_turn, chat.orion_turn]
+    families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, durable.orion_pr_fix, turn]
+    workflows: [consult.orion_turn, session_roundup.orion_turn, orion_pr_fix.orion_turn, chat.orion_turn]
     # Chat-driven PR review claim (PR #4729): cortex-orch publishes; Hub session round-up claims a PR thread.
     channels: ["orion:session_threads:review_claim:request"]
     reads_now: null
@@ -415,10 +415,11 @@ organs:
       embodied_roam: roam_magnitude
     families: [embodiment.active]
     reads_now: null
-    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. The roam planner (orion-body-roam) reads no now either: every few seconds it asks Kev to pick one of at most five directions from what the car's own camera shows, so it chooses from nothing another organ lived, and a cite would be fake. This exemption covers the Pi, the two verbs and the planner only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
+    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. The roam planner (orion-body-roam) reads no now either: every few seconds it asks Kev to pick one of at most five directions from what the car's own camera shows, so it chooses from nothing another organ lived, and a cite would be fake. This exemption covers the Pi, the verbs for a move, a roam and forgetting a place, and the planner only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
     channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request",
                "orion:physical_body:roam:request", "orion:physical_body:roam:status", "orion:physical_body:roam:segment",
-               "orion:body_roam:decision", "orion:physical_body:operator_request", "orion:physical_body:operator_reply"]
+               "orion:body_roam:decision", "orion:physical_body:operator_request", "orion:physical_body:operator_reply",
+               "orion:body_place:request", "orion:body_place:reply"]
   exploration:
     owed_acts: "goes and looks along stored links. Its families explore.step and explore.investigation close no act (config/physiology/families.yaml)"
     # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows
@@ -577,8 +578,6 @@ chronology:
     vision_percept: context
     visual_deferral: constraint
   unproven_arcs:
-    carry: {since: 2026-12-28, until: 2027-01-15, why: "newly promoted in PR #6015; waiting for first post-deploy intention_close, project_step, chore, or letter_chore arc"}
-    review: {since: 2026-12-28, until: 2027-01-15, why: "newly promoted in PR #6015; waiting for first post-deploy body_change_review arc"}
     roam: {since: 2026-12-28, until: 2027-01-31, why: "newly promoted in PR #6015; waiting for first post-deploy embodied_roam or Orion embodied_action arc (aligned with unproven_acts.body.roam)"}
   experience_only:
     camera_answer: {category: point_receipt, why: "single still-frame answer to a Prime camera question, not a stretch"}

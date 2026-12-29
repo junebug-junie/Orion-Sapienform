@@ -31,6 +31,7 @@ from orion.curiosity.journal import MaterialCounts, build_investigation_journal_
 from orion.curiosity.self_inquiry import SELF_NOW_QUESTION_ID
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.thought import TURN_REFUSED_PREFIX
+from orion.core.bus.async_service import RpcNoListener
 from orion.schemas.wonder import WONDER_NOT_IDLE
 from orion.schemas.durable_run import (
     CURIOSITY_NODES,
@@ -60,6 +61,7 @@ class CuriosityRunState(TypedDict, total=False):
     attempt: int
     hold_takebacks: int   # times the pool took the hold back mid-node (never an attempt)
     listener_waits: int   # RPCs published to nobody this run waited out (listener_wait; never an attempt)
+    listener_in_flight_resends: int   # wonder: turns whose Hub went away mid-sitting, run again (WONDER_IN_FLIGHT_RESENDS)
     quiet_waits: int      # wonder: times it waited for Juniper to stop talking (listener_wait; never an attempt)
     # harness_turn
     text: str
@@ -300,8 +302,11 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
         result, meta = await timed_turn(deps.run_turn, request)
         if not result.ok or not result.text.strip():
             declined = not result.ok and str(result.error or "").startswith(TURN_REFUSED_PREFIX)
-            if brief.line == "wonder" and not result.ok and WONDER_NOT_IDLE in str(result.error or ""):
-                raise HarnessTurnWaitsForQuiet(result.error)
+            if brief.line == "wonder" and not result.ok:
+                if WONDER_NOT_IDLE in str(result.error or ""):
+                    raise HarnessTurnWaitsForQuiet(result.error)
+                if result.error == "rpc:RpcNoListener":
+                    raise RpcNoListener("Hub went away during a wonder sitting")
             raise (HarnessTurnDeclined if declined else HarnessTurnFailed)(result.error or "empty_generation")
         debug = dict(result.debug)
         if state.get("lease"):

@@ -21,6 +21,7 @@ from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
 from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings, offers_already_shown
+from orion.durable_runs.turn_identity import wonder_turn_correlation_id
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.llm.routes import WONDER_ROUTE, WONDER_ROUTE_FCC_MODEL_LABEL
 from orion.reverie.seed_selection import LivedDoc, REHEARSE_LAST_TURN_SQL
@@ -229,13 +230,14 @@ async def run_wonder_grounded_turn(
     gpu_lease: Optional[GpuLeaseRefV1],
     timeout_sec: float,
     now: datetime,
+    corr: Optional[str] = None,
 ) -> tuple[str, Optional[str]]:
     """Run one grounded Orion turn through orion-harness-governor with wonder_binding.
 
     Zero built-in tools, strict MCP config with ONLY orion-wonder, wonder_prefix, no finalize judge,
     and pointer-only traces in harness_turn_trace and cockpit_turn_sighting.
     """
-    corr = str(uuid4())
+    corr = corr or str(uuid4())
     binding = WonderBindingV1(
         sitting_id=sitting_id,
         turn_n=turn_n,
@@ -422,10 +424,39 @@ async def gather_live_surprises(
             docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["occurred_at"], r["created_at"]))
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
         _note_unread(unread, "old_memories", exc)
+    # Far from now: the band is measured from Orion's newest memory. Without it, from the newest of the old ones drawn.
+    today = None
+    try:
+        for r in await pool.fetch(
+            "SELECT 'episode_memory:' || memory_id::text AS doc_id, statement AS text, occurred_at, created_at "
+            "FROM episode_memory WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
+            "ORDER BY occurred_at DESC NULLS LAST, created_at DESC LIMIT 1"
+        ):
+            if docs and str(r["doc_id"]) not in {d.doc_id for d in docs}:
+                today = str(r["doc_id"])
+                docs.append(LivedDoc(today, str(r["text"]), r["occurred_at"], r["created_at"]))
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        _note_unread(unread, "newest_memory", exc)
     vectors = _tfidf_vectors(docs)
-    picked = wt.select_surprise(docs, vectors=vectors, recent_surprise_refs=recent_refs)
+    picked = wt.select_surprise(docs, vectors=vectors, recent_surprise_refs=recent_refs, anchor_id=today)
     # Marked after the pick, so the mark never changes which item is picked.
     return picked and {**picked, "words": under_mark(picked["words"], marks.get(picked["ref"], ""))}
+
+
+async def _note_stop(pool: Any, store: Any, run_id: str, exc: Exception) -> None:
+    """An attempt stopped. The row keeps why, so a sitting that never comes back still says what happened to it."""
+    try:
+        if not await offers_already_shown(store, run_id):  # Orion has not seen her answers yet
+            await release_wonder_answers(pool, sitting_id=run_id)
+        why = WONDER_NOT_IDLE if str(exc) == WONDER_NOT_IDLE else f"{type(exc).__name__}: {exc}"[:160]
+        await pool.execute(
+            "UPDATE wonder_sitting SET unreadable = unreadable || jsonb_build_object('last_stop', $2::text) "
+            "WHERE sitting_id = $1 AND started_at IS NOT NULL AND outcome IS NULL",
+            run_id,
+            why,
+        )
+    except Exception as err:  # noqa: BLE001 -- the attempt's own fault is the one to raise
+        logger.warning("wonder_stop_not_noted sitting=%s err=%s", run_id, err)
 
 
 async def execute_wonder_sitting_run(
@@ -442,9 +473,14 @@ async def execute_wonder_sitting_run(
     gpu_lease: Optional[GpuLeaseRefV1],
     is_idle: Optional[Any] = None,
     now: Optional[datetime] = None,
+    turn_corr: Optional[str] = None,
 ) -> str:
-    """Run one complete opening OR closing wonder sitting from Hub under the durable run's lease."""
+    """Run one complete opening OR closing wonder sitting from Hub under the durable run's lease. Safe to run again: a
+    finished sitting gives back how it ended, and an open one carries on from its saved turns."""
     now = now or datetime.now(timezone.utc)
+    saved = await PostgresWonderStore(pool).get_sitting(run_id) or {}
+    if saved.get("outcome"):
+        return str(saved["outcome"])
     # Asked first: a sitting that waited for the GPU while Juniper began to talk has not started, and costs nothing.
     if is_idle is not None and not await is_idle():
         raise RuntimeError(WONDER_NOT_IDLE)
@@ -471,7 +507,15 @@ async def execute_wonder_sitting_run(
         await record_wonder_now_use(durable_runs_url, run_id=run_id, event_ids=now_event_ids)
 
     holding = await fetch_prime_holding_words(bus)
-    due_thread = await store.find_thread_due_for_closing()
+    # A retry after turn 1 is the same sitting on the same thread, whatever has become due since: its own new page can make
+    # its thread due. Orion's PICK counts into the list they were shown, so that list is kept too, never drawn again.
+    shown_offers = await offers_already_shown(store, run_id)
+    if shown_offers:
+        due_thread = None
+    elif saved.get("kind") == "take_a_stand" and await store.get_turn(run_id, 1):
+        due_thread = next(t for t in await store.list_threads() if t["thread_id"] == saved["thread_id"])
+    else:
+        due_thread = await store.find_thread_due_for_closing()
     kind = "take_a_stand" if due_thread is not None else "open_out"
 
     token = register_sitting_token(run_id, allow_living_it=False)
@@ -492,6 +536,7 @@ async def execute_wonder_sitting_run(
             gpu_lease=gpu_lease,
             timeout_sec=min(float(timeout_sec), 580.0),
             now=datetime.now(timezone.utc),
+            corr=wonder_turn_correlation_id(turn_corr, turn_n) if turn_corr else None,
         )
         if model:
             served_model_holder["model"] = model
@@ -540,15 +585,14 @@ async def execute_wonder_sitting_run(
                 get_served_model=lambda: served_model_holder["model"],
             )
 
-        ended_cards = await take_wonder_answers(pool, sitting_id=run_id)
+        # An answer that came after turn 1 waits for the next sitting: this one has no turn left to show it in.
+        ended_cards = [] if shown_offers else await take_wonder_answers(pool, sitting_id=run_id)
         answered_card = next(
             (c for c in ended_cards if str(c.get("status") or "").lower() == "answered" and c.get("answer")),
             None,
         )
         threads = await store.list_threads()
         quiet_due = await store.find_quiet_due_threads(now)
-        # A retry after turn 1: Orion's PICK counts into the list they were shown, so that list is kept, never drawn again.
-        shown_offers = await offers_already_shown(store, run_id)
         tensions_unread: list[str] = []
         tensions = [] if shown_offers else await gather_live_tensions(pool, now=now, unread=tensions_unread)
         matched: dict[str, wt.TensionItem] = {}
@@ -616,5 +660,8 @@ async def execute_wonder_sitting_run(
             surprise_unread=surprise_unread,
             get_served_model=lambda: served_model_holder["model"],
         )
+    except Exception as exc:
+        await _note_stop(pool, store, run_id, exc)
+        raise
     finally:
         revoke_sitting_token(run_id)

@@ -392,3 +392,26 @@ def test_a_wonder_sitting_waits_while_juniper_talks_and_spends_no_attempt():
         assert (ended["attempt"], ended.get("quiet_waits")) == (1, None)
 
     asyncio.run(scenario())
+
+
+def test_a_hub_restart_during_a_wonder_sitting_is_waited_out_three_times():
+    async def scenario():
+        world = World()
+        world.grant()
+
+        async def turn(req):
+            world.calls.append(req.attempt)
+            return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text="", ok=False,
+                                         error="rpc:RpcNoListener")
+
+        world.turn = turn
+        state = initial()
+        state["brief"]["line"] = "wonder"
+        for spent, want in ((0, (1, 0)), (3, (3, 1))):
+            world.grant()
+            parked = await world.graph(InMemorySaver()).ainvoke({**state, "listener_in_flight_resends": spent},
+                                                               {"configurable": {"thread_id": f"r{spent}"}})
+            assert parked["status"] == "retrying"
+            assert (parked["listener_in_flight_resends"], parked.get("attempt") or 0) == want
+
+    asyncio.run(scenario())

@@ -267,7 +267,7 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
             return None
 
         async def execute(self, sql, *args):
-            if "hub_restarted_mid_sitting" in sql:
+            if "no_run_came_back" in sql:
                 updated.append(args[0])
             return "OK"
 
@@ -475,7 +475,7 @@ def test_old_memories_are_drawn_and_not_the_same_oldest_rows():
 
 
 def test_a_sitting_that_got_the_gpu_while_juniper_talks_has_not_started():
-    """It touches nothing, so it is not one of the three. The error is the one durable-runs waits on, not a failure."""
+    """It writes nothing, so it is not one of the three. The error is the one durable-runs waits on, not a failure."""
     import asyncio
 
     import pytest
@@ -483,6 +483,11 @@ def test_a_sitting_that_got_the_gpu_while_juniper_talks_has_not_started():
     from scripts import wonder_run
 
     class _Untouched:
+        row = None
+
+        async def fetchrow(self, sql, *args):
+            return self.row
+
         def __getattr__(self, name):
             raise AssertionError(f"pool.{name} was used")
 
@@ -491,3 +496,70 @@ def test_a_sitting_that_got_the_gpu_while_juniper_talks_has_not_started():
             pool=_Untouched(), bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
             durable_runs_url="", hub_url="", run_id="wonder-x", timeout_sec=60.0, gpu_lease=None,
             is_idle=lambda: asyncio.sleep(0, result=False)))
+    # A sitting that finished before its reply reached durable-runs gives back its ending; nothing is asked or written.
+    _Untouched.row = {"sitting_id": "wonder-x", "outcome": "page"}
+    assert asyncio.run(wonder_run.execute_wonder_sitting_run(
+        pool=_Untouched(), bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
+        durable_runs_url="", hub_url="", run_id="wonder-x", timeout_sec=60.0, gpu_lease=None)) == "page"
+
+
+def test_a_surprise_is_far_from_now_and_never_the_newest_memory():
+    import asyncio
+    from datetime import timedelta
+
+    from orion.curiosity import wonder_tension
+    from scripts import wonder_run
+
+    rows = [{"doc_id": f"episode_memory:m{i}", "text": f"memory number{i} about word{i}", "occurred_at": T0 - timedelta(days=20 + i),
+             "created_at": T0 - timedelta(days=20 + i)} for i in range(30)]
+    newest = {"doc_id": "episode_memory:now", "text": "memory of this morning", "occurred_at": T0, "created_at": T0}
+    seen = {}
+    real = wonder_tension.select_surprise
+
+    class _Pool:
+        async def fetch(self, sql, *args):
+            if "DESC NULLS LAST" in sql:
+                return [newest]
+            return rows if "FROM episode_memory" in sql else []
+
+    def spy(docs, **kw):
+        seen.update(kw)
+        return real(docs, **kw)
+
+    wonder_tension.select_surprise = spy
+    try:
+        picked = asyncio.run(wonder_run.gather_live_surprises(_Pool(), recent_refs=[]))
+    finally:
+        wonder_tension.select_surprise = real
+    assert seen["anchor_id"] == "episode_memory:now"
+    assert picked["mode"] == "vector_band" and picked["ref"] != "episode_memory:now"
+
+
+def test_a_stopped_sitting_says_why_and_gives_her_answers_back(monkeypatch):
+    """Orion could not tell a sitting she interrupted from one Hub's restart ended. And her answer was held for 24 hours."""
+    import asyncio
+
+    from orion.schemas.wonder import WONDER_NOT_IDLE
+    from scripts import wonder_run
+
+    calls = []
+
+    class _Pool:
+        async def execute(self, sql, *args):
+            calls.append((sql, args))
+
+    class _Store:
+        turn = None
+
+        async def get_turn(self, sid, n):
+            return self.turn
+
+        async def get_sitting(self, sid):
+            return {"offered": [{"thread_id": "t"}]}
+
+    asyncio.run(wonder_run._note_stop(_Pool(), _Store(), "s", RuntimeError(WONDER_NOT_IDLE)))
+    assert ["shown_to_run" in sql for sql, _ in calls] == [True, False] and calls[1][1] == ("s", WONDER_NOT_IDLE)
+    calls.clear()
+    _Store.turn = {"shown": "", "reply": "PICK: 1"}
+    asyncio.run(wonder_run._note_stop(_Pool(), _Store(), "s", RuntimeError("wonder_turn_no_governor_reply")))
+    assert len(calls) == 1 and calls[0][1][1] == "RuntimeError: wonder_turn_no_governor_reply"

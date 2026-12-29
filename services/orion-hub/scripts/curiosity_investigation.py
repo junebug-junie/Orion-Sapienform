@@ -5130,12 +5130,12 @@ class CuriosityInvestigation:
                 if not has_active_sitting_token(stale_id):
                     await pool.execute(
                         "UPDATE wonder_sitting SET finished_at = $2, outcome = 'failed', "
-                        "outcome_reason = 'hub_restarted_mid_sitting' "
+                        "outcome_reason = 'no_run_came_back' "
                         "WHERE sitting_id = $1 AND finished_at IS NULL AND outcome IS NULL",
                         stale_id,
                         now,
                     )
-                    logger.warning("wonder_stale_sitting_recovered sitting_id=%s reason=hub_restarted_mid_sitting", stale_id)
+                    logger.warning("wonder_stale_sitting_recovered sitting_id=%s reason=no_run_came_back", stale_id)
 
             # One sitting open/queued at a time.
             active = await pool.fetchval(
@@ -5252,6 +5252,7 @@ class CuriosityInvestigation:
             timeout_sec=left,
             gpu_lease=request.gpu_lease,
             is_idle=self._wonder_is_idle,
+            turn_corr=request.correlation_id,
         )
         self._wonder_last_monotonic = time.monotonic()
         if status not in ("no_tension", "sources_unread", "gave_up_waiting"):

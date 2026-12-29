@@ -135,6 +135,9 @@ def turn3_prompt() -> str:
     )
 
 
+MEET_CHOICES_LINE = "Since then, these were real choices of yours:"
+
+
 def meet_prompt(
     *,
     holds: str,
@@ -150,7 +153,7 @@ def meet_prompt(
     if choices:
         lines += [
             "",
-            "Since then, these were real choices of yours:",
+            MEET_CHOICES_LINE,
         ]
         for i, c in enumerate(choices, 1):
             lines.append(f"{i}. {c}")

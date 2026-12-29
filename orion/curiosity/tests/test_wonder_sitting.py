@@ -141,7 +141,7 @@ def test_the_row_names_the_sources_that_could_not_be_read_and_a_retry_corrects_i
     # Turn 1 was saved with a source missing: that stays. Turn 2 then had its surprise: that is corrected.
     assert last["offers"] == ["lost_bets"]
     assert not last["surprise"] and not last["surprise_sources"]
-    assert _format_unreadable(last) == "offers=['lost_bets']"
+    assert _format_unreadable(last) == "surprise_mode=vector_band offers=['lost_bets']"
 
 
 def test_a_surprise_that_was_never_shown_leaves_no_ref_behind():
@@ -161,3 +161,126 @@ def test_a_surprise_that_was_never_shown_leaves_no_ref_behind():
             fail["turn"] = ""
     assert store.sittings["run-6"]["outcome"] == "page"
     assert not store.sittings["run-6"]["surprise_ref"] and store.sittings["run-6"]["unreadable"]["surprise"] == "empty"
+
+
+HOLD_REPLY = "HOLD: I would stay.\nBECAUSE: the rain.\nSO: I will ask before I leave.\nWOULD CHANGE IT: silence."
+
+
+def _closing(store, ask):
+    return WonderSittings(store=store, ask=ask, clock=lambda: T0).sit_close(
+        "close-1", thread={"thread_id": "being-alive", "words": "What is it to be alive?"})
+
+
+def test_a_reply_that_could_not_be_read_is_asked_again():
+    """The saved reply came back on every attempt, so all three tries read the same words."""
+    store, replies, asked = MemoryWonderStore(), ["I would rather look at the sea.", "PICK: 1\nThis.", "Open.", "READY", "A page."], []
+
+    async def ask(step: str, prompt: str) -> str:
+        asked.append(step)
+        return replies.pop(0)
+
+    offered = [{"thread_id": "being-alive", "words": "What is it to be alive?"}]
+    ended = []
+    for _ in range(3):
+        try:
+            ended.append(asyncio.run(WonderSittings(store=store, ask=ask, clock=lambda: T0).sit("run-7", offered=offered)))
+        except ValueError:
+            ended.append("again")
+    assert ended == ["again", "again", "page"]
+    assert asked == ["turn1", "turn1", "turn2", "turn3", "turn3"]
+    assert [p["words"] for p in store.pages] == ["A page."]
+
+
+def _with_a_stand(choices):
+    from datetime import timedelta
+
+    store = MemoryWonderStore()
+    store.stands.append({"stand_id": "s", "version": 1, "thread_id": "being-alive", "sitting_id": "old", "move": "first",
+                         "holds": "I stay.", "so": "", "created_at": T0 - timedelta(days=9)})
+    store.recent_choices_for_meet = [{"choice_id": c, "formatted": f"You picked {c}."} for c in choices]
+    return store
+
+
+def test_a_resumed_meeting_pairs_each_answer_with_the_choice_orion_saw():
+    store, quiet = _with_a_stand(["a", "b"]), {"on": True}
+
+    async def ask(step: str, prompt: str) -> str:
+        if step == "turn1":
+            assert "1. You picked a." in prompt
+            return "1. fits\n2. against"
+        if quiet["on"]:
+            raise RuntimeError("wonder_not_idle_between_turns")
+        if step == "turn3":
+            return "NOTHING NOW"
+        assert prompt.startswith("You have thought about this")
+        return "KEEP\n" + HOLD_REPLY
+
+    async def go():
+        try:
+            await _closing(store, ask)
+        except RuntimeError:
+            pass
+        quiet["on"] = False
+        store.recent_choices_for_meet.insert(0, {"choice_id": "new", "formatted": "You picked new."})
+        return await _closing(store, ask)
+
+    assert asyncio.run(go()) == "stand"
+    assert {m["choice_id"]: m["orion_says"] for m in store.meetings} == {"a": "fits", "b": "against"}
+
+
+def test_choices_that_come_later_do_not_turn_a_saved_position_into_a_meeting():
+    store, quiet = _with_a_stand([]), {"on": True}
+
+    async def ask(step: str, prompt: str) -> str:
+        if step == "turn1":
+            return "KEEP\n" + HOLD_REPLY
+        raise RuntimeError("wonder_not_idle_between_turns" if quiet["on"] else "a fault")
+
+    async def go():
+        try:
+            await _closing(store, ask)
+        except RuntimeError:
+            pass
+        store.recent_choices_for_meet = [{"choice_id": "new", "formatted": "You picked new."}]
+        quiet["on"] = False
+        return await _closing(store, ask)
+
+    # The turn to act on the position waits for quiet; a second real fault there ends the sitting as the stand it is.
+    assert asyncio.run(go()) == "stand"
+    assert store.meetings == []
+    assert store.sittings["close-1"]["outcome_reason"] == "the turn to act on it could not be held"
+
+
+def test_the_turn_to_act_on_a_position_is_asked_once_after_a_wait():
+    store, asked, quiet = MemoryWonderStore(), [], {"on": True}
+
+    async def ask(step: str, prompt: str) -> str:
+        if step == "turn1":
+            return HOLD_REPLY
+        if quiet["on"]:
+            raise RuntimeError("wonder_not_idle_between_turns")
+        asked.append(prompt)
+        return "NOTHING NOW"
+
+    async def go():
+        for on in (True, True, False, False):
+            quiet["on"] = on
+            try:
+                await _closing(store, ask)
+            except RuntimeError:
+                assert store.sittings["close-1"].get("outcome") is None
+
+    asyncio.run(go())
+    assert len(asked) == 1 and "I will ask before I leave." in asked[0]
+    assert store.sittings["close-1"]["outcome"] == "stand"
+
+
+def test_a_choice_reads_the_same_from_the_database_as_from_a_dict():
+    """asyncpg returns jsonb as text, and every real choice was dropped as unreadable."""
+    import json
+
+    from orion.curiosity.wonder_tension import format_readable_choice
+
+    row = {"declined_all": False, "chosen": {"key": "a", "text": "the sea"}, "alternatives": [{"key": "b", "text": "the hill"}]}
+    raw = {**row, "chosen": json.dumps(row["chosen"]), "alternatives": json.dumps(row["alternatives"])}
+    assert format_readable_choice(raw) == format_readable_choice(row) and "the sea" in format_readable_choice(raw)

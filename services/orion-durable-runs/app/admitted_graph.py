@@ -202,6 +202,7 @@ NO_GPU_WAIT_BASE_SECONDS = 15.0
 
 # A wonder sitting found Juniper talking, or the body busy, before its next turn. Its saved turns are never asked again,
 # so it waits as long as the run's deadline allows. The wait is Hub's own 5 quiet minutes; the count is only a backstop.
+WONDER_IN_FLIGHT_RESENDS = 3   # Hub restarts one sitting waits out free of charge: every saved turn is kept, none is asked twice
 WAITS_FOR_QUIET = "waits_for_quiet"
 QUIET_WAITS_MAX = 100
 QUIET_WAIT_SECONDS = 300.0
@@ -496,9 +497,13 @@ def build_admitted_graph(deps: Deps, admission: AdmissionDeps, checkpointer: Any
             return {**update, **failed_meta}
         except Exception as exc:
             # GraphBubbleUp/interrupt is a BaseException and is not caught here.
-            return await failed_attempt(admission, dict(state), exc,
-                                        waiting={"status": "retrying", "retry_node": None},
-                                        extra=failed_meta)
+            waiting = {"status": "retrying", "retry_node": None}
+            if (state.get("brief") or {}).get("line") == "wonder":
+                parked = await listener_wait(admission, dict(state), exc, waiting=waiting, extra=failed_meta,
+                                             in_flight_resends=WONDER_IN_FLIGHT_RESENDS)
+                if parked is not None:
+                    return parked
+            return await failed_attempt(admission, dict(state), exc, waiting=waiting, extra=failed_meta)
 
     async def run_started(state: CuriosityRunState) -> dict:
         return {"status": "running"}

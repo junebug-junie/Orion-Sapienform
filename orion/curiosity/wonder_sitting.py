@@ -95,7 +95,7 @@ class MemoryWonderStore:
         return self.turns.get((sitting_id, n))
 
     async def save_turn(self, sitting_id: str, n: int, shown: str, reply: str) -> None:
-        self.turns.setdefault((sitting_id, n), {"shown": shown, "reply": reply})
+        self.turns[(sitting_id, n)] = {"shown": shown, "reply": reply}
 
     async def get_sitting(self, sitting_id: str) -> Optional[dict[str, Any]]:
         row = self.sittings.get(sitting_id)
@@ -261,9 +261,11 @@ class MemoryWonderStore:
     async def read_voice_text(self, table: str, row_id: str, column: str) -> Optional[str]:
         return self.voice_texts.get((table, row_id, column))
 
-    async def choices_since(self, since: datetime, limit: int = 6) -> list[dict[str, Any]]:
+    async def choices_since(self, since: datetime, limit: int = 6, until: Optional[datetime] = None) -> list[dict[str, Any]]:
         out = []
         for r in self.recent_choices_for_meet:
+            if until is not None and r.get("occurred_at") and r["occurred_at"] > until:
+                continue
             text = r.get("formatted") or wt.format_readable_choice(r)
             if text:
                 out.append({"choice_id": str(r["choice_id"]), "words": text, "occurred_at": r.get("occurred_at") or since})
@@ -284,14 +286,15 @@ class PostgresWonderStore:
 
     async def get_turn(self, sitting_id: str, n: int) -> Optional[dict[str, str]]:
         row = await self.pool.fetchrow(
-            "SELECT shown, reply FROM wonder_turn WHERE sitting_id = $1 AND n = $2", sitting_id, n
+            "SELECT shown, reply, at FROM wonder_turn WHERE sitting_id = $1 AND n = $2", sitting_id, n
         )
         return dict(row) if row else None
 
     async def save_turn(self, sitting_id: str, n: int, shown: str, reply: str) -> None:
         await self.pool.execute(
             "INSERT INTO wonder_turn (sitting_id, n, shown, reply) VALUES ($1, $2, $3, $4) "
-            "ON CONFLICT (sitting_id, n) DO NOTHING",
+            # Only a turn whose reply could not be read is asked again, and its new reply takes the old one's place.
+            "ON CONFLICT (sitting_id, n) DO UPDATE SET shown = EXCLUDED.shown, reply = EXCLUDED.reply, at = now()",
             sitting_id,
             n,
             shown,
@@ -300,7 +303,9 @@ class PostgresWonderStore:
 
     async def get_sitting(self, sitting_id: str) -> Optional[dict[str, Any]]:
         row = await self.pool.fetchrow("SELECT * FROM wonder_sitting WHERE sitting_id = $1", sitting_id)
-        return dict(row) if row else None
+        # asyncpg hands jsonb back as text. A closing sitting saved that text again as its list, and could never resume.
+        return {k: json.loads(v) if k in ("offered", "unreadable") and isinstance(v, str) else v
+                for k, v in row.items()} if row else None
 
     async def save_sitting(self, row: Mapping[str, Any]) -> None:
         await self.pool.execute(
@@ -574,12 +579,14 @@ class PostgresWonderStore:
             row_id,
         )
 
-    async def choices_since(self, since: datetime, limit: int = 6) -> list[dict[str, Any]]:
+    async def choices_since(self, since: datetime, limit: int = 6, until: Optional[datetime] = None) -> list[dict[str, Any]]:
         rows = await self.pool.fetch(
             "SELECT choice_id::text AS choice_id, occurred_at, declined_all, chosen, alternatives "
             "FROM personality_choice WHERE coalesce(lane, '') <> 'wonder' AND occurred_at > $1 "
+            "AND ($2::timestamptz IS NULL OR occurred_at <= $2) "
             "AND jsonb_typeof(alternatives) = 'array' ORDER BY occurred_at DESC LIMIT 40",
             since,
+            until,
         )
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -709,14 +716,42 @@ class PostgresWonderStore:
         return None
 
 
+def _readable(read: Callable[[str], Any], reply: str) -> bool:
+    try:
+        read(reply)
+    except w.MissingWhyMoved:
+        return True  # a clear move with no reason: the sitting asks for the reason in a turn of its own
+    except w.UnclearReply:
+        return False
+    return True
+
+
+def shown_choices(shown: str, candidates: Sequence[Mapping[str, Any]]) -> list[Optional[dict[str, Any]]]:
+    """The choices a saved meeting turn listed, in its order, so a resumed sitting pairs each answer with the choice Orion
+    saw. None where a choice is no longer there: its number still counts."""
+    _, _, listed = shown.partition(w.MEET_CHOICES_LINE)
+    left, out = list(candidates), []
+    for line in listed.splitlines()[1:]:
+        number, dot, words = line.partition(". ")
+        if not dot or number != str(len(out) + 1):
+            break
+        found = next((c for c in left if c["words"] == words), None)
+        if found is not None:
+            left.remove(found)
+        out.append(dict(found) if found else None)
+    return out
+
+
 async def offers_already_shown(store: Any, sitting_id: str) -> list[dict[str, Any]]:
-    """The threads this sitting offered in a turn 1 that is saved, in the order shown. Empty before that."""
-    if not await store.get_turn(sitting_id, 1):
+    """The threads this sitting offered in a turn 1 that is saved with a pick, in the order shown. Empty before that."""
+    turn1 = await store.get_turn(sitting_id, 1)
+    if not turn1:
         return []
     offered = (await store.get_sitting(sitting_id) or {}).get("offered") or []
     if isinstance(offered, str):  # asyncpg hands jsonb back as text
         offered = json.loads(offered)
-    return [dict(o) for o in offered]
+    offered = [dict(o) for o in offered]
+    return offered if _readable(lambda r: w.read_pick(r, n=len(offered)), turn1["reply"]) else []
 
 
 class WonderSittings:
@@ -745,9 +780,12 @@ class WonderSittings:
         self.anchors = dict(anchors) if anchors is not None else wa.load_anchors()
         self.clock = clock
 
-    async def _turn(self, sitting_id: str, n: int, prompt: str, *, allow_living_it: bool = False) -> str:
+    async def _turn(self, sitting_id: str, n: int, prompt: str, *, allow_living_it: bool = False,
+                    read: Optional[Callable[[str], Any]] = None) -> str:
+        """Ask one turn, or give back the reply already saved. ``read`` is the turn's own reader: a reply it can not read is
+        saved, raises, and is asked again by the run's next attempt."""
         had = await self.store.get_turn(sitting_id, n)
-        if had:
+        if had and (read is None or _readable(read, had["reply"])):
             return had["reply"]
         if self.is_idle is not None:
             # Section 7: before each turn check Orion is still idle; if not, caller can retry cleanly.
@@ -759,7 +797,21 @@ class WonderSittings:
         except TypeError:
             reply = await self.ask(f"turn{n}", prompt)  # type: ignore[call-arg]
         await self.store.save_turn(sitting_id, n, prompt, reply)
+        if read is not None and not _readable(read, reply):
+            raise w.UnclearReply(f"turn {n} could not be read")
         return reply
+
+    async def _living_it(self, sitting_id: str, stand: Mapping[str, Any]) -> None:
+        """Section 4: one turn to act on a position that names what would change. Asked once, after the stand is saved."""
+        if stand.get("move") == "let_go" or not str(stand.get("so") or "").strip():
+            return
+        prompt = w.living_it_prompt(holds=str(stand["holds"]), so=str(stand["so"]))
+        n = 1
+        while (had := await self.store.get_turn(sitting_id, n)) is not None:
+            if had["shown"] == prompt:
+                return
+            n += 1
+        await self._turn(sitting_id, n, prompt, allow_living_it=True)
 
     async def _resolve_voice(self, challenge: Mapping[str, Any]) -> tuple[Optional[str], Optional[dict[str, Any]]]:
         voice_id = challenge.get("voice")
@@ -819,14 +871,18 @@ class WonderSittings:
             }
         )
         # Until turn 1 is saved each attempt reads the sources again, so its answer replaces the last one's.
-        if not await self.store.get_turn(sitting_id, 1):
+        def pick_of(reply: str) -> tuple[Any, str]:
+            return w.read_pick(reply, n=len(offered))
+
+        turn1 = await self.store.get_turn(sitting_id, 1)
+        if not turn1 or not _readable(pick_of, turn1["reply"]):
             await self.store.save_sitting(
                 {"sitting_id": sitting_id, "kind": "open_out", "unreadable": {"offers": list(offers_unread)}}
             )
         _, notices = _ended_card_notices(ended_cards)
         prompt1 = w.turn1_prompt(offered, closed_answer=closed_answer, ended_notices=notices)
         try:
-            reply1 = await self._turn(sitting_id, 1, prompt1)
+            reply1 = await self._turn(sitting_id, 1, prompt1, read=pick_of)
         except Exception:
             if self.release_answers is not None:
                 await self.release_answers(sitting_id)
@@ -834,7 +890,7 @@ class WonderSittings:
         if self.confirm_answers is not None:
             await self.confirm_answers(sitting_id)
 
-        pick, thinking = w.read_pick(reply1, n=len(offered))
+        pick, thinking = pick_of(reply1)
         if pick == "none":
             await self.store.record_thread_choice(
                 sitting_id=sitting_id, offered=offered, picked_thread_id=None, occurred_at=now
@@ -924,7 +980,7 @@ class WonderSittings:
         if not shown:  # after turn 2 is saved, the row already says what that turn had
             unreadable["surprise"] = "empty" if surprise is None else ""
             mode = str((surprise or {}).get("mode") or "")
-            unreadable["surprise_mode"] = "" if mode == "vector_band" else mode
+            unreadable["surprise_mode"] = mode  # how it was picked, on every row: vector_band is the design's own way
             unreadable["surprise_sources"] = list(surprise_unread)
             # Empty over a value a failed attempt left, else nothing to say.
             kept = existing.get("unreadable") or {}
@@ -954,7 +1010,7 @@ class WonderSittings:
         )
         await self._turn(sitting_id, 2, prompt2)
 
-        reply3 = await self._turn(sitting_id, 3, w.turn3_prompt())
+        reply3 = await self._turn(sitting_id, 3, w.turn3_prompt(), read=w.read_page)
         page, ready, new_q = w.read_page(reply3)
         if not w.may_save(kind="open_out", what="page"):
             raise RuntimeError("Rule 4 violation: opening sitting may only save a page")
@@ -1036,9 +1092,18 @@ class WonderSittings:
                 if verdict is not None:
                     await self.store.save_meeting({**pending, "second_reading": verdict})
 
-        # Retry safety: if this sitting already saved its stand (e.g., living_it failed), skip straight to finish.
+        # A resumed sitting whose stand is saved has only its last turn left. That turn gets one more try; the position is
+        # already Orion's, so a second fault ends the sitting as the stand it is, and says so.
         already_saved = await self.store.stand_for_sitting(sitting_id)
         if already_saved is not None:
+            missed = None
+            try:
+                await self._living_it(sitting_id, already_saved)
+            except Exception as exc:  # noqa: BLE001
+                if str(exc) == WONDER_NOT_IDLE:
+                    raise
+                logger.warning("wonder_living_it_missed sitting=%s err=%s", sitting_id, type(exc).__name__)
+                missed = "the turn to act on it could not be held"
             final_model = (get_served_model() if get_served_model else None) or served_model
             await self.store.save_sitting(
                 {
@@ -1047,6 +1112,7 @@ class WonderSittings:
                     "thread_id": tid,
                     "finished_at": self.clock(),
                     "outcome": "stand",
+                    "outcome_reason": missed,
                     "served_model": final_model,
                 }
             )
@@ -1058,24 +1124,37 @@ class WonderSittings:
         # Meeting a prior position happens only in a closing sitting (Section 2 & 4).
         if prior and prior.get("move") != "let_go":
             since = prior.get("created_at") or (now - timedelta(days=30))
-            choices = await self.store.choices_since(since, limit=6)
+            asked = await self.store.get_turn(sitting_id, turn_n)
+            choices: list[Optional[dict[str, Any]]] = await self.store.choices_since(
+                since, limit=40 if asked else 6, until=(asked or {}).get("at"))
             disputed = await self.store.disputed_meetings_unshown(tid)
+            if asked:  # resumed: only what that turn showed, whatever has happened since
+                met = asked["shown"].startswith(w.meet_prompt(
+                    holds=str(prior["holds"]), so=str(prior.get("so") or ""),
+                    day=_denver_day(prior.get("created_at"), fallback=now), choices=[]))
+                choices = shown_choices(asked["shown"], choices) if met else []
+                disputed = [d for d in disputed if met and str(d.get("words") or "") in asked["shown"]]
+                if met and not choices and not disputed:
+                    turn_n += 1  # it held only a disputed choice, which has since been counted as shown
             if choices or disputed:
                 p_day = _denver_day(prior.get("created_at"), fallback=now)
-                m_prompt = w.meet_prompt(
+                m_prompt = asked["shown"] if asked else w.meet_prompt(
                     holds=str(prior["holds"]),
                     so=str(prior.get("so") or ""),
                     day=p_day,
                     choices=[c["words"] for c in choices],
                     disputed=[str(d.get("words") or "") for d in disputed],
                 )
-                m_reply = await self._turn(sitting_id, turn_n, m_prompt)
+                m_reply = await self._turn(sitting_id, turn_n, m_prompt,
+                                           read=(lambda r: w.read_meeting(r, len(choices))) if choices else None)
                 turn_n += 1
                 if disputed:
                     await self.store.mark_disputed_shown(disputed)
                 if choices:
                     answers = w.read_meeting(m_reply, len(choices))
                     for ch, ans in zip(choices, answers):
+                        if ch is None:
+                            continue
                         sr: Optional[str] = None
                         if self.second_reading is not None:
                             try:
@@ -1104,10 +1183,9 @@ class WonderSittings:
             pages=page_texts,
             prior=prior if (prior and prior.get("move") != "let_go") else None,
         )
-        s_reply = await self._turn(sitting_id, turn_n, s_prompt)
-        turn_n += 1
-
         has_prior = bool(prior and prior.get("move") != "let_go")
+        s_reply = await self._turn(sitting_id, turn_n, s_prompt, read=lambda r: w.read_stand(r, has_prior=has_prior))
+        turn_n += 1
         try:
             parsed = w.read_stand(s_reply, has_prior=has_prior)
         except w.MissingWhyMoved as exc:
@@ -1162,30 +1240,23 @@ class WonderSittings:
             stand_id = f"stand-{tid}-{sitting_id}"
             version = 1
 
-        await self.store.save_stand(
-            {
-                "stand_id": stand_id,
-                "version": version,
-                "thread_id": tid,
-                "sitting_id": sitting_id,
-                "move": parsed["move"],
-                "holds": parsed["holds"] or (str(prior["holds"]) if prior else ""),
-                "because": parsed.get("because"),
-                "so": parsed.get("so"),
-                "would_change_it": parsed.get("would_change_it"),
-                "why_moved": parsed.get("why_moved"),
-                "created_at": self.clock(),
-            }
-        )
+        stand = {
+            "stand_id": stand_id,
+            "version": version,
+            "thread_id": tid,
+            "sitting_id": sitting_id,
+            "move": parsed["move"],
+            "holds": parsed["holds"] or (str(prior["holds"]) if prior else ""),
+            "because": parsed.get("because"),
+            "so": parsed.get("so"),
+            "would_change_it": parsed.get("would_change_it"),
+            "why_moved": parsed.get("why_moved"),
+            "created_at": self.clock(),
+        }
+        await self.store.save_stand(stand)
 
         # Optional "Living it" turn (Section 4): only if Orion took/kept/changed a stand with a non-empty SO.
-        if parsed["move"] != "let_go" and str(parsed.get("so") or "").strip():
-            await self._turn(
-                sitting_id,
-                turn_n,
-                w.living_it_prompt(holds=str(parsed["holds"]), so=str(parsed["so"])),
-                allow_living_it=True,
-            )
+        await self._living_it(sitting_id, stand)
 
         final_model = (get_served_model() if get_served_model else None) or served_model
         await self.store.save_sitting(

@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import socket
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -21,7 +22,6 @@ from orion.memory import mesh_edge
 from scripts import curiosity_ask_juniper as caj
 from scripts import juniper_guess as jg
 from scripts import taken_back
-from scripts.settings import settings
 
 pytestmark = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 VIEW_SQL = (REPO_ROOT / "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql").read_text()
@@ -30,6 +30,21 @@ FIRST = "No, the kettle stays because my sister painted the small handle red."
 LAST = "No, the neighbour once fixed its wobbly lid for me."
 SHORT = "The loud one, always."
 WORDS = ("kettle", "whistles", "tin one", "sister", "neighbour", "wobbly")
+
+
+@pytest.fixture(autouse=True)
+def _outside_hub(monkeypatch):
+    """scripts.main, when another test imported it, has told the filter that it runs inside Hub."""
+    monkeypatch.setattr(mesh_edge, "_marks_here", None)
+    taken_back._held_before.clear()
+
+
+def _marks_switch(monkeypatch, on):
+    monkeypatch.setattr(sys.modules["scripts.settings"].settings, "HUB_TAKEN_BACK_MARKS_ENABLED", on)
+
+
+def _folded(text):
+    return mesh_edge.fold_words(mesh_edge.normalize(text))
 
 
 async def _ready(pool, answer=SAID):
@@ -125,7 +140,6 @@ def test_what_she_took_back_is_still_held_and_nothing_stored_says_it(monkeypatch
         assert not plain & {bytes(r["mark"]) for r in marks}   # without the key a mark cannot be made from the words
 
         await _hub_login(pool, monkeypatch)
-        monkeypatch.setattr(taken_back, "HELD_A_DAY", 100)
         texts = (SAID, FIRST, LAST, "The tin one always stays shut!", "We kept it: <b>the green kettle because it whistles in two notes at</b> dawn.")
         fine = ("Tidy the kettle page.", "The green kettle is on the shelf because it is the one she likes to use at once.", "")
         with _hub_over_http(monkeypatch):           # the harness governor
@@ -138,17 +152,14 @@ def test_what_she_took_back_is_still_held_and_nothing_stored_says_it(monkeypatch
                 assert guard.quoted(text) == []
             for text in fine:
                 assert await asyncio.to_thread(guard.find, text) == []
-        assert await _spent(pool) == {"docker": (11, 10, 0)}        # the short text and the empty one asked nothing
-        mesh_edge.marks_are_here(taken_back.HERE)   # Hub itself: in place, and it knows where
-        try:
-            guard = await _guard(pool)
-            for text in texts:
-                safe, hits = await asyncio.to_thread(guard.redact, f"Fine words first. {text} Fine words last.")
-                assert hits and await asyncio.to_thread(guard.find, safe) == [] and not [w for w in WORDS if w in safe], safe
-                assert safe.startswith("Fine words first.") and safe.endswith("Fine words last.")
-        finally:
-            mesh_edge.marks_are_here(None)
-        assert (await _spent(pool))["hub"][1] == 10 and "caller=docker from=172.18.0.7 runs=" in caplog.text
+        # Each text was asked about twice. The second time is no new yes, and not counted. The short text and the empty one asked nothing.
+        assert await _spent(pool) == {"docker": (6, 5, 0)}
+        mesh_edge.marks_are_here(taken_back.HERE)   # Hub itself: in place, and it says no more than yes or no either
+        guard = await _guard(pool)
+        for text in texts:
+            safe, hits = await asyncio.to_thread(guard.redact, f"Fine words first. {text} Fine words last.")
+            assert safe == mesh_edge.REDACTION_MARKER and [h.source for h in hits] == ["juniper_taken_back"]
+        assert (await _spent(pool))["hub"] == (5, 5, 0) and "caller=docker from=172.18.0.7 runs=" in caplog.text
         assert not [w for w in WORDS if w in caplog.text.lower()] and "marks=kept" in caplog.text
         assert not [r for r in marks if bytes(r["mark"]).hex() in caplog.text]
         assert await jg.forget(pool, "c1") == "ok"          # a second press changes nothing
@@ -193,31 +204,85 @@ def test_hub_answers_only_its_own_machines_docker_networks(monkeypatch):
                     await asyncio.to_thread(mesh_edge.ask_hub, mesh_edge.fold_words(mesh_edge.normalize(SAID)))
         assert await _spent(pool) == {}
         with _hub_over_http(monkeypatch), pytest.raises(mesh_edge.MeshEdgeUnavailable, match="longer than"):
-            await asyncio.to_thread(mesh_edge._ask_hub_part, "word " * (mesh_edge.ASK_WORDS + 1))
+            await asyncio.to_thread(mesh_edge._ask_hub_part, "word " * (mesh_edge.ASK_WORDS + 1), time.monotonic() + 9)
     _run(body, monkeypatch)
 
 
-@pytest.mark.parametrize("limit, asks", [("ASKS_A_DAY", 3), ("RUNS_A_DAY", 60), ("HELD_A_DAY", 2)])
-def test_past_a_daily_limit_nothing_is_answered_and_hub_itself_goes_on(monkeypatch, caplog, limit, asks):
+ANY = "The tin one always stays shut, and that is all, said number"
+
+
+@pytest.mark.parametrize("limit, most, answered", [("ASKS_A_DAY", 3, 3), ("RUNS_A_DAY", 70, 3), ("HELD_A_DAY", 2, 2)])
+def test_past_a_daily_limit_nothing_is_answered(monkeypatch, caplog, limit, most, answered):
     async def body(pool, client, published):
         await _ready(pool)
         await jg.forget(pool, "c1")
         await _hub_login(pool, monkeypatch)
-        monkeypatch.setattr(taken_back, limit, asks)
-        folded = mesh_edge.fold_words(mesh_edge.normalize("The tin one always stays shut, and that is all."))
+        monkeypatch.setattr(taken_back, limit, most)
+        assert len(mesh_edge.mark_spots(len(_folded(f"{ANY} 1")))) == 21
         with _hub_over_http(monkeypatch):
-            for _ in range({"ASKS_A_DAY": 3, "RUNS_A_DAY": 5, "HELD_A_DAY": 2}[limit]):
-                assert await asyncio.to_thread(mesh_edge.ask_hub, folded) is True
-            for words in (folded, ["nothing"] * 10):        # the same answer for both: past the limit there is no yes or no
+            for i in range(answered):
+                assert await asyncio.to_thread(mesh_edge.ask_hub, _folded(f"{ANY} {i}")) is True
+            for words in (_folded(f"{ANY} 99"), ["nothing"] * 14):        # the same answer for both: past the limit there is no yes or no
                 with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="It opens again at midnight UTC"):
                     await asyncio.to_thread(mesh_edge.ask_hub, words)
-        assert taken_back.look(folded, taken_back.HUB)
+            assert await asyncio.to_thread(mesh_edge.ask_hub, _folded(f"{ANY} 0")) is True      # known already, and tells nothing new
+        assert await _spent(pool) == {"docker": (answered, answered, 2)}
+        if limit == "HELD_A_DAY":       # Orion can see what became of a consult too, so Hub's own yeses count with the rest
+            with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="opens again"):
+                await asyncio.to_thread(taken_back.look, _folded(f"{ANY} 98"), taken_back.HUB)
+        else:
+            assert await asyncio.to_thread(taken_back.look, _folded(f"{ANY} 98"), taken_back.HUB) is True
+        assert {r.levelname for r in caplog.records if "taken_back_limit_reached" in r.getMessage()} == {"ERROR"}
         (day,) = await taken_back.asked_lately(pool)
-        assert day["refused"] == 2 and day["asks"] == sum(a for a, _, _ in (await _spent(pool)).values())
-        assert [r.levelname for r in caplog.records if "taken_back_limit_reached" in r.getMessage()] == ["ERROR"] * 2
+        assert (day["asks"], day["held"], day["hub_asks"]) == (answered, answered, 0 if limit == "HELD_A_DAY" else 1)
         await pool.execute("UPDATE juniper_taken_back_ask_day SET day = day - 1")       # the next day
         with _hub_over_http(monkeypatch):
-            assert await asyncio.to_thread(mesh_edge.ask_hub, folded) is True
+            assert await asyncio.to_thread(mesh_edge.ask_hub, _folded(f"{ANY} 97")) is True
+    _run(body, monkeypatch)
+
+
+def test_many_at_once_do_not_get_past_the_limit(monkeypatch):
+    async def body(pool, client, published):
+        await _ready(pool)
+        await jg.forget(pool, "c1")
+        await _hub_login(pool, monkeypatch)
+        monkeypatch.setattr(taken_back, "HELD_A_DAY", 2)
+        got = await asyncio.gather(*(asyncio.to_thread(taken_back.look, _folded(f"{ANY} {i}"), taken_back.GOVERNOR) for i in range(16)),
+                                   return_exceptions=True)
+        assert sorted(type(g).__name__ for g in got) == ["LimitReached"] * 14 + ["bool"] * 2
+        assert await _spent(pool) == {"docker": (2, 2, 14)}
+    _run(body, monkeypatch)
+
+
+def test_a_refused_text_leaves_the_day_open_for_the_others(monkeypatch):
+    async def body(pool, client, published):
+        await _ready(pool)
+        await jg.forget(pool, "c1")
+        await _hub_login(pool, monkeypatch)
+        monkeypatch.setattr(taken_back, "RUNS_A_DAY", 100)
+        with _hub_over_http(monkeypatch):
+            with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="opens again"):
+                await asyncio.to_thread(mesh_edge.ask_hub, ["word"] * 200)
+            assert await asyncio.to_thread(mesh_edge.ask_hub, ["word"] * 12) is False
+            with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="longer than 60000 words. Send it in smaller parts"):
+                await asyncio.to_thread(mesh_edge.ask_hub, ["word"] * (mesh_edge.TEXT_WORDS + 1))
+        assert await _spent(pool) == {"docker": (1, 0, 1)}
+    _run(body, monkeypatch)
+
+
+def test_a_consult_with_many_guesses_in_it_does_not_say_which_was_right(monkeypatch):
+    """Orion can read orion_consult.pending_prompt: one blanked sentence among hundreds would name the right guess."""
+    from scripts import consult_loop
+
+    async def body(pool, client, published):
+        await _ready(pool)
+        await jg.forget(pool, "c1")
+        await _hub_login(pool, monkeypatch)
+        guesses = [f"The {w} one always stays shut." for w in ("red", "old", "tin", "big", "wet")]
+        loop = consult_loop.ConsultLoop.__new__(consult_loop.ConsultLoop)
+        loop._mesh_edge_guard_loader = lambda: mesh_edge.MeshEdgeGuard(taken_back=taken_back.HERE)
+        prompt = "Which of these reads best? " + " ".join(guesses)
+        assert await loop._mesh_edge(prompt) == (prompt, consult_loop.MESH_EDGE_MOSTLY_WITHHELD)      # held whole
     _run(body, monkeypatch)
 
 
@@ -240,7 +305,7 @@ def test_no_marks_wanted_means_none_kept_none_asked_and_her_live_words_still_hel
     """HUB_TAKEN_BACK_MARKS_ENABLED=false, Juniper's possible no on issue #6050. Nothing Orion sends may wait for it, with Hub down too."""
     async def body(pool, client, published):
         caplog.set_level("INFO")
-        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", False)
+        _marks_switch(monkeypatch, False)
         monkeypatch.setenv("ORION_DIG_HUB_URL", "http://127.0.0.1:9")
         await _ready(pool)
         await card(pool, "c2", status="answered", answer="The blue jug leaks when it is filled past the painted line.")
@@ -251,9 +316,9 @@ def test_no_marks_wanted_means_none_kept_none_asked_and_her_live_words_still_hel
         assert _held(guard, "The blue jug leaks when it is filled past the painted line.")
 
         # Switched off later, with marks from before: they are not asked, and not counted.
-        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", True)
+        _marks_switch(monkeypatch, True)
         assert await jg.forget(pool, "c2") == "ok" and await pool.fetchval("SELECT count(*) FROM juniper_taken_back_mark") > 0
-        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", False)
+        _marks_switch(monkeypatch, False)
         await _hub_login(pool, monkeypatch)
         with _hub_over_http(monkeypatch):
             guard = await _guard(pool)
@@ -281,14 +346,17 @@ def test_a_question_she_took_back_is_not_asked_again_and_the_run_is_not_told_why
         assert await caj.open_card(pool, run_id="r2", ask=ask) == ("not_asked" if same else "asked")
         row = await pool.fetchrow("SELECT status, answer_detail FROM orion_ask WHERE ask_id = $1", caj.ask_id_for("r2"))
         told = json.loads(row["answer_detail"]).get("not_asked")
+        if same:      # and her erased question does not come back in Orion's new words
+            assert "shelf" not in (await _every_word_in_the_database(pool)).lower() and "picture" not in row["answer_detail"]
         assert (row["status"], told) == (("withdrawn", caj.ASKED_BEFORE) if same else ("open", None))
         await pool.execute("DELETE FROM orion_ask WHERE ask_id <> 'c1'")
         assert (await caj.open_wonder_card(pool, sitting_id="s1", question=again))[0::2] == (("not_asked", caj.ASKED_BEFORE) if same else ("asked", None))
+        assert not same or await pool.fetchval("SELECT question FROM orion_ask WHERE ask_id <> 'c1'") == caj.NOT_KEPT
         # Off, or a broken table: the question goes out, and that is logged.
         await pool.execute("DELETE FROM orion_ask WHERE ask_id <> 'c1'")
-        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", False)
+        _marks_switch(monkeypatch, False)
         assert await caj.open_card(pool, run_id="r3", ask=ask) == "asked"
-        monkeypatch.setattr(settings, "HUB_TAKEN_BACK_MARKS_ENABLED", True)
+        _marks_switch(monkeypatch, True)
         await pool.execute("DELETE FROM orion_ask WHERE ask_id <> 'c1'; DROP TABLE juniper_taken_back_question")
         assert await caj.open_card(pool, run_id="r4", ask=ask) == "asked"
     _run(body, monkeypatch)
@@ -301,7 +369,8 @@ def test_the_question_marks_follow_the_same_rule_as_the_live_check():
         base = words[:n]
         for other in (base, base[1:], base + ["new"], base[1:] + ["new"]):
             hit = bool(set(taken_back.question_marks(" ".join(base))) & set(taken_back.question_asks(" ".join(other))))
-            assert hit == caj.is_same_question(" ".join(base), " ".join(other)), (n, other)
+            assert hit == (n >= 3 and caj.is_same_question(" ".join(base), " ".join(other))), (n, other)
+    assert taken_back.question_marks("Why?") == taken_back.question_marks("Why now?") == []
     assert not set(taken_back.question_marks("one two three")) & set(taken_back.question_asks("one"))      # no word can be tried alone
 
 
@@ -365,7 +434,7 @@ def test_a_correction_at_the_same_moment_leaves_no_words_and_no_missing_mark(mon
         stored = (await _every_word_in_the_database(pool)).lower()
         assert [w for w in WORDS if w in stored] == []
         await _hub_login(pool, monkeypatch)
-        marked = lambda text: bool(taken_back.look(mesh_edge.fold_words(mesh_edge.normalize(text)), taken_back.HUB))  # noqa: E731
+        marked = lambda text: taken_back.look(_folded(text), taken_back.HUB)  # noqa: E731
         # After "forget" the correction was refused, so it was never stored: she was told, and there is nothing to mark.
         assert marked(SAID) and marked(LAST) is (first == "correction")
     _run(body, monkeypatch)
@@ -396,12 +465,10 @@ def test_the_longest_text_is_checked_quickly(monkeypatch):
             assert await asyncio.to_thread(mesh_edge.ask_hub, words + said) is True
             assert time.monotonic() - started < 6
             assert await asyncio.to_thread(mesh_edge.ask_hub, words) is False
-        guard = mesh_edge.MeshEdgeGuard(taken_back=taken_back.HERE)
-        assert "word3 " in (await asyncio.to_thread(guard.redact, "word1 word2 word3 word4. " * 900 + SAID))[0]
     _run(body, monkeypatch)
 
 
 def test_the_limits_are_far_above_an_ordinary_day():
     """The busiest day so far: 24 GitHub writes and pushes. The longest text: 7,000 words. Neither side keeps its own copy of the size."""
     assert taken_back.ASKS_A_DAY > 5 * 24 and taken_back.RUNS_A_DAY > 10 * len(mesh_edge.mark_spots(7_000))
-    assert taken_back.RUNS_A_DAY > len(mesh_edge.mark_spots(mesh_edge.ASK_WORDS)) and taken_back.ASK_WORDS is mesh_edge.ASK_WORDS
+    assert taken_back.RUNS_A_DAY > len(mesh_edge.mark_spots(mesh_edge.TEXT_WORDS)) and taken_back.ASK_WORDS is mesh_edge.ASK_WORDS

@@ -693,6 +693,7 @@ def test_without_the_flag_a_clean_write_still_passes():
 
 def test_hook_entry_carries_the_flag_only_when_asked():
     assert hook.READ_ONLY_FLAG not in hook.hook_entry("python")["hooks"][0]["command"]
+    assert hook.hook_entry("python")["hooks"][0]["timeout"] > 3 * mesh_edge.ASK_IN_ALL_SEC      # past it Claude Code runs the command
     assert hook.hook_entry("python", gh_read_only=True)["hooks"][0]["command"].endswith(hook.READ_ONLY_FLAG)
 
 

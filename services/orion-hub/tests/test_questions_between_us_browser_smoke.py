@@ -30,7 +30,7 @@ class Api:
         if self.card.get("pick") == "orion":
             counts |= {"orion": 1, "pairs": 1}
         return {"ok": True, "cards": [self.card, old] if self.card.get("answer") or self.card["forgotten"] else [old], "counts": counts, "look_at": 40,
-                "marks": self.marks, "marks_asked": [{"day": "2027-01-03", "asks": 12, "runs": 900, "held": 1, "refused": 0}]}
+                "marks": self.marks, "marks_asked": [{"day": "2027-01-03", "asks": 12, "held": 1, "refused": 0, "hub_asks": 4, "hub_held": 0}]}
 
     def __call__(self, route):
         path = route.request.url.split("http://hub.test", 1)[1]

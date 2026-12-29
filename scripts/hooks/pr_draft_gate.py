@@ -483,7 +483,7 @@ _WAITS_ON_HER = re.compile(r"^[ \t>*_-]*Waits on Juniper:(.*)$", re.MULTILINE | 
 
 def her_answer_refusal(pr: dict[str, Any], *, where: str, repo: str, lib: Any) -> str | None:
     """Refusal while a question this pull request says it waits on has no answer from Juniper, or that cannot be told."""
-    numbers = sorted({int(n) for line in _WAITS_ON_HER.findall(str(pr.get("body") or "")) for n in re.findall(r"issue #(\d+)", line, re.IGNORECASE)})
+    numbers = sorted({int(n) for line in _WAITS_ON_HER.findall(str(pr.get("body") or "")) for n in re.findall(r"(?:#|/issues/)(\d+)", line)})
     override = f"Override (Juniper's call): {OVERRIDE} gh pr ready {pr['number']}."
     for n in numbers:
         issue = lib.issue_info(n, cwd=where, repo=repo)

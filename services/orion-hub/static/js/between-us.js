@@ -25,9 +25,11 @@
     if (days === null) return "How often a text was checked against what you took back could not be read.";
     if (!days || !days.length) return "";
     const last = days[0];
+    const n = function (k) { return Number(last[k]) || 0; };
     const most = Math.max.apply(null, days.map(function (d) { return Number(d.asks) || 0; }));
-    return "Texts checked against what you took back, on " + last.day + ": " + (Number(last.asks) || 0) + ", held back " + (Number(last.held) || 0) +
-      ", refused because it was too many " + (Number(last.refused) || 0) + ". Most in one day in the last two weeks: " + most + ".";
+    return "Texts from outside Hub checked against what you took back, on " + last.day + ": " + n("asks") + ", held back " + n("held") +
+      ", refused because a day's limit was reached " + n("refused") + ". Most in one day in the last two weeks: " + most +
+      ". Hub's own checks that day: " + n("hub_asks") + ", held back " + n("hub_held") + ".";
   }
 
   function dayText(value) {

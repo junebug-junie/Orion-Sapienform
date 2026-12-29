@@ -22,9 +22,9 @@ test('only taps on one of the two are counted, and the rest are named', () => {
 });
 
 test('how often the marks were asked is shown, and that it could not be read', () => {
-  const days = [{ day: '2027-01-03', asks: 12, held: 1, refused: 2 }, { day: '2027-01-02', asks: 31, held: 0, refused: 0 }];
-  assert.equal(page.askedLine(days), 'Texts checked against what you took back, on 2027-01-03: 12, held back 1, refused because it was too many 2. ' +
-    'Most in one day in the last two weeks: 31.');
+  const days = [{ day: '2027-01-03', asks: 12, held: 1, refused: 2, hub_asks: 40, hub_held: 3 }, { day: '2027-01-02', asks: 31, held: 0, refused: 0 }];
+  assert.equal(page.askedLine(days), "Texts from outside Hub checked against what you took back, on 2027-01-03: 12, held back 1, refused because a day's limit was reached 2. " +
+    "Most in one day in the last two weeks: 31. Hub's own checks that day: 40, held back 3.");
   assert.match(page.askedLine(null), /could not be read/);
   assert.deepEqual([page.askedLine([]), page.askedLine(undefined)], ['', '']);
 });

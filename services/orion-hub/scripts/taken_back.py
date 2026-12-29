@@ -5,9 +5,10 @@ POST /api/privacy/taken-back   {"words": "<an outgoing text>"} -> {"held": true|
 
 * The harness governor's privacy filter posts each GitHub write and push here (orion/memory/mesh_edge.py ``ask_hub``). It is told held or
   not held: no words, no count, no place.
-* Hub's own filter (the consult, the posts of Orion's reviews) asks in place, through ``HERE``.
+* Hub's own filter (the consult, the posts of Orion's reviews) asks in place, through ``HERE``, and gets the same yes or no. Orion can read
+  what became of a consult, so a place would be worth more to a guesser than a yes.
 * Every ask is one log line and one count in ``juniper_taken_back_ask_day``, shown on "Questions between us".
-* Asks from outside this process have a daily limit. Past it nothing is answered, and the write is held.
+* Asks from outside have a daily limit, and so have the held answers of everyone together. Past it nothing is answered, and the text is held.
 * ``same_question``: whether a question is one she took back, or all but one word of it. For ``curiosity_ask_juniper`` only.
 
 HUB_TAKEN_BACK_MARKS_ENABLED=false: Forget keeps no marks, and none are asked. No log line here carries a word of a text.
@@ -17,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
+from collections import OrderedDict
 from typing import Any, Dict, List, Sequence, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
@@ -32,8 +34,9 @@ from orion.reverie.questions import WORD
 logger = logging.getLogger("orion-hub.taken-back")
 router = APIRouter(tags=["privacy"])
 
-# A day (UTC), for all callers from outside Hub together. The busiest day so far had 24 GitHub writes and pushes (2026-12-25, one ask
-# each), and the longest text 21,000 runs. A held answer is the rare one: only a text that repeats what she took back gets it.
+# A day (UTC). Asks and runs: all callers from outside Hub together. The busiest day so far had 24 GitHub writes and pushes (2026-12-25,
+# one ask each), and the longest text 21,000 runs. Held: Hub's own checks too, since Orion can see those outcomes as well. A held answer is
+# the rare one: only a text that repeats what she took back gets it, and the same text again is not a new one (``_held_before``).
 ASKS_A_DAY = 200
 RUNS_A_DAY = 300_000
 HELD_A_DAY = 10
@@ -42,23 +45,27 @@ HUB, GOVERNOR = "hub", "docker"
 
 ANY_MARK_SQL = "SELECT EXISTS (SELECT 1 FROM juniper_taken_back_mark) AS marks, EXISTS (SELECT 1 FROM juniper_taken_back_key) AS has_key"
 TODAY = "(now() AT TIME ZONE 'UTC')::date"
-COUNT_SQL = (
-    f"INSERT INTO juniper_taken_back_ask_day AS d (day, caller, asks, runs) VALUES ({TODAY}, %s, 1, %s) "
-    "ON CONFLICT (day, caller) DO UPDATE SET asks = d.asks + 1, runs = d.runs + excluded.runs"
-)
+# One ask at a time: many at once would all read the same count.
+LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('juniper_taken_back_ask_day'))"
 SPENT_SQL = (
-    "SELECT coalesce(sum(asks), 0) AS asks, coalesce(sum(runs), 0) AS runs, coalesce(sum(held), 0) AS held "
-    f"FROM juniper_taken_back_ask_day WHERE day = {TODAY} AND caller <> '{HUB}'"
+    f"SELECT coalesce(sum(asks) FILTER (WHERE caller <> '{HUB}'), 0) AS asks, coalesce(sum(runs) FILTER (WHERE caller <> '{HUB}'), 0) AS runs, "
+    f"coalesce(sum(held), 0) AS held FROM juniper_taken_back_ask_day WHERE day = {TODAY}"
 )
-HELD_SQL = f"UPDATE juniper_taken_back_ask_day SET held = held + 1 WHERE day = {TODAY} AND caller = %s"
-REFUSED_SQL = f"UPDATE juniper_taken_back_ask_day SET refused = refused + 1 WHERE day = {TODAY} AND caller = %s"
+# A refused ask adds only to ``refused``, so one text that is too long does not close the day for the others.
+COUNT_SQL = (
+    f"INSERT INTO juniper_taken_back_ask_day AS d (day, caller, asks, runs, held, refused) VALUES ({TODAY}, %s, %s, %s, %s, %s) "
+    "ON CONFLICT (day, caller) DO UPDATE SET asks = d.asks + excluded.asks, runs = d.runs + excluded.runs, "
+    "held = d.held + excluded.held, refused = d.refused + excluded.refused"
+)
 # The key is used here and never comes out.
 MATCH_SQL = (
-    "SELECT q.n FROM juniper_taken_back_key k CROSS JOIN unnest(%s::text[]) WITH ORDINALITY AS q(digest, n) "
-    "WHERE EXISTS (SELECT 1 FROM juniper_taken_back_mark m WHERE m.mark = sha256(k.key || decode(q.digest, 'hex')))"
+    "SELECT EXISTS (SELECT 1 FROM juniper_taken_back_key k CROSS JOIN unnest(%s::text[]) AS q(digest) "
+    "JOIN juniper_taken_back_mark m ON m.mark = sha256(k.key || decode(q.digest, 'hex'))) AS held"
 )
 DAYS_SQL = (
-    "SELECT day, sum(asks) AS asks, sum(runs) AS runs, sum(held) AS held, sum(refused) AS refused FROM juniper_taken_back_ask_day "
+    f"SELECT day, coalesce(sum(asks) FILTER (WHERE caller <> '{HUB}'), 0) AS asks, coalesce(sum(held) FILTER (WHERE caller <> '{HUB}'), 0) AS held, "
+    f"sum(refused) AS refused, coalesce(sum(asks) FILTER (WHERE caller = '{HUB}'), 0) AS hub_asks, "
+    f"coalesce(sum(held) FILTER (WHERE caller = '{HUB}'), 0) AS hub_held FROM juniper_taken_back_ask_day "
     f"WHERE day > {TODAY} - 14 GROUP BY day ORDER BY day DESC"
 )
 KEEP_QUESTION_SQL = (
@@ -81,44 +88,59 @@ def enabled() -> bool:
     return bool(settings.HUB_TAKEN_BACK_MARKS_ENABLED)
 
 
-def look(folded: Sequence[str], caller: str, address: str = "") -> List[Tuple[int, int]]:
-    """(place, words) of each run of ``folded`` she took back. Counted and logged. Raises ``MeshEdgeUnavailable``: not checked is not clean."""
+# Texts that were held, by digest, so that the same one again (a retry, a ticket tried every few minutes) is not a new yes.
+_held_before: "OrderedDict[str, None]" = OrderedDict()
+
+
+def look(folded: Sequence[str], caller: str, address: str = "") -> bool:
+    """Whether ``folded`` repeats what she took back. Counted and logged. Raises ``MeshEdgeUnavailable``: not checked is not clean."""
     spots = mark_spots(len(folded)) if enabled() else []
     if not spots:
-        return []
-    started = time.monotonic()
+        return False
+    this = run_digest(folded)
+    if this in _held_before:
+        logger.info("taken_back_asked caller=%s from=%s runs=%d held=True again=True", caller, address, len(spots))
+        return True
+    started, full = time.monotonic(), None
+    digests = [run_digest(folded[i:i + n]) for i, n in spots]
     try:
         with _reader(resolve_dsn(), readonly=False) as cur:
             cur.execute(ANY_MARK_SQL)
             there = cur.fetchone()
             if not there["marks"]:
-                return []        # nothing to test a guess against, so nothing to count
+                return False        # nothing to test a guess against, so nothing to count
             if not there["has_key"]:     # marks nothing can match any more
                 raise MeshEdgeUnavailable("the marks of what she took back have no key")
-            cur.execute(COUNT_SQL, (caller, len(spots)))
+            cur.execute("BEGIN")
+            cur.execute(LOCK_SQL)
             cur.execute(SPENT_SQL)
             spent = cur.fetchone()
-            if caller != HUB and (spent["asks"] > ASKS_A_DAY or spent["runs"] > RUNS_A_DAY or spent["held"] >= HELD_A_DAY):
-                cur.execute(REFUSED_SQL, (caller,))
-                logger.error("taken_back_limit_reached caller=%s from=%s runs=%d asks_today=%d runs_today=%d held_today=%d", caller, address,
-                             len(spots), spent["asks"], spent["runs"], spent["held"])
-                raise LimitReached("this check was asked too often today, or found too much. It opens again at midnight UTC")
-            cur.execute(MATCH_SQL, ([run_digest(folded[i:i + n]) for i, n in spots],))
-            found = [spots[int(r["n"]) - 1] for r in cur.fetchall()]
-            if found:
-                cur.execute(HELD_SQL, (caller,))
+            full = spent["held"] >= HELD_A_DAY or caller != HUB and (spent["asks"] >= ASKS_A_DAY or spent["runs"] + len(spots) > RUNS_A_DAY)
+            held = False
+            if not full:
+                cur.execute(MATCH_SQL, (digests,))
+                held = cur.fetchone()["held"]
+            cur.execute(COUNT_SQL, (caller, *((0, 0, 0, 1) if full else (1, len(spots), int(held), 0))))
+            cur.execute("COMMIT")
     except MeshEdgeUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001 -- no "from": the driver's text can hold the digests
         why = why_not(exc)
         logger.warning("taken_back_not_checked caller=%s err=%s why=%s", caller, type(exc).__name__, why)
         raise MeshEdgeUnavailable(f"what she took back could not be checked: {why}") from None
-    logger.info("taken_back_asked caller=%s from=%s runs=%d held=%s ms=%d", caller, address, len(spots), bool(found),
-                (time.monotonic() - started) * 1000)
-    return found
+    if full:
+        logger.error("taken_back_limit_reached caller=%s from=%s runs=%d asks_today=%d runs_today=%d held_today=%d", caller, address,
+                     len(spots), spent["asks"], spent["runs"], spent["held"])
+        raise LimitReached("too many texts were checked today, or too many were held. It opens again at midnight UTC")
+    if held:
+        _held_before[this] = None
+        while len(_held_before) > 1000:
+            _held_before.popitem(last=False)
+    logger.info("taken_back_asked caller=%s from=%s runs=%d held=%s ms=%d", caller, address, len(spots), held, (time.monotonic() - started) * 1000)
+    return held
 
 
-HERE = TakenBack(held=lambda folded: bool(look(folded, HUB)), places=lambda folded: look(folded, HUB))
+HERE = TakenBack(held=lambda folded: look(folded, HUB))
 
 
 class AskBody(BaseModel):
@@ -137,7 +159,7 @@ def taken_back(request: Request, body: AskBody) -> Dict[str, bool]:     # not as
     if len(folded) > ASK_WORDS:
         raise HTTPException(status_code=413, detail={"why": f"the text is longer than {ASK_WORDS} words"})
     try:
-        return {"held": bool(look(folded, GOVERNOR, address))}
+        return {"held": look(folded, GOVERNOR, address)}
     except LimitReached as exc:
         raise HTTPException(status_code=429, detail={"why": str(exc)}) from None
     except MeshEdgeUnavailable as exc:
@@ -146,7 +168,7 @@ def taken_back(request: Request, body: AskBody) -> Dict[str, bool]:     # not as
 
 async def asked_lately(pool: Any) -> List[Dict[str, Any]]:
     """The last 14 days with an ask, newest first: counts only."""
-    return [{"day": r["day"].isoformat(), **{k: int(r[k]) for k in ("asks", "runs", "held", "refused")}} for r in await pool.fetch(DAYS_SQL)]
+    return [{"day": r["day"].isoformat(), **{k: int(r[k]) for k in ("asks", "held", "refused", "hub_asks", "hub_held")}} for r in await pool.fetch(DAYS_SQL)]
 
 
 def _word_sets(question: str) -> Tuple[int, List[str], List[str]]:
@@ -160,9 +182,10 @@ def _tagged(tag: str, sets: Sequence[str]) -> List[str]:
 
 
 def question_marks(question: str) -> List[str]:
-    """What Forget keeps of a question: no word of it can be tested alone, only (almost) all of them together."""
-    _, whole, less_one = _word_sets(question)
-    return sorted(_tagged("all", whole) + _tagged("less_one", less_one))
+    """What Forget keeps of a question: no word of it can be tested alone, only (almost) all of them together. So a question of one or two
+    different words gets no mark."""
+    count, whole, less_one = _word_sets(question)
+    return sorted((_tagged("all", whole) if count >= 3 else []) + (_tagged("less_one", less_one) if count >= 7 else []))
 
 
 def question_asks(question: str) -> List[str]:

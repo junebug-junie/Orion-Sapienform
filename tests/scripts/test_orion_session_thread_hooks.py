@@ -1133,7 +1133,7 @@ def test_ready_waits_for_junipers_answer_when_the_pull_request_says_so(world, hu
     thread = _thread(hub, turns=[{**_answer("o2", 2), "roundup_id": "r1"}])
     thread["thread"]["created_at"] = _now_iso()
     thread["turns"].append({"turn_id": "s3", "seq": 3, "speaker": "session", "meta": {}})
-    body("Some words.\n\n**Waits on Juniper: issue #70 and issue #71**\n")
+    body("Some words.\n\n**Waits on Juniper: #70 and https://github.com/o/r/issues/71**\n")
     denied, why = ready()                       # GitHub does not say
     assert denied and "issue #70" in why and "GitHub did not say" in why and "ORION_ALLOW_PR_READY=1" in why
     issue(70, "CLOSED", "needs-juniper")

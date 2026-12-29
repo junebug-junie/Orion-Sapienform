@@ -23,7 +23,6 @@ from typing import Any, Dict, List, Optional, Sequence
 from orion.curiosity.ask_juniper import ASK_KIND, NO_QUESTION, OUTCOME_MISSING, AskForJuniper
 from orion.curiosity.wonder import WONDER_ASK_KIND
 from orion.reverie.questions import WORD
-from scripts import taken_back
 
 SHARED_QUESTION_KINDS = (ASK_KIND, WONDER_ASK_KIND)
 
@@ -45,6 +44,7 @@ LOCK_KEY = 0x0C0F0C0A
 ALREADY_OPEN = "another question of yours was already waiting for her"
 ONE_TODAY = "she had already been asked one that day"
 ASKED_BEFORE = "she was asked this, or something very close to it, before"
+NOT_KEPT = "(question not kept)"
 HAS_A_WANT = "it belongs to something you want, and that has its own way to reach her"
 
 # One-card-a-day and one-open-card limits are shared across curiosity_question and wonder_question
@@ -148,6 +148,12 @@ def why_not_asked(question: str, earlier: List[Any], *, has_want: bool) -> Optio
     return None
 
 
+async def _taken_back_before(conn, question: str) -> bool:
+    from scripts.taken_back import same_question      # here: orion/curiosity's tests load this file by its path, without Hub's other scripts
+
+    return await same_question(conn, question)
+
+
 async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequence[str] = (),
                     with_guess: bool = False) -> Optional[str]:
     """"asked", "not_asked", or None when there is no question or this run already has its row. ``with_guess``: Orion's guess of
@@ -162,12 +168,14 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
             has_want = bool(await conn.fetchval(WANT_SQL, refs))
             reason = why_not_asked(ask.question, list(earlier), has_want=has_want)
             told = name_the_earlier_one(ask.question, list(earlier)) if reason == ASKED_BEFORE else reason
-            if reason is None and await taken_back.same_question(conn, ask.question):
-                reason = told = ASKED_BEFORE      # the card is gone, so there is nothing to name
-            detail = {"why": ask.why, "found": ask.found, "known_by": ask.known_by,
-                      **({"not_asked": told} if told else {})}
+            question, detail = ask.question, {"why": ask.why, "found": ask.found, "known_by": ask.known_by}
+            if await _taken_back_before(conn, question):     # whatever else holds it back: the row must not keep the words
+                # The card is gone, so there is nothing to name; and her erased question must not come back in new words.
+                reason = told = ASKED_BEFORE
+                question, detail = NOT_KEPT, {"known_by": ask.known_by}
+            detail |= {"not_asked": told} if told else {}
             stored = await conn.fetchval(
-                INSERT_SQL, ask_id_for(run_id), ask.question, json.dumps(refs), "withdrawn" if reason else "open",
+                INSERT_SQL, ask_id_for(run_id), question, json.dumps(refs), "withdrawn" if reason else "open",
                 EXPIRES_AFTER_DAYS, ASK_KIND, f"curiosity_run:{run_id}", json.dumps(detail))
             if stored is not None and reason is None and with_guess and ask.guess:
                 from scripts.juniper_guess import store_guess
@@ -260,8 +268,9 @@ async def open_wonder_card(
             earlier = await conn.fetch(EARLIER_SQL, list(SHARED_QUESTION_KINDS), ONE_A_DAY_HOURS, EARLIER_DAYS)
             reason = why_not_asked(q, list(earlier), has_want=False)
             told = name_the_earlier_one(q, list(earlier)) if reason == ASKED_BEFORE else reason
-            if reason is None and await taken_back.same_question(conn, q):
+            if await _taken_back_before(conn, q):
                 reason = told = ASKED_BEFORE
+                q = NOT_KEPT
             detail = {"sitting_id": sitting_id, **({"not_asked": told} if told else {})}
             stored = await conn.fetchval(
                 INSERT_SQL,

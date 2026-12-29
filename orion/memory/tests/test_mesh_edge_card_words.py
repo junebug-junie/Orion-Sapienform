@@ -323,7 +323,7 @@ def test_hub_is_asked_only_when_there_are_marks_and_says_held_or_not(monkeypatch
     ((200, b"<html>"), 0, "an answer this check does not know"),
     ((200, {"held": "no"}), 0, "an answer this check does not know"),
     ((200, ["held"]), 0, "an answer this check does not know"),
-    ((200, {"held": False}), 1.0, "Hub took longer than 0.3 seconds"),
+    ((200, {"held": False}), 1.0, "Hub took too long"),
 ])
 def test_every_way_hub_can_fail_holds_the_write_with_its_own_reason(monkeypatch, caplog, hub, answer, wait, want):
     guard = _fake(monkeypatch, MARKS)

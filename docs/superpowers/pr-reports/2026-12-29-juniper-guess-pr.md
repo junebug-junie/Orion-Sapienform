@@ -27,7 +27,10 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - A later curiosity run sees the guess, the answer and the tap, and may write one line on what Orion took from it.
 - A new page, "Questions between us", lists every answered question. She can correct Orion there, or have an exchange forgotten.
 - A tap does not count when Orion's guess was already copied into something she could read. The page says which model the counted pairs come from.
-- After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. Juniper said yes to this on 2026-12-29, before it was known that the marks can be used to work words out. **She is being asked again, and Orion holds back their approval of the marks until she answers.**
+- After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. The first yes to this came before it was known that the marks can be used to work words out, so the question stands on issue #6050. **This pull request cannot be marked ready while that issue is open.** A switch turns the marks off, and then nothing Orion sends waits for them.
+- Only Hub can check a text against those marks. It answers held or not held and never where, counts every check, and has a daily limit that ordinary writes do not come near. Orion's own database login can no longer ask.
+- A question she took back is not asked again. That needs marks of the question too: one more thing kept after "Forget this".
+- A pull request that says it waits on Juniper's answer cannot be marked ready while her issue is open.
 - When the privacy check cannot run, the held write now says why, and names the file to apply when a view is missing.
 - What Orion writes on GitHub is now checked against her card answers and corrections. It was not before.
 
@@ -40,6 +43,7 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - 26 of 40 would not prove that Orion knows her. A whole run stands behind their guess, and one short call behind the stranger's.
 - The two guesses are not made with the same effort: Orion's ends a long run with thinking on, the stranger's is one short call without.
 - A sentence of under six words gets no mark when she takes it back, so the check cannot catch that one.
+- The limit does not make guessing impossible. A held write is still a yes. The plainest short answer could be found in one to three days, and it would show in the count.
 - Nothing here is verified on the running system.
 
 ## Summary
@@ -50,7 +54,8 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - `/questions-between-us` and four new routes. The panel puts Orion's own questions above the checks.
 - The nightly page drops a stored sentence that cites a memory she took back.
 - `orion/privacy/pre_push.py` checks a push against her card words and the marks. It checked names and chat only.
-- Forget keeps keyed marks of the word runs the filter compares. The key is drawn inside Postgres and never leaves it.
+- Forget keeps keyed marks of the word runs the filter compares, and of the question. The key is drawn inside Postgres and never leaves it.
+- `services/orion-hub/scripts/taken_back.py`: the one place that asks the marks. `POST /api/privacy/taken-back` for the harness governor, in place for Hub's own checks.
 
 ## Outcome moved
 
@@ -66,7 +71,7 @@ Hub's curiosity loop and ask routes, one new cortex verb for the stranger, the l
 
 ## Files changed
 
-- `orion/memory/mesh_edge.py`, `orion/sky_trail/relations.py`: the filter and its new view.
+- `orion/memory/mesh_edge.py`, `orion/sky_trail/relations.py`: the filter, and its question to Hub.
 - `orion/memory/episode/card_answer.py`, `orion/memory/episode/supersede.py`, `orion/memory/pages/guard.py`, `guard_sql.py`, `orion/temporal_self/sources.py`, `orion/dig/memories.py`: the memory and its readers.
 - `orion/curiosity/ask_juniper.py`, `kickoff_prompt.py`: the guess, the line and the wording.
 - `orion/cognition/verbs/juniper_card_stranger.yaml`, `orion/cognition/prompts/juniper_card_stranger.j2`, `services/orion-cortex-exec/app/executor.py`: the stranger.
@@ -74,11 +79,13 @@ Hub's curiosity loop and ask routes, one new cortex verb for the stranger, the l
 - `services/orion-hub/static/js/{vision-asks,between-us,hub-home}.js`, `templates/{between_us,index}.html`: the card and the page.
 - `services/orion-durable-runs/app/core_page_fold.py`: the nightly page.
 - `scripts/check_service_role_ready.py`, `scripts/check_ready_to_pull.py`: a pull no longer brings up the harness governor without the views it reads.
+- `services/orion-hub/scripts/taken_back.py`: the marks, the limit and the count.
+- `scripts/hooks/pr_draft_gate.py`, `scripts/orion_session_thread_lib.py`, `.agents/wiki/pull-requests.md`: a pull request that waits on her answer stays a draft.
 - `config/integration/postgres_table_writers.yaml`, `orion/blind_registry.py`, SQL, CI workflows, READMEs, the design.
 
 ## Schema / bus / API changes
 
-- Added: tables `juniper_guess`, `juniper_taken_back_mark` and `juniper_taken_back_key`; views `orion_scope.juniper_guess`, `orion_scope.juniper_card_words` and `orion_scope.taken_back_match`; `has_guess` in `GET /api/asks`; `guesses` in the answer response; `GET /api/asks/between-us`, `POST /api/asks/{id}/closer`, `/correct`, `/forget`; page `/questions-between-us`; verb `juniper_card_stranger`; optional `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, `ask_took`, `ask_took_id` on `:TurnOutcome`; ask status `taken_back`.
+- Added: tables `juniper_guess`, `juniper_taken_back_mark` and `juniper_taken_back_key`; `juniper_taken_back_question` and `juniper_taken_back_ask_day`; views `orion_scope.juniper_guess` and `orion_scope.juniper_card_words`; `POST /api/privacy/taken-back`; `has_guess` in `GET /api/asks`; `guesses` in the answer response; `GET /api/asks/between-us`, `POST /api/asks/{id}/closer`, `/correct`, `/forget`; page `/questions-between-us`; verb `juniper_card_stranger`; optional `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, `ask_took`, `ask_took_id` on `:TurnOutcome`; ask status `taken_back`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: an answer to a wonder card keeps its detail and its full length, like a curiosity card.
@@ -89,15 +96,17 @@ SQL, in this order, before the merge:
 1. `services/orion-sql-db/manual_migration_juniper_guess_v1.sql`
 2. `scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql` (needs Juniper's yes)
 
-Hub's own rights on `juniper_guess`, `juniper_taken_back_mark` (insert only), `juniper_taken_back_key` (insert and read), `episode_memory`, `episode_memory_event` and `episode_memory_evidence` come from the registry at the pull. The same grants are in `scripts/sql/2026-12-11_create_role_orion_hub.sql`.
+The first file makes all five tables. The second makes two views and gives Orion's login no right on the marks.
+
+Hub's own rights on `juniper_guess`, `juniper_taken_back_mark`, `juniper_taken_back_key` and `juniper_taken_back_question` (insert and read), `juniper_taken_back_ask_day`, `episode_memory`, `episode_memory_event` and `episode_memory_evidence` come from the registry at the pull. The same grants are in `scripts/sql/2026-12-11_create_role_orion_hub.sql`.
 
 ## Env/config changes
 
-- Added keys, orion-hub: `HUB_ASK_ANSWER_MEMORY_ENABLED=true`, `HUB_JUNIPER_GUESS_ENABLED=true`. Both are also the code default.
+- Added keys, orion-hub: `HUB_ASK_ANSWER_MEMORY_ENABLED=true`, `HUB_JUNIPER_GUESS_ENABLED=true`, `HUB_TAKEN_BACK_MARKS_ENABLED=true`. All three are also the code default.
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: yes.
-- Local `.env` synced: yes, by the coordinating session. This build did not edit it.
+- Local `.env` synced: the first two keys yes, by the coordinating session. `HUB_TAKEN_BACK_MARKS_ENABLED` is not in the live file yet. This build did not edit it.
 
 ## Tests run
 
@@ -152,6 +161,12 @@ orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
 ```
 
 The CI job `notify-durable-messages` failed on 78ca5421f9 because its git fetch hung for ten minutes. No test ran in it.
+
+For Orion's third review (the check moved into Hub, the switch, re-asking, the consent gate):
+
+```text
+@@R3@@
+```
 
 Read-only on the live database, 2026-12-29: of 72 finished runs that could ask, 55 were served by Qwen, 9 by Bonsai, 4 by hecate's model, and 4 records name none. Nine invented guesses matched none of 270 real chat replies. Against 14 days of every source now read, six of the nine matched nothing and three plain ones matched one text each.
 
@@ -285,12 +300,12 @@ Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hu
 - Mitigation: apply it before the merge. The filter fails closed, so nothing leaks.
 
 - Severity: Medium
-- Concern: the marks cannot be read, but they answer yes or no about any run of words. Someone who has seven words in a row of a forgotten sentence could work out the rest word by word. That is possible for Orion's read login, Hub's login, a database admin and anyone with a full backup. The last three can also reach the key. Nobody outside can ask.
-- Mitigation: the page tells her this before she presses. The view answers 500 runs at a time, which does not stop many questions in a row. Marks that do not overlap would stop it, and would let a copied piece of 8 to 14 words through. The check could also move into Hub, where the questions could be counted (design, "Who can still test a guess"). **That is Juniper's choice; her yes came before this was known, so she is being asked again before the merge.**
+- Concern: the marks cannot be read, but a held write is a yes, so someone inside who knows part of a forgotten sentence could still work out the rest by trying. That is any container on the machine's Docker networks through Hub, and Hub's login, a database admin and anyone with a full backup directly.
+- Mitigation: through Hub it is limited and counted. An invented 21-word sentence takes about three days with good guesses and shows as days at the limit, where an ordinary day has a few dozen checks and none held. The plainest short answer takes one to three days. The page tells her before she presses. **Juniper's answer on issue #6050 comes before this can be marked ready.**
 
-- Severity: Low
-- Concern: each check of an outgoing text asks the database about its runs, 500 at a time, and is held if that fails. The longest real pull request takes 42 questions, about 0.3 seconds.
-- Mitigation: the same 2 and 8 second limits as the load, for each question.
+- Severity: Medium
+- Concern: once something was taken back, every GitHub write and push of Orion's waits for Hub. Hub down, slow or past the daily limit holds the write.
+- Mitigation: the held write says why. Nothing remembers a failure, so the next write after a restart goes out. The limit is about eight times the busiest day so far, and opens again at midnight UTC. Before the first "Forget this", and with the switch off from the start, Hub is not asked.
 
 - Severity: Low
 - Concern: before her tap, only the kickoff's request keeps the guess out of Orion's own notes and chat. Her tap looks for copied words afterwards and leaves such a pair out, but another wording passes.
@@ -307,6 +322,10 @@ Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hu
 - Severity: Low
 - Concern: Orion may write few guesses, or guesses in the wrong form, which are dropped.
 - Mitigation: the log line `juniper_guess_dropped` counts them. The card goes out either way.
+
+## Waits on
+
+Waits on Juniper: issue #6050
 
 ## PR link
 

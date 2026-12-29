@@ -116,7 +116,9 @@ TAKEN_BACK_SOURCE = "juniper_taken_back"
 TAKEN_BACK_PATH = "/api/privacy/taken-back"
 MARK_WORDS = (6, 7, 8)      # every mark is a run of this many words (``runs_to_mark``)
 ASK_WORDS = 20_000          # one question to Hub. Hub reads the same number. The longest of 3,743 real outgoing texts (2026-12-29) has 7,000
+TEXT_WORDS = 60_000         # a longer text (a very large push) is refused here: it would use up most of a day's limit at once
 ASK_TIMEOUT_SEC = 15.0
+ASK_IN_ALL_SEC = 40.0       # for all parts of one text
 ASK_AGAIN_SEC = 2.0         # one more try when nothing listens at Hub's address
 PROSE_WORDS_TO_MARK = 4      # a sentence with fewer words outside its links gets no mark: that mark would hold every write naming the link
 # Which file makes a view this check needs, for the reason a held write is given.
@@ -327,11 +329,10 @@ def mark_spots(count: int) -> List[tuple[int, int]]:
 
 @dataclass(frozen=True)
 class TakenBack:
-    """Whether an outgoing text, given as folded words, repeats what she took back. ``places``: where, (place, words) of each run. Only
-    inside Hub, for ``redact``; elsewhere None, and then a held text is withheld whole."""
+    """Whether an outgoing text, given as folded words, repeats what she took back. Never where: Orion can read what is left of a text
+    (``orion_consult.pending_prompt``), and one blanked sentence among a thousand guesses would name the right one."""
 
     held: Callable[[Sequence[str]], bool]
-    places: Optional[Callable[[Sequence[str]], List[tuple[int, int]]]] = None
 
 
 _marks_here: Optional[TakenBack] = None
@@ -348,11 +349,13 @@ def ask_hub(folded: Sequence[str]) -> bool:
     that overlap, so a run that stands across a cut is still seen."""
     if len(folded) < min(MARK_WORDS):
         return False
-    lap = max(MARK_WORDS) - 1
-    return any(_ask_hub_part(" ".join(folded[at:at + ASK_WORDS])) for at in range(0, max(1, len(folded) - lap), ASK_WORDS - lap))
+    if len(folded) > TEXT_WORDS:
+        raise MeshEdgeUnavailable(f"what she took back could not be checked: the text is longer than {TEXT_WORDS} words. Send it in smaller parts")
+    lap, until = max(MARK_WORDS) - 1, time.monotonic() + ASK_IN_ALL_SEC
+    return any(_ask_hub_part(" ".join(folded[at:at + ASK_WORDS]), until) for at in range(0, max(1, len(folded) - lap), ASK_WORDS - lap))
 
 
-def _ask_hub_part(words: str) -> bool:
+def _ask_hub_part(words: str, until: float) -> bool:
     from orion.dig.body_move import hub_url
 
     request = urllib.request.Request(hub_url() + TAKEN_BACK_PATH, data=json.dumps({"words": words}).encode(),
@@ -361,7 +364,7 @@ def _ask_hub_part(words: str) -> bool:
     for tries_left in (1, 0):
         try:
             # No proxy: the words go to Hub on this machine and nowhere else.
-            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=ASK_TIMEOUT_SEC) as resp:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=max(0.1, min(ASK_TIMEOUT_SEC, until - time.monotonic()))) as resp:
                 held = json.loads(resp.read()).get("held")
             if isinstance(held, bool):
                 return held
@@ -376,7 +379,7 @@ def _ask_hub_part(words: str) -> bool:
                 time.sleep(ASK_AGAIN_SEC)
                 continue
             late = isinstance(reason, TimeoutError)
-            why = (f"Hub took longer than {ASK_TIMEOUT_SEC:g} seconds" if late else "Hub did not answer") + (
+            why = ("Hub took too long" if late else "Hub did not answer") + (
                 ". It may be starting again, which takes a few minutes: a later write asks again")
         except (ValueError, AttributeError):
             pass
@@ -500,6 +503,8 @@ class MeshEdgeGuard:
         hits = self.find(text)
         if not hits:
             return text, []
+        if any(h.source == TAKEN_BACK_SOURCE for h in hits):     # all of it: which part matched is not said (``TakenBack``)
+            return marker, hits
         tokens = list(_TOKEN.finditer(text))
         owner: List[int] = []   # normalized word index -> token index
         norm_words: List[str] = []
@@ -517,11 +522,6 @@ class MeshEdgeGuard:
         n = self.shingle_n
         for i, _src in self._shingle_positions(norm_words):
             withheld.update(owner[j] for j in range(i, i + n))
-        if any(h.source == TAKEN_BACK_SOURCE for h in hits):
-            if self.taken_back is None or self.taken_back.places is None:
-                return marker, hits
-            for i, length in self.taken_back.places(norm_words):
-                withheld.update(owner[j] for j in range(i, i + length))
         joined = " ".join(norm_words)
         hay = " " + joined + " "
         # Char offset in ``joined`` -> word index, for placing verbatim sentences.

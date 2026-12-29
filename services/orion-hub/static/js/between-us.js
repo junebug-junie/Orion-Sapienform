@@ -1,0 +1,231 @@
+(function (global) {
+  // The page of past questions (templates/between_us.html, 2026-12-29,
+  // docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md; routes in scripts/juniper_guess_routes.py).
+  //
+  // Everything is rendered with textContent, never innerHTML: these are her words and Orion's.
+  // An untapped pair comes without names. The server says whose guess is whose only after the tap.
+  const MAX_CORRECTION = 2000;
+  const PICKED = {
+    orion: "Orion was closer", stranger: "The stranger was closer", both: "Both were close", neither: "Neither was close",
+    skip: "You skipped this one",
+  };
+
+  function dayText(value) {
+    const at = value ? new Date(value) : null;
+    if (!at || Number.isNaN(at.getTime())) return "";
+    return at.toLocaleDateString("en-US", { timeZone: "America/Denver", weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  }
+
+  function whoseGuess(side, leftIs) {
+    return (side === "left") === (leftIs === "orion") ? "Orion" : "The stranger";
+  }
+
+  // The tally in words. Only taps on one of the two are counted; the rest are named beside it.
+  function countLines(counts, lookAt) {
+    const c = counts || {};
+    const n = function (k) { return Number(c[k]) || 0; };
+    const lines = [];
+    lines.push(n("pairs") ? "Orion was closer in " + n("orion") + " of " + n("pairs") + "." : "No pair has been counted yet.");
+    lines.push("Not counted: both close " + n("both") + ", neither " + n("neither") + ", skipped " + n("skipped") +
+      ", no second guess " + n("no_stranger") + ", not tapped yet " + n("not_tapped") + ".");
+    if (lookAt) {
+      lines.push("The stranger is the same model without Orion's memories. The one look is at " + lookAt +
+        " counted pairs: 26 or more for Orion means they know you better than a stranger does.");
+    }
+    return lines;
+  }
+
+  function errorLine(status, detail) {
+    if (detail === "nothing_to_tap") return "That was tapped already, or the exchange was taken back.";
+    if (detail === "ask_taken_back") return "That exchange was already taken back.";
+    if (detail === "correction_empty") return "Write the correction first.";
+    if (status === 422) return "That is too long (" + MAX_CORRECTION + " characters at most).";
+    if (status === 404) return "That question no longer exists.";
+    if (status === 503) return "Can't reach the question store right now.";
+    return "Something went wrong. Nothing was changed.";
+  }
+
+  function el(doc, tag, cls, text) {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function button(doc, label, action, cls) {
+    const b = el(doc, "button", cls || "", label);
+    b.setAttribute("type", "button");
+    b.setAttribute("data-do", action);
+    return b;
+  }
+
+  async function post(fetchFn, askId, what, body) {
+    try {
+      const resp = await fetchFn("/api/asks/" + encodeURIComponent(askId) + "/" + what, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "orion-hub" }, body: JSON.stringify(body || {}),
+      });
+      let data = null;
+      try { data = await resp.json(); } catch (_e) { data = null; }
+      return resp.ok ? { ok: true, data: data } : { ok: false, line: errorLine(resp.status, data && data.detail) };
+    } catch (_e) {
+      return { ok: false, line: "Can't reach the Hub. Nothing was changed." };
+    }
+  }
+
+  function renderGuesses(doc, card, node, act) {
+    const g = card.guesses;
+    if (g.alone) {
+      node.appendChild(el(doc, "h3", "", "Orion's guess"));
+      node.appendChild(el(doc, "p", "", String(g.orion || "")));
+      node.appendChild(el(doc, "p", "quiet", "There was no second guess, so there was nothing to compare."));
+      return;
+    }
+    const open = !card.pick;
+    node.appendChild(el(doc, "h3", "", open ? "Which guess came closer?" : PICKED[card.pick] || ""));
+    const pair = el(doc, "div", "guesses");
+    ["left", "right"].forEach(function (side) {
+      const who = open ? "" : whoseGuess(side, card.left_is);
+      const mine = !open && ((who === "Orion") === (card.pick === "orion")) && (card.pick === "orion" || card.pick === "stranger");
+      const box = el(doc, open ? "button" : "div", "guess" + (mine ? " closer" : ""));
+      if (open) {
+        box.setAttribute("type", "button");
+        box.setAttribute("data-do", side);
+        box.addEventListener("click", function () { act("closer", { pick: side }); });
+      } else {
+        box.appendChild(el(doc, "span", "who", who));
+      }
+      box.appendChild(el(doc, "span", "", String(g[side] || "")));
+      pair.appendChild(box);
+    });
+    node.appendChild(pair);
+    if (open) {
+      const row = el(doc, "div", "row");
+      [["both", "Both"], ["neither", "Neither"], ["skip", "Skip"]].forEach(function (o) {
+        const b = button(doc, o[1], o[0]);
+        b.addEventListener("click", function () { act("closer", { pick: o[0] }); });
+        row.appendChild(b);
+      });
+      node.appendChild(row);
+    } else if (card.because) {
+      node.appendChild(el(doc, "p", "quiet", "Why Orion guessed that: " + card.because));
+    }
+  }
+
+  function renderCard(doc, card, fetchFn, onChanged) {
+    const node = el(doc, "article", "card");
+    node.setAttribute("data-between-us", String(card.ask_id || ""));
+    node.appendChild(el(doc, "p", "quiet", dayText(card.asked_at)));
+    if (card.forgotten) {
+      node.appendChild(el(doc, "p", "", "Forgotten. Orion knows something was asked and taken back, but not what."));
+      return node;
+    }
+    node.appendChild(el(doc, "h2", "", String(card.question || "")));
+    node.appendChild(el(doc, "h3", "", "You said"));
+    node.appendChild(el(doc, "p", "words", String(card.answer || "")));
+    const error = el(doc, "p", "error", "");
+    error.setAttribute("role", "status");
+    let busy = false;
+    async function act(what, body) {
+      if (busy) return;
+      busy = true;
+      error.textContent = "";
+      const got = await post(fetchFn, String(card.ask_id), what, body);
+      busy = false;
+      if (got.ok) return onChanged();
+      error.textContent = got.line;
+    }
+    if (card.guesses) renderGuesses(doc, card, node, act);
+    if (card.took) {
+      node.appendChild(el(doc, "h3", "", "What Orion took from it"));
+      node.appendChild(el(doc, "p", "", String(card.took)));
+    }
+    if (card.correction) {
+      node.appendChild(el(doc, "h3", "", "Your correction"));
+      node.appendChild(el(doc, "p", "words", String(card.correction)));
+    }
+    const row = el(doc, "div", "row");
+    const fix = button(doc, "Correct this", "correct");
+    const drop = button(doc, "Forget this", "forget", "danger");
+    row.appendChild(fix);
+    row.appendChild(drop);
+
+    const fixBox = el(doc, "div", "");
+    fixBox.hidden = true;
+    const label = el(doc, "label", "", "What should Orion know instead? They see your exact words in a later run.");
+    const words = el(doc, "textarea", "");
+    words.setAttribute("maxlength", String(MAX_CORRECTION));
+    words.setAttribute("aria-label", "Your correction");
+    words.value = String(card.correction || "");
+    const save = button(doc, "Save correction", "save-correction");
+    const never = button(doc, "Cancel", "cancel-correction");
+    const fixRow = el(doc, "div", "row");
+    fixRow.appendChild(save);
+    fixRow.appendChild(never);
+    [label, words, fixRow].forEach(function (x) { fixBox.appendChild(x); });
+
+    const dropBox = el(doc, "div", "");
+    dropBox.hidden = true;
+    dropBox.appendChild(el(doc, "p", "", "Erase your answer, the guesses, what Orion took from it and the memory? This can't be undone."));
+    dropBox.appendChild(el(doc, "p", "quiet", "It does not reach what Orion already wrote elsewhere. Their page about you is " +
+      "written again the next night; older versions of it, and the notes of their own runs, stay as they are."));
+    const yes = button(doc, "Yes, forget it", "forget-yes", "danger");
+    const no = button(doc, "Keep it", "forget-no");
+    const dropRow = el(doc, "div", "row");
+    dropRow.appendChild(yes);
+    dropRow.appendChild(no);
+    dropBox.appendChild(dropRow);
+
+    function show(which) {
+      row.hidden = which !== null;
+      fixBox.hidden = which !== fixBox;
+      dropBox.hidden = which !== dropBox;
+      if (which === fixBox && words.focus) words.focus();
+      if (which === dropBox && no.focus) no.focus();
+    }
+    fix.addEventListener("click", function () { show(fixBox); });
+    drop.addEventListener("click", function () { show(dropBox); });
+    never.addEventListener("click", function () { show(null); fix.focus && fix.focus(); });
+    no.addEventListener("click", function () { show(null); drop.focus && drop.focus(); });
+    save.addEventListener("click", function () { return act("correct", { words: words.value }); });
+    yes.addEventListener("click", function () { return act("forget", {}); });
+    [row, fixBox, dropBox, error].forEach(function (x) { node.appendChild(x); });
+    return node;
+  }
+
+  function mount(doc, fetchFn) {
+    const root = doc.getElementById("betweenUsRoot");
+    if (!root) return null;
+    async function refresh() {
+      let data = null;
+      let line = "Can't reach the Hub to load these.";
+      try {
+        const resp = await fetchFn("/api/asks/between-us");
+        const body = await resp.json();
+        if (resp.ok) data = body;
+        else line = errorLine(resp.status, body && body.detail);
+      } catch (_e) { /* the line says it */ }
+      while (root.firstChild) root.removeChild(root.firstChild);
+      if (!data) {
+        root.appendChild(el(doc, "p", "error", line));
+        return;
+      }
+      const cards = data.cards || [];
+      if (!cards.length) {
+        root.appendChild(el(doc, "p", "", "Nothing yet. A question you answer shows up here."));
+        return;
+      }
+      countLines(data.counts, data.look_at).forEach(function (text, i) { root.appendChild(el(doc, "p", i ? "quiet" : "", text)); });
+      cards.forEach(function (card) { root.appendChild(renderCard(doc, card, fetchFn, refresh)); });
+    }
+    return { refresh: refresh, ready: refresh() };
+  }
+
+  const api = { countLines: countLines, dayText: dayText, errorLine: errorLine, renderCard: renderCard, whoseGuess: whoseGuess, mount: mount };
+  global.OrionBetweenUs = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  if (typeof document !== "undefined" && typeof global.fetch === "function") {
+    const start = function () { api.mount(document, global.fetch.bind(global)); };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+    else start();
+  }
+})(typeof window !== "undefined" ? window : globalThis);

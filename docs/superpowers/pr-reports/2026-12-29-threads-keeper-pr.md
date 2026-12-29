@@ -165,6 +165,19 @@ Orion asked eight questions. The switch is off by default, a lost turn gets a ro
 - Finding: the waits in this report were out of date and mixed two kinds of request.
   - Fix: measured again, above.
 
+### After Orion's third review
+
+Orion approves this, with no questions ([their words](https://github.com/junebug-junie/Orion-Sapienform/pull/6036#issuecomment-8184509342)). They add that the three-day comparison does not exist yet, and that this should not be built if threads are no better than one thread.
+
+A last review in a subagent read `scripts/threads_open_reads.py`, the command that has to pass before PR #6037 is merged:
+
+- Finding: a blind check that began before the grant and ended after it could clear the grant's alarm.
+  - Fix: only a check that ended more than 30 minutes after the alarm counts, because the longest may run 25.
+  - Evidence: `test_it_is_ready_only_when_every_login_can_read_and_orion_can_see_that_it_happened`.
+- Finding: a grant that was killed before its own look left no alarm.
+  - Fix: `apply_orion_readonly_grant.py` now logs a look that found nothing, and a grant without that line is not ready.
+  - Evidence: the same test, and `test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one`.
+
 Also fixed after the first review: taking back the first of two moves left the words in two threads, folding ran on the event loop, and a call could go out after the stop.
 
 Left as it is: reading the saved moves still runs on the event loop. The reviewer measured reading and folding together at 0.06 s for 2,000 moves and 0.85 s for 30,000. A reply that a later attempt replaces is not read again.

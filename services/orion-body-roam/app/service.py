@@ -6,6 +6,12 @@ It reads two channels:
 * orion:physical_body:roam:segment: the stored stretches. The planner takes the roam's correlation id
   from them, and after the last one (roam_ended_reason set) fits the speed table once.
 
+* orion:body_place:request: Orion forgets a place, refuses one, or takes a refusal back (forgetting.py). The answer
+  goes out on orion:body_place:reply.
+
+Beside the loop, never waited for by a step: a bet on the way Kev chose, its settling when the stored motor trace
+covers the step, and the learned routes. A bet that could not be placed or settled is counted, not made up.
+
 It writes two: a steer on orion:physical_body:roam:request (chooser planner), and every decision on
 orion:body_roam:decision.
 """
@@ -15,22 +21,26 @@ import asyncio
 import logging
 import time
 import uuid
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Coroutine, Optional
 
 from pydantic import ValidationError
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.schemas.physical_body_roam import (
+    BODY_PLACE_REQUEST_KIND,
     BODY_ROAM_DECISION_KIND,
     PHYSICAL_BODY_ROAM_REQUEST_KIND,
     PHYSICAL_BODY_ROAM_SEGMENT_KIND,
     PHYSICAL_BODY_ROAM_STATUS_KIND,
+    BodyPlaceReplyV1,
+    BodyPlaceRequestV1,
     BodyRoamDecisionV1,
     PhysicalBodyRoamRequestV1,
     PhysicalBodyRoamSegmentV1,
     PhysicalBodyRoamStatusV1,
 )
 
+from app.clients import StageError
 from app.planner import Planner, RoamView, StepResult
 
 logger = logging.getLogger("orion-body-roam.service")
@@ -39,12 +49,17 @@ STATUS_CHANNEL = "orion:physical_body:roam:status"
 SEGMENT_CHANNEL = "orion:physical_body:roam:segment"
 REQUEST_CHANNEL = "orion:physical_body:roam:request"
 DECISION_CHANNEL = "orion:body_roam:decision"
+PLACE_REQUEST_CHANNEL = "orion:body_place:request"
+PLACE_REPLY_CHANNEL = "orion:body_place:reply"
 # A roam whose status stopped arriving is dropped after this long. One stale_roam decision is stored first.
 FORGET_STALE_ROAM_S = 60.0
 # The bus waits up to a minute for a stuck connection. A steer is no use that late, so it gets this long.
 PUBLISH_TIMEOUT_S = 2.0
 # The decision row waits longer: while the bus is stuck no steer can go out, so the loop loses nothing by waiting.
 DECISION_PUBLISH_TIMEOUT_S = 30.0
+
+# A bet is settled again once after this long. Else orion-prediction voids it by itself after an hour.
+BET_AGAIN_S = 2.0
 
 Publish = Callable[[str, BaseEnvelope], Awaitable[Any]]
 
@@ -59,6 +74,10 @@ def envelope_correlation_id(raw: str) -> uuid.UUID:
 class RoamService:
     def __init__(self, *, planner: Planner, publish: Publish, source: ServiceRef, enabled: bool,
                  period_s: float, learn: Optional[Callable[[], Awaitable[str]]] = None, learn_delay_s: float = 20.0,
+                 save_routes: Optional[Callable[[list[dict[str, Any]]], Awaitable[None]]] = None,
+                 reread_routes: Optional[Callable[[], Awaitable[None]]] = None,
+                 place_bet: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
+                 settle_bet: Optional[Callable[[str, str, str, dict[str, Any]], Awaitable[None]]] = None,
                  mono: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         self.planner, self.publish, self.source = planner, publish, source
@@ -70,7 +89,15 @@ class RoamService:
         self._stale_said_for: Optional[str] = None
         self._correlation: dict[str, str] = {}
         self._learned: set[str] = set()
-        self._learn_tasks: set[asyncio.Task] = set()
+        self._tasks: set[asyncio.Task] = set()
+        self._save_routes, self._reread_routes = save_routes, reread_routes
+        self._place_bet, self._settle_bet = place_bet, settle_bet
+        self._bets: dict[str, asyncio.Task] = {}   # placed, or being placed, and not settled yet
+        self.beside = {"bets_placed": 0, "bets_settled": 0, "bets_failed": 0, "routes_saved": 0, "routes_failed": 0}
+        # Set by main once the map's tables can be read. None: nothing can be forgotten, and the answer says so.
+        self.forgetting: Any = None
+        # A roam may be running that this planner has not heard of yet, so a start counts as one just seen.
+        self._roam_seen_mono = mono()
         self.counts: dict[str, int] = {}
         self.last_decision: Optional[dict[str, Any]] = None
         self.last_learn: Optional[str] = None
@@ -81,6 +108,41 @@ class RoamService:
             await self.on_status(env)
         elif env.kind == PHYSICAL_BODY_ROAM_SEGMENT_KIND:
             await self.on_segment(env)
+        elif env.kind == BODY_PLACE_REQUEST_KIND:
+            self._beside_the_loop(self.on_place_request(env))  # it can take seconds: the car's status must not wait
+
+    def _beside_the_loop(self, work: Coroutine[Any, Any, None]) -> asyncio.Task:
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def settle_tasks(self) -> None:
+        """Wait for everything started beside the loop."""
+        while self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    def since_roam_s(self) -> Optional[float]:
+        """Seconds since a roam was last seen, or None while one runs."""
+        now = self._mono()
+        if self.roam is not None and self.roam.age_s(now) <= FORGET_STALE_ROAM_S:
+            return None
+        return now - self._roam_seen_mono
+
+    async def on_place_request(self, env: BaseEnvelope) -> None:
+        try:
+            req = BodyPlaceRequestV1.model_validate(env.payload or {})
+        except ValidationError as exc:
+            logger.warning("body_place_request_invalid fields=%s", [".".join(map(str, e["loc"])) for e in exc.errors()][:5])
+            return
+        if self.forgetting is None:
+            answer = BodyPlaceReplyV1(request_id=req.request_id, op=req.op, target_id=req.target_id, ok=False,
+                                      reason="store_down")
+        else:
+            answer = await self.forgetting.answer(req)
+        logger.info("body_place_answered op=%s ok=%s done=%s reason=%s", req.op, answer.ok, answer.done, answer.reason)
+        await self._publish(PLACE_REPLY_CHANNEL, answer.kind, answer.model_dump(mode="json"), req.correlation_id,
+                            self.decision_timeout_s)
 
     async def on_status(self, env: BaseEnvelope) -> None:
         try:
@@ -93,14 +155,19 @@ class RoamService:
                 logger.info("roam_over roam_id=%s phase=%s reason=%s", self.roam.roam_id, status.phase,
                             status.ended_reason)
                 self.roam = None
+                self._roam_seen_mono = self._mono()
             return
-        now = self._mono()
-        if self.roam is not None and self.roam.roam_id == status.roam_id:
-            self.roam.take_status(status, now)
-        else:
+        now = self._roam_seen_mono = self._mono()
+        self.planner.keeper.status(status.roam_id, status.observed_at, status.left, status.right)
+        if self.roam is None or self.roam.roam_id != status.roam_id:
             logger.info("roam_seen roam_id=%s started_by=%s", status.roam_id, status.started_by)
-            self.roam = RoamView(status=status, received_mono=now,
+            # The first status may already name decisions that got the car stuck (this planner restarted in the roam).
+            # Starting from none lets take_status see them as new, and say that it does not hold them.
+            self.roam = RoamView(status=status.model_copy(update={"stuck_decision_ids": []}), received_mono=now,
                                  correlation_id=self._correlation.get(status.roam_id))
+            if self.forgetting is not None:
+                self.forgetting.roam_began()
+        self.roam.take_status(status, now)
         self._stale_said_for = None
 
     async def on_segment(self, env: BaseEnvelope) -> None:
@@ -111,15 +178,59 @@ class RoamService:
         self._correlation[seg.roam_id] = seg.correlation_id
         if self.roam is not None and self.roam.roam_id == seg.roam_id:
             self.roam.correlation_id = seg.correlation_id
-        if seg.roam_ended_reason is not None and seg.roam_id not in self._learned and self._learn is not None:
+        settled = self.planner.keeper.segment(seg.model_dump())
+        if settled.routes and self._save_routes is not None:
+            self._beside_the_loop(self._keep_routes(settled.routes))
+        for decision_id, result, outcome, detail in settled.bets:
+            if decision_id in self._bets:
+                self._beside_the_loop(self._settle(decision_id, result, outcome, detail))
+        if seg.roam_ended_reason is not None and seg.roam_id not in self._learned:
             self._learned.add(seg.roam_id)
-            task = asyncio.create_task(self._learn_later(seg.roam_id))
-            self._learn_tasks.add(task)
-            task.add_done_callback(self._learn_tasks.discard)
+            self._beside_the_loop(self._after_roam(seg.roam_id))
 
-    async def _learn_later(self, roam_id: str) -> None:
+    async def _keep_routes(self, rows: list[dict[str, Any]]) -> None:
+        try:
+            await self._save_routes(rows)
+            self.beside["routes_saved"] += len(rows)
+        except Exception as exc:  # noqa: BLE001 - worked out again from the stored rows after the roam and at a start
+            self.beside["routes_failed"] += len(rows)
+            logger.warning("roam_routes_not_saved n=%s err=%s", len(rows), type(exc).__name__)
+
+    async def _bet(self, bet: dict[str, Any]) -> bool:
+        try:
+            await self._place_bet(bet)
+            self.beside["bets_placed"] += 1
+            return True
+        except Exception as exc:  # noqa: BLE001 - no bet is no bet: the guess is still on the decision row
+            self.beside["bets_failed"] += 1
+            logger.warning("roam_bet_not_placed bet_id=%s err=%s", bet["bet_id"], str(exc)[:160])
+            return False
+
+    async def _settle(self, decision_id: str, result: str, outcome: str, detail: dict[str, Any]) -> None:
+        if not await self._bets.pop(decision_id):
+            return
+        for last in (False, True):
+            try:
+                await self._settle_bet(f"car-{decision_id}", result, outcome, detail)
+                self.beside["bets_settled"] += 1
+                return
+            except StageError as exc:
+                if last:
+                    self.beside["bets_failed"] += 1
+                    logger.warning("roam_bet_not_settled decision_id=%s err=%s", decision_id, str(exc)[:160])
+                else:
+                    await self._sleep(BET_AGAIN_S)
+
+    async def _after_roam(self, roam_id: str) -> None:
         # sql-writer stores the last segment a moment after the Pi sends it.
         await self._sleep(self.learn_delay_s)
+        if self._reread_routes is not None and self.since_roam_s() is not None:
+            try:
+                await self._reread_routes()
+            except Exception as exc:  # noqa: BLE001 - the routes in memory stay, a start reads them again
+                logger.warning("roam_routes_not_reread roam_id=%s err=%s", roam_id, type(exc).__name__)
+        if self._learn is None:
+            return
         try:
             self.last_learn = await self._learn()
             logger.info("roam_learned roam_id=%s\n%s", roam_id, self.last_learn)
@@ -131,7 +242,7 @@ class RoamService:
     async def _publish(self, channel: str, kind: str, payload: Any, correlation_id: str,
                        timeout_s: float) -> None:
         env = BaseEnvelope(kind=kind, source=self.source, correlation_id=envelope_correlation_id(correlation_id),
-                           payload=payload.model_dump(mode="json"))
+                           payload=payload)
         await asyncio.wait_for(self.publish(channel, env), timeout_s)
 
     async def emit(self, result: StepResult) -> None:
@@ -142,14 +253,18 @@ class RoamService:
         if result.steer is not None:
             req: PhysicalBodyRoamRequestV1 = result.steer
             try:
-                await self._publish(REQUEST_CHANNEL, PHYSICAL_BODY_ROAM_REQUEST_KIND, req, d.correlation_id,
+                await self._publish(REQUEST_CHANNEL, PHYSICAL_BODY_ROAM_REQUEST_KIND, req.model_dump(mode="json"), d.correlation_id,
                                     self.publish_timeout_s)
             except Exception as exc:  # noqa: BLE001 - the row below is the record of it
                 logger.warning("roam_steer_unconfirmed roam_id=%s decision_id=%s err=%s", d.roam_id, d.decision_id,
                                type(exc).__name__)
                 d = d.model_copy(update={"bias": None, "pace": None, "outcome": "steer_unconfirmed"})
+            else:
+                bet = self.planner.keeper.bet(d) if self._place_bet is not None else None
+                if bet is not None:
+                    self._bets[d.decision_id] = self._beside_the_loop(self._bet(bet))
         try:
-            await self._publish(DECISION_CHANNEL, BODY_ROAM_DECISION_KIND, d, d.correlation_id,
+            await self._publish(DECISION_CHANNEL, BODY_ROAM_DECISION_KIND, d.message(), d.correlation_id,
                                 self.decision_timeout_s)
         except Exception:
             # The row is gone. Counted, so /health shows it; the loop logs the error.
@@ -173,6 +288,7 @@ class RoamService:
             if age > FORGET_STALE_ROAM_S:
                 logger.warning("roam_forgotten roam_id=%s status_age_s=%.0f", roam.roam_id, age)
                 self.roam = None
+                self._roam_seen_mono = self._mono()
                 return None
             if self._stale_said_for == roam.roam_id:
                 return None  # said once; no row every three seconds for a car that went quiet

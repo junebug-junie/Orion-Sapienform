@@ -15,8 +15,10 @@ Juniper from the Hub.
 2. Fetch `GET /frame.jpg` and `GET /nav` from the Pi (orion-body-retina, `BODY_ROAM_PI_URL`). `/nav` holds the free
    floor in 9 sectors.
 3. Store the frame in the percept store. Ask the vision hosts for a caption, the things in view, and an embedding.
-4. Find the place: the nearest stored embedding by cosine distance. Under `BODY_ROAM_PLACE_DISTANCE_THRESHOLD` it is
-   a place seen before. Else it is a new place.
+4. Compare the embedding with the places Orion refused. A match keeps nothing: see "Forgetting and refusing".
+   Else find the place. While the house map may write, the car holds a chance for every place, moved by what the motors
+   were told and by how alike the views are. With no map it is the nearest stored embedding by cosine distance. Under
+   `BODY_ROAM_PLACE_DISTANCE_THRESHOLD` a view is a place seen before.
 5. Build at most five options: left, ahead, right, turn around (only when all three are blocked), hold. Each carries
    its free floor, the things seen there, and whether it holds what the roam's intent names.
 6. Ask Kev (`POST /v1/systemone`, one choice question) which option. Kev also sees the intent, the last choices, the
@@ -49,6 +51,29 @@ No single answer is waited for longer than `BODY_ROAM_STEER_FRAME_MAX_AGE_S`, an
 
 The Pi's own reflex keeps driving in every one of these. A steer that is not renewed runs out by itself.
 
+## The house map
+
+Design: `docs/superpowers/specs/2026-12-29-body-house-map-design.md`. Code: `orion/embodiment/roam/house_map.py` (the
+counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
+
+- Each look keeps its embedding, the belief, whether the car was sure (0.6 or more) and a guess for each way, on its
+  decision row. The guess is made before Kev is asked. Kev reads plain history only: "driven this way from here 3 times,
+  trouble 1".
+- A route is learned when a stored segment covers the whole step. After each roam and at each start, all routes are
+  worked out again from the stored rows and replace `body_place_route`.
+- One bet a look goes to orion-prediction, on the way Kev chose. It is void when the car went another way.
+- The frame is stored for an hour, and for two days once the refusals were checked (`BODY_ROAM_PERCEPT_KEEP_TOKEN`).
+- **It stops by itself** after `BODY_ROAM_MAP_MINUTES` of driving, or 60 days after its first look. It is checked when a
+  roam starts. An unread database means no writing. `/health` shows the minutes under `map`.
+
+## Forgetting and refusing
+
+Orion's own act (`skills.body.place.v1`), on `orion:body_place:request`. The first call says what would go and gives a
+code that lives 30 minutes. A new roam cancels it. The second call does it. There is no undo. Not while a roam runs, nor
+for 30 s after it. `not_finished` means that a part failed: the same code finishes it.
+
+Until the refusals were read from the database, no look is remembered or described. The car still drives.
+
 ## What it keeps
 
 - `body_place`: one row per place (mean embedding, visits, first and last seen, one caption, one sample frame).
@@ -64,13 +89,14 @@ The Pi's own reflex keeps driving in every one of these. A steer that is not ren
 
 It logs in as its own role `orion_body_roam` (`BODY_ROAM_PG_DSN`). With no database it still steers, and `/health`
 says why under `place_store`. A database that was down at the start is tried again after 5 s, then twice as long
-each time, up to every 5 minutes. When it answers, the stored places are read and the ones made meanwhile are saved.
+each time, up to every 5 minutes. Until it answers, no place is remembered: the refusals are in there too.
 
 ## Before the first start
 
 `python3 scripts/check_body_roam_ready.py` says what is still missing, one line each. Exit 0 is ready.
 
-1. Apply `services/orion-sql-db/manual_migration_body_roam_v1.sql`.
+1. Apply `services/orion-sql-db/manual_migration_body_roam_v1.sql`, then `manual_migration_body_house_map_v1.sql`.
+   Run the role file again after it (command 1 in its header: grants only).
 2. Make the role: `scripts/sql/2026-12-11_create_role_orion_body_roam.sql` (its header has the one-line command).
    Put the password in `BODY_ROAM_PG_DSN` in the local `.env`.
 3. orion-sql-writer must be running the build that stores `orion:physical_body:roam:segment` and

@@ -38,7 +38,7 @@ def test_everything_there_is_ready():
     lines = ready.database(lambda _cmd: _facts())
     lines += ready.bus("redis://x", lambda _cmd: "\n".join(f"{c}\n2" for c in ready.LISTENERS))
     lines += ready.planner(lambda _u: {"planner_enabled": True, "place_store": "up"})
-    assert len(lines) == 9 and ready.verdict(lines) == 0
+    assert len(lines) == 10 and ready.verdict(lines) == 0
 
 
 @pytest.mark.parametrize("over,word", [

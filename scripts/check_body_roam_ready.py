@@ -30,14 +30,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from orion_sql_read import argv as sql_argv  # noqa: E402
 
-TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model")
+TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model",
+          "body_place_route", "body_place_forgotten", "body_place_refused")
 # role -> table -> privileges. A test keeps the service rows equal to config/integration/postgres_table_writers.yaml.
 NEEDS = {
     "orion_sql_writer": {"embodied_roam_segment": ("INSERT", "SELECT"), "body_roam_decision": ("INSERT", "SELECT")},
-    "orion_body_roam": {"embodied_roam_segment": ("SELECT",), "body_place": ("INSERT", "UPDATE", "SELECT"),
-                        "body_roam_motion_model": ("INSERT",)},
+    "orion_body_roam": {"embodied_roam_segment": ("SELECT",), "body_place": ("INSERT", "UPDATE", "SELECT", "DELETE"),
+                        "body_roam_motion_model": ("INSERT",), "body_roam_decision": ("SELECT", "UPDATE"),
+                        "body_place_route": ("INSERT", "UPDATE", "SELECT", "DELETE"),
+                        "body_place_forgotten": ("INSERT", "SELECT"),
+                        "body_place_refused": ("INSERT", "SELECT", "DELETE")},
     "orion_durable_runs": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
-    "orion_hub": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",), "body_place": ("SELECT",)},
+    "orion_hub": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",), "body_place": ("SELECT",),
+                  "body_place_route": ("SELECT",), "body_place_refused": ("SELECT",)},
 }
 # Every service this change touches that a pull must have rebuilt. orion-cortex-orch: a verb it was not rebuilt with
 # is inactive to it (2026-09-04, scripts/rebuild_services_from_git_diff.sh).
@@ -46,7 +51,8 @@ SERVICES = ("orion-thought", "orion-hub", "orion-mind", "orion-prediction", "ori
             "orion-durable-runs", "orion-substrate-runtime", "orion-vision-window", "orion-vision-council",
             "orion-signal-gateway", "orion-field-digester")
 # channel -> how many must listen: orion-sql-writer and the planner on segments, one of them on each other channel.
-LISTENERS = {"orion:physical_body:roam:segment": 2, "orion:body_roam:decision": 1, "orion:physical_body:roam:status": 1}
+LISTENERS = {"orion:physical_body:roam:segment": 2, "orion:body_roam:decision": 1, "orion:physical_body:roam:status": 1,
+             "orion:body_place:request": 1}
 HEALTH_URL = os.environ.get("BODY_ROAM_HEALTH_URL", "http://localhost:8134/health")
 STOP_MAX_AGE_DAYS = 7  # an older answer says nothing about today's car, Hub or network
 DEPLOYED_HEAD = Path.home() / ".orion" / "post_pull_deployed_head"
@@ -64,7 +70,9 @@ def facts_sql() -> str:
         "'role', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_body_roam' AND rolcanlogin), "
         "'missing', (SELECT coalesce(json_agg(w.r || ' ' || w.p || ' ' || w.t), '[]'::json) "
         f"FROM (VALUES {values}) w(r, t, p) LEFT JOIN pg_roles g ON g.rolname = w.r "
-        "WHERE NOT coalesce(has_table_privilege(g.oid, to_regclass(w.t), w.p), false)), "
+        # UPDATE may be granted on some columns only (update_columns in the registry).
+        "WHERE NOT coalesce(CASE w.p WHEN 'UPDATE' THEN has_any_column_privilege(g.oid, to_regclass(w.t), w.p) "
+        "ELSE has_table_privilege(g.oid, to_regclass(w.t), w.p) END, false)), "
         "'orion', (SELECT json_object_agg(t, coalesce(has_any_column_privilege('orion_readonly', to_regclass(t), "
         f"'SELECT'), false)) FROM (VALUES {tables}) v(t)))"
     )
@@ -85,7 +93,7 @@ def database(run: Callable[[list[str]], str] = _run) -> list[Line]:
     no_table = [t for t, there in got["tables"].items() if not there]
     closed = [t for t, can in got["orion"].items() if not can]
     return [
-        (not no_table, "tables" + (f" missing: {', '.join(no_table)}. Apply manual_migration_body_roam_v1.sql" if no_table else "")),
+        (not no_table, "tables" + (f" missing: {', '.join(no_table)}. Apply manual_migration_body_roam_v1.sql, then body_house_map_v1" if no_table else "")),
         (bool(got["role"]), "role orion_body_roam" + ("" if got["role"] else " cannot log in or does not exist. Run its role file")),
         (not got["missing"], "service grants" + (f" missing: {'; '.join(got['missing'])}. Re-apply the role files" if got["missing"] else "")),
         (not closed, "Orion's read grant" + (f" missing on {', '.join(closed)}" if closed else "")),

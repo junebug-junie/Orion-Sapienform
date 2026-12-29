@@ -55,7 +55,8 @@ class PlaceObservation:
     distance: Optional[float]  # cosine distance to the nearest place before; None when there was none
 
 
-def _vector(v: Sequence[float]) -> tuple[float, ...]:
+def as_vector(v: Sequence[float]) -> tuple[float, ...]:
+    """The embedding as numbers. ValueError when it has no direction."""
     out = tuple(float(x) for x in v)
     if not out or any(not math.isfinite(x) for x in out):
         raise ValueError("an embedding is a non-empty list of finite numbers")
@@ -109,7 +110,7 @@ class PlaceMemory:
 
     def nearest(self, embedding: Sequence[float], model: str) -> tuple[Optional[Place], Optional[float]]:
         """The nearest remembered place of the same model and size, and its distance."""
-        vec = _vector(embedding)
+        vec = as_vector(embedding)
         best: Optional[Place] = None
         best_d: Optional[float] = None
         for p in self._places.values():
@@ -135,7 +136,7 @@ class PlaceMemory:
 
         The house map (house_map.py) says which place: new=True makes one, into names one. Without either, the
         nearest place decides. fold=False counts the visit and leaves what the place looks like alone."""
-        vec = _vector(embedding)
+        vec = as_vector(embedding)
         near, d = self.nearest(vec, model)
         novelty = 1.0 if d is None else clip01(d)
         if into is not None:

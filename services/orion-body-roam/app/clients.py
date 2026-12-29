@@ -195,10 +195,17 @@ class Clients:
             raise StageError("nav: answer is not JSON") from exc
 
     # ---- the percept store
-    async def store_percept(self, jpeg: bytes) -> str:
-        headers = {"Content-Type": "image/jpeg"}
+    def _percept_headers(self, *, keep_key: bool = False) -> dict[str, str]:
+        headers = {}
         if self.s.percept_store_token:
             headers["X-Orion-Percept-Token"] = self.s.percept_store_token
+        if keep_key:
+            headers["X-Orion-Percept-Keep-Token"] = self.s.percept_keep_token
+        return headers
+
+    async def store_percept(self, jpeg: bytes, *, keep: bool = False) -> str:
+        """Store one frame for an hour, or with keep for the car's longer time. Storing it twice keeps one copy."""
+        headers = {"Content-Type": "image/jpeg", **self._percept_headers(keep_key=keep)}
         try:
             r = await self.http.post(self.s.percept_store_url, content=jpeg, headers=headers,
                                      timeout=self.s.vision_timeout_s)
@@ -213,6 +220,56 @@ class Clients:
         if not isinstance(sha, str) or len(sha) != 64:
             raise StageError("percept: no sha256 in the answer")
         return sha
+
+    async def keep_percept(self, jpeg: bytes) -> None:
+        """Ask for the longer time (PERCEPT_KEEP_LONG_SECONDS in the store). Only this planner's key gets it."""
+        if not self.s.percept_keep_token:
+            raise StageError("percept: BODY_ROAM_PERCEPT_KEEP_TOKEN is empty, the picture goes after an hour")
+        await self.store_percept(jpeg, keep=True)
+
+    async def drop_percept(self, sha: str) -> None:
+        """Delete one picture now. No error: it is gone."""
+        if not self.s.percept_keep_token:
+            raise StageError("percept: BODY_ROAM_PERCEPT_KEEP_TOKEN is empty, nothing can be deleted")
+        try:
+            r = await self.http.delete(f"{self.s.percept_store_url.rstrip('/')}/{sha}",
+                                       headers=self._percept_headers(keep_key=True), timeout=self.s.vision_timeout_s)
+        except httpx.HTTPError as exc:
+            raise StageError(f"percept delete: {type(exc).__name__}") from exc
+        if r.status_code >= 400:
+            raise StageError(f"percept delete: status {r.status_code}")
+
+    async def percept_there(self, sha: str) -> bool:
+        """Is the picture still in the store? Asked without reading it."""
+        try:
+            async with self.http.stream("GET", f"{self.s.percept_store_url.rstrip('/')}/{sha}",
+                                        headers=self._percept_headers(), timeout=self.s.vision_timeout_s) as r:
+                status = r.status_code
+        except httpx.HTTPError as exc:
+            raise StageError(f"percept: {type(exc).__name__}") from exc
+        if status in (404, 410):
+            return False
+        if status >= 400:
+            raise StageError(f"percept: status {status}")
+        return True
+
+    # ---- orion-prediction: one bet a look, on the way Kev chose
+    async def place_bet(self, bet: dict) -> None:
+        await self._post_json(f"{self.s.prediction_url.rstrip('/')}/action-bets", bet, self.s.prediction_timeout_s, "bet")
+
+    async def settle_bet(self, bet_id: str, result: str, outcome: str, detail: dict) -> None:
+        await self._post_json(f"{self.s.prediction_url.rstrip('/')}/action-bets/{bet_id}/settle",
+                              {"result": result, "outcome": outcome, "detail": detail, "settled_by": "code"},
+                              self.s.prediction_timeout_s, "bet settle")
+
+    async def forget_bets(self, place_id: str, dry_run: bool) -> int:
+        """How many bets a place has. dry_run False: they are deleted."""
+        got = await self._post_json(f"{self.s.prediction_url.rstrip('/')}/action-bets/forget",
+                                    {"domain": "car:home", "place_id": place_id, "dry_run": dry_run},
+                                    self.s.forget_timeout_s, "bets forget")
+        if not isinstance(got, dict) or not isinstance(got.get("bets"), int) or got.get("deleted") is not (not dry_run):
+            raise StageError("bets forget: the answer does not say what happened")
+        return got["bets"]
 
     # ---- the vision hosts
     async def _vision_task(self, base: str, task_type: str, request: dict, timeout: float, what: str) -> dict:

@@ -20,7 +20,7 @@ No names of people in this file, in tests, commits or the pull request: made-up 
 
 ## 1. A camera that gets body names wrong stops giving them
 
-- `orion/vision/belief_gate.py`: `BODY_CHECKS_SQL` (source 'body_join', finished sittings, right or wrong) and `body_quiet(rows) -> set of stream_ids`. Pure. A camera is quiet when at least 5 of its checks are wrong and more than 1 in 5 of them are.
+- `orion/vision/belief_gate.py`: `BODY_CHECKS_SQL` (source 'body_join', right or wrong, also of a sitting that is not finished: one undo must not make a camera speak again) and `body_quiet(rows) -> set of stream_ids`. Pure. A camera is quiet when at least 5 of its checks are wrong and more than 1 in 5 of them are.
 - The join is refused where it happens (`services/orion-sql-writer/app/vision_individuals.py`): at a quiet camera, a NEW visit does not join a NAMED person group on the body alone. It starts its own unnamed group, or joins an unnamed one as today. Joins by face, and pictures that continue the same visit, stay as they are. Animals and things are not touched.
 - No reader is patched: the name is never attached, so nothing downstream can say it.
 - Old visits keep what they have. A quiet camera gives no new body cards, so it does not come back by itself; say so in the README.

@@ -1,0 +1,147 @@
+## Why this exists
+
+When someone walks past the walkway camera, Orion can be told the wrong person's name. In Juniper's first sitting, the walkway's names by body were right 0 times and wrong 18 times. The same sitting showed that one card can hold two people, and that too few different people get checked for any camera to pass.
+
+## The broader arc
+
+Orion should recognize anybody Juniper has labelled, and learn from her corrections. The design is `docs/superpowers/specs/2026-12-24-recognize-anyone-one-push-design.md`. This is meant as the last big building step. After it the arc needs her sittings, and different people passing the cameras.
+
+## What came before
+
+- PR #5913 (live since 2026-12-25) gave each camera visit a belief about who it was, and the sitting page where Juniper checks them.
+- PR #5945 (live since 2026-12-25) keeps told names and her corrections as moments in Orion's own record. After her first sitting, 18 of 19 corrections became moments. The other name had never been told to Orion.
+
+## Related tickets
+
+- When Juniper corrects a camera's name, a "how could you tell" note about that visit stays with the wrong person: issue #5788. This is the last open part of that ticket. Fixes #5788
+
+## What this changes
+
+- **The walkway stops giving names by body.** Any camera does, once Juniper has checked at least 5 of its body names as wrong and those are more than 1 in 5. Today that is the walkway only. The front door had 6 right and 0 wrong, so it goes on.
+- **A guess no longer teaches a face by itself.** A picture that joined a group after she named it counts only when its face looks like one of that person's other pictures.
+- **She can say who is in each picture** when a card holds two people. The close-up of a face and the whole figure are now one picture.
+- **"Who is this?" cards.** After the normal cards, a sitting shows up to 10 visits that no camera could name. Her answers teach faces, also of people nobody has checked yet.
+- **"Look again"** on a finished sitting, for cards she could not tell. Those answers teach faces and correct Orion. They never change a camera's score, because she has seen the results by then.
+- **"How could you tell" notes follow a correction** to the person the visit belongs to now.
+
+## What this does not do
+
+- It does not make a camera pass sooner by lowering the bar. That is still 60 checks, 8 people, 20 at that camera and at most 1 wrong.
+- It does not change names the walkway gave before. Old visits keep them until she corrects them.
+- A quiet camera does not start again by itself: it makes no body names, so there is nothing left to check.
+- It does not touch Orion's memories. Orion reads the corrections and decides.
+- It deploys nothing. UNVERIFIED on the running system.
+
+## Summary
+
+- `belief_gate.body_quiet` counts her answers. `vision_individuals.apply_batch` refuses the join where it happens, so no reader needed a patch.
+- `vision_belief.build_album` finds her own pictures first and tests each late guess against those only. The order of rows does not matter.
+- Two new tables, `vision_who_card` and `vision_picture_answer`. Both are additive, and the pull applies them.
+- `person_record.follow_story_reasons` moves a story fact with its link, or takes it back when nobody is linked.
+
+## Outcome moved
+
+Measured on live data, read only, before any deploy:
+
+| | Today | With this change |
+|---|---|---|
+| Walkway visits joined to a name by the body, 15 days replayed | 134 | 1 |
+| New unnamed walkway groups, 15 days | 113 | 139 (about 2 more a day) |
+| Usable album pictures | 1,354 | 1,327 (27 late guesses left out) |
+| People with a usable album | 9 | 8 (one album was guesses only) |
+| Past visits whose answer changes, 78 in 14 days | | 0 |
+
+No extra "who is this?" questions are expected: both daily caps were already full on every day of the last two weeks.
+
+## Current architecture
+
+A new visit that looked 0.90 alike by the body joined a named group and took its name. Every reader of that group then had the name. Every picture in the group was also a labelled picture of that person.
+
+## Architecture touched
+
+`orion/vision/belief_gate.py`, `services/orion-sql-writer` (matching, beliefs, albums, person record), `services/orion-hub` (sitting page, people page), two database logins' rights, one CI job.
+
+## Proposal-mode lines
+
+- **What capability changes:** which names Orion hears from a camera, and what the face albums learn from.
+- **Data touched:** writes `vision_who_card`, `vision_picture_answer`, `vision_belief_check`, `vision_name_correction`, `person` (typed names, as today) and `person_fact` (moved or taken back, words unchanged).
+- **Privacy boundary:** `true_label` in both new tables can hold a name Orion may not read. Orion has no grant on them. The albums take such a name only when the check for public writes knows all of it.
+- **Proving trace:** the writer's tick summary shows `body_quiet` with the walkway and `body_names_refused` above 0. A new walkway visit then has no name unless a face gave it one.
+- **Dangerous failure:** Orion is told a wrong name, or that a right one was wrong. Tests cover both.
+- **How to turn it off:** revert and deploy. The new tables can stay.
+
+## Schema / bus / API changes
+
+- Added: `vision_who_card`, `vision_picture_answer`; the answers `mixed` (with `pictures`) and `who` on `POST /api/sitting/checks/{check_id}/answer`; `body_quiet`, `body_names_refused` and `beliefs_guesses_left_out` in the writer's tick summary.
+- Removed: none. Renamed: none.
+- Behavior changed: see "What this changes".
+- Compatibility: both services work before the tables and before the rights are there. No bus channel and no env key changes.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+Run by the lead on the combined branch, throwaway Postgres set up the way CI does it:
+orion-sql-writer, the vision and person list of orion-sql-writer-tests.yml, plus test_vision_individuals.py: 653 passed, no skips
+orion-hub: test_sitting_routes, test_people_routes, test_ask_names_pg, test_saved_pictures_routes: 84 passed; sitting.test.js: 7 passed
+gate, blind registry, private names, role files, ladder watch: 153 passed; check_postgres_table_writers: ok
+Run by the builder of the page, after its last change:
+test_sitting_browser_smoke.py in Firefox and WebKit: 22 passed
+Run by the reviewer: the real Hub routes write, the real writer code reads, every kind of answer: the right yes and no each time
+The builders broke the code on purpose in 35 or more places; a test failed each time. One Hub case failed on a type error and proves little.
+```
+
+No CI job ran `test_sitting_routes.py` before. `orion-memory-episode-tests.yml` runs it now.
+
+Not run: the whole suites of Hub and orion-sql-writer. CI runs its own lists.
+
+## Review findings fixed
+
+A review by a subagent that wrote none of it, each finding reproduced, then checked again after the fixes:
+
+- Finding: a "that was NOT them" note could move to a person it was never about.
+  - Fix: such notes never move. Evidence: a test in `test_person_record_pg.py`.
+- Finding: at a quiet camera, a refused picture could still get a second, different name by the body.
+  - Fix: it can only join an unnamed group or start its own. Evidence: a test in `test_vision_body_match.py`.
+- Finding: "Look again" came after the results, so an answer there could push a camera over the bar.
+  - Fix: those answers teach faces and correct Orion, and the score stays. Evidence: a camera with 19 right and one late "yes" stays not passed.
+- Finding: undoing one card made the walkway speak again.
+  - Fix: body checks count without waiting for the sitting to end. Evidence: a test on `BODY_CHECKS_SQL`.
+- Finding: tables without the read right stopped all beliefs and the person model.
+  - Fix: the right is checked first. Evidence: a test with a login that lacks it.
+- Finding: a note she removed during a pass could come back.
+  - Fix: the write looks again. Evidence: a test that removes it in between.
+- Found while the halves were joined: an answer for some pictures also labelled the ones she was not shown.
+  - Fix: a card answered by picture teaches nothing about the others. Evidence: a test with a picture not shown.
+
+## Restart required
+
+Each step needs Juniper's yes. The pull applies the migration and the rights.
+
+1. `orion-sql-writer`: the matching and the albums. Camera sightings wait while it restarts.
+2. `orion-hub`: the sitting page.
+
+After the deploy:
+
+- Unchecked visits of the last 14 days are decided again once, because the album version changes.
+- Juniper opens the last sitting, presses "Look again", and answers the front-door card that holds two people.
+
+## Risks / concerns
+
+- Severity: medium. Unnamed people on the walkway go up, and regulars there lose their name until a face shows. That is the honest state: the names were wrong.
+- Severity: low. A late guess passes when it matches one of her pictures. Another person's picture did so 7 times in 1,372. The stricter rule took away two names she had marked right.
+- Severity: low. The older album in `vision_person_model.py` still learns from late guesses. `visit_faces.py` reads it for the "who" text of office and laptop visits, which Orion reads. Not shown to have changed one. Not changed here.
+- Severity: low. In a long visit, pictures she was not shown keep the group's name when she answers picture by picture.
+- Severity: low. The album is read on every pass (about 0.5 s). Passes average 11 s.
+- Severity: low. The ordinary "Undo my last answer" still works after the results are shown, as before this change, so that one card can be changed and counts.
+- Severity: low. The walkway replay was not run again after the last matching fix. New unnamed groups may be slightly above 139.
+- Not checked: a real iPhone, and the services' own database logins.
+
+## PR link
+
+This pull request.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -428,7 +428,9 @@
     const reflection = asObject(runArtifact.reflection);
     if (!reflection) return '';
     const verdict = cleanText(reflection.alignment_verdict) || '--';
-    const badge = _turnTraceBadge(verdict, alignmentBadgeClass(verdict));
+    // Code can lift a verdict that rested on a conversation thread alone. Then this says what the judge had said.
+    const judged = cleanText(reflection.judge_verdict);
+    const badge = _turnTraceBadge(judged ? `${verdict} (the judge said ${judged})` : verdict, alignmentBadgeClass(verdict));
     const quickLane = reflection.quick_lane_skipped_llm
       ? '<div class="mt-1 text-[10px] text-gray-500">quick_lane_skipped_llm (deterministic gate, no LLM call)</div>'
       : '';

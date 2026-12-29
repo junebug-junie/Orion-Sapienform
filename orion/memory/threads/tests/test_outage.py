@@ -10,7 +10,7 @@ from orion.memory.threads.outage import KeepRow, MessageProof, Receipt, Watch, j
 
 NOW = datetime(2026, 12, 29, 20, tzinfo=timezone.utc)
 KEEP_OFF, BLOCK_OFF = Watch(keep=False), Watch(block=False)
-GOOD, NONE, UNREAD, OLD = Receipt("sha", "ok"), Receipt(), Receipt("sha", "unread"), Receipt(knows=False)
+GOOD, NONE, UNREAD, OLD = Receipt("sha", "ok"), Receipt(), Receipt("sha", "unread"), Receipt(hub=None)
 
 
 def ago(**kw):
@@ -126,3 +126,10 @@ def test_it_works_again_only_when_something_went_right_since():
     assert not works_again("block_unread", [msg(5, UNREAD)], since)
     assert works_again("block_unread", [msg(5, GOOD)], since)
     assert not works_again("no_receipt", [msg(90, GOOD)], since)
+
+
+def test_one_run_that_was_not_offered_the_block_breaks_the_six_and_one_of_somebody_else_does_not():
+    off, others = msg(0, Receipt(hub="off")), msg(0, Receipt(hub="not_hers"))
+    assert judge([*six(NONE), off], NOW, KEEP_OFF) is None
+    assert judge([*six(NONE), others], NOW, KEEP_OFF).messages == 6
+    assert judge([msg(i, Receipt(hub="not_hers")) for i in range(6)], NOW, KEEP_OFF) is None

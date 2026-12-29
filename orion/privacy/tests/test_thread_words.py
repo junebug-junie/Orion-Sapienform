@@ -73,7 +73,14 @@ def test_a_table_that_is_not_there_stops_nothing_and_one_that_can_not_be_read_st
 
 
 def test_the_name_of_a_model_beside_a_refused_telling_is_not_her_words():
-    refused = json.dumps([{"reason": "unknown_name", "offered": {"gist": "They never found the old boat", "model": "models/some-model-3-5-9b-ud.gguf", "thread_id": "1b2c-3d4e-5f6a-7b8c-9d0e-1f2a"}}])
+    refused = json.dumps([{"reason": "unknown_name", "offered": {"gist": "They never found the old boat", "by_model": "models/some-model-3-5-9b-ud.gguf", "thread_id": "1b2c-3d4e-5f6a-7b8c-9d0e-1f2a"}}])
     g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, [refused]))
     assert not g.public_hits("I ran it on models/some-model-3-5-9b-ud.gguf again. See 1b2c-3d4e-5f6a-7b8c-9d0e-1f2a.")
     assert g.public_hits("they never found the old boat")
+
+
+def test_a_link_that_she_pasted_is_her_words():
+    link = "https://share.example.com/quillon/private-cabin-booking-near-old-quill-lake"
+    for kept in (link, json.dumps({"moves": [{"quote": link}]})):
+        g = MeshEdgeGuard(chat=chat_guard([MESSAGE], TOPICS, [kept]))
+        assert g.public_hits(f"See {link} for more.")

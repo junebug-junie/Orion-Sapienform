@@ -428,28 +428,33 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
 _JSON_STRING = re.compile(r'"((?:[^"\\]|\\.)*)(?:"|$)', re.S)
 
 
+# Fields of a saved model answer that hold a name made by code. "models/some-model-9b.gguf" folds to six words, and Orion writes such names on
+# GitHub: 19 of 3,843 of their comments were refused for that alone (orion/memory/evals/thread_words_refusal_eval.py).
+_CODE_FIELD = re.compile(r"^(?:(?:\w+_)?model|route|prompt_version|(?:\w+_)?ids?)$")
+
+
 def spoken_parts(text: str) -> List[str]:
     """The pieces of a saved model answer that can hold chat words, each on its own. Compared as one string, the field names
-    between them would break up a short quote. An answer that is not whole JSON gives its quoted strings and itself. A piece with no space in
-    it is an id, a time or a model's file name, not speech: "models/some-model-9b.gguf" folds to six words, and Orion writes such names on
-    GitHub (19 of 3,843 of their comments, orion/memory/evals/thread_words_refusal_eval.py)."""
+    between them would break up a short quote. An answer that is not whole JSON gives its quoted strings and itself. A name made by code
+    is left out: a field of ``_CODE_FIELD`` whose text has no space. Any other text counts, also a link that she pasted."""
     out: List[str] = []
 
-    def walk(value: Any) -> None:
+    def walk(value: Any, field: str = "") -> None:
         if isinstance(value, str):
-            out.append(value)
+            if len(value.split()) > 1 or not _CODE_FIELD.match(field):
+                out.append(value)
         elif isinstance(value, dict):
-            for v in value.values():
-                walk(v)
+            for k, v in value.items():
+                walk(v, str(k))
         elif isinstance(value, list):
             for v in value:
-                walk(v)
+                walk(v, field)
 
     try:
         walk(json.loads(text))
     except ValueError:
         out = [*_JSON_STRING.findall(text), text]
-    return [part for part in out if len(part.split()) > 1]
+    return out
 
 
 def chat_guard(messages: Iterable[str], topics: Iterable[str], threads: Iterable[str] = ()) -> MeshEdgeGuard:

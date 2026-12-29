@@ -550,7 +550,7 @@ FINALIZE_REFLECT_HARNESS_FIELDS: dict[str, Any] = {
     "reflection_source": "substrate_informed_pass",
     "quick_lane_skipped_llm": False,
     "finalize_changed": False,
-    "judge_verdict": None, "thread_notes_dropped": 0, "thread_sentences_lost": 0,      # what code did to a verdict, never the judge's to say
+    "judge_verdict": None, "thread_notes_dropped": [], "thread_sentences_lost": 0,      # what code did to a verdict, never the judge's to say
 }
 FINALIZE_REFLECT_CHAT_TEMPLATE_KWARGS: dict[str, Any] = {"enable_thinking": False}
 # Hecate's judge only: these are the settings the replay measured (see DEEP THINKER above).
@@ -857,8 +857,8 @@ def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_i
     a sentence about earlier talk in the words of a thread that Orion was shown (``backed_claim``). No tool could show that, and the judge
     sees no earlier talk. A verdict that asks for a look (``recommended_tool``) rests on more than the threads, so it is not lifted.
 
-    What code did stays on the record: ``thread_notes_dropped``, and ``judge_verdict`` when it changed the verdict."""
-    notes, others, about = list(reflection.alignment_notes or []), [], 0
+    What code did stays on the record, so that a wrong lift can be found: the notes in ``thread_notes_dropped``, and ``judge_verdict`` when it changed the verdict."""
+    notes, others, dropped, about = list(reflection.alignment_notes or []), [], [], 0
     for note in notes:
         said = str(note).strip()
         marked = said.lower().startswith(THREAD_NOTE_PREFIX)
@@ -869,12 +869,14 @@ def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_i
             others.append(note)
         elif has_unsupported_claim_note(said) and not backed:
             others.append(said)
+        else:
+            dropped.append(str(note))
     if not about:
         return reflection
     lifted = reflection.alignment_verdict != "aligned" and not others and not str(reflection.recommended_tool or "").strip()
     logger.info("finalize_thread_notes corr=%s verdict=%s notes=%d of=%d lifted=%s", correlation_id, reflection.alignment_verdict, about,
                 len(notes), str(lifted).lower())
-    return reflection.model_copy(update={"alignment_notes": others, "thread_notes_dropped": len(notes) - len(others),
+    return reflection.model_copy(update={"alignment_notes": others, "thread_notes_dropped": dropped,
                                          **({"alignment_verdict": "aligned", "judge_verdict": reflection.alignment_verdict} if lifted else {})})
 
 

@@ -9,14 +9,16 @@ The state of a thread is worked out from its moves, every time, by ``fold``. The
 - A fix is said when it is made (``said_at``), so her doubt and Orion's fix of it are in the right order also when the
   keeper saves her doubt after the fix.
 - Being doubted, and Orion standing by it, are counted, and never count as the thread coming back.
-- When Orion stood by a memory after Juniper doubted it, they owe her that. It is paid when they next speak to her in the thread, or
-  settle it. The keeper is not asked whether they said it: a ``stands`` has no words of its own that an answer could be tied to.
+- When Orion stood by a memory after Juniper doubted it, they owe her that. It is paid by what they say to her in that same turn,
+  by a later sentence of theirs that shares three words in a row with the doubt, the doubted words or their own "because", or by settling it. The
+  keeper is not asked: a ``stands`` has no words that an answer could be tied to. What is missed stays owed, which is a reminder too many.
 - A note about a telling (``source_ref`` starts with ``telling:``) is owed, but it does not touch or reopen a thread.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Iterable, Literal, Optional, Sequence
@@ -215,6 +217,15 @@ def latest_doubt(moves: Sequence[ThreadMoveV1], thread_id: UUID, move_id: Option
     return None
 
 
+def _same_matter(said: Optional[str], about: Iterable[Optional[str]]) -> bool:
+    """Whether a sentence shares three words in a row with one of these texts, and not only small ones."""
+    def runs(text: Optional[str]) -> set[tuple[str, ...]]:
+        w = re.findall(r"\w+", (text or "").lower())
+        return {tuple(w[i:i + 3]) for i in range(len(w) - 2) if max(map(len, w[i:i + 3])) >= 4}
+
+    return any(runs(said) & runs(text) for text in about)
+
+
 def _state(thread_id: UUID, title: str, moves: list[ThreadMoveV1], now: datetime, joined: tuple[UUID, ...], paid: frozenset, came_with_a_cut: frozenset) -> ThreadState:
     first = next(m for m in moves if m.kind in RETURNS)
     b = _Building(opened_at=first.said_at, last_touched=first.said_at)
@@ -224,10 +235,13 @@ def _state(thread_id: UUID, title: str, moves: list[ThreadMoveV1], now: datetime
         if m.made_by == "orion" and m.kind not in FIX_KINDS and m.fix_id not in came_with_a_cut:
             b.doubts.clear()      # Orion added what was missing: that is a fix
     answered_here = {m.responds_to for m in moves if m.kind in ("answers", "decides")}
-    spoke = [m for m in moves if m.side == "orion" and m.made_by != "orion" and m.kind in RETURNS and m.source_ref is None]
+    # A sentence that Orion moved here with a cut is still one they said to her.
+    spoke = [m for m in moves if m.side == "orion" and (m.made_by != "orion" or m.fix_id in came_with_a_cut) and m.kind in RETURNS and m.source_ref is None]
     for m in moves:
-        if m.kind == "stands" and any(s.said_at > m.said_at or (m.made_in_turn and s.turn_id == m.made_in_turn) for s in spoke):
-            b.owed.pop(m.move_id, None)
+        if m.kind == "stands":
+            about = [m.because, *(x.quote for x in moves if x.move_id == m.responds_to or (x.kind == "doubts" and x.said_at <= m.said_at))]
+            if any((m.made_in_turn and s.turn_id == m.made_in_turn) or (s.said_at > m.said_at and _same_matter(s.quote, about)) for s in spoke):
+                b.owed.pop(m.move_id, None)
     for i in (paid & here) - answered_here:      # paid by an answer that was put in another thread
         b.owed.pop(i, None)
     standing: Standing = ("not_kept" if b.not_kept else "settled" if b.settled()

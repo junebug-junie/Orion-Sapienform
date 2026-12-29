@@ -252,3 +252,12 @@ def test_renders_verified_day_citations_and_omits_block_when_absent() -> None:
         "uncited_examples": [], "label": "verified", "action": "kept"})})
     assert ">verified<" in html and "cited arc:571bce17764b0a9e" in html and "UNVERIFIED" not in html
     assert "day cue:" not in _node_build_turn_trace_panel({"correlationId": "corr-1", "trace": _stance_trace(None)})
+
+
+def test_a_verdict_that_code_lifted_does_not_look_like_the_judge_agreeing() -> None:
+    def panel(**reflection) -> str:
+        return _node_build_turn_trace_panel({"correlationId": "c", "trace": {"correlation_id": "c", "route_signal_inferred": "unified_turn_harness", "gaps": [],
+                                            "sources": {"harness_turn_trace": {"run_artifact": {"reflection": reflection}}}}})
+
+    assert "aligned (the judge said misaligned)" in panel(alignment_verdict="aligned", judge_verdict="misaligned")
+    assert "the judge said" not in panel(alignment_verdict="aligned", judge_verdict=None)

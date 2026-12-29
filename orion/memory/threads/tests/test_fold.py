@@ -214,15 +214,26 @@ def test_the_records_are_registered():
 
 
 @pytest.mark.parametrize("said, paid", [
-    (dict(when=at(14), turn="t10", side="orion"), True),            # they spoke to her in the thread after it
-    (dict(when=at(12.9), turn="t9", side="orion"), True),           # in the reply of the turn in which they stood by it. Its half is timed at the start of the turn
-    (dict(when=at(14), turn="t10", side="juniper"), False),
-    (dict(when=at(12.5), turn="t8", side="orion"), False),          # before it
+    (dict(when=at(14), turn="t10", quote="I looked, and it was the other leg only on Monday."), True),      # later, about the doubt
+    (dict(when=at(12.9), turn="t9", quote="I still see it that way."), True),      # in the reply of the turn in which they stood by it. That half is timed at the turn's start
+    (dict(when=at(14), turn="t10", quote="Did you book the vet?"), False),         # later, about something else. She has not heard it
+    (dict(when=at(14), turn="t10", quote="It was the other leg.", side="juniper"), False),
+    (dict(when=at(12.5), turn="t8", quote="It was the other leg."), False),        # before it
 ])
-def test_what_orion_owes_after_standing_by_a_memory_is_paid_when_they_next_speak_to_her_there(said, paid):
+def test_what_orion_owes_after_standing_by_a_memory_is_paid_when_they_tell_her(said, paid):
     """Nothing closed it before: the keeper offers its model only questions that have words (Orion's review of PR #6037, question 6)."""
     doubt = move("doubts", "dog", at(12), "t8", "No, it was the other leg")
     stands = fix("stands", "dog", at(13), "t0", made_in_turn="t9")
-    spoken = move("adds", "dog", said["when"], said["turn"], "I still remember it that way.", said["side"])
+    spoken = move("adds", "dog", said["when"], said["turn"], said["quote"], said.get("side", "orion"))
     state = one([OPEN, doubt, stands, spoken], at(15))
     assert [o.kind for o in state.owed] == ([] if paid else ["stands"]) and state.stood == 1 and state.doubted == 1      # that they stood is still counted
+
+
+def test_a_sentence_that_orion_moved_to_its_right_thread_pays_there():
+    doubt, stands = move("doubts", "dog", at(12), "t8", "No, it was the other leg"), fix("stands", "dog", at(13), "t0")
+    wrong = move("adds", "leg", at(14), "t10", "It was the other leg only on Monday.", "orion")
+    f = uuid5(NS, "fix-9")
+    cut = fix("cut", "leg", at(15), n=9, responds_to=wrong.move_id, right_place="thread", other_thread=tid("dog"))
+    copy = move("adds", "dog", at(14), "t10", "It was the other leg only on Monday.", "orion", made_by="orion", fix_id=f, because="It is about the dog.", made_in_turn="t11")
+    assert [o.kind for o in one([OPEN, doubt, stands, wrong, move("opens", "leg", at(3), "t4", "My leg hurts.")], at(16)).owed] == ["stands"]
+    assert one([OPEN, doubt, stands, wrong, cut.model_copy(update={"fix_id": f}), copy, move("opens", "leg", at(3), "t4", "My leg hurts.")], at(16)).owed == ()

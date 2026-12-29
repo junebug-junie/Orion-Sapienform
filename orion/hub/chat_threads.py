@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 
 from orion.memory.threads.block import READ_BACK, ThreadsBlock, kept_from_rows, render_block, unread_block
-from orion.memory.threads.fold import fold
+from orion.memory.threads.fold import TELLING_REF, fold
 from orion.memory.threads.source import NOT_HERS, OTHER_SESSIONS
 from orion.memory.threads.store import from_row
 from orion.regulation.juniper_turns import is_browser_surface_turn
@@ -24,25 +24,39 @@ logger = logging.getLogger("orion.hub.chat_threads")
 READ_TIMEOUT_SEC = 1.0
 # A thread that nobody touched for this long can only be resting or settled, and the dig still lists it. The table only grows.
 TOUCHED_WITHIN = timedelta(days=90)
-# Of those, the newest, and the newest that were doubted. The others are counted on the block's last line.
-NEWEST, DOUBTED = 120, 30
+# Of those, the newest. Beside them, whatever their age: doubts that nothing has answered, and questions about a telling that nothing has
+# answered. The others are counted on the block's last line.
+NEWEST, DOUBTED, TELLINGS = 120, 30, 10
 # All moves of what was picked and joined. More than this is one tangle of joins: the block then says it could not be read, and is not worked
 # out from half a thread. Measured with a year of invented moves (tests/test_reads_pg.py): some 700 are read.
 MOST_MOVES = 6000
 UNSAVED_AFTER = timedelta(minutes=30)      # a durable message with no saved row by then lost its reply. Its words are still kept
 
-# Which threads are read: picked by when they were touched, then every thread joined to one of them, to the end. A state is always folded from
-# whole threads. A row is saved after it was said, so created_at finds everything that was said lately too. ``touched``: how many there were.
+# Which threads are read: those, then every thread joined to one of them, to the end. A state is always folded from whole threads. A row is
+# saved after it was said, so created_at finds all that was said lately, and said_at says which was last. "Not answered" is told roughly
+# here, on the side of reading one too many: only the fold knows. ``not_read`` leaves out what Orion let go and what was joined to another.
 PICK_SQL = f"""
-WITH RECURSIVE lately AS (SELECT thread_id, max(greatest(said_at, created_at)) AS last, bool_or(kind = 'doubts') AS doubted FROM chat_thread_move
-                          WHERE created_at >= $1 AND thread_id IS NOT NULL GROUP BY thread_id),
-     picked AS ((SELECT thread_id FROM lately ORDER BY last DESC, thread_id LIMIT {NEWEST})
-                UNION (SELECT thread_id FROM lately WHERE doubted ORDER BY last DESC, thread_id LIMIT {DOUBTED})),
+WITH RECURSIVE picked AS (
+         (SELECT thread_id FROM chat_thread_move WHERE created_at >= $1 AND thread_id IS NOT NULL
+          GROUP BY thread_id ORDER BY max(said_at) DESC, thread_id LIMIT {NEWEST})
+         UNION (SELECT d.thread_id FROM chat_thread_move d WHERE d.kind = 'doubts' AND d.thread_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM chat_thread_move a WHERE a.thread_id = d.thread_id AND a.seq > d.seq
+                    AND ((a.kind = 'stands' AND (a.responds_to IS NULL OR a.responds_to IS NOT DISTINCT FROM d.responds_to))
+                         OR (a.made_by = 'orion' AND a.kind NOT IN ('stands', 'changed', 'again', 'doubts'))))
+                GROUP BY d.thread_id ORDER BY max(d.said_at) DESC LIMIT {DOUBTED})
+         UNION (SELECT q.thread_id FROM chat_thread_move q WHERE q.source_ref LIKE '{TELLING_REF}%' AND q.kind = 'asks' AND q.thread_id IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM chat_thread_move a WHERE a.thread_id = q.thread_id AND a.seq > q.seq AND a.kind = 'changed')
+                GROUP BY q.thread_id ORDER BY max(q.said_at) DESC LIMIT {TELLINGS})),
      joined AS (SELECT thread_id FROM picked
                 UNION SELECT x.thread_id FROM joined j CROSS JOIN LATERAL (
                     SELECT other_thread AS thread_id FROM chat_thread_move WHERE thread_id = j.thread_id AND other_thread IS NOT NULL
                     UNION ALL SELECT thread_id FROM chat_thread_move WHERE other_thread = j.thread_id AND thread_id IS NOT NULL) x)
-SELECT array_agg(j.thread_id) AS ids, (SELECT count(*) FROM lately l WHERE l.thread_id NOT IN (SELECT thread_id FROM joined)) AS not_read FROM joined j
+SELECT array_agg(j.thread_id) AS ids,
+       (SELECT count(*) FROM chat_thread) - (SELECT count(*) FROM (
+            SELECT thread_id FROM joined
+            UNION SELECT thread_id FROM chat_thread_move WHERE kind IN ('join', 'let_go', 'reopen') AND thread_id IS NOT NULL GROUP BY thread_id
+                  HAVING bool_or(kind = 'join') OR max(seq) FILTER (WHERE kind = 'let_go') > coalesce(max(seq) FILTER (WHERE kind = 'reopen'), 0)) x) AS not_read
+FROM joined j
 """
 THREADS_SQL = "SELECT thread_id, title, opened_turn, created_at FROM chat_thread WHERE thread_id = ANY($1::uuid[])"
 MOVES_SQL = f"""
@@ -95,6 +109,8 @@ class TooManyMoves(RuntimeError):
 
 async def _read(pool: Any, now: datetime) -> ThreadsBlock:
     async with pool.acquire() as conn:
+        # Compiling this query took 0.8 s once a year of moves was in, and running it takes 0.05. The pool resets this when it takes the connection back.
+        await conn.fetch("SELECT set_config('jit', 'off', false)")
         picked = (await conn.fetch(PICK_SQL, now - TOUCHED_WITHIN))[0]
         ids = picked["ids"] or []
         threads = await conn.fetch(THREADS_SQL, ids)

@@ -11,8 +11,8 @@ Design: docs/superpowers/specs/2026-12-24-conversation-threads-design.md, sectio
 * Juniper gets one notice for each outage. It is sent again on later looks until orion-notify takes it, and when it is over she gets one line.
 * ``GET /chat-threads/outage`` is how orion-mind hears of it: only that service changes Prime's state. A look that failed is a 503, never "no
   outage".
-* A run counts only when the Hub said in it that it knows of the threads (``chat_threads_hub``: sent, or not_hers). So the order of a deploy, a
-  Hub or governor that was rolled back, and a switch that is off in the Hub alone raise no alarm. /health says so (``hub_offers``: false).
+* A lost block is one that the Hub said it sent (``chat_threads_hub``: sent) in each of the last six runs. So the order of a deploy, a Hub or
+  governor that was rolled back, and a switch that is off in the Hub alone raise no alarm, and end one. /health says so (``hub_offers``: false).
 * A message counts only when it was said after the first look with that part switched on (Redis, ``WATCH_KEY``). So the days before the first
   deploy raise no alarm, and a keeper that was never woken is found 2 hours after the first message. If the key is lost, the count starts again.
 
@@ -62,7 +62,7 @@ WHERE p.claimed_at >= %(since)s AND coalesce(btrim(p.message), '') <> ''
 """
 # A record made when a saved reply is handed back (orion/hub/durable_chat_reply.py) comes from no governor, so it proves nothing.
 RECEIPTS_SQL = """
-SELECT coalesce(chat_correlation_id, correlation_id) AS turn_id, coalesce(run_artifact ->> 'chat_threads_hub', '') NOT IN ('', 'off') AS knows,
+SELECT coalesce(chat_correlation_id, correlation_id) AS turn_id, run_artifact ->> 'chat_threads_hub' AS hub,
        run_artifact ->> 'chat_threads_sha256' AS sha256, run_artifact ->> 'chat_threads_health' AS health
 FROM harness_turn_trace
 WHERE (chat_correlation_id = ANY(%(ids)s) OR (chat_correlation_id IS NULL AND correlation_id = ANY(%(ids)s))) AND run_artifact IS NOT NULL
@@ -109,6 +109,7 @@ _DO = {
 _OVER = {
     "works_again": "Conversation threads work again",
     "switched_off": "Conversation threads were switched off, so the check has stopped looking",
+    "not_offered": "The Hub no longer gives Orion the list: it is switched off there, or the Hub was rolled back. So nobody knows whether it works",
     "became_other": "That problem with conversation threads is over, and another one has taken its place. It has a message of its own",
     "not_seen": "The check finds nothing wrong with conversation threads now, but it has seen nothing go right yet either",
 }
@@ -184,9 +185,9 @@ class ChatThreadsWatch:
         answered = sorted((i for i, r in hers.items() if r["has_prompt"] and r["has_reply"]), key=said.__getitem__)[-RECEIPTS_OF:]
         receipts: dict[str, list[Receipt]] = {}
         for r in await self._rows(conn, RECEIPTS_SQL, {"ids": answered}):
-            receipts.setdefault(r["turn_id"], []).append(Receipt(r["sha256"], r["health"], bool(r["knows"])))
+            receipts.setdefault(r["turn_id"], []).append(Receipt(r["sha256"], r["health"], r["hub"]))
         # Of the newest message with a stored run. False: the Hub or the governor predates the threads, was rolled back, or has them off.
-        self.hub_offers = next((any(r.knows for r in receipts[i]) for i in reversed(answered) if i in receipts), None)
+        self.hub_offers = next((any(r.hub in ("sent", "not_hers") for r in receipts[i]) for i in reversed(answered) if i in receipts), None)
         return [MessageProof(i, said[i], bool(r["has_reply"]), receipts.get(i, ()), keeps.get(i), bool(r["has_prompt"])) for i, r in hers.items()]
 
     async def look(self) -> Optional[Outage]:
@@ -234,7 +235,8 @@ class ChatThreadsWatch:
                 closed_at = now
                 part = "keep" if outage.reason in ("not_kept", "too_hot") else "block"
                 detail["ended"] = ("switched_off" if not self.on[part] else
-                                   "works_again" if works_again(outage.reason, messages, outage.started_at) else "not_seen")
+                                   "works_again" if works_again(outage.reason, messages, outage.started_at) else
+                                   "not_offered" if part == "block" and self.hub_offers is False else "not_seen")
         await self._rows(conn, DETAIL_SQL, {"id": outage.outage_id, "detail": Jsonb(detail), "closed_at": closed_at})
         if closed_at is not None:
             logger.info("chat_threads_outage_closed id=%s reason=%s ended=%s", outage.outage_id, outage.reason, detail["ended"])

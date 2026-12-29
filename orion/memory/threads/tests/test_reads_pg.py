@@ -182,6 +182,36 @@ def test_a_year_of_moves_is_read_in_time_and_what_was_left_out_is_counted(monkey
     _with_db(body)
 
 
+@pytest.mark.parametrize("what", ["doubt", "telling"])
+def test_what_waits_for_orion_is_shown_behind_any_number_of_newer_threads(what):
+    async def body(pool):
+        old, moves, threads = NOW - timedelta(days=99), [], [thread("waits", "The one that waits")]
+        moves.append(move("opens", "waits", old, "t0", "An invented start"))
+        moves.append(move("doubts", "waits", old, "t1", "No, it was the green one") if what == "doubt" else
+                     move("asks", "waits", old, None, "A telling was changed", None, owed_by="orion", source_ref="telling:2", made_by="night"))
+        for n in range(170):
+            when = NOW - timedelta(hours=170 - n)
+            threads.append(thread(f"n{n}"))
+            moves.append(move("opens", f"n{n}", when, f"a{n}", "An invented start"))
+            if n < 40:      # doubted too, and Orion stood by it
+                moves += [move("doubts", f"n{n}", when, f"b{n}", "No"), fix("stands", f"n{n}", when + timedelta(minutes=1), f"c{n}", n=n)]
+            elif n < 60:
+                moves.append(fix("let_go", f"n{n}", when + timedelta(minutes=1), f"c{n}", n=n))
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await save_moves(conn, threads, moves)
+            # Saved in the wrong order, as a bulk catch-up does. What was said last is still last.
+            await conn.execute("UPDATE chat_thread_move SET created_at = $1::timestamptz - (said_at - $2::timestamptz) / 10 WHERE turn_id LIKE 'a%'", NOW, NOW - timedelta(days=8))
+            picked = (await conn.fetch(chat_threads.PICK_SQL, NOW - chat_threads.TOUCHED_WITHIN))[0]
+        assert tid("waits") in picked["ids"] and tid("n169") in picked["ids"] and tid("n61") in picked["ids"]
+        block = await load_block("c", NOW, pool=pool, timeout_sec=20)
+        assert str(tid("waits")) in block.thread_ids
+        assert ('IN DOUBT: Juniper said "No, it was the green one"' if what == "doubt" else "what is different in its last telling") in block.text
+        assert picked["not_read"] == 40 and "40 older" in block.text      # n0 to n49 were not read. Ten of them Orion let go, and nobody waits for those
+
+    _with_db(body)
+
+
 # The tables the guard reads besides those of the threads, with the columns it uses.
 GUARDED = """
 CREATE TABLE self_concept_history (concept_id text, content text);

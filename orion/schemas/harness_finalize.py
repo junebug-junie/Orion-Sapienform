@@ -257,11 +257,11 @@ class FinalizeReflectionV1(BaseModel):
 
     # Written by code, never by the judge (orion/harness/finalize.py, ``without_thread_objections``): a conversation thread does not count
     # against a sentence. judge_verdict: what the judge had said, when code changed alignment_verdict. None: the verdict is the judge's own.
-    # **Whoever counts how often the judge agrees must read judge_verdict first.** thread_notes_dropped: notes that code took out.
+    # **Whoever counts how often the judge agrees must read judge_verdict first.** thread_notes_dropped: the notes that code took out.
     # thread_sentences_lost: sentences about earlier talk, backed by a thread Orion was shown, that were in the draft and not in the sent
     # reply after a repair. The copy in HarnessVerdictMoleculeV1 is sent before the repair, so there it is always 0.
     judge_verdict: Literal["aligned", "misaligned", "uncertain"] | None = None
-    thread_notes_dropped: int = 0
+    thread_notes_dropped: list[str] = Field(default_factory=list)
     thread_sentences_lost: int = 0
 
 

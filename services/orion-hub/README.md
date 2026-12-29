@@ -2787,10 +2787,11 @@ is owed and by whom, and what is in doubt. A guest, a relayed room, the car, a c
   threads and 1,200 characters. No model writes it. What does not fit is counted on the last line.
 - **Broken does not look quiet:** the first line always says how far the messages were read. A read that fails, or takes over one
   second, gives a block that says the threads could not be read. The log line is `chat_threads_unread`.
-- **What is read:** the 120 threads touched last and the 30 doubted last, of the last 90 days, with every thread joined to them. The others
-  are counted on the last line ("512 older"). With a year of invented moves this took about 0.1 s (11,000 moves, today's rate) and 0.15 s
-  (36,000). It needs the two indexes of `manual_migration_chat_threads_v2.sql`: without them the same read took 1.2 to 1.6 s. Over 6,000
-  moves in one read gives the block that says "could not be read", never a state worked out from half a thread.
+- **What is read:** the 120 threads spoken of last in the last 90 days, and, whatever their age, up to 30 with a doubt and 10 with a question
+  about a telling that nothing has answered, with every thread joined to them. The others are counted on the last line ("512 older"). With a
+  year of invented moves this took about 0.1 s, also at ten times today's rate. It needs the indexes of
+  `manual_migration_chat_threads_v2.sql`: without them, three times today's rate took 0.9 to 1.1 s, and the limit is 1 s. Over 6,000 moves in one
+  read gives the block that says "could not be read", never a state worked out from half a thread.
 - **Receipt:** the governor looks for the block in the finished prompt and stores the thread ids, a hash and the health word in
   `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). Beside it stands what the Hub did,
   `chat_threads_hub`: `sent`, `not_hers` or `off`. orion-durable-runs watches those.

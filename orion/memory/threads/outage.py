@@ -6,7 +6,7 @@ that was never woken is found too.
 
 | Reason | When |
 |---|---|
-| ``no_receipt`` | None of Juniper's last 6 answered messages has a receipt, so no block reached the prompt |
+| ``no_receipt`` | The Hub sent a block with each of Juniper's last 6 answered messages, and none has a receipt, so no block reached the prompt |
 | ``block_unread`` | The same 6 have one, and each says that the threads could not be read |
 | ``not_kept`` | A message of the last 72 hours has gone 2 hours without being sorted, and the keeper is not being refused |
 | ``too_hot`` | The keeper is being refused, and a message has waited 12 hours |
@@ -36,7 +36,8 @@ class Receipt:
 
     sha256: Optional[str] = None
     health: Optional[str] = None
-    knows: bool = True                   # the Hub said it knows of the threads, and the governor kept that. Else nothing was lost: it was never offered
+    # What the Hub said it did: sent, off, or not_hers. None: a Hub or a governor from before the threads. Only "sent" can have been lost.
+    hub: Optional[str] = "sent"
 
 
 @dataclass(frozen=True)
@@ -75,9 +76,13 @@ class Outage:
 
 
 def _answered(messages: Sequence[MessageProof], watch: Watch) -> list[MessageProof]:
-    """Juniper's answered messages whose run could have left a receipt, oldest first."""
-    return sorted((m for m in messages if m.asked and m.has_reply and m.said_at >= watch.block_from and any(r.knows for r in m.receipts)),
+    """Juniper's answered messages with a stored run, oldest first. One that the Hub took for another's says nothing, and is passed over."""
+    return sorted((m for m in messages if m.asked and m.has_reply and m.said_at >= watch.block_from and any(r.hub != "not_hers" for r in m.receipts)),
                   key=lambda m: m.said_at)
+
+
+def _was_sent(m: MessageProof) -> bool:
+    return any(r.hub == "sent" for r in m.receipts)
 
 
 def _has_receipt(m: MessageProof) -> bool:
@@ -92,7 +97,8 @@ def judge(messages: Sequence[MessageProof], now: datetime, watch: Watch = Watch(
     """The first rule that is true, in the order of the table above."""
     if watch.block:
         last = _answered(messages, watch)[-LAST_ANSWERED:]
-        if len(last) == LAST_ANSWERED:
+        # All six, so that a Hub that was switched off or rolled back since is not judged by the runs from before.
+        if len(last) == LAST_ANSWERED and all(_was_sent(m) for m in last):
             if not any(_has_receipt(m) for m in last):
                 return Outage("no_receipt", last[0].said_at, len(last))
             if all(_has_receipt(m) and not _was_read(m) for m in last):

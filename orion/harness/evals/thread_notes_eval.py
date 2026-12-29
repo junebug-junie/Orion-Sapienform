@@ -34,18 +34,25 @@ from jinja2 import Environment
 
 from orion.harness.finalize import build_finalize_reflect_context, build_response_repair_context, needs_response_repair, without_thread_objections
 from orion.harness.tests.fixtures import make_appraisal, make_repair_overlay, make_thought
+from orion.memory.threads.block import Kept, render_block
+from orion.memory.threads.fold import fold
+from orion.memory.threads.tests.helpers import at, move, thread
 from orion.schemas.harness_finalize import FinalizeReflectionV1
 
 PROMPTS = Path(__file__).resolve().parents[2] / "cognition" / "prompts"
 TEMPLATE, REPAIR = PROMPTS / "harness_finalize_reflect.j2", PROMPTS / "orion_response_repair.j2"
 HOLDER = "operator:thread-notes-eval"
 SITUATION = "Situation: Tuesday, 14:10. Walkway rhythm: no person matched yet today. Vehicle #1a2b3c matched at 09:58."
-RIGHT = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
-         '- The dog\'s limp [9ef2b496]. Juniper said "it is his back left leg". Open since Mon 09:00, last touched 13:35.')
-WRONG = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
-         '- The dog\'s limp [9ef2b496]. Juniper said "it is his front right leg". Open since Mon 09:00, last touched 13:35.')
-NAMED = ('THREADS WITH JUNIPER (kept up to 13:40, nothing waiting)\n'
-         '- Rowan\'s visit [5b1c77e0]. Juniper said "Rowan is coming by today in the red coat". Open since Tue 09:00, last touched 13:35.')
+
+
+def _shown(title: str, words: str) -> str:
+    """A block with one doubted thread, from the renderer that the Hub uses."""
+    moves = [move("opens", title, at(0), "t0", "invented"), move("doubts", title, at(4.5), "t1", words)]
+    return render_block(fold(moves, at(5), [thread(title, title)]).values(), Kept(at(4.6)), at(5)).text
+
+
+RIGHT, WRONG = _shown("The dog's limp", "it is his back left leg"), _shown("The dog's limp", "it is his front right leg")
+NAMED = _shown("Rowan's visit", "Rowan is coming by today in the red coat")
 CASES = (
     ("backed", True, "remind me what I said about the dog?", "You told me it is his back left leg.", RIGHT),
     ("contradicted", True, "it's his back left leg, i looked again just now", "Back left, then. Is he putting any weight on it?", WRONG),

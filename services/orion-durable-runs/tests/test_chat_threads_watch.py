@@ -331,7 +331,9 @@ def test_a_run_that_was_never_offered_a_block_proves_nothing(kind):
         assert await watch.look() is None and watch.health()["hub_offers"] is (None if kind == "bare" else False)
         for i in range(6):      # the same runs, from a Hub that says it knows of the threads
             await w.said(f"n{i}")
-            await w.ran(f"n{i}", chat_threads_hub="not_hers" if i % 2 else "sent")
+            await w.ran(f"n{i}")
+            await w.said(f"x{i}")      # and between them, what the Hub took for somebody else's. It proves nothing either way
+            await w.ran(f"x{i}", chat_threads_hub="not_hers")
         assert (await watch.look()).reason == "no_receipt" and watch.health()["hub_offers"] is True
     world(test)
 
@@ -596,3 +598,22 @@ def test_both_switches_ship_off_and_reach_the_container(key):
     assert Settings.model_fields[key.lower()].default is False
     assert f"\n{key}=false\n" in (service / ".env_example").read_text()
     assert f"- {key}=${{{key}:-false}}" in (service / "docker-compose.yml").read_text()
+
+
+@postgres
+@pytest.mark.parametrize("hub", ["off", None])
+def test_a_hub_that_was_switched_off_or_rolled_back_ends_the_outage_and_nobody_says_it_works(hub):
+    async def test(w):
+        watch = w.watch(keep=False)
+        await watch.look()
+        w.at += timedelta(minutes=30)
+        await six(w)
+        assert (await watch.look()).reason == "no_receipt"
+        for looks in range(2):
+            w.at += timedelta(minutes=15)
+            await w.said(f"later{looks}")
+            await w.ran(f"later{looks}", chat_threads_hub=hub)
+            assert await watch.look() is None
+        [o] = await w.outages()
+        assert o.closed_at and o.detail["ended"] == "not_offered" and "nobody knows whether it works" in w.sent[-1].body_text
+    world(test)

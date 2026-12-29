@@ -758,7 +758,8 @@ async def handle_harness_run_request(
             gpu_lease=request.gpu_lease,
             fcc_model_label=request.fcc_model_label,
             situation_notes=_finalize_notes(request),
-            thread_notes=getattr(request, "chat_threads_block", None),
+            # Only when the runner found the block in the prompt: a thread Orion was not shown backs nothing they say.
+            thread_notes=getattr(request, "chat_threads_block", None) if (getattr(motor, "threads_receipt", None) or {}).get("chat_threads_sha256") else None,
             # Intention ledger D1: Hub's view of open promises / pending offers, for the judge only.
             pending_offers=list(getattr(request, "pending_offers", None) or []),
             first_reply=getattr(request, "first_reply", None),

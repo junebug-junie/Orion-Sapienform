@@ -13,6 +13,7 @@ from datetime import date
 from html import escape
 from typing import Sequence
 
+from orion.memory.threads.checks import Turn
 from orion.memory.threads.fold import ThreadState
 from orion.memory.threads.replay import World
 from orion.memory.threads.source import TZ
@@ -94,6 +95,25 @@ def _way(world: World, name: str, hidden: bool) -> str:
             f'<div class="stories">{"".join(stories)}</div></div></div>')
 
 
+def _head(title: str, script: bool = False) -> str:
+    """No request to anywhere, whatever a message says."""
+    may = "default-src 'none'; style-src 'unsafe-inline'" + ("; script-src 'unsafe-inline'" if script else "")
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<meta http-equiv="Content-Security-Policy" content="{may}">'
+            f"<title>{escape(title)}</title><style>{CSS}</style></head><body><main><h1>{escape(title)}</h1>")
+
+
+def nothing_page(turns: Sequence[Turn]) -> str:
+    """Messages where the keeper found nothing to keep, for a reader who can say whether that was right."""
+    messages = "".join(
+        f'<div class="msg"><div class="text"><div class="time">{t.said_at.astimezone(TZ):%A %d %B, %H:%M}</div>'
+        + "".join(f'<span class="who">{who}</span><div class="said">{escape(text)}</div>' for who, text in (("Juniper", t.juniper), ("Orion", t.orion)) if text.strip())
+        + "</div></div>" for t in sorted(turns, key=lambda t: (t.said_at, t.turn_id)))
+    return (_head("Messages where nothing was kept")
+            + "<p>The keeper read each of these and found no subject to follow. For each one: is that right?</p>"
+            + f"<p class='soft'>This page is private. It stays on this machine.</p>{messages}</main></body></html>")
+
+
 def build_page(days: Sequence[Day], rng: random.Random | None = None) -> tuple[str, str]:
     """(the page, the key). Which of the two is A is drawn again for each day."""
     rng = rng or random.SystemRandom()
@@ -104,9 +124,7 @@ def build_page(days: Sequence[Day], rng: random.Random | None = None) -> tuple[s
         key[d.day.isoformat()] = {"A": ways[0][0], "B": ways[1][0]}
         sections.append(f'<section><h2>{d.day:%A %d %B}</h2><div class="pick"><button type="button" data-way="A" aria-pressed="true">A</button>'
                         f'<button type="button" data-way="B" aria-pressed="false">B</button></div>{_way(ways[0][1], "A", False)}{_way(ways[1][1], "B", True)}</section>')
-    page = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">"
-            f"<title>Three days, sorted two ways</title><style>{CSS}</style></head><body><main><h1>Three days, sorted two ways</h1>"
+    page = (_head("Three days, sorted two ways", script=True) +
             "<p>Each day is sorted once as A and once as B. Which way is which was drawn at random for each day.</p>"
             "<p class='soft'>For each day: which one is more like the day you had? You do not have to sort anything. This page is private. It stays on this machine.</p>"
             f"{''.join(sections)}</main><script>{JS}</script></body></html>")

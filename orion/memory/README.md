@@ -28,14 +28,17 @@ A thread is one subject, followed through every message that touched it. One mes
 moves (opens, adds, asks, answers, decides and so on). Moves are only ever added, and what a thread is now is worked out from
 them each time. The design is `docs/superpowers/specs/2026-12-24-conversation-threads-design.md`.
 
-Nothing here is live yet: no tables, no service. Patch 1 is the code and a replay on old chats.
+The keeper runs in `orion-memory-consolidation` (`app/chat_threads.py`, see its README). The Hub shows the open ones to Orion (below),
+and `orion-durable-runs` keeps `chat_thread_outage`. The night pass comes later: `chat_thread_telling` and `chat_thread_night` stay empty until then.
 
 | Part | What it does | Test |
 |---|---|---|
-| `fold.py` | Works out a thread from its moves: open, resting, settled, what is owed and by whom | `threads/tests/test_fold.py` |
+| `fold.py` | Works out a thread from its moves: open, resting, settled, what is owed and by whom, and what Orion's corrections change | `threads/tests/test_fold.py`, `test_fold_fixes.py` |
+| `store.py` | The rows. Every writer of moves goes through it and holds one lock to the commit, so `seq` is the order they were saved in | `test_migration.py` |
 | `checks.py` | Drops every quote, answer, name, pronoun and cause the messages do not support, and says why | `test_checks.py` |
 | `source.py` | Reads old chats, read only, and says which saved rows are Juniper's | `test_source.py` |
 | `keeper.py`, `night.py` | One small question to a local model after each turn; a second look and a telling at night | `test_keeper_and_night.py` |
+| `embed.py` | The embedding server that finds older threads by meaning. When it is away the search goes by words | `test_review_findings.py` |
 | `replay.py`, `score.py`, `page.py`, `private.py` | Runs old days in memory, scores the invented day, builds the private page | `test_replay_score_page.py` |
 
 ### What Orion sees of them
@@ -54,7 +57,9 @@ different things, and none of them looks like another.
   allowed to keep.
 - **The switch:** `CHAT_THREADS_BLOCK_ENABLED` on the Hub. Off gives back the prompt without threads.
 
-One command, `scripts/chat_threads_replay.py`: `fixture`, `pick-days`, `counts`, `real`, `page` and `report`. It asks a local model
+How the live keeper does: `scripts/chat_threads_report.py` (`page`, `figures`), see `scripts/README.md`.
+
+The trial on old chats: `scripts/chat_threads_replay.py`: `fixture`, `pick-days`, `counts`, `real`, `page` and `report`. It asks a local model
 through the GPU pool as background work, so live chat goes first. Real chats and everything made from them stay in
 `~/.orion/chat-threads-replay/`, readable by the owner only. What is printed is counts, dates, times and model names.
 

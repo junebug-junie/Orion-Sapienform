@@ -202,11 +202,12 @@ organs:
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
     temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
-    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
+    families: [memory.consolidation, memory.use_reading, memory.threads, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
     workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
     # Living memory build 1 (2026-12-25): a hold (dig hold / letgo) and a void of a false mark (dig unmark) are Orion's choices, filed as the act orion.memory_hold. A use
     # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
+    # memory.threads (2026-12-29) sorts a chat turn that is already chat's experience (chat_turn). It adds none of its own. Hub shows the open ones to Orion in Juniper's own chat turns.
     channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void", "orion:dig:recollect"]
     # orion:dig:recollect (2026-12-29): Orion corrects a conversation thread (dig recollect fix). It corrects a record, like dig want:touch;
     # it is no experience of its own, so it has no temporal source.

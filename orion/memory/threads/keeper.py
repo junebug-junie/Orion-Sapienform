@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -155,11 +155,14 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
 def choose(turn: Turn, recent: Sequence[Turn], states: Mapping[UUID, ThreadState], older: Sequence[tuple[ThreadState, float]], seen_through_seq: int,
            tellings: Mapping[UUID, int] = {}) -> tuple[KeeperShownV1, LeftOutV1]:
     open_ones = by_need(s for s in states.values() if s.standing == "open")
+    before = sorted((t for t in recent if t.turn_id != turn.turn_id), key=lambda t: (t.said_at, t.turn_id))[-RECENT_TURNS:]
     shown = KeeperShownV1(
-        recent_turns=[t.turn_id for t in sorted((t for t in recent if t.turn_id != turn.turn_id), key=lambda t: (t.said_at, t.turn_id))[-RECENT_TURNS:]],
+        recent_turns=[t.turn_id for t in before], recent_halves={t.turn_id: (half_sha(t.juniper), half_sha(t.orion)) for t in before},
         open_threads=[s.thread_id for s in open_ones[:OPEN_SHOWN]],
         older_threads=[FoundThreadV1(thread_id=s.thread_id, rank=n, score=score) for n, (s, score) in enumerate(older[:OLDER_SHOWN], start=1)],
-        seen_through_seq=seen_through_seq, now=turn.said_at, tellings=dict(tellings))
+        seen_through_seq=seen_through_seq, now=turn.said_at)
+    here = {*shown.open_threads, *(f.thread_id for f in shown.older_threads)}
+    shown.tellings = {t: n for t, n in tellings.items() if t in here}
     return shown, LeftOutV1(open_threads=[s.thread_id for s in open_ones[OPEN_SHOWN:]], older_threads=[s.thread_id for s, _ in older[OLDER_SHOWN:]])
 
 
@@ -208,20 +211,39 @@ def build_input(turn: Turn, turns: Mapping[str, Turn], states: Mapping[UUID, Thr
 
 
 def prompt_again(keep: ThreadKeepV1, turns: Mapping[str, Turn], moves: Iterable[ThreadMoveV1], threads: Iterable[ChatThreadV1]) -> str:
-    """The prompt this row was answered from, built again out of what was saved."""
-    turn = turns[keep.turn_id]
+    """The prompt this row was answered from, built again out of what was saved. A half that was not there yet is left out again."""
     if keep.shown is None:
         raise ValueError("a turn that waits was never asked about")
-    states = fold(list(moves), keep.shown.now or turn.said_at, threads, through_seq=keep.shown.seen_through_seq)
+
+    def as_read(turn: Turn, hers: Optional[str], orions: Optional[str]) -> Turn:
+        return replace(turn, juniper=turn.juniper if hers else "", orion=turn.orion if orions else "")
+
+    turns = {**turns, **{i: as_read(turns[i], *halves) for i, halves in keep.shown.recent_halves.items()}}
+    turn = replace(as_read(turns[keep.turn_id], keep.juniper_sha256, keep.orion_sha256), said_at=keep.shown.now or turns[keep.turn_id].said_at)
+    states = fold(list(moves), turn.said_at, threads, through_seq=keep.shown.seen_through_seq)
     return build_input(turn, turns, states, keep.shown).prompt
 
 
 # --- the step ----------------------------------------------------------------------------------
 
 
+def _only_orions(checked: Checked, threads: Mapping[UUID, ThreadState]) -> Optional[str]:
+    """Take out what she said in threads we have: it was kept the first time. A thread that is new now keeps its first words, and a
+    question that Orion answers here stays too."""
+    answered = {m.responds_to for m in checked.kept if m.side == "orion"}
+    again = [m for m in checked.kept if m.side == "juniper" and m.thread_id in threads and m.move_id not in answered]
+    checked.kept = [m for m in checked.kept if m not in again]
+    for m in again:
+        checked.drop("read_before", {"half": "juniper", "quote": m.quote})
+    return "nothing" if again and not checked.kept else None
+
+
 def keep_turn(turn: Turn, recent: Sequence[Turn], threads: Mapping[UUID, ThreadState], older: Sequence[tuple[ThreadState, float]], ask: Ask, *,
-              attempt: int = 1, read_no: int = 1, seen_through_seq: int = 0, tellings: Mapping[UUID, int] = {}, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> Kept:
-    """One turn. A refused call raises ``NotAsked``: no row, and no try used up. An answer nobody could read is ``failed``."""
+              attempt: int = 1, read_no: int = 1, her_half_was_read: bool = False, seen_through_seq: int = 0, tellings: Mapping[UUID, int] = {}, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> Kept:
+    """One turn. A refused call raises ``NotAsked``: no row, and no try used up. An answer nobody could read is ``failed``, and so is
+    one that our own checks fell over: the answer is kept, so the fault can be found.
+
+    ``her_half_was_read``: an earlier read of this turn kept what she said, and Orion's reply came later."""
     shown, left_out = choose(turn, recent, threads, older, seen_through_seq, tellings)
     inp = build_input(turn, {t.turn_id: t for t in [*recent, turn]}, threads, shown)
     checked, raw, model, latency = Checked(), None, None, 0
@@ -230,11 +252,18 @@ def keep_turn(turn: Turn, recent: Sequence[Turn], threads: Mapping[UUID, ThreadS
         raw, model, latency = reply.text, reply.model, reply.latency_ms
         checked = check_moves(read_answer(raw, "moves")["moves"], turn, inp.threads, inp.asks, by_model=model, now=now())
         outcome = checked.outcome
+        if her_half_was_read:
+            outcome = _only_orions(checked, threads) or outcome
     except (Unreadable, CallFailed) as exc:
         outcome = "failed"
         raw, model = raw or getattr(exc, "raw", None), model or getattr(exc, "model", None)
         latency = latency or getattr(exc, "latency_ms", 0)      # a call that timed out took its time too
         checked.drop(str(exc) or type(exc).__name__, None)
+    except Exception as exc:
+        if raw is None:
+            raise      # no answer came, so this is not about one
+        checked, outcome = Checked(), "failed"
+        checked.drop(f"check_crashed:{type(exc).__name__}", None)      # the message could hold chat words
     keep = ThreadKeepV1(turn_id=turn.turn_id, read_no=read_no, outcome=outcome, attempts=attempt, shown=shown, input_sha256=sha(inp.prompt), asked_at=now(),
                         juniper_sha256=half_sha(turn.juniper), orion_sha256=half_sha(turn.orion), raw_answer=raw, dropped=checked.dropped, left_out=left_out, model=model,
                         prompt_version=prompt_version(KEEP_PROMPT), latency_ms=latency, finished_at=now())

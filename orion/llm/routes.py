@@ -304,7 +304,7 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
 #: (services/orion-llm-gateway/app/lane_routes.py) rewrites every agent-lane call without a
 #: hold to `agent`; a route here survives that. `judge` (2026-11-12): without this the 5b
 #: judge off a gpu2-seat hold was rewritten to `agent`, a class that still lists agent-gpu2.
-AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1", "wonder"})
+AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1", "wonder", "memory_distill"})
 
 #: System-only routes cortex-exec still accepts as a caller-supplied `ctx["llm_route"]`.
 #: This is the explicit decision SYSTEM_LLM_ROUTES asks for: Hub (its picker and its raw
@@ -317,8 +317,10 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_
 # cortex-exec as this override. Dropped, the hop would fall through to `quick`.
 # `quick_turn` (2026-12-27): the thin turn (orion/hub/thin_turn.py) names it for its stance and its reply. Dropped here,
 # that stance would run on `chat`, the slow lane the thin turn exists to leave.
+# `memory_distill` (2026-12-29): the thread keeper (verb chat_thread_keep) names it. It is the route that only ever reaches gpu1,
+# where the model that passed the keeper's trial runs. Dropped here, the call would go to another model.
 CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
-    {"quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn"}
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn", "memory_distill"}
 )
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:

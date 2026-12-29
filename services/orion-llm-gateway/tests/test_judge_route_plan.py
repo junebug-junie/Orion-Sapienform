@@ -54,6 +54,14 @@ def test_the_understanding_grader_plans_on_its_own_class_at_system_priority():
     assert CFG.routes["understanding_judge"].priority == "system" and CFG.classes["understanding_judge"].roles == ["agent", "chat"]
 
 
+def test_the_thread_keeper_reaches_only_the_card_with_the_model_that_passed_its_trial():
+    plan = _plan("memory_distill", llm_lane="agent")
+    assert plan.error is None and (plan.route, plan.work_class) == ("memory_distill", "memory_distill")
+    assert CFG.classes["memory_distill"].roles == ["agent"] and CFG.routes["memory_distill"].priority == "system"
+    # Why its verb names the lane: on lane background the same route is replaced by the smaller model's.
+    assert _plan("memory_distill", llm_lane="background").route == "metacog_background"
+
+
 def test_a_commission_plans_on_its_own_class_and_gets_what_metacog_gets():
     # The options orion-durable-runs' verb_payload sends. On a route the gateway does not know, a chat-lane call becomes `quick`, at system.
     plan = _plan("commission", llm_lane="chat")

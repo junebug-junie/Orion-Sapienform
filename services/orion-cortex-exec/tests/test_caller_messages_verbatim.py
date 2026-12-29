@@ -56,7 +56,7 @@ def test_lease_turn_id_is_forwarded_to_the_gateway() -> None:
 
 
 def test_new_verbs_skip_identity_injection() -> None:
-    for verb in ("memory_turn_classify", "topic_foundry_extract", "vision_council_interpret"):
+    for verb in ("memory_turn_classify", "topic_foundry_extract", "vision_council_interpret", "chat_thread_keep"):
         assert brain_reply_context_skipped(verb, {"mode": "brain"}) is True
 
 
@@ -96,6 +96,23 @@ def test_new_verbs_stamp_background_even_on_a_chat_container() -> None:
         )
         assert lane["llm_lane"] == "background"
         assert lane["priority"] == "low"
+
+
+def test_the_thread_keeper_is_in_every_list_but_the_one_that_changes_its_model() -> None:
+    """On llm_lane=background the gateway sends every call to metacog_background. The model there failed the keeper's trial."""
+    from app.llm_lane import _BACKGROUND_VERBS
+
+    assert "chat_thread_keep" in VERBATIM_ONLY_VERBS and "chat_thread_keep" not in _BACKGROUND_VERBS
+    reply = ChatResponsePayload(content='{"moves": []}', raw={"model": "the-one-that-answered", "choices": [{"finish_reason": "stop"}]}, meta={"pool_wait_ms": 7})
+    step = ExecutionStep(step_name="llm_chat_thread_keep", verb_name="chat_thread_keep", services=["LLMGatewayService"], order=0, prompt_template="STUB")
+    options = {"caller_messages_verbatim": True, "llm_route": "memory_distill", "llm_lane": "agent", "execution_lane": "background", "return_json": True,
+               "max_tokens": 1200, "temperature": 0.1, "gateway_read_timeout_sec": 20.0, "gateway_pool_wait_sec": 900.0, "chat_template_kwargs": {"enable_thinking": False}}
+    result, llm_chat = _run_hop(step, {"mode": "brain", "verb": "chat_thread_keep", "messages": [{"role": "user", "content": "THE PROMPT"}], "options": options}, reply)
+    sent = llm_chat.await_args.kwargs["req"]
+    assert sent.route == "memory_distill" and sent.options["llm_lane"] == "agent" and [m.content for m in sent.messages] == ["THE PROMPT"]
+    assert sent.options["gateway_pool_wait_sec"] == 900.0 and sent.options["max_tokens"] == 1200 and sent.options["chat_template_kwargs"] == {"enable_thinking": False}
+    block = result.result["LLMGatewayService"]      # the caller reads who answered, and how long the seat took, out of the step
+    assert result.status == "success" and block["raw"]["model"] == "the-one-that-answered" and block["meta"]["pool_wait_ms"] == 7
 
 
 def test_verbatim_hop_sends_caller_messages_logprobs_and_timeout() -> None:

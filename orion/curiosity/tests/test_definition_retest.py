@@ -25,9 +25,9 @@ def test_the_rendered_run_is_the_prior_and_revises_is_ignored() -> None:
     assert rendered_definition_run_id(latest, shows_definition=True) == "priorrun0001"
     assert rendered_definition_run_id(latest, shows_definition=False) is None
     assert rendered_definition_run_id(None, shows_definition=True) is None
-    assert shows_previous_definition(graph_enabled=True, family="anatomy") is True
-    assert shows_previous_definition(graph_enabled=True, family="lived") is False
-    assert shows_previous_definition(graph_enabled=False, family="anatomy") is False
+    assert shows_previous_definition(graph_enabled=True, question_id="anatomy.as_one") is True
+    assert shows_previous_definition(graph_enabled=True, question_id="lived.care") is False
+    assert shows_previous_definition(graph_enabled=False, question_id="anatomy.as_one") is False
 
     prior_id, outcome = definition_retest(
         content="I am a mesh.",

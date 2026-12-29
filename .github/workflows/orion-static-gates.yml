@@ -389,6 +389,13 @@ jobs:
           python scripts/check_host_reach.py --require-base
           python -m pytest tests/test_check_host_reach.py tests/test_orion_disk_health_snapshot.py -q -p no:cacheprovider
 
+      # Higher-bar safe-sandbox gate for Orion-authored PRs (orion-sapienform): blocks edits to
+      # sandbox walls / privacy / CI gates, privilege escalation patterns, and testless code changes.
+      - name: Orion PR safe-sandbox gate
+        run: |
+          python scripts/check_orion_pr_sandbox.py --require-base --skip-host-reach --pr-author "${{ github.event.pull_request.user.login }}"
+          python -m pytest tests/test_check_orion_pr_sandbox.py -q -p no:cacheprovider
+
       # Postgres table-writer gate (D1 patch 1, docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md):
       # every table a migration creates for a service, and every sql-writer model, has a named writer service in
       # config/integration/postgres_table_writers.yaml; refs must still name their table; a NEW unattributed entry

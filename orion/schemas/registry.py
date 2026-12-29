@@ -975,6 +975,7 @@ from orion.schemas.journal_compose_run import JournalComposeRunBriefV1
 from orion.schemas.harness_step_run import HarnessEchoSmokeBriefV1
 from orion.schemas.consult_turn_run import ConsultOrionTurnBriefV1
 from orion.schemas.session_roundup_run import SessionRoundupBriefV1
+from orion.schemas.orion_pr_fix_run import OrionPrFixBriefV1
 from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
 from orion.schemas.thin_turn import ThinReplyV1, ThinTurnKeptV1, TurnDepthV1
 from orion.schemas.prime_gate import (
@@ -1276,6 +1277,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Session threads (orion/schemas/session_roundup_run.py): the hourly round-up run's brief (nested in
     # DurableRunRequestV1; Hub's round-up loop is the only producer).
     "SessionRoundupBriefV1": SessionRoundupBriefV1,
+    # Orion PR self-fix (orion/schemas/orion_pr_fix_run.py): fresh single-PR fix turn brief for an
+    # Orion-authored PR (nested in DurableRunRequestV1; Hub's round-up loop is the only producer).
+    "OrionPrFixBriefV1": OrionPrFixBriefV1,
     # Durable chat turns (orion/schemas/chat_turn_run.py): one Juniper chat turn brief (nested in
     # DurableRunRequestV1; Hub submits through cortex-orch behind HUB_CHAT_DURABLE_ENABLED).
     "ChatOrionTurnBriefV1": ChatOrionTurnBriefV1,

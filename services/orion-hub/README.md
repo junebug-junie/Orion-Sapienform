@@ -479,6 +479,17 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   held again, and Hub cancels its durable run (`POST /runs/<id>/cancel`, log `session_roundup_run_cancelled`), so
   it frees its seat. While durable-runs cannot be reached no round starts or advances; after 30 min Hub logs
   `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
+- **Orion fixes their own pull requests** (`orion_pr_fix.orion_turn`, 2026-12-29, `HUB_ORION_PR_FIX_ENABLED`). When a review
+  of a pull request that `orion-sapienform` opened has questions, Hub starts one fresh, writable fix turn. Its whole life is
+  one record on the review's `orion` turn, `meta.orion_pr_fix`: `due` (stored with the review; tried each tick, 10 tries
+  in all), `running`, `ended` (with `status`, `head_before`, `head_after`, `pushed`), or `not_started` (with `reason`:
+  `author_unread`, `head_unread`, `switched_off`, `another_fix_running`, ...). Each fix turn is told to work in
+  its own git worktree, `/mnt/orion-fcc/wt/<run id>`. All share one git clone, so one runs at a time (`due`, `checkout_busy`). After a turn whose end nobody read (lost to a restart, cancelled, overdue) the next one waits
+  until that turn's own timeout has passed (`due`, `lost_turn_may_still_write`, `waits_until`). Neither wait costs a try. A newer review of the
+  same pull request replaces one that still waits (`not_started`, `newer_review`). The turn's `gh` refuses to merge (`ORION_GH_NO_MERGE`, `scripts/gh_shim.sh`). At its end, also when it failed, Hub puts the summary and its own check of the pull
+  request's head on the thread and on the pull request, and the thread is held for Orion's next review. A cancelled turn is
+  not held again. So a pull request gets at most 3 fix turns (one per round of questions), plus one per review Juniper asks
+  for. Claude keep-up leaves these pull requests alone.
 - **Untrusted text.** Everything a session wrote sits inside a labelled data fence in the prompt
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text
@@ -1814,8 +1825,8 @@ durable-runs build without the habit fields cannot reset a choice to `no_choice`
 **Evolving self** (`HUB_CURIOSITY_SELF_NOW_ENABLED`, default true; `HUB_CURIOSITY_SELF_SHOWING_ENABLED`,
 default true; spec `docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Patches 1–2).
 Splits self-inquiry's two anatomy questions: `self.now` ("Who am I now, and how have I been showing up?", Orion's words,
-`words_by = 'orion'`) writes `self:definition`, and `anatomy.made_of` ("What am I, and what am I made of?") writes
-`self:body` (`entry_id = self-body:<run_id>`).
+`words_by = 'orion'`) writes `self:definition`, and `anatomy.as_one` ("How does my body live as one?") writes
+`self:body` (`entry_id = self-body:<run_id>`). Rows before it answered "What am I, and what am I made of?".
 
 **The "Who am I now?" sitting** (spec, Rev 11). Orion is told their days since the last answer as one text in the order
 they were lived, not lists by store and not counts:
@@ -1947,8 +1958,8 @@ Three times a day (`HUB_CURIOSITY_SELF_INQUIRY_DAILY_CAP`, separate from the
 investigation cap) the loop draws one question from the **self question pool**
 (`curiosity_self_questions`, seeded from `orion/curiosity/self_question_seed.yaml`)
 instead of a menu. Two families compete for the same pot: **`lived`** (~3/4
-weight — care, bonds, becoming, sentience) and **`anatomy`** (~1/4 — *"What am
-I, and what am I made of?"*). Pinned lived questions have a **floor** (default
+weight — care, bonds, becoming, sentience) and **`anatomy`** (~1/4 — *"How does
+my body live as one?"*). Pinned lived questions have a **floor** (default
 7 days without an ask forces a redraw). Orion reads their own repository
 (mounted read-only at `/repo` in the FCC sandbox), their outcome tables
 (dreams, motor turns, reverie chains, attention frames, previous definitions

@@ -213,6 +213,31 @@ def test_while_nobody_can_say_whether_it_happened_memory_stays_closed_and_the_co
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("op", ["forget", "refuse"])
+def test_a_row_that_lands_right_after_the_deletion_is_not_done_and_the_code_finishes_it(op):
+    async def go():
+        c = Case()
+        code = (await c.ask(op)).code
+        real, late = c.store.forget, [True]
+
+        def forget(pid, **kw):
+            out = real(pid, **kw)
+            if late:
+                c.store.place_id = late.pop() and pid  # sql-writer stored a look of this place just now
+            return out
+
+        c.store.forget = forget
+        assert (await c.ask(op, code=code)).reason == "not_finished"
+        assert c.keeper.known and c.keeper.refused([1.0, 0.0], "m") is (op == "refuse")
+        c.store.holds = lambda pid: PlaceHolds(1, 0, T0, (), None, None) if pid == c.store.place_id else None  # only the row
+        done = await c.ask(op, code=code)
+        assert done.done and (done.looks, done.routes, done.pictures, done.bets) == (5, 3, 1, 4)
+        assert c.store.place_id is None and len(c.store.refusals) == (op == "refuse")
+        assert [x[2] is not None for x in c.store.log if x[0] == "forget"] == [op == "refuse", False]  # refused once
+
+    asyncio.run(go())
+
+
 def test_done_whose_reread_failed_opens_again_by_itself():
     async def go():
         c = Case()

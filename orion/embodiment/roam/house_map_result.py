@@ -36,9 +36,9 @@ def check_id(step: int) -> str:
     return _id("check", step)
 
 
-def end_id(first_look_at: datetime, minutes_allowed: float) -> str:
-    """One id an end. More driving, once Juniper allowed it, ends again and is told again."""
-    return _id("end", first_look_at.astimezone(timezone.utc).isoformat(), f"{minutes_allowed:g}")
+def end_id(first_look_at: datetime, minutes_allowed: float, days: int) -> str:
+    """One id an end. More driving or more days, once Juniper allowed them, end again and are told again."""
+    return _id("end", first_look_at.astimezone(timezone.utc).isoformat(), f"{minutes_allowed:g}", days)
 
 
 def asked_id(end: str) -> str:

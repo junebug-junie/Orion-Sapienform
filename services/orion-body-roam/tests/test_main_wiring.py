@@ -149,3 +149,21 @@ def test_with_the_database_down_or_not_named_nothing_is_remembered(monkeypatch, 
             return main.service.planner.keeper.known, w.saved
 
     assert asyncio.run(go()) == (False, [])
+
+
+def test_the_log_never_holds_a_picture_address(caplog):
+    """httpx logs every address it calls at INFO. A picture's address names what the car saw, and a log line stays."""
+    import logging
+    from types import SimpleNamespace
+
+    import httpx
+
+    from app.clients import Clients
+
+    async def go():
+        s = SimpleNamespace(percept_store_url="http://p/percepts", percept_store_token="", percept_keep_token="k", vision_timeout_s=1)
+        await Clients(s, http=httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200)))).drop_percept("ab" * 32)
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(go())
+    assert "ab" * 32 not in caplog.text

@@ -59,7 +59,7 @@ class MapEnd:
         if self.roaming() or not await self.keeper.refresh_use():
             return
         end = self.keeper.end()
-        key = (end.first_look_at, end.minutes_allowed) if end is not None else None
+        key = (end.first_look_at, end.minutes_allowed, end.days) if end is not None else None
         if end is None or key == self._done:
             return
         self.said = {"orion_told": False, "juniper_asked": False, "error": None}

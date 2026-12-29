@@ -37,7 +37,7 @@ class World:
             if isinstance(body, HouseMapAskedV1):
                 self.asked.add(str(body.end_id))
                 return HouseMapResultV1(result_id=uuid.UUID(asked_id(str(body.end_id))), stored=True)
-            i = end_id(body.first_look_at, body.minutes_allowed)
+            i = end_id(body.first_look_at, body.minutes_allowed, body.days)
             new = i not in self.ends
             self.ends.setdefault(i, body)
             return HouseMapResultV1(result_id=uuid.UUID(i), stored=new, verdict=self.verdict, summary="It stopped",
@@ -85,6 +85,20 @@ def test_more_driving_ends_again_and_is_told_again():
     assert len(w.ends) == len(w.cards) == 2
 
 
+def test_more_days_end_again_and_are_told_again(monkeypatch):
+    w = World(MapUse(3.0, NOW - timedelta(days=61)))
+    w.look()
+    assert len(w.ends) == 1
+    monkeypatch.setattr("app.map_keeper.MAP_DAYS", 90)
+    w.start()
+    w.look()
+    assert len(w.ends) == 1
+    w.use = MapUse(3.0, NOW - timedelta(days=61))
+    monkeypatch.setattr("app.map_keeper.MAP_DAYS", 61)
+    w.look()
+    assert len(w.ends) == len(w.cards) == 2
+
+
 def test_nothing_is_said_during_a_roam_or_while_the_database_is_down():
     w = World(MapUse(31.0, FIRST))
     w.roaming = True
@@ -113,7 +127,7 @@ def test_what_failed_is_tried_again_and_what_worked_is_not():
     ("minutes", 180, "no_verdict", "remove it, unless")])
 def test_the_card_asks_one_question_and_recommends(why, allowed, verdict, said):
     end = HouseMapEndV1(why=why, first_look_at=FIRST, minutes_used=allowed, minutes_allowed=allowed, days=60)
-    got = HouseMapResultV1(result_id=uuid.UUID(end_id(FIRST, allowed)), stored=True, verdict=verdict, summary="It stopped")
+    got = HouseMapResultV1(result_id=uuid.UUID(end_id(FIRST, allowed, 60)), stored=True, verdict=verdict, summary="It stopped")
     req = card(end, got, source="t")
     assert said in req.message and req.reason.count("?") == 1 and req.require_ack and "None" not in req.message
     assert req.attention_id == card(end, got, source="t").attention_id  # the same card, if it is ever sent twice

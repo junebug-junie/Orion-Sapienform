@@ -32,6 +32,9 @@ from app.settings import get_settings
 
 _settings = get_settings()
 logging.basicConfig(level=getattr(logging, _settings.log_level.upper(), logging.INFO))
+# They log every address they call, and a picture's address names what the car saw: Orion can forget it, a log line stays.
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 logger = logging.getLogger("orion-body-roam.main")
 
 service: RoamService | None = None

@@ -75,7 +75,7 @@ counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
 
 Orion's own act (`skills.body.place.v1`), on `orion:body_place:request`. The first call says what would go and gives a
 code that lives 30 minutes. A new roam cancels it. The second call does it. There is no undo. Not while a roam runs, nor
-for 30 s after it, nor while rows of a roam are still on their way (up to 10 minutes when sql-writer is down). `not_finished` means that a part failed: the same code finishes it.
+for 30 s after it, nor while rows of a roam are still on their way (up to 10 minutes when sql-writer is down). `not_finished` means that a part failed, or that a look of the place was stored just after it went: the same code finishes it.
 
 Until the refusals were read from the database, no look is remembered or described. The car still drives. The same holds
 when the database breaks off during a forget: memory stays closed until it was read again.

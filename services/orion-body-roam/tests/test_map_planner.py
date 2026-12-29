@@ -331,6 +331,39 @@ def test_rows_that_never_reach_the_database_still_use_up_the_minutes():
     assert run(go()).map_state == "ended"
 
 
+@pytest.mark.parametrize("why", ["vision_down", "refused", "held_up"])
+def test_a_roam_in_which_the_map_wrote_nothing_uses_up_no_minutes(why):
+    """The stored rows count a roam only when one of its looks was kept. Counting it here too would end the map, and tell
+    Orion so, on driving it never used."""
+    async def go():
+        rig = MapRig(use=MapUse(29.5, FIRST))
+        if why == "refused":
+            rig.keeper.refusals = {"r": Refusal("r", tuple(A), MODEL)}
+        elif why == "held_up":
+            rig.keeper.rows_lost, rig.not_stored = 3, True
+
+        async def look(vector):
+            start = rig.clock.t
+            d = await rig.look(vector)
+            rig.clock.t = start + 3.0
+            return d
+
+        for _ in range(20):  # a minute
+            if why == "vision_down":
+                await rig.keeper.begin("roam-1")
+                rig.clock.t += 3.0
+            else:
+                await look(A)
+        blind = rig.keeper.minutes_used, rig.keeper.end()
+        rig.keeper.rows_lost = 0
+        await look(C)
+        return blind, rig.keeper.minutes_used, (await look(C)).map_state
+
+    blind, used, state = run(go())
+    assert blind == (29.5, None)
+    assert used >= 30.4 and state == "ended"  # one look was kept, so the whole roam counts, as in the stored rows
+
+
 # ------------------------------------------------------------------ rows on their way
 def test_a_picture_is_kept_longer_only_when_its_row_is_stored():
     async def go(not_stored):
@@ -469,3 +502,41 @@ def test_a_roam_that_starts_during_the_second_step_leaves_nothing_of_the_place(o
     rig, place, done, d = run(go())
     assert done.done and rig.places.get(place) is None and rig.keeper.known
     assert (d.place_id, d.look_embedding, d.caption, d.look_sha256, d.belief) == (None,) * 5 and d.outcome == "chose"
+
+
+def test_a_stretch_that_comes_late_while_a_place_goes_makes_no_route():
+    """The Pi sends its last stretch again from its outbox, long after the roam. It must not put the place in a route."""
+    async def go():
+        rig = MapRig()
+        await rig.look(A)
+        await rig.look(C)
+        await rig.done()
+        place = rig.places.places()[0].place_id
+        store, armed = Store(place), [False]
+        rig.svc.roam = None
+        rig.clock.t += 100
+
+        async def there(_sha):
+            if armed[0]:
+                armed[0] = False
+                await rig.drive(60, 160)
+            return True
+
+        async def nothing(*_):
+            return 0
+
+        f = Forgetting(keeper=rig.keeper, store=store, picture_there=there, drop_picture=nothing, bets=nothing,
+                       since_roam_s=rig.svc.since_roam_s, db_lock=asyncio.Lock(), mono=rig.clock.mono,
+                       still_storing=rig.svc.still_storing, lost_pictures=rig.svc.lost_pictures)
+
+        async def ask(code=None):
+            return await f.answer(BodyPlaceRequestV1(request_id="q", correlation_id="c", op="forget", target_id=place, code=code))
+
+        said = await ask()
+        armed[0] = True
+        done = await ask(said.code)
+        await rig.done()
+        return rig, done
+
+    rig, done = run(go())
+    assert done.done and len(rig.segments) == 1 and rig.saved == [] and rig.keeper.routes.rows == {}

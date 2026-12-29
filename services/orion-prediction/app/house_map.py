@@ -39,7 +39,7 @@ def record(store, body: HouseMapCheckV1 | HouseMapEndV1 | HouseMapAskedV1, now: 
     elif isinstance(body, HouseMapEndV1):
         checks = [r["details"] for r in rows.values() if r["details"].get("what") == "check"]
         last = max(checks, key=lambda d: d["step"], default=None)
-        result_id = end_id(body.first_look_at, body.minutes_allowed)
+        result_id = end_id(body.first_look_at, body.minutes_allowed, body.days)
         verdict, summary = end_result(why=body.why, minutes_used=body.minutes_used, minutes_allowed=body.minutes_allowed,
                                       days=body.days, last_check=last)
         details.update(body.model_dump(mode="json"), verdict=verdict, summary=summary)

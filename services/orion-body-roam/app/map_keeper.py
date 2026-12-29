@@ -104,6 +104,8 @@ class Trip:
     placed_at: Optional[float] = None  # when the last look was taken, if it was placed
     bets: dict[str, str] = field(default_factory=dict)  # decision id -> the way that was bet on
     over: bool = False
+    wrote: bool = False                # a look of it was kept
+    aside: float = 0.0                 # its minutes that nothing was kept in yet
 
 
 def _seconds(at: Optional[datetime]) -> Optional[float]:
@@ -163,9 +165,14 @@ class MapKeeper:
         """A place is gone from the database: drop it here too, with every step that has not been learned yet."""
         self.places.forget(place_id)
         self.take_refusals(stored)
+        self.drop_steps()
+        self.take_routes(stored.all_routes())
+
+    def drop_steps(self) -> None:
+        """No step that is still open becomes a route: a stretch of driving that comes late finds nothing to join. The
+        routes are worked out again from the stored rows."""
         self._trips, self.trip = {}, None
         self.finder.start()
-        self.take_routes(stored.all_routes())
 
     # ------------------------------------------------------------ may the map write
     def state_for(self, use: MapUse) -> Optional[str]:
@@ -192,16 +199,24 @@ class MapKeeper:
         return used is None or used >= self.minutes or (self.ends_at is not None and self._now() >= self.ends_at)
 
     def _count_time(self, trip: Trip) -> None:
-        """The time since the last step of this roam. The end can come here, in the middle of a roam."""
+        """The time since the last step of this roam. The end can come here, in the middle of a roam. The stored rows count
+        a roam whole, once one of its looks was kept. So here: until then, and while the writing is held up, its minutes
+        are put aside (look adds them). Else a roam that kept nothing would end the map, and Orion would be told so."""
         now, before = self._mono(), self._step_mono
         self._step_mono = now
         if trip.state != "writing" or before is None:
             return
-        self._since_use += (now - before) / 60.0
-        self._own += (now - before) / 60.0
+        trip.aside += (now - before) / 60.0
+        if trip.wrote and self.rows_lost < ROWS_LOST_MAX:
+            self._count_aside(trip)
         if self._over():
             trip.state = "ended"
             logger.info("house_map_ended roam_id=%s minutes_used=%.1f of=%g", trip.roam_id, self.minutes_used, self.minutes)
+
+    def _count_aside(self, trip: Trip) -> None:
+        self._since_use += trip.aside
+        self._own += trip.aside
+        trip.aside = 0.0
 
     async def begin(self, roam_id: str) -> None:
         """Called on every step. The first one of a roam asks how much the map has written. No answer: this step
@@ -310,6 +325,8 @@ class MapKeeper:
                                  look_sha256=look_sha256)
         trip.placed_at = at
         self._first_look_at = self._first_look_at or self._now()
+        trip.wrote = True
+        self._count_aside(trip)
         if at is not None:
             trip.looks.append(LookAt(decision_id=decision_id, roam_id=trip.roam_id, at=at,
                                      place_id=where.seen.place.place_id, sure=where.sure))

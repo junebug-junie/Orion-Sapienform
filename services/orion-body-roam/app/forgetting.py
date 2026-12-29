@@ -6,6 +6,9 @@ nothing: it says what would go and gives a code. The same request with that code
 Order: memory closes first, so that a roam that starts now remembers nothing. Then the pictures and the bets go, in
 their own services, then one database transaction, then memory reads the database again and opens. A failure on the way
 answers not_finished and keeps the code, so the same request can finish the job. Nothing is said to be gone that is not.
+Something of the place can still arrive while it goes: a look sql-writer stored late, or a stretch the Pi sent again. The
+steps that are still open are dropped first, so a late stretch makes no route. A late look found after the deletion is
+not_finished too, and the same request deletes it.
 
 When the database breaks off during the transaction, nobody knows whether it happened. Then only the database can say:
 memory stays closed until it was read again, by the next request or by the task beside it.
@@ -45,6 +48,7 @@ class _Offer:
     said: dict[str, Any] = field(default_factory=dict)
     refusal_id: Optional[str] = None  # chosen here, so that a refusal whose commit was not confirmed can be looked up
     tried: bool = False               # its write was sent to the database
+    went: bool = False                # and it happened. A later try only takes away what came after it
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,8 @@ class Forgetting:
                         offer.code.encode(), req.code.strip().lower().encode()):
                     return reply(ok=False, reason="bad_code")
                 self.keeper.known = False
+                if req.op != "unrefuse":
+                    self.keeper.drop_steps()
             try:
                 if offer is None:
                     said = await (self._ask_unrefuse(req) if req.op == "unrefuse" else self._ask(req))
@@ -167,23 +173,29 @@ class Forgetting:
         place, refuses = req.target_id, req.op == "refuse"
         done = {**offer.said, "ok": True, "done": True, "refusal_id": offer.refusal_id}
         holds = await asyncio.to_thread(self.store.holds, place)
+        if offer.tried and refuses and not offer.went:
+            offer.went = await asyncio.to_thread(self.store.has_refusal, offer.refusal_id)  # its answer may be lost
         if holds is None:
-            # An earlier try with this code did it, and its answer was lost.
-            if offer.tried and (not refuses or await asyncio.to_thread(self.store.has_refusal, offer.refusal_id)):
+            # An earlier try with this code did it.
+            if offer.went or (offer.tried and not refuses):
                 return done
             return {"ok": False, "reason": "unknown_place"}
-        if refuses and holds.embedding is None:
+        if refuses and not offer.went and holds.embedding is None:
             return {"ok": False, "reason": "unknown_place"}
         kept = await self._kept(place, holds.pictures)
         try:
             async with self._db:
                 # Side by side: the verb waits 45 s for the answer, and a big place has many pictures.
                 await asyncio.gather(*(self._drop_picture(sha) for sha in kept))
-                done.update(pictures=len(kept), since=holds.since, bets=await self._bets(place, False))
-                refuse = (holds.embedding, holds.embedding_model) if refuses else None
+                bets = await self._bets(place, False)
+                refuse = (holds.embedding, holds.embedding_model) if refuses and not offer.went else None
                 self._closed, offer.tried = _Closed(place), True
-                done["looks"], done["routes"], _ = await asyncio.to_thread(
+                looks, routes, _ = await asyncio.to_thread(
                     lambda: self.store.forget(place, pictures=len(kept), refuse=refuse, refusal_id=offer.refusal_id))
+            if not offer.went:
+                offer.went = True
+                offer.said.update(looks=looks, routes=routes, pictures=len(kept), bets=bets, since=holds.since)
+                done.update(offer.said)
         except Exception:
             if self._closed is None:
                 raise  # nothing was sent to the database, so what memory holds is still true
@@ -192,7 +204,8 @@ class Forgetting:
             raise
         # The place is gone from the database. Memory drops it even if the rest cannot be read again now.
         self.keeper.places.forget(place)
-        await self._reopen()
+        if await self._reopen() == THERE:
+            raise RuntimeError("something of the place arrived after it was deleted")
         return done
 
     # ------------------------------------------------------------ memory after a write
@@ -215,6 +228,8 @@ class Forgetting:
                         logger.warning("house_map_routes_not_saved err=%s", type(exc).__name__)
                 else:
                     self.keeper.take_refusals(stored)
+                    if closed.place_id is not None:
+                        self.keeper.take_routes(stored.all_routes())
         except Exception as exc:  # noqa: BLE001 - closed is the safe side. Tried again
             logger.warning("body_place_memory_stays_closed err=%s", type(exc).__name__)
             if self._reopener is None or self._reopener.done():

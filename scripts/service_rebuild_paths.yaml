@@ -156,6 +156,7 @@ start_before:
   # These read its thoughts, its agenda or its messages, and must know the Stage D shapes first (issue #5158).
   orion-explorer:
     - orion-mind
+    - orion-durable-runs  # an old one takes a look_back_day line for news about the act (PR #6062)
   orion-prediction:
     - orion-mind
     - orion-body-roam

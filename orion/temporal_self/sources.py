@@ -1182,7 +1182,7 @@ def look_back_day(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     n = len(moment.act_ids)
     return _event(
         kind="look_back_day", table=LOOK_BACK_EVENT_TABLE, ref=moment.day.isoformat(), at=row.get("occurred_at"), tz_name=tz_name,
-        related_refs=[f"act:{a}" for a in moment.act_ids], label=f"looked back at {n} earlier act{'s' if n > 1 else ''} and said what came of {'them' if n > 1 else 'it'}",
+        related_refs=[f"act:{a}" for a in moment.act_ids], label=f"looked back at {n} earlier act{'s' if n > 1 else ''}",
         payload=moment.model_dump(mode="json"),
     )
 

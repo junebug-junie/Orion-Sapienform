@@ -35,6 +35,11 @@ _NAMED = re.compile(rf"(?i)(?:{_NAMES}|{_TABLES})")
 _EMPTY = re.compile(rf"(?i)(?:{_NAMES})\\*[\"']?\s*[:=]\s*(?:null|none)\b")
 #: A mark beside its value: JSON, name=value, or the act lookup's "outcome 1.0 (resolver)".
 _VALUE = re.compile(rf"(?i)(?:{_NAMES})\\*[\"']?\s*[:=]\s*\\*[\"']?(?:-?\d|true|false)|\boutcome -?\d[\d.]* \(")
+#: An act by its id. A surprise or an error on a row without one can be a prediction's or a belief's.
+_ACT = re.compile(r"act_[0-9a-f]{24}(?![0-9a-f])")
+#: How a page tells the same marks in words (orion/orion_day/temporal_core.py, the organ round-up), and the reads that open such a page.
+_TOLD = re.compile(r"(?i)\bheld\b|\bdid not hold\b|\bnats\b|\bgraded outcome|\bungraded\b|\buse rate|\bgoodhart")
+_PAGES = re.compile(r"(?i)orion[-_]day|day[-_]letter|dream[-_]day|temporal_self_day|\borion\.dig\b[^\n|;&]*\s(?:organs|days)\b")
 _CUT = re.compile(r"(?i)persisted-output|output too large|truncated|characters? (?:cut|omitted)|chars elided")
 _SAVE = re.compile(r"\s*(?:cd\s+\S+\s*(?:&&|;|\n)\s*)?(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:\S*/)?python3?(?:\s+-P)?\s+-m\s+orion\.dig\s+look-back\s+write\s+(\d+)"
                    r"\s*<<-?\s*['\"]?(\w+)['\"]?[ \t]*\n.*?^\s*\2\s*", re.S | re.M)
@@ -63,7 +68,19 @@ class _Call:
 
 
 def _text(content: Any) -> str:
+    """What was read, its line breaks kept: inside JSON a line's first word would be stuck to the n of \\n."""
+    if isinstance(content, list):
+        return "\n".join(b["text"] if isinstance(b, dict) and isinstance(b.get("text"), str) else _text(b) for b in content)
     return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+
+
+def _may_show_a_mark(c: _Call) -> bool:
+    """Not known to be free of marks: no result, a cut one, a helper's, or one that names a mark or tells it in words."""
+    if c.result is None or c.name in _HELPERS:
+        return True
+    given = "\n".join(_text(v) for v in c.input.values())
+    return bool(_CUT.search(c.result) or _VALUE.search(c.result) or _NAMED.search(_EMPTY.sub("", c.result)) or _TOLD.search(c.result)
+                or _NAMED.search(given) or _PAGES.search(given))
 
 
 def read_calls(path: Path) -> dict[str, _Call]:
@@ -105,14 +122,9 @@ def step_calls(home: Path, resume_key: str) -> Optional[dict[str, _Call]]:
 
 def summarize(calls: dict[str, _Call]) -> Lookups:
     looked = [c for c in calls.values() if c.saves is None and c.name not in _NOT_A_LOOK]
-    if any(c.result is not None and _VALUE.search(c.result) for c in looked):
-        marks: Touched = "yes"
-    elif any(c.result is None or _CUT.search(c.result) or c.name in _HELPERS or _NAMED.search(_EMPTY.sub("", c.result)) or _NAMED.search(_text(c.input))
-             for c in looked):
-        marks = "cannot_tell"
-    else:
-        marks = "no"
-    return Lookups(len(looked), marks)
+    if any(c.result is not None and _VALUE.search(c.result) and _ACT.search(c.result) for c in looked):
+        return Lookups(len(looked), "yes")
+    return Lookups(len(looked), "cannot_tell" if any(map(_may_show_a_mark, looked)) else "no")
 
 
 def of_answer(home: Path, day: date, n: int, *, wait_s: float = WAIT_S) -> Lookups:

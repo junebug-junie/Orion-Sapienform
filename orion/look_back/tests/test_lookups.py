@@ -9,8 +9,11 @@ import pytest
 from orion.harness.session_resume import _registry_path, session_id_for
 from orion.look_back import core, lookups
 from orion.look_back.lookups import NOT_KNOWN, Lookups
+from orion.orion_day.temporal_core import render_temporal_core
+from orion.orion_day.tests.test_day_input import _core_day
 
 DAY = date(2027, 3, 20)
+ACT = "act_0123456789abcdef01234567"
 KEY = "look-back-2027-03-20:look_back_1"
 SAVE = core.save_command(1)
 
@@ -46,12 +49,24 @@ def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
 
 
 @pytest.mark.parametrize("command,result,marks", [
-    ("python -P -m orion.dig act act_1", "closed t: outcome 1.0 (resolver)", "yes"),
-    ("python -P -m orion.dig act act_1", "closed t: outcome None (covered_while_looking_back)", "no"),
-    ("curl x/acts/act_1", '{"outcome_value": 0.5}', "yes"),
+    ("python -P -m orion.dig act act_1", f"act {ACT}\nclosed t: \noutcome 1.0 (resolver)", "yes"),
+    ("python -P -m orion.dig act act_1", f"act {ACT} closed t: outcome None (covered_while_looking_back)", "no"),
+    ("curl x/acts/act_1", '{"act_id": "' + ACT + '", "outcome_value": 0.5}', "yes"),
     ("curl x/acts/act_1", '{"outcome_value": null, "surprise_nats": null}', "no"),
-    ("cat page", "verdict claim_upheld=true", "yes"),
-    ("cat page", '{\\"realized_nats\\": 0.31}', "yes"),
+    ("cat page", f"{ACT} verdict claim_upheld=true", "yes"),
+    ("cat page", '{\\"act\\": \\"' + ACT + '\\", \\"realized_nats\\": 0.31}', "yes"),
+    # The same words stand on rows that are about no act: a prediction, a belief. Then nobody can tell.
+    ("cat page", "verdict claim_upheld=true", "cannot_tell"),
+    ("psql -c x", '{"surprise_nats": 0.31, "prediction_error": 0.2}', "cannot_tell"),
+    ("psql -c x", '{"act_id": null, "posterior_mean": 0.6}', "cannot_tell"),
+    ("cat page", "closed: outcome 1.0 (resolver)", "cannot_tell"),
+    # What a day page or a letter says of an act in words.
+    ("cat page", "- act:say hub.outreach: 3 (2 held, 1 did not hold)", "cannot_tell"),
+    ("cat page", "it moved you 0.4 nats", "cannot_tell"),
+    ("python -P -m orion.dig day-letter 2027-03-12 1", "a quiet day", "cannot_tell"),
+    ("python -P -m orion.dig --dig x organs 2027-03-12", "a quiet day", "cannot_tell"),
+    ("psql -c 'select note_md from orion_day_letter'", "a quiet day", "cannot_tell"),
+    ("cat /mnt/orion-fcc/self/dream_day/2027-03-12.md", "a quiet day", "cannot_tell"),
     ("psql -At -c 'select * from grammar_acts'", "act_1|1.0|2", "cannot_tell"),          # a value without its name
     ("cat page", "surprise_nats | 2 rows", "cannot_tell"),
     ("cat page", "<persisted-output> Output too large", "cannot_tell"),
@@ -60,6 +75,15 @@ def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
 def test_a_mark_is_yes_only_when_seen_and_no_only_when_nothing_named_one(tmp_path, command, result, marks):
     turn(tmp_path, (command, result), (SAVE, None))
     assert of(tmp_path) == Lookups(1, marks)
+
+
+def test_the_real_text_of_a_day_that_tells_what_held_is_never_a_no(tmp_path):
+    """The words orion/orion_day/temporal_core.py writes into the daily letter, line by line, wherever Orion read them."""
+    lines = [x for x in render_temporal_core(*_core_day()).text.splitlines() if "held" in x or "did not hold" in x or "raded" in x]
+    assert any("(2 held)" in x for x in lines) and any("claim did not hold" in x for x in lines)
+    for line in lines:
+        turn(tmp_path, ("cat page", "the day\n" + line), (SAVE, None))
+        assert of(tmp_path) == Lookups(1, "cannot_tell"), line
 
 
 def test_a_helper_kept_its_commands_elsewhere(tmp_path):

@@ -159,7 +159,8 @@ class LookedBackV1(_M):
     supersedes: Optional[str] = None         # the answer id this line corrects; the old line stays in the file
     #: Tool calls of the second turn before this was saved, other than saving. None: not known (orion/look_back/lookups.py).
     lookups: Optional[int] = Field(default=None, ge=0)
-    #: Did a mark of code come up in them? "no": none was named in what Orion ran or got back. Never a guess.
+    #: Did a mark of code come up in them? "yes": beside its value, in a result that names an act. "no": nothing Orion ran or got back named
+    #: one or told it in words. Never a guess.
     touched_marks: Literal["yes", "no", "cannot_tell"] = "cannot_tell"
 
     @property

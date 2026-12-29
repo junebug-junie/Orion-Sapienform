@@ -145,7 +145,7 @@ def test_a_day_that_did_not_finish_is_in_the_chronology_once_the_window_is_over(
     assert asyncio.run(t.tick_once()).chronicled == [DAY.isoformat()] and asyncio.run(t.tick_once()).chronicled == []
     (row,) = pool.told.values()
     assert json.loads(row["payload"]) == {"day": DAY.isoformat(), "act_ids": [acts[1], acts[2]]}
-    assert row["related_refs"] == [f"act:{acts[1]}", f"act:{acts[2]}"] and row["label"] == "looked back at 2 earlier acts and said what came of them"
+    assert row["related_refs"] == [f"act:{acts[1]}", f"act:{acts[2]}"] and row["label"] == "looked back at 2 earlier acts"
     assert "SECRET" not in str(row) and "NO" not in row["label"]
 
 

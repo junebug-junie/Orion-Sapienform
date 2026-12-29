@@ -26,7 +26,7 @@ def test_the_writer_starts_before_the_turns_that_hold_wants():
 
 def test_whatever_reads_or_saves_a_look_back_starts_before_the_service_that_asks():
     order = yaml.load((ROOT / "scripts/service_rebuild_paths.yaml").read_text(), _NoRepeats)["start_before"]
-    for first in ("orion-sql-writer", "orion-cortex-orch", "orion-actions", "orion-harness-governor"):
+    for first in ("orion-sql-writer", "orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-explorer"):
         assert "orion-durable-runs" in order[first], first
 
 

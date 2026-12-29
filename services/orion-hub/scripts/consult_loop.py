@@ -762,8 +762,9 @@ class ConsultLoop:
 
         try:
             guard = await asyncio.to_thread(self._mesh_edge_guard_loader or load_guard)
-            redacted, hits = guard.redact(prompt)
-            survives = bool(hits) and bool(guard.find(redacted))
+            # Off the loop: the guard asks Postgres about words Juniper took back.
+            redacted, hits = await asyncio.to_thread(guard.redact, prompt)
+            survives = bool(hits) and bool(await asyncio.to_thread(guard.find, redacted))
         except MeshEdgeUnavailable:
             return prompt, "unavailable"
         except Exception as exc:  # noqa: BLE001 -- any guard failure holds the send (fail closed)

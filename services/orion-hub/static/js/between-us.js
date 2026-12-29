@@ -180,7 +180,9 @@
     dropBox.appendChild(el(doc, "p", "", "Erase your answer, the guesses, what Orion took from it and the memory? This can't be undone."));
     dropBox.appendChild(el(doc, "p", "quiet", "It does not reach what Orion already wrote elsewhere. Their page about you is " +
       "written again the next night; older versions of it, and the notes of their own runs, stay as they are. " +
-      "The filter that keeps your words off GitHub can't recognize them any more either."));
+      "Orion still can't put your words on GitHub: the filter keeps one-way marks of your answer and corrections. " +
+      "Nobody can read your words from the marks. Someone who guesses your exact words could check the guess. " +
+      "A sentence of under six words gets no mark. If the marks can't be saved, your words are erased anyway."));
     const yes = button(doc, "Yes, forget it", "forget-yes", "danger");
     const no = button(doc, "Keep it", "forget-no");
     const dropRow = el(doc, "div", "row");

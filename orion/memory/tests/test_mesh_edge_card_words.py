@@ -67,6 +67,13 @@ def test_no_guard_at_all_when_the_cards_cannot_be_read(monkeypatch):
         _fake(monkeypatch, PermissionError("permission denied for view juniper_card_words"))
 
 
+def test_only_what_no_run_covers_is_marked_whole():
+    link = "See https://example.org/kettle/one for the lid."
+    runs = mesh_edge.runs_to_mark([ANSWER, "The tin one always stays shut.", "Too short to mark.", link])
+    assert sorted(n for _, n in runs) == [6] + [8] * 6 + [9]     # a link cuts its sentence up, so that one is marked whole
+    assert runs == sorted(runs) and mesh_edge.runs_to_mark(["Too short to mark."]) == []
+
+
 def test_the_load_log_counts_the_card_words_and_holds_none(monkeypatch, caplog):
     caplog.set_level("INFO", logger=mesh_edge.logger.name)
     assert _fake(monkeypatch, [{"source": "juniper_card:c1:answer", "text": ANSWER}]).card_words == 1
@@ -76,7 +83,7 @@ def test_the_load_log_counts_the_card_words_and_holds_none(monkeypatch, caplog):
 
 
 @pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
-@pytest.mark.parametrize("locked", ["self_concept_history", "juniper_guess"])
+@pytest.mark.parametrize("locked", ["self_concept_history", "juniper_guess", "juniper_taken_back_mark"])
 def test_a_locked_table_ends_the_load_in_seconds_and_nothing_leaves(monkeypatch, locked):
     """Without a limit the load waited for as long as the lock was held, and every writer with it."""
     psycopg2 = pytest.importorskip("psycopg2")
@@ -127,10 +134,11 @@ def test_every_role_that_loads_the_filter_is_granted_the_view():
 
     services = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())["services"]
     body = "\n".join(l for l in VIEW_SQL.read_text().splitlines() if not l.lstrip().startswith("--"))
-    granted = set(re.findall(r"GRANT SELECT ON orion_scope\.juniper_card_words TO (\w+);", body))
-    for name in ("orion-hub", "orion-harness-governor"):
-        assert "orion_scope.juniper_card_words" in services[name]["reads"]
-        assert services[name]["current_role"] in granted
+    for view in ("juniper_card_words", "taken_back_lengths", "taken_back_match"):
+        granted = set(re.findall(rf"GRANT SELECT ON orion_scope\.{view} TO (\w+);", body))
+        for name in ("orion-hub", "orion-harness-governor"):
+            assert f"orion_scope.{view}" in services[name]["reads"]
+            assert services[name]["current_role"] in granted
     assert "'curiosity_question', 'wonder_question'" in body
     assert "ORION-MIGRATION-REQUIRED-BY" not in VIEW_SQL.read_text() and "NEEDS JUNIPER'S YES" in VIEW_SQL.read_text()
 
@@ -190,8 +198,8 @@ def test_orions_own_login_reads_the_words_and_not_the_table():
         c.execute("RESET ROLE")
         with pytest.raises(psycopg2.errors.DependentObjectsStillExist):   # why the rollback notes name an order
             c.execute("DROP TABLE juniper_guess")
-        c.execute("DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words")
-        c.execute("DROP TABLE juniper_guess")
+        c.execute("DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words, orion_scope.taken_back_lengths, orion_scope.taken_back_match")
+        c.execute("DROP TABLE juniper_guess, juniper_taken_back_mark, juniper_taken_back_key")
     finally:
         db.close()
         cur.execute(f'DROP DATABASE "{name}" WITH (FORCE)')

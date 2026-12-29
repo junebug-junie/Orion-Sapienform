@@ -48,7 +48,7 @@ So the memory needs one new writer and no new store. The three readers come with
 
 "Questions between us", opened from the card. Newest first: question, answer, both guesses, her tap, Orion's line. It counts how often Orion was closer, with the number of pairs beside it.
 
-**Forget this** removes the exchange: the answer text, both guesses, Orion's line and the memory. A row with the id and the date stays, so Orion can see that something was asked and taken back, and is not told what.
+**Forget this** removes the exchange: the answer text, both guesses, Orion's line and the memory. One-way marks of her words stay, so they still cannot go on GitHub. A row with the id and the date stays, so Orion can see that something was asked and taken back, and is not told what.
 
 ### The look
 
@@ -140,8 +140,22 @@ The trial judges the questions reveries write. A guess is made later, inside the
 
 - The note Orion wrote in their own graph (the question, the guess and the line they took), and the journal of that run.
 - Kept copies of prompts and of a wonder sitting's own text.
-- The privacy filter can no longer recognise the forgotten words, because nothing holds them to compare with. If Orion quoted them later from one of the copies above, the filter would not stop a public post. Keeping one-way marks of the words would close this. It is not built, and it needs a decision: erase fully, or keep marks.
 - Recall's search index, until its next sync. Recall checks the row before it serves it, so the memory stops being served at once.
+
+**What Forget keeps: one-way marks.** Juniper said yes to this on 2026-12-29. Without them the filter could not recognise the forgotten words if Orion quoted them later from one of the copies above.
+
+- In the same transaction that erases the words, Hub stores a mark of every 8-word run in her answer, her correction and earlier corrections. A sentence of 6 or 7 words, or one cut up by a link, gets one mark for the whole. These are the runs the filter compares anyway. **Under six words there is no mark, and no protection.**
+- A mark is SHA-256 over a random 32-byte key and the SHA-256 of the run. Postgres draws the key itself at the first Forget. No one sets it, and it is never sent out of the database.
+- Beside a mark stands only how many words its run has. No card id, date, question or topic. Only the filter reads them.
+- The filter's load reads whether there are marks and how long their runs are, with the same time limits, and holds the write if that read fails. The marks themselves are not loaded. **This differs from the request to load them:** loaded marks are useless without the key, and Orion's login would then be able to read the key. So each check sends the digests of the outgoing runs to a view, and gets back which places match. If that query fails, the write is held. While she has taken nothing back, no extra query is made.
+- If the marks cannot be kept, the words are erased anyway, and one log line says so without words.
+- A correction made at the same moment is either read by Forget and marked, or refused.
+- A hit is called `juniper_taken_back` and never quotes a word.
+
+**Who can still test a guess.** Nobody can read the words back from the marks. But someone who already has the exact run can learn that it matches:
+
+- Orion's read login, and Hub's: yes or no for each run they bring. The filter tells them the same, by holding the write.
+- Hub's login, a database admin, and anyone with a full database backup can also reach the key, so they could try many guesses in private. A run of eight words is far too many to try blindly. A short, ordinary sentence with a few likely wordings is not.
 
 **Smaller changes from the text above**
 
@@ -153,7 +167,7 @@ The trial judges the questions reveries write. A guess is made later, inside the
 - Orion's line lives in `juniper_guess` and on their note, not as a second memory row.
 - A second view, `orion_scope.juniper_card_words`, gives the privacy filter her answers and corrections. **It must exist before the merge.** Without it the filter cannot load, and it then holds every GitHub write and every consult Hub sends to Claude, as it does today when any of its reads fail.
 - The filter compares sentences of six words or more. A shorter answer or correction is not guarded.
-- When she corrects Orion twice, the first correction stays guarded. Forget erases it too.
+- When she corrects Orion twice, the first correction stays guarded. Forget erases it and keeps its marks.
 - The filter's reads now stop after 2 seconds on a locked table and 8 seconds in all others. The write is then held, not sent. The load log counts her card words, so a view that shows no rows is visible.
 - The stranger gets one try. If it is late, the card was closed before it was made, so its guess is dropped and the reason is kept. She then sees Orion's guess alone, with nothing to tap.
 - A guess in the wrong form (not "You'll say", or over 25 words) is dropped and logged. The card still goes out.

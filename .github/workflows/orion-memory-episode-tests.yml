@@ -236,6 +236,7 @@ jobs:
             services/orion-hub/tests/test_juniper_card_memory_pg.py \
             services/orion-hub/tests/test_juniper_guess_pg.py \
             services/orion-hub/tests/test_juniper_guess_routes_pg.py \
+            services/orion-hub/tests/test_juniper_taken_back_pg.py \
             services/orion-hub/tests/test_motion_story_routes.py \
             services/orion-hub/tests/test_walkway_stories_js.py \
             services/orion-hub/tests/test_people_routes.py \

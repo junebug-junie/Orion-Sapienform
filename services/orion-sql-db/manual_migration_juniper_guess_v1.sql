@@ -5,8 +5,10 @@
 -- Orion reads it through orion_scope.juniper_guess, a separate file: this auto-apply list takes no GRANT and no VIEW.
 -- Rollback, in this order. Another order fails, or holds every GitHub write and every consult Hub sends to Claude:
 --   1. the code: Hub and the harness governor go back to a version that does not read orion_scope.juniper_card_words;
---   2. the views: DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words;
---   3. the table: DROP TABLE juniper_guess;   (this erases the guesses and her corrections)
+--   2. the views: DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words, orion_scope.taken_back_lengths,
+--      orion_scope.taken_back_match;
+--   3. the tables: DROP TABLE juniper_guess, juniper_taken_back_mark, juniper_taken_back_key;
+--      (this erases the guesses and her corrections; and words she took back are then no longer kept off GitHub)
 CREATE TABLE IF NOT EXISTS juniper_guess (
     ask_id text PRIMARY KEY,
     guess text,
@@ -34,4 +36,17 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
     CONSTRAINT juniper_guess_forgotten_chk CHECK (
         forgotten_at IS NULL OR (guess IS NULL AND because IS NULL AND rests_on IS NULL AND stranger_guess IS NULL
                                  AND took IS NULL AND correction IS NULL AND earlier_corrections = '{}'))
+);
+
+-- One-way marks of what she took back with "Forget this", for the privacy filter (orion/memory/mesh_edge.py). A mark is SHA-256
+-- over the key and the SHA-256 of one run of her words. No card id, no date, no question: nothing says which card it came from.
+CREATE TABLE IF NOT EXISTS juniper_taken_back_mark (
+    mark bytea PRIMARY KEY CHECK (octet_length(mark) = 32),
+    words smallint NOT NULL CHECK (words > 0)   -- how many words the run has: the filter has to know what to compare
+);
+-- One row, made by the first Forget. The key is drawn in here from the server's strong random source and is never sent out.
+-- Without it every mark is useless, and the filter then holds every write.
+CREATE TABLE IF NOT EXISTS juniper_taken_back_key (
+    only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
+    key bytea NOT NULL DEFAULT sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid())) CHECK (octet_length(key) = 32)
 );

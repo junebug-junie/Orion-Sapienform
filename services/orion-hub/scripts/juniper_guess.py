@@ -24,6 +24,7 @@ from orion.cognition.cortex_payload_extract import cortex_payload_truncated, loo
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage
 from orion.curiosity.ask_juniper import AskForJuniper, clean_guess, stranger_prompt
 from orion.memory.episode.card_answer import CARD_KINDS, forget_answer
+from orion.memory.mesh_edge import runs_to_mark
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 
 logger = logging.getLogger("orion-hub.juniper-guess")
@@ -108,6 +109,18 @@ FORGET_GUESS_SQL = (
     "because = NULL, rests_on = NULL, stranger_guess = NULL, stranger_missing_reason = NULL, left_is = NULL, pick = NULL, "
     "picked_at = NULL, took = NULL, took_run_id = NULL, took_at = NULL, correction = NULL, corrected_at = NULL, "
     "earlier_corrections = '{}', news_run_id = NULL, news_claimed_at = NULL, forgotten_at = now()"
+)
+# The row first, so a correction made at the same moment waits for Forget, or is read by it.
+FORGET_ROW_SQL = "INSERT INTO juniper_guess (ask_id) VALUES ($1) ON CONFLICT (ask_id) DO NOTHING"
+HER_WORDS_SQL = (
+    "SELECT array_remove(ARRAY[a.answer, g.correction] || g.earlier_corrections, NULL) FROM juniper_guess g "
+    "JOIN orion_ask a USING (ask_id) WHERE g.ask_id = $1 FOR UPDATE OF g"
+)
+# One-way marks of them (orion/memory/mesh_edge.py). The key is drawn and used inside Postgres: neither ever comes back here.
+KEEP_KEY_SQL = "INSERT INTO juniper_taken_back_key DEFAULT VALUES ON CONFLICT DO NOTHING"
+KEEP_MARKS_SQL = (
+    "INSERT INTO juniper_taken_back_mark (mark, words) SELECT sha256(k.key || decode(d.digest, 'hex')), d.words "
+    "FROM unnest($1::text[], $2::smallint[]) AS d(digest, words) CROSS JOIN juniper_taken_back_key k ON CONFLICT DO NOTHING"
 )
 FOR_RUN_SQL = (
     "SELECT ask_id, guess, because, rests_on, pick, took, correction, "
@@ -307,9 +320,26 @@ async def correct(pool: Any, ask_id: str, words: str) -> str:
     return "ok" if stored is not None else TAKEN_BACK
 
 
+async def _keep_marks(conn: Any, words: Sequence[str]) -> str:
+    """Marks of what she took back, so the privacy filter still knows it. In a savepoint: it can fail, and the words are erased anyway.
+    "kept", "none" (no sentence is long enough) or "failed"."""
+    try:
+        async with conn.transaction():
+            runs = runs_to_mark(words)
+            if not runs:
+                return "none"
+            await conn.execute("SET LOCAL lock_timeout = '2s'")
+            await conn.execute(KEEP_KEY_SQL)
+            await conn.execute(KEEP_MARKS_SQL, [d for d, _ in runs], [n for _, n in runs])
+            return "kept"
+    except Exception as exc:  # noqa: BLE001 -- her words must go whatever happens here
+        logger.warning("juniper_taken_back_marks_not_kept err=%s", type(exc).__name__)
+        return "failed"
+
+
 async def forget(pool: Any, ask_id: str) -> str:
     """Take the whole exchange back, all of it or none: the card's words, both guesses, Orion's line, her correction and the
-    memory. The row stays with its id and dates. "ok" (also the second time), not_found, or not_answered."""
+    memory. The row stays with its id and dates, and one-way marks of her words stay with nothing. "ok" (also the second time), not_found, or not_answered."""
     async with pool.acquire() as conn:
         async with conn.transaction():
             status = await conn.fetchval(OWN_CARD_SQL + " FOR UPDATE", ask_id, list(CARD_KINDS))
@@ -319,11 +349,14 @@ async def forget(pool: Any, ask_id: str) -> str:
                 return "ok"
             if status != "answered":
                 return "not_answered"
+            await conn.execute(FORGET_ROW_SQL, ask_id)
+            words = await conn.fetchval(HER_WORDS_SQL, ask_id)
             await conn.execute(FORGET_ASK_SQL, ask_id, QUESTION_TAKEN_BACK)
             await conn.execute(FORGET_COPIES_SQL, ask_id, QUESTION_TAKEN_BACK, COPY_TAKEN_BACK, list(CARD_KINDS))
             await conn.execute(FORGET_GUESS_SQL, ask_id)
             had_memory = await forget_answer(conn, ask_id)
-    logger.info("juniper_card_taken_back ask_id=%s had_memory=%s", ask_id, had_memory)
+            marks = await _keep_marks(conn, words)
+    logger.info("juniper_card_taken_back ask_id=%s had_memory=%s marks=%s", ask_id, had_memory, marks)
     return "ok"
 
 

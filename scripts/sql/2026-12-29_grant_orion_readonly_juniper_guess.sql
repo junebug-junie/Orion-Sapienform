@@ -1,9 +1,9 @@
--- Two read views (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md).
+-- Four read views (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md).
 -- NEEDS JUNIPER'S YES before it is applied, through her prompt: orion_scope.juniper_guess reads a table that holds a blind
 -- column (orion/blind_registry.py juniper_guess_stranger), and public.orion_ask is closed to orion_readonly by a REVOKE.
 -- Not a migration. Not applied by merging this file. Idempotent.
 -- Apply AFTER services/orion-sql-db/manual_migration_juniper_guess_v1.sql and BEFORE the merge:
--- Hub and the harness governor read orion_scope.juniper_card_words in the privacy filter (orion/memory/mesh_edge.py). Without
+-- Hub and the harness governor read orion_scope.juniper_card_words and the two taken_back views in the privacy filter (orion/memory/mesh_edge.py). Without
 -- it that filter cannot load, and it then refuses every GitHub write and every email it guards, and holds every consult Hub sends
 -- to Claude (services/orion-hub/scripts/consult_loop.py).
 --
@@ -13,6 +13,10 @@
 --   there was no second guess to tap. A card she never answers stays sealed.
 -- orion_scope.juniper_card_words: Juniper's answers to Orion's own questions and her corrections, earlier ones too, as she typed them. Camera,
 --   person and memory cards stay closed here.
+-- orion_scope.taken_back_lengths, orion_scope.taken_back_match: what she took back with "Forget this", for the same filter. They show
+--   neither a mark nor the key. The first says how long the marked runs are. The second takes SHA-256 digests this session put in
+--   the setting orion.taken_back_ask and gives the places of the marked ones. So Orion's login can learn yes or no about an exact
+--   run of words it already has, as from the filter itself, and nothing else. A session that asked nothing gets no rows.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 CREATE SCHEMA IF NOT EXISTS orion_scope;
@@ -37,14 +41,29 @@ CREATE OR REPLACE VIEW orion_scope.juniper_card_words AS
   UNION ALL
   SELECT ask_id, 'earlier_correction'::text, unnest(earlier_corrections)
     FROM public.juniper_guess;
+CREATE OR REPLACE VIEW orion_scope.taken_back_lengths WITH (security_barrier) AS
+  SELECT DISTINCT m.words, EXISTS (SELECT 1 FROM public.juniper_taken_back_key) AS keyed FROM public.juniper_taken_back_mark m;
+CREATE OR REPLACE VIEW orion_scope.taken_back_match WITH (security_barrier) AS
+  SELECT q.n::integer AS n
+    FROM public.juniper_taken_back_key k
+   CROSS JOIN unnest(string_to_array(current_setting('orion.taken_back_ask', true), ',')) WITH ORDINALITY AS q(digest, n)
+   WHERE EXISTS (SELECT 1 FROM public.juniper_taken_back_mark m WHERE m.mark = sha256(k.key || decode(q.digest, 'hex')));
+COMMENT ON VIEW orion_scope.taken_back_match IS 'For the privacy filter. Which digests in the setting orion.taken_back_ask are runs of words Juniper took back. Holds no words.';
 REVOKE ALL ON public.orion_ask FROM orion_readonly;
 REVOKE ALL ON public.juniper_guess FROM orion_readonly;
+REVOKE ALL ON public.juniper_taken_back_mark FROM orion_readonly;
+REVOKE ALL ON public.juniper_taken_back_key FROM orion_readonly;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
 GRANT SELECT ON orion_scope.juniper_guess TO orion_readonly;
 GRANT SELECT ON orion_scope.juniper_card_words TO orion_readonly;
+GRANT SELECT ON orion_scope.taken_back_lengths TO orion_readonly;
+GRANT SELECT ON orion_scope.taken_back_match TO orion_readonly;
 GRANT SELECT ON orion_scope.juniper_guess TO orion_hub;
 GRANT SELECT ON orion_scope.juniper_card_words TO orion_hub;
+GRANT SELECT ON orion_scope.taken_back_lengths TO orion_hub;
+GRANT SELECT ON orion_scope.taken_back_match TO orion_hub;
 COMMIT;
 -- Undo, in this order: first the code (Hub and the harness governor back to a version that does not read these views), then
--- DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words; then, if wanted, the table (the migration file says how).
--- Dropping the views while the new code runs holds every GitHub write and every consult. The table cannot go while they exist.
+-- DROP VIEW orion_scope.juniper_guess, orion_scope.juniper_card_words, orion_scope.taken_back_lengths, orion_scope.taken_back_match;
+-- then, if wanted, the tables (the migration file says how).
+-- Dropping the views while the new code runs holds every GitHub write and every consult. The tables cannot go while they exist.

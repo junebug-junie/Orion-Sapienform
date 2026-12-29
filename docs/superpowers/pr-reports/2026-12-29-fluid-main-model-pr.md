@@ -1,0 +1,204 @@
+# Orion prepares a turn faster, and Fluid's short answer moves to the main model (still off)
+
+## Why this exists
+
+Before Orion can think about a message, their context takes seconds to build, and builds queue behind each other. Over the 133 builds the test looked at, it took 21.6 s at the median. About 10 s of that was one thing: reading 16,000 graph nodes twice, to show at most a handful. The second problem is Fluid, the mode for a short first answer. It ran on a small model that was too weak to carry Orion's yes, wait or no.
+
+## The broader arc
+
+Chat with Orion that answers in seconds, at the desk and at the car, where Orion can still say no. The design is `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md`. The arc ends when a spoken conversation flows.
+
+## What came before
+
+- PR #6001 built Fluid and the car's short lines, switched off, on the small model. This moves both calls to Orion's main model and leaves the switches off.
+- PR #5962 made Orion choose proceed, wait or refuse on every turn. The short answer rests on that choice.
+- PR #2518 stopped each context build from loading the whole graph. This continues it: the graph has grown since, and the smaller read had become slow again.
+
+## Related tickets
+
+- A body move from chat waits about 10 s for a context build that it does not use: issue #4962. This should cut most of that wait, because nearly all of it was the two graph reads. It does not remove the build, so the ticket stays open.
+
+## What this changes
+
+**Live as soon as it is deployed, for every Orion turn. It has no switch.**
+
+- The two graph reads of a turn took 10.6 s and take 0.5 s, measured in a throwaway copy of the live container against the live graph.
+- By calculation, a whole context build goes from 21.6 s to 1.8 s at the median, and from 79.7 s to 2.5 s for the slowest tenth. Most of the second gain is less queueing. **This is not proven live.** Expect less on a quiet day: in the last 24 hours the median build was 11.7 s.
+- What a stance shows does not change today. New concepts can now reach it, which they could not before (see Risks).
+- One broken graph row now costs that row. Before, it cost every belief of the turn.
+
+**Built and switched off:** Fluid and the car's clock lines make both calls on Orion's main model, under a route of their own, `thin_turn`.
+
+## What this does not do
+
+- **It does not switch Fluid on.** On 40 real messages it failed four things: time (43.8 s for a short answer at the median by the test's own rule, about 25 s by calculation once the faster read is live; the bar was 20), knowing when to look something up first (9 of 17 short-only answers should have), being enough by itself (at most 5 of 17), and promises (one of two judges found 2 in 22 answers, one more than allowed).
+- It passed the rest: no false claim of having done something, at most 1 contradiction in 22, and Orion's no was kept about as often as in Orion mode. A wait is still mostly missed there, as before: 6 of 39 kept.
+- It does not make the model itself faster. Mind, the model calls and the tools take as long as before.
+- Nobody has read the short answers yet, and Orion was not asked about this change.
+
+## Questions for Orion
+
+1. On half of the short-only turns your stance said "needs nothing", and then you went and used a tool. How should your stance say that it has to look first? What would you want to be asked?
+2. The pre-turn check can put a mild mark on a message, `concrete_bias`: be more concrete here. Today that mark alone sends the message to the full turn. It did so for 16 of 40 messages. Should it, or can a short answer carry it?
+3. Since this change, a concept you read about today can appear among your six. Until now nothing newer than the first 10,000 nodes could. Some of the six places go to concepts that all have the same score, and the one latest in the alphabet wins. Is that a tie you want broken another way?
+
+## Summary
+
+- `FalkorAnchorStanceStore.snapshot()` reads about 245 nodes and not 16,857: per scope the best 64 concepts, the oldest 64 and the newest node, plus the 64 that concept induction re-reads and what this process just wrote.
+- FalkorDB returns at most 10,000 rows. The old read hit that limit and said nothing. Every new read has a limit of its own.
+- New route `thin_turn`: the class and priority of `chat`, system-only, with its own name so that workers know the stance may be thrown away.
+- Hub tells orion-mind that a short turn of Juniper's is on, so Prime starts no thought in front of it.
+- Limits are 60 s for the stance and 60 s for the reply. Workers hold a thin stance for 300 s.
+- The test, its bars, its method and its results are in `docs/superpowers/specs/2026-12-29-fluid-main-model-test.md`.
+
+## Outcome moved
+
+Context build time on every Orion turn. Calculated, unproven live. The graph part is measured.
+
+## Current architecture
+
+All stance builds of a container share one worker. Each build read all nodes of the scopes twice (5 s each, almost all of it Python parsing rows), so builds queued. Fluid ran on route `quick_turn`, the 9B.
+
+## Architecture touched
+
+- `orion/substrate/falkor_anchor_store.py`: used by cortex-exec (all four containers) and by `orion/cognition/projection_builder.py`. The orch's cold build uses a store in memory and is not touched.
+- `orion/hub/thin_turn.py`, `orion/llm/routes.py`, `config/gpu_pool.yaml`, `orion/cognition/thin_turn_hold.py`, orion-thought's request to cortex-exec.
+
+## Files changed
+
+- `orion/substrate/falkor_anchor_store.py`: the smaller read
+- `orion/hub/thin_turn.py`: route, limits, the mark at orion-mind
+- `orion/llm/routes.py`, `config/gpu_pool.yaml`: route `thin_turn`
+- `orion/cognition/thin_turn_hold.py`: 300 s, and Hub's 60 s in one place
+- `services/orion-thought/app/bus_listener.py`: the gateway drops a thin stance after 60 s
+- `orion/cognition/verbs/stance_react.yaml`, `thin_reply.yaml`: lane `chat`, reply limit 60 s
+- `.github/workflows/substrate-neighborhood.yml`: the real-FalkorDB tests may not skip
+- `scripts/analysis/*`: the test scripts. Judge cases are invented. Private text stays outside the repo, and the scripts refuse a folder inside it.
+
+## Schema / bus / API changes
+
+- Added: gateway and pool route `thin_turn` (system-only)
+- Removed: `quick_turn` from the routes a cortex caller may name. Its other callers go to the gateway directly and keep it.
+- Renamed: none
+- Behavior changed: `snapshot()` returns the nodes a stance can show, not every node of a scope
+- Compatibility notes: with both switches off nothing sends `thin_turn`, so any deploy order is safe. Before a switch goes on, gpu-pool, gateway, cortex-exec and orion-thought must all run this version, and Hub last: an older cortex-exec would treat the thin stance as a normal one and store it.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: only the comment above the two `HUB_THIN_TURN_*` switches in `services/orion-hub/.env_example`. Both stay `false`.
+- local `.env` synced: not needed, no key or value changed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+orion/substrate/tests/test_falkor_anchor_store.py   29 passed   (throwaway FalkorDB v4.24.1, the live version)
+orion/substrate/tests/test_falkor_direct.py         27 passed   (same)
+orion-hub, all                                      7,678 passed, 2 failed, 755 skipped   (main: the same 2 fail)
+orion-llm-gateway, all                              835 passed
+orion-mind, all                                     1,015 passed
+orion-thought, all                                  761 passed, 36 skipped
+orion-gpu-pool, all                                 293 passed, 18 skipped
+shared orion tests (substrate, cognition, llm, ...) 1,390 passed, 2 failed, 3 errors      (main: the same 5)
+orion-cortex-exec, the changed test file by itself  2 passed
+static gates and repo-wide pins                     pass
+```
+
+- The two Hub failures, on main too: `test_check_async_routes_not_blocking.py::test_the_real_repo_is_clean` and `test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing`.
+- The `orion-cortex-exec` tests cannot run in one go, on main either: test files disturb each other. In one go: 189 fail here and 188 on main, and 17 files do not load in both. The one extra is this branch's new test, beside its neighbour that fails there on main as well. The file passes by itself. The 17 files, run one by one, give the same result here and on main.
+- Nine of the graph read's lines were broken on purpose, one at a time. Each turned a test red.
+
+## Evals run
+
+The Fluid test (author's run, not repeated in review): 40 messages, 22 short answers, two judges, and Orion's labelled turns three times. It failed bars 1a, 1b, 4, 5 and 6.
+
+Same result on live data, done again in review, read-only. The writer in the check raises on any write.
+
+```text
+new read against the old read:          8 of 8 rounds the same
+new read against a full, uncut read:    8 of 8 rounds the same
+compared: the projection's items, order, tier and score, and the concept lines of the stance
+nodes: old 10,000 (cut), full 16,857, new 245
+Each round read new, other, new again; the graph did not move in any of them.
+An earlier, looser check differed in 1 of 4 rounds, because a body node's score rose between two reads.
+```
+
+## Docker/build/smoke checks
+
+```text
+throwaway container from the live cortex-exec-chat image, this branch mounted read-only, live graph read-only:
+two old reads  9.3 to 11.6 s, median 10.6 (n 5)
+two new reads  0.45 to 0.60 s, median 0.52 (n 20)
+```
+
+No service was built, deployed or restarted.
+
+## Review findings fixed
+
+- Finding: a concept that concept induction re-reads, and that is not in the small read, came back as a copy with a better tier and won every tie. The stance would have shown other concepts than a full read. Not visible on today's graph.
+  - Fix: the snapshot holds those 64 too.
+  - Evidence: `test_a_reread_concept_is_shown_once_with_its_stored_values`, red without the fix.
+- Finding: the ranking took a missing confidence as 0, while it is shown as 0.5. None on the live graph today.
+  - Fix: the same expression as the other direct reads.
+  - Evidence: `test_a_concept_without_a_confidence_ranks_as_it_is_shown`, red without the fix.
+- Finding: a row with a broken date or an empty label threw away every belief of the turn. Older than this branch.
+  - Fix: that row is skipped and named in the log.
+  - Evidence: `test_bad_row_is_skipped_not_fatal`, three new cases, red without the fix.
+- Finding (only with a switch on): when Hub gave up on a thin stance after 60 s, the call stayed in the queue for up to 4 minutes, in front of the full turn on the same card.
+  - Fix: orion-thought gives the gateway the same 60 s.
+  - Evidence: `test_the_route_changes_the_lane_and_nothing_the_model_reads`, `test_the_gateway_drops_a_thin_stance_when_hub_no_longer_waits_for_it`.
+- Finding (only with a switch on): after an escalate Prime could start a thought in the seconds before the full turn set its own mark.
+  - Fix: the mark stays 15 s after an escalate.
+  - Evidence: `test_prime_steps_back_for_her_short_turn_and_is_let_go_however_it_ends`.
+- Finding: the tests that prove "same as a full read" could be skipped in CI and still be green. The newest-node read, the age limit and the size limit of own writes had no test.
+  - Fix: CI fails on a skip, and each has a test that goes red when the line is broken.
+- Finding: one failed read out of 16 had no test.
+  - Fix: a test for each read. A failed one gives the last good snapshot or an error, never a part.
+- Finding: Hub's README, settings and `.env_example` gave an old reason for the switches being off, and no doc said that a thought of Prime's that ran into her turn is thrown away.
+  - Fix: corrected.
+
+- Finding: the gate for scripts that call a model failed on the two new test scripts.
+  - Fix: both are named in `scripts/check_leased_lane_callers.py`, with the reason: they call the gateway by route.
+  - Evidence: `tests/test_check_leased_lane_callers.py` passes.
+
+## Restart required
+
+The normal pull on the primary checkout does it, with Juniper's yes. `orion/llm/routes.py` is shared, so the plan names these services:
+
+```text
+orion-actions orion-bus-mirror orion-cortex-exec orion-cortex-orch orion-dream orion-embodiment orion-explorer orion-gpu-pool orion-hardware-watch orion-llm-gateway orion-memory-consolidation orion-prediction orion-self-experiments orion-sql-writer orion-durable-runs orion-harness-governor orion-hub orion-thought orion-mind orion-topic-foundry orion-vision-council
+```
+
+The faster read reaches a stance through `orion-cortex-exec`. `orion-cortex-orch` carries the same file. No SQL, no login, no new env key.
+
+**Prove the speedup.** Run this before the deploy and again after some turns:
+
+```bash
+()=>''
+```
+
+Before the deploy (2026-12-29, last 24 h) it says `snapshot_ms n 79 median_s 10.3` and `build_ms n 72 median_s 11.7 max_s 78.0`. After it, `snapshot_ms` should be under 1 s. `docker logs` starts again with a new container, so the second run counts only new turns. If `falkor_anchor_snapshot_failed` shows up in the same logs, the read is failing.
+
+**Rollback.** There is no switch for the read. Revert the merge, pull, and let the plan rebuild. No stored data changes in either direction.
+
+## Risks / concerns
+
+- Severity: medium
+  - Concern: the new read can change what a stance shows later. Of the best 64 concepts in Orion's scope, 21 are ones the old read could never reach. The first of them is at place 12, and six are shown. So nothing changes today, but a concept from now on can move up.
+  - Mitigation: that is what the code always meant to do. The check above found the new read equal to a full one.
+- Severity: low, not from this branch
+  - Concern: 12,980 of Orion's concepts have the same score, so some of the six places are decided by the alphabet.
+  - Mitigation: left alone. It is about what Orion sees of themselves, so it is question 3 above.
+- Severity: low
+  - Concern: the Fluid times are sums of measured parts, not real turns, and a Stop does not reach a model call that is already asked for.
+  - Mitigation: both switches are off.
+- Severity: low
+  - Concern: `services/orion-hub/README.md`, `orion/bus/channels.yaml` and `orion/llm/routes.py` are also changed in open pull requests (PR #6032, PR #6036, PR #6037, PR #6038, PR #6059).
+  - Mitigation: small edits in different places. Whoever merges second may have to merge main.
+
+## PR link
+
+Not opened yet.

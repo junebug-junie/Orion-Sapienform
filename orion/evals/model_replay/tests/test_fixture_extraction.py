@@ -113,23 +113,20 @@ def test_a_fresh_extract_is_never_written_inside_a_checkout(monkeypatch, tmp_pat
     assert len(load_tasks(tmp_path / "t.jsonl")) == 30
 
 
-def test_check_ignores_example_text_but_still_sees_drift(monkeypatch):
+def test_check_names_the_tasks_that_drift_and_never_their_text(monkeypatch, capsys):
     import scripts.extract_model_replay_fixture as cli
 
     tasks = load_tasks(FIXTURE_PATH)
-    i = next(i for i, t in enumerate(tasks) if t.task_id in cli.EXAMPLE_TEXT_TASKS)
-    j = next(i for i, t in enumerate(tasks) if t.task_id not in cli.EXAMPLE_TEXT_TASKS)
-    assert cli.EXAMPLE_TEXT_TASKS <= {t.task_id for t in tasks}
-
-    def check(at, **change):
-        fresh = list(tasks)
-        fresh[at] = tasks[at].model_copy(update=change)
-        monkeypatch.setattr(cli, "build", lambda: fresh)
-        return cli.main(["--check"])
-
-    assert check(i, user_message="live text") == 0
-    assert check(j, user_message="live text") == 1
-    assert check(i, task_id="another-task") == 1
+    monkeypatch.setattr(cli, "build", lambda: tasks)
+    assert cli.main(["--check"]) == 0
+    fresh = [tasks[0].model_copy(update={"user_message": "PRIVATE LINE"}), *tasks[1:]]
+    monkeypatch.setattr(cli, "build", lambda: fresh)
+    assert cli.main(["--check"]) == 1
+    out = capsys.readouterr().out
+    assert tasks[0].task_id in out and tasks[1].task_id not in out and "PRIVATE LINE" not in out
+    for other in (tasks[::-1], tasks[1:], [*tasks, tasks[0]]):
+        monkeypatch.setattr(cli, "build", lambda: other)
+        assert cli.main(["--check"]) == 1
 
 
 def test_a_stance_prompt_holds_its_own_brief_exactly():

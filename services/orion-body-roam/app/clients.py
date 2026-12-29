@@ -16,12 +16,18 @@ from typing import Any, Optional, Sequence
 import httpx
 
 from orion.embodiment.roam.options import Detection
+from orion.schemas.notify import ChatAttentionRequest
 from orion.schemas.physical_body_roam import ROAM_FREE_SECTORS
+from orion.schemas.prediction import HouseMapResultV1
 from orion.vision.stream_ids import BODY_CAR_STREAM_ID
 
 
 class StageError(Exception):
     """One stage of a plan step failed. The message is for the log."""
+
+
+class PictureKeyError(StageError):
+    """The planner has no key for the picture store, or the store did not take it. No picture can be deleted."""
 
 
 @dataclass(frozen=True)
@@ -168,9 +174,9 @@ class Clients:
             raise StageError(f"{what}: status {r.status_code}")
         return r
 
-    async def _post_json(self, url: str, body: dict, timeout: float, what: str) -> Any:
+    async def _post_json(self, url: str, body: dict, timeout: float, what: str, headers: Optional[dict] = None) -> Any:
         try:
-            r = await self.http.post(url, json=body, timeout=timeout)
+            r = await self.http.post(url, json=body, timeout=timeout, headers=headers)
         except httpx.HTTPError as exc:
             raise StageError(f"{what}: {type(exc).__name__}") from exc
         if r.status_code >= 400:
@@ -195,10 +201,17 @@ class Clients:
             raise StageError("nav: answer is not JSON") from exc
 
     # ---- the percept store
-    async def store_percept(self, jpeg: bytes) -> str:
-        headers = {"Content-Type": "image/jpeg"}
+    def _percept_headers(self, *, keep_key: bool = False) -> dict[str, str]:
+        headers = {}
         if self.s.percept_store_token:
             headers["X-Orion-Percept-Token"] = self.s.percept_store_token
+        if keep_key:
+            headers["X-Orion-Percept-Keep-Token"] = self.s.percept_keep_token.strip()  # as the store reads its own
+        return headers
+
+    async def store_percept(self, jpeg: bytes, *, keep: bool = False) -> str:
+        """Store one frame for an hour, or with keep for the car's longer time. Storing it twice keeps one copy."""
+        headers = {"Content-Type": "image/jpeg", **self._percept_headers(keep_key=keep)}
         try:
             r = await self.http.post(self.s.percept_store_url, content=jpeg, headers=headers,
                                      timeout=self.s.vision_timeout_s)
@@ -213,6 +226,76 @@ class Clients:
         if not isinstance(sha, str) or len(sha) != 64:
             raise StageError("percept: no sha256 in the answer")
         return sha
+
+    async def keep_percept(self, jpeg: bytes) -> None:
+        """Ask for the longer time (PERCEPT_KEEP_LONG_SECONDS in the store). Only this planner's key gets it."""
+        if not self.has_picture_key():
+            raise StageError("percept: BODY_ROAM_PERCEPT_KEEP_TOKEN is empty, the picture goes after an hour")
+        await self.store_percept(jpeg, keep=True)
+
+    def has_picture_key(self) -> bool:
+        return bool(self.s.percept_keep_token.strip())
+
+    async def drop_percept(self, sha: str) -> None:
+        """Delete one picture now. No error: it is gone."""
+        if not self.has_picture_key():
+            raise PictureKeyError("percept: BODY_ROAM_PERCEPT_KEEP_TOKEN is empty, nothing can be deleted")
+        try:
+            r = await self.http.delete(f"{self.s.percept_store_url.rstrip('/')}/{sha}",
+                                       headers=self._percept_headers(keep_key=True), timeout=self.s.vision_timeout_s)
+        except httpx.HTTPError as exc:
+            raise StageError(f"percept delete: {type(exc).__name__}") from exc
+        if r.status_code in (401, 403):
+            raise PictureKeyError(f"percept delete: status {r.status_code}, the store did not take the key")
+        if r.status_code >= 400:
+            raise StageError(f"percept delete: status {r.status_code}")
+
+    async def percept_there(self, sha: str) -> bool:
+        """Is the picture still in the store? Asked without reading it."""
+        try:
+            async with self.http.stream("GET", f"{self.s.percept_store_url.rstrip('/')}/{sha}",
+                                        headers=self._percept_headers(), timeout=self.s.vision_timeout_s) as r:
+                status = r.status_code
+        except httpx.HTTPError as exc:
+            raise StageError(f"percept: {type(exc).__name__}") from exc
+        if status in (404, 410):
+            return False
+        if status >= 400:
+            raise StageError(f"percept: status {status}")
+        return True
+
+    # ---- orion-prediction: one bet a look, on the way Kev chose
+    async def place_bet(self, bet: dict) -> None:
+        await self._post_json(f"{self.s.prediction_url.rstrip('/')}/action-bets", bet, self.s.prediction_timeout_s, "bet")
+
+    async def settle_bet(self, bet_id: str, result: str, outcome: str, detail: dict) -> None:
+        await self._post_json(f"{self.s.prediction_url.rstrip('/')}/action-bets/{bet_id}/settle",
+                              {"result": result, "outcome": outcome, "detail": detail, "settled_by": "code"},
+                              self.s.prediction_timeout_s, "bet settle")
+
+    async def forget_bets(self, place_id: str, dry_run: bool) -> int:
+        """How many bets a place has. dry_run False: they are deleted."""
+        got = await self._post_json(f"{self.s.prediction_url.rstrip('/')}/action-bets/forget",
+                                    {"domain": "car:home", "place_id": place_id, "dry_run": dry_run},
+                                    self.s.forget_timeout_s, "bets forget")
+        if not isinstance(got, dict) or not isinstance(got.get("bets"), int) or got.get("deleted") is not (not dry_run):
+            raise StageError("bets forget: the answer does not say what happened")
+        return got["bets"]
+
+    # ---- the end of the house map
+    async def store_map_result(self, body: Any) -> HouseMapResultV1:
+        got = await self._post_json(f"{self.s.prediction_url.rstrip('/')}/house-map/results", body.model_dump(mode="json"),
+                                    self.s.prediction_timeout_s, "house map result")
+        try:
+            return HouseMapResultV1.model_validate(got)
+        except ValueError as exc:
+            raise StageError("house map result: the answer does not say what happened") from exc
+
+    async def ask_juniper(self, req: ChatAttentionRequest) -> None:
+        """One card in the Hub, through orion-notify."""
+        token = self.s.notify_api_token
+        await self._post_json(f"{self.s.notify_base_url.rstrip('/')}/attention/request", req.model_dump(mode="json"), 10.0,
+                              "card for Juniper", {"X-Orion-Notify-Token": token} if token else None)
 
     # ---- the vision hosts
     async def _vision_task(self, base: str, task_type: str, request: dict, timeout: float, what: str) -> dict:

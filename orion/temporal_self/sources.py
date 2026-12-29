@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
+from orion.embodiment.roam.house_map_result import HOUSE_MAP_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.embodiment.roam.experience import roam_label, roam_summary
@@ -1533,6 +1534,8 @@ EXPERIMENT_RESULT_ESTIMATORS = ("family_c_pooled_run", "run_cap_switchback", "ru
 # The row that says whether bringing lost bets back to their beliefs did anything (orion-prediction
 # app/returned_bets.py) is RETURNED_BETS_ESTIMATOR. Counted, not randomised, so its claim_kind is
 # 'observational_effect' and it has no effect size.
+# HOUSE_MAP_ESTIMATOR: a check of the car's house map, or its end (orion-prediction app/house_map.py). Counted too.
+OBSERVED_RESULT_ESTIMATORS = (RETURNED_BETS_ESTIMATOR, HOUSE_MAP_ESTIMATOR)
 
 
 def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1557,6 +1560,14 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
             payload={"action": row.get("action"), "series_id": row.get("series_id"),
                      **{k: details.get(k) for k in ("returned", "missed_retested", "held_read", "held_retested",
                                                     "never_shown", "p_against_held", "lowered", "raised", "placed", "named", "linked")}})
+    if details.get("estimator") == HOUSE_MAP_ESTIMATOR:
+        return _event(
+            kind="experiment_result", table="prediction_effect_estimate", ref=row.get("estimate_id"),
+            at=row.get("created_at"), tz_name=tz_name, subject_ref=None, related_refs=[],
+            label=clip(details.get("summary")), verdict=details.get("verdict"),
+            payload={"action": row.get("action"), "series_id": row.get("series_id"),
+                     **{k: row.get(k) for k in ("effect", "ci_lo", "ci_hi")},
+                     **{k: details.get(k) for k in ("what", "why", "minutes", "roams", "minutes_used", "minutes_allowed")}})
     if details.get("estimator") not in EXPERIMENT_RESULT_ESTIMATORS:
         return None
     verdict = (details.get("manipulation") or {}).get("verdict")

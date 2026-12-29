@@ -163,6 +163,53 @@ def test_urls_and_paths_in_a_guarded_sentence_are_not_shingled():
                                                                                         ["done"]]
 
 
+STANCE_WITH_A_REPORT = (
+    "Juniper asked me to file away what another model wrote about the episode, so this stance carries "
+    "her message and then the report itself."
+    "\nFindings:\n"
+    "# Emergence Case Study: The 2026-12-28 \"Copper Kettle Sings at Midnight\" Episode\n"
+    "**Date:** 2026-12-28, and the primary turn is recorded in the page."
+)
+
+
+def test_a_report_title_carried_in_a_stance_row_does_not_guard_it():
+    """PR #6026. One stance row pasted in another author's report; its heading put eight folded words
+    ("2026 12 28 copper kettle sings at midnight") into the verbatim set, and that one shingle withheld
+    three of Orion's own reviews — each citing a wiki page whose path names the same episode.
+    (Invented title: the live episode's real title stays out of git.)"""
+    guard = MeshEdgeGuard.from_texts([("stance:report", STANCE_WITH_A_REPORT)], shingle_n=8)
+    review = ("The rename is done: `antigravity-2026-12-28-copper-kettle-sings-at-midnight` is now "
+              "`antigravity-emergence-case-study`, and the case study reads well.")
+    assert guard.find(review) == []
+
+
+def test_the_same_stance_row_still_guards_the_humans_own_words():
+    guard = MeshEdgeGuard.from_texts([("stance:report", STANCE_WITH_A_REPORT)], shingle_n=8)
+    hers = STANCE_WITH_A_REPORT.split("\n")[0]
+    assert [(h.source, h.kind) for h in guard.find(hers)] == [("stance:report", "verbatim")]
+
+
+@pytest.mark.parametrize("summary", [
+    'Juniper said "the bridge was closed for repairs on Mondays"',
+    'Juniper: "the bridge was closed for repairs on Mondays"',
+    '"the bridge was closed for repairs on Mondays", Juniper said.',
+    'The note reads "the bridge was closed for repairs on Mondays"',
+    'The 5" shelf fell and the bridge was closed for repairs on Mondays near the "x" mark.',
+    '#4193 is where the bridge was closed for repairs on Mondays',
+])
+def test_every_quote_and_every_prose_line_of_a_stance_row_stays_guarded(summary):
+    """Only a heading line is taken out. A rule that guessed the speaker of a quote lost most of these."""
+    guard = MeshEdgeGuard.from_texts([("stance:said", summary)], shingle_n=8)
+    assert [h.source for h in guard.find("so the bridge was closed for repairs on mondays then")] == ["stance:said"]
+
+
+def test_strip_carried_text_keeps_prose_and_drops_titles():
+    out = mesh_edge.strip_carried_text('# The Case Study Title\n'
+                                       'Juniper told me the walkway light stayed on all night.')
+    assert "Case Study Title" not in out
+    assert "walkway light stayed on all night" in out
+
+
 def test_shingle_hit_names_the_source_never_the_text():
     with pytest.raises(MeshEdgeLeak) as err:
         _sg().check("so she walked the long way home past the bakery yesterday", surface="email")

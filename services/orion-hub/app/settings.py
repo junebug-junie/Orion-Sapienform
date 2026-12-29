@@ -295,6 +295,9 @@ class Settings(BaseSettings):
     HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)
     # Orion's questions also go on the pull request as a GitHub comment (ORION_GITHUB_TOKEN).
     HUB_SESSION_ROUNDUP_PR_COMMENTS: bool = Field(default=True)
+    # Chain a fresh sandboxed fix turn (orion_pr_fix.orion_turn) when Orion's review on an
+    # Orion-authored PR raises questions. False: review still runs, no automatic fix turn.
+    HUB_ORION_PR_FIX_ENABLED: bool = Field(default=True)
     # The only repo Hub comments on. A session's pr_url never picks the target.
     HUB_SESSION_ROUNDUP_GITHUB_REPO: str = Field(default="junebug-junie/Orion-Sapienform")
     HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")
@@ -1399,7 +1402,7 @@ class Settings(BaseSettings):
         default=120.0, gt=0.0, alias="HUB_CURIOSITY_URGENT_GRANT_WAIT_SEC"
     )
     # The self-inquiry LINE of the same loop (orion/curiosity/self_inquiry.py):
-    # a standing question -- "what am I, and what am I made of?" -- with its
+    # a standing question -- "How does my body live as one?" -- with its
     # OWN budget, separate from the investigation cap above. Same window,
     # same lock, same credentials, same graph. Needs
     # scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql applied,
@@ -1427,7 +1430,7 @@ class Settings(BaseSettings):
     )
     # Evolving self Patch 1 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md):
     # enables the self.now ("Who am I now, and how have I been showing up?") sitting, writing
-    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.made_of
+    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.as_one
     # writes self:body. Off parks self.now, leaves a waiting draft unread and the last self:definition current.
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
@@ -1444,7 +1447,7 @@ class Settings(BaseSettings):
         default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
     )
     HARNESS_GOVERNOR_HEALTH_URL: str = Field(
-        default="http://orion-athena-harness-governor:7156",
+        default="http://127.0.0.1:7156",  # Hub is on the host network: container names do not resolve here
         alias="HARNESS_GOVERNOR_HEALTH_URL",
     )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
@@ -2048,6 +2051,9 @@ class Settings(BaseSettings):
     HUB_BODY_RETINA_URL: str = Field(
         default="http://100.124.50.72:8733", alias="HUB_BODY_RETINA_URL"
     )
+    # The car's planner (orion-body-roam) on this host. The panel's house map asks its /health how many minutes of
+    # driving the map has left. Empty: the panel says the minutes are not known.
+    HUB_BODY_ROAM_URL: str = Field(default="http://127.0.0.1:8134", alias="HUB_BODY_ROAM_URL")
 
     @model_validator(mode="after")
     def _validate_explore_talk_quiet(self) -> "Settings":

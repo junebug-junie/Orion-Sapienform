@@ -24,6 +24,15 @@ class Settings(BaseSettings):
     PERCEPT_RETENTION_SECONDS: int = 3600
     PERCEPT_SWEEP_INTERVAL_SECONDS: int = 300
 
+    # The car's pictures may stay longer, so a night replay can look again
+    # (docs/superpowers/specs/2026-12-29-body-house-map-design.md, part 1).
+    # Only a caller that sends this key gets it, and only the car's planner
+    # has the key. Empty = nobody. The same key is needed to delete a picture.
+    PERCEPT_KEEP_LONG_TOKEN: str = ""
+    # Counted from the first storing. 180000 = 50 hours, which is also the hard
+    # cap in storage.py: a higher value is cut to it. 0 or less = off.
+    PERCEPT_KEEP_LONG_SECONDS: int = 180000
+
     # Upload guards.
     PERCEPT_MAX_BYTES: int = 8 * 1024 * 1024
     # audio/wav and video/mp4 added 2026-08-22 for AffectGPT's short

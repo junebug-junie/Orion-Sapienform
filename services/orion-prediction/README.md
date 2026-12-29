@@ -286,12 +286,13 @@ Contracts: `ActionBet*V1` in `orion/schemas/prediction.py` (HTTP only, no bus ch
 | `POST /action-bets/quote` | `{domain, body, options: [{option_id, skill, context, place?}]}` (at most 20) -> `{domain, body, served_model, quotes: [{option_id, model, p, p_baseline, interval80, eig_nats, level, counts}]}`. Read-only, one grouped count query. |
 | `POST /action-bets` | place: `{bet_id, domain, body, skill, context, place?, action, chosen_rank?, session_id?}` -> the stored bet. The service computes `p` and `p_baseline`; a caller cannot send them (422). Idempotent by `bet_id`: a repeat returns the stored bet unchanged. |
 | `POST /action-bets/{bet_id}/settle` | `{result: success\|failure\|void, outcome, detail?}` -> the stored bet. Open -> settled only: the same result again is 200, a different one 409 (`detail.bet` is the stored bet), an unknown bet 404. |
+| `POST /action-bets/forget` | `{domain: "car:home", place_id, dry_run}` -> `{bets, deleted}`. Orion forgot a place of the car's house map: every car bet on it goes, open or settled. `dry_run: true` only counts. No undo. There is no `body` field: the SQL pins the car. Needs DELETE for `orion_prediction` (`scripts/sql/2026-12-29_grant_orion_prediction_forget_car_bets.sql`); without it the call answers 503. |
 | `GET /action-bets/live?domain=&body=` | per-skill and per-situation posteriors (counts, mean, interval80, eig), the top 20 place beliefs, grading of the served and baseline p, the live verdict, open / never-settled / void counts (24 h), the last 20 bets |
 | `GET /action-bets?session_id=` | that session's bets, oldest first, at most 500 |
 
 **Model** `action_beta_backoff` (served): a Beta-Bernoulli rate with three levels of backoff, strength
 k = 4, over settled `success` / `failure` bets (void never counts). Skill: `Beta(1+s, 1+f)` over every
-domain and body. Situation (same domain, skill, exact context): prior = the skill mean with strength k.
+domain of the same body. Situation (same domain, skill, exact context): prior = the skill mean with strength k.
 Place (same domain, place): prior = the situation mean with strength k. `p` is the mean of the deepest
 level with at least one settled bet (`level`); no data -> `prior`, p = 0.5. `interval80` is the
 10 %/90 % Beta quantile of that level; `eig_nats` the expected information gain of one more try
@@ -304,7 +305,7 @@ baseline serves.
 
 **Gate**: squared error of the model's p vs the baseline's, one pair per session (a bet without a
 session is its own unit), the paired test from `app/live.py`/`backtest.paired_win_p`: `pending` under
-20 sessions, then `better` / `worse` / `unclear` at p < 0.05. Global over every domain, cached 60 s.
+20 sessions, then `better` / `worse` / `unclear` at p < 0.05. One verdict a body, cached 60 s.
 When the model is live-`worse`, quotes and new bets serve the baseline (`model` / `served_model` say
 `action_skill_rate`). Grading of served and baseline p uses `orion/prediction/grading.py` `grade` (`enough` at
 n >= 50; `reportable` false under 10 bets).
@@ -317,10 +318,15 @@ n >= 50; `reportable` false under 10 bets).
 
 The weights are `PREDICTION_WORLD_MODEL_WEIGHTS` (default `/models/transition.npz`). The host directory `PREDICTION_WORLD_MODEL_DIR` is mounted read-only there, and the file is reloaded when it changes. A missing or bad file means no shadow; `/health` shows it under `action_bets.world_model_shadow`. `/action-bets/live` carries `shadow_verdict`: the shadow's p against the p each bet was actually served, on the same settled bets, with the same per-session paired test as the gate. Kill switch: `PREDICTION_WORLD_MODEL_SHADOW_ENABLED`. Migration: `manual_migration_prediction_action_bet_shadow_v1.sql` adds the nullable `shadow` column.
 
+**Bodies** (`SUPPORTED_BODIES`, listed in `/health`): `retro` (Zelda), `mind` (Orion's ways) and `car` (the body car's house
+map). Each has its own counts and its own verdict. The car's bets, placed by `orion-body-roam`: `bet_id` `car-<decision_id>`,
+`domain` `car:home`, `skill` `roam_step`, `context` `{way}`, `place` `<place_id>|<way>`, `session_id` the roam. Success: the
+step met no trouble. Void: the car went another way, was not measured, or the roam ended.
+
 **Expiry**: a bet still open 1 h after placing is closed `void` with outcome `never_settled` (checked
 at most every 30 s, on quote / place / live). Never graded; counted in `/health`
 (`action_bets: {open, never_settled_24h, served_model}`) and `/live`. Log lines: `action_bet_placed`,
-`action_bet_settled`, `action_bet_expired`.
+`action_bet_settled`, `action_bet_expired`, `action_bets_forgotten` (a count, never the place).
 
 **Table** `prediction_action_bet`, operator migration (also auto-applied by the post-pull rebuild;
 the service checks it at boot like every other prediction table):
@@ -443,6 +449,15 @@ usual. This service says what can be asked, keeps the guesses, and checks them. 
 
 No switch here: `UNDERSTANDING_EXPECTING_ENABLED` in orion-durable-runs starts and stops new guesses, and what is placed is still settled.
 Needs `manual_migration_mind_expectation_v1.sql`. Without its tables only this part stops, and both routes answer 503.
+
+## The car's house map (`app/house_map.py`)
+
+`POST /house-map/results` stores three things, each once, as `prediction_effect_estimate` rows (`action` `body_car.house_map`):
+a `check` (from `services/orion-body-roam/evals/house_map_replay.py --store`; 409 under 12 roams or 25 minutes, and only the
+first reading at 25, 90 and 180 minutes counts), the `end` of the map's time (from orion-body-roam), and `asked`, a mark that
+Juniper was asked. A check and an end each become one `experiment_result` event. An end after a won check says
+`won_and_time_up`, else `no_verdict`. The same id again answers `stored: false` with the first row. Rules and words:
+`orion/embodiment/roam/house_map_result.py`.
 
 ## Lost bets that came back (`app/returned_bets.py`)
 

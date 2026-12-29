@@ -452,6 +452,9 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
     inp2.registry["chronology"]["unproven_arcs"]["roam"] = {
         "since": date(2026, 12, 28), "until": date(2027, 6, 1), "why": ">90d unproven without issue",
     }
+    inp2.registry["chronology"]["unproven_arcs"]["review"] = {
+        "since": date(2026, 12, 28), "until": date(2027, 1, 15), "why": "expired synthetic unproven arc",
+    }
     inp2.registry["chronology"]["arcs"]["curiosity_run"] = "sleep"  # valid ArcKind, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["gpu_wait"] = "context"  # valid role, wrong vs arcs.py
     inp2.registry["chronology"]["folded"]["curiosity_run"] = "context"
@@ -481,10 +484,10 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
     # New/changed experience_only and unproven_arcs entries surface in new_exemptions
     base = copy.deepcopy(real.registry)
     del base["chronology"]["experience_only"]["reading_turn"]
-    del base["chronology"]["unproven_arcs"]["review"]
+    del base["chronology"]["unproven_arcs"]["roam"]
     fresh = seam.new_exemptions(planted(real, base_registry=base))
     assert any(line.startswith("chronology.experience_only.reading_turn: [high_frequency as_of 2026-12-26]") for line in fresh)
-    assert any(line.startswith("chronology.unproven_arcs.review: [since 2026-12-28 -> until 2027-01-15 (18d)]") for line in fresh)
+    assert any(line.startswith("chronology.unproven_arcs.roam: [since 2026-12-28 -> until 2027-01-31 (34d)]") for line in fresh)
     # Changing since against the merge base is refused by Rule 10 (prevents resetting cumulative age)
     inp_reset = planted(real, arc_kinds=list(real.arc_kinds), arc_source_kinds=dict(real.arc_source_kinds),
                         folded_source_kinds=dict(real.folded_source_kinds),
@@ -495,10 +498,10 @@ def test_rule10_chronology_disposition_covers_active_kinds_and_matches_sources(r
                         base_registry=copy.deepcopy(real.registry),
                         today=date(2026, 12, 28))
     inp_reset.registry["chronology"]["experience_only"]["feeling_transition"]["since"] = date(2026, 12, 28)
-    inp_reset.registry["chronology"]["unproven_arcs"]["review"]["since"] = date(2026, 12, 29)
+    inp_reset.registry["chronology"]["unproven_arcs"]["roam"]["since"] = date(2026, 12, 29)
     errs_reset = seam.check(inp_reset)
     assert any("feeling_transition" in e and "changed since from 2026-12-27 to 2026-12-28" in e for e in errs_reset)
-    assert any("unproven_arcs.review" in e and "changed since from 2026-12-28 to 2026-12-29" in e for e in errs_reset)
+    assert any("unproven_arcs.roam" in e and "changed since from 2026-12-28 to 2026-12-29" in e for e in errs_reset)
 
 
 def test_rule11_body_atlas_declared_services_exist_as_folders_or_compose_services(real, tmp_path):

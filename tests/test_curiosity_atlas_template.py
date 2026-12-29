@@ -515,6 +515,9 @@ def test_an_unscored_self_sense_answer_says_why_and_shows_no_dash(tmp_path) -> N
     assert "not scored: self_definition_status=read_failed(&lt;b&gt;unreachable&lt;/b&gt;) · http" in s
     assert s.count("self-label") == 1 and "self-label 0 · grounded 4 · http" in s
     assert "3 of 4 questions scored" in s, "an answered question with no measured score is not a scored one"
+    run["self_sense"]["questions_expected"] = None
+    s = _render({"story": story}, tmp_path)["story"]
+    assert "3 questions scored (how many were asked is unknown)" in s and "of null" not in s
 
 
 def test_contractor_brief_summaries_render_whole(tmp_path) -> None:

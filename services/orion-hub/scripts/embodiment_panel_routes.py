@@ -7,7 +7,7 @@ Routes, all under /api/embodiment:
 
 - GET /overview: car state, lease, roam status, newest decision, counts and room sensors, in one call.
 - GET /camera.jpg, GET /nav: the car's newest frame and free-floor numbers, proxied from the Pi.
-- GET /moves, /decisions, /places: stored history, read-only.
+- GET /moves, /decisions, /places: stored history, read-only. GET /map (body_map_routes.py): the house map.
 - POST /operator: open or close the window, STOP, one jog, a label, a car-mic talk clip.
 - POST /roam: start, stop or re-aim a roam as Juniper.
 
@@ -45,6 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.resilience import run_subscription
 from orion.schemas.physical_body_roam import (
+    BODY_PLACE_REPLY_KIND,
     BODY_ROAM_DECISION_KIND,
     PHYSICAL_BODY_OPERATOR_REPLY_KIND,
     PHYSICAL_BODY_OPERATOR_REQUEST_KIND,
@@ -54,6 +55,7 @@ from orion.schemas.physical_body_roam import (
     ROAM_SPEED_HARD_MAX,
     ROAM_WINDOW_LEASE_PREFIX,
     ROAM_WINDOW_MAX_MIN,
+    BodyPlaceReplyV1,
     BodyRoamDecisionV1,
     OperatorOp,
     PhysicalBodyOperatorReplyV1,
@@ -75,6 +77,9 @@ OPERATOR_REPLY_CHANNEL = "orion:physical_body:operator_reply"
 ROAM_REQUEST_CHANNEL = "orion:physical_body:roam:request"
 ROAM_STATUS_CHANNEL = "orion:physical_body:roam:status"
 DECISION_CHANNEL = "orion:body_roam:decision"
+PLACE_REPLY_CHANNEL = "orion:body_place:reply"
+# The house map's numbers for one look. Kept in the database until Orion forgets the place, never shown or logged.
+NEVER_SENT = {"look_embedding", "embedding_model"}
 
 CSRF_HEADER_VALUE = "orion-hub"  # same value as rest mode: only Hub's own page sends it
 REPLY_WAIT_S = 3.0
@@ -120,7 +125,7 @@ def _age_s(at: Optional[datetime], now: datetime) -> Optional[float]:
 
 
 class RoamPanelCache:
-    """What the Hub last heard on the three roam channels. In memory, thread-safe.
+    """What the Hub last heard on the roam channels. In memory, thread-safe.
 
     It also holds the waiters: a route that sent a request waits here for the message that
     carries the same request_id.
@@ -214,15 +219,30 @@ class RoamPanelCache:
                 self._decision_received_at = self._clock()
         return True
 
+    def ingest_place_reply(self, payload: Any) -> bool:
+        """Orion forgot or refused a place: the live looks go. They hold captions, and nothing else would clear them
+        here. All of them go, because a look can name the place in its belief too. The stored rows are still read."""
+        reply = self._valid(BodyPlaceReplyV1, payload, "place_reply")
+        if reply is None:
+            return False
+        if reply.ok and reply.done and reply.op != "unrefuse":
+            with self._lock:
+                self._decisions.clear()
+                self._decision_received_at = None
+        return True
+
     def _valid(self, model: Any, payload: Any, what: str) -> Any:
         with self._lock:
             self.received_count += 1
         try:
             return model.model_validate(payload)
-        except (ValidationError, TypeError, ValueError):
+        except (ValidationError, TypeError, ValueError) as exc:
             with self._lock:
                 self.invalid_count += 1
-            logger.warning("embodiment_panel_%s_invalid dropped", what, exc_info=True)
+            # Which fields, not what was in them: a planner decision can carry a look's embedding.
+            why = ([(e["loc"], e["type"]) for e in exc.errors(include_url=False, include_input=False)][:5]
+                   if isinstance(exc, ValidationError) else type(exc).__name__)
+            logger.warning("embodiment_panel_%s_invalid dropped why=%s", what, why)
             return None
 
     # --- STOP ---
@@ -322,7 +342,8 @@ class RoamPanelCache:
         with self._lock:
             rows = list(self._decisions)
         rows.sort(key=lambda d: _utc(d.decided_at), reverse=True)
-        return [d.model_dump(mode="json") for d in rows]
+        # Everything the browser gets of a live decision comes from here. What a look was never leaves the Hub.
+        return [d.model_dump(mode="json", exclude=NEVER_SENT) for d in rows]
 
     def snapshot(self, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         now = now or self._clock()
@@ -382,9 +403,10 @@ class RoamPanelCache:
     async def _run(self) -> None:
         if not self._bus:
             return
-        logger.info("Subscribing to roam channels: %s %s %s", ROAM_STATUS_CHANNEL, OPERATOR_REPLY_CHANNEL, DECISION_CHANNEL)
+        channels = [ROAM_STATUS_CHANNEL, OPERATOR_REPLY_CHANNEL, DECISION_CHANNEL, PLACE_REPLY_CHANNEL]
+        logger.info("Subscribing to roam channels: %s", " ".join(channels))
         await run_subscription(
-            self._bus, [ROAM_STATUS_CHANNEL, OPERATOR_REPLY_CHANNEL, DECISION_CHANNEL], self._handle_message,
+            self._bus, channels, self._handle_message,
             stop_event=None, name="hub.embodiment_panel",
         )
 
@@ -408,6 +430,8 @@ class RoamPanelCache:
                 self.ingest_reply(env.payload)
             elif channel == DECISION_CHANNEL or kind == BODY_ROAM_DECISION_KIND:
                 self.ingest_decision(env.payload)
+            elif channel == PLACE_REPLY_CHANNEL or kind == BODY_PLACE_REPLY_KIND:
+                self.ingest_place_reply(env.payload)
         except Exception:  # noqa: BLE001 - a bad message must never take the Hub down
             logger.warning("embodiment_panel_handle_failed", exc_info=True)
 
@@ -525,6 +549,17 @@ def _has_table(engine: Any, name: str) -> bool:
     return False
 
 
+def _has_refusals(engine: Any) -> bool:
+    """True once a look's row can say that Orion refused the place (manual_migration_body_house_map_v1.sql)."""
+    key = "body_roam_decision.place_refused"
+    if key not in _tables_seen:
+        from sqlalchemy import inspect
+
+        if any(c["name"] == "place_refused" for c in inspect(engine).get_columns("body_roam_decision")):
+            _tables_seen.add(key)
+    return key in _tables_seen
+
+
 def _json(value: Any) -> Any:
     if isinstance(value, (str, bytes)):
         try:
@@ -551,7 +586,8 @@ def _iso(value: Any) -> Optional[str]:
 
 
 def _read(table: str, sql: str, params: Dict[str, Any]) -> Dict[str, Any]:
-    """Run one read. The answer always names its state: ok, not_there_yet, no_database or unreadable."""
+    """Run one read. The answer always names its state: ok, not_there_yet, no_database or unreadable.
+    {refused} in the SQL is the column that says a look was refused, or NULL while the database has no such column."""
     try:
         engine = _engine()
         if engine is None:
@@ -560,6 +596,8 @@ def _read(table: str, sql: str, params: Dict[str, Any]) -> Dict[str, Any]:
             return {"state": "not_there_yet", "reason": f"the table {table} does not exist yet", "rows": []}
         from sqlalchemy import text
 
+        if "{refused}" in sql:
+            sql = sql.replace("{refused}", "place_refused" if _has_refusals(engine) else "CAST(NULL AS boolean)")
         with engine.connect() as conn:
             if engine.dialect.name == "postgresql":
                 conn.execute(text("SET LOCAL statement_timeout = '5s'"))
@@ -590,7 +628,8 @@ LIMIT :limit
 
 DECISION_SQL = """
 SELECT decision_id, roam_id, decided_at, intent, look_sha256, look_taken_at, caption, place_id, place_is_new,
-       options, chosen_by, chosen, probabilities, kev_latency_ms, bias, pace, outcome, timings_ms
+       options, chosen_by, chosen, probabilities, kev_latency_ms, bias, pace, outcome, timings_ms,
+       {refused} AS place_refused
 FROM body_roam_decision
 ORDER BY decided_at DESC
 LIMIT :limit
@@ -728,6 +767,17 @@ def _count(table: str, column: str, since: datetime) -> Dict[str, Any]:
     return {**_part(read), "n": int(read["rows"][0]["n"]) if read["state"] == "ok" and read["rows"] else None}
 
 
+def _count_looks(since: datetime) -> Dict[str, Any]:
+    """The looks of a day, and how many of them were at a place Orion refused: those describe nothing. refused is None
+    while the database cannot say."""
+    read = _read("body_roam_decision", "SELECT count(*) AS n, "
+                 "sum(CASE WHEN {refused} THEN 1 ELSE 0 END) AS refused FROM body_roam_decision WHERE decided_at >= :since",
+                 {"since": since})
+    row = read["rows"][0] if read["state"] == "ok" and read["rows"] else None
+    known = row is not None and "body_roam_decision.place_refused" in _tables_seen
+    return {**_part(read), "n": int(row["n"]) if row else None, "refused": int(row["refused"] or 0) if known else None}
+
+
 _db_parts: Dict[str, Any] = {"at": 0.0, "value": None}
 _db_parts_lock = threading.Lock()
 
@@ -762,7 +812,7 @@ def _read_db_parts_now(*, now: datetime, mono: Callable[[], float]) -> Dict[str,
             "window_hours": 24,
             "single_moves": _count("embodied_action", "stored_at", since),
             "roam_segments": _count("embodied_roam_segment", "ended_at", since),
-            "decisions": _count("body_roam_decision", "decided_at", since),
+            "decisions": _count_looks(since),
             "places": {**_part(places), "n": int(places["rows"][0]["n"]) if places["state"] == "ok" and places["rows"] else None},
         },
     }

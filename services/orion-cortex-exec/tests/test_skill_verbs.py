@@ -1537,3 +1537,46 @@ def test_body_roam_ok_is_true_only_for_accepted(monkeypatch):
         out, effects = asyncio.run(verb_adapters.BodyRoamVerb().execute(VerbContext(meta={}), _roam_request()))
         assert (out.ok, out.status, effects) == (ok, out_status, [])
         assert (out.error or {}).get("message") == message and out.final_text == f"roam start: {status}"
+
+
+# --- skills.body.place.v1 (docs/superpowers/specs/2026-12-29-body-house-map-design.md, part 8) ---------------
+
+
+def _place_request(origin=_OWN_RUN_ORIGIN) -> PlanExecutionRequest:
+    req = _plan_request("skills.body.place.v1", skill_args={"op": "forget", "target_id": "place-aa"})
+    if origin is not None:
+        req.context["turn_origin"] = origin
+    return req
+
+
+def test_body_place_is_registered_active_and_never_resolved_by_a_semantic_verb():
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+
+    assert registry.get("skills.body.place.v1") is verb_adapters.BodyPlaceVerb
+    refresh_verb_activation_cache()
+    assert is_active("skills.body.place.v1", node_name="athena")
+    assert "skills.body.place.v1" not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+
+
+def test_body_place_refuses_no_origin_and_hands_the_words_to_the_verb():
+    out, effects = asyncio.run(verb_adapters.BodyPlaceVerb().execute(VerbContext(meta={}), _place_request(origin=None)))
+    assert (out.ok, out.status, effects) == (False, "refused", []) and out.error == {"message": "refused:origin_not_allowed"}
+    out, _ = asyncio.run(verb_adapters.BodyPlaceVerb().execute(VerbContext(meta={}), _place_request()))
+    result = out.metadata["skill_result"]
+    assert (result["op"], result["target_id"], result["why_code"]) == ("forget", "place-aa", "bus_unavailable")
+
+
+@pytest.mark.parametrize("status,ok,out_status", [("preview", True, "success"), ("done", True, "success"),
+                                                  ("refused", False, "refused"), ("no_answer", False, "unavailable"),
+                                                  ("outcome_unknown", False, "unknown")])
+def test_body_place_is_ok_only_for_a_preview_or_a_finished_act(monkeypatch, status, ok, out_status):
+    from orion.embodiment import body_place_verb as bp
+
+    async def canned(**kwargs):
+        assert set(kwargs) == {"args", "origin", "bus", "source", "correlation_id"}
+        return {"status": status, "why_code": None if ok else "x", "summary": "said"}
+
+    monkeypatch.setattr(bp, "place", canned)
+    out, _ = asyncio.run(verb_adapters.BodyPlaceVerb().execute(VerbContext(meta={}), _place_request()))
+    assert (out.ok, out.status, out.final_text, out.error) == (ok, out_status, "said", None if ok else {"message": f"{status}:x"})

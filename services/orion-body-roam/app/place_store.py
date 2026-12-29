@@ -3,10 +3,9 @@
 orion-body-roam is the only writer of both (config/integration/postgres_table_writers.yaml), under its own
 role orion_body_roam. The tables come from services/orion-sql-db/manual_migration_body_roam_v1.sql.
 
-With no database URL, or a database that cannot be reached, the store says so (available False, why) and the
-planner keeps its places in memory. A database that was down at start is tried again (keep_opening) until it
-answers. Then the stored places join the ones in memory, and the ones made meanwhile are stored. Nothing is
-written elsewhere in their place.
+With no database URL, or a database that cannot be reached, the store says so (available False, why). A database that was down at start is tried again (keep_opening) until it
+answers. Until then no place is remembered at all: Orion's refusals are in there too, and an unread refusal is not a
+yes (map_keeper.py). Nothing is written elsewhere in their place.
 """
 from __future__ import annotations
 
@@ -14,12 +13,13 @@ import asyncio
 import json
 import logging
 import threading
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, TypeVar
 
 from orion.embodiment.roam import learn
-from orion.embodiment.roam.places import Place, PlaceMemory
+from orion.embodiment.roam.places import Place
 
 logger = logging.getLogger("orion-body-roam.place_store")
+T = TypeVar("T")
 
 LOAD_PLACES_SQL = (
     "SELECT place_id, first_seen_at, last_seen_at, visits, caption, sample_look_sha256, embedding, embedding_model "
@@ -47,7 +47,6 @@ class PlaceStore:
         self.dsn = (dsn or "").strip()
         self.engine: Any = None
         self._saving = threading.Lock()
-        self.late_saves_ok = self.late_saves_failed = 0  # saves of the places made while it was down, once it came up
         self.why_down: Optional[str] = None if self.dsn else "no database URL (BODY_ROAM_PG_DSN is empty)"
 
     @property
@@ -65,7 +64,7 @@ class PlaceStore:
                                    connect_args={"application_name": "orion-body-roam", "connect_timeout": 5})
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1 FROM body_place LIMIT 1"))
-        except Exception as exc:  # noqa: BLE001 - said in /health; the planner runs with memory-only places
+        except Exception as exc:  # noqa: BLE001 - said in /health; the planner drives on and remembers no place
             self.why_down = f"{type(exc).__name__}: {str(exc)[:160]}"
             logger.warning("place_store_down why=%s", self.why_down)
             if engine is not None:
@@ -81,11 +80,15 @@ class PlaceStore:
         try:
             return self.load_places()
         except Exception as exc:  # noqa: BLE001 - said in /health, tried again by keep_opening
-            self.why_down = f"{type(exc).__name__}: {str(exc)[:160]}"
-            logger.warning("place_store_down why=%s", self.why_down)
-            self.engine.dispose()
-            self.engine = None
+            self.drop(exc)
             return None
+
+    def drop(self, exc: Exception) -> None:
+        """Connected, but what a start needs could not be read: that is down too."""
+        self.why_down = f"{type(exc).__name__}: {str(exc)[:160]}"
+        logger.warning("place_store_down why=%s", self.why_down)
+        self.engine.dispose()
+        self.engine = None
 
     def close(self) -> None:
         if self.engine is not None:
@@ -133,26 +136,18 @@ class PlaceStore:
         return out
 
 
-async def keep_opening(store: PlaceStore, memory: PlaceMemory, *,
+async def keep_opening(store: PlaceStore, read: Callable[[], Optional[T]], take: Callable[[T], None], *,
                        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
-    """After a failed start: try the database again until it answers, then put the two sets of places together.
+    """After a failed start: try the database again until read() returns what a start needs, then hand it to take().
     With no database URL there is nothing to try."""
     if not store.dsn:
         return
     delay = RETRY_FIRST_S
     while True:
         await sleep(delay)
-        stored = await asyncio.to_thread(store.open)
+        stored = await asyncio.to_thread(read)
         if stored is not None:
             break
         delay = min(delay * 2, RETRY_MAX_S)
-    unsaved = memory.remember(stored)
-    logger.info("place_store_up stored=%s made_while_down=%s", len(stored), len(unsaved))
-    for place in unsaved:
-        try:
-            # The planner may have visited it again since: save what memory holds now.
-            await asyncio.to_thread(store.save_place, memory.get(place.place_id) or place)
-            store.late_saves_ok += 1
-        except Exception as exc:  # noqa: BLE001 - stored on its next visit
-            store.late_saves_failed += 1
-            logger.warning("roam_place_not_saved place_id=%s err=%s", place.place_id, type(exc).__name__)
+    take(stored)
+    logger.info("place_store_up")

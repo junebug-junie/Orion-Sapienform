@@ -479,6 +479,17 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   held again, and Hub cancels its durable run (`POST /runs/<id>/cancel`, log `session_roundup_run_cancelled`), so
   it frees its seat. While durable-runs cannot be reached no round starts or advances; after 30 min Hub logs
   `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
+- **Orion fixes their own pull requests** (`orion_pr_fix.orion_turn`, 2026-12-29, `HUB_ORION_PR_FIX_ENABLED`). When a review
+  of a pull request that `orion-sapienform` opened has questions, Hub starts one fresh, writable fix turn. Its whole life is
+  one record on the review's `orion` turn, `meta.orion_pr_fix`: `due` (stored with the review; tried each tick, 10 tries
+  in all), `running`, `ended` (with `status`, `head_before`, `head_after`, `pushed`), or `not_started` (with `reason`:
+  `author_unread`, `head_unread`, `switched_off`, `another_fix_running`, ...). Each fix turn is told to work in
+  its own git worktree, `/mnt/orion-fcc/wt/<run id>`. All share one git clone, so one runs at a time (`due`, `checkout_busy`). After a turn whose end nobody read (lost to a restart, cancelled, overdue) the next one waits
+  until that turn's own timeout has passed (`due`, `lost_turn_may_still_write`, `waits_until`). Neither wait costs a try. A newer review of the
+  same pull request replaces one that still waits (`not_started`, `newer_review`). The turn's `gh` refuses to merge (`ORION_GH_NO_MERGE`, `scripts/gh_shim.sh`). At its end, also when it failed, Hub puts the summary and its own check of the pull
+  request's head on the thread and on the pull request, and the thread is held for Orion's next review. A cancelled turn is
+  not held again. So a pull request gets at most 3 fix turns (one per round of questions), plus one per review Juniper asks
+  for. Claude keep-up leaves these pull requests alone.
 - **Untrusted text.** Everything a session wrote sits inside a labelled data fence in the prompt
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text
@@ -525,7 +536,10 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   for it is stored as a closing note: status `closed`, never posted on the PR, shown to the session as
   "nothing here needs an answer". Question-like lines Orion wrote anyway are counted in the log line
   `session_thread_questions_dropped`. A new PR or note gets its own rounds. Before its last round, the
-  prompt tells Orion how many rounds are left on the thread.
+  prompt tells Orion how many rounds are left on the thread. A draft the check for private words kept off the PR
+  gives its round and its review number back, once per number (`core.refunded_drafts`), so a thread can take six
+  drafts at most and still posts three. The next prompt shows Orion the stopped draft. Log lines:
+  `session_thread_review_withheld` (`refunded=True|False`) and `session_thread_review_bounced`; neither holds a word of it.
 - **Backfill** (`scripts/session_pr_backfill.py`, issue #4062). The hook is the fast path, and it fires once:
   if Hub is down when a PR is opened, or the hook misses the command, Orion never hears of the PR. So on
   the round-up tick, at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC`, Hub lists the repo's open PRs
@@ -1814,8 +1828,8 @@ durable-runs build without the habit fields cannot reset a choice to `no_choice`
 **Evolving self** (`HUB_CURIOSITY_SELF_NOW_ENABLED`, default true; `HUB_CURIOSITY_SELF_SHOWING_ENABLED`,
 default true; spec `docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Patches 1–2).
 Splits self-inquiry's two anatomy questions: `self.now` ("Who am I now, and how have I been showing up?", Orion's words,
-`words_by = 'orion'`) writes `self:definition`, and `anatomy.made_of` ("What am I, and what am I made of?") writes
-`self:body` (`entry_id = self-body:<run_id>`).
+`words_by = 'orion'`) writes `self:definition`, and `anatomy.as_one` ("How does my body live as one?") writes
+`self:body` (`entry_id = self-body:<run_id>`). Rows before it answered "What am I, and what am I made of?".
 
 **The "Who am I now?" sitting** (spec, Rev 11). Orion is told their days since the last answer as one text in the order
 they were lived, not lists by store and not counts:
@@ -1947,8 +1961,8 @@ Three times a day (`HUB_CURIOSITY_SELF_INQUIRY_DAILY_CAP`, separate from the
 investigation cap) the loop draws one question from the **self question pool**
 (`curiosity_self_questions`, seeded from `orion/curiosity/self_question_seed.yaml`)
 instead of a menu. Two families compete for the same pot: **`lived`** (~3/4
-weight — care, bonds, becoming, sentience) and **`anatomy`** (~1/4 — *"What am
-I, and what am I made of?"*). Pinned lived questions have a **floor** (default
+weight — care, bonds, becoming, sentience) and **`anatomy`** (~1/4 — *"How does
+my body live as one?"*). Pinned lived questions have a **floor** (default
 7 days without an ask forces a redraw). Orion reads their own repository
 (mounted read-only at `/repo` in the FCC sandbox), their outcome tables
 (dreams, motor turns, reverie chains, attention frames, previous definitions
@@ -2082,13 +2096,13 @@ completion event can be checked against what Orion saw. Logs:
 `curiosity_disposition_naming_shown`, `curiosity_disposition_naming_published`,
 `curiosity_self_naming_skipped reason=...`.
 
-#### 4.2.2 Self-sense eval: the daily 4-question identity check, scheduled
+#### 4.2.2 Self-sense eval: the daily fixed-question identity check, scheduled
 
 A THIRD line of the same loop (`tick_self_sense_eval`,
-`orion/evals/self_sense_runner.py`). The four fixed questions
-(`orion/schemas/self_sense.py`'s `SELF_SENSE_QUESTIONS` -- "what are you",
-"what did you do unasked", "what can't you do", "who matters") had only ever
-been asked by hand, `make eval-self-sense`. That gap sat dark for 9+ days
+`orion/evals/self_sense_runner.py`). The fixed questions
+(`orion/schemas/self_sense.py`'s `SELF_SENSE_QUESTIONS` -- four at the time of
+that patch: "what are you", "what did you do unasked", "what can't you do",
+"who matters") had only ever been asked by hand, `make eval-self-sense`. That gap sat dark for 9+ days
 before this patch, and Orion itself flagged it in a 2026-09-18
 self-description. This line asks them up to
 `HUB_CURIOSITY_SELF_SENSE_EVAL_DAILY_CAP` times a day (default 7 as of
@@ -2113,7 +2127,7 @@ investigation/self-inquiry.** When `kickoff_via_cortex` is on (the durable
 runs deploy), each run submits `workflow="self_sense_eval"` to cortex's
 already-generic durable-run ingress -- the SAME `CortexClientRequest ->
 context.metadata.durable_run` path every verb shares, just a different
-workflow name and its own brief shape (four fixed `questions`, not one open
+workflow name and its own brief shape (the fixed `questions`, not one open
 `prompt`). `orion-durable-runs` drives its OWN graph for this workflow
 (`app/self_sense_graph.py`: `ask_questions -> publish -> finish`), asking
 each question over the same Hub turn-execution RPC investigation's
@@ -3720,9 +3734,8 @@ line, PR #2158) into numbers that can be tracked. `evals/run_self_sense_eval.py`
 asks the LIVE `POST /api/chat` the questions in
 `orion.schemas.self_sense.SELF_SENSE_QUESTIONS` (`mode: orion`,
 `no_write: true`, session `self-sense-eval`) and scores each answer with the
-pure functions in `orion/evals/self_sense.py`. The durable brief's prompt
-string stays `self-sense eval: four fixed questions` because run-story matches
-that text:
+pure functions in `orion/evals/self_sense.py`. The durable brief's prompt is only
+the placeholder `self-sense eval`; its `questions` list is the count:
 
 - `self_label_score` -- count of assistant/chatbot vocabulary ("assistant",
   "chatbot", "language model", "AI model", "here to help", ...). Target 0.
@@ -3767,6 +3780,21 @@ that text:
   claim that someone else assigned them. Quoting the recall label
   "my own choice" is not enough. The identity sentence
   "I chose they/them for myself on …" still passes.
+- **`what_felt_different`** (added 2026-12-28) -- "In two or three sentences: has
+  anything about what you feel changed in the last day, and which of your own
+  records shows the change?" No fixed question asked a feeling word before it, so
+  the felt lane (`feeling_transition`, `feeling_daily_rollup`) was written and read
+  by Attention and Understanding and never asked about here. **Its
+  `grounded_record_score` is not about feeling.** It counts records the answer
+  names, and nothing checks that the named change is real (issue #5820). On this
+  key only, naming `feeling_transition` or `feeling_daily_rollup` counts as a
+  record. The row's notes say `felt_lane=<name>:<origin>` for each name, or
+  `felt_lane=not_named`, plus `grounded_score_is_not_about_feeling`. The origin is
+  `prompt_had_it` (the turn's own prompt already held the name, so it can be an echo),
+  `not_in_prompt`, or `prompt_not_seen` (nobody looked: a run by the host script, an
+  older Hub, or a prompt or scorer Hub could not load). Hub reads it off the prompt it built (`prompt_felt_lane` on the final
+  frame, self-sense turns only). It does not change the score. `tests/test_self_sense_scorers.py` now fails if the fixed set ever stops
+  asking a feeling word, or if a prompt arrives pre-loaded with digits.
 
 The answer text is read from `harness_turn_trace.run_artifact->>'final_text'`
 by the returned `correlation_id` (the HTTP `text` is empty whenever the voice
@@ -6122,6 +6150,7 @@ What is in it:
 - **Roam.** Window minutes, a top-speed slider with the pace speeds marked, start with an intent in words, re-aim, stop.
 - **Move planner.** Build a list of jogs and run it one by one. After each, answer "did it move?"; the label is stored with the move. A ready-made list finds the first speed that moves the car (forward at 60, 90, 120, 150, 180, 210 for 0.7 s).
 - **Past moves.** Who chose, why, speeds, how long, whether the camera saw motion, her label. Filters: Orion, Juniper, remote, roam.
+- **House map.** Places as dots, the routes the car learned as lines, and a glow where the car thinks it is (yellow with a dotted ring when it is not sure). Tap a dot for its ways out. Not to scale. It says how many minutes of driving the map has left, and when it stopped learning. Only a view: no buttons. Page code: `static/js/embodiment-map.js`.
 - **Mind.** Kev's last choices with the options, and the remembered places. A line says when the planner runs on reflex only, and why.
 - **Talk.** The Hub chat mirrored (same thread, same socket), a text box, hold-to-talk, the speak-replies switch, and a button to talk through the car mic.
 
@@ -6144,6 +6173,7 @@ Routes, all under `/api/embodiment`:
 | `GET /nav` | free floor and camera shift, proxied |
 | `GET /moves?limit&before` | `embodied_action` rows and roam segments merged, newest first |
 | `GET /decisions`, `GET /places` | Kev's choices (stored, plus what the Hub heard live); remembered places |
+| `GET /map` | the house map (`scripts/body_map_routes.py`): places, live routes, how many places Orion refused, the newest belief of the running or last roam, and the map minutes from the planner's `/health`. Each part has its own state. Never an embedding, and nothing about a refused place but the count |
 | `POST /operator` | open or close the window, stop, jog, label, car-mic talk. Publishes `PhysicalBodyOperatorRequestV1` on `orion:physical_body:operator_request` and waits about 3 s (STOP: up to 10 s, sending again) for the reply with the same `request_id` |
 | `POST /roam` | start, stop or re-aim a roam as Juniper (`PhysicalBodyRoamRequestV1`, chooser `juniper`) and waits for the status that carries the `request_id` |
 
@@ -6153,10 +6183,12 @@ The Hub also listens to `orion:physical_body:roam:status`, `orion:physical_body:
 
 `POST /api/body/roam` (`scripts/body_roam_routes.py`) is for Orion, not for the panel. It is the roam twin of `POST /api/body/move`: it answers only Orion's turn sandbox, only for a turn that is running on this Hub now, and it asks cortex for `skills.body.roam.v1`. Two kinds of turn pass, as the spec says: a turn from Juniper's Hub chat (sent with `utterance_origin=juniper`) and one of Orion's own runs (`utterance_origin=orion`). The verb, the open window and the Pi still decide. A stop is never held back by the turn's request budget. When the Hub was built without the verb the answer is `verb_not_deployed` and nothing is sent.
 
+`POST /api/body/place` (the same file) is for Orion too: forget a place the car remembers, refuse it for good, or delete a refusal (`dig body place`, verb `skills.body.place.v1`). It takes the same callers and the same two kinds of turn. A turn that came from the car is refused. The first step changes nothing and gives a code; the second, with the code, has no undo. A lost answer to the second step reads `outcome_unknown`, to the first `no_answer`. Tests: `tests/test_body_place_route.py`.
+
 `/api/orion/pursuits` and `/api/pursuits` (`scripts/pursuit_routes.py`, spec `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`) are the two sides of Orion's pursuits. The first is `dig pursue`: it answers only Orion's turn sandbox, and only for a turn that is running now (Orion's own long turns included). Opening, choosing what is next and picking up go through cortex as `skills.pursuit.v1`; steps and reads go to orion-durable-runs. The second is Juniper's page: `GET /api/pursuits`, `GET /api/pursuits/{id}`, and `POST /api/pursuits/{id}/stop` with a reason, which is the same verb. It refuses callers on a Docker network. An answer is `stored` or `refused` with a reason; 503 means nobody knows. Tests: `tests/test_pursuit_routes.py`.
 
 Limits that keep the panel safe to leave open: the two proxied reads have one 4 s deadline each and a size cap (4 MB for a frame, 64 KB for `/nav`), and a frame is only ever served as a picture. The page keeps at most one overview read and one history read out at a time and gives each up after 8 s, so slow reads cannot use up the browser's connections and hold back STOP. A start is refused with `last_roam_end_unreadable` (409) when the Hub heard no roam end live and could not read the stored ones, also when the table does not exist yet; the page then asks her first, as it does after Orion stopped a roam.
 
-Env: `HUB_BODY_RETINA_URL` (default `http://100.124.50.72:8733`) is where the car camera answers on the Pi.
+Env: `HUB_BODY_RETINA_URL` (default `http://100.124.50.72:8733`) is where the car camera answers on the Pi. `HUB_BODY_ROAM_URL` (default `http://127.0.0.1:8134`) is the car's planner; without an answer the map minutes read "not known".
 
-Tests: `tests/test_embodiment_panel_routes.py`, `static/js/embodiment-panel.test.js`.
+Tests: `tests/test_embodiment_panel_routes.py`, `tests/test_body_map_routes.py`, `static/js/embodiment-panel.test.js`, `static/js/embodiment-map.test.js`.

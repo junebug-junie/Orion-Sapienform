@@ -1,14 +1,12 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 790,
+  "metric_count": 792,
   "_last_change": {
-    "change_count": 4,
-    "high_severity_count": 2,
+    "change_count": 2,
+    "high_severity_count": 0,
     "changes": [
-      "high   removed metric://bus_channel/orion-thought/orion:thought:artifact",
-      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:exec:request:chat (all_producers: ['orion-cortex-orch'] -> ['orion-cortex-orch', 'orion-hub'])",
-      "medium added metric://bus_channel/orion-hub/orion:thin_turn:kept",
-      "medium added metric://bus_channel/orion-hub/orion:thought:artifact"
+      "medium added metric://bus_channel/orion-body-roam/orion:body_place:reply",
+      "medium added metric://bus_channel/orion-cortex-exec/orion:body_place:request"
     ]
   },
   "definitions": {
@@ -544,6 +542,18 @@
       "notes": "kind=telemetry stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-body-roam/orion:body_place:reply": {
+      "schema_id": "BodyPlaceReplyV1",
+      "all_producers": [
+        "orion-body-roam"
+      ],
+      "declared_consumers": [
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-body-roam/orion:body_roam:decision": {
       "schema_id": "BodyRoamDecisionV1",
       "all_producers": [
@@ -799,6 +809,17 @@
       "declared_consumers": [
         "*",
         "orion-cortex-exec"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-cortex-exec/orion:body_place:request": {
+      "schema_id": "BodyPlaceRequestV1",
+      "all_producers": [
+        "orion-cortex-exec"
+      ],
+      "declared_consumers": [
+        "orion-body-roam"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

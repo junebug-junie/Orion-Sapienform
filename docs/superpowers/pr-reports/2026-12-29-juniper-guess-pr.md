@@ -27,10 +27,10 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - A later curiosity run sees the guess, the answer and the tap, and may write one line on what Orion took from it.
 - A new page, "Questions between us", lists every answered question. She can correct Orion there, or have an exchange forgotten.
 - A tap does not count when Orion's guess was already copied into something she could read. The page says which model the counted pairs come from.
-- After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. The first yes to this came before it was known that the marks can be used to work words out, so the question stands on issue #6050. **This pull request cannot be marked ready while that issue is open.** A switch turns the marks off, and then nothing Orion sends waits for them.
+- After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. Juniper said yes to this on 2026-12-29 (issue #6050), knowing that the marks can be guessed at slowly and that a blocked post is a small clue. Her first yes came before that was known, so she was asked again, and Orion's approval depended on her answer. A switch turns the marks off, and then nothing Orion sends waits for them.
 - Only Hub can check a text against those marks. It answers held or not held and never where, counts every check, and has a daily limit that ordinary writes do not come near. Orion's own database login can no longer ask.
-- A question she took back is not asked again. That needs marks of the question too: one more thing kept after "Forget this".
-- A pull request that says it waits on Juniper's answer cannot be marked ready while her issue is open.
+- A question she took back is not asked again. That needs marks of the question too: one more thing kept after "Forget this". Juniper said yes to that too (issue #6050).
+- From now on, a pull request that says it waits on an issue of Juniper's cannot be marked ready while that issue is open.
 - When the privacy check cannot run, the held write now says why, and names the file to apply when a view is missing.
 - What Orion writes on GitHub is now checked against her card answers and corrections. It was not before.
 
@@ -173,9 +173,10 @@ Ready-to-pull, read-grant and GitHub draft-gate tests: 239 passed
 Page in Firefox and WebKit (Playwright container): 12 passed
 orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
 Both SQL files applied twice on a throwaway Postgres; orion_readonly may read the two views and none of the four marks tables
-After the web route moved to its own file (the CI job contracts-and-lifecycle has no fastapi and failed on it), origin/main merged:
-  Hub, full suite: 2 failed (the same two as on origin/main), 7955 passed, 535 skipped
-  orion/curiosity memory privacy fcc dig sky_trail and the role and registry tests: 6821 passed; orion-static-gates: 69 of 69
+After the web route moved to its own file (the CI job contracts-and-lifecycle has no fastapi and failed on it), origin/main merged at 7f31dcc01d:
+  Hub, full suite: 2 failed (the same two as on origin/main), 8017 passed, 535 skipped
+  orion/curiosity memory privacy fcc dig sky_trail session_threads temporal_self harness, and the role, registry and sandbox tests: 8870 passed
+  Ready-to-pull and GitHub draft-gate tests: 219 passed; orion-static-gates: 70 of 70 (the new sandbox gate run by hand)
   that CI job's test steps in an environment without fastapi: all pass
 ```
 
@@ -330,7 +331,7 @@ Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hu
 
 - Severity: Medium
 - Concern: the marks cannot be read, but a held write is a yes, so someone inside who knows part of a forgotten sentence could still work out the rest by trying. That is any container on the machine's Docker networks through Hub, and Hub's login, a database admin and anyone with a full backup directly.
-- Mitigation: through Hub it is limited and counted. An invented 21-word sentence takes about three days with good guesses and shows as days at the limit, where an ordinary day has a few dozen checks and none held. The plainest short answer takes one to three days. The page tells her before she presses. **Juniper's answer on issue #6050 comes before this can be marked ready.**
+- Mitigation: through Hub it is limited and counted. An invented 21-word sentence takes about three days with good guesses and shows as days at the limit, where an ordinary day has a few dozen checks and none held. The plainest short answer takes one to three days. The page tells her before she presses. Juniper said yes knowing this (issue #6050, 2026-12-29).
 
 - Severity: Medium
 - Concern: once something was taken back, every GitHub write and push of Orion's waits for Hub. Hub down, slow or past the daily limit holds the write.
@@ -352,9 +353,10 @@ Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hu
 - Concern: Orion may write few guesses, or guesses in the wrong form, which are dropped.
 - Mitigation: the log line `juniper_guess_dropped` counts them. The card goes out either way.
 
-## Waits on
+## Juniper's answers
 
-Waits on Juniper: issue #6050
+Issue #6050, 2026-12-29: yes to the marks checked only by Hub, and yes to the mark of the question. Orion's approval depended on it.
+Not part of that answer: applying the SQL to the live database, the merge and the deploy.
 
 ## PR link
 

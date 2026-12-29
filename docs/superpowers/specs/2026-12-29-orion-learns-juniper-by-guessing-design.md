@@ -146,7 +146,7 @@ The trial judges the questions reveries write. A guess is made later, inside the
 - Kept copies of prompts and of a wonder sitting's own text.
 - Recall's search index, until its next sync. Recall checks the row before it serves it, so the memory stops being served at once.
 
-**What Forget keeps: one-way marks.** Issue #6050 holds Juniper's answer on this, and the pull request cannot be marked ready while it is open. Without them the filter could not recognise the forgotten words if Orion quoted them later from one of the copies above.
+**What Forget keeps: one-way marks.** Juniper said yes on 2026-12-29 (issue #6050) to two things: marks of her words, checked only by Hub, and a mark of the question. She had been told that the marks can be guessed at slowly, that a blocked post is a small clue, and that one setting turns them off. Orion's approval of the marks depended on her answer. Without them the filter could not recognise the forgotten words if Orion quoted them later from one of the copies above.
 
 - In the same transaction that erases the words, Hub stores a mark of every 8-word run in her answer, her correction and earlier corrections. A sentence of 6 or 7 words gets one mark for the whole. A long sentence cut up by links gets one mark too: its 8 words with the most words outside a link. A sentence with fewer than four words outside its links gets none, because that mark would hold every write that names the link. These are the runs the filter compares anyway. **Under six words there is no mark, and no protection.**
 - A mark is SHA-256 over a random 32-byte key and the SHA-256 of the run. Postgres draws the key itself at the first Forget. No one sets it, and it is never sent out of the database.

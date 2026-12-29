@@ -45,7 +45,7 @@ The wording is about you, so it needs your eye. Does the question leave room for
 - Another anatomy question gets neutral wording, and is not shown the body answer.
 - Answers still go to `self:body`.
 - `scripts/report_dig_kit_usage.py` now says, per question, how many sittings looked things up and with which commands.
-- New read-only command `dig body-answers`. It counts the sittings that asked the question and says when the first five answers are here. `dig body-answers <run id>` shows one answer, what it cites, and the dig commands that sitting ran. It gives no verdict.
+- New read-only command `dig body-answers`, also a ready question in Hub's "Ask Orion" list. It counts the sittings that asked the question and says when the first five answers are here. `dig body-answers <run id>` shows one answer, what it cites, and the dig commands that sitting ran. It gives no verdict.
 
 ## Outcome moved
 

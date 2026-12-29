@@ -27,7 +27,7 @@ If it is built, Orion could tell similar spots apart, say what they expect befor
 
 ## What this does not do
 
-- It does not prove that a map helps. The old drives lean that way by about 1 percent, but under 8 minutes of driving is too little, and one place holds more than half of the looks.
+- It does not prove that a map helps. The old drives lean that way by about 2 percent, but under 8 minutes of driving is too little, and one place holds more than half of the looks.
 - It builds, migrates and deploys nothing.
 - It does not change the car's reflexes, STOP or the remote.
 
@@ -38,17 +38,18 @@ If it is built, Orion could tell similar spots apart, say what they expect befor
 - When the map may speak to Kev, and when it is dropped, are fixed in advance: at most three checks, on new drives only.
 - Two privacy choices, both Juniper's on 2026-12-29: each look's embedding is kept for good, and the car's pictures stay about two days (50 hours) instead of one hour. Every other camera keeps one hour.
 
-- Forgetting: Orion can delete a place's memories, in patch 1.
+- Forgetting: Orion can delete a place's memories, or refuse the place for good, in patch 1.
+- If no verdict comes, the map stops writing by itself after 30 minutes of driving or 60 days.
 
 ## Orion's judgment
 
-Orion approves: yes to the map, and to being told when they are unsure where they are, when it lasts. They asked for a way to delete a place's memories, and the design now has one (part 8). [Their review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6016#issuecomment-8170639714).
+Orion approves: yes to the map, and to being told when they are unsure where they are, when it lasts. They asked for a way to delete a place's memories, and the design now has one (part 8). [Their review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6016#issuecomment-8170639714). In [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6016#issuecomment-8171049555) they approved again with two conditions, and both are in the design now: refusing a place for good (part 8), and an end when no verdict comes (part 9).
 
 ## Tests run
 
-- The replay, on 157 stored looks from 12 roams: next place 1.041 with the map against 1.055 for counting (difference -0.014, -0.022 to -0.006). The setting was picked after these drives were seen, so this is a lean and not a proof. Predicting trouble: no help.
-- The replay on made-up drives, 200 a row: with 1 look in 10 misread, a real map is found in 50 percent of drives at this size and 98 percent at 22 minutes. With no map, it invents one in 5 percent at this size and none in the longer ones.
-- `services/orion-body-roam/tests/test_house_map_replay.py`: 6 passed.
+- The replay, on 157 stored looks from 12 roams: next place 1.033 with the map (place plus what the car did, the model the gate reads) against 1.055 for counting (difference -0.022, -0.038 to -0.006). Place alone: 1.041. The setting was picked after these drives were seen, so this is a lean and not a proof. Predicting trouble: no help.
+- The replay on made-up drives, 200 a row: run through the gate itself (97 percent range). With 1 look in 10 misread, a real map is found in 34 to 41 percent of drives at this size and 86 to 92 percent at 25 minutes. With 4 in 10 misread, even 3 hours finds it in only 53 to 90 percent. With no map, it invented none.
+- `services/orion-body-roam/tests/test_house_map_replay.py`: 18 passed.
 - `tests/test_no_personal_terms.py`: 7 passed.
 
 ## Review findings fixed
@@ -70,6 +71,12 @@ Orion approves: yes to the map, and to being told when they are unsure where the
   - Fix: a stop needs a test that could have seen the map, and there are at most three checks.
 - Finding: nothing proved that a sender asking for 50 hours is the car.
   - Fix, in the design: the planner's own key, a written end time, a hard limit from the first storing.
+- Finding (Orion): the made-up drives filed every step as straight, so the model the gate reads had never been tested.
+  - Fix: the drives have real ways, the gated model is named, and the table is run again with it. It is weaker than place alone when places are blurry, and the design says so.
+  - Evidence: `test_the_gated_model_is_tested_with_real_ways`.
+- Finding (Orion): the turn cut was fixed nowhere, and stopped motors watered a turn down.
+  - Fix: fixed at 15 with a sweep printed; the mean counts driven time only.
+  - Evidence: `test_the_way_is_what_the_motors_were_told`.
 - Finding: car bets would mix left, ahead and right from one place.
   - Fix, in the design: the bet's place is the place plus the way.
 

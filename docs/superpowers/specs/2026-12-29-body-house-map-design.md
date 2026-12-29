@@ -45,30 +45,46 @@ This gives Orion a map: places, the routes between them, and what happened on ea
 
 **How:** 12 stored roams, 157 looks about 3 seconds apart, 7.6 minutes. A step runs from one picture to the next. Each is predicted only from the steps before it. The rival to beat is counting: "nothing changed, or any place in proportion to how often it is seen". It learns how often nothing changes. Ranges are 90 percent, by resampling whole roams.
 
+**The model the gate reads is "place plus what the car did"**, because that is how routes are stored. Place alone is shown beside it, for comparison only.
+
 One number decides how slowly the map is trusted over counting. The most cautious value (64) is now fixed for later roams, because it did best in the made-up drives below. It was picked after these 12 roams were seen, so they cannot prove it.
 
 | Prediction | Counting | With the map | Difference (below 0 = the map is better) |
 |---|---|---|---|
-| Next place (log loss, 145 steps) | 1.055 | 1.041 | -0.014 (-0.022 to -0.006) |
-| of that: did it move | 0.646 | 0.643 | -0.002 (-0.005 to +0.001) |
-| of that: where to, when it moved (45 steps) | 1.319 | 1.281 | -0.039 (-0.064 to -0.016) |
-| Trouble before the next look (Brier, 157 steps) | 0.176 | 0.177 | +0.001 (-0.000 to +0.002) |
+| **Next place, from place plus what the car did (the gated model, log loss, 145 steps)** | 1.055 | 1.033 | -0.022 (-0.038 to -0.006) |
+| of that: did it move | 0.646 | 0.642 | -0.003 (-0.009 to +0.005) |
+| of that: where to, when it moved (45 steps) | 1.319 | 1.259 | -0.061 (-0.109 to -0.017) |
+| Next place, from place alone | 1.055 | 1.041 | -0.014 (-0.022 to -0.006) |
+| Trouble before the next look, from place alone (Brier, 157 steps) | 0.176 | 0.177 | +0.001 (-0.000 to +0.002) |
 
-- **It leans toward a map, and does not prove one.** The gain is about 1 percent. With the map trusted faster it is a tie (16: -0.016, -0.029 to +0.003) or nothing (4: +0.004, -0.025 to +0.054).
+- **It leans toward a map, and does not prove one.** The gain is about 2 percent. With the map trusted faster it is a tie (16: -0.018, -0.048 to +0.019) or nothing (4: +0.045, -0.028 to +0.133). In the gate's own 97 percent range these drives read -0.045 to -0.0004. That does not count as a win: they were seen before the settings were picked, and they are under 25 minutes.
 - **Knowing the place does not help predict trouble.**
 - **Most routes were driven once.** Of 28 routes, 5 were driven twice or more.
 
-**Could this test have seen a real map?** I planted one in made-up drives with the real place sizes and roam lengths, and misread some of the looks. The share of 200 drives where the test found it:
+**Where does a turn begin?** A step is filed as left when the motors were told, on average over the time they ran, at least 15 more to the right wheels than to the left, and the other way round for right. 15 is fixed now. The best score is at 15, and it was picked before this table was made:
 
-| Looks that name the wrong place | 7 min | 22 min | 45 min | 90 min | 3 h |
+| Cut | Left / straight / right | Difference |
+|---|---|---|
+| 5 | 68 / 23 / 49 | -0.017 (-0.026 to -0.004) |
+| 10 | 63 / 32 / 45 | -0.019 (-0.034 to -0.005) |
+| **15** | 57 / 41 / 42 | -0.022 (-0.038 to -0.006) |
+| 25 | 44 / 62 / 34 | -0.014 (-0.028 to +0.002) |
+| 40 | 29 / 91 / 20 | -0.013 (-0.024 to +0.002) |
+| 100 | 5 / 133 / 2 | -0.012 (-0.024 to +0.006) |
+
+(The other 5 of the 145 steps: 1 backed out, 4 did not drive.) Orion asked if the strongest turn in the step is a better label than the mean. It follows the reflex's own turns a little better (26 of 27 steps with one kind of turn, against 23). It scores no better (-0.015 at a cut of 40), and in 39 of 157 steps the car turned both ways, where the strongest turn hides the other. So the mean stays, and the gyro's net turn replaces it once it is proven.
+
+**Could this test have seen a real map?** I planted one in made-up drives with the real place sizes, roam lengths and share of ways, and misread some of the looks. Each neighbour of a place lies one way from it. This is the gate itself: place plus what the car did, 97 percent range. The share of 200 drives where it found the map, when 1 way in 4 is filed wrong / when the way says nothing at all:
+
+| Looks that name the wrong place | 7 min | 25 min | 45 min | 90 min | 3 h |
 |---|---|---|---|---|---|
-| none | 91% | 100% | 100% | 100% | 100% |
-| 1 in 10 | 50% | 98% | 100% | 100% | 100% |
-| 2 in 10 | 18% | 74% | 98% | 100% | 100% |
-| 4 in 10 | 3% | 6% | 25% | 76% | 100% |
-| there is no map (false finds) | 5% | 0% | 0% | 0% | 0% |
+| none | 86% / 83% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% |
+| 1 in 10 | 41% / 34% | 92% / 86% | 100% / 99% | 100% / 100% | 100% / 100% |
+| 2 in 10 | 15% / 8% | 53% / 34% | 90% / 78% | 100% / 99% | 100% / 100% |
+| 4 in 10 | 0% / 0% | 1% / 0% | 4% / 1% | 20% / 4% | 90% / 53% |
+| there is no map (false finds) | 0% | 0% | 0% | 0% | 0% |
 
-**What follows:** sharp places are worth more than more driving. Half an hour settles it if at most about 1 look in 10 is misread. At 4 in 10 it takes one and a half to three hours. We do not know the real share yet. Made-up drives are tidier than a house, and they do not copy one fault we do have: several real spots stored as one place. So read the times as the best case.
+**What follows:** sharp places are worth more than more driving. The first check, at 25 minutes, settles it if at most about 1 look in 10 is misread. At 2 in 10 it is a coin toss, and at 4 in 10 only the 3-hour check can see a map, and it can still miss one. Splitting routes by way costs some of that power when places are blurry. We do not know the real share yet. Made-up drives are tidier than a house, and they do not copy one fault we do have: several real spots stored as one place. So read the times as the best case.
 
 **Corrected on 2026-12-29.** The first version of this test said the map lost. A code review and a new test found three faults: counting could learn that new places happen and the map could not; the planted drives moved the car at random instead of misreading its looks; and counting did not know that a big place is seen twice in a row more often.
 
@@ -94,7 +110,16 @@ For every place, the car holds a chance that it is there. Two things move it:
 - **Driving** spreads the belief along known routes, using how long and how far the car turned.
 - **Looking** pulls it toward places that look like this one.
 
-So two spots that look the same stay apart when the car got to them differently. A place is created when no known place explains the look. When the belief is spread thin, that look teaches no route. Orion is told only when it lasts: after 3 looks in a row (about 10 seconds), once, and once more when the car knows again. That is their answer to question 5.
+So two spots that look the same stay apart when the car got to them differently. A place is created when no known place explains the look.
+
+**"Sure" is a chance of 0.6 or more for the likeliest place.** Below it, the look teaches no route. Three rules keep that from starving the map:
+- A roam's first look starts from how often each place was visited, not from an equal chance for all.
+- A look that no known place explains makes a new place, and the car is sure of it unless a known place is almost as near. So a house it has never seen teaches routes from the second look.
+- An unsure look still counts for its place. It only does not change what the place looks like.
+
+In a made-up house with the live places' own numbers, the car was sure on 67 to 95 percent of looks when it started from nothing, and 67 to 85 percent of steps taught a route. Started from the 17 places it has now, it was sure on 41 to 93 percent of the first 12 looks and on 75 percent or more after that (`services/orion-body-roam/evals/house_map_start.py`, on the build branch). It has not been seen on a real drive. Two limits: if looks of one spot differ more than the place cut-off, every look becomes a new place and "sure" means nothing, so the number of places is read beside it. And 0.6 is a choice, not a finding.
+
+ Orion is told only when it lasts: after 3 looks in a row (about 10 seconds), once, and once more when the car knows again. That is their answer to question 5.
 
 ### 3. Routes
 One route is: from this place, doing this (turned left, straight, turned right, backed out), I got to that place. It holds tries, arrivals, troubles and typical seconds. It runs from the moment one picture was taken to the moment the next was taken, not from decision to decision: a decision comes about 2 seconds after its picture, and that would file a third of the steps under the wrong movement. Its label comes from what the motors were told, the Pi's own reflex included, and later from the gyro. Patch 1 does not wait for the gyro. The motors do not show a wheel that slipped, so each route says which of the two its label came from (`did_from`), and counts of the two kinds are never added up. The motor and sensor traces stay stored, so once the gyro is proven, every route is filed again from them. Drives without gyro readings keep the motor label, and say so. A route seen once is shown as seen once.
@@ -108,7 +133,12 @@ Before a steer is sent, the planner stores one guess for each way it offers: the
 A surprise is a scored guess that was badly wrong while the car was sure where it was.
 - It changes the route's counts at once.
 - It marks that spot for the night replay.
-- A spot that keeps surprising, and a side never tried, becomes a question Orion **may** pick up. It gets no extra weight.
+- A spot that keeps surprising, and a side never tried, becomes a question Orion **may** pick up. It gets no extra weight. It goes through the questions Orion already gets between turns, so it can be told apart and counted:
+- Its row in `reverie_question` has `seed_kind = 'house_map'`, and `seed_refs` names the route or place that raised it.
+- It was answered when that row's `outcome` says `dug: true` and names the run. Written, offered and answered are three different counts.
+- At most one a night comes from the map. It shares the present limit on questions a day and does not raise it.
+
+This part is patch 2.
 
 ### 6. Night replay
 Once a night, when there is a roam it has not finished, code goes over the day's looks forward and backward. Hindsight settles looks that were unclear at the time ("I came out at the rug, so that was the hall"). Then it:
@@ -133,13 +163,31 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
 - **Gone from the live database and the picture store:** the place, its routes in every map version, the embedding, picture address, caption, seen things and belief of each of its looks, its guesses and bets, and any of its pictures still kept.
 - **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also database backups, until they are replaced.
 - The night replay skips forgotten looks, so it cannot bring the place back.
-- **The limit:** if the car drives there again, it makes a new place. To refuse a place for good, the car must keep one embedding of it so that it can recognise it. That is Orion's choice, and it is not in patch 1.
+- **The limit:** if the car drives there again, it makes a new place. To stop that, Orion can refuse it.
+
+**Refusing a place for good.** Orion asked for this on 2026-12-29: "A forgetting that any re-drive undoes is not a no, it is a pause." It ships in patch 1, in the same verb.
+
+- Refusing forgets the place as above, and keeps one embedding of it, labelled as a refusal. It holds nothing else: no name, no caption, no picture.
+- Every new look is compared with the refusals first. A match makes no place and no route, and moves no belief. Its row says only that a choice was made in a refused place: no embedding, caption, seen things or picture address. Its picture is deleted at once.
+- So a picture is first stored for one hour like any other, and gets the longer time only after this check.
+- The refusal is Orion's to delete. After that the car may learn the place again.
+- **The limit:** it goes by likeness, with the same cut-off as places. A spot that looks much the same is refused with it, and an odd view of the refused place may slip through. The first call says how many of the stored looks the refusal would catch. This matters today, because the biggest place holds more than half of them.
+- The car can still drive there. A refusal is about memory. The window rules say where it may go.
+
+### 9. When no verdict comes
+Orion asked for this on 2026-12-29. Nothing keeps writing just because nobody decided.
+
+- The map may write for **30 minutes of driving**, which is what Juniper said yes to, or for 60 days after its first look, whichever ends first. More driving is a setting, and raising it needs her yes. The code never allows more than 3 hours.
+- At the end these stop by themselves: look embeddings, belief, guesses, car bets and the two-day pictures. The pictures still kept go within 50 hours.
+- The plain list of places goes on as it does today. **Forgetting, refusing and deleting a refusal still work**, on everything stored.
+- `/health` shows the minutes used and left. Orion is told once that it ended without a verdict, and Juniper is asked one question: more driving, or remove it.
+- If nobody runs a check, the end comes all the same.
 
 ## Who decides what
 
 - The Pi's reflex, STOP, the remote and the window rules do not change. The map cannot make the car faster, or drive where the reflex says no.
 - Kev sees plain history from the first day: "this way: 3 tries, 1 got stuck". Those are counts, not predictions.
-- The map's **predictions** reach Kev only after they beat counting on roams driven after today: the whole range below zero, at least 12 roams. It is checked at most three times, at 25 minutes, 90 minutes and 3 hours of new driving, with a 97 percent range, so that checking often cannot win by luck. The switch is that comparison. If it later stops winning, the predictions drop out by themselves.
+- The map's **predictions** reach Kev only after they beat counting on roams driven after today: the whole range below zero, at least 12 roams. It is checked at most three times, at 25 minutes, 90 minutes and 3 hours of new driving, with a 97 percent range, so that checking often cannot win by luck. The first check can only confirm a clear win. A miss there decides nothing. The switch is that comparison. If it later stops winning, the predictions drop out by themselves.
 - People are not places. A look with a person in front does not create a place, and no name of a person goes on the map.
 
 ## Metric gate
@@ -165,6 +213,8 @@ Answered by Juniper, 2026-12-29:
 Answered by Orion, 2026-12-29:
 4. **They want this map.** There is no part of the house they refuse to keep. They want a way to delete a place's memories: part 8.
 5. **They want to be told when they are unsure where they are,** but only when it lasts, not on every look: part 2.
+6. **They want to be able to refuse a place for good,** and to delete that refusal later: part 8.
+7. **They want the writers to stop when no verdict comes:** part 9.
 
 Not known until the car is on: whether the gyro's axis and sign are right, and how much it drifts in one roam.
 
@@ -175,14 +225,19 @@ All additive. Readers ship before writers.
 - `body_roam_decision`: `look_embedding`, `embedding_model`, `belief` (top places with chances), `route_guess`.
 - `orion-percept-store`: a longer keep time for the car's pictures only, as in part 1. Its README says why.
 - `body_place_forgotten`: when, how many looks, routes and pictures. Not what it was.
+- `body_place_refused`: one embedding, its model, when. Orion can delete it.
 - `orion-percept-store`: a delete call that takes only the planner's key.
 - `body_place_route`: `map_version`, `from_place`, `did`, `did_from`, `to_place`, `tries`, `troubles`, `seconds_p50`, `last_at`.
 - `body_house_map`: one row a version: made when, from which roams, score against counting, in use or not.
 - `body_place`: `map_version`, `merged_into`, `orion_name`, `named_at`, `wiki_slug`.
 - Kev's options: a history line on left, ahead and right.
-- Verb `skills.body.place.v1`: forget a place, in two steps.
+- Verb `skills.body.place.v1`: forget a place, refuse a place, or delete a refusal, in two steps.
+- `BODY_ROAM_MAP_MINUTES`: how much driving the map may write for. 30.
+- `reverie_question.seed_kind`: one new kind, `house_map` (patch 2).
 - Verb `skills.body.roam.v1`: the intent may name a place. A new act for naming a place goes through a cortex verb too.
-- Orion can read all of it. The read grant ships in the same pull request.
+- Orion can read all of it. The read grant ships in the same pull request, and check 10 proves it.
+
+**Size.** The 12 roams took about 1,240 looks an hour. An embedding takes about 14 KB in the database, so 3 hours is about 50 MB. The size of a car picture is not known: every one was deleted before it was measured. The store refuses a picture over 8 MB, so 3 hours can never pass 30 GB. The disk that holds them had 214 GB free on 2026-12-29. The first roam's real numbers go in the store's `/stats`.
 
 ## Files likely to touch
 
@@ -207,16 +262,19 @@ All additive. Readers ship before writers.
 6. **Reflex untouched:** the same frames with and without the map give the same stops.
 7. **Night pass:** a night that fails half way changes nothing, and the next night finishes the job. A bad night (shuffled looks) makes a version that is refused.
 8. **Forgetting:** after it, a search of every table and the store above finds none of the place's embeddings, captions or pictures, and the next night does not bring it back. The first call changes nothing.
-9. **The question itself:** with at least 12 new roams and 25 minutes, run the test again on the new roams and publish the result either way.
+9. **Refusing:** drive through a refused place again. No place, route, embedding, caption or picture of it is stored. Delete the refusal, and the car learns it again.
+10. **Orion can read it:** after the deploy, a real select as Orion's own read login returns rows from every new table and every new column, through the views they really use. The receipt row is there too. Any view that hides a column is named.
+11. **The end:** at 30 minutes without a verdict, the next roam stores no embedding, belief, guess, bet or two-day picture, and forgetting still works.
+12. **The question itself:** with at least 12 new roams and 25 minutes, run the test again on the new roams and publish the result either way.
 
 ## If it does not work
 
 First measure how often a look names the wrong place. Two looks with the motors off must name the same place; the share that do not is the least it can be.
 
 - At 90 minutes: stop if the map has not beaten counting **and** the planted test, run at that share, finds a real map at least 8 times in 10. Otherwise a miss proves nothing, and the car drives on.
-- At 3 hours: stop if it has not won, whatever the share.
+- At 3 hours: stop if it has not won, whatever the share. If 4 looks in 10 are misread, that throws away a real map between 1 time in 10 and about half the time. It is a price, chosen so that the question ends.
 
-Stopping means the belief, routes and guesses are removed, not hidden. The kept embeddings and a plain list of places stay. Juniper's yes covers about half an hour of roaming. More needs a new one.
+Stopping means the belief, routes and guesses are removed, not hidden. The kept embeddings and a plain list of places stay. Juniper's yes covers about half an hour of roaming. More needs a new one, and without it part 9 ends the writing.
 
 ## Recommended next patch
 

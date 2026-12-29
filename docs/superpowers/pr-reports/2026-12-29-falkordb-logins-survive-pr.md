@@ -45,13 +45,15 @@ No `aclfile` was set. Hub set `orion_curiosity` again before each curiosity run.
 
 ## Architecture touched
 
-orion-falkordb only: compose settings and its two deploy scripts. No client changes.
+orion-falkordb: compose settings and its two deploy scripts. `orion/curiosity/acl.py`: Hub's rule for `orion_curiosity` now replaces the password instead of adding one.
 
 ## Files changed
 
 - `services/orion-falkordb/docker-compose.yml`: the login file, and making it when absent
 - `services/orion-falkordb/scripts/pre_rebuild.sh`, `post_rebuild.sh`: save, then check
 - `services/orion-falkordb/tests/`: tests for all of it
+- `orion/curiosity/acl.py`, `tests/test_curiosity_acl_and_credentials.py`: an old password stops working
+- Hub comments and READMEs: no longer say that a restart drops the login
 - `services/orion-falkordb/README.md`, `config/falkordb/orion_explorer.acl.md`, `scripts/check_orion_explorer_graph_live.py`: what is true now
 
 ## Schema / bus / API changes
@@ -67,6 +69,12 @@ No env keys. The compose file sets `REDIS_ARGS` and an `entrypoint` that ends in
 ```text
 python -m pytest services/orion-falkordb/tests -q
 50 passed
+
+python -m pytest tests/test_curiosity_acl_and_credentials.py tests/test_no_plain_falkor_reads.py -q
+26 passed
+
+python -m pytest services/orion-hub/tests/test_curiosity_investigation.py orion/evals/model_replay/tests/test_no_write.py -q
+202 passed
 ```
 
 ## Evals run
@@ -91,7 +99,16 @@ login file deleted, restart                 starts, with FalkorDB's default
 
 ## Review findings fixed
 
-Review is running.
+- Finding (medium): an old `orion_curiosity` password would keep working for good after a change, because Hub's rule adds a password and the saved file keeps them all.
+  - Fix: `resetpass` in `orion/curiosity/acl.py`.
+  - Evidence: on a real FalkorDB, after a change and a restart the old password is refused and the new one works. `test_a_changed_password_replaces_the_old_one`.
+- Finding (low): FalkorDB does not start with a cut-off login file, and an interrupted save could leave one.
+  - Fix: the size is checked before the file is put in place. The README says how to recover from a damaged file.
+  - Evidence: a cut-off input is refused and the old file stays, on the real image.
+- Finding (low): `ACL SAVE` makes the file readable by every user of the host.
+  - Fix: the documented command sets it back to root only.
+- Finding (low): six places still said that logins die at a restart.
+  - Fix: five corrected. `orion/sentience_striving_program/README.md` is a dated record and stays.
 
 ## Restart required
 
@@ -100,14 +117,14 @@ A merge and `git pull` do it all. The pull restarts FalkorDB once. Loading the g
 ## Risks / concerns
 
 - Severity: low
-  - Concern: `users.acl` holds password hashes, and the nightly copy of the data folder may include it.
-  - Mitigation: only root can read the file. The explorers' password is long and random.
+  - Concern: `users.acl` holds password hashes.
+  - Mitigation: `pre_rebuild.sh` and the documented command leave it readable by root only. The nightly FalkorDB backup copies `dump.rdb`, not this file. The explorers' password is long and random.
 - Severity: low
   - Concern: a login changed by hand is lost at a crash unless `ACL SAVE` is run.
   - Mitigation: written in the README and the login's page. A deploy saves it anyway.
 
 ## PR link
 
-To follow.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6022
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

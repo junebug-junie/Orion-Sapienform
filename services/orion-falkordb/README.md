@@ -177,8 +177,14 @@ Going back does not touch the logins: they are in `users.acl`, not in the copy.
 FalkorDB reads its logins at start from `users.acl` in the data folder: password hashes only, root can read it. So
 `orion_explorer` and `orion_curiosity` survive a restart, a crash and a new container (issue #5267). `pre_rebuild.sh`
 writes the running logins into it before a deploy restarts FalkorDB, and `post_rebuild.sh` fails with `LOGIN LOST` when
-one is gone afterwards. After changing a login by hand, run `redis-cli ACL SAVE` in the container, or a crash brings the
-old one back. Hub still sets `orion_curiosity` again before each curiosity run, with the same rule.
+one is gone afterwards. After changing a login by hand, save it, or a crash brings the old one back:
+`docker exec orion-athena-falkordb sh -c 'redis-cli ACL SAVE && chmod 600 /var/lib/falkordb/data/users.acl'`.
+Hub still sets `orion_curiosity` again before each curiosity run, so a changed password takes effect there by itself.
+
+If FalkorDB does not start and its log says "Aborting Redis startup because of ACL errors", `users.acl` is damaged. The
+graphs are not. Move that file away and start FalkorDB: it makes a new one with only `default`. Hub sets
+`orion_curiosity` again by itself. Set `orion_explorer` with `config/falkordb/orion_explorer.acl.md`. The nightly backup
+does not hold `users.acl`.
 
 The `default` login still has no password and every right: issue #5268.
 

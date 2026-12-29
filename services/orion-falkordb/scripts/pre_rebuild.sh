@@ -82,8 +82,9 @@ fi
 if [ "$RUNNING" = "true" ]; then
     LOGINS="$(cli ACL LIST)" || fail "cannot read the logins"
     grep -q '^user default ' <<<"$LOGINS" || fail "cannot read the logins"
-    docker exec -i "$CONTAINER" sh -c 'umask 077; cd /var/lib/falkordb/data && cat >users.acl.new && mv users.acl.new users.acl' <<<"$LOGINS" ||
-        fail "cannot save the logins"
+    # The size is checked first: FalkorDB does not start with a cut-off file.
+    docker exec -i "$CONTAINER" sh -c 'umask 077; cd /var/lib/falkordb/data && cat >users.acl.new && [ "$(wc -c <users.acl.new)" -eq "$1" ] && mv users.acl.new users.acl' \
+        sh "$(wc -c <<<"$LOGINS")" <<<"$LOGINS" || fail "cannot save the logins"
     awk '{ print $2 }' <<<"$LOGINS" >"$BACKUP_DIR/this-restart.logins"
 fi
 # Nothing can say which version last ran here, but the file says which format it is.

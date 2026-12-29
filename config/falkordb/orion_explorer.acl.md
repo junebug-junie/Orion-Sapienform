@@ -25,7 +25,7 @@ printf 'ACL SETUSER orion_explorer reset on #%s ~orion_substrate -@all +graph.ro
 
 3. Start orion-explorer again so it logs in.
 
-4. Keep it for the next restart: `docker exec orion-athena-falkordb redis-cli ACL SAVE`. A deploy of orion-falkordb saves the logins too
+4. Keep it for the next restart: `docker exec orion-athena-falkordb sh -c 'redis-cli ACL SAVE && chmod 600 /var/lib/falkordb/data/users.acl'`. A deploy of orion-falkordb saves the logins too
    (`services/orion-falkordb/scripts/pre_rebuild.sh`), but a crash or a reboot does not.
 
 This needs no restart of FalkorDB. Without the user, every graph look is stored as "unavailable".

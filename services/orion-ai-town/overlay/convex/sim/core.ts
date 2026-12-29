@@ -943,6 +943,54 @@ export function choosePurpose(state: State, participants: string[]): { purpose: 
   return { purpose: 'breeze', state: s };
 }
 
+// ---- goal ranking for shared open quests (LEGALRESULTS-ASK.md, from quest4/quest5) ----
+// The town's picker takes legal[0]; quest4 measured that on the shipped cast 0 of 1192
+// rolls ever reached a trust-moving result, because buy_part - a stock mover, no trust
+// delta, permanently affordable - pins the head no matter what quest the pair is under.
+// These two functions change rank inside the already-affordable list only: when an open
+// quest includes BOTH participants, results whose effects push the state toward that
+// quest's goal conditions come first, keeping their relative insertion order (stable,
+// deterministic). Invariants the ask pins: affordability stays the filter it is in `add`
+// below (1); no shared open quest, or nothing in the list advances the goal, returns the
+// list untouched - identical to the pre-rule core (2); no effect, delta, cost, or world
+// value is altered (3). resolveScene/validateScene select results by id, not position,
+// so only position-consumers (the town's legal[0] picker) see a difference.
+function advancesCondition(s: State, c: Condition, e: Effect): boolean {
+  if (c.kind === 'fact') {
+    // A fact goal is met by setting that fact to the compared value; a boolean has no
+    // "closer".
+    if (e.op !== 'fact_set' || e.target !== c.target) return false;
+    return c.cmp === '==' ? e.value === c.value : c.cmp === '!=' ? e.value !== c.value : false;
+  }
+  let dv: number | undefined;
+  if (c.kind === 'trust' && e.op === 'trust_delta' && e.target === c.target && isNum(e.value)) dv = e.value;
+  else if (c.kind === 'stock' && e.op === 'stock_delta' && e.target === c.target && isNum(e.value)) dv = e.value;
+  else if (c.kind === 'need' && e.op === 'need_delta' && e.target === c.target && isNum(e.value)) dv = e.value;
+  if (dv === undefined || dv === 0) return false;
+  if (c.cmp === '>=' || c.cmp === '>') return dv > 0;
+  if (c.cmp === '<=' || c.cmp === '<') return dv < 0;
+  const cur = readTarget(s, c);
+  if (!isNum(cur) || !isNum(c.value)) return false;
+  // '==' ranks a step toward the compared value, '!=' a step away from it.
+  return c.cmp === '==' ? Math.sign(dv) === Math.sign(c.value - cur) : Math.sign(dv) === Math.sign(cur - c.value);
+}
+
+function rankBySharedQuest(s: State, participants: string[], out: LegalResult[]): LegalResult[] {
+  if (out.length < 2) return out;
+  const quests = keys(s.quests)
+    .map((qid) => s.quests[qid])
+    .filter((q) => q && Array.isArray(q.participants) && Array.isArray(q.goal)
+      && q.status === 'open' && participants.every((p) => q.participants.includes(p)));
+  if (quests.length === 0) return out;
+  const advancing: LegalResult[] = [];
+  const rest: LegalResult[] = [];
+  for (const r of out) {
+    const moves = quests.some((q) => q.goal.some((c) => r.effects.some((e) => advancesCondition(s, c, e))));
+    (moves ? advancing : rest).push(r);
+  }
+  return advancing.length === 0 ? out : advancing.concat(rest);
+}
+
 export function legalResults(s: State, participants: string[], purpose: Purpose): LegalResult[] {
   check(participants.length === 2 && participants[0] !== participants[1], 'scene needs two distinct participants');
   for (const id of participants) check(has(s.characters, id), `unknown participant ${id}`);
@@ -1016,7 +1064,7 @@ export function legalResults(s: State, participants: string[], purpose: Purpose)
       { op: 'trust_delta', target: `${b}|${a}`, value: 0.05 },
     ]);
   }
-  return out;
+  return rankBySharedQuest(s, participants, out);
 }
 
 // After the purpose roll, empty non-breeze legal lists (visitor trade_news/deceive,

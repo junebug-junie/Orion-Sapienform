@@ -30,7 +30,7 @@ from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.harness_finalize import ContextExecPermissionV1, HarnessRunRequestV1
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
-from orion.schemas.wonder import WonderBindingV1
+from orion.schemas.wonder import WONDER_NOT_IDLE, WonderBindingV1
 from orion.wonder.hands import scrub
 from scripts.curiosity_ask_juniper import confirm_wonder_answers, release_wonder_answers, take_wonder_answers
 from scripts.harness_governor_client import HarnessGovernorClient
@@ -445,6 +445,10 @@ async def execute_wonder_sitting_run(
 ) -> str:
     """Run one complete opening OR closing wonder sitting from Hub under the durable run's lease."""
     now = now or datetime.now(timezone.utc)
+    # Asked first: a sitting that waited for the GPU while Juniper began to talk has not started, and costs nothing.
+    if is_idle is not None and not await is_idle():
+        raise RuntimeError(WONDER_NOT_IDLE)
+
     async def publish_choice(payload: Mapping[str, Any]) -> None:
         if bus is None or source_ref is None:
             return

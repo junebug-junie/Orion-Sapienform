@@ -31,6 +31,7 @@ from orion.curiosity.journal import MaterialCounts, build_investigation_journal_
 from orion.curiosity.self_inquiry import SELF_NOW_QUESTION_ID
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.thought import TURN_REFUSED_PREFIX
+from orion.schemas.wonder import WONDER_NOT_IDLE
 from orion.schemas.durable_run import (
     CURIOSITY_NODES,
     CuriosityRunBriefV1,
@@ -59,6 +60,7 @@ class CuriosityRunState(TypedDict, total=False):
     attempt: int
     hold_takebacks: int   # times the pool took the hold back mid-node (never an attempt)
     listener_waits: int   # RPCs published to nobody this run waited out (listener_wait; never an attempt)
+    quiet_waits: int      # wonder: times it waited for Juniper to stop talking (listener_wait; never an attempt)
     # harness_turn
     text: str
     debug: dict[str, Any]
@@ -119,6 +121,13 @@ class HarnessTurnDeclined(HarnessTurnFailed):
     (``admitted_graph.is_deterministic`` reads ``never_retry``)."""
 
     never_retry = True
+
+
+class HarnessTurnWaitsForQuiet(HarnessTurnFailed):
+    """A wonder sitting stopped before its next turn because Juniper is talking or the body is busy. Nothing failed:
+    the run waits and carries on (``admitted_graph.listener_wait`` reads ``waits_for_quiet``)."""
+
+    waits_for_quiet = True
 
 
 @dataclass
@@ -291,6 +300,8 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
         result, meta = await timed_turn(deps.run_turn, request)
         if not result.ok or not result.text.strip():
             declined = not result.ok and str(result.error or "").startswith(TURN_REFUSED_PREFIX)
+            if brief.line == "wonder" and not result.ok and WONDER_NOT_IDLE in str(result.error or ""):
+                raise HarnessTurnWaitsForQuiet(result.error)
             raise (HarnessTurnDeclined if declined else HarnessTurnFailed)(result.error or "empty_generation")
         debug = dict(result.debug)
         if state.get("lease"):

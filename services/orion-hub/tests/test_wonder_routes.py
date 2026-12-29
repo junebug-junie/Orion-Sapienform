@@ -244,6 +244,7 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     loop.wonder_daily_cap = 3
     loop.wonder_min_cooldown_sec = 14400.0
     loop.governor_health_url = "http://127.0.0.1:7156"
+    loop.kickoff_via_cortex = True
     loop._run_lock = asyncio.Lock()
     loop._pool_provider = lambda: _NoTablePool()
 
@@ -253,11 +254,12 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     assert any("wonder_skipped reason=tables_missing" in r.getMessage() for r in caplog.records)
 
     # Also verify stale mid-sitting recovery when Hub restarted without an active sitting token.
-    updated = []
+    updated, waited = [], []
 
     class _StalePool:
         async def fetch(self, sql, *args):
-            if "started_at IS NOT NULL" in sql and "30 minutes" in sql:
+            if "started_at IS NOT NULL" in sql and "make_interval" in sql:
+                waited.append(args[0])
                 return [{"sitting_id": "stale-s1"}]
             return []
 
@@ -274,6 +276,9 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
     res2 = asyncio.run(loop.tick_wonder(now=T0))
     assert res2 == "not_idle"
     assert updated == ["stale-s1"]
+    loop.kickoff_via_cortex = False
+    asyncio.run(loop.tick_wonder(now=T0))
+    assert waited == [390, 30], "a durable run may still resume its sitting for 6 hours; an in-process one cannot"
 
 
 def test_wonder_addresses_resolve_from_where_they_are_used(monkeypatch):
@@ -467,3 +472,22 @@ def test_old_memories_are_drawn_and_not_the_same_oldest_rows():
     source = (Path(__file__).resolve().parents[1] / "scripts/wonder_run.py").read_text()
     assert "occurred_at ASC" not in source and "letter_date ASC" not in source and "BY day ASC" not in source
     assert source.count("ORDER BY random()") == 4
+
+
+def test_a_sitting_that_got_the_gpu_while_juniper_talks_has_not_started():
+    """It touches nothing, so it is not one of the three. The error is the one durable-runs waits on, not a failure."""
+    import asyncio
+
+    import pytest
+    from orion.schemas.wonder import WONDER_NOT_IDLE
+    from scripts import wonder_run
+
+    class _Untouched:
+        def __getattr__(self, name):
+            raise AssertionError(f"pool.{name} was used")
+
+    with pytest.raises(RuntimeError, match=WONDER_NOT_IDLE):
+        asyncio.run(wonder_run.execute_wonder_sitting_run(
+            pool=_Untouched(), bus=None, source_ref=None, cortex_request_channel="", cortex_result_prefix="",
+            durable_runs_url="", hub_url="", run_id="wonder-x", timeout_sec=60.0, gpu_lease=None,
+            is_idle=lambda: asyncio.sleep(0, result=False)))

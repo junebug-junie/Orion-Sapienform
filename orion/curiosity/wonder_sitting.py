@@ -19,6 +19,7 @@ import yaml
 from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
+from orion.schemas.wonder import WONDER_NOT_IDLE
 
 Ask = Callable[[str, str, int, bool], Awaitable[str]]
 ClassifyMove = Callable[[str], Awaitable[str]]
@@ -751,7 +752,7 @@ class WonderSittings:
         if self.is_idle is not None:
             # Section 7: before each turn check Orion is still idle; if not, caller can retry cleanly.
             if not await self.is_idle():
-                raise RuntimeError("wonder_not_idle_between_turns")
+                raise RuntimeError(WONDER_NOT_IDLE)
         # Support 2-arg fakes from older tests as well as 4-arg grounded callers.
         try:
             reply = await self.ask(f"turn{n}", prompt, n, allow_living_it)

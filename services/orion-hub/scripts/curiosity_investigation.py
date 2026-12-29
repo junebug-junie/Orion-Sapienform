@@ -611,6 +611,7 @@ SELF_NOW_VERB = "self_now_turn"
 SELF_NOW_MAX_TOKENS = 2000
 SELF_NOW_ASK_TIMEOUT_SEC = 580.0
 SELF_NOW_MIN_ASK_SEC = 30.0
+WONDER_ORPHAN_DURABLE_MIN, WONDER_ORPHAN_IN_PROCESS_MIN = 390, 30  # when an open sitting nobody runs is called failed
 WONDER_JUNIPER_QUIET_SEC = 300.0  # no wonder turn starts within 5 minutes of a message from Juniper
 SELF_NOW_LANDED_POLLS = 40
 # Under REREAD_LOST_AFTER, so a second reading that found no seat has ended before the next one is sent.
@@ -5114,13 +5115,15 @@ class CuriosityInvestigation:
 
         try:
             # Recover an orphaned mid-sitting row left open by a Hub restart (no active sitting token in this Hub
-            # process and started > 30 min ago), instead of holding the line queued for 6 hours.
+            # process), instead of holding the line queued. A durable run resumes its own sitting after a restart or
+            # while it waits for quiet, for as long as its 6 hours last, so only one older than that is orphaned.
             from scripts.wonder_hands_backend import has_active_sitting_token
 
             stale_rows = await pool.fetch(
                 "SELECT sitting_id FROM wonder_sitting WHERE started_at IS NOT NULL "
                 "AND finished_at IS NULL AND outcome IS NULL "
-                "AND started_at < now() - interval '30 minutes'"
+                "AND started_at < now() - make_interval(mins => $1)",
+                WONDER_ORPHAN_DURABLE_MIN if self.kickoff_via_cortex else WONDER_ORPHAN_IN_PROCESS_MIN,
             )
             for sr in stale_rows or []:
                 stale_id = str(sr["sitting_id"])

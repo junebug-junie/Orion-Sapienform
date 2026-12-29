@@ -200,6 +200,13 @@ NO_GPU_WAITS_MAX = 30
 NO_GPU_WAIT_BASE_SECONDS = 15.0
 
 
+# A wonder sitting found Juniper talking, or the body busy, before its next turn. Its saved turns are never asked again,
+# so it waits as long as the run's deadline allows. The wait is Hub's own 5 quiet minutes; the count is only a backstop.
+WAITS_FOR_QUIET = "waits_for_quiet"
+QUIET_WAITS_MAX = 100
+QUIET_WAIT_SECONDS = 300.0
+
+
 def _is_pool_timeout(exc: BaseException) -> bool:
     try:
         from psycopg_pool import PoolTimeout
@@ -224,6 +231,8 @@ def listener_absence(exc: BaseException | None) -> tuple[str, BaseException] | N
             return POOL_TIMEOUT, exc
         if getattr(exc, "waits_for_gpu", False) is True:
             return NO_GPU, exc
+        if getattr(exc, "waits_for_quiet", False) is True:
+            return WAITS_FOR_QUIET, exc
         seen.add(id(exc))
         exc = exc.__cause__ if exc.__cause__ is not None else (None if exc.__suppress_context__ else exc.__context__)
     return None
@@ -256,6 +265,9 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
     ``NO_GPU``: the pool refused a chat turn's own model call. Counted in ``no_gpu_waits``, 15 s doubling to
     ``listener_wait_max_seconds``, until the run's deadline leaves no whole attempt.
 
+    ``WAITS_FOR_QUIET``: a wonder sitting may not go on while Juniper is talking. Counted in ``quiet_waits``, 5 minutes
+    each, until the run's deadline leaves no whole attempt.
+
     Either way the hold is handed back (nothing to run on it meanwhile), the run is parked until
     ``retry_at`` -- ``hold.retry_at`` for a graph that goes straight to ``resource_request``
     (``register`` waits it out), plus ``retry_at`` on the state for a graph with a ``retry_wait``
@@ -280,6 +292,8 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
         max_tries, counter = min(max_tries, max(int(in_flight_resends), 0)), "listener_in_flight_resends"
     if case == NO_GPU and max_tries > 0:
         max_tries, base, counter = NO_GPU_WAITS_MAX, min(base, NO_GPU_WAIT_BASE_SECONDS), "no_gpu_waits"
+    if case == WAITS_FOR_QUIET and max_tries > 0:
+        max_tries, base, cap, counter = QUIET_WAITS_MAX, QUIET_WAIT_SECONDS, QUIET_WAIT_SECONDS, "quiet_waits"
     if is_urgent(state):
         # Urgent runs end in a report within minutes: the urgent retry budget bounds the wait too.
         max_tries, base = min(max_tries, URGENT_MAX_ATTEMPTS), min(base, URGENT_RETRY_BASE_SECONDS)
@@ -295,7 +309,8 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
         return None
     released = await admission.release(state, "listener_absent")
     at = retry_at.isoformat()
-    label = {PUBLISHED_TO_NOBODY: "listener_wait", POOL_TIMEOUT: "pool_wait", NO_GPU: "no_gpu_wait"}.get(case, "listener_wait_in_flight")
+    label = {PUBLISHED_TO_NOBODY: "listener_wait", POOL_TIMEOUT: "pool_wait", NO_GPU: "no_gpu_wait",
+             WAITS_FOR_QUIET: "quiet_wait"}.get(case, "listener_wait_in_flight")
     error = f"{label}:{count}/{max_tries}: {err}"[:500]
     logger.warning("durable_listener_wait run=%s case=%s waits=%s retry_in=%.0fs err=%s", state.get("run_id"),
                    case, count, delay, err)

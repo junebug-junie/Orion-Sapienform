@@ -45,7 +45,7 @@ EFFECT_HEARD_TURN = "heard_turn"
 FACT_SAVED_TURN = "saved_turn"
 FACT_CONVERSATION_PHASE = "conversation_phase"
 FACT_SHOWN_PICTURES = "shown_pictures"
-# What Orion said first on a thin turn, kept under that reply's id for the deeper turn behind it (orion/hub/thin_turn.py).
+# What Orion said first to a message, kept under that message's own id for the turn that answers it.
 FACT_FIRST_REPLY = "first_reply"
 
 _LOCAL_BY_OWNER: WeakKeyDictionary[Any, OrderedDict[tuple[str, str], float]] = WeakKeyDictionary()

@@ -27,7 +27,6 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 logger = logging.getLogger("hub.turn_lanes")
 
 CHAT_LANE = "chat"
-FLUID_MODE = "fluid"
 STILL_ANSWERING_KEY = "still_answering"
 _CLIENT_TURN_ID_MAX = 64
 
@@ -53,8 +52,6 @@ def lane_for_message(data: Dict[str, Any], *, unified_enabled: bool, parallel_en
     """The lane a message runs on. Only Orion and Agent turns can leave "chat"; everything else (quick,
     story, the car, a turn whose model has no lane of its own) keeps the order it always had."""
     mode = str(data.get("mode") or "").strip().lower()
-    if mode == FLUID_MODE:
-        mode = "orion"    # the same turn, answered shortly first (orion/hub/thin_turn.py)
     if not (parallel_enabled and unified_enabled and mode in ("orion", "agent")):
         return CHAT_LANE
     try:
@@ -63,24 +60,6 @@ def lane_for_message(data: Dict[str, Any], *, unified_enabled: bool, parallel_en
         # The turn itself reports this import failure to the page (websocket_handler, phase "import").
         return CHAT_LANE
     return lane_for_label(_resolve_fcc_model_label(data, mode), unified_enabled=True, parallel_enabled=True)
-
-
-@dataclass(eq=False)
-class DeepTurn:
-    """The deeper turn behind a short reply (orion/hub/thin_turn.py): the same message, answered again by the unified turn."""
-
-    correlation_id: str
-    session_id: Any
-    text: str
-    continuity: List[Dict[str, Any]]
-    data: Dict[str, Any]
-    client_meta: Dict[str, Any]
-    # When her message came off the socket. A later one means she has moved on: the deeper reply is then only shown.
-    sent_at: str
-    # Her line in the connection's history, which both replies answer.
-    her_item: Dict[str, Any]
-    # Her message came from outside Docker's networks (scripts/docker_caller_guard.py). One from Orion's sandbox did not.
-    outside_docker: bool = False
 
 
 @dataclass(eq=False)
@@ -111,8 +90,6 @@ class LaneMessage:
     # Set only by Hub: a durable message given back to a page that connected (its ChatOrionTurnBriefV1). Its run exists
     # already, so the lane waits for its end and starts no turn.
     resume: Optional[Any] = None
-    # Set only by Hub: the deeper turn behind a short reply (websocket_handler.DeepTurn). It is not a new message of hers.
-    deep: Optional[Any] = None
     # A voice message only: her words being written out, started when it came off the socket and not when its lane is
     # free. Behind a long turn she would otherwise not learn for minutes that she was heard.
     hearing: Optional["asyncio.Task[Any]"] = None
@@ -121,13 +98,6 @@ class LaneMessage:
     turn_id: Optional[str] = None
     # A voice message only: what she said, once it is written out and shown.
     words: Optional[str] = None
-    # Known to be no new word from her: a clip with no words in it, or a guest at the game page.
-    not_her_words: bool = False
-
-    @property
-    def is_new_word(self) -> bool:
-        """She said this, and has not taken it back. A clip still being written out counts: she did speak."""
-        return not self.not_her_words and not (self.stopped and not self.answered)
 
 
 @dataclass(eq=False)
@@ -137,8 +107,6 @@ class Lane:
     current: Optional[LaneMessage] = None
     waiting: Deque[LaneMessage] = field(default_factory=deque)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
-    # Ends with its message. A deeper turn has a lane of its own, so it runs at once.
-    once: bool = False
     task: Optional[asyncio.Task] = None
 
 
@@ -172,11 +140,6 @@ class ConnectionLanes:
         self._on_drop = on_drop
         self._unfinished = 0
         self._closed = False
-        # Her messages that are not over yet, and when the newest word of hers among the finished ones came in.
-        self._open: List[LaneMessage] = []
-        self._heard_until = ""
-        # Her lines in the history that are no new word: taken back before an answer.
-        self._not_words: Deque[Dict[str, Any]] = deque(maxlen=64)
         self.lanes: Dict[str, Lane] = {}
         # The connection's own conversation (websocket_handler sets it).
         self.history: List[Dict[str, Any]] = []
@@ -186,37 +149,17 @@ class ConnectionLanes:
     def idle(self) -> bool:
         return self._unfinished == 0
 
-    @property
-    def last_heard_at(self) -> str:
-        """When her newest word came off this socket ("": none yet), also while it waits for its lane."""
-        return max([self._heard_until, *(m.received_at for m in self._open if m.is_new_word)])
-
     def being_answered(self, session_id: Any) -> List[Dict[str, Any]]:
         """Her messages in this thread that a turn is answering now, as other turns see them. Also one given back to the page."""
-        resumed = [lane.current for lane in self.lanes.values() if lane.current is not None and lane.current.resume is not None]
-        return [dict(m.history_item) for m in [*self._open, *resumed]
+        running = [lane.current for lane in self.lanes.values() if lane.current is not None]
+        return [dict(m.history_item) for m in running
                 if m.history_item is not None and m.history_item.get(STILL_ANSWERING_KEY) and m.data.get("session_id") == session_id]
-
-    def took_back(self, item: Dict[str, Any]) -> bool:
-        """This line of the history is no new word of hers."""
-        return (any(item is line for line in self._not_words)
-                or any(m.history_item is item and not m.is_new_word for m in self._open))
 
     @staticmethod
     def _stop_writing_out(message: LaneMessage) -> None:
         """Nobody will read these words, and her next clip waits for this one to be written out."""
         if message.hearing is not None and not message.hearing.done():
             message.hearing.cancel()
-
-    def _settle(self, message: LaneMessage) -> None:
-        """The message is over: keep only what it says about when she last spoke."""
-        if message not in self._open:
-            return
-        self._open.remove(message)
-        if message.is_new_word:
-            self._heard_until = max(self._heard_until, message.received_at)
-        elif message.history_item is not None:
-            self._not_words.append(message.history_item)
 
     def holds(self, correlation_id: str) -> bool:
         """This connection already runs that message, or has it waiting."""
@@ -231,32 +174,16 @@ class ConnectionLanes:
             data=data, client_turn_id=client_turn_id_of(data), can_stop=can_stop, resume=resume,
             # A resumed message has its id already, so Stop finds it while it waits for its lane.
             correlation_id=resume.chat_correlation_id if resume is not None else None)
-        if resume is None:
-            # A car says hello through here too, on every reconnect. That is no word of hers.
-            if any(data.get(k) for k in ("audio", "text_input", "text", "content")):
-                self._open.append(message)
-        self._add(lane, message)
-        return message
-
-    async def tell(self, frame: Dict[str, Any]) -> Any:
-        """Send this page one frame that belongs to no turn of its own."""
-        return await self._send(frame)
-
-    def _add(self, lane: Lane, message: LaneMessage) -> None:
         self._unfinished += 1
         lane.waiting.append(message)
         lane.wake.set()
         if lane.task is None:
             lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane.name}")
+        return message
 
-    def start_deep(self, deep: Any, *, correlation_id: str, data: Dict[str, Any]) -> bool:
-        """Run a deeper turn beside her other messages on this connection. False when the page is gone: it would never start.
-        The motor still takes chat turns without a GPU lease one at a time, so a full turn she sends next waits for it there."""
-        if self._closed:
-            return False
-        lane = self.lanes[f"deep:{correlation_id}"] = Lane(f"deep:{correlation_id}", once=True)
-        self._add(lane, LaneMessage(data=data, correlation_id=correlation_id, deep=deep))
-        return True
+    async def tell(self, frame: Dict[str, Any]) -> Any:
+        """Send this page one frame that belongs to no turn of its own."""
+        return await self._send(frame)
 
     async def messages(self, lane: Lane) -> AsyncIterator[LaneMessage]:
         """The lane's messages in order. Asking for the next one finishes the last one, so every way out
@@ -266,7 +193,7 @@ class ConnectionLanes:
                 message, lane.current = lane.current, None
                 await self._finish(lane, message)
             while not lane.waiting:
-                if self._closed or lane.once:
+                if self._closed:
                     return
                 lane.wake.clear()
                 await lane.wake.wait()
@@ -368,10 +295,9 @@ class ConnectionLanes:
         dropped = len(lane.waiting)
         self._unfinished -= dropped
         for message in lane.waiting:
-            if message.resume is not None or message.deep is not None:
-                continue    # its run goes on without this page, or the short reply is already saved
+            if message.resume is not None:
+                continue    # its run goes on without this page
             message.closed = True  # its words may still be on their way: nothing is to be confirmed now
-            self._settle(message)
             self._stop_writing_out(message)
             if self._on_drop is not None:
                 self._on_drop(message)
@@ -388,8 +314,6 @@ class ConnectionLanes:
         while True:
             try:
                 await self._run_lane(lane)
-                if lane.once:
-                    self.lanes.pop(lane.name, None)
                 return
             except Exception as exc:  # noqa: BLE001 -- one turn's failure must not take the other lanes
                 logger.error("hub_lane_turn_failed lane=%s err=%s", lane.name, exc, exc_info=True)
@@ -402,7 +326,6 @@ class ConnectionLanes:
         if message.closed:
             return
         message.closed = True
-        self._settle(message)
         if message.history_item is not None:
             message.history_item.pop(STILL_ANSWERING_KEY, None)
         self._hand_over_stamp(message)

@@ -2259,12 +2259,6 @@ class Settings(BaseSettings):
     # Sensitive turns stay judge-first in the governor regardless.
     # False restores judge-before-display for every turn.
     HUB_UNIFIED_DRAFT_FIRST_ENABLED: bool = Field(default=True, alias="HUB_UNIFIED_DRAFT_FIRST_ENABLED")
-    # The thin turn: Orion answers in seconds first (docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md).
-    # Both are off: a reply takes about 25 s, and half of the short-only turns should have looked something up first
-    # (docs/superpowers/specs/2026-12-29-fluid-main-model-test.md). A switch goes on when that test and its own surface's
-    # attended check pass. Off: the turn runs as Orion mode.
-    HUB_THIN_TURN_CAR_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_CAR_ENABLED")
-    HUB_THIN_TURN_DESK_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_DESK_ENABLED")
     ORION_HARNESS_GOVERNOR_ENABLED: bool = Field(default=True, alias="ORION_HARNESS_GOVERNOR_ENABLED")
     # 8300, raised from 2960 on 2026-09-19 alongside the motor's own
     # HARNESS_FCC_TIMEOUT_SEC 2400 -> 7200. Finalize is now substrate 5 +

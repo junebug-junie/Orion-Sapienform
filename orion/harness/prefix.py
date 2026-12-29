@@ -548,7 +548,6 @@ def compile_harness_prefix(
         parts.append(f"Current time: {_format_local_time(now_utc, tz)} ({tz_label})")
         parts.append(f"User message: {user_message.strip()}")
         if first_reply:
-            # The deeper reply behind a short one (orion/hub/thin_turn.py).
             parts.append(
                 "You already gave this short reply to this message, in your own voice, a moment ago:\n"
                 f"<first_reply>\n{first_reply.strip()}\n</first_reply>\n"

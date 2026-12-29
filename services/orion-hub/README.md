@@ -716,46 +716,6 @@ message was stopped or declined: `manual_migration_chat_turn_path_v3.sql`. Apply
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
 
-### 4.0d The thin turn: Fluid and the car's clock lines (`HUB_THIN_TURN_DESK_ENABLED`, `HUB_THIN_TURN_CAR_ENABLED`)
-
-A short reply in seconds, from Orion, with a real stance and a working no. Both switches ship **false**: in the test of
-2026-12-29 a reply took about 25 s, and half of the short-only turns should have looked something up first
-(`docs/superpowers/specs/2026-12-29-fluid-main-model-test.md`).
-
-**The path** (`orion/hub/thin_turn.py`, one module for both doors). Stance on the `thin_turn` route, which is Orion's main model at chat priority, then one of three:
-
-| Path | When | What she gets |
-|---|---|---|
-| `thin_reply` | Orion proceeds and needs nothing more, or refuses | One or two sentences, shown and spoken |
-| `thin_then_deep` | Orion needs a tool or memory | The short reply now. The unified turn runs behind it, and its reply is a second bubble linked to the first |
-| `escalate` | A look, a move, an attachment, a sensitive turn, a deferred, failed or late stance, or any doubt | The unified turn alone, as in Orion mode |
-
-**Fluid** is in the Mode picker, and on the embodiment page as "Short answer first (Fluid)", only while the desk switch is on.
-With the switch off a turn sent as `fluid` runs as Orion mode. The deeper reply is spoken only if she has sent nothing newer
-and the speaker is free. If Orion's longer answer changes the first, the first bubble says "Orion revised this".
-
-**One slot.** The main model answers one call at a time and never cuts one short. A short turn waits for the call that is running:
-a step of the deeper turn, a thought of Prime's, or background work. Hub marks her short turn at orion-mind (`POST /turns/live`), so
-Prime starts nothing new in front of it. The mark ends with the short path, on every exit; after an escalate it stays 15 s, until the full
-turn has set its own.
-
-**It can not move the car.** The path has no motor and is not in `live_turns`. The deep turn behind a reply is refused
-a move, a roam start and a new aim for a roam too, with that reason. It can stop a roam, and it has every other right of her chat
-turn, such as `dig pursue` (`LiveTurn.deeper_turn`).
-
-**What keeps the deeper reply quiet:** a newer word from her, on any connection, from the moment it arrives. A clip with no words, a
-message she took back before an answer, a guest who is stated as the player at the game page, and a car that reconnects do not count.
-
-**Deploy order:** orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer,
-orion-durable-runs and orion-body-runtime (on the Pi: its new talk client also works with an old Hub), then Hub. **Rollback order:**
-Hub first, then the others in reverse. An old cortex-exec behind a new Hub does not
-know the surface `hub_embodiment`, and a Quick or Story turn from that page then loses its time, presence and place. A new page with
-an old Hub is safe: the page sends that surface only when Hub names it in `connection_ready`.
-
-**Stored.** Her message is on the first row only. The deep row has an empty prompt and, in `client_meta`, `turn_depth`,
-`parent_correlation_id` and `revises_parent`. The path and its reason are in the cockpit stage `turn_depth`, with the time to
-the first sound. Log lines start with `thin_turn`. Design: `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md`.
-
 ### 4.1 Endogenous outreach — Orion speaks first
 
 `scripts/endogenous_outreach.py`. The only path by which Hub emits chat text
@@ -2877,9 +2837,6 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 
   A chime no surface reported on is closed as `no_report` after 2 minutes, when its connection ends, or when Hub starts
   again. It means "nobody knows". The report says when a surface is over its ceiling and the chime should go back off.
-- `POSTGRES_URI=... python3 scripts/analysis/report_lost_thin_records.py` counts answered short turns whose decision, or what
-  was held for them, never reached its table.
-
 - Browser check, in Chromium, Firefox and WebKit: `python services/orion-hub/evals/continuer_browser.py`. Firefox needs
   a sound device; on a server, start PulseAudio with a null sink first.
 

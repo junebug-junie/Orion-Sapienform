@@ -381,9 +381,9 @@ class HarnessRunRequestV1(BaseModel):
     answer_contract: AnswerContract
     repair_pressure_contract: dict[str, Any] | None = None
     fcc_model_label: str | None = None
-    # The short reply Orion already gave to this same message (the thin turn, orion/hub/thin_turn.py). The motor reads it so
-    # the deeper reply does not repeat it; the 5b judge reads it to say whether the deeper reply changes it. None on every
-    # other turn. This model ignores unknown keys, so an older governor drops it: deploy the governor before Hub.
+    # What Orion already said to this same message, before this turn. The motor reads it so that it does not say it again;
+    # the 5b judge reads it to say whether this reply changes it. None: nothing was said. This model ignores unknown keys,
+    # so an older governor drops it: deploy the governor before Hub.
     first_reply: str | None = Field(default=None, max_length=2000)
     # Which Hub chat mode ("orion" or "agent") initiated this run --
     # threaded through so orion-harness-governor's own grammar trace

@@ -175,10 +175,7 @@ SELECT id, correlation_id, session_id, source, created_at,
   btrim(coalesce(prompt, '')) <> '' AS has_prompt,
   coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
   client_meta->'attach' AS attach,
-  client_meta->'attachments' AS attachments,
-  client_meta->>'turn_depth' AS turn_depth,
-  client_meta->>'parent_correlation_id' AS parent_correlation_id,
-  client_meta->>'revises_parent' AS revises_parent
+  client_meta->'attachments' AS attachments
 FROM chat_history_log
 WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
 """),

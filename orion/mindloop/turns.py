@@ -23,7 +23,7 @@ class JuniperTurns:
         self._marked: dict[str, float] = {}  # turn -> when its mark runs out (monotonic)
 
     def mark(self, turn_id: str, seconds: float) -> None:
-        """A live turn that does not go through run_mind (Intent's head start, Hub's short path). It counts for ``seconds``, or until marked again
+        """A live turn that does not go through run_mind (Intent's head start). It counts for ``seconds``, or until marked again
         with 0. The limit is there because the end can get lost."""
         with self._lock:
             self._marked.pop(turn_id, None)

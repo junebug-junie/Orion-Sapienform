@@ -3346,20 +3346,6 @@ document.addEventListener("DOMContentLoaded", () => {
     syncTurnControls();
   }
 
-  // The deeper turn behind a short reply: its clock and Stop sit on that reply's bubble, which can come after this frame.
-  function startDeeperTurn(frame, startedAt = null) {
-    if (turnTracker.find({ correlationId: frame.correlation_id })) return;
-    const turn = startTurn('ws', window.OrionThinTurn.replyNode(conversationDiv, frame.parent_correlation_id), startedAt);
-    Object.assign(turn, { correlationId: frame.correlation_id, parentId: frame.parent_correlation_id, wantsVoice: false });
-    syncTurnControls();
-    syncVoicePulse();
-  }
-
-  function placeDeeperTurn(firstReplyId, node) {
-    const turn = turnTracker.running('ws').find((item) => item.parentId === firstReplyId && !item.node);
-    if (turn) attachTurnMessage(turn.id, node);
-  }
-
   // `note` says how a turn ended when it did not end with its reply.
   // repaint:false leaves the clock on its last painted time: when the socket
   // died, the time since then is dead air, not thinking time.
@@ -3415,7 +3401,7 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
       // A voice message with no transcript yet has no line to write the note on.
-      if (!turn.node && !turn.parentId) {
+      if (!turn.node) {
         appendMessage('System', 'The connection dropped before your voice message was written out. If Orion had already started on it, the turn finishes and is saved, but the reply will not show up here. If it was still waiting, it was not answered: send it again.', 'text-yellow-400');
       }
       finishTurn(turn, {
@@ -3444,17 +3430,6 @@ document.addEventListener("DOMContentLoaded", () => {
     loseTurns(lost);
     stop.forEach((turn) => stopTurns(turn, { askTwice: true }));
     added.forEach((item) => {
-      if (item.parent_correlation_id) {
-        if (!window.OrionThinTurn.replyNode(conversationDiv, item.parent_correlation_id)) {    // the page was reloaded
-          appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
-          if (item.first_reply) {
-            window.OrionThinTurn.settle(conversationDiv, appendMessage('Orion', String(item.first_reply), 'text-white',
-              { correlationId: item.parent_correlation_id }), { correlation_id: item.parent_correlation_id });
-          }
-        }
-        startDeeperTurn(item, Date.parse(item.sent_at));
-        return;
-      }
       const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
       const turn = startTurn('ws', node, Date.parse(item.sent_at));
       turn.correlationId = item.correlation_id;
@@ -10873,8 +10848,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const hubComputeSelect = document.getElementById('hubComputeSelect');
   const HUB_MODE_SPECS = {
     orion: { mode: 'orion', fccModelLabel: 'MODEL_SONNET', verb: null, lane: 'orion', label: 'Orion' },
-    // Orion mode with a short answer first. In the picker only while Hub offers it (thin-turn.js).
-    fluid: { mode: 'orion', fccModelLabel: 'MODEL_SONNET', verb: null, lane: 'orion', label: 'Fluid' },
     quick: { mode: 'brain', verb: 'chat_quick', lane: 'quick', label: 'Quick' },
     story: { mode: 'brain', verb: 'chat_kids_story', lane: null, label: 'Story' },
     agent: { mode: 'agent', verb: null, lane: null, label: 'Agent' },
@@ -10889,8 +10862,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const spec = hubModeSpec();
     if (spec.mode !== 'orion') return;
     payload.fcc_model_label = spec.fccModelLabel || 'MODEL_SONNET';
-    // A note a button sends (rest mode) is not talk: it keeps Orion mode.
-    if (!payload.chat_history_source) payload.mode = window.OrionThinTurn.sendMode(hubModeSelect && hubModeSelect.value, payload.mode);
   }
 
   // Recall Profile auto-follows Mode: Orion leaves recall_profile unset (backend
@@ -10946,8 +10917,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function applyHubModeSelection(modeKey, { silent = false } = {}) {
-    const key = String(modeKey || 'orion').trim().toLowerCase();
-    const spec = HUB_MODE_SPECS[key] || HUB_MODE_SPECS.orion;
+    // A stored choice can name a mode that is gone: that is Orion mode, in the picker too.
+    const asked = String(modeKey || 'orion').trim().toLowerCase();
+    const key = Object.hasOwn(HUB_MODE_SPECS, asked) ? asked : 'orion';
+    const spec = HUB_MODE_SPECS[key];
     currentMode = spec.mode;
     modeVerbOverride = spec.verb;
     if (spec.mode === 'brain' && spec.verb === 'chat_quick') {
@@ -12099,7 +12072,6 @@ document.addEventListener("DOMContentLoaded", () => {
             hubSurfaces = Array.isArray(d.surfaces) ? d.surfaces : [];
             // An older Hub never says which turns go on.
             if (d.turns_resumed_frames !== true) loseTurns(turnTracker.reconnecting());
-            if (window.OrionThinTurn.offerFluid(hubModeSelect, d.fluid_enabled === true)) applyHubModeSelection('orion');
             return;
           }
           if (d.kind === 'turns_resumed') {
@@ -12345,8 +12317,6 @@ document.addEventListener("DOMContentLoaded", () => {
               substrateEffectSummary: d.substrate_effect_summary || null,
               attachments: d.attachments || null,
             });
-            window.OrionThinTurn.settle(conversationDiv, finalNode, d);
-            placeDeeperTurn(d.correlation_id, finalNode);
             if (pendingDraftNode) {
               try {
                 const place = window.OrionChatScroll.before(conversationDiv);
@@ -12382,8 +12352,7 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
           }
           if (d.kind === 'turn_started' && d.correlation_id) {
-            if (d.parent_correlation_id) startDeeperTurn(d);
-            else nameTurn(d);
+            nameTurn(d);
             return;
           }
           if (d.kind === 'turn_closed') {
@@ -12854,8 +12823,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Another panel sends Orion a message (rest-mode.js): the same send as the composer, always through unified chat.
   // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
   window.OrionHubChat = {
-    // A deeper turn behind a short reply does not hold her up: she can go on talking.
-    ready: () => turnTracker.running().every((turn) => turn.parentId) && Boolean(socket) && socket.readyState === WebSocket.OPEN,
+    ready: () => turnTracker.running().length === 0 && Boolean(socket) && socket.readyState === WebSocket.OPEN,
     // surface: the panel she typed in, when it is not the Hub chat itself (a SurfaceContextV1.surface value).
     say: async (text, historySource, noteId, surface) => {
       if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
@@ -12869,9 +12837,6 @@ document.addEventListener("DOMContentLoaded", () => {
     // Hold-to-talk from another panel (embodiment-panel.js): the same mic path as the Hub's own button.
     startTalking: (surface) => startRecording(surface),
     stopTalking: () => stopRecording(),
-    // Fluid from another panel: null while Hub does not offer it. One setting, the Hub's own Mode picker.
-    fluid: () => (hubModeSelect && Array.from(hubModeSelect.options).some((option) => option.value === 'fluid') ? hubModeSelect.value === 'fluid' : null),
-    setFluid: (on) => applyHubModeSelection(on ? 'fluid' : 'orion'),
   };
 
   // --- Audio ---

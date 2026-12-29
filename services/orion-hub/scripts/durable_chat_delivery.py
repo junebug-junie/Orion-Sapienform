@@ -32,7 +32,6 @@ from orion.hub import chat_turn_path as path
 from orion.hub.chat_turn_idempotency import shown_pictures_of
 from orion.hub.durable_chat_reply import attempt_run, run_with_text, saved_reply
 from orion.hub.durable_chat_submit import submit_durable_chat_turn
-from orion.hub.turn_depth import deep_link_fields
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
 from scripts.turn_cancel import cancel_in_flight_turn
 
@@ -225,8 +224,7 @@ class AttemptPage:
 
 def _final_frame(message: ChatMessage, text: str, *, turn_id: Optional[str], attempt: Optional[int], **extra: Any) -> dict[str, Any]:
     return {"type": "final", "correlation_id": message.chat_id, "attempt_correlation_id": turn_id, "attempt": attempt,
-            "mode": "orion", "llm_response": text, "finalize_ran": True,
-            **deep_link_fields(message.brief.client_meta if message.brief is not None else None), **extra}
+            "mode": "orion", "llm_response": text, "finalize_ran": True, **extra}
 
 
 async def show_saved(message: ChatMessage, pool: Any, bus: Any, text: str, *, turn_id: Optional[str], attempt: Optional[int],

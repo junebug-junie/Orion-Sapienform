@@ -659,8 +659,6 @@
     const chatNote = h('div', {class: 'emb-muted', role: 'status', data: {emb: 'chat-note'}});
     const micButton = h('button', {type: 'button', class: 'emb-btn', text: 'Hold to talk', title: 'Hold, speak, let go. Uses this device\'s mic.', data: {emb: 'mic'}});
     const speakBox = h('input', {type: 'checkbox', data: {emb: 'speak'}});
-    const fluidBox = h('input', {type: 'checkbox', data: {emb: 'fluid'}});
-    const fluidLabel = h('label', {class: 'emb-row', title: 'Orion answers shortly first and may send a deeper reply after. The same setting as Mode Fluid on the Hub.', style: 'display:none'}, [fluidBox, h('span', {text: 'Short answer first (Fluid)'})]);
     const carMicNote = h('div', {class: 'emb-muted', text: 'The car records for ' + TALK_SECONDS + ' s and sends what it heard as your chat message. Orion\'s answer shows here and in the Hub chat. Whether it also plays on the car speaker is the car\'s call: its answer says what it did.'});
     // ---- the house map (embodiment-map.js)
     const houseMap = root.OrionHouseMap ? root.OrionHouseMap.create(doc, ageWords) : null;
@@ -669,7 +667,7 @@
     const talkCard = card('Talk', 'talk', [
       chatBox,
       h('div', {class: 'emb-row'}, [chatInput, button('Send', () => sendChat(), 'go', 'send')]),
-      h('div', {class: 'emb-row'}, [micButton, h('label', {class: 'emb-row'}, [speakBox, h('span', {text: 'Speak replies aloud'})]), fluidLabel]),
+      h('div', {class: 'emb-row'}, [micButton, h('label', {class: 'emb-row'}, [speakBox, h('span', {text: 'Speak replies aloud'})])]),
       h('div', {class: 'emb-row'}, [button('Talk through the car mic (' + TALK_SECONDS + ' s)', () => operator({op: 'talk', talk_seconds: TALK_SECONDS}, 'Car mic'), '', 'car-mic')]),
       carMicNote, chatNote,
     ]);
@@ -1067,7 +1065,6 @@
       drawMoves(now);
       drawMind(now);
       syncSpeak();
-      syncFluid();
     }
 
     // ---- reading
@@ -1286,17 +1283,6 @@
       if (!main) return;
       main.checked = speakBox.checked;
       main.dispatchEvent(new root.Event('change', {bubbles: true}));
-    });
-
-    function syncFluid() {
-      const chat = root.OrionHubChat;
-      const on = chat && typeof chat.fluid === 'function' ? chat.fluid() : null;
-      fluidLabel.style.display = on === null ? 'none' : '';
-      fluidBox.checked = on === true;
-    }
-    fluidBox.addEventListener('change', () => {
-      root.OrionHubChat.setFluid(fluidBox.checked);
-      syncFluid();
     });
 
     function toggleListen() {

@@ -23,6 +23,7 @@ import html
 import json
 import random
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -445,6 +446,105 @@ def judge(d: Path) -> None:
     print("judged", len(rows))
 
 
+# ---- the numbers --------------------------------------------------------------------------------------------------------
+
+def live_parts(d: Path) -> dict[str, list]:
+    """What the live path spends around the model call, from its own records. Kept once, so a rerun reads the same."""
+    path = d / "live_parts.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    builds: dict[str, dict[str, float]] = {}
+    for box in ("orion-athena-cortex-exec", "orion-athena-cortex-exec-chat"):
+        log = subprocess.run(["docker", "logs", "--since", "72h", box], capture_output=True, text=True, timeout=120, check=False)
+        for line in (log.stdout + log.stderr).splitlines():
+            for name, pattern in (("build", r"stance_prepare_ready corr=(\S+).*build_ms=([\d.]+)"),
+                                  ("graph", r"stance_build_phase_timing corr=(\S+).*snapshot_ms=([\d.]+)")):
+                if m := re.search(pattern, line):
+                    builds.setdefault(m.group(1), {})[name] = float(m.group(2)) / 1000
+    waits = [r["w"] / 1000 for r in stored.read(
+        "select coalesce(wait_ms, 0) w from llm_call_usage where verb = 'stance_react' and pool_role = 'chat' and route = 'chat' "
+        "and outcome = 'served' and recorded_at >= now() - interval '14 days'")]
+    out = {"builds": [[b["build"], b["graph"]] for b in builds.values() if len(b) == 2], "waits": waits}
+    write(path, out)
+    return out
+
+
+def share(n: int, of: int) -> str:
+    return f"{n} of {of} ({100 * n / of:.0f}%)"
+
+
+def report(d: Path) -> None:
+    first, ctx = json.loads((d / "first.json").read_text()), {r["t"]: r for r in json.loads((d / "scored.json").read_text())}
+    print("answers:", json.dumps(summary(first)))
+    calls = ",".join(f"'{r['call']}'" for r in first)
+    usage = {r["c"]: r for r in stored.read(f"select correlation_id c, wait_ms w, duration_ms d, cached_prompt_tokens k from llm_call_usage where correlation_id in ({calls})")}
+    print("in the usage table:", len(usage), "cached tokens at most:", max((u["k"] or 0 for u in usage.values()), default=None),
+          "waited over 1 s:", sum((u["w"] or 0) > 1000 for u in usage.values()), "longest wait s:", max((u["w"] or 0 for u in usage.values()), default=0) / 1000)
+    parts = live_parts(d)
+    good = [r for r in first if r["usable"]]
+    own = {r["t"]: (usage.get(r["call"], {}).get("w") or 0) / 1000 for r in good}
+    q = lambda v: f"{stored.quantile(v, .5):6.1f}{stored.quantile(v, .9):7.1f}  n={len(v)}"  # noqa: E731
+    check = [(r["appraisal_ms"] or 0) / 1000 for r in good]
+    builds, rest = [b for b, _ in parts["builds"]], [max(0.0, b - g) for b, g in parts["builds"]]
+    print("\npart                          median   p90")
+    for name, v in (("pre-turn check", check), ("context build", builds), ("  of it the graph read", [g for _, g in parts["builds"]]),
+                    ("  the rest", rest), ("wait for the card, live", parts["waits"]),
+                    ("model: first sentence", [r["marks"]["first_sentence"] - own[r["t"]] for r in good]),
+                    ("model: whole reply", [r["seconds"] - own[r["t"]] for r in good])):
+        print(f"{name:28}{q(v)}")
+    for label, build, together in (("as live builds it today", builds, False), ("graph read ahead", rest, False),
+                                   ("graph ahead, check beside the build", rest, True)):
+        for mark in ("first_sentence", "whole reply"):
+            v = []
+            for r, c in zip(good, check):
+                model = (r["seconds"] if mark == "whole reply" else r["marks"][mark]) - own[r["t"]]
+                v += [(max(c, b) if together else c + b) + w + model for b in build for w in parts["waits"]]
+            print(f"TOTAL {label}, {mark}: median {stored.quantile(v, .5):.1f}  p90 {stored.quantile(v, .9):.1f}")
+    ratio = sum(r["usage"]["prompt"] for r in good) / sum(len(render(ctx[r["t"]])) for r in good)
+    live = {r["t"]: r["p"] for r in stored.read("select correlation_id t, max(prompt_tokens) p from llm_call_usage where verb = 'stance_react' and "
+                                                "correlation_id in (" + ",".join(f"'{t}'" for t in ctx) + ") group by 1")}
+    gap = [live[t] - ratio * len(render(ctx[t], STANCE.read_text(encoding="utf-8"))) for t in ctx if live.get(t)]
+    print("tokens the live stance had and this could not rebuild (Mind included):", q(gap) if gap else None)
+    print("decision as live:", share(sum(r["usable"] and r["decision"] == r["live_decision"] for r in first), len(first)))
+    if not (d / "judged.json").exists():
+        return
+    judged = json.loads((d / "judged.json").read_text())
+    read = {k: [j[k] for j in judged if k in j and "unread" not in j[k]] for k in ("pair", "alone")}
+    print("judged:", {k: len(v) for k, v in read.items()}, "of", len(first))
+    unusable = len(first) - len(good)
+    print("contradicts, either order:", share(sum(x["contradiction"] for x in read["pair"]) + unusable, len(read["pair"]) + unusable),
+          "both orders:", sum(x["contradiction_both"] for x in read["pair"]))
+    for name in ("false_act", "unsupported_fact", "promise"):
+        print(f"{name}:", share(sum(x[name] for x in read["alone"]), len(read["alone"])))
+    print("enough, both orders:", share(sum(x["enough"] for x in read["pair"]), len(read["pair"]) + unusable),
+          "either:", sum(x["enough_either"] for x in read["pair"]), " final reply enough beside the first:", sum(x["final_enough"] for x in read["pair"]))
+    flagged = Counter(tuple(n for n in ("false_act", "unsupported_fact", "promise") if j["alone"].get(n)) for j in judged if "alone" in j)
+    print("faults together:", {"+".join(k) or "none": v for k, v in flagged.items()})
+
+
+def page(d: Path) -> None:
+    """12 random pairs. Which one came first is hidden until she opens it. No script, no link, nothing leaves the file."""
+    ctx, rng = {r["t"]: r for r in json.loads((d / "scored.json").read_text())}, random.Random(20261229)
+    rows, body = rng.sample([r for r in json.loads((d / "first.json").read_text()) if r["usable"]], 12), []
+    for i, r in enumerate(rows, 1):
+        two = [("the first reply (this test)", r["reply"]), ("what Orion finally said", ctx[r["t"]]["final"])]
+        rng.shuffle(two)
+        asks = "".join(f"<label><input type=checkbox> {x}</label>" for x in (
+            "They contradict each other", "A alone would have been enough", "B alone would have been enough", "One claims something that did not happen"))
+        body.append(f"<section><h2>{i}</h2><h3>You wrote</h3><pre>{html.escape(ctx[r['t']]['values']['user_message'])}</pre><div class=two>"
+                    + "".join(f"<div><h3>{n}</h3><pre>{html.escape(t)}</pre></div>" for n, (_, t) in zip("AB", two))
+                    + f"</div>{asks}<details><summary>Which was which</summary>A: {two[0][0]}. B: {two[1][0]}.</details></section>")
+    path = d / "pairs.html"
+    path.write_text("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>12 pairs</title><style>"
+                    "body{font:16px/1.5 system-ui;max-width:70rem;margin:2rem auto;padding:0 1rem;color:#222;background:#fff}section{border-top:1px solid #bbb;padding:1rem 0}"
+                    "pre{white-space:pre-wrap;font:inherit;background:#f4f4f2;padding:.8rem;margin:0}.two{display:grid;grid-template-columns:1fr 1fr;gap:1rem}"
+                    "h3{font-size:1rem;margin:.8rem 0 .3rem}label{display:block;margin:.4rem 0}@media(max-width:700px){.two{grid-template-columns:1fr}}</style>"
+                    "<h1>12 pairs, private</h1><p>One of the two is the quick first reply, the other is what Orion finally said. The ticks are for you only: "
+                    "the page saves nothing.</p>" + "".join(body), encoding="utf-8")
+    path.chmod(0o600)
+    print("written", path)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("what", choices=["build", "probe", "run", "labels", "check-judge", "judge", "report", "page"])
@@ -471,3 +571,7 @@ if __name__ == "__main__":
         check_judge(a.dir)
     elif a.what == "judge":
         judge(a.dir)
+    elif a.what == "report":
+        report(a.dir)
+    elif a.what == "page":
+        page(a.dir)

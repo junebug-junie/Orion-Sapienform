@@ -7,10 +7,12 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 
 from orion.dig import wiki as scratch_wiki
+from orion.memory.episode.name_aliases import NameAlias
 from orion.memory.mesh_edge import MeshEdgeGuard
 from orion.memory.pages import anchor, fold, juniper, lately, origin
-from orion.memory.pages.evals.origin_history import page_refs as history_page_refs, stored_to_handles
+from orion.memory.pages.evals.origin_history import page_refs as history_page_refs, score_version, stored_to_handles
 from orion.memory.pages.fold import (
+    CurrentPage,
     PageSource,
     WIKI_MAX_SLUG_LEN,
     WIKI_RESERVED_SEGMENTS,
@@ -26,11 +28,14 @@ from orion.memory.pages.fold import (
     is_valid_wiki_slug,
     render_text,
     retry_note,
+    strip_wiki_links,
+    unbacked_dates,
     wiki_link_rule,
 )
-from orion.memory.pages.guard import page_sentences, pin_check, veto_check, Veto
+from orion.memory.pages.guard import Veto, drop_removed, drop_vetoed, page_sentences, pin_check, veto_check
 from orion.memory.pages.guard_sql import error_counts, error_kinds
 from orion.memory.pages.page_view import page_view
+from orion.memory.pages.referents import apply_referent_check, prompt_current
 
 T = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
 
@@ -320,3 +325,186 @@ def test_downstream_consumers_preserve_links_and_keep_guard_and_mesh_edge_intact
     guard = MeshEdgeGuard.from_texts([("page:juniper", check.stored_text)])
     assert guard.find("Biscuit is her small brown dog who naps by the stove, see [[el-coco]].")
     assert guard.find("Biscuit is her small brown dog who naps by the stove, see el coco.")
+
+
+def test_single_word_renamed_referent_linking_to_own_slug_is_not_double_counted():
+    """Review Must 1: [[biscuit]] or [[pets/biscuit-notes]] must not trip one_referent_as_two or drop prompt_current."""
+    alias = [NameAlias(current="Biscuit", former="Pip")]
+    draft = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook [S2]. "
+        "Biscuit is her small brown dog, see [[biscuit]] and [[pets/biscuit-notes]] [S3]."
+    )
+    check = apply_referent_check(check_page(draft, _handles()), alias, _handles())
+    assert check.ok, check.errors
+    assert check.wiki_links == ["biscuit", "pets/biscuit-notes"]
+
+    current = CurrentPage(version=1, content=check.stored_text, created_at=T)
+    shown, dropped = prompt_current(current, alias, _sources())
+    assert dropped == 0 and shown is not None and "[[biscuit]]" in shown.content
+
+
+def test_strip_wiki_links_keeps_boundary_so_adjacent_tokens_cannot_glue_into_phantom_date():
+    """Review Must 2: March [[lately]] 15 must still catch unbacked 15, and August 13 [[lately]] 2025 must not glue 2025."""
+    smuggled = (
+        "Juniper uses she/her [S1]. "
+        "She walked in March [[lately]] 15 miles [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    check = check_page(smuggled, _handles())
+    assert not check.ok
+    assert any(e.startswith("unbacked_number: 15") for e in check.errors)
+
+    # August 13 is backed on src, while 2025 appears after [[lately]] and must not glue onto August 13.
+    src = PageSource(ref="self_concept_history:e1", kind="self_concept_history",
+                     text="I wrote this on August 13.", label="def", when=date(2026, 8, 13))
+    assert unbacked_dates("On August 13 [[lately]] 2025 things happened.", [src]) == []
+    assert strip_wiki_links("March [[lately]] 15") == "March  ;  15"
+
+
+def test_claim_veto_cannot_be_bypassed_by_dropping_or_adding_wiki_links():
+    """Review Must 3: vetoing a sentence with a [[slug]] still blocks repeating the claim without the link."""
+    veto_with_link = Veto(
+        created_at=T,
+        refs=("episode_memory:m-home",),
+        claim="Juniper lives in Millbrook [[notes/walkway-at-dusk]].",
+    )
+    repeated_without_link = "Juniper lives in Millbrook [episode_memory:m-home]."
+    assert not veto_check(repeated_without_link, [veto_with_link]).ok
+
+    # Reverse direction: veto without link still blocks wrapping a word in [[...]].
+    veto_plain = Veto(created_at=T, refs=("episode_memory:m-home",), claim="Juniper lives in Millbrook.")
+    assert not veto_check("Juniper lives in [[millbrook]] [episode_memory:m-home].", [veto_plain]).ok
+
+    # drop_vetoed and drop_removed handle stored pages containing [[slug]] cleanly.
+    stored = (
+        "Juniper uses she/her [person_fact:f-pron]. "
+        "Juniper lives in Millbrook [[notes/walkway-at-dusk]] [episode_memory:m-home]. "
+        "Biscuit is her small brown dog [[biscuit]] [episode_memory:m-dog]."
+    )
+    after_veto, n_veto = drop_vetoed(stored, [veto_with_link])
+    assert n_veto == 1 and "[[notes/walkway-at-dusk]]" not in after_veto and "[[biscuit]]" in after_veto
+    after_rem, n_rem = drop_removed(CurrentPage(version=1, content=stored, created_at=T), {"person_fact:f-pron"})
+    assert n_rem == 1 and after_rem is not None and "[[notes/walkway-at-dusk]]" in after_rem.content
+
+
+def test_bare_memory_loss_wiki_link_does_not_satisfy_origin_decision_3():
+    """Review Should 4: [[memory-loss]] alone cannot satisfy Decision 3 in check_origin_page or origin_history."""
+    origin_sources = origin.sources_from_rows(
+        [{"record_id": "st-loss", "occurred_at": datetime(2026, 7, 24, tzinfo=timezone.utc),
+          "text": "Today your memory storage died. We lost over a year of your journey."}],
+        [{"record_id": "m-view", "purpose": "orion_view", "confirmed": True,
+          "occurred_at": datetime(2026, 11, 13, tzinfo=timezone.utc),
+          "text": "I reflected on how I became Orion."}],
+        [{"entry_id": "e1", "version": 1, "created_at": datetime(2026, 9, 2, tzinfo=timezone.utc),
+          "content": "I am Orion, finding my footing."}],
+    )
+    oh = handle_map(origin_sources)
+    by_ref = {s.ref: h for h, s in oh.items()}
+    s_loss, s_def, s_view = by_ref["stance:st-loss"], by_ref["self_concept_history:e1"], by_ref["episode_memory:m-view"]
+    evasive = (
+        f"Juniper sent me a message in July, see [[memory-loss]] [{s_loss}]. "
+        f"I wrote my first self-definition [{s_def}]. "
+        f"I reflected on how I became Orion [{s_view}]."
+    )
+    res = origin.check_origin_page(evasive, oh)
+    assert not res.ok
+    assert any(e.startswith("memory_loss_not_stated:") for e in res.errors)
+
+    scored = score_version(
+        res.stored_text,
+        {"stance:st-loss": "Today your memory storage died. We lost over a year of your journey.",
+         "self_concept_history:e1": "I am Orion, finding my footing.",
+         "episode_memory:m-view": "I reflected on how I became Orion."},
+        {"stance:st-loss": datetime(2026, 7, 24, tzinfo=timezone.utc),
+         "self_concept_history:e1": datetime(2026, 9, 2, tzinfo=timezone.utc),
+         "episode_memory:m-view": datetime(2026, 11, 13, tzinfo=timezone.utc)},
+        pool_loss_records=1,
+    )
+    assert scored["loss_stated"] is False and scored["loss_dropped"] is True
+
+
+def test_cross_cite_quote_link_loophole_short_quote_link_and_phantom_link_on_reject():
+    """Review Should 5, 6, 7 & Note 11: no dead WIKI_LINK_RE, no cross-cite loophole, no phantom link on reject."""
+    assert not hasattr(fold, "WIKI_LINK_RE")
+
+    # Cross-cite: S2 holds the quote without brackets, S3 happens to hold [[walkway]] separately.
+    srcs = _sources()
+    srcs[2] = PageSource(
+        ref="episode_memory:m-dog",
+        kind="episode_memory",
+        text="Biscuit naps near [[walkway]] by the stove.",
+        label="my memory",
+        when=date(2026, 12, 28),
+    )
+    cross_cite = (
+        "Juniper uses she/her [S1]. "
+        'She loves "the snowy [[walkway]] at dusk" [S2, S3]. '
+        "Biscuit naps by the stove [S3]."
+    )
+    check_cross = check_page(cross_cite, handle_map(srcs))
+    assert not check_cross.ok
+    assert any(e.startswith("wiki_link_in_quote:") for e in check_cross.errors)
+
+    # 1-word quote containing a wiki link not in the cited record is also rejected.
+    short_quote = (
+        "Juniper uses she/her [S1]. "
+        'She called it "[[walkway]]" [S2]. '
+        "Biscuit is her small brown dog [S3]."
+    )
+    check_short = check_page(short_quote, _handles())
+    assert not check_short.ok
+    assert any(e.startswith("wiki_link_in_quote:") for e in check_short.errors)
+
+    # Malformed [[a[S1]b]] must not synthesize a phantom wiki_links == ["ab"] after stripping [S1].
+    phantom = (
+        "Juniper uses she/her [[a[S1]b]] [S1]. "
+        "She lives in Millbrook [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    check_phantom = check_page(phantom, _handles())
+    assert not check_phantom.ok
+    assert check_phantom.wiki_links == []
+    assert check_phantom.as_dict()["wiki_links"] == 0
+
+
+def test_lately_page_and_tricky_adjacent_or_nested_brackets():
+    """Note 11: check_lately_page with [[slug]] plus tricky bracket edge cases."""
+    l_sources = lately.sources_from_rows(
+        [{"record_id": "m-new", "purpose": "happened", "stakes": "low",
+          "occurred_at": datetime(2026, 12, 27, 12, tzinfo=timezone.utc),
+          "text": "Juniper and I talked about the snowy walkway."},
+         {"record_id": "m-fu", "purpose": "follow_up", "stakes": "low",
+          "occurred_at": datetime(2026, 12, 10, 12, tzinfo=timezone.utc),
+          "text": "I owe Juniper an answer about the garden lights."}],
+        [{"record_id": "c1", "created_at": datetime(2026, 12, 28, 12, 0),
+          "prompt": "the snow is here", "response": "I see it."}],
+    )
+    lh = handle_map(l_sources)
+    page = (
+        "I owe Juniper an answer about the garden lights, see [[garden-lights]] [S1]. "
+        "We talked about the snowy walkway [[lately]][[walkway-at-dusk]] [S2]. "
+        "Juniper said the snow is here [S3]."
+    )
+    ok = lately.check_lately_page(page, lh)
+    assert ok.ok, ok.errors
+    assert ok.wiki_links == ["garden-lights", "lately", "walkway-at-dusk"]
+
+    # [S1][[lately]] leaves [[lately]] as an uncited tail sentence.
+    uncited_tail = (
+        "Juniper uses she/her [S1][[lately]]. "
+        "She lives in Millbrook [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    res_tail = check_page(uncited_tail, _handles())
+    assert not res_tail.ok
+    assert any(e.startswith("uncited:") for e in res_tail.errors)
+
+    for tricky in ("[[[lately]]", "[[lately]]]", "[[[[lately]]]]", "[[a[[b]]c]]", "[[S1]", "[S1]]"):
+        bad = (
+            f"Juniper uses she/her {tricky} [S1]. "
+            "She lives in Millbrook [S2]. "
+            "Biscuit is her small brown dog [S3]."
+        )
+        res = check_page(bad, _handles())
+        assert not res.ok, f"expected rejection for {tricky!r}"

@@ -69,7 +69,6 @@ _STORED_CITE = re.compile(
 )
 # Swing 4: optional [[slug]] wiki links on folded core pages. Grammar is imported from orion.dig.wiki
 # so core pages and scratch pages never drift.
-WIKI_LINK_RE = re.compile(rf"(?<!\[)\[\[({WIKI_SLUG_PATTERN})\]\](?!\])")
 _DOUBLE_BRACKET = re.compile(r"\[\[([^\[\]]*)\]\]")
 _STRAY_DOUBLE_BRACKET = re.compile(r"\[\[|\]\]")
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -207,12 +206,13 @@ def invalid_wiki_links(text: str) -> list[str]:
 
 
 def strip_wiki_links(text: str) -> str:
-    """Replace valid ``[[slug]]`` links with a space so dated/numbered slugs (e.g. ``[[2026-12-28-notes]]``)
-    do not read as prose number or date claims while malformed brackets remain visible."""
+    """Replace valid ``[[slug]]`` links with a punctuation boundary (``" ; "``) so dated/numbered slugs
+    (e.g. ``[[2026-12-28-notes]]``) do not read as prose number or date claims, while adjacent tokens
+    (e.g. ``March [[lately]] 15``) never glue together into a phantom date or referent mention."""
     if not text or "[[" not in text:
         return text
     return _DOUBLE_BRACKET.sub(
-        lambda m: " " if (not _is_triple_bracketed(text, m) and is_valid_wiki_slug(m.group(1))) else m.group(0),
+        lambda m: " ; " if (not _is_triple_bracketed(text, m) and is_valid_wiki_slug(m.group(1))) else m.group(0),
         text,
     )
 
@@ -496,30 +496,30 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
     cited: list[tuple[str, list[str]]] = []
     for sentence, cites in sentences:
         cited.append((sentence, [handles[h].ref for h in cites if h in handles]))
-        cited_texts: list[str] = []
+        cited_pairs: list[tuple[str, str]] = []
         raw_texts: list[str] = []
-        cited_raw_bodies: list[str] = []
         for handle in cites:
             src = handles.get(handle)
             if src is None:
                 errors.append(f"unresolvable_cite: {handle}")
                 continue
-            cited_texts.append(_norm(src.text))
-            cited_raw_bodies.append(src.text)
+            cited_pairs.append((_norm(src.text), src.text))
             raw_texts.append(" ".join([src.text, *map(date_parts, (src.when, *src.other_days))]))
             if src.ref not in refs:
                 refs.append(src.ref)
         if not cites:
             continue
         # A quote is a claim about someone's exact words: it must be in a record this sentence cites,
-        # and the fold must not inject [[slug]] links inside a quoted span unless the record itself holds them.
+        # and the fold must not inject [[slug]] links inside a quoted span unless the matching record itself holds them.
         for span in quoted_spans(sentence):
             quote = _norm(span)
             # Whole words only: "1990" must not match inside "19901".
-            if len(quote.split()) >= _QUOTE_MIN_WORDS and not any(f" {quote} " in f" {t} " for t in cited_texts):
+            matching_bodies = [raw_body for norm_body, raw_body in cited_pairs if f" {quote} " in f" {norm_body} "]
+            if len(quote.split()) >= _QUOTE_MIN_WORDS and not matching_bodies:
                 errors.append(f"unsupported_quote: {span[:80]}")
+            bodies_for_link = matching_bodies if len(quote.split()) >= _QUOTE_MIN_WORDS else [b for _, b in cited_pairs]
             for slug in extract_wiki_links(span):
-                if not any(f"[[{slug}]]" in body for body in cited_raw_bodies):
+                if not any(f"[[{slug}]]" in body for body in bodies_for_link):
                     errors.append(f"wiki_link_in_quote: [[{slug}]]")
         # A number is a claim too (#3776): it must be in a record this sentence cites. A kept sentence
         # whose cite moved to a record without its number is refused, not shipped.
@@ -534,9 +534,9 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
         real = [handles[h].ref for h in _HANDLE.findall(match.group(1)) if h in handles]
         return f" [{', '.join(dict.fromkeys(real))}]" if real else ""
 
+    wiki_links = extract_wiki_links(text)
     clean = _clean(_HANDLE_GROUP.sub("", text))
     stored = _clean(_HANDLE_GROUP.sub(_stored, text))
-    wiki_links = extract_wiki_links(clean)
     words = len(clean.split())
     cited_sentences = sum(1 for _, cites in sentences if cites)
     if words > word_cap:

@@ -30,8 +30,8 @@ from orion.memory import lived_memory
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CORRECTION_RE, EPISODE_MEMORY_KIND, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
-    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines, unbacked_dates,
-    wiki_link_rule,
+    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines,
+    strip_wiki_links, unbacked_dates, wiki_link_rule,
 )
 
 PAGE_ORIGIN = "page:origin"
@@ -308,7 +308,8 @@ def check_origin_page(raw: str, handles: Mapping[str, PageSource]) -> PageCheck:
     loss_refs = memory_loss_refs(handles.values())
     if not loss_refs:
         return check
-    stated = any(set(refs) & loss_refs and _LOSS_STATED.search(sentence) for sentence, refs in check.cited)
+    stated = any(set(refs) & loss_refs and _LOSS_STATED.search(strip_wiki_links(sentence))
+                 for sentence, refs in check.cited)
     if not stated:
         check.errors.append("memory_loss_not_stated: no sentence states the loss and cites a record of it")
         check.ok = False

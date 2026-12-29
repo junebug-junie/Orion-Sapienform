@@ -1167,3 +1167,30 @@ def test_swing_4_fold_publishes_wiki_links_and_sanitizes_invalid_link_retries():
     assert len(published) == 1
     assert "malformed [[slug]]" in calls[-1]
     assert "SecretBad" not in calls[-1]
+
+    # Same privacy + retry loop for wiki_link_in_quote.
+    in_quote = (
+        "Juniper uses she/her [S1]. "
+        'She lives in "Millbrook [[private-slug]] Vermont" [S2]. '
+        "Our Biscuit is a dog [S3]."
+    )
+    pool3 = FakePool()
+    answers3 = iter([in_quote, good_with_link])
+    calls3: list[str] = []
+
+    async def call_llm3(prompt):
+        calls3.append(prompt)
+        return {"text": next(answers3), "model": "test-27b"}
+
+    async def publish3(channel, kind, model, corr):
+        return True
+
+    folder3 = CorePageFolder(settings=settings(), pool=pool3, call_llm=call_llm3, publish=publish3, now=lambda: NOW)
+    rej3 = asyncio.run(folder3.tick_once())
+    assert rej3.decision == "rejected"
+    assert "wiki_link_in_quote" in pool3.attempt_rows[-1]["error_kinds"]
+    assert "private-slug" not in json.dumps(rej3.as_dict(with_text=False))
+    ok3 = asyncio.run(folder3.tick_once())
+    assert ok3.decision == "folded"
+    assert "inside quotation marks" in calls3[-1]
+    assert "private-slug" not in calls3[-1]

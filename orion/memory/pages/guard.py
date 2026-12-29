@@ -65,6 +65,7 @@ from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Seque
 
 from orion.memory.pages.fold import (
     _STORED_CITE, PERSON_FACT_KIND, CurrentPage, _clean, _norm, quoted_spans, render_text, split_sentences,
+    strip_wiki_links,
 )
 
 GUARD_VERSION = 1
@@ -389,6 +390,14 @@ def _claim_words(text: str) -> set[str]:
     return words - _SUBJECT_NAMES
 
 
+def _veto_claim_words(claim: str) -> set[str]:
+    """Claim words for a stored veto: strip valid ``[[slug]]`` tokens so dropping a trailing wiki link
+    on the next fold cannot dilute the denominator and bypass a claim veto (fall back to unstripped
+    when stripping leaves fewer than ``VETO_MIN_WORDS``)."""
+    stripped = _claim_words(strip_wiki_links(claim))
+    return stripped if len(stripped) >= VETO_MIN_WORDS else _claim_words(claim)
+
+
 def veto_gates(v: Veto) -> bool:
     """Can the fold check this veto? A claim veto on a sentence that is almost only Juniper's quote
     (fewer than VETO_MIN_WORDS words of framing) cannot: her quote stays pinned, so a gate on it would
@@ -399,7 +408,7 @@ def veto_gates(v: Veto) -> bool:
     if not _norm(v.claim):
         return False   # an empty claim would match every quote-only sentence
     pinnable = [q for q in quoted_spans(v.claim) if len(_norm(q).split()) >= PIN_MIN_WORDS]
-    return not (pinnable and len(_claim_words(v.claim)) < VETO_MIN_WORDS)
+    return not (pinnable and len(_veto_claim_words(v.claim)) < VETO_MIN_WORDS)
 
 
 @dataclass
@@ -424,6 +433,7 @@ def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> Vet
     parsed = page_sentences(new)
     sentences = [_claim_words(s.text) for s in parsed]
     bare = [_norm(_outside_quotes(s.text)) for s in parsed]
+    bare_stripped = [_norm(_outside_quotes(strip_wiki_links(s.text))) for s in parsed]
     whole = {_norm(s.text) for s in parsed}
     for i, v in enumerate(vetoes):
         if v.quote:
@@ -436,10 +446,12 @@ def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> Vet
             if review and _norm(v.claim) and _norm(v.claim) in whole:
                 out.claims.append(i)
             continue
-        words = _claim_words(v.claim)
+        words = _veto_claim_words(v.claim)
         if len(words) < VETO_MIN_WORDS:
             # Too short to match by words ("She is kind."): only the same sentence counts.
-            if _norm(_outside_quotes(v.claim)) in bare:
+            target = _norm(_outside_quotes(v.claim))
+            target_stripped = _norm(_outside_quotes(strip_wiki_links(v.claim)))
+            if target in bare or (target_stripped and target_stripped in bare_stripped):
                 out.claims.append(i)
             continue
         if any(len(words & s) >= VETO_MIN_WORDS and len(words & s) / len(words) >= VETO_SHARE for s in sentences):

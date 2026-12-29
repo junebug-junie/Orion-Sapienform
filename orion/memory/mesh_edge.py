@@ -7,7 +7,7 @@ every such writer calls before it sends.
 
 GitHub writes are also checked for Juniper's chat (``public_hits``): a sentence or a run of words copied from one of her
 messages, and any topic of three words or more that was read out of one. A shorter topic, and her news told in other
-words, pass.
+words, pass. The words a conversation thread keeps of a chat (its title, its quotes, and what the keeper answered) count there too.
 
 What is guarded (loaded from Postgres, read-only):
 
@@ -16,6 +16,8 @@ What is guarded (loaded from Postgres, read-only):
 - every sentence of every lived memory recall can inject into the chat prompt, and of the ones it
   no longer may (superseded, rejected, expired, removed): episode_memory, stance crystallizations,
   person facts. Retired text is still private.
+- every version of every telling of a conversation thread, and Orion's reason for each correction of one
+  (``chat_thread_telling``, ``chat_thread_move``).
 - every scratch-wiki page and every saved version under ``$ORION_DIG_HOME/wiki/``, metadata line
   stripped. Source ids are ``wiki:<slug>`` and ``wiki:<slug>:vN``.
 
@@ -41,6 +43,7 @@ Failure mode is closed: a writer that cannot load the guarded text must refuse, 
 from __future__ import annotations
 
 import html
+import json
 import logging
 import os
 import re
@@ -80,7 +83,11 @@ GUARD_MEMORY_SQL = (
     "WHERE kind = 'stance' "
     "UNION ALL SELECT 'person_fact:' || f.fact_id, coalesce(p.display_name, 'someone') || ', ' || "
     "replace(f.category, '_', ' ') || ': ' || f.value_text "
-    "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id"
+    "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id "
+    # A telling is a memory like the ones above. A cut or let-go thread keeps its rows, so it stays guarded.
+    "UNION ALL SELECT 'thread_telling:' || t.thread_id::text || ':v' || t.version::text, t.title || E'\\n' || t.gist || E'\\n' || "
+    "coalesce((SELECT string_agg(s->>'text', E'\\n') FROM jsonb_array_elements(t.story) s), '') FROM chat_thread_telling t "
+    "UNION ALL SELECT 'thread_fix:' || move_id::text, because FROM chat_thread_move WHERE because IS NOT NULL"
 )
 
 # Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
@@ -105,13 +112,22 @@ _CHAT_TOPIC = ("SELECT t.description AS text FROM attention_salience_trace t JOI
 CHAT_TOPICS_SQL = (_CHAT_TOPIC.format(key="correlation_id") + _CHAT_TOPIC.format(key="reply_turn_id")
                    + "SELECT t.description FROM attention_salience_trace t WHERE t.scope = 'chat' AND " + _TYPED
                    + " AND t.created_at > now() - interval '6 hours'")
+# What a conversation thread keeps of a chat, both halves: read by the GitHub writers only, like the chat it came from. An email
+# or the consult may say what was asked for. ``raw_answer``, ``dropped`` and ``refused`` are JSON: ``spoken_parts`` takes the words out.
+THREAD_WORDS_SQL = (
+    "SELECT title AS text FROM chat_thread "
+    "UNION SELECT quote FROM chat_thread_move WHERE quote IS NOT NULL "
+    "UNION SELECT raw_answer FROM chat_thread_keep WHERE raw_answer IS NOT NULL "
+    "UNION SELECT dropped::text FROM chat_thread_keep WHERE dropped IS NOT NULL "
+    "UNION SELECT refused::text FROM chat_thread_night WHERE refused IS NOT NULL"
+)
 # A topic counts whole, from three words up. On 1,293 real comments by Orion's two GitHub accounts (2026-12-24), three words
 # up held none; two words held dozens ("curiosity run", "the ledger"), nearly all about the code.
 TOPIC_WORDS = 3
 # A message this long is mostly a pasted document. It is guarded like the rest; a refusal says so, since the words may not be hers.
 PASTE_CHARS = 3000
 CHAT_SOURCES = {"chat_message": "one of Juniper's chat messages", "chat_paste": "a long text pasted into chat",
-                "chat_topic": "a topic read out of Juniper's chat"}
+                "chat_topic": "a topic read out of Juniper's chat", "chat_thread": "the words of a conversation thread from Juniper's chat"}
 WRITES_FILE = "public_writes.jsonl"
 
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
@@ -401,14 +417,43 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
     return items
 
 
-def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
-    """Juniper's messages by whole sentence or run of words, like a memory, and each topic whole."""
+_JSON_STRING = re.compile(r'"((?:[^"\\]|\\.)*)(?:"|$)', re.S)
+
+
+def spoken_parts(text: str) -> List[str]:
+    """The pieces of a saved model answer that can hold chat words, each on its own. Compared as one string, the field names
+    between them would break up a short quote. An answer that is not whole JSON gives its quoted strings and itself."""
+    out: List[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, str):
+            out.append(value)
+        elif isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+
+    try:
+        walk(json.loads(text))
+    except ValueError:
+        out = [*_JSON_STRING.findall(text), text]
+    return out
+
+
+def chat_guard(messages: Iterable[str], topics: Iterable[str], threads: Iterable[str] = ()) -> MeshEdgeGuard:
+    """Juniper's messages by whole sentence or run of words, like a memory, and each topic whole. What a thread kept of a chat
+    counts from ``MIN_WORDS`` words: a quote is one clause, picked out because it matters."""
     guard = MeshEdgeGuard.from_texts((("chat_paste" if len(m) > PASTE_CHARS else "chat_message", m) for m in messages),
                                      min_words=SHINGLE_WORDS)
     for topic in topics:
         words = fold_words(normalize(topic))
         if len(words) >= TOPIC_WORDS:
             guard.phrases.setdefault(" ".join(words), "chat_topic")
+    kept = MeshEdgeGuard.from_texts(("chat_thread", part) for text in threads for part in spoken_parts(text))
+    guard.phrases = {**kept.phrases, **guard.phrases}
+    guard.shingles = {**kept.shingles, **guard.shingles}
     return guard
 
 
@@ -423,7 +468,9 @@ def _load_chat(cur: Any) -> MeshEdgeGuard:
     cur.execute(REVIEW_ASKS_SQL)
     messages += [str(r["text"] or "") for r in cur.fetchall()]
     cur.execute(CHAT_TOPICS_SQL)
-    return chat_guard(messages, [str(r["text"] or "") for r in cur.fetchall()])
+    topics = [str(r["text"] or "") for r in cur.fetchall()]
+    cur.execute(THREAD_WORDS_SQL)     # no rows is a fair answer: no thread was kept yet
+    return chat_guard(messages, topics, [str(r["text"] or "") for r in cur.fetchall()])
 
 
 def _load_sync(dsn: str) -> MeshEdgeGuard:

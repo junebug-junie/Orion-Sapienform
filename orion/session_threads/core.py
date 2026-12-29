@@ -297,8 +297,11 @@ def question_rounds_used(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Op
     """How many rounds of questions Orion has asked on a thread: its Orion turns that are neither
     "no questions" nor a closing note nor a re-queued unparsed reply (``meta.requeued``: Hub could not
     cut it, kept it, sent it nowhere and read the thread again; a parse accident is not Orion asking).
+    A draft the words check withheld gives its round back once per review number (``refunded_drafts``), so
+    a review 3/3 it stopped can still be written again. That bounds a thread at twice the cap.
     ``exclude_roundup``: leave out the Orion turn of that round (the round being read now)."""
     n = 0
+    refunded = {id(t) for t in refunded_drafts(turns, exclude_roundup=exclude_roundup)}
     for t in turns:
         if t.get("speaker") != SPEAKER_ORION:
             continue
@@ -308,7 +311,7 @@ def question_rounds_used(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Op
         if meta.get("post_merge_findings"):
             # A merged PR's backfilled review is one round: its findings became a GitHub issue.
             return MAX_QUESTION_ROUNDS_PER_THREAD
-        if meta.get("no_questions") or meta.get("closing_note") or meta.get("requeued"):
+        if meta.get("no_questions") or meta.get("closing_note") or meta.get("requeued") or id(t) in refunded:
             continue
         n += 1
     return n
@@ -939,16 +942,37 @@ def withheld_draft(turn: Mapping[str, Any]) -> bool:
     return str(receipt.get("not_posted") or "").startswith(_WORDS_REFUSED)
 
 
+def refunded_drafts(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The withheld drafts that cost Orion nothing: neither the review number nor the round of questions.
+
+    One per review number: the second draft at a number counts even if it is withheld too, so an unfixable
+    body cannot bounce forever. And only while the thread has not moved past that number: threads from before
+    this rule gave the next review the next number, and refunding all of those would number the next review
+    2/3 under a note about review 4 (Orion, PR #6046 r1 Q3)."""
+    mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION
+            and (exclude_roundup is None or t.get("roundup_id") != exclude_roundup)
+            and not (t.get("meta") or {}).get("requeued") and not (t.get("meta") or {}).get("closing_note")
+            and (t.get("meta") or {}).get(REVIEW_NUMBER_META)]
+    numbers = [int(t["meta"][REVIEW_NUMBER_META]) for t in mine]
+    out: List[Dict[str, Any]] = []
+    done: set[int] = set()
+    for i, (t, number) in enumerate(zip(mine, numbers)):
+        if number in done or not withheld_draft(t):
+            continue
+        done.add(number)
+        if number in numbers[i + 1:] or not any(later > number for later in numbers[i + 1:]):
+            out.append(t)
+    return out
+
+
 def reviews_recorded(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Optional[str] = None) -> int:
     """How many reviews Orion already gave on this thread. A re-queued try, a closing note, and a
     repeat ``NO QUESTIONS`` that Hub did not post do not count. A review Hub could not post still
-    counts, except the first draft of one review number that the privacy check withheld for its words:
-    a withheld draft is not a spent review, so the same review number is offered again (PR #6026).
-    The second draft at that number counts even if it is withheld too — one revision round per gated
-    review, so an unfixable body cannot bounce forever."""
+    counts, except a draft the privacy check withheld for its words (``refunded_drafts``): the same review
+    number is offered again."""
     n = 0
     posted_no_questions = False
-    refunded: set[Any] = set()
+    refunded = {id(t) for t in refunded_drafts(turns, exclude_roundup=exclude_roundup)}
     for t in turns:
         if t.get("speaker") != SPEAKER_ORION:
             continue
@@ -959,11 +983,8 @@ def reviews_recorded(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Option
             continue
         if meta.get("no_questions") and posted_no_questions and not t.get("pr_comment_url") and not meta.get("has_judgment"):
             continue
-        if withheld_draft(t):
-            number = meta.get(REVIEW_NUMBER_META)
-            if number is not None and number not in refunded:
-                refunded.add(number)
-                continue
+        if id(t) in refunded:
+            continue
         n += 1
         if meta.get("no_questions") and t.get("pr_comment_url"):
             posted_no_questions = True
@@ -996,6 +1017,12 @@ KEPT_TRY_MAY_BE_POSTED = (
     "it does so only when the pull request has not changed since that try.")
 
 
+def carried_draft(turn: Mapping[str, Any]) -> str:
+    """Orion's own earlier draft, as their next prompt shows it: whole up to what a comment can hold, and with
+    the cut named when it is longer. The questions stand last, so a short cap drops them first (Orion, PR #6046 r1 Q1)."""
+    return cap_text(str(turn.get("body") or "").strip(), PR_COMMENT_MAX_CHARS, what="draft")[0]
+
+
 def salvaged_review_note(turns: Sequence[Dict[str, Any]]) -> str:
     """What the next prompt says when Hub took an earlier try as review 1/3 because later runs died, or ''. Silent
     once Orion gave another review."""
@@ -1004,7 +1031,7 @@ def salvaged_review_note(turns: Sequence[Dict[str, Any]]) -> str:
         return ""
     # The words too: the dead rounds left the session's first message unread, so the thread below starts before them.
     return ("[Hub] Your later runs died, so Hub took an earlier try of yours as review 1/3 and gave it to the session. "
-            f"{salvaged_try_place(mine[-1])} This is what you wrote then:\n" + str(mine[-1].get("body") or "")[:3000])
+            f"{salvaged_try_place(mine[-1])} This is what you wrote then:\n" + carried_draft(mine[-1]))
 
 
 def salvaged_try_place(turn: Mapping[str, Any]) -> str:
@@ -1459,21 +1486,20 @@ def unposted_review_note(turns: Sequence[Dict[str, Any]]) -> str:
     if not unposted:
         return ""
     gated = [(i, t) for i, t in unposted if withheld_draft(t)]
-    if gated:
-        at, last = gated[-1]
-        if any(t.get("pr_comment_url") for t in mine[at + 1:]):
-            return ""
-        number = (last.get("meta") or {}).get(REVIEW_NUMBER_META)
-        if sum(1 for _, t in gated if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == number) > 1:
-            return ""   # the one revision round this number got was withheld as well
+    if gated and any(t.get("pr_comment_url") for t in mine[gated[-1][0] + 1:]):
+        return ""
+    # A rewrite that another cause stopped is the review to name, not the older draft the words check stopped.
+    if gated and gated[-1][0] == unposted[-1][0]:
+        last = gated[-1][1]
     else:
-        at, last = next(((i, t) for i, t in unposted
-                         if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == 1), (None, None))
+        last = next((t for _, t in reversed(unposted) if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == 1), None)
         if last is None:
             return ""
         if any((t.get("meta") or {}).get("has_judgment") and t.get("pr_comment_url") for t in mine):
             return ""   # today's rule for the other causes (Orion, PR #5984 r2 Q1)
-        number = (last.get("meta") or {}).get(REVIEW_NUMBER_META)
+    number = (last.get("meta") or {}).get(REVIEW_NUMBER_META)
+    if withheld_draft(last) and sum(1 for _, t in gated if t["meta"][REVIEW_NUMBER_META] == number) > 1:
+        return ""   # the one revision round this number got was withheld as well
     receipt = (last.get("meta") or {}).get("public_receipt") or {}
     why = str(receipt.get("not_posted") or receipt.get("maybe_posted") or "")
     # A review accepted without its judgment has none to give again.
@@ -1495,15 +1521,11 @@ def unposted_review_note(turns: Sequence[Dict[str, Any]]) -> str:
     note = (f"[Hub] Review {review_label(int(number))} {how} on the pull request ({why}). {ask}\n"
             f"{JUDGMENT_MEANS}\n...\n{JUDGMENT_APPROVE}\n...")
     if why.startswith(_WORDS_REFUSED):
-        body = str(last.get("body") or "").strip()
+        body = carried_draft(last)
         if body:
             note += ("\nHere is what you wrote then, which the check stopped. Read it and say the same thing "
-                     "in words that do not carry the private text:\n" + body[:3000])
+                     "in words that do not carry the private text:\n" + body)
     return note
-
-
-# The old name, kept for anything that still asks for the 1/3-only note: the general bounce covers it.
-unposted_first_review_note = unposted_review_note
 
 
 def unposted_review_line(review_number: int, receipt: Optional[Mapping[str, Any]]) -> str:

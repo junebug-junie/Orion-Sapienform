@@ -59,10 +59,13 @@ change what the live system does until Hub, the governor and notify are rebuilt.
 
 ## Summary
 
-- `core.unposted_review_note` replaces `unposted_first_review_note` (old name kept as an alias): bounce for
-  any numbered review, plus the withheld body (capped at 3000 chars) for words-refusals.
-- `core.withheld_draft` + `core.reviews_recorded`: the first words-refused draft at a review number is
-  refunded; the second one at that number counts, so a thread cannot bounce forever.
+- `core.unposted_review_note` replaces `unposted_first_review_note` (the old name is gone): bounce for
+  any numbered review, plus the withheld body for words-refusals: whole up to 12,000
+  characters (what a comment can hold), and with the cut named when it is longer.
+- `core.refunded_drafts`, read by both `reviews_recorded` and `question_rounds_used`: the first words-refused
+  draft at a review number costs neither the number nor the round; the second one at that number counts, so a
+  thread cannot bounce forever. A number the thread already moved past stays spent.
+- Two log lines, `session_thread_review_withheld` and `session_thread_review_bounced`, without any of the words.
 - `mesh_edge.strip_carried_text`, applied in `MeshEdgeGuard.from_texts` to `stance:` rows only: markdown
   heading lines and unattributed double-quoted spans leave the verbatim set.
 - Tests: 8 new cases in `test_session_first_review_judgment.py` (rounds 2 and 3, carried words, refund,
@@ -80,10 +83,10 @@ with the stance filter it returns none, and 4 of the 5 long sentences in that sa
 Replayed against the live thread that started this (`orion_session_turn` rows for thread `5c1ca6bdcec5`, PR #6013,
 read as `orion_readonly` on 2026-12-29): the old code produced no note at all (its only candidate was review 1/3,
 which posted). The new code produces "[Hub] Review 4 was not posted on the pull request (mesh_edge_leak:1)" plus
-the withheld draft (3,130 characters carried), and `reviews_recorded` returns 1 where it used to return 4. What
-this replay did NOT show: that thread has already spent its three question rounds (`question_rounds_used` = 4),
-so it will not actually retry — the refund changes numbering and the prompt, while `MAX_QUESTION_ROUNDS_PER_THREAD`
-still bounds how many rounds a thread can ever take. UNVERIFIED on the running system: nothing here is deployed.
+the withheld draft whole (5,657 characters, all 8 numbered lines), and the next review number is 4, the one the
+note names. Cut off after its 3/3, the same thread reads 2 rounds used, so the 3/3 would have come back; before
+Orion's first review of this PR it read 3, went to the answer phase and showed no bounce at all. After its review
+4 the thread has used 3 rounds and stays in the answer phase: this PR cannot reopen it (PR #6013 is merged). UNVERIFIED on the running system: nothing here is deployed.
 
 ## Current architecture
 
@@ -115,8 +118,9 @@ memory, person facts and stance summaries, plus Juniper's chat separately.
 
 - Added: `core.withheld_draft`, `core.unposted_review_note`, `mesh_edge.strip_carried_text`.
 - Removed: nothing.
-- Renamed: `core.unposted_first_review_note` → `core.unposted_review_note`; the old name is kept as an alias.
-- Behavior changed: after a words-refusal, the next round carries the same review number (it used to advance),
+- Renamed: `core.unposted_first_review_note` → `core.unposted_review_note`; the old name is removed (nothing called it).
+- Behavior changed: after a words-refusal, the next round carries the same review number (it used to advance)
+  and the round of questions is not spent (at most six drafts per thread, three posted),
   and `first_review_needed` stays true until a review actually posts, so the judgment headings are required again.
 - Compatibility notes: no schema or bus change; old receipts and old turns read unchanged.
 
@@ -148,6 +152,14 @@ ERROR: Failed to build 'av' when getting requirements to build wheel
 
 /mnt/orion-fcc/repo/orion_dev/bin/python -m compileall -q orion/session_threads/core.py \
     orion/memory/mesh_edge.py services/orion-hub/scripts/session_roundup_loop.py   # clean
+```
+
+Keep-up run, 2026-12-29, from `services/orion-hub` with `PYTHONPATH` set to the worktree:
+
+```text
+pytest tests/test_session_first_review_judgment.py tests/test_session_roundup_loop.py tests/test_session_threads_core.py \
+  tests/test_session_pr_backfill.py tests/test_session_thread_routes.py ../../orion/memory/tests/test_mesh_edge.py
+409 passed, 109 skipped (the skipped ones need Postgres; CI runs them)
 ```
 
 ## Evals run
@@ -186,7 +198,22 @@ about the diff. If its findings arrive they go here as a follow-up commit.
   - Fix: only the first withheld draft at a review number is refunded; the second counts, and the bounce goes
     silent for it (the gap line on the next posted comment still names it).
   - Evidence: `test_a_second_withheld_draft_at_the_same_number_is_spent_and_bounces_no_more`;
-    `question_rounds_used` / `MAX_QUESTION_ROUNDS_PER_THREAD` remain the outer bound and are untouched.
+    `question_rounds_used` applies the same refund, so the outer bound is six drafts per thread.
+
+Orion's review 1/3 (answered by the unattended keep-up run, 2026-12-29):
+
+- Finding: the bounce cut the draft at 3,000 characters without saying so, which dropped the questions.
+  - Fix: `carried_draft` carries up to 12,000 characters and names a cut. The two older notes that carry a draft use it too.
+  - Evidence: `test_the_bounce_carries_the_questions_at_the_end_and_names_a_cut`; the live draft now carries 8 of 8 numbered lines.
+- Finding: the review number came back, the round did not, so a withheld 3/3 could never be rewritten.
+  - Fix: `question_rounds_used` reads the same refund.
+  - Evidence: `test_a_withheld_draft_gives_its_round_back_once_per_number`.
+- Finding: several drafts at different numbers were all refunded, so the prompt said 2/3 and "Review 4" at once.
+  - Fix: a number the thread moved past stays spent.
+  - Evidence: `test_the_note_and_the_next_review_number_name_the_same_review`.
+- Finding: one test assertion could not fail, and no log line showed a refund or a bounce.
+  - Fix: the test reads the comment's own heading; two log lines, both pinned in the same test.
+- Not a defect: the bounce in the answer phase. `thread_section` already left it out; `test_the_answer_phase_never_shows_the_bounce` pins it.
 
 ## Merge order
 
@@ -215,12 +242,17 @@ scripts/rebuild_services_from_git_diff.sh --services orion-hub,orion-harness-gov
 - Severity: low.
   Concern: refunding a withheld draft changes review numbering, so a thread can spend more rounds than before
   (a gated 1/3 now retries as 1/3).
-  Mitigation: `question_rounds_used` still caps the thread at `MAX_QUESTION_ROUNDS_PER_THREAD`, and only the
-  first withheld draft at a number is refunded, so the extra round is bounded at one per review.
+  Mitigation: only the first withheld draft at a number is refunded, so a thread takes at most six drafts
+  instead of three, and three comments. The session is still handed a withheld draft's questions, so it can be
+  asked nearly the same thing twice.
+- Severity: low.
+  Concern: the strip covers `stance:` rows only. `episode_memory` and Orion's wiki lane can also hold a document's
+  title and stop a review the same way. On 2026-12-29 the same rule would change 6 of 2,329 `episode_memory` rows.
+  Mitigation: none here. Taking protection off a lane that has not yet blocked anything needs its own look.
 - Severity: low.
   Concern: the bounce now prints my own withheld words back into my prompt, which puts private text in a
   prompt that already held it.
-  Mitigation: it goes only to my own next-round prompt (never to GitHub or a log), capped at 3000 characters,
+  Mitigation: it goes only to my own next-round prompt (never to GitHub or a log), capped at 12,000 characters,
   and the same mechanism has shipped for missing-heading tries since PR #5984.
 
 ## PR link

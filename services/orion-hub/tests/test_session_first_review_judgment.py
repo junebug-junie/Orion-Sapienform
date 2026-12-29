@@ -239,7 +239,55 @@ def test_a_closing_note_is_never_accused_of_being_a_withheld_review():
     turns = [_posted(1), _gated(2), _gated(3), closing]
     note = core.unposted_review_note(turns)
     assert "Review 3/3 was not posted" in note and "Review 5" not in note
-    assert core.reviews_recorded(turns) == 1
+
+
+def test_the_note_and_the_next_review_number_name_the_same_review():
+    """Orion, PR #6046 r1 Q3, live shape of thread 5c1ca6bdcec5: three drafts withheld at 2, 3 and 4, numbered before
+    drafts were refunded. Only the newest comes back, so the prompt does not say 2/3 and "Review 4" at once."""
+    turns = [_posted(1), _gated(2), _gated(3), _gated(4)]
+    assert core.reviews_recorded(turns) + 1 == 4
+    assert "Review 4 was not posted" in core.unposted_review_note(turns)
+    # Numbered under the new rule, each number gets its own rewrite.
+    turns = [_posted(1), _gated(2), _gated(2), _gated(3)]
+    assert core.reviews_recorded(turns) + 1 == 3
+    assert "Review 3/3 was not posted" in core.unposted_review_note(turns)
+
+
+def test_a_withheld_draft_gives_its_round_back_once_per_number():
+    """Orion, PR #6046 r1 Q2: with the round spent, a withheld 3/3 went straight to the answer phase, where no bounce
+    is shown, so the rewrite could never be written."""
+    turns = [_posted(1), _posted(2), _gated(3)]
+    assert core.question_rounds_used(turns) == 2 and not core.in_answer_phase(turns)
+    assert core.in_answer_phase([*turns, _gated(3)])
+    assert core.in_answer_phase([*turns, _posted(3)])
+    every_draft_withheld = [_gated(n) for n in (1, 1, 2, 2, 3, 3)]
+    assert not core.in_answer_phase(every_draft_withheld[:-1]) and core.in_answer_phase(every_draft_withheld)
+
+
+def test_the_answer_phase_never_shows_the_bounce():
+    """Orion, PR #6046 r1 Q4."""
+    thread = {"thread_id": "t1", "title": "t", "pr_number": 9, "pr_state": "open", "review_number": 4,
+              "privacy_stop_note": core.unposted_review_note([_posted(1), _gated(2)])}
+    new = [{"speaker": "session", "body": "answers", "meta": {}}]
+    assert "was not posted" in core.thread_section(thread, new)
+    section = core.thread_section({**thread, "answer_phase": True}, new)
+    assert "ANSWER PHASE" in section and "was not posted" not in section and core.JUDGMENT_MEANS not in section
+
+
+def test_the_bounce_carries_the_questions_at_the_end_and_names_a_cut():
+    """Orion, PR #6046 r1 Q1: a silent cut at 3,000 characters returned a live review without its questions."""
+    body = WITHHELD + "\n" + "x" * 5000 + "\n8. Is the last question here?"
+    note = core.unposted_review_note([_gated(1, body=body)])
+    assert note.endswith("8. Is the last question here?") and "Hub cut this" not in note
+    long = body + "y" * core.PR_COMMENT_MAX_CHARS
+    note = core.unposted_review_note([_gated(1, body=long)])
+    assert f"{core.PR_COMMENT_MAX_CHARS} of {len(long)} characters kept" in note
+
+
+def test_a_rewrite_stopped_for_another_cause_is_the_one_the_note_names():
+    moved = {**_gated(1, why=core.HEAD_MOVED), "body": "the rewrite"}
+    note = core.unposted_review_note([_gated(1), moved])
+    assert "The pull request changed after you wrote it" in note and "Here is what you wrote then" not in note
 
 
 def test_a_later_review_stopped_for_another_cause_keeps_todays_silence():
@@ -578,7 +626,9 @@ def test_a_later_judgment_with_no_questions_posts_after_an_earlier_no_questions(
 
 
 @pytest.mark.parametrize("mode", BOTH)
-def test_a_privacy_stop_returns_the_round_and_the_next_comment_names_the_gap(mode, monkeypatch):
+def test_a_privacy_stop_returns_the_round_and_the_next_comment_names_the_gap(mode, monkeypatch, caplog):
+    caplog.set_level("INFO", logger=srl.logger.name)
+
     async def scenario(w):
         tid = (await send_pr(w, pr=43))["thread"]["thread_id"]
         w.commenter.fail = True
@@ -604,7 +654,11 @@ def test_a_privacy_stop_returns_the_round_and_the_next_comment_names_the_gap(mod
         assert "Review 1/3 was not posted" in prompt
         assert "Here is what you wrote then, which the check stopped" in prompt
         comment = w.commenter.posts[-1][1]
-        assert "1/3" in comment and "Review 1/3 was not posted here (mesh_edge_leak:1)" in comment
+        assert comment.startswith("### Orion's review 1/3: ")   # the comment's own number, not the gap line's
+        assert "Review 1/3 was not posted here (mesh_edge_leak:1)" in comment
+        assert f"session_thread_review_withheld thread={tid} pr=43 review=1 why=mesh_edge_leak:1 refunded=True" in caplog.text
+        assert f"thread={tid} pr=43 review=1 note_chars=" in caplog.text and "session_thread_review_bounced" in caplog.text
+        assert JUDGED_QUESTIONS.split("\n")[1] not in caplog.text   # a line in the log, never the words
 
     run(mode, monkeypatch, scenario)
 

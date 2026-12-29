@@ -1,7 +1,7 @@
 ## Summary
 
-- **End dates on any memory.** The episode distiller now keeps an end date on any memory, not just follow-ups, when Juniper's own words name the period (for example "Staying until Wednesday"). Before this, a stay such as "in Tulsa until Wednesday" was stored with no end date.
-- **Imported names get asked about.** A memory that names a known person, place, project or service Juniper never said in that conversation is kept, but goes to her as a confirmation question instead of being stored as settled fact. This catches a live confabulation: a stored correction of her home city that named the trip city, and the trip city came from Orion's own reply.
+- **End dates on any memory.** The episode distiller now keeps an end date on any memory, not just follow-ups, when Juniper's own words name the period (she said she would be there till [a weekday]). Before this, "in [trip city] until [a weekday]" was stored with no end date.
+- **Imported names get asked about.** A memory that names a known person, place, project or service Juniper never said in that conversation is kept, but goes to her as a confirmation question instead of being stored as settled fact. This catches the live confabulation "Juniper corrected me that she lives in [home city], not [trip city]" (private detail redacted): the trip city came from Orion's own reply.
 - **No word lists.** The names come from referent keys Orion already uses.
   - In Juniper's voice, only her own prompts ground a name.
   - In Orion's voice, Orion's quoted reply also counts.

@@ -18,7 +18,7 @@ Anything not checked live is marked **UNVERIFIED**.
 
 ## What changed in revision 2
 
-1. **A false claim is withdrawn.** Revision 1 said the chat compactor made up "as a homebody". It did not. Juniper's 09-28 09:06 message ends "wears me right out--I'm a homebody :)". (Reconstructed: the quoted words are made up and cannot be looked up; the lengths are as measured.) My query had cut the prompt at 160 characters (`left(prompt,160)`), and the message is 188 characters long, so I never saw the end of it. The crystallization row, the digest, and `bus_fallback_log` all hold the full text. The compactor was faithful, and the claim is removed as the voice-rule regression case. The pronoun defect is real and stays: the digest says "He then pivoted…" about Orion (journal `68bb8201`). The lesson is written into the evals: **never judge fidelity against truncated text.**
+1. **A false claim is withdrawn.** Revision 1 said the chat compactor made up "as [a trait]". It did not. Juniper's 09-28 09:06 message ends with [a trait she named about herself] (private detail redacted). My query had cut the prompt at 160 characters (`left(prompt,160)`), and the message is 188 characters long, so I never saw the end of it. The crystallization row, the digest, and `bus_fallback_log` all hold the full text. The compactor was faithful, and the claim is removed as the voice-rule regression case. The pronoun defect is real and stays: the digest says "He then pivoted…" about Orion (journal `68bb8201`). The lesson is written into the evals: **never judge fidelity against truncated text.**
 2. **The episode boundary reuses what already exists.** No new idle timer. Orion already has a conversation wall clock and an LLM boundary run. Both are traced below, and each has a specific defect that is fixed rather than replaced. The worked example is re-run against the real boundaries.
 3. **PCR, Graphiti and pageindex are kept and fixed, not retired.** Each section now covers the original intent, what is actually broken, and a concrete role. Also, PCR means **Purpose-Conditioned Recall**; revision 1 expanded it wrongly.
 4. **Concept induction:** the spark concept-induction lane is dead, but concept induction through the topic model (topic-foundry) is alive and is a crosswalk source.
@@ -83,7 +83,7 @@ Orion does not form memories. It photocopies Juniper's last message, and the pho
 | Rail | Producer | Trigger | Writes | Live state |
 |---|---|---|---|---|
 | Crystallization intake | `services/orion-memory-consolidation` → `orion/memory/crystallization/intake_pipeline.py` | Each persisted turn (`orion:memory:turn:persisted`) is classified by an 8B model (`app/worker.py:318`); a window is judged when it closes | `memory_crystallizations`; summary = raw last prompt | 3,678 consolidated windows (321 direct chat, 3,359 AI Town), averaging 2.3–2.4 turns. 350 auto-active rows |
-| Per-turn card extractor | `services/orion-cortex-orch/app/memory_extractor.py` (`quick_background`, 8B) | Every chat turn | `memory_cards`, `pending_review` | 63 cards, never reviewed. Content is often decent ("User is traveling to Dayton and will return on Thursday") but written in third person with no voice (example text) |
+| Per-turn card extractor | `services/orion-cortex-orch/app/memory_extractor.py` (`quick_background`, 8B) | Every chat turn | `memory_cards`, `pending_review` | 63 cards, never reviewed. Content is often decent ("User is traveling to [trip city] and will return on [a weekday]", private detail redacted) but written in third person with no voice |
 | Daily chat compactor | `services/orion-cortex-orch/app/chat_history_compactor_memory.py`, 06:00 America/Denver (`orion-actions/app/workflow_schedule_bootstrap.py:159`) | Daily, or on command | A `memory_cards` digest (49 active) plus a `journal_entries` row (`source_kind=manual`) | Faithful to what was said (revision 1 was wrong about this), but calls Orion "He" |
 
 On top of those, `orion/memory/crystallization/projection_cards.py:41` copies crystallizations into memory cards (`operator_distiller`, 386 active). That is how the junk reaches card recall.
@@ -113,15 +113,15 @@ They are combined in `services/orion-memory-consolidation/app/boundary.py:23-34`
 
 **Defect 2: the score that closes windows does not match the turn's own score.** On the worked example's day, every one of the 9 window closures was triggered by a closing-turn score of **0.959–1.000** as stored in the window. The same turn's `conversation_boundary_score` in `chat_history_log.spark_meta` is **0.004–0.685**:
 
-> Reconstructed: the messages about the trip are made up and cannot be looked up or reproduced. The scores and counts are as measured.
+> Redacted: the messages about the trip are described in brackets. The scores and counts are as measured.
 
 | turn | score in window (closed it) | score in chat_history_log |
 |---|---|---|
 | "hey, which queue?" | 0.981 | 0.006 |
 | "Oooh the reading queue…" | 0.985 | 0.279 |
-| "yep, away all week :(" | 0.970 | 0.023 |
-| "Thanks. Off to Dayton…" | 0.959 | 0.023 |
-| "It's a choir festival…" | 0.990 | 0.086 |
+| [away from home] | 0.970 | 0.023 |
+| [leaving on a trip] | 0.959 | 0.023 |
+| [what the trip is for] | 0.990 | 0.086 |
 | "Run github compactor." | 0.999 | 0.068 |
 
 - Each closing turn is then carried into the next window, and there it shows the low score. So the turn is scored twice, and the high score is the one that closes.
@@ -310,7 +310,7 @@ The value is real only for documents above #2390's 48 KB cap, or when the contex
 
 **Where Graphiti is stronger than Postgres links.** It gives a temporal *edge* model (`valid_at` / `invalid_at` / `expired_at`, with edges pointing back to their episodes) plus graph traversal and hybrid search in one query. That answers two questions Postgres links do not answer cleanly:
 1. "What did I believe about X in August?", i.e. the as-of view.
-2. "What is two hops from this referent?", e.g. Juniper → choir festival → the other altos → the spring concert.
+2. "What is two hops from this referent?", e.g. Juniper → [trip city] offsite → her team → the eval work.
 
 **What it costs if we use it as intended:**
 - Full `add_episode` extraction is about 5–20+ LLM calls per episode, nondeterministic (**UNVERIFIED** live), and hands referent identity to an LLM dedupe.
@@ -661,7 +661,7 @@ ALTER TABLE curiosity_self_questions
 
 ## Worked example 1: a trip, against the real boundaries
 
-> Reconstructed: the trip, Juniper's messages about it and the names built from them are made up and cannot be looked up or reproduced. The return and follow-up dates below are made up too. In the turn table and the boundary replay, the times, gaps, phases, scores, counts and row ids are as measured.
+> Redacted: the trip, Juniper's messages about it and the names built from them are in brackets. The times, gaps, phases, scores, counts and row ids are as measured.
 
 **Turns** (`chat_history_log`, 2026-09-28; the boundary score shown is the canonical per-turn score):
 
@@ -671,10 +671,10 @@ ALTER TABLE curiosity_self_questions
 | 06:31 | hey, which queue? | same_breath/short_pause | 0.006 |
 | 06:38 | reading queue… | short_pause | 0.279 |
 | 06:44 | durable run graphs for GPU traffic balancing… | short_pause | 0.004 |
-| 06:59 | "I'll be tied up most of this week with a choir tour…" | short_pause | 0.029 |
-| 08:45 | "yep, away all week :(" | **resumed_thread** (1 h 46 m) | 0.023 |
-| 08:57 | "Off to Dayton now and should be home by Thursday." | short_pause | 0.023 |
-| 09:06 | "choir festival… singing with the other altos at last… wears me right out--I'm a homebody :)" | short_pause | 0.086 |
+| 06:59 | [busy for a few days with a trip] | short_pause | 0.029 |
+| 08:45 | [away from home] ":(" | **resumed_thread** (1 h 46 m) | 0.023 |
+| 08:57 | [leaving for [trip city], and the day she is back] | short_pause | 0.023 |
+| 09:06 | [what the trip is for, whom she will meet, and a trait she named about herself] | short_pause | 0.086 |
 | 09:44–09:56 | four workflow commands | resumed_thread (38 m), then short | 0.068, 0.685, 0.010, — |
 | 15:19 | (Orion's unprompted message) | **long_gap** (5 h 23 m since Juniper) | — |
 
@@ -684,40 +684,40 @@ ALTER TABLE curiosity_self_questions
 - 08:45 is resumed_thread with a score of 0.023, below 0.92: no boundary.
 - 09:44 is resumed_thread with 0.068: no boundary.
 - The first boundary is the long_gap at 15:19. That assumes the phase is stamped on outreach turns; otherwise it is the next_day "sup" at 09-29 04:01.
-- **One episode, 06:26–09:56, 12 turns (4 of them commands), `close_lag_sec` ≈ 19,400 (≈ 5.4 h).** The whole morning's story (the tour, then Dayton) is in one episode, so no cross-episode merge is needed. The close lag is the cost of having no timer, and Stage 1 reports it.
+- **One episode, 06:26–09:56, 12 turns (4 of them commands), `close_lag_sec` ≈ 19,400 (≈ 5.4 h).** The whole morning's story (a trip ahead, then leaving) is in one episode, so no cross-episode merge is needed. The close lag is the cost of having no timer, and Stage 1 reports it.
 
 **Distilled:**
 - **M1** `happened`, `juniper_said`, low:
-  - statement: "Juniper went to Dayton on 2026-09-28 for a choir festival, where she's singing with the other altos for the first time; she's home Thursday 2026-10-01. It also means she'll have few free evenings this week."
-  - referents: `person:juniper`, `event:dayton-choir-festival-2026-09` (aliases dayton, festival, choir tour)
+  - statement: "Juniper went to [trip city] on 2026-09-28 for [a reason]; she's back on [a date]. It also means she'll have little time for development on me for a few days."
+  - referents: `person:juniper`, `event:[trip city]-offsite-2026-09` (aliases [trip city], offsite)
   - evidence: quotes from the 06:59, 08:57 and 09:06 prompts
 - **M2** `about_juniper`, `juniper_said`, **low** (she said it herself):
-  - statement: "Juniper told me she's a homebody, and that rehearsing with strangers, even ones she likes, wears her right out."
-  - evidence: 09:06, "wears me right out--I'm a homebody :)"
+  - statement: "Juniper told me she's [a trait], and that [what follows from it]."
+  - evidence: 09:06, [her own words for it]
   - This is a stable self-description in her own words, so no generalization check is needed. (Revision 1 wrongly used this as an invented trait.)
 - **M3** `happened`, `worked_out_together`, low:
   - statement: "Juniper and I talked through the durable-run graphs she's building to balance GPU traffic across the mesh, now reaching curiosity and reading."
   - referents: `service:orion-durable-runs`
   - evidence: prompt and response quotes
 - **F1** `follow_up`:
-  - statement: "Ask Juniper how the Dayton festival went and how she's recovering."
-  - `due_after` 2026-10-01 18:00 local, `expires_at` 2026-10-07
+  - statement: "Ask Juniper how the [trip city] offsite went and how she's recovering."
+  - `due_after` [the day she is back] 18:00 local, `expires_at` 2026-10-07
 - **Q1** question, `scope=juniper`, `answer_via=conversation`, low priority: "Is being away from home itself hard for Juniper, or was it this trip?" Evidence: 08:45 ":(".
 - The command turns produce no memories.
 
-**Crosswalk** (Stage 2), for `event:dayton-choir-festival-2026-09` within ±14 d:
+**Crosswalk** (Stage 2), for `event:[trip city]-offsite-2026-09` within ±14 d:
 - journal digests `68bb8201…` and `d5f4c123…` (`orion_thought`/`journal`);
 - legacy cards `7be5907c…` and `4efacc71…`;
 - reveries: **none** (0 rows mention it: Orion's reveries did not turn the trip over at all);
 - graphify: M3 links to the PR reports for orion-durable-runs.
 
 **Recall:**
-- 10-02, "I'm back!" (no referent):
+- [the day after], "I'm back!" (no referent):
   - #2413 abstains;
   - PCR continuity plus the due-follow-ups line surface F1, together with M1 rendered as "Juniper told me (09-28): …".
-- Later, "the festival was great, they want me to lead the altos":
-  - "festival" is an alias, so the relational/semantic intents return M1 and M2;
-  - Graphiti's 2-hop links Juniper → festival → altos.
+- Later, "the offsite was great, they want me to lead [some work]":
+  - "offsite" is an alias, so the relational/semantic intents return M1 and M2;
+  - Graphiti's 2-hop links Juniper → offsite → team.
   - The distiller emits `completes F1`, `reinforces M1`, and a new `about_juniper` memory.
 
 ## Worked example 2: Orion's "intake pipeline" loop, closed
@@ -888,9 +888,9 @@ Evals are label-free. Juniper reads the report if she wants to; she never labels
    - Fix 2: the window score equals the chat-log score for every turn (a test plus a 48 h live check).
    - Rule 3 in shadow (`MEMORY_EPISODE_BOUNDARY_RULE=v2`, compared against legacy on the same turns): report episodes per day, turns per episode, `close_lag_sec` p50/p95, and the over-split rate (consecutive episodes sharing an `event:` referent). The worked-example replay gives one episode, 06:26–09:56.
 2. **Worked-example fixture** (frozen turns, property checks; the live eval checks the same properties on the stored turns):
-   - M1 has an `event:` referent with the alias "dayton";
-   - M2 has voice `juniper_said` and a verified quote containing "homebody";
-   - F1 has `due_after` ≥ 2026-10-01;
+   - M1 has an `event:` referent with the alias "[trip city]";
+   - M2 has voice `juniper_said` and a verified quote containing [the trait];
+   - F1 has `due_after` ≥ [the day she is back];
    - commands produce no memories.
 3. **Truncation guard:** a unit test where a quote lies beyond character 160 of a prompt still verifies (the regression case for revision 1's error).
 4. **Grounding:** 100% of `juniper_said` memories have a verified prompt quote.

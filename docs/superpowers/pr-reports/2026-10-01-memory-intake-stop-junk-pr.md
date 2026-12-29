@@ -6,7 +6,7 @@ Part A of Stage 0 of the memory redesign (`docs/superpowers/specs/2026-09-30-mem
 
 - **"Repair" now means real repair.** The Hub marked almost every chat turn as a repair, because the check was "did a repair appraisal run?" instead of "was there repair pressure?". It now only marks a repair when the pressure is high enough to change how Orion answers. That threshold is 0.45, the level the repair contract already uses to switch its reply mode.
 - **Greetings and commands are judged on Juniper's words alone.** Before, the gate judged her prompt together with Orion's reply. Orion's reply is never small talk, so "sup" and "Run github compactor." passed as real content. Those checks now run first, before the repair shortcut. The command list comes from the Hub's real workflow registry, not a hand-written list.
-- **A kept window is summarised by its real content.** A window like "Off to Dayton…" (made up) followed by "sup yo" was saved under the summary "sup yo". The summary is now the last prompt that isn't a greeting or a command.
+- **A kept window is summarised by its real content.** A window like "[leaving on a trip]…" followed by "sup yo" was saved under the summary "sup yo". The summary is now the last prompt that isn't a greeting or a command.
 - **Auto-saves leave an audit trail.** Every memory the policy saves on its own now gets an `auto_activate` history row (actor `system:formation_policy`). The reverie image seed still ignores these rows, and a test pins that.
 - **No more "Juniper approved" for auto-saved rows.** The self-study source text, the curiosity menu cards and the curiosity journal footer now say "auto-saved by policy, not reviewed by Juniper" They say "approved by Juniper" only when a real `op='approve'` history row exists (37 rows live).
 - **Graphiti writes can work, and a failure is visible.** The Hub uses host networking, so it cannot resolve the adapter's container name. It now uses `http://127.0.0.1:8640`. A failed write shows up in the approve response, the sync response and a red Hub status line, not only in a warning log.
@@ -27,17 +27,17 @@ Replay of 30 days of real chat intake windows (`services/orion-memory-consolidat
 | 13 synthetic must-keep messages | — | 13 of 13 kept |
 
 - **The 6 dropped windows** are all commands and greetings: "Run github compactor." ×6 across windows, "Compact the last 24 hours of chat into a memory digest." ×3, "Do a journal pass." ×2, "ty!", "sup". The same result comes from the real, unredacted text of the same 107 windows.
-- **What the named keepers prove.** Only the two trip messages are checked on text (example text now, of the same length). The other two are stored as redacted placeholders, which the rule can never call junk. In the fixture they only prove the window was not dropped for some other reason.
+- **What the named keepers prove.** Only the two trip messages are checked on text (described in brackets now, at the same length). The other two are stored as redacted placeholders, which the rule can never call junk. In the fixture they only prove the window was not dropped for some other reason.
 
   The real protection against dropping messages like theirs is a synthetic, non-private set the eval judges on real text every run:
   - non-Latin scripts: Cyrillic, Japanese, Hebrew, accented Spanish;
   - short negations: "I'm not ok", "not good", "rough day";
-  - a command followed by real content: "Do a journal pass about my garden", "run a self review on my divorce";
+  - a command followed by real content: "Do a journal pass about my [health matter]", "run a self review on my divorce";
   - short questions about real things: "when is the surgery?", "where is mom?", "who is Sarah?";
   - a greeting in front of real news: "hi, my son was diagnosed today".
 
   All 13 are kept.
-- **The spec's live check of "0 new active rows under 40 characters"** would still not pass: 13 kept rows have a short summary, for example "sleepy", "meow", "another test", "I've got the hiccups.", "hey, which queue?" ("I've got the hiccups." is made up here and cannot be looked up; the count is as measured). The rule keeps short statements and any question with a real topic in it, following Juniper's "over-index on remembering". If Juniper wants these gone, Stage 1's writer is the place to do it.
+- **The spec's live check of "0 new active rows under 40 characters"** would still not pass: 13 kept rows have a short summary, for example "sleepy", "meow", "another test", "[a short line about her mood]", "hey, which queue?". The rule keeps short statements and any question with a real topic in it, following Juniper's "over-index on remembering". If Juniper wants these gone, Stage 1's writer is the place to do it.
 - **The novelty and significance floors no longer decide anything.** After the junk check, every window with at least one non-junk prompt is proposed. The floors in `consolidation_gate.py` only choose which reason is recorded on the row. Whether a real window deserves a memory is now the Stage 1 writer's job; a note to that effect is in the gate code and in the spec's Stage 1 section.
 - The spec's ~96% repair figure counted grammar atoms. The replay's 75.7% counts turns that have an appraisal row. Both measure the same defect.
 
@@ -154,7 +154,7 @@ same 107 windows replayed on their live, unredacted text: kept 101, dropped 6 (i
 pytest services/orion-memory-consolidation/evals -q   -> 7 passed
 ```
 
-**Fixture privacy.** A prompt is stored word for word only if the new rule calls it junk. The two trip messages are example text. Every other prompt is stored as `[redacted prompt: N chars]`. The other two keepers are checked by correlation id only.
+**Fixture privacy.** A prompt is stored word for word only if the new rule calls it junk. The two trip messages are described in brackets. Every other prompt is stored as `[redacted prompt: N chars]`. The other two keepers are checked by correlation id only.
 
 **Known limit:** this fixture cannot catch a future rule that over-drops private content. `--refresh` re-judges the real text and warns when the real-text and redacted replays disagree.
 
@@ -177,7 +177,7 @@ The code review found that the junk filter dropped real messages. That contradic
 - **Finding:** short negative feelings were filler. "not" was a stopword, so "I'm not ok" and "not good" were dropped.
   - **Fix:** negations (not, no, never, any "n't") count as content, and a prompt containing one is never junk.
   - **Evidence:** the same test covers "I'm not ok", "not good", "not great", "I'm sad", "rough day", "I can't sleep" and "no".
-- **Finding:** a command with real content after it was dropped. "Do a journal pass about my garden" read as a command.
+- **Finding:** a command with real content after it was dropped. "Do a journal pass about my [health matter]" read as a command.
   - **Fix:** the extra words beyond the command may only be politeness ("please", "now", "hey orion"), never content.
   - **Evidence:** `test_command_with_content_is_not_a_command`. `test_command_with_only_politeness_is_still_a_command` shows "please run github compactor now" still drops.
 - **Finding:** short questions about real things were dropped ("when is the surgery?", "where is mom?").

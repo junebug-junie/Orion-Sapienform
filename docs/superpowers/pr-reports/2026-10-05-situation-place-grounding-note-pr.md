@@ -5,7 +5,7 @@
 
 ## Outcome moved
 
-2026-10-05, corr `5063fb71-471c-46e2-860d-8415f9253e14`: Orion described a home camera as watching "[a trip city] from your hotel window" (private detail redacted). A fact in the prompt was not enough on its own; nothing told Orion to check their own spatial claims against it.
+2026-10-05, corr `5063fb71-471c-46e2-860d-8415f9253e14`: Orion described a home camera as watching "[trip city] from your hotel window" (private detail redacted). A fact in the prompt was not enough on its own; nothing told Orion to check their own spatial claims against it.
 
 ## Current architecture
 

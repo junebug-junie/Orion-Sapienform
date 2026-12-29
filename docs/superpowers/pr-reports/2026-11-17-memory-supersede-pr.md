@@ -70,7 +70,7 @@ git diff --check                        clean
 
 ## Evals run
 
-> Reconstructed: the last hand control is a made-up stand-in for the pair that was run, so its result cannot be reproduced from these words. The counts are as measured.
+> Redacted: one word of the last hand control is in brackets. The counts are as measured.
 
 ```text
 Live dry run (read-only, backfill protocol), 2026-11-17:
@@ -81,7 +81,7 @@ Hand controls on the gateway (made-up statements):
   "pet is a cat" -> "pet is a dog, not a cat"            linked
   "has four GPUs" -> "corrected: eight, not four"          linked
   "in a city for a meeting" -> "lives in a small town"    not linked
-  "lives in a rented cottage" -> "the cottage was a trip; lives elsewhere"   not linked (conservative miss)
+  "lives in a [kind of] hotel" -> "the hotel was a trip; lives elsewhere"   not linked (conservative miss)
 ```
 
 ## Docker/build/smoke checks
@@ -142,7 +142,7 @@ docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT 
 ## Risks / concerns
 
 - Severity: medium. Concern: a model "yes" that is wrong hides a true memory. Mitigation: two agreeing answers, protected states, undo command, every retirement logged with its reason.
-- Severity: low. Concern: the check is conservative and misses some real corrections (see the cottage control). Mitigation: acceptable by design; both rows stay visible, as before.
+- Severity: low. Concern: the check is conservative and misses some real corrections (see the hotel control). Mitigation: acceptable by design; both rows stay visible, as before.
 - Severity: low. Concern: up to 12 short model calls per distilled episode on the same hold. Mitigation: `MEMORY_SUPERSEDE_MAX_CHECKS`, 300 s node budget, kill switch `MEMORY_SUPERSEDE_ENABLED=false`.
 - Severity: low. Concern: `orion_readonly` cannot read `episode_memory` yet (the #3593 grant is not applied live). Until then Orion verifies through the manifest file. UNVERIFIED that Orion's FCC turn can read `/mnt/orion-fcc/notes/` (the Hub mounts `/mnt/orion-fcc` whole).
 - Issues opened: none. Issues commented: #3537 (run the pass as its last step). Closes: #3587 on merge (its live "done when" still needs the apply).

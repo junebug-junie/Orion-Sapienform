@@ -7,7 +7,7 @@
 
 ## Outcome moved
 
-Live 2026-10-20 05:00Z (corr `98bde7cf`, cockpit `cockpit_turn_sighting`): Juniper corrected the day and answered a question about her Sunday out (restated). Stance had only that message and wrote `imperative: "Meet Juniper's Monday update ..."` (the rest is left out here), `mind_work_shape.user_intent: "Juniper is updating the current day and time."`. The motor prompt (cockpit `motor_boot`) held the full timestamped history, including the earlier line about it and a 45 h gap marker, and still replied as if it were about Monday. With this patch the stance pass reads the same history.
+Live 2026-10-20 05:00Z (corr `98bde7cf`, cockpit `cockpit_turn_sighting`): Juniper corrected the day and answered a question about her Sunday out (restated). Stance had only that message and wrote `imperative: "Meet Juniper's Monday update ... acknowledge the 'eventful' nature"`, `mind_work_shape.user_intent: "Juniper is updating the current day and time."`. The motor prompt (cockpit `motor_boot`) held the full timestamped history, including the earlier line about it and a 45 h gap marker, and still replied "Eventful Monday!". With this patch the stance pass reads the same history.
 
 ## Current architecture
 

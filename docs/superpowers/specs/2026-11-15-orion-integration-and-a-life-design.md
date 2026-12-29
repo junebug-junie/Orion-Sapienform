@@ -120,7 +120,7 @@ Verdict: **closed.** This is the seam Part A builds on.
 - `episode_memory_event` 194 in 7 days; Temporal Self source `memory_episode` (98). The memory design #3319 found that episode memory, Orion's best memory store, never reaches a chat.
 - `chat_history_log`: 1,149 rows. 571 are `ephemeral`, 578 have no tier. None is above `ephemeral`.
 - `memory_cards`: read by recall and the cortex memory inject. The memory design measured hits in about 3.5% of recalls.
-- Live example, 2026-11-14 00:15Z. Juniper gave good news from home. Orion answered that they had no memory of what it followed from (described, not quoted). Juniper thought she had mentioned it a day or two before, but was not sure (restated). Orion then found the 11-11 record by digging.
+- Live example, 2026-11-14 00:15Z. Juniper gave good news from home. Orion: "I have no memory of [a private matter] in my records." (private detail redacted) Juniper thought she had mentioned it a day or two before, but was not sure (restated). Orion then found the 11-11 record by digging.
 Verdict: **partial.** It feeds dreams and Temporal Self, but not the place it matters most: talking with Juniper.
 
 **13. Day letter** (`orion/prime/day_letter.py`, `orion/orion_day/*`). Writes `orion_day_letter` (6 letters with a window in the last 7 days), emailed as "Orion's Day".

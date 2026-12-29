@@ -14,7 +14,7 @@ Incident corr `21c8a610-f852-4af3-a855-c337a30486da` (2026-10-14). Juniper asked
 
 The raw FCC transcript shows `stop_reason=end_turn` after 450 output tokens, so no length limit was hit. The prompt caused it, in four ways:
 
-1. **The reply rule.** "Never write dialogue, narration ... attributed to the other person" applied to the child the story was about. The text visibly dodges it (the line is left out here). The turn was also labeled "Relational/minimal ... Acknowledge and stay present".
+1. **The reply rule.** "Never write dialogue, narration ... attributed to the other person" applied to the child the story was about. The text visibly dodges it: *"they would have said, if spacewalks came with subtitles."* The turn was also labeled "Relational/minimal ... Acknowledge and stay present".
 2. **Presence crashed.** The child's name was saved into `relationship` and `age_band`. `PresenceContextV1` raised, and the hub logged `unified_turn_situation_context_failed` and dropped the whole situation brief. Even on a working turn, the prompt only said `audience_mode=kid_present` and never named anyone.
 3. **Recall missed who the child is.** Phase-3 purposeful recall (intent `open_loop`) never ran entity injection, so it returned three unrelated `active_packet` lines. The later reflect recall for the same turn did find the turn that says who the child is.
 

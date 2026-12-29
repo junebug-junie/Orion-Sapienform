@@ -6,7 +6,7 @@
 
 ## Outcome moved
 
-Live 2026-10-20 04:52Z: Juniper's previous message (about a day out) was 45 h earlier (Sun 10-18 01:40 MDT). The situation block told the motor `Conversation phase: unknown; continuity=continue_directly`, and Orion answered on Monday night as if the day out were that day (described, not quoted). 11 live turns with gaps of 15.0-46.2 h carry the `unknown` stamp in `chat_history_log.spark_meta.conversation_phase`. After this patch those gaps render `next_day`/`long_gap` with `continuity=reorient`, and the `temporal_resume` affordance fires.
+Live 2026-10-20 04:52Z: Juniper's previous message (about a day out) was 45 h earlier (Sun 10-18 01:40 MDT). The situation block told the motor `Conversation phase: unknown; continuity=continue_directly`, and Orion answered "hope [day out] was magical today" on Monday night (private detail redacted). 11 live turns with gaps of 15.0-46.2 h carry the `unknown` stamp in `chat_history_log.spark_meta.conversation_phase`. After this patch those gaps render `next_day`/`long_gap` with `continuity=reorient`, and the `temporal_resume` affordance fires.
 
 ## Current architecture
 

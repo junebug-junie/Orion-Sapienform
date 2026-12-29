@@ -989,6 +989,7 @@ from orion.schemas.intention import (
 from orion.schemas.pr_field_note_run import PrFieldNoteBriefV1
 from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
 from orion.schemas.reminiscence_run import ReminiscenceRunBriefV1
+from orion.schemas.chat_thread_night import ThreadNightBriefV1
 from orion.schemas.dream_day import DreamDayAnswerV1, DreamDayBriefV1, DreamDayV1
 from orion.schemas.integration_measure import IntegrationMeasureRunBriefV1, IntegrationMeasureV1
 from orion.schemas.reverie_visual_run import ReverieVisualStepRequestV1, ReverieVisualStepResultV1
@@ -1301,6 +1302,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PrReviewBriefRunBriefV1": PrReviewBriefRunBriefV1,
     "ReminiscenceRunBriefV1": ReminiscenceRunBriefV1,
     "DreamDayBriefV1": DreamDayBriefV1,
+    "ThreadNightBriefV1": ThreadNightBriefV1,
     "DreamDayAnswerV1": DreamDayAnswerV1,
     "DreamDayV1": DreamDayV1,
     # The weekly integration measure (issue #3296): the run brief nested in DurableRunRequestV1, and its row.
@@ -2812,6 +2814,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     # The day dream Patch 2 (orion/schemas/dream_day.py): the dream.day run's brief, the turn's parsed answer,
     # and one dream_day row. None rides a bus channel; registered so every contract is resolvable.
     "DreamDayBriefV1": SchemaRegistration(model=DreamDayBriefV1, kind="dream.day.brief.v1"),
+    # Conversation threads, the night telling. It rides no bus channel; registered so the contract is resolvable.
+    "ThreadNightBriefV1": SchemaRegistration(model=ThreadNightBriefV1, kind="memory.thread_night.brief.v1"),
     "DreamDayAnswerV1": SchemaRegistration(model=DreamDayAnswerV1, kind="dream.day.answer.v1"),
     "DreamDayV1": SchemaRegistration(model=DreamDayV1, kind="dream.day.v1"),
     "IntegrationMeasureRunBriefV1": SchemaRegistration(model=IntegrationMeasureRunBriefV1, kind="integration.measure.brief.v1"),

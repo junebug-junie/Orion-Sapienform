@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 CHECKED, PEOPLE, CAMERA_CHECKED, WRONG, PER_PERSON = 60, 8, 20, 1, 10
 
@@ -20,6 +20,13 @@ CHECKS_SQL = ("SELECT k.clue, k.stream_id, k.said_label, k.true_label, k.verdict
               "WHERE k.source = 'belief' AND k.verdict IN ('right', 'wrong') AND k.model_version = :model "
               "AND NOT EXISTS (SELECT 1 FROM vision_belief_check o WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) "
               "ORDER BY k.answered_at, k.check_id")
+
+# A visit that joined a named group by the body alone (source 'body_join'). No model version: that rule has none.
+BODY_CHECKS_SQL = ("SELECT k.stream_id, k.said_label, k.true_label, k.verdict FROM vision_belief_check k "
+                   "WHERE k.source = 'body_join' AND k.verdict IN ('right', 'wrong') "
+                   "AND NOT EXISTS (SELECT 1 FROM vision_belief_check o WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) "
+                   "ORDER BY k.answered_at, k.check_id")
+BODY_WRONG, BODY_ONE_IN = 5, 5     # a camera stops giving body names at this many wrong, when more than one in five is wrong
 
 PEOPLE_SQL = "SELECT person_id, display_name, merged_into FROM person"
 
@@ -59,6 +66,15 @@ def under_kept_names(rows: Iterable[Mapping[str, Any]], kept: Mapping[str, str],
     name = lambda label: kept.get(person_key(label), label)  # noqa: E731
     return [{**r, field: name(r[field])} for r in rows
             if not (r.get("verdict") == "wrong" and r.get("true_label") and person_key(name(r["true_label"])) == person_key(name(r[field])))]
+
+
+def body_quiet(rows: Iterable[Mapping[str, Any]]) -> Set[str]:
+    """Cameras that got names from the body alone wrong too often. Rows: stream_id, verdict (BODY_CHECKS_SQL, after ``under_kept_names``).
+    "Can't tell" does not count. A quiet camera makes no new body names, so it gets no new checks and does not come back by itself."""
+    n: Dict[str, Counter] = {}
+    for r in rows:
+        n.setdefault(r["stream_id"], Counter())[r["verdict"]] += 1
+    return {cam for cam, c in n.items() if c["wrong"] >= BODY_WRONG and c["wrong"] * BODY_ONE_IN > c["wrong"] + c["right"]}
 
 
 def _capped(rows: Iterable[Mapping[str, Any]]) -> List[Mapping[str, Any]]:

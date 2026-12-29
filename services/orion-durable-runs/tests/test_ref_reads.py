@@ -86,12 +86,17 @@ def test_the_two_covered_fields_read_the_same_on_every_replica_act(monkeypatch, 
 
 
 def test_a_replica_answer_reads_the_same_however_it_turned_out(monkeypatch):
-    numbers = [(1.0, 0.1, 0.105, "surprisal"), (0.0, -0.9, 2.303, "surprisal"), (0.0, None, None, None), (None,) * 4]
-    keys = ("outcome_value", "error", "surprise_nats", "surprise_kind")
-    reads = [_read_act(monkeypatch, {"actor": "curiosity.replica.answer", "predicted": 0.9, **dict(zip(keys, n))})
-             for n in numbers]
+    from orion.refs import KINDS
+
+    numbers = [(1.0, 0.9, 0.1, 0.105, "surprisal"), (0.0, 0.9, -0.9, 2.303, "surprisal"), (0.0, None, None, None, None),
+               (None,) * 5]
+    keys = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
+    row = {"actor": "curiosity.replica.answer", "outcome_source": "producer", "closed_at": datetime(2026, 12, 16, tzinfo=timezone.utc)}
+    reads = [_read_act(monkeypatch, {**row, **dict(zip(keys, n))}) for n in numbers]
     assert all(r == reads[0] for r in reads)
-    assert all(reads[0][k] is None for k in keys) and reads[0]["predicted"] == 0.9
+    assert all(reads[0][k] is None for k in keys)
+    printed = "\n".join(KINDS["act"].render(reads[0]))
+    assert "outcome None" in printed and "not shown here while the curiosity replica test is open" in printed
     reply = _read_act(monkeypatch, {"actor": "curiosity.replica", "outcome_value": 0.0, "error": -0.9})
     assert (reply["outcome_value"], reply["error"]) == (0.0, -0.9)  # its reply thoughts keep their result
 

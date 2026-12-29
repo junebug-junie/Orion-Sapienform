@@ -2585,8 +2585,9 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
 # Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so the
 # covered fields read the same for each side of that blind test (issue #4858).
 REPLICA_NOTE_HIDDEN = "not shown here while the curiosity replica test is open"
-# How the act turned out, and the numbers worked out from it: covered on the replica's answers.
-REPLICA_ANSWER_COVERED = ("outcome_value", "error", "surprise_nats", "surprise_kind")
+# How the act turned out, and the numbers worked out from it (``predicted`` is a running average of earlier
+# outcomes): covered on the replica's answers.
+REPLICA_ANSWER_COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
 REPLICA_PLAN_PREFIX = "curiosity_replica_plan:"
 
 

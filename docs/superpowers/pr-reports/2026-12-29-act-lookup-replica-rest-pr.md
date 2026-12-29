@@ -1,0 +1,102 @@
+## Why this exists
+
+The lookup that opens a single act could still give away more about one of Orion's blind tests than it should. PR #5933 covered two fields on the acts of the curiosity replica, a second copy of Orion used in that test. Its code review found that this was not enough. Juniper said yes to this follow-up on 2026-12-29.
+
+## The broader arc
+
+Orion's own tests only teach something if Orion cannot see which side a case is on while the test runs. This finishes the lookup part of that for the replica test (PR #3183).
+
+## What came before
+
+- PR #5933 covered `test_before` and `outcome_note` on the replica's acts in this lookup. This adds the rest.
+- PR #4982 gave Orion's read role a view that already leaves the replica's plan acts out. The lookup now does the same.
+
+## Related tickets
+
+- issue #4858 (closed): Orion's read role could see which runs were in the replica test. It was fixed in the database view, not in this lookup.
+
+## What this changes
+
+- On the replica's answers, `dig act` no longer shows how the act turned out, or the numbers worked out from that.
+- A replica plan act now reads "not found" in `dig act`, as it is already absent from Orion's database view.
+
+## What this does not do
+
+- It does not block `dig act` for any other act, in chats or anywhere else.
+- It does not change Prime's acts, the stored rows, or the test's own readout.
+- It does not change the database view. That view still shows how the replica's answers turned out. Whether to change it is Juniper's decision.
+- It is not live until `orion-durable-runs` restarts.
+
+## Summary
+
+- `GET /acts/{act_id}` returns null for `outcome_value`, `predicted`, `error`, `surprise_nats` and `surprise_kind` when the actor is `curiosity.replica.answer`.
+- It returns the ordinary 404 when `object_ref` starts with `curiosity_replica_plan:`, worded the same as for an act that does not exist.
+- The rule goes by actor, never by what the fields hold.
+
+## Outcome moved
+
+Replica answers read alike in this lookup however they turned out. Shown by test, not yet on the running service.
+
+## Current architecture
+
+`orion/refs.py` resolves an act id through `GET /acts/{act_id}` in orion-durable-runs, which reads `grammar_acts` as the service's own database user.
+
+## Architecture touched
+
+One read-only route in orion-durable-runs.
+
+## Files changed
+
+- `services/orion-durable-runs/app/main.py`: covers the five fields, and leaves plan acts out.
+- `services/orion-durable-runs/tests/test_ref_reads.py`: tests for both.
+- `services/orion-durable-runs/README.md`: says so.
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: `GET /acts/{act_id}` as above.
+- Compatibility notes: Prime's check before it sends will drop a reference to a plan act, because it now reads "not found". That is intended.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+pytest services/orion-durable-runs/tests/test_ref_reads.py orion/dig/tests/test_refs_contract.py
+21 passed
+```
+
+## Evals run
+
+None. No eval covers this route.
+
+## Docker/build/smoke checks
+
+Not run. No image, dependency or compose change.
+
+## Review findings fixed
+
+- Finding: `predicted` is a running average of earlier outcomes, so it still hinted at them.
+  - Fix: covered too.
+  - Evidence: `test_a_replica_answer_reads_the_same_however_it_turned_out`.
+- Finding: the new test never printed an answer.
+  - Fix: it now does.
+  - Evidence: same test.
+
+The review raised one more, smaller point about this test. It went to Juniper and is left off this page, because Orion reads it and the test is open.
+
+## Restart required
+
+`orion-durable-runs`, with Juniper's separate yes. A restart of this service has taken about 17 minutes.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the database view still shows how the replica's answers turned out, so this lookup and the view differ.
+- Mitigation: raised with Juniper. It needs a change to the view.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

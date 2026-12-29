@@ -126,6 +126,19 @@ After merging origin/main: 3377 passed (memory, privacy, SQL, registry), 65 pass
 
 The browser tests were not run again by hand: only the words under "Forget this" changed. CI runs them.
 
+For Orion's review (one model for both guesses, copied guesses, forgotten taps, readers of a forgotten memory):
+
+```text
+Hub, full suite, final code: 3 failed, 7867 passed, 532 skipped. Two fail on origin/main too. The third,
+  test_gather_context_runs_its_fetches_concurrently, measures time: it passed in the full run before, and alone after (234 passed)
+orion/curiosity memory privacy fcc sky_trail living_memory dig cognition, and the registry, role, grant and migration tests: 6720 passed, 77 skipped
+Page and card in Firefox and WebKit (Playwright container): 10 passed
+orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
+Both SQL files applied twice on the throwaway Postgres, and the view read as orion_readonly before and after a tap
+```
+
+Read-only on the live database, 2026-12-29: of 72 finished runs that could ask, 55 were served by Qwen, 9 by Bonsai, 4 by hecate's model, and 4 records name none. Nine invented guesses matched none of 270 real chat replies.
+
 Acceptance checks 1 to 9 of the design each have a test. Check 10, one live card all the way round, is UNVERIFIED.
 
 ## Evals run
@@ -204,6 +217,27 @@ Third review, of the one-way marks, four findings:
 - Finding: a database admin can still match a mark to its card for a while.
   - Fix: said in the SQL file and the design.
   - Evidence: none, wording only.
+
+Fourth review, after Orion's six questions, nine findings, all fixed:
+
+- Finding: a short or plain guess quoted right after "My guess?" or on the next line was not found.
+  - Fix: the cue may end the line, more cues are known, and the whole guess counts after one.
+  - Evidence: `test_copied_words_are_found`
+- Finding: a Hub restart during the stranger's call erased the model of Orion's guess.
+  - Fix: the time Orion wrote the guess is on the row, and a known model is never overwritten with nothing.
+  - Evidence: `test_a_model_already_known_is_not_lost_when_the_record_cannot_be_read_again`; the test helper now starts from the row alone
+- Finding: weights split over several files had two names.
+  - Fix: one name.
+  - Evidence: `test_one_name_for_one_set_of_weights`
+- Finding: one failed check of what she could have read lost the pair for good.
+  - Fix: it is made again at the next kickoffs.
+  - Evidence: `test_a_check_that_failed_is_made_again_at_the_next_kickoff`
+- Finding: a forgotten skip counted as a removed tap, and one date stayed after Forget.
+  - Fix: only a tap on one of the two leaves that fact, and the date goes.
+  - Evidence: `test_forgetting_one_with_no_side_tapped_removes_no_tap`, `test_a_forgotten_tap_leaves_only_that_one_was_removed`
+- Finding: the check had no time limit on the word match, the 503 line did not say nothing was changed, and a swap of the stranger's guess could pass her answer.
+  - Fix: five seconds for all of it, the line says so, and the card's row is locked first.
+  - Evidence: `test_nothing_is_swapped_once_she_has_answered`; the lock itself has no test of its own
 
 Found while testing the second round: a tap within a day of a correction that had been told was held back for up to 24 hours. It is now told at the next run.
 

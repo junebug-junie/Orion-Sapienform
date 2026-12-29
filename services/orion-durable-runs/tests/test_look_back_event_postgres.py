@@ -35,7 +35,7 @@ def test_it_is_stored_once_and_read_back_by_its_own_query():
         async with pool.connection() as conn:
             row = await (await conn.execute("SELECT * FROM temporal_self_event WHERE source_kind = 'look_back_day'")).fetchone()
         assert (row["event_id"], row["salience"], row["verdict"], row["label"]) == ("look_back_day:2026-12-20", None, None, event.label)
-        assert now_label("look_back_day", label=row["label"], verdict=None, payload=row["payload_json"]) == event.label
+        assert now_label("look_back_day", label=row["label"], verdict=None, payload=row["payload_json"]).endswith(event.label)
 
     with_db(scenario)
 

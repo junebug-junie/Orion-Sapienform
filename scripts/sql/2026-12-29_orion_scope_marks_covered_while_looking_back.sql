@@ -32,8 +32,9 @@
 -- scripts/sql/2026-11-16_grant_orion_readonly_organ_roundup.sql, scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql or
 -- 2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql undoes part of this. So does re-running 2026-12-24_hide_cooling_arm_markers.sql, 2026-11-30_grant_orion_readonly_sky_trail_hops.sql,
 -- 2026-11-18_blind_experiment_arms_orion_readonly.sql or 2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql. Re-run this file after any of them.
--- Apply (from the host):
---   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql
+-- Apply, from this branch before the merge (it replaces views, so it needs Juniper's own yes; the door records the version, which
+-- scripts/check_ready_to_pull.py looks for). After the merge the same line without --pr:
+--   ORION_DEPLOY_ASK="<what changes for Orion>" python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql --ask-juniper --pr 6062
 --
 -- Verify:
 --   SELECT has_table_privilege('orion_readonly', 'orion_scope.act_downstream_use', 'SELECT');  -- t
@@ -142,7 +143,10 @@ SELECT d.act_id,
   FROM public.act_downstream_use d
   LEFT JOIN public.look_back_open o ON o.act_id = d.act_id AND o.cover_until > now();
 
+-- The table is narrowed, not closed: the named columns hold no mark. (scripts/apply_orion_readonly_grant.py refuses a file that takes a
+-- read away whole.) An unqualified name reads the view, which has every column.
 REVOKE SELECT ON public.act_downstream_use FROM orion_readonly;
+GRANT SELECT (act_id, actor, verb, started_at) ON public.act_downstream_use TO orion_readonly;
 GRANT SELECT ON orion_scope.act_downstream_use TO orion_readonly;
 -- Hub reads every scoped view (config/integration/postgres_table_writers.yaml, orion-hub reads).
 GRANT SELECT ON orion_scope.act_downstream_use TO orion_hub;
@@ -170,6 +174,7 @@ SELECT c.run_id,
                       WHERE l.run_id = c.run_id AND l.cover_until > now() LIMIT 1) o ON true;
 
 REVOKE SELECT ON public.curiosity_run_outcomes FROM orion_readonly;
+GRANT SELECT (run_id, completed_at, turn_ok) ON public.curiosity_run_outcomes TO orion_readonly;
 GRANT SELECT ON orion_scope.curiosity_run_outcomes TO orion_readonly;
 GRANT SELECT ON orion_scope.curiosity_run_outcomes TO orion_hub;
 

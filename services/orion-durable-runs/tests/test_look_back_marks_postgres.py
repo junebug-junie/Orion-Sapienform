@@ -213,6 +213,24 @@ def test_orion_cannot_read_round_the_views_and_the_service_can_write_the_table(d
     assert db.execute("SELECT count(*) AS n FROM public.look_back_open").fetchone()["n"] == 0
 
 
+def test_the_door_for_read_grants_takes_the_file(db):
+    """scripts/apply_orion_readonly_grant.py: it refuses a file that takes a read away whole, and undoes one that opens a blind column."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("the_door", ROOT / "scripts" / "apply_orion_readonly_grant.py")
+    door = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(door)
+    again = door.granted_after_revoke(NEW)
+    assert [t for t in door._revoke_targets(NEW) if t not in again] == ["public.grammar_acts"]      # closed since 2026-12-11
+    sql, refused = door.as_written_sql(NEW, [], "", ())
+    assert not refused
+    db.execute(sql)                                                # its last check runs inside, before COMMIT
+    assert as_orion(db, "SELECT act_id FROM public.act_downstream_use") and as_orion(db, "SELECT run_id AS act_id FROM public.curiosity_run_outcomes")
+    for hidden in ("used FROM public.act_downstream_use", "link_status FROM public.act_downstream_use",
+                   "realized_nats FROM public.curiosity_run_outcomes", "per_prior FROM public.curiosity_run_outcomes"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            as_orion(db, "SELECT " + hidden)
+
+
 def test_the_join_is_one_lookup_by_key_and_adds_no_row(db):
     db.execute(NEW)
     with db.transaction():

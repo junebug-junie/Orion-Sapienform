@@ -130,11 +130,6 @@ def render_stance_prompt(user_message: str, *, lived_answers: Sequence[Mapping[s
     )
 
 
-# Briefs of these lines have two sections the other lines do not have, and need brackets before a commit.
-# A fresh extract of any line is read by a person before a commit; "system" does not replace that.
-LINES_THAT_NEED_BRACKETS = frozenset({"investigate"})
-
-
 def curiosity_task(row: Mapping[str, Any], role: str, note: str) -> ReplayTaskV1:
     brief = row["request"]["brief"]
     return ReplayTaskV1(
@@ -142,7 +137,7 @@ def curiosity_task(row: Mapping[str, Any], role: str, note: str) -> ReplayTaskV1
         kind="curiosity",
         source=f"durable_admission_runs:{row['run_id']}",
         user_message=str(brief["prompt"]),
-        origin="operator" if brief.get("line") in LINES_THAT_NEED_BRACKETS else "system",
+        origin="needs_brackets",
         stance_prompt=render_stance_prompt(str(brief["prompt"])),
         tools=list(HARNESS_TOOLS),
         timeout_sec=CURIOSITY_TIMEOUT_SEC,

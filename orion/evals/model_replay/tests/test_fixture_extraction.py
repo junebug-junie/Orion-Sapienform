@@ -120,7 +120,7 @@ def _as_extracted(task):
     """A fresh extract of a mixed task: other text, and an origin the check does not compare."""
     if task.origin != "mixed":
         return task
-    return task.model_copy(update={"user_message": "live text", "stance_prompt": "live text", "origin": "operator",
+    return task.model_copy(update={"user_message": "live text", "stance_prompt": "live text", "origin": "needs_brackets",
                                     "redacted": False})
 
 
@@ -150,6 +150,12 @@ def test_check_watches_the_tasks_whose_text_was_replaced(monkeypatch, tmp_path, 
     other = [*live]
     other[i] = live[i].model_copy(update={"timeout_sec": 1.0})
     assert check(kept, other)[0] == 1
+    # one problem never hides another
+    j = next(j for j, x in enumerate(kept) if x.origin == "system")
+    both = [*live]
+    both[j] = live[j].model_copy(update={"timeout_sec": 1.0})
+    code, out = check(edited, both)
+    assert code == 1 and "replaced text changed" in out and kept[j].task_id in out
 
 
 def test_every_replaced_text_matches_its_stored_hash():
@@ -188,13 +194,13 @@ def test_a_fresh_extract_says_which_tasks_need_brackets(rows):
     cur, ss, rd = rows
     cur["8998e10d39ff"] = _brief_row("8998e10d39ff", line="self_inquiry")
     origin = {t.task_id: t.origin for t in extract.build_tasks(cur, ss, rd)}
-    assert origin["curiosity-dc425159dfcc"] == origin["stance-curiosity-dc425159dfcc"] == "operator"
-    assert origin["curiosity-8998e10d39ff"] == origin["stance-curiosity-8998e10d39ff"] == "system"
+    briefs = {o for k, o in origin.items() if "curiosity" in k}
+    assert briefs == {"needs_brackets"} and "stance-curiosity-8998e10d39ff" in origin
     assert {o for k, o in origin.items() if "curiosity" not in k} == {"system"}
 
 
-def test_every_committed_task_says_where_its_words_come_from():
-    """No task is marked operator. A brief that uses brackets is mixed."""
+def test_every_committed_task_says_if_it_uses_brackets():
+    """No committed task still needs brackets. A brief that uses them is mixed."""
     tasks = {t.task_id: t for t in load_tasks(FIXTURE_PATH)}
     assert {t.origin for t in tasks.values()} == {"mixed", "system"}
     assert {k for k, t in tasks.items() if t.origin == "mixed"} == (
@@ -213,6 +219,7 @@ def test_a_task_without_an_origin_does_not_load(tmp_path):
 def test_every_changed_task_says_it_is_redacted():
     for t in load_tasks(FIXTURE_PATH):
         assert t.redacted == (t.origin == "mixed"), t.task_id
+        assert t.redacted or not re.search(r"\[[a-z][a-z ,]*\]", t.user_message + t.stance_prompt), t.task_id
 
 
 def test_a_removed_dream_link_is_gone_whole():

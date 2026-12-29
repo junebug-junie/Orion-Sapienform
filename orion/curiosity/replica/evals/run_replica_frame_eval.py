@@ -1,7 +1,7 @@
 """Eval: what the curiosity replica reads before a plan, built from inputs captured live 2026-11-04.
 
 The fixture is the prior pool as captured (FalkorDB ``orion_worldview``, Hub's own LIVE_PRIORS_CYPHER), except in the
-rows marked ``redacted``: those use brackets, so they are not the live claims word for word. It also holds 90 days
+rows marked ``redacted``: those use brackets or a placeholder id, so they are not the live rows word for word. It also holds 90 days
 of scored tests (``curiosity_run_outcomes``), Hub's ``/curiosity/api/runs`` (3 days of investigate runs) with
 their scores, Prime's concerns view built from the live ``orion:prime:state`` (the view Prime publishes from
 this patch on), the live regulate hash on curiosity, and the newest chat-history digest's metadata. The

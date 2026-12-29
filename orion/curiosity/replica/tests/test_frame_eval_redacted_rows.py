@@ -20,7 +20,12 @@ def test_the_eval_output_says_how_many_rows_are_redacted():
     assert f"({len(rows) - len(redacted)} live, {len(redacted)} redacted, " in candidates
 
 
-def test_a_row_with_a_bracket_is_marked():
-    for r in json.loads(FIXTURE.read_text())["prior_rows"]:
-        if re.search(r"\[[a-z][a-z ,]*\]", f"{r['claim']} {r.get('formed_from')}"):
-            assert r.get("redacted") is True, r["prior_id"]
+# This row's text is as captured; only its prior id is a placeholder.
+PLACEHOLDER_ID_ONLY = {"self:her_state_recorded_in_her_words_only_20261026"}
+
+
+def test_a_row_is_marked_exactly_when_it_uses_brackets_or_a_placeholder_id():
+    rows = json.loads(FIXTURE.read_text())["prior_rows"]
+    bracketed = {r["prior_id"] for r in rows
+                 if re.search(r"\[[a-z][a-z ,]*\]", f"{r['prior_id']} {r['claim']} {r.get('formed_from')}")}
+    assert {r["prior_id"] for r in rows if r.get("redacted")} == bracketed | PLACEHOLDER_ID_ONLY

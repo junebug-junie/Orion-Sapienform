@@ -1,6 +1,6 @@
 {
  "captured_at": "2026-11-04T07:55:43.827369+00:00",
- "source": "live 2026-11-04: FalkorDB orion_worldview (Hub's LIVE_PRIORS_CYPHER), Postgres curiosity_run_outcomes (90 days) + newest chat digest (lengths only), Hub /curiosity/api/runs, Redis orion:prime:state -> concerns_view, orion:prime:regulate:durable.curiosity_investigate. NOT the live priors word for word: in 19 rows, marked \"redacted\": true, the text uses brackets, and two prior ids are placeholders. Every number, status and time field is as captured.",
+ "source": "live 2026-11-04: FalkorDB orion_worldview (Hub's LIVE_PRIORS_CYPHER), Postgres curiosity_run_outcomes (90 days) + newest chat digest (lengths only), Hub /curiosity/api/runs, Redis orion:prime:state -> concerns_view, orion:prime:regulate:durable.curiosity_investigate. NOT the live priors word for word: in 19 rows, marked \"redacted\": true, the text uses brackets or the prior id is a placeholder. Every number, status and time field is as captured.",
  "replaces": {
   "file": "replica_inputs_live_2026-11-04.json",
   "sha256": "2b382372af2688e23c8583287dc3d2ae204e0bee9c5a48b7c7150c3b98d58bc4",

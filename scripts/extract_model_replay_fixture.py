@@ -105,18 +105,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         kept = load_tasks()
         problems = replaced_text_problems(kept, tasks)
-        if problems:
-            print("DRIFT: " + "; ".join(problems))
-            return 1
         mixed = frozenset(t.task_id for t in kept if t.origin == "mixed")
         committed = {t.task_id: comparable(t, mixed) for t in kept}
         fresh = {t.task_id: comparable(t, mixed) for t in tasks}
         if [t.task_id for t in kept] != [t.task_id for t in tasks]:
-            print("DRIFT: the task ids or their order differ from a fresh extraction")
-            return 1
+            problems.append("the task ids or their order differ from a fresh extraction")
         differ = sorted(k for k in committed.keys() | fresh.keys() if committed.get(k) != fresh.get(k))
         if differ:
-            print(f"DRIFT: {len(differ)} tasks differ from a fresh extraction: {', '.join(differ)}")
+            problems.append(f"{len(differ)} tasks differ from a fresh extraction: {', '.join(differ)}")
+        if problems:
+            print("DRIFT: " + "; ".join(problems))
             return 1
         print(f"fixture matches ({len(mixed)} redacted tasks checked by hash)")
         return 0

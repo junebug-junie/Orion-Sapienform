@@ -23,11 +23,11 @@ REPLACED_TEXT_PATH = FIXTURE_PATH.with_name("tasks.v2.replaced.json")
 
 TaskKind = Literal["curiosity", "self_sense", "reading", "stance_react"]
 
-# Where the words in user_message (and so in stance_prompt) come from:
-#   mixed     brackets stand in for some of the text; the rest is as extracted.
-#   operator  a fresh extract that still needs its brackets; never committed.
-#   system    built by Orion's own code, and as extracted.
-TextOrigin = Literal["mixed", "operator", "system"]
+# The state of user_message (and so of stance_prompt):
+#   mixed           brackets stand in for some of the text; the rest is as extracted.
+#   needs_brackets  a fresh extract of a curiosity brief; never committed as it is.
+#   system          built by Orion's own code, and as extracted.
+TextOrigin = Literal["mixed", "needs_brackets", "system"]
 
 # Tool surfaces, mirroring orion/harness/fcc_motor.py build_claude_argv: reading turns get
 # WebFetch/WebSearch only (`--tools WebFetch,WebSearch`); every other harness turn gets the

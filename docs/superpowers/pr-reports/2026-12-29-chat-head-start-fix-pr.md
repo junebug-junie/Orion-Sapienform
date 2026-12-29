@@ -76,7 +76,7 @@ scripts/analysis/tests/test_compare_chat_head_start.py: 32 passed
 ## Evals run
 
 ```text
-Blind comparison, 13 turns, 2 rounds: prompts saved, waiting for a free GPU seat. NO ANSWER ASKED YET when the rule was committed (2026-12-29 10:43Z).
+Blind comparison, 13 turns, 2 rounds: prompts saved, waiting for a free GPU seat. NO ANSWER ASKED YET when the rule was committed (93ef22a103, 2026-12-29 10:42Z).
 The 8 Deep Thinker turns also run on Deep Thinker's own card. 8 turns are under the rule's minimum of 10, so that run alone can fail but not clear the switch.
 Its files hold conversation and stay off GitHub.
 ```

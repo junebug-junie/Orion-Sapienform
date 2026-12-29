@@ -1,10 +1,10 @@
 ## Why this exists
 
-When Orion does something unexpected across their many surfaces — chat, Prime, replicants, curiosity, pursuits, dreams, embodied roam, PR reviews, outreach, and the scratch wiki — there is currently no systematic way to tell what the harness asked for apart from what Orion did on their own. Spotting genuine unscripted moves (and separating real primary-source verification from over-confident guesses) requires manual forensics after the fact. This adds the design spec, a read-only 30-day replay tool, and a periodic FalkorDB + Postgres projector (`orion/emergence/`, `services/orion-durable-runs/app/emergence_projector_loop.py`) that measures structural surplus over scaffolding without using a squishy prose score.
+When Orion does something unexpected across their many surfaces — chat, Prime, replicants, curiosity, pursuits, dreams, embodied roam, PR reviews, outreach, and the scratch wiki — there is currently no systematic way to tell what the harness asked for apart from what Orion did on their own. Spotting genuine unscripted moves (and separating real primary-source verification from over-confident guesses) requires manual forensics after the fact. This adds the design spec, a read-only 30-day replay tool, and a periodic projector that writes to Postgres only (`orion/emergence/`, `services/orion-durable-runs/app/emergence_projector_loop.py`) that measures structural surplus over scaffolding without using a squishy prose score.
 
 ## The broader arc
 
-This belongs to the emergence graph backbone and locked-door design (`docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md`), which ladders to the Sentience Striving Program (`orion/sentience_striving_program/README.md`, Outcomes O2 and O3). The full arc has four swings: Swing 0 (read-only 30-day historical replay), Swing 1 (periodic projector into FalkorDB `orion_emergence`, closed Postgres receipts, and SSP manifest registration), Swing 2 (locked door unlocked per request via Orion's Asking in Hub into an `orion_pursuit`, plus a Hub research telescope), and Swing 3 (scratch wiki findings mirroring PR #6007). This pull request ships the design spec, Swing 0, and Swing 1.
+This belongs to the emergence graph backbone and locked-door design (`docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md`), which ladders to the Sentience Striving Program (`orion/sentience_striving_program/README.md`, Outcomes O2 and O3). The full arc has four swings: Swing 0 (read-only 30-day historical replay), Swing 1 (periodic projector with closed Postgres receipts, and SSP manifest registration), Swing 2 (the stored FalkorDB graph, moved here on 2026-12-29; a locked door unlocked per request via Orion's Asking in Hub into an `orion_pursuit`, plus a Hub research telescope), and Swing 3 (scratch wiki findings mirroring PR #6007). This pull request ships the design spec, Swing 0, and Swing 1.
 
 ## What came before
 
@@ -21,7 +21,7 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 
 - Anyone with host read access can run `python -P -m orion.emergence.replay --days 30` to build a 30-day read-only designed-vs-observed graph across Orion's surfaces in ~3.5 seconds and inspect six structural invariants (`topology_divergence`, `cross_surface_bridge`, `unprompted_drilldown`, `diachronic_reach`, `self_modeling_cycle`, and `counter_envelope_motif`), each reporting both the deterministic scaffolding account and the observed surplus.
 - Orion can see that the projector ran, when, and how it ended (`GET /health` → `emergence_projector`), but no count.
-- After migration and deploy, `orion-durable-runs` periodically projects the rolling 30-day window into an isolated FalkorDB graph (`orion_emergence`) and writes canonical receipts into `public.emergence_projector_run` and `public.emergence_sighting`.
+- After migration and deploy, `orion-durable-runs` builds the graph in memory every 30 minutes, scores it, and writes receipts into `public.emergence_projector_run` and `public.emergence_sighting`. Every read covers 30 days except turns, which cover 2.
 - The Sentience Striving Program manifest (`orion/sentience_striving_program/instruments.yaml`) now tracks `emergence_graph_backbone` under Outcome O3.
 - Both new Postgres tables have no `orion_readonly` grant, carry `COMMENT ON TABLE` closed-door notices, and are registered in `orion/blind_registry.py` (`emergence_locked_door`), keeping a running score from being put in front of Orion until Swing 2. This is not a secret from them: they can read the rows it counts and may run the replay.
 
@@ -29,8 +29,8 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 
 - It does not claim Orion is sentient or emit a 0–1 "emergence score" or keyword-based prose detector.
 - It does not build Swing 2 (Orion's Asking in Hub approval flow, `emergence_unlock`, pursuit seeding, or Hub telescope UI) or Swing 3 (`wiki finding` CLI extension).
-- It does not touch the live chat hot path, add any bus channel, or let `orion_readonly` read `emergence_sighting`. It does not lock the graph `orion_emergence`: FalkorDB has no password on its default login (issue #5268).
-- Live writes to Postgres and FalkorDB (`manual_migration_emergence_v1.sql` + deployed `orion-durable-runs`) are not verified on the running system yet until migration and deploy are approved.
+- It does not touch the live chat hot path, add any bus channel, or let `orion_readonly` read `emergence_sighting`. It does not store the graph. Nothing would read it before Swing 2, and FalkorDB has no password on its default login (issue #5268).
+- Live writes to Postgres (`manual_migration_emergence_v1.sql` + deployed `orion-durable-runs`) are not verified on the running system yet until migration and deploy are approved.
 
 ## Summary
 
@@ -43,7 +43,7 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 ## Outcome moved
 
 - **Metric / instrument:** Establishes a non-squishy structural emergence instrument (`emergence_graph_backbone`, SSP O3) with a **97.2% routine zero-rest state** (`16,680 / 17,154` episodes quiet) in a read-only 30-day replay on 2026-12-29. The deployed loop has never run: its counts are UNVERIFIED.
-- **Epistemic accuracy:** of 52 unprompted raw reads, 3 are verified (a code read in the turn names the table), 15 are unverified (no code read seen; `turn:77b632d8` is one) and 34 are unknown (`turn:286ffd7b` is one, and was wrongly called verified before).
+- **Epistemic accuracy:** a two-day count, not 30. Replay, 84 turns: 52 unprompted raw reads, 3 verified (a code read in the turn names the table), 15 unverified (`turn:77b632d8` is one), 34 unknown (`turn:286ffd7b` is one, and was wrongly called verified before). The loop's reads later the same day, 74 turns: 26, of which 3, 2 and 21. The count halved in hours, so a single reading says little.
 
 ## Current architecture
 
@@ -64,7 +64,7 @@ Before this patch, Orion's designed wiring (`orion_bus_synapse`, `causal_geometr
 - `orion/emergence/model.py`: two-layer `EmergenceGraph`, nodes/edges, edge-before-node designed-wire backfill, and `ReplaySummary`.
 - `orion/emergence/invariants.py`: six structural invariants, bounded cycle DFS, and `domain_kind` physical/cognitive split. The only evaluator.
 - `orion/emergence/projector.py`: pure row-dict projectors across all Orion surfaces, blind-act exclusion (`excluded_refs`), and read-only scratch wiki scanner.
-- `orion/emergence/falkor_sync.py`: name-guarded, valid-OpenCypher, fail-closed, memory-capped FalkorDB sync into `orion_emergence`.
+- `orion/emergence/falkor_sync.py`: name-guarded, valid-OpenCypher, fail-closed, memory-capped FalkorDB sync. Only the replay's shadow export calls it, by hand.
 - `orion/emergence/replay.py`: Swing 0 read-only historical replay CLI via `orion_readonly` and `GRAPH.RO_QUERY`.
 - `orion/emergence/tests/test_invariants.py`, `test_projector.py`, `test_falkor_sync.py`: deterministic unit tests for invariants, projectors, blind-act filtering, OpenCypher formatting, memory/name guards, and schemas.
 - `orion/schemas/emergence.py`, `orion/schemas/registry.py`: `EmergenceSightingV1` and `EmergenceProjectorRunV1` contracts and dual registration.
@@ -76,7 +76,7 @@ Before this patch, Orion's designed wiring (`orion_bus_synapse`, `causal_geometr
 
 ## Schema / bus / API changes
 
-- Added: `EmergenceSightingV1` (`emergence.sighting.v1`), `EmergenceProjectorRunV1` (`emergence.projector_run.v1`), Postgres tables `public.emergence_projector_run` and `public.emergence_sighting`, FalkorDB graph `orion_emergence`, and `GET /health` key `emergence_projector` on `orion-durable-runs`.
+- Added: `EmergenceSightingV1` (`emergence.sighting.v1`), `EmergenceProjectorRunV1` (`emergence.projector_run.v1`), Postgres tables `public.emergence_projector_run` and `public.emergence_sighting`, and `GET /health` key `emergence_projector` on `orion-durable-runs`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: none until migration is applied and `orion-durable-runs` is rebuilt.
@@ -88,7 +88,6 @@ Before this patch, Orion's designed wiring (`orion_bus_synapse`, `causal_geometr
   - `ORION_EMERGENCE_PROJECTOR_ENABLED=true`
   - `ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC=1800.0`
   - `ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS=30`
-  - `ORION_EMERGENCE_GRAPH=orion_emergence`
   - `ORION_EMERGENCE_WIKI_DIR=`
 - Removed keys: none.
 - Renamed keys: none.
@@ -100,10 +99,10 @@ Before this patch, Orion's designed wiring (`orion_bus_synapse`, `causal_geometr
 
 ```text
 pytest orion/emergence/tests orion/sentience_striving_program/tests tests/test_d1_swing1_role_sql.py tests/test_blind_registry.py -q -p no:cacheprovider
--> 2026-12-29, together with the wiki, grant-scan, personal-terms and plain-graph-read tests: 198 passed
+-> 2026-12-29, together with the wiki, grant-scan and personal-terms tests: 197 passed; after the review fixes, the first four paths again: 77 passed
 
 (cd services/orion-durable-runs && pytest tests/test_emergence_projector_loop.py -q -p no:cacheprovider)
--> 4 passed in 0.85s
+-> 7 passed in 0.84s
 
 pytest tests/test_sql_grant_scan.py tests/test_no_personal_terms.py tests/test_agents_wiki.py -q -p no:cacheprovider
 -> passed (all green)
@@ -124,10 +123,15 @@ Run 2026-12-29 on the host, with its SQL sent through scripts/orion_sql_read.py.
 -> 31,938 nodes, 27,995 edges (18,779 designed, 9,216 observed); 17,154 episodes, 97.2% routine zero-rest (16,680/17,154);
    unprompted_drilldown=52 (3 verified, 15 unverified, 34 unknown), self_modeling_cycle=10, diachronic_reach=12,
    counter_envelope_motif not measured, cross_surface_bridge=953, topology_divergence=2,331.
+(turns: the last 84 only)
 Before the review fixes, on 7,906 episodes: 61, 10, 116, 187, 535, 1,482.
 
-The loop's own load_surface_rows, assemble_graph and evaluate_all_invariants, on live rows, writing nothing:
--> 859 bus wiring edges, 31,929 nodes, 27,983 edges, 97.24% quiet, scoring in 1.0 s; diachronic_reach=8 (it reads no wiki).
+The loop's own load_surface_rows, assemble_graph and evaluate_all_invariants, 2026-12-29 08:48Z, on live rows, writing nothing.
+Role: orion_readonly, with public.grammar_acts, act_links and cockpit_turn_sighting read through their orion_scope views.
+As orion_durable_runs: UNVERIFIED.
+-> rows: causal_geometry 60, grammar_acts 8,839, act_links 321, experience_edges 5,487, turns 74, wants 233, pursuits 6,
+   pursuit_steps 12, pursuit_moments 35, curiosity 410, self_concepts 308; bus wiring 860
+-> 31,888 nodes, 27,907 edges, 97.27% quiet of 17,092 episodes, scoring in 1.0 s; diachronic_reach=8 (it reads no wiki)
 ```
 
 ## Docker/build/smoke checks
@@ -140,6 +144,22 @@ Live migration apply and orion-durable-runs container rebuild: UNVERIFIED (not d
 ```
 
 ## Review findings fixed
+
+Orion's second review (2026-12-29):
+
+- Finding: the loop would store an account of Orion in a FalkorDB that anyone can read and change, for no reader.
+  - Fix: the loop writes no graph. Swing 2 brings it back with a reader, its own login, and a blind-word check on every write.
+- Finding: the turn read was bounded by a number of turns, so more traffic meant a shorter window, under a "30-day" label.
+  - Fix: a fixed two-day window (`TURN_WINDOW_DAYS`), stored on each run and named in the manifest.
+- Finding: a read cut short by its row limit, or an empty run, was stored as `ok`. Fix: both are `partial`, with the reason.
+- Finding: the manifest's claim query would fail with "permission denied" for Orion's role. Fix: it answers "closed to this role".
+- Finding: the rule for hidden rows was written out by hand in several places. Fix: one rule for the projector's SQL and Python, tested against the files that define Orion's views.
+
+Code review of those fixes:
+
+- Finding: an experience edge that names a hidden act could bring it back. Fix: dropped in SQL and Python. None does today.
+- Finding: the pursuit reads had no time bound, so every run would have become `partial` in about four months. Fix: they cover the window.
+- Finding: a cut bus-wiring read still counted as `ok`. Fix: it is `partial`.
 
 Orion's first review (2026-12-29):
 
@@ -205,12 +225,16 @@ scripts/rebuild_services_from_git_diff.sh --services orion-durable-runs
 - Mitigation: Projector cleanly skips wiki scan when `ORION_EMERGENCE_WIKI_DIR` is empty.
 
 - Severity: medium
-- Concern: the graph `orion_emergence` is not locked. FalkorDB has no password on its default login (issue #5268).
-- Mitigation: it holds no sightings and no unlocks. Swing 2 must wait for issue #5268 before it puts either there.
+- Concern: `unprompted_drilldown` is a two-day count and swings (52, then 26 a few hours later). All 30 days of turns took 34 s through Orion's view, over the loop's 30 s limit.
+- Mitigation: the window is fixed in time, stored on each run (`turn_window_days`) and named in the manifest. Do not read a trend from single runs.
 
-- Severity: medium
-- Concern: turns are read only about 2 days back, so `unprompted_drilldown` is a two-day count. All 30 days took 34 s through Orion's view.
-- Mitigation: `read_back_to` on each run says so.
+- Severity: low
+- Concern: no live check compares the projector's hidden-row rule with the views as they are in the database. The test compares it with the files that define them.
+- Mitigation: `scripts/check_orion_readonly_blind_live.py` watches the views. The two counts tables are closed, and no graph is stored.
+
+- Severity: low
+- Concern: the loop reads `orion_bus_synapse` with FalkorDB's default login, like the rest of orion-durable-runs. When issue #5268 closes that login, `FALKORDB_URI` needs one.
+- Mitigation: without it, runs are stored as `partial` with the reason. They do not fail.
 
 - Severity: low
 - Concern: `counter_envelope_motif` has no source yet. Orion's stored refusals would be one.

@@ -194,13 +194,18 @@ def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_di
     )
     pursuits = _run_readonly_json(
         "SELECT pursuit_id, words, about_ref, opened_by, opened_turn_id, want_id, state, opened_at "
-        "FROM orion_pursuit ORDER BY opened_at DESC LIMIT 500"
+        f"FROM orion_pursuit WHERE opened_at > now() - interval '{interval}' "
+        f"   OR pursuit_id IN (SELECT pursuit_id FROM orion_pursuit_step WHERE at > now() - interval '{interval}') "
+        f"   OR pursuit_id IN (SELECT pursuit_id FROM orion_pursuit_moment WHERE at > now() - interval '{interval}') "
+        "ORDER BY opened_at DESC LIMIT 500"
     )
     steps = _run_readonly_json(
-        "SELECT step_id, pursuit_id, turn_id, kind, words, at FROM orion_pursuit_step ORDER BY at DESC LIMIT 2000"
+        "SELECT step_id, pursuit_id, turn_id, kind, words, at FROM orion_pursuit_step "
+        f"WHERE at > now() - interval '{interval}' ORDER BY at DESC LIMIT 2000"
     )
     moments = _run_readonly_json(
-        "SELECT moment_id, pursuit_id, verdict, said_by, self_started, at FROM orion_pursuit_moment ORDER BY at DESC LIMIT 2000"
+        "SELECT moment_id, pursuit_id, verdict, said_by, self_started, at FROM orion_pursuit_moment "
+        f"WHERE at > now() - interval '{interval}' ORDER BY at DESC LIMIT 2000"
     )
     project_wants_and_pursuits(g, wants, pursuits, steps, moments)
 

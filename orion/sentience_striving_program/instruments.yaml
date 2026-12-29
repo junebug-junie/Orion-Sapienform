@@ -797,8 +797,8 @@ instruments:
         recorded: >-
           PASS on rest state (2026-12-29 replay on the host, not the deployed loop: 31,938 nodes, 27,995 edges, 97.2%
           routine zero-rest [16,680/17,154 episodes]; self_modeling_cycle=10; diachronic_reach=12). PARTLY on
-          drill-downs (a two-day count, not 30: 52 in the last 84 turns: 3 verified, 15 unverified, 34 unknown). counter_envelope_motif
-          is not measured.
+          drill-downs (a two-day count, not 30, and it swings: 52 in 84 turns [3 verified, 15 unverified, 34 unknown], then 26
+          in 74 turns hours later [3, 2, 21]). counter_envelope_motif is not measured.
         recorded_at: 2026-12-29
         note: >-
           Re-run `python -P -m orion.emergence.replay --days 30` whenever projector surface mappings change.

@@ -191,9 +191,11 @@ def surface_for_ref(ref: str) -> str:
 
 # The bus graph as orion-bus-mirror writes it. Only the edges an organ's own code decides: which channel it publishes on
 # and which verb it runs. CAUSALLY_FOLLOWED_BY is traffic seen in order, so it is not design.
+BUS_WIRING_LIMIT = 5000
 BUS_WIRING_CYPHER = (
     "MATCH (a:Organ)-[r:PUBLISHES|EXECUTES_VERB]->(b) "
-    "RETURN a.organ_id AS src, type(r) AS rel, coalesce(b.channel, b.verb_name) AS dst LIMIT 5000"
+    "RETURN a.organ_id AS src, type(r) AS rel, coalesce(b.channel, b.verb_name) AS dst "
+    f"LIMIT {BUS_WIRING_LIMIT}"
 )
 _WIRE_TARGET_KIND = {"PUBLISHES": "channel", "EXECUTES_VERB": "verb"}
 
@@ -424,6 +426,8 @@ def project_experience_edges(graph: EmergenceGraph, edges: Iterable[Mapping[str,
         src = str(row.get("from_ref") or "").strip()
         dst = str(row.get("to_ref") or "").strip()
         if not src or not dst:
+            continue
+        if any(ref in graph.excluded_refs or ref.startswith(HIDDEN_REF_PREFIX) for ref in (src, dst)):
             continue
         kind = str(row.get("kind") or "about").upper()
         origin = str(row.get("origin") or "")

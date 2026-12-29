@@ -18,6 +18,7 @@ from orion.emergence.projector import (
     project_bus_synapse_edges,
     project_causal_geometry,
     project_curiosity_outcomes,
+    project_experience_edges,
     project_grammar_acts,
     project_scratch_wiki,
     project_turn_sightings,
@@ -289,3 +290,14 @@ def test_the_hidden_row_rule_covers_what_orions_views_hide() -> None:
     for view in (links, acts):
         assert f"'{HIDDEN_REF_PREFIX}%'" in view
     assert HIDDEN_REF_PREFIX in hidden_act_sql("a")
+
+
+def test_an_experience_edge_does_not_bring_a_hidden_act_back() -> None:
+    g = EmergenceGraph()
+    project_grammar_acts(g, [{"act_id": "h", "actor": "prime", "verb": "ask", "object_ref": "prime_concern:c"}])
+    project_experience_edges(g, [
+        {"from_ref": "chat:1", "to_ref": "act:h", "kind": "about", "origin": "earned"},
+        {"from_ref": "chat:1", "to_ref": f"{HIDDEN_REF_PREFIX}p1", "kind": "about", "origin": "earned"},
+        {"from_ref": "chat:1", "to_ref": "dream:2", "kind": "about", "origin": "earned"},
+    ])
+    assert set(g.nodes) == {"chat:1", "dream:2"}

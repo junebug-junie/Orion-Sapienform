@@ -112,7 +112,7 @@ class _FakeConn:
                 cols = tuple(row.keys())
                 return _FakeCursor([tuple(row.values())], cols)
             return _FakeCursor([row])
-        if "FROM public.orion_pursuit ORDER" in sql:
+        if "FROM public.orion_pursuit WHERE" in sql:
             wid = ("want_" + "x" * 300) if self.long_url else "want_abc"
             return _FakeCursor([
                 {
@@ -266,7 +266,11 @@ async def test_an_empty_or_cut_short_run_is_partial_not_ok(conn_args: dict[str, 
 
 
 def test_every_read_has_a_row_limit_that_is_checked() -> None:
-    from app.emergence_projector_loop import _ROW_LIMITS, _TIME_COLUMN
+    from app.emergence_projector_loop import _ROW_LIMITS, _TIME_COLUMN, BUS_WIRING_LIMIT, run_problems
+
+    acts = {"grammar_acts": [{}]}
+    assert run_problems(acts, [{}]) == []
+    assert run_problems(acts, [{}] * BUS_WIRING_LIMIT) == ["row limit reached: designed bus wiring"]
 
     assert set(_ROW_LIMITS) == set(_TIME_COLUMN)
 

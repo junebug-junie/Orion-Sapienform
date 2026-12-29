@@ -31,6 +31,7 @@ from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
     BUS_WIRING_CYPHER,
+    BUS_WIRING_LIMIT,
     HIDDEN_REF_PREFIX,
     TURN_WINDOW_DAYS,
     hidden_act_sql,
@@ -192,9 +193,14 @@ async def load_surface_rows(conn: Any, *, since: datetime, turns_since: datetime
         )
         exp_edges = await _fetch_all(
             conn,
-            "SELECT from_ref, to_ref, kind, weight, origin, observed_at "
-            "FROM public.experience_edge WHERE observed_at > %s AND origin = 'earned' "
-            f"ORDER BY observed_at DESC LIMIT {_ROW_LIMITS['experience_edges']}",
+            # An edge can name an act too, so a hidden act must not come back through one.
+            "SELECT e.from_ref, e.to_ref, e.kind, e.weight, e.origin, e.observed_at "
+            "FROM public.experience_edge e WHERE e.observed_at > %s AND e.origin = 'earned' "
+            f"  AND e.from_ref NOT LIKE '{HIDDEN_REF_PREFIX}%%' AND e.to_ref NOT LIKE '{HIDDEN_REF_PREFIX}%%' "
+            "  AND NOT EXISTS (SELECT 1 FROM public.grammar_acts h WHERE h.act_id IN "
+            "      (CASE WHEN e.from_ref LIKE 'act:%%' THEN substr(e.from_ref, 5) END, "
+            f"       CASE WHEN e.to_ref LIKE 'act:%%' THEN substr(e.to_ref, 5) END) AND {hidden_act_sql('h')}) "
+            f"ORDER BY e.observed_at DESC LIMIT {_ROW_LIMITS['experience_edges']}",
             (since,),
         )
         turns = await _fetch_all(
@@ -258,17 +264,24 @@ async def load_surface_rows(conn: Any, *, since: datetime, turns_since: datetime
         pursuits = await _fetch_all(
             conn,
             "SELECT pursuit_id, words, about_ref, opened_by, opened_turn_id, want_id, state, opened_at "
-            f"FROM public.orion_pursuit ORDER BY opened_at DESC LIMIT {_ROW_LIMITS['pursuits']}",
+            # An older pursuit counts when it was worked on in the window.
+            "FROM public.orion_pursuit WHERE opened_at > %s "
+            "   OR pursuit_id IN (SELECT pursuit_id FROM public.orion_pursuit_step WHERE at > %s) "
+            "   OR pursuit_id IN (SELECT pursuit_id FROM public.orion_pursuit_moment WHERE at > %s) "
+            f"ORDER BY opened_at DESC LIMIT {_ROW_LIMITS['pursuits']}",
+            (since, since, since),
         )
         steps = await _fetch_all(
             conn,
             "SELECT step_id, pursuit_id, turn_id, kind, words, at "
-            f"FROM public.orion_pursuit_step ORDER BY at DESC LIMIT {_ROW_LIMITS['pursuit_steps']}",
+            f"FROM public.orion_pursuit_step WHERE at > %s ORDER BY at DESC LIMIT {_ROW_LIMITS['pursuit_steps']}",
+            (since,),
         )
         moments = await _fetch_all(
             conn,
             "SELECT moment_id, pursuit_id, verdict, said_by, self_started, at "
-            f"FROM public.orion_pursuit_moment ORDER BY at DESC LIMIT {_ROW_LIMITS['pursuit_moments']}",
+            f"FROM public.orion_pursuit_moment WHERE at > %s ORDER BY at DESC LIMIT {_ROW_LIMITS['pursuit_moments']}",
+            (since,),
         )
         curiosity = await _fetch_all(
             conn,
@@ -319,6 +332,8 @@ def run_problems(rows: Mapping[str, list[Any]], bus_rows: Optional[list[Any]]) -
         # Without the designed wiring, wired links look unwired.
         problems.append("designed bus wiring not read" if bus_rows is None else "designed bus wiring is empty")
     cut = [name for name, limit in _ROW_LIMITS.items() if len(rows.get(name, ())) >= limit]
+    if bus_rows and len(bus_rows) >= BUS_WIRING_LIMIT:
+        cut.append("designed bus wiring")
     if cut:
         problems.append("row limit reached: " + ", ".join(cut))
     if not rows.get("grammar_acts"):

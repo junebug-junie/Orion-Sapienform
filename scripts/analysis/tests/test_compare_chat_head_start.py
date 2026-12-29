@@ -104,8 +104,8 @@ def test_the_summary_counts_and_the_page_hides_the_arm():
     assert page.index("Stay present") < page.index("Search the repo") if key["1"].startswith("A=mind") else page.index("Search the repo") < page.index("Stay present")
 
 
-def turn(i, *, plant=("A", "B"), picture=("same", "same"), old=("same", "same"), again=("same", "same"), told=False, control=True, alarm=False, alarm_old=False, stance=STANCE):
-    return {"at": f"t{i}", "message": "hi", "asks": [{
+def turn(i, *, plant=("A", "B"), picture=("same", "same"), old=("same", "same"), again=("same", "same"), told=False, control=True, alarm=False, alarm_old=False, stance=STANCE, same_version=False):
+    return {"at": f"t{i}", "picture_version": "v2", "old_version": "v2" if same_version else "v1", "message": "hi", "asks": [{
         "mind": {"stance": STANCE}, "again": {"stance": STANCE}, "picture": {"stance": stance}, "old": {"stance": STANCE},
         "judged": {"again": list(again), "picture": list(picture), "old": list(old), "plant": list(plant)},
         "fresh": {"mind": alarm, "mind_by_old": alarm_old, "picture": alarm, "old": told or alarm_old, "planted_old": control}}]}
@@ -119,7 +119,10 @@ LOST = ("A", "B")
     ({"picture": LOST}, 1, "no_loss_seen"), ({"picture": LOST}, 2, "undecided"), ({"picture": LOST}, 3, "fail"),
     ({"old": LOST}, 3, "fail"),  # the older picture counts as much as the fresh one
     ({"told": True}, 2, "undecided"), ({"told": True}, 3, "fail"),
-    ({"stance": {**STANCE, "disposition": "defer"}}, 1, "fail"), ({"stance": None}, 1, "fail"),
+    ({"stance": {**STANCE, "disposition": "defer"}}, 1, "fail"),
+    ({"stance": None}, 1, "undecided"), ({"stance": None}, 2, "undecided"),  # no stance is not a worse plan, and it does not clear either
+    ({"same_version": True}, 3, "no_loss_seen"), ({"same_version": True}, 4, "undecided"),  # too few turns with another older picture
+    ({"same_version": True, "old": LOST}, 3, "no_loss_seen"),  # the same picture twice says nothing about an older one
     ({"control": False}, 3, "undecided"),
     ({"alarm": True, "alarm_old": True}, 13, "undecided"),  # a judge that calls everything old passes the planted claim, and shows nothing
     ({"alarm": True}, 3, "undecided"), ({"alarm_old": True}, 3, "undecided"), ({"alarm": True}, 2, "no_loss_seen"),
@@ -152,6 +155,19 @@ def with_slips(arms, n):
 ])
 def test_one_odd_round_is_held_against_what_the_same_prompt_does(arms, n, said):
     assert c.decision(with_slips(arms, n))["decision"] == said
+
+
+NONE, DEFER = {"stance": None}, {"stance": {**STANCE, "disposition": "defer"}}
+
+
+@pytest.mark.parametrize("rounds, said", [
+    ((NONE, NONE), "undecided"),  # it never answers this message
+    ((NONE, DEFER), "no_loss_seen"), ((DEFER, DEFER), "fail"), ((NONE, None), "no_loss_seen")])
+def test_what_one_turn_can_do_to_the_result(rounds, said):
+    turns = with_slips([], 0)
+    for ask, answer in zip(turns[0]["asks"], rounds):
+        ask.update({"picture": answer} if answer else {})
+    assert c.decision(turns)["decision"] == said
 
 
 def test_nothing_is_decided_on_a_part_of_the_run():
@@ -216,7 +232,7 @@ class Lane:
 @pytest.fixture
 def ran(tmp_path, monkeypatch):
     path = tmp_path / "x.json"
-    turns = [{"id": f"c{i}", "at": f"2026-12-28T10:0{i}:00", "message": f"hi {i}", "route": "deep" if i % 2 else "brain", "prime": "PRIME block",
+    turns = [{"id": f"c{i}", "at": f"2026-12-28T10:0{i}:00", "message": f"hi {i}", "route": "deep" if i % 2 else "brain", "picture_version": "v2", "old_version": "v1", "prime": "PRIME block",
               "messages": [{"role": "system", "content": prompt(user_message=f"hi {i}", mind_coloring=MIND)}, {"role": "user", "content": "go"}],
               "picture": f"NEW {i}\n- The fan rattles. (1 event, today)", "old": f"OLD {i}\n- The door is open. (2 events, yesterday)"} for i in range(4)]
     path.write_text(json.dumps({"at": "seed", "turns": turns}))
@@ -254,6 +270,74 @@ def test_a_recalled_run_decides_nothing_and_goes_on_without_asking_twice(ran):
     code, got = ran(second)
     assert code == 0 and c.report(got)["decision"]["decision"] == "undecided"
     assert len(first.asked) + len(second.asked) == 4 * 2 * (4 + 2 * 4 + 5)
+
+def test_a_reply_that_is_no_stance_is_asked_again_and_both_are_kept(ran):
+    class Stutter(Lane):
+        def chat(self, body, timeout):
+            got = super().chat(body, timeout)
+            if len(self.asked) in (3, 4):  # the picture arm of the first turn, twice
+                got["choices"][0] = {"message": {"content": "no json"}, "finish_reason": "length"}
+            return got
+
+    code, got = ran(Stutter())
+    kept = got["turns"][0]["asks"][0]["picture"]
+    assert code == 0 and kept["stance"] is None and kept["first_reply"] == {"text": "no json", "finish": "length"} and kept["finish"] == "length"
+    out = c.report(got)
+    assert out["all"]["picture"]["asked_twice"] == 1 and out["all"]["picture"]["not_a_stance"] == 1 and out["decision"]["decision"] == "undecided"
+
+
+def test_a_second_judge_reads_the_same_plans_and_writes_none(ran, tmp_path):
+    _, got = ran(Lane())
+    copy = c.rejudge(got, "agent-deep")
+    (tmp_path / "x.json").write_text(json.dumps(copy))
+    judge = Lane()
+    code, second = ran(judge, "--lane", "agent-deep")
+    assert code == 0 and all("PLAN A" in t or "THE LIST" in t for t in judge.asked) and len(judge.asked) == 4 * 2 * (2 * 4 + 5)
+    assert second["plan"]["written_by"] == "agent" and [t["asks"][0]["mind"] for t in second["turns"]] == [t["asks"][0]["mind"] for t in got["turns"]]
+    for lane, file in (("agent", got), ("agent", second), ("agent-deep", {**got, "plan": {**got["plan"], "repeats": 3}})):
+        with pytest.raises(SystemExit):
+            c.rejudge(file, lane)
+
+
+def test_turns_are_added_once_after_answers_and_only_they_are_asked(ran, tmp_path):
+    _, got = ran(Lane())
+    more = {"turns": [got["turns"][0] | {"asks": []}, {**{k: v for k, v in got["turns"][1].items() if k != "asks"}, "id": "new"}]}
+    assert c.add(got, more) == 1 and c.report(got)["decision"]["decision"] == "not_finished"
+    (tmp_path / "x.json").write_text(json.dumps(got))
+    lane = Lane()
+    code, got = ran(lane)
+    assert code == 0 and len(lane.asked) == 2 * (4 + 2 * 4 + 5)
+    third = {"turns": [{**more["turns"][1], "id": "third"}]}
+    with pytest.raises(SystemExit, match="once"):
+        c.add(got, third)
+    with pytest.raises(SystemExit, match="no new turn"):
+        c.add(got, more)
+
+
+def test_turns_cannot_be_added_to_turn_a_loss_around():
+    lost = {"plan": {"repeats": 1}, "turns": [{**turn(i, picture=LOST), "id": str(i)} for i in range(13)]}
+    for t in lost["turns"]:
+        t["asks"][0]["done"] = True
+    assert c.report(lost)["decision"]["decision"] == "fail"
+    with pytest.raises(SystemExit, match="undecided"):
+        c.add(lost, {"turns": [{"id": "new"}]})
+    with pytest.raises(SystemExit, match="second judge"):
+        c.add({"plan": {"written_by": "agent"}, "turns": []}, {"turns": [{"id": "new"}]})
+
+
+def test_her_picks_are_saved_once_and_set_beside_the_judges(ran, tmp_path, capsys):
+    _, got = ran(Lane())
+    path = str(tmp_path / "x.json")
+    for wrong in ("1A 2B", "1A 1B 2A 3A 4A"):
+        with pytest.raises(SystemExit):
+            c.main(["picks", "--file", path, "--picks", wrong])
+    assert c.main(["picks", "--file", path, "--picks", "1A 2b 3- 4A"]) == 0
+    out = c.report(json.loads((tmp_path / "x.json").read_text()))["her_picks"]
+    assert sum(out["picks"].values()) == 4 and out["picks"]["neither"] == 1 and sum(out["beside_the_judge"].values()) == 4
+    assert c.read_picks("1A", {"1": "A=picture B=mind turn=c1"}) == {"1": "picture"}
+    with pytest.raises(SystemExit):
+        c.main(["picks", "--file", path, "--picks", "1A 2B 3- 4A"])
+
 
 def test_one_route_is_counted_over_its_own_turns_and_a_file_keeps_its_run(ran):
     code, got = ran(Lane(), "--route", "deep", "--lane", "agent-deep")

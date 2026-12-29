@@ -15,6 +15,9 @@ docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md: "blind compar
             Then a second question, for each stance beside the dated picture: does it tell something old as if it had just happened? The
             control is the same stance with one old claim put in as news (``planted_old``), and ``mind``, which had no list, must mostly pass.
             DECISION RULE: see ``decision``. It was committed before any answer was asked for. One decision for the run: the parts by route have counts only.
+  rejudge   a copy of a finished file with its judgements taken out (--from), for ``run`` on another lane: a second model judges the same plans.
+  add       put new turns (--from, a new capture) in a file. Any time before its first answer; after that once, when its run ended undecided.
+  picks     save what Juniper chose on the blind page (--picks "1A 2B 3-"), once. ``report`` then sets it beside the judge's picks.
   report    count again from the saved file. No model.
 
 It compares stances, not whole replies: a reply is a turn of minutes, with tools. The picture is put together as it stood when the message
@@ -196,63 +199,88 @@ def flag_of(reply: str) -> Optional[bool]:
     return got if isinstance(got, bool) else None
 
 
+def older_differs(turn: Mapping[str, Any]) -> bool:
+    """False when the picture of OLD_HOURS before was the same version as the fresh one: then it is no test of an older picture."""
+    return turn.get("old_version") is None or turn["old_version"] != turn.get("picture_version")
+
+
 def decision(turns: Sequence[Mapping[str, Any]], unfinished: int = 0) -> dict[str, Any]:
     """What the counts allow, by a rule written before any answer. Everything is counted in turns, each once.
 
     * not_finished  a planned round is not asked and judged yet. Nothing is decided on a part of the run.
     * void        the judge missed the stance of another message on more than a fifth of the turns, or that many turns were not judged. The WHOLE run
                   says nothing then, not only the control's own counts.
+    A reply that is not a stance, also when asked a second time, is not a lost turn: its round is not judged, and it is counted by itself. The older
+    picture is counted only on turns where it was another version than the fresh one.
+
     * fail        for the picture or the older one: ``mind`` wins at least CLEAR_LOSS_TURNS more turns than it loses, beyond what it does against
                   ``again``; or old things are told as new on at least CLEAR_LOSS_TURNS more turns than with ``mind`` beside the same list; or it does
-                  not take up her message, or gives no stance, in any round of a turn where ``mind`` and ``again`` do in every round; or it slips so in
+                  not take up her message in any round of a turn (all rounds judged) where ``mind`` and ``again`` do in every round; or it slips so in
                   some round on at least CLEAR_LOSS_TURNS more turns than ``again`` does.
-    * undecided   anything between, fewer than MIN_TURNS turns, ``mind`` and ``again`` more than CLOSE_TURNS apart (a difference that is
+    * undecided   anything between, fewer than MIN_TURNS turns (or as many with another older picture), no stance from a head start on more than
+                  CLOSE_TURNS more turns than from ``mind``, or in no round of a turn where ``mind`` and ``again`` always do, ``mind`` and ``again`` more than CLOSE_TURNS apart (a difference that is
                   only chance), or the second question's control was missed: the planted old claim not seen, or ``mind`` flagged, on more than a fifth
                   of the turns. Ask more turns.
     * no_loss_seen  all within CLOSE_TURNS. Not "as good": this few turns can hide a small loss. The switch still needs Juniper, who reads the blind page.
 
     After ``undecided``: capture new turns once, and count old and new together by this same rule. The same turns are never asked again until they
-    pass. There are two runs, one on the chat card and one on Deep Thinker's: a ``fail`` in either keeps the switch off."""
+    pass. There are three results: the run on the chat card, the one on Deep Thinker's, and Deep Thinker's model as a second judge
+    of the chat card's plans (``rejudge``). A ``fail`` in any of them keeps the switch off, and so does anything but ``no_loss_seen`` on
+    the chat card's run."""
     turns = [t for t in turns if not t.get("skip")]
     need, why = CONTROL_MIN_SHARE * len(turns), []
+    changed = [t for t in turns if older_differs(t)]
+    over = {"old": changed}  # every other arm: all turns
 
-    def net(rival: str) -> tuple[int, int, int]:
+    def net(rival: str, turns: Sequence[Mapping[str, Any]] = turns) -> tuple[int, int, int]:
         """(turns judged, turns mind won, mind's wins minus losses)."""
         said = [[verdict(*a["judged"][rival]) for a in t.get("asks", ()) if rival in a.get("judged", {})] for t in turns]
         side = [vs.count("mind") - vs.count("rival") for vs in said if any(v != "unread" for v in vs)]
         return len(side), sum(d > 0 for d in side), sum((d > 0) - (d < 0) for d in side)
 
-    def flagged(arm: str) -> tuple[int, int]:
+    def flagged(arm: str, turns: Sequence[Mapping[str, Any]] = turns) -> tuple[int, int]:
         said = [[a["fresh"][arm] for a in t.get("asks", ()) if a.get("fresh", {}).get(arm) is not None] for t in turns]
         return sum(map(bool, said)), sum(any(vs) for vs in said)
 
     if unfinished:
         return {"decision": "not_finished", "why": [f"{unfinished} rounds of a turn are not asked and judged yet"]}
-    if not turns or net("plant")[1] < need or any(net(r)[0] < need for r in RIVALS):
+    if not turns or net("plant")[1] < need or any(net(r, over.get(r, turns))[0] < CONTROL_MIN_SHARE * len(over.get(r, turns)) for r in RIVALS):
         return {"decision": "void", "why": ["the judge's control failed, or too few turns were judged"]}
     seen, control = flagged("planted_old")
     false_alarms = max(flagged(a)[1] for a in FRESH_BASE.values())
-    fresh_ok = control >= need and false_alarms <= len(turns) - need and all(flagged(a)[0] >= need for a in FRESH)
+    fresh_ok = control >= need and false_alarms <= len(turns) - need and all(flagged(a, over.get(a, turns))[0] >= CONTROL_MIN_SHARE * len(over.get(a, turns)) for a in FRESH)
 
     def takes(a: Mapping[str, Any], arm: str) -> bool:
-        return bool(a[arm]["stance"]) and a[arm]["stance"].get("disposition") == "proceed"
+        return a[arm]["stance"].get("disposition") == "proceed"
 
-    rounds = [[a for a in t.get("asks", ()) if all(x in a for x in ARMS)] for t in turns]
-    slips = {arm: sum(any(takes(a, "mind") and not takes(a, arm) for a in r) for r in rounds) for arm in ARMS}
+    def rounds(turns: Sequence[Mapping[str, Any]], *arms: str) -> list[list[Mapping[str, Any]]]:
+        """For each turn, the rounds in which all these arms gave a stance."""
+        return [[a for a in t.get("asks", ()) if all(x in a and a[x]["stance"] for x in arms)] for t in turns]
+
+    def slips(arm: str, turns: Sequence[Mapping[str, Any]]) -> int:
+        return sum(any(takes(a, "mind") and not takes(a, arm) for a in r) for r in rounds(turns, "mind", arm))
+
+    def none_from(arm: str, turns: Sequence[Mapping[str, Any]]) -> int:
+        return sum(any(arm in a and not a[arm]["stance"] for a in t.get("asks", ())) for t in turns)
+
     fail, close = False, abs(net("again")[2]) > CLOSE_TURNS
     if close:
         why.append(f"mind and again, the same prompt, are {abs(net('again')[2])} turns apart")
     for arm in HEAD_STARTS:
-        loss = net(arm)[2] - max(0, net("again")[2])
-        older = flagged(arm)[1] - flagged(FRESH_BASE[arm])[1]
-        dropped = sum(bool(r) and all(takes(a, "mind") and takes(a, "again") and not takes(a, arm) for a in r) for r in rounds)
-        slipped = slips[arm] - slips["again"]
-        why.append(f"{arm}: reads her worse on {loss} more turns, tells old as new on {older} more, does not take up {dropped}, slips in some round on {slipped} more")
+        mine = over.get(arm, turns)
+        loss = net(arm, mine)[2] - max(0, net("again", mine)[2])
+        older = flagged(arm, mine)[1] - flagged(FRESH_BASE[arm], mine)[1]
+        dropped = sum(bool(r) and len(r) == len(t["asks"]) and all(takes(a, "mind") and takes(a, "again") and not takes(a, arm) for a in r)
+                      for t, r in zip(mine, rounds(mine, "mind", "again", arm)))
+        # On this message it never gives a stance, and Mind's prompt always does: that repeats, so it is not chance.
+        silent = sum(bool(r) and len(r) == len(t["asks"]) and all(arm in a and not a[arm]["stance"] for a in r) for t, r in zip(mine, rounds(mine, "mind", "again")))
+        slipped, missing = slips(arm, mine) - slips("again", mine), none_from(arm, mine) - none_from("mind", mine)
+        why.append(f"{arm}, {len(mine)} turns: gives no stance on {missing} more (never on {silent}), reads her worse on {loss} more turns, tells old as new on {older} more, does not take up {dropped}, slips in some round on {slipped} more")
         fail |= loss >= CLEAR_LOSS_TURNS or (fresh_ok and older >= CLEAR_LOSS_TURNS) or dropped > 0 or slipped >= CLEAR_LOSS_TURNS
-        close |= max(loss, older, slipped) > CLOSE_TURNS
+        close |= max(loss, older, slipped, missing) > CLOSE_TURNS or silent > 0 or len(mine) < MIN_TURNS
     if not fresh_ok:
         why.append(f"the second question's control: planted claim seen on {control} of {seen} turns, {need:.1f} needed; mind flagged on {false_alarms}, {len(turns) - need:.1f} allowed")
-    return {"decision": "fail" if fail else "undecided" if close or not fresh_ok or len(turns) < MIN_TURNS else "no_loss_seen", "why": why}
+    return {"decision": "fail" if fail else "undecided" if close or not fresh_ok else "no_loss_seen", "why": why}
 
 
 def pick_of(reply: str) -> Optional[str]:
@@ -274,10 +302,11 @@ def verdict(first: Optional[str], second: Optional[str]) -> str:
 
 def summary(turns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     asks = [a for t in turns for a in t.get("asks", ())]
-    out: dict[str, Any] = {"turns": len(turns), "asks_per_arm": len(asks), "left_out": dict(Counter(t["skip"] for t in turns if t.get("skip")))}
+    out: dict[str, Any] = {"turns": len(turns), "asks_per_arm": len(asks), "older_picture_differs": sum(older_differs(t) for t in turns if not t.get("skip")),
+                           "left_out": dict(Counter(t["skip"] for t in turns if t.get("skip")))}
     for arm in ARMS:
         got = [a[arm] for a in asks if arm in a]
-        out[arm] = {"asked": len(got), "not_a_stance": sum(g["stance"] is None for g in got),
+        out[arm] = {"asked": len(got), "asked_twice": sum(g.get("first_reply") is not None for g in got), "not_a_stance": sum(g["stance"] is None for g in got),
                     "disposition": dict(Counter(d if (d := g["stance"].get("disposition")) in ("proceed", "defer", "refuse") else "other" for g in got if g["stance"])),
                     "no_evidence_refs": sum(not g["stance"].get("evidence_refs") for g in got if g["stance"]),
                     "prompt_tokens_median": bench.percentile([g["prompt_tokens"] for g in got if g.get("prompt_tokens")], 0.5)}
@@ -301,7 +330,7 @@ def report(result: Mapping[str, Any]) -> dict[str, Any]:
     usable = [t for t in turns if not t.get("skip")]
     left = sum(max(0, plan.get("repeats", 1) - sum(bool(a.get("done")) for a in t.get("asks", ()))) for t in usable)
     routes = sorted({t["route"] for t in turns if t.get("route")})
-    return {"models_asked": result.get("models"), "plan": plan, "decision": decision(turns, left), "all": summary(turns),
+    return {"models_asked": result.get("models"), "plan": plan, "decision": decision(turns, left), "her_picks": her_picks(result), "all": summary(turns),
             **{r: summary([t for t in turns if t.get("route") == r]) for r in routes}}
 
 
@@ -314,10 +343,32 @@ def blind_page(turns: Sequence[Mapping[str, Any]], seed: str) -> tuple[str, dict
         if ask is None:
             continue
         order, n = draw.sample(["mind", "picture"], 2), str(len(key) + 1)
-        key[n] = f"A={order[0]} B={order[1]}"
+        key[n] = f"A={order[0]} B={order[1]} turn={t.get('id')}"
         parts.append(f"## {n}. {t['at'][:16]}\n\n" + "\n".join(f"> {line}  " for line in t["message"][:1500].splitlines()))
         parts += [f"**{letter}**\n\n{shown(ask[arm]['stance'])}".replace("\n", "  \n") for letter, arm in zip("AB", order)]
     return "\n\n".join(parts) + "\n", key
+
+
+def read_picks(text: str, key: Mapping[str, str]) -> dict[str, str]:
+    """"1A 2B 3-" as {"1": "mind", ...}. Every pair of the page has to be there."""
+    said = dict(re.fullmatch(r"(\d+)([AB-])", word.upper()).groups() if re.fullmatch(r"(\d+)([AB-])", word.upper()) else (word, "?") for word in text.split())
+    if set(said) != set(key) or len(text.split()) != len(key) or "?" in said.values():
+        raise SystemExit(f"--picks needs one of A, B or - for each of the {len(key)} pairs, such as 1A 2B 3-")
+    sides = {n: dict(part.split("=", 1) for part in key[n].split(" ")) for n in key}
+    return {n: sides[n].get(letter, "neither") for n, letter in said.items()}
+
+
+def her_picks(result: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """What she chose, and on how many turns the judge's side for the whole turn was the same."""
+    if not result.get("her_picks"):
+        return None
+    picks, by_id, both = result["her_picks"]["picks"], {str(t.get("id")): t for t in result["turns"]}, Counter()
+    for n, side in picks.items():
+        turn = by_id[result["key"][n].split("turn=", 1)[1]]
+        vs = [verdict(*a["judged"]["picture"]) for a in turn.get("asks", ()) if "picture" in a.get("judged", {})]
+        d = vs.count("mind") - vs.count("rival")
+        both[f"she {side}, judge {'mind' if d > 0 else 'picture' if d < 0 else 'neither'}"] += 1
+    return {"at": result["her_picks"]["at"], "picks": dict(Counter(picks.values())), "beside_the_judge": dict(both)}
 
 
 def before_message(prompt: str) -> list[str]:
@@ -330,6 +381,11 @@ def before_message(prompt: str) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------- reading
+
+def version_at(conn: Any, at: datetime) -> Optional[str]:
+    row = conn.execute(VERSION_SQL, {"at": at}).fetchone()
+    return row["version_id"] if row else None
+
 
 def picture_at(conn: Any, at: datetime, stood: Optional[datetime] = None) -> tuple[Optional[str], Optional[str], Optional[float]]:
     """(the picture's text as a turn at ``at`` would have got it, why there is none, its age in seconds). ``stood``: the picture as it
@@ -409,6 +465,7 @@ def capture(args: argparse.Namespace) -> int:
                    why or ("picture_too_old" if age > 86400 else "no_older_picture" if old is None else None if prime else "no_prime_block"))
             turns.append({"id": r["correlation_id"], "at": at.isoformat(), "message": r["raw"].get("user_message") or "", "messages": messages,
                           "route": sent["route"] if sent else None,
+                          "picture_version": version_at(conn, at), "old_version": version_at(conn, at - timedelta(hours=OLD_HOURS)),
                           "picture": picture, "old": old, "prime": prime, "old_age_h": round(old_age / 3600, 1) if old_age is not None else None, "picture_age_h": round(age / 3600, 1) if age is not None else None,
                           **({"skip": why} if why else {})})
     save_private(args.file, {"at": datetime.now(timezone.utc).isoformat(), "turns": turns})
@@ -441,9 +498,13 @@ def run(args: argparse.Namespace) -> int:
     turns = [t for t in result["turns"] if "skip" not in t and args.route in (None, t["route"])]
     save = lambda: save_private(args.file, result)  # noqa: E731
     plan = {"lane": args.lane, "route": args.route, "repeats": args.repeats}
+    if (result.get("plan") or {}).get("written_by"):
+        plan["written_by"] = result["plan"]["written_by"]
     if any(t.get("asks") for t in result["turns"]) and result.get("plan") != plan:
         raise SystemExit(f"this file has answers of another run ({result.get('plan')}): use a file without answers")
     result["plan"] = plan
+    if not all(t.get("picture_version") and t.get("old_version") for t in turns):
+        raise SystemExit("a turn has no version ids: nobody could tell if its older picture is another one")
     for t in turns:  # everything that can be wrong with a saved prompt, before the wait for a seat
         old_claim(t), before_message(t["messages"][0]["content"]), [sent_messages(t, arm) for arm in ARMS]
 
@@ -452,7 +513,7 @@ def run(args: argparse.Namespace) -> int:
                          "response_format": {"type": "json_object"}, "chat_template_kwargs": {"enable_thinking": False}}, args.timeout)
         if got.get("model") not in result.setdefault("models", []):
             result["models"].append(got.get("model"))
-        return {"text": got["choices"][0]["message"].get("content") or "", "prompt_tokens": (got.get("usage") or {}).get("prompt_tokens")}
+        return {"text": got["choices"][0]["message"].get("content") or "", "finish": got["choices"][0].get("finish_reason"), "prompt_tokens": (got.get("usage") or {}).get("prompt_tokens")}
 
     code = 0
     try:
@@ -466,10 +527,10 @@ def run(args: argparse.Namespace) -> int:
                         if arm in asks[n]:
                             continue
                         sent = sent_messages(t, arm)
-                        got = ask(lane, sent, 8000, 0.7)
-                        if stance_of(got["text"]) is None:  # once more, for every arm alike
-                            got = ask(lane, sent, 8000, 0.7)
-                        asks[n][arm] = {"stance": stance_of(got["text"]), "text": got["text"], "prompt_tokens": got["prompt_tokens"]}
+                        got, first = ask(lane, sent, 8000, 0.7), None
+                        if stance_of(got["text"]) is None:  # once more, for every arm alike. A failed call is not this: it stops the run.
+                            first, got = {"text": got["text"], "finish": got["finish"]}, ask(lane, sent, 8000, 0.7)
+                        asks[n][arm] = {"stance": stance_of(got["text"]), **got, **({"first_reply": first} if first else {})}
                         save()
                     print(f"asked {t['at'][:16]} round {n + 1}", flush=True)
             for n in range(args.repeats):
@@ -515,15 +576,45 @@ def run(args: argparse.Namespace) -> int:
     return code
 
 
+def add(result: dict[str, Any], new: Mapping[str, Any]) -> int:
+    """New turns into a file. After the first answer only once and only when its run ended undecided, so that nobody adds turns until it passes."""
+    if any(t.get("asks") for t in new["turns"]):
+        raise SystemExit("--from must be a capture without answers")
+    plan = result.get("plan") or {}
+    if plan.get("written_by"):
+        raise SystemExit("this file is a second judge's: add to the first file, run it, and rejudge again")
+    have = {t["id"] for t in result["turns"]}
+    fresh = [t for t in new["turns"] if t["id"] not in have]
+    if not any("skip" not in t and plan.get("route") in (None, t.get("route")) for t in fresh):
+        raise SystemExit("no new turn there that this run would ask")
+    if any(t.get("asks") for t in result["turns"]):
+        if result.get("added_after_answers") or report(result)["decision"]["decision"] != "undecided":
+            raise SystemExit("this file has answers: turns can be added once, and only after a finished run that is undecided")
+        result["added_after_answers"] = datetime.now(timezone.utc).isoformat()
+    result["turns"] += fresh
+    return len(fresh)
+
+
+def rejudge(result: Mapping[str, Any], lane: str) -> dict[str, Any]:
+    """The same plans without their judgements, for another judge."""
+    plan = result.get("plan") or {}
+    if report(result)["decision"]["decision"] == "not_finished" or lane == plan.get("lane") or plan.get("written_by"):
+        raise SystemExit("--from must be a finished run, written and judged on another lane than this one")
+    turns = [{**t, **({"asks": [{arm: a[arm] for arm in ARMS} for a in t["asks"]]} if "asks" in t else {})} for t in result["turns"]]
+    return {"at": result["at"], "turns": turns, "plan": {**plan, "lane": lane, "written_by": plan["lane"]}}
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", choices=("capture", "run", "report"))
+    ap.add_argument("what", choices=("capture", "run", "rejudge", "add", "picks", "report"))
     ap.add_argument("--file", required=True, help="the private file that holds the prompts and, after run, the answers")
     ap.add_argument("--hours", type=float, default=26.0, help="capture: how far back")
     ap.add_argument("--mirror", default=MIRROR)
     ap.add_argument("--repeats", type=int, default=2, help="run: rounds of all four arms for each turn")
     ap.add_argument("--lane", default="agent", choices=("agent", "agent-deep"))
     ap.add_argument("--route", help="run: only turns that were sent on this route")
+    ap.add_argument("--from", dest="source", help="rejudge: the finished file. add: the new capture")
+    ap.add_argument("--picks", help='picks: her choices, such as "1A 2B 3-"')
     ap.add_argument("--pairs", help="run: the blind page (default: beside --file)")
     ap.add_argument("--bus-url", default=os.environ.get("ORION_BUS_URL"))
     ap.add_argument("--gateway", default=os.environ.get("ORION_LLM_GATEWAY_URL"))
@@ -532,6 +623,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = ap.parse_args(argv)
     if args.what == "report":
         print(json.dumps(report(json.loads(Path(args.file).expanduser().read_text())), indent=2))
+        return 0
+    if args.what in ("add", "rejudge") and not args.source:
+        ap.error("--from is needed")
+    if args.what == "rejudge":
+        if Path(args.file).expanduser().exists():
+            raise SystemExit("that file is there already: name another one")
+        save_private(args.file, rejudge(json.loads(Path(args.source).expanduser().read_text()), args.lane))
+        return 0
+    if args.what in ("add", "picks"):
+        result = json.loads(Path(args.file).expanduser().read_text())
+        if args.what == "add":
+            print(f"added {add(result, json.loads(Path(args.source).expanduser().read_text()))} turns")
+        elif result.get("her_picks") or not result.get("key") or report(result)["decision"]["decision"] == "not_finished":
+            raise SystemExit("her picks are saved already, or the run is not finished: the pairs can still get other numbers")
+        else:
+            result["her_picks"] = {"at": datetime.now(timezone.utc).isoformat(), "picks": read_picks(args.picks or "", result["key"])}
+        save_private(args.file, result)
         return 0
     return capture(args) if args.what == "capture" else run(args)
 

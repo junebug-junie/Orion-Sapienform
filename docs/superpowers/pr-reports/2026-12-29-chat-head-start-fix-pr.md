@@ -74,14 +74,14 @@ No key or value changes. The comment above the switch in `.env_example` changed.
 orion-thought, whole suite: 757 passed, 36 skipped in 40.07s
 tests/test_intent_head_start.py: 32 passed
 the same file without the one-line fix: 1 failed (KeyError: 'intent_head_start'), 31 passed
-scripts/analysis/tests/test_compare_chat_head_start.py: 52 passed
+scripts/analysis/tests/test_compare_chat_head_start.py: 65 passed
 ```
 
 ## Evals run
 
 ```text
 Blind comparison, 13 turns, 2 rounds: prompts saved, waiting for a free GPU seat. NO ANSWER ASKED YET when the rule was committed (93ef22a103, 2026-12-29 10:42Z),
-nor when a review changed it (85680533d8, 3e598093e6). Both waiting runs were stopped first; their files held 0 answers.
+nor when a review changed it (85680533d8, 3e598093e6), nor when Orion's review 2 changed it (the commit after c49c245783). The waiting runs were stopped before each change; their files held 0 answers.
 The 8 Deep Thinker turns also run on Deep Thinker's own card. 8 turns are under the rule's minimum of 10, so that run alone can fail but not clear the switch.
 Its files hold conversation and stay off GitHub.
 ```
@@ -142,9 +142,22 @@ A third review read the decision rule, again before the model had been asked any
   - Fix: refused.
 - Finding: the asking itself had no test.
   - Fix: tests with a stand-in for the model cover which picture each arm gets, which list the judge sees, a stop and going on, and one route.
-- Two things were settled before the first answer. After "undecided": new turns are captured once and counted together with the old ones by the same rule, and the same turns are not asked again until they pass. A `fail` in either run, the chat card's or Deep Thinker's, keeps the switch off.
+- Two things were settled before the first answer. After "undecided": new turns are captured once and counted together with the old ones by the same rule, and the same turns are not asked again until they pass. A `fail` in any of the three results keeps the switch off: the run on the chat card, the run on Deep Thinker's card, and Deep Thinker's model as a second judge of the chat card's plans.
 - Known: the rule leans to the safe side. In a rough simulation of a harmless head start, "undecided" was the most common result (more than half), and it was cleared in 15 to 34 of 100 runs. A strong real loss was never cleared in 6,000 tries.
 - Not fixed: the planted old claim is easy to see. Passing it does not show that the judge catches a subtle case.
+
+Orion's review 2 found four more gaps, again before any answer.
+
+- Finding: a reply that was not a plan at all could count as a worse plan and fail the run.
+  - Fix: such a round is not judged. It is counted by itself: more than 1 turn more than Mind's makes the result "undecided". The file keeps the first bad reply when a question was asked twice. A failed call was never saved as a reply: it stops the run.
+- Finding: one model wrote the plans and judged them, and nothing kept what Juniper picks.
+  - Fix: `rejudge` lets a second model judge the same plans. `picks` saves her choices once, and the report sets them beside the judge's.
+- Finding: on 2 of 13 turns the "older" picture is the same version as the fresh one, but it was counted as a test of an older one.
+  - Fix: both version ids are kept, and those turns do not count for the older picture. It is tested on 11 turns.
+- Finding: Deep Thinker's run has 8 turns and could never reach 10, and nothing could add turns.
+  - Fix: `add` puts new turns in. After answers exist it works once, and only when the finished run is "undecided", so a failed run cannot be topped up.
+- A code review of these changes then closed two more gaps in the rule. A head start that never gives a plan for a message where Mind always does makes the result "undecided". One bad reply and one slip on the same turn no longer fail the run.
+- Settled: the switch stays off unless the chat card's run says `no_loss_seen` and no other result is a `fail`.
 
 ## Restart required
 

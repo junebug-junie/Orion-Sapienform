@@ -202,12 +202,54 @@ def test_build_unlock_snapshot_respects_max_hops_and_drops_blind() -> None:
     assert blind_only.matched_sightings == []
     assert blind_only.dropped_blind_count == 1
     assert "withheld under the blind registry" in blind_only.note
+    assert "cannot tell you whether a specific seed had sightings withheld" in blind_only.note
     assert "Window: 30d general / 2d turns." in blind_only.note
     assert "partial" in blind_only.note
     assert "5000-row sighting cap" in blind_only.note
     assert blind_only.projector_run_id == "emg_run_1"
     assert blind_only.read_back_to == {"turns": "2026-12-27T00:00:00Z"}
     assert blind_only.sighting_scan_truncated is True
+
+    # Long seed_ref never truncates warnings at the end of the 1200-char note.
+    long_seed = "turn:" + ("x" * 240)
+    long_snap = build_unlock_snapshot(
+        long_seed,
+        [],
+        max_hops=3,
+        projector_status="partial",
+        window_days=30,
+        turn_window_days=2,
+        sighting_scan_truncated=True,
+        sighting_scan_limit=5000,
+    )
+    assert len(long_snap.note) <= 1200
+    assert "5000-row sighting cap" in long_snap.note
+    assert "Window: 30d general / 2d turns." in long_snap.note
+
+    # All-blanked sightings warn explicitly; runs_used drives partial warning rather than unrelated latest run.
+    blanked_snap = build_unlock_snapshot(
+        "turn:blanked",
+        [
+            {
+                "sighting_id": "ems_blanked_1",
+                "run_id": "emg_run_ok",
+                "invariant": "topology_divergence",
+                "domain_kind": "cognitive",
+                "seed_ref": "turn:blanked",
+                "surfaces": ["chat", "want"],
+                "path_refs": ["turn:blanked", "want:w1"],
+                "scaffolding_account": "control arm",
+                "surplus_summary": "",
+            }
+        ],
+        max_hops=1,
+        projector_status="partial",
+        runs_used=[{"run_id": "emg_run_ok", "status": "ok", "window_days": 30, "turn_window_days": 2, "read_back_to": {}}],
+    )
+    assert blanked_snap.redacted_sighting_count == 1
+    assert blanked_snap.sighting_run_ids == ["emg_run_ok"]
+    assert "all 1 returned sighting(s) are blanked" in blanked_snap.note
+    assert "status=partial" not in blanked_snap.note
 
 
 def test_sanitize_empty_vs_redacted_text() -> None:

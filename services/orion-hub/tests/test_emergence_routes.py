@@ -180,23 +180,47 @@ class _FakeConn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         low = " ".join(sql.lower().split())
+        if "from emergence_sighting where seed_ref = $1" in low:
+            target, lim = args[0], int(args[1])
+            rows = [
+                r
+                for r in self.s["sightings"]
+                if r["seed_ref"] == target or target in (r.get("path_refs") or ())
+            ]
+            return rows[:lim]
         if "from emergence_sighting" in low:
             lim = args[-1] if args and isinstance(args[-1], int) else None
             rows = list(self.s["sightings"])
             return rows[:lim] if lim is not None else rows
+        if "from emergence_projector_run where run_id = any" in low:
+            wanted = set(args[0])
+            lr = self.s.get("latest_run")
+            return [lr] if lr and lr["run_id"] in wanted else []
         if "from emergence_unlock where status = 'open'" in low:
             now = args[0]
             return [u for u in self.s["unlocks"].values() if u["status"] == "open" and u["expires_at"] > now]
+        if "from emergence_unlock where status in ('closed'" in low:
+            return [u for u in self.s["unlocks"].values() if u["status"] in ("closed", "expired", "revoked")]
         if "from emergence_unlock order by" in low:
             return list(self.s["unlocks"].values())
         if "from emergence_invitation where status = 'open'" in low:
             now = args[0]
             return [i for i in self.s["invitations"].values() if i["status"] == "open" and i["expires_at"] > now]
+        if "from emergence_invitation where status in ('declined'" in low:
+            return [i for i in self.s["invitations"].values() if i["status"] in ("declined", "expired", "knocked")]
         if "from emergence_invitation order by" in low:
             return list(self.s["invitations"].values())
         if "from orion_ask where source_kind = $1 and status = 'open'" in low:
             kind, now = args
             return [a for a in self.s["asks"].values() if a["source_kind"] == kind and a["status"] == "open" and (a["expires_at"] is None or a["expires_at"] > now)]
+        if "from orion_ask where source_kind = $1 and (status in ('dismissed'" in low:
+            kind, now = args
+            return [
+                a
+                for a in self.s["asks"].values()
+                if a["source_kind"] == kind
+                and (a["status"] in ("dismissed", "expired") or (a["status"] == "open" and a["expires_at"] and a["expires_at"] <= now))
+            ]
         if "from orion_ask where status = $1" in low:
             st = args[0]
             return [a for a in self.s["asks"].values() if a["status"] == st]
@@ -356,8 +380,10 @@ def test_full_locked_door_flow_knock_approve_read_and_pursuit_close(monkeypatch:
     assert read_res.status_code == 200
     snap = read_res.json()["unlock"]["sanitized_snapshot"]
     assert "dropped_blind_count" not in snap
-    assert snap["redacted_sentence_count"] == 1
+    assert snap["redacted_sighting_count"] == 1
     assert snap["projector_run_id"] == "emg_20261229T175320Z_07828668"
+    assert snap["sighting_run_ids"] == ["emg_20261229T175320Z_07828668"]
+    assert len(snap["runs_used"]) == 1 and snap["runs_used"][0]["run_id"] == "emg_20261229T175320Z_07828668"
     assert snap["window_days"] == 30 and snap["turn_window_days"] == 2
     assert snap["read_back_to"] == {"turns": "2026-12-27T18:26:55Z"}
     assert snap["sighting_scan_truncated"] is False
@@ -368,11 +394,20 @@ def test_full_locked_door_flow_knock_approve_read_and_pursuit_close(monkeypatch:
     assert "control arm" not in s0["scaffolding_account"].lower()
     assert "curiosity_replica_plan" not in json.dumps(snap)
 
-    # 5. Once the linked pursuit ends, the unlock automatically closes (410).
+    # 5. Once the linked pursuit ends, the unlock automatically closes (410) and shows up in closed_unlocks with reason only.
     store["pursuits"]["pursuit_aaaaaaaaaaaa"] = "finished"
     closed_res = client.get(f"/api/orion/emergence/unlocks/{unlock_id}?turn_id=turn-live-1")
     assert closed_res.status_code == 410
     assert closed_res.json()["detail"] == "unlock_closed"
+
+    listed = client.get("/api/orion/emergence/unlocks?turn_id=turn-live-1")
+    assert listed.status_code == 200
+    ldata = listed.json()
+    assert ldata["unlocks"] == []
+    assert len(ldata["closed_unlocks"]) == 1
+    cu = ldata["closed_unlocks"][0]
+    assert cu["unlock_id"] == unlock_id and cu["status"] == "closed" and cu["closed_reason"] == "pursuit_ended"
+    assert "sighting_count" not in cu and "sanitized_snapshot" not in cu and "because" not in cu
 
 
 def test_door_kill_switch_decline_invitation_and_docker_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -475,6 +510,34 @@ def test_real_guards_enforce_docker_isolation_live_turn_and_hub_csrf() -> None:
         "/api/emergence/unlocks/eun_abcdef123456/revoke",
         json={"reason": "x"},
     ).status_code == 403
+
+    # 5. REAL ALLOW PATH through _from_docker + live_turns.lookup + turn_origin + _her_page_only + _require_hub_csrf.
+    from orion.hub import live_turns
+
+    # 5a. Juniper Hub chat turn from Docker IP -> ALLOWED (200) to knock and list.
+    with live_turns.opened("real-chat-turn-1", browser_turn_outside_docker=True, origin="juniper"):
+        k_chat = docker_client.post(
+            "/api/orion/emergence/ask",
+            json={"turn_id": "real-chat-turn-1", "seed_ref": "turn:77b632d8", "because": "chat knock"},
+        )
+        assert k_chat.status_code == 200 and k_chat.json()["status"] == "asked"
+        ask_id = k_chat.json()["ask_id"]
+        uid = k_chat.json()["unlock_id"]
+
+    # 5b. Host browser caller WITH Hub CSRF header -> ALLOWED (200) to approve through real _her_page_only.
+    a_host = host_client.post(f"/api/asks/{ask_id}/emergence-approve", headers=csrf, json={})
+    assert a_host.status_code == 200 and a_host.json()["unlock_id"] == uid
+
+    # 5c. Orion's own unasked self-run (origin='orion', browser_turn_outside_docker=False) from Docker IP -> ALLOWED (200).
+    with live_turns.opened("real-self-run-1", browser_turn_outside_docker=False, origin="orion"):
+        r_self = docker_client.get(f"/api/orion/emergence/unlocks/{uid}?turn_id=real-self-run-1")
+        assert r_self.status_code == 200 and r_self.json()["unlock"]["unlock_id"] == uid
+
+    # 5d. Car turn and API turn are REFUSED (403) by real _turn_mark.
+    with live_turns.opened("real-car-turn-1", browser_turn_outside_docker=False, origin="juniper", at_the_car=True):
+        assert docker_client.get("/api/orion/emergence/unlocks?turn_id=real-car-turn-1").status_code == 403
+    with live_turns.opened("real-api-turn-1", browser_turn_outside_docker=False, origin="api"):
+        assert docker_client.get("/api/orion/emergence/unlocks?turn_id=real-api-turn-1").status_code == 403
 
 
 def test_vision_asks_js_renders_emergence_unlock_card_with_approve_and_decline() -> None:

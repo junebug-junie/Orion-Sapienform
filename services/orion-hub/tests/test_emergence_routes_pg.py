@@ -1,16 +1,22 @@
 """Real Postgres tests for Swing 2 emergence locked door.
 
-Verifies against a real PostgreSQL instance (throwaway schema, dropped on teardown):
+Verifies against a real PostgreSQL instance (throwaway schema, dropped on teardown) using the
+REAL route guards (_from_docker, live_turns.opened, turn_origin, _her_page_only, _require_hub_csrf):
   1. Both migrations (manual_migration_emergence_v1.sql and manual_migration_emergence_unlock_v1.sql)
      apply cleanly and idempotently (applied twice).
-  2. Knock -> Approve writes emergence_unlock + closes orion_ask atomically, and UNIQUE (ask_id)
-     plus status checks prevent duplicate unlocks.
-  3. Approved read returns sanitized snapshot with provenance (run_id, window_days, turn_window_days,
-     read_back_to, redacted_sentence_count, sighting_scan_truncated) and strips dropped_blind_count.
-  4. _expire_stale_rows real SQL transitions TTL-elapsed unlocks to 'expired' and pursuit-ended
+  2. Real ALLOW path: Docker IP (172.18.0.5) with live Hub chat turn & live Orion self-run can knock
+     and read; host IP (127.0.0.1) with Hub CSRF header can approve, decline, and revoke; Docker IP
+     is refused on Juniper routes and host IP is refused on Orion routes.
+  3. Atomic knock -> approve + UNIQUE (ask_id) enforcement.
+  4. Approved read returns sanitized snapshot with exact runs_used provenance (not mis-stamped by a
+     newer unrelated partial run), redacted_sighting_count, and stripped dropped_blind_count.
+  5. _expire_stale_rows real SQL transitions TTL-elapsed unlocks to 'expired' and pursuit-ended
      unlocks to 'closed'; GET /api/orion/emergence/unlocks/{id} refuses expired, closed, and
      revoked unlocks with 410 and zero snapshot data.
-  5. Scan truncation above SIGHTING_SCAN_LIMIT sets sighting_scan_truncated=True and warns in note.
+  6. Closed unlocks, declined knocks, and declined invitations appear in GET /api/orion/emergence/unlocks
+     with closed_reason/status only (zero counts, zero prose).
+  7. Beyond-cap older seed test: when a matching seed_ref is older than SIGHTING_SCAN_LIMIT, the
+     seeded query still returns it AND flags sighting_scan_truncated=True with warning intact.
 
 Skipped without ORION_TEST_PG_URI (a throwaway database). CI runs it in
 .github/workflows/orion-hub-energy-pg.yml (must not skip).
@@ -51,8 +57,17 @@ def _schema_local_sql(sql: str) -> str:
     return sql.replace("public.", "")
 
 
+def _with_client_ip(app: FastAPI, host: str) -> Any:
+    async def _asgi(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            scope = dict(scope)
+            scope["client"] = (host, 54321)
+        await app(scope, receive, send)
+
+    return _asgi
+
+
 async def _setup_schema(conn: Any) -> None:
-    # Minimal prerequisite tables referenced by emergence_routes.py.
     await conn.execute(
         """
         CREATE TABLE orion_ask (
@@ -77,16 +92,16 @@ async def _setup_schema(conn: Any) -> None:
         );
         """
     )
-    # Apply both emergence migrations twice to verify idempotency.
     for _ in range(2):
         for path in MIGRATIONS:
             await conn.execute(_schema_local_sql(path.read_text()))
 
 
-async def test_locked_door_real_postgres_lifecycle_expiry_revocation_and_truncation(
+async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyond_cap_seed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asyncpg = pytest.importorskip("asyncpg")
+    from orion.hub import live_turns
     from scripts import ask_routes, emergence_routes
     from scripts.rest_mode_routes import CSRF_HEADER_VALUE
 
@@ -104,34 +119,45 @@ async def test_locked_door_real_postgres_lifecycle_expiry_revocation_and_truncat
             async with pool.acquire() as conn:
                 await _setup_schema(conn)
                 now = datetime.now(timezone.utc)
+                older = now - timedelta(hours=6)
                 await conn.execute(
                     "INSERT INTO orion_pursuit (pursuit_id, state) VALUES ($1, 'waiting')",
                     "pursuit_111111111111",
                 )
+                # Older complete ('ok') run + newer 'partial' run to test exact runs_used provenance.
                 await conn.execute(
                     "INSERT INTO emergence_projector_run "
                     "(run_id, window_days, turn_window_days, node_count, edge_count, designed_edge_count, "
                     " observed_edge_count, total_episodes, routine_zero_episodes, routine_zero_ratio, "
                     " sightings_by_invariant, elapsed_sec, status, read_back_to, stored_at) "
-                    "VALUES ($1, 30, 2, 100, 80, 50, 30, 40, 39, 0.975, $2::jsonb, 1.2, 'ok', $3::jsonb, $4)",
-                    "emg_pg_run_1",
+                    "VALUES "
+                    "($1, 30, 2, 100, 80, 50, 30, 40, 39, 0.975, $2::jsonb, 1.2, 'ok', $3::jsonb, $4), "
+                    "($5, 30, 2, 100, 80, 50, 30, 40, 39, 0.975, $2::jsonb, 1.3, 'partial', $3::jsonb, $6)",
+                    "emg_pg_run_ok",
                     json.dumps({"unprompted_drilldown": 1}),
                     json.dumps({"turns": "2026-12-27T00:00:00Z"}),
+                    older,
+                    "emg_pg_run_partial",
                     now,
                 )
                 await conn.execute(
                     "INSERT INTO emergence_sighting "
                     "(sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, observed_at, "
-                    " scaffolding_account, surplus_summary, epistemic_verified, metrics) "
+                    " scaffolding_account, surplus_summary, epistemic_verified, metrics, first_seen_at, last_seen_at) "
                     "VALUES "
-                    "('ems_pg_good', 'emg_pg_run_1', 'unprompted_drilldown', 'cognitive', 'turn:pg1', "
-                    " ARRAY['chat','roam'], ARRAY['turn:pg1','table:body_roam_decision'], $1, "
+                    "('ems_pg_old_seed', 'emg_pg_run_ok', 'unprompted_drilldown', 'cognitive', 'turn:pg_old_seed', "
+                    " ARRAY['chat','roam'], ARRAY['turn:pg_old_seed','table:body_roam_decision'], $1, "
+                    " 'designed envelope: TRIGGERED_BY(trigger:chat:old).', 'older seed beyond scan cap', true, "
+                    " '{\"query_count\": 1}'::jsonb, $1, $1), "
+                    "('ems_pg_good', 'emg_pg_run_ok', 'unprompted_drilldown', 'cognitive', 'turn:pg1', "
+                    " ARRAY['chat','roam'], ARRAY['turn:pg1','table:body_roam_decision'], $2, "
                     " 'designed envelope: TRIGGERED_BY(trigger:chat:pg1). Assigned to the control arm.', "
                     " 'unprompted primary-source read turn:pg1 -> table:body_roam_decision', false, "
-                    " '{\"query_count\": 2, \"holdback_flag\": true}'::jsonb), "
-                    "('ems_pg_blind', 'emg_pg_run_1', 'topology_divergence', 'cognitive', 'turn:pg1', "
-                    " ARRAY['chat','replicant'], ARRAY['turn:pg1','curiosity_replica_plan:hidden'], $1, "
-                    " 'none', 'blind link', NULL, '{}'::jsonb)",
+                    " '{\"query_count\": 2, \"holdback_flag\": true}'::jsonb, $2, $2), "
+                    "('ems_pg_blind', 'emg_pg_run_partial', 'topology_divergence', 'cognitive', 'turn:pg1', "
+                    " ARRAY['chat','replicant'], ARRAY['turn:pg1','curiosity_replica_plan:hidden'], $2, "
+                    " 'none', 'blind link', NULL, '{}'::jsonb, $2, $2)",
+                    older,
                     now,
                 )
 
@@ -143,39 +169,48 @@ async def test_locked_door_real_postgres_lifecycle_expiry_revocation_and_truncat
             async def _noop_pub(_ev: Any) -> bool:
                 return True
 
+            # Only bus publish is stubbed; ALL route guards (_from_docker, live_turns, _her_page_only, CSRF) run REAL.
             monkeypatch.setattr(ask_routes, "_publish_answered", _noop_pub)
-            monkeypatch.setattr(emergence_routes, "_turn_mark", lambda req, tid: ("hub_chat", None))
-            monkeypatch.setattr(emergence_routes, "_live_reader", lambda req, tid: None)
-            monkeypatch.setattr(emergence_routes, "_her_page_only", lambda req: None)
 
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-                # 1. Knock & approve atomically.
-                k = await client.post(
-                    "/api/orion/emergence/ask",
-                    json={
-                        "turn_id": "turn-pg-live",
-                        "seed_ref": "turn:pg1",
-                        "because": "check real Postgres locked door",
-                        "max_hops": 2,
-                        "pursuit_id": "pursuit_111111111111",
-                    },
-                )
-                assert k.status_code == 200
-                ask_id = k.json()["ask_id"]
-                unlock_id = k.json()["unlock_id"]
+            orion_transport = httpx.ASGITransport(app=_with_client_ip(app, "172.18.0.5"))
+            juniper_transport = httpx.ASGITransport(app=_with_client_ip(app, "127.0.0.1"))
+            headers = {"X-Requested-With": CSRF_HEADER_VALUE}
 
-                headers = {"X-Requested-With": CSRF_HEADER_VALUE}
-                a = await client.post(f"/api/asks/{ask_id}/emergence-approve", headers=headers, json={})
+            async with (
+                httpx.AsyncClient(transport=orion_transport, base_url="http://testserver") as orion_client,
+                httpx.AsyncClient(transport=juniper_transport, base_url="http://testserver") as juniper_client,
+            ):
+                # 0. Real guard checks: Docker refused on Juniper routes; Host refused on Orion routes.
+                assert (await orion_client.get("/api/emergence/telescope")).status_code == 403
+                assert (await juniper_client.get("/api/orion/emergence/unlocks?turn_id=turn-pg-live")).status_code == 403
+
+                # 1. Real ALLOW path: live Hub chat turn from Docker IP knocks -> Host Juniper approves with CSRF.
+                with live_turns.opened("turn-pg-live", browser_turn_outside_docker=True, origin="juniper"):
+                    k = await orion_client.post(
+                        "/api/orion/emergence/ask",
+                        json={
+                            "turn_id": "turn-pg-live",
+                            "seed_ref": "turn:pg1",
+                            "because": "check real Postgres locked door",
+                            "max_hops": 2,
+                            "pursuit_id": "pursuit_111111111111",
+                        },
+                    )
+                    assert k.status_code == 200
+                    ask_id = k.json()["ask_id"]
+                    unlock_id = k.json()["unlock_id"]
+
+                a = await juniper_client.post(f"/api/asks/{ask_id}/emergence-approve", headers=headers, json={})
                 assert a.status_code == 200
                 assert a.json()["unlock_id"] == unlock_id
                 assert a.json()["sighting_count"] == 1
                 assert a.json()["dropped_blind_count"] == 1
                 assert a.json()["sighting_scan_truncated"] is False
 
-                # Second approve on already-answered ask is refused (409), and UNIQUE (ask_id) holds in SQL.
-                a2 = await client.post(f"/api/asks/{ask_id}/emergence-approve", headers=headers, json={})
-                assert a2.status_code == 409
+                # Second approve refused (409) and UNIQUE (ask_id) holds in Postgres.
+                assert (
+                    await juniper_client.post(f"/api/asks/{ask_id}/emergence-approve", headers=headers, json={})
+                ).status_code == 409
                 async with pool.acquire() as conn:
                     with pytest.raises(asyncpg.UniqueViolationError):
                         await conn.execute(
@@ -184,82 +219,135 @@ async def test_locked_door_real_postgres_lifecycle_expiry_revocation_and_truncat
                             ask_id,
                         )
 
-                # 2. Approved read returns sanitized snapshot + provenance.
-                r = await client.get(f"/api/orion/emergence/unlocks/{unlock_id}?turn_id=turn-pg-live")
-                assert r.status_code == 200
-                snap = r.json()["unlock"]["sanitized_snapshot"]
-                assert "dropped_blind_count" not in snap
-                assert snap["redacted_sentence_count"] == 1
-                assert snap["projector_run_id"] == "emg_pg_run_1"
-                assert snap["window_days"] == 30 and snap["turn_window_days"] == 2
-                assert snap["read_back_to"] == {"turns": "2026-12-27T00:00:00Z"}
-                assert len(snap["matched_sightings"]) == 1
-                assert "control arm" not in snap["matched_sightings"][0]["scaffolding_account"].lower()
-                assert "curiosity_replica_plan" not in json.dumps(snap)
+                # 2. Real ALLOW path from Orion's own self-run (origin='orion'): reads sanitized snapshot.
+                with live_turns.opened("turn-pg-self", browser_turn_outside_docker=False, origin="orion"):
+                    r = await orion_client.get(f"/api/orion/emergence/unlocks/{unlock_id}?turn_id=turn-pg-self")
+                    assert r.status_code == 200
+                    snap = r.json()["unlock"]["sanitized_snapshot"]
+                    assert "dropped_blind_count" not in snap
+                    assert snap["redacted_sighting_count"] == 1
+                    assert snap["sighting_run_ids"] == ["emg_pg_run_ok"]
+                    assert [ru["run_id"] for ru in snap["runs_used"]] == ["emg_pg_run_ok"]
+                    assert "status=partial" not in snap["note"]
+                    assert len(snap["matched_sightings"]) == 1
+                    assert "control arm" not in snap["matched_sightings"][0]["scaffolding_account"].lower()
+                    assert "curiosity_replica_plan" not in json.dumps(snap)
 
-                # 3. Pursuit ending closes the unlock via real _expire_stale_rows SQL -> 410 unlock_closed.
-                async with pool.acquire() as conn:
-                    await conn.execute(
-                        "UPDATE orion_pursuit SET state = 'finished' WHERE pursuit_id = $1",
-                        "pursuit_111111111111",
+                    # 3. Pursuit ending closes the unlock via real _expire_stale_rows SQL -> 410 unlock_closed.
+                    async with pool.acquire() as conn:
+                        await conn.execute(
+                            "UPDATE orion_pursuit SET state = 'finished' WHERE pursuit_id = $1",
+                            "pursuit_111111111111",
+                        )
+                    r_closed = await orion_client.get(f"/api/orion/emergence/unlocks/{unlock_id}?turn_id=turn-pg-self")
+                    assert r_closed.status_code == 410 and r_closed.json()["detail"] == "unlock_closed"
+
+                    # 4. TTL expiry via real _expire_stale_rows SQL -> 410 unlock_expired.
+                    k_exp = await orion_client.post(
+                        "/api/orion/emergence/ask",
+                        json={"turn_id": "turn-pg-self", "seed_ref": "turn:pg_ttl", "because": "test ttl"},
                     )
-                r_closed = await client.get(f"/api/orion/emergence/unlocks/{unlock_id}?turn_id=turn-pg-live")
-                assert r_closed.status_code == 410
-                assert r_closed.json()["detail"] == "unlock_closed"
-
-                # 4. TTL expiry via real _expire_stale_rows SQL -> 410 unlock_expired.
-                k_exp = await client.post(
-                    "/api/orion/emergence/ask",
-                    json={"turn_id": "turn-pg-live", "seed_ref": "turn:pg_ttl", "because": "test ttl"},
-                )
-                uid_exp = k_exp.json()["unlock_id"]
-                await client.post(
-                    f"/api/asks/{k_exp.json()['ask_id']}/emergence-approve", headers=headers, json={}
-                )
-                async with pool.acquire() as conn:
-                    await conn.execute(
-                        "UPDATE emergence_unlock SET expires_at = now() - interval '1 minute' WHERE unlock_id = $1",
-                        uid_exp,
+                    uid_exp = k_exp.json()["unlock_id"]
+                    await juniper_client.post(
+                        f"/api/asks/{k_exp.json()['ask_id']}/emergence-approve", headers=headers, json={}
                     )
-                r_exp = await client.get(f"/api/orion/emergence/unlocks/{uid_exp}?turn_id=turn-pg-live")
-                assert r_exp.status_code == 410
-                assert r_exp.json()["detail"] == "unlock_expired"
+                    async with pool.acquire() as conn:
+                        await conn.execute(
+                            "UPDATE emergence_unlock SET expires_at = now() - interval '1 minute' WHERE unlock_id = $1",
+                            uid_exp,
+                        )
+                    r_exp = await orion_client.get(f"/api/orion/emergence/unlocks/{uid_exp}?turn_id=turn-pg-self")
+                    assert r_exp.status_code == 410 and r_exp.json()["detail"] == "unlock_expired"
 
-                # 5. Revoke immediately refuses reads -> 410 unlock_revoked.
-                k_rev = await client.post(
-                    "/api/orion/emergence/ask",
-                    json={"turn_id": "turn-pg-live", "seed_ref": "turn:pg_rev", "because": "test revoke"},
-                )
-                uid_rev = k_rev.json()["unlock_id"]
-                await client.post(
-                    f"/api/asks/{k_rev.json()['ask_id']}/emergence-approve", headers=headers, json={}
-                )
-                rev = await client.post(
-                    f"/api/emergence/unlocks/{uid_rev}/revoke",
-                    headers=headers,
-                    json={"reason": "done inspecting"},
-                )
-                assert rev.status_code == 200 and rev.json()["status"] == "revoked"
-                r_rev = await client.get(f"/api/orion/emergence/unlocks/{uid_rev}?turn_id=turn-pg-live")
-                assert r_rev.status_code == 410
-                assert r_rev.json()["detail"] == "unlock_revoked"
+                    # 5. Revoke immediately refuses reads -> 410 unlock_revoked.
+                    k_rev = await orion_client.post(
+                        "/api/orion/emergence/ask",
+                        json={"turn_id": "turn-pg-self", "seed_ref": "turn:pg_rev", "because": "test revoke"},
+                    )
+                    uid_rev = k_rev.json()["unlock_id"]
+                    await juniper_client.post(
+                        f"/api/asks/{k_rev.json()['ask_id']}/emergence-approve", headers=headers, json={}
+                    )
+                    rev = await juniper_client.post(
+                        f"/api/emergence/unlocks/{uid_rev}/revoke",
+                        headers=headers,
+                        json={"reason": "done inspecting"},
+                    )
+                    assert rev.status_code == 200 and rev.json()["status"] == "revoked"
+                    r_rev = await orion_client.get(f"/api/orion/emergence/unlocks/{uid_rev}?turn_id=turn-pg-self")
+                    assert r_rev.status_code == 410 and r_rev.json()["detail"] == "unlock_revoked"
 
-                # 6. Scan truncation: with SIGHTING_SCAN_LIMIT=1 and 2 rows in emergence_sighting, flag is True.
-                monkeypatch.setattr(emergence_routes, "SIGHTING_SCAN_LIMIT", 1)
-                k_tr = await client.post(
-                    "/api/orion/emergence/ask",
-                    json={"turn_id": "turn-pg-live", "seed_ref": "turn:pg_trunc", "because": "test trunc"},
-                )
-                uid_tr = k_tr.json()["unlock_id"]
-                a_tr = await client.post(
-                    f"/api/asks/{k_tr.json()['ask_id']}/emergence-approve", headers=headers, json={}
-                )
-                assert a_tr.status_code == 200 and a_tr.json()["sighting_scan_truncated"] is True
-                r_tr = await client.get(f"/api/orion/emergence/unlocks/{uid_tr}?turn_id=turn-pg-live")
-                assert r_tr.status_code == 200
-                snap_tr = r_tr.json()["unlock"]["sanitized_snapshot"]
-                assert snap_tr["sighting_scan_truncated"] is True
-                assert "1-row sighting cap" in snap_tr["note"]
+                    # 6. Declined knock and declined invitation show up in closed lists with reason/status only.
+                    k_dec = await orion_client.post(
+                        "/api/orion/emergence/ask",
+                        json={"turn_id": "turn-pg-self", "seed_ref": "turn:pg_dec", "because": "test decline"},
+                    )
+                    dec_ask_id = k_dec.json()["ask_id"]
+                    d_res = await juniper_client.post(
+                        f"/api/asks/{dec_ask_id}/emergence-decline",
+                        headers=headers,
+                        json={"reason": "not right now"},
+                    )
+                    assert d_res.status_code == 200
+
+                    inv_c = await juniper_client.post(
+                        "/api/emergence/invitations",
+                        headers=headers,
+                        json={"seed_ref": "turn:pg_inv", "note": "private invitation prose"},
+                    )
+                    inv_id = inv_c.json()["invitation_id"]
+                    assert (
+                        await orion_client.post(
+                            f"/api/orion/emergence/invitations/{inv_id}/decline",
+                            json={"turn_id": "turn-pg-self"},
+                        )
+                    ).status_code == 200
+
+                    listed = await orion_client.get("/api/orion/emergence/unlocks?turn_id=turn-pg-self")
+                    assert listed.status_code == 200
+                    ldata = listed.json()
+                    closed_u_by_id = {u["unlock_id"]: u for u in ldata["closed_unlocks"]}
+                    assert closed_u_by_id[unlock_id]["closed_reason"] == "pursuit_ended"
+                    assert closed_u_by_id[uid_exp]["closed_reason"] == "ttl_elapsed"
+                    assert closed_u_by_id[uid_rev]["closed_reason"] == "done inspecting"
+                    for u in ldata["closed_unlocks"]:
+                        assert "sighting_count" not in u and "sanitized_snapshot" not in u and "because" not in u
+                    closed_k_by_id = {k_row["ask_id"]: k_row for k_row in ldata["closed_knocks"]}
+                    assert closed_k_by_id[dec_ask_id]["closed_reason"] == "declined_by_juniper"
+                    assert "not right now" not in json.dumps(closed_k_by_id[dec_ask_id])
+                    closed_i_by_id = {i["invitation_id"]: i for i in ldata["closed_invitations"]}
+                    assert closed_i_by_id[inv_id]["status"] == "declined"
+                    assert "private invitation prose" not in json.dumps(closed_i_by_id[inv_id])
+
+                    # 7. Beyond-cap older seed test: SIGHTING_SCAN_LIMIT=1 with 2 newer rows + 1 older matching row.
+                    #    Seeded query MUST still find turn:pg_old_seed, flag scan_truncated=True, and report
+                    #    runs_used=[emg_pg_run_ok (status='ok')] without falsely stamping it 'partial'.
+                    monkeypatch.setattr(emergence_routes, "SIGHTING_SCAN_LIMIT", 1)
+                    k_old = await orion_client.post(
+                        "/api/orion/emergence/ask",
+                        json={
+                            "turn_id": "turn-pg-self",
+                            "seed_ref": "turn:pg_old_seed",
+                            "because": "test beyond-cap older seed",
+                        },
+                    )
+                    uid_old = k_old.json()["unlock_id"]
+                    a_old = await juniper_client.post(
+                        f"/api/asks/{k_old.json()['ask_id']}/emergence-approve", headers=headers, json={}
+                    )
+                    assert a_old.status_code == 200
+                    assert a_old.json()["sighting_count"] == 1
+                    assert a_old.json()["sighting_scan_truncated"] is True
+
+                    r_old = await orion_client.get(f"/api/orion/emergence/unlocks/{uid_old}?turn_id=turn-pg-self")
+                    assert r_old.status_code == 200
+                    snap_old = r_old.json()["unlock"]["sanitized_snapshot"]
+                    assert [s["sighting_id"] for s in snap_old["matched_sightings"]] == ["ems_pg_old_seed"]
+                    assert snap_old["sighting_scan_truncated"] is True
+                    assert "1-row sighting cap" in snap_old["note"]
+                    assert snap_old["sighting_run_ids"] == ["emg_pg_run_ok"]
+                    assert len(snap_old["runs_used"]) == 1 and snap_old["runs_used"][0]["status"] == "ok"
+                    assert "status=partial" not in snap_old["note"]
         finally:
             await pool.close()
     finally:

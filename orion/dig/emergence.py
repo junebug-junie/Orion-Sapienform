@@ -128,6 +128,26 @@ def run(
             lines.append(f"Juniper invitations ({len(invs)}):")
             for inv in invs:
                 lines.append(f"  {inv['invitation_id']}  seed={inv['seed_ref']}  note={inv['note']}")
+        closed_unlocks = data.get("closed_unlocks") or []
+        closed_knocks = data.get("closed_knocks") or []
+        closed_invs = data.get("closed_invitations") or []
+        if closed_unlocks or closed_knocks or closed_invs:
+            lines.append("Recent closed items (reason only, no counts/text):")
+            for cu in closed_unlocks:
+                lines.append(
+                    f"  unlock {cu['unlock_id']}  seed={cu['seed_ref']}  status={cu['status']}  "
+                    f"reason={cu.get('closed_reason') or cu['status']}  closed={cu.get('closed_at') or '?'}"
+                )
+            for ck in closed_knocks:
+                lines.append(
+                    f"  knock  {ck['ask_id']}  seed={ck['seed_ref']}  status={ck['status']}  "
+                    f"reason={ck.get('closed_reason') or ck['status']}  closed={ck.get('closed_at') or '?'}"
+                )
+            for ci in closed_invs:
+                lines.append(
+                    f"  invite {ci['invitation_id']}  seed={ci['seed_ref']}  status={ci['status']}  "
+                    f"closed={ci.get('closed_at') or '?'}"
+                )
         return "emergence-list", lines, data
 
     sub = args[0]
@@ -179,10 +199,22 @@ def run(
             f"Unlock {u.get('unlock_id')} · seed={u.get('seed_ref')} · hops={u.get('max_hops')} · expires={u.get('expires_at')}",
             str(snap.get("note") or ""),
         ]
-        if snap.get("projector_run_id") or snap.get("window_days") is not None:
+        runs_used = snap.get("runs_used") or []
+        if runs_used:
+            run_desc = ", ".join(
+                f"{r.get('run_id')}({r.get('status')}, {r.get('window_days')}d/{r.get('turn_window_days')}d)"
+                for r in runs_used
+            )
+            lines.append(
+                f"Provenance: runs_used=[{run_desc}] "
+                f"redacted_sightings={snap.get('redacted_sighting_count', 0)} "
+                f"scan_truncated={bool(snap.get('sighting_scan_truncated'))}"
+            )
+        elif snap.get("projector_run_id") or snap.get("window_days") is not None:
             lines.append(
                 f"Provenance: run={snap.get('projector_run_id') or '?'} ({snap.get('projector_status') or '?'}) "
                 f"window={snap.get('window_days')}d turns={snap.get('turn_window_days')}d "
+                f"redacted_sightings={snap.get('redacted_sighting_count', 0)} "
                 f"scan_truncated={bool(snap.get('sighting_scan_truncated'))} "
                 f"read_back_to={json.dumps(snap.get('read_back_to') or {}, sort_keys=True)}"
             )

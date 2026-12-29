@@ -139,6 +139,7 @@ class EmergenceSanitizedSightingV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sighting_id: str = Field(min_length=4, max_length=64)
+    run_id: str | None = Field(default=None, max_length=80)
     invariant: EmergenceInvariantKind
     domain_kind: EmergenceDomainKind = "cognitive"
     seed_ref: str = Field(min_length=1, max_length=256)
@@ -161,12 +162,14 @@ class EmergenceUnlockSnapshotV1(BaseModel):
     max_hops: int = Field(default=2, ge=1, le=3)
     matched_sightings: list[EmergenceSanitizedSightingV1] = Field(default_factory=list)
     dropped_blind_count: int = Field(default=0, ge=0)
-    redacted_sentence_count: int = Field(default=0, ge=0)
+    redacted_sighting_count: int = Field(default=0, ge=0)
     projector_run_id: str | None = Field(default=None, max_length=80)
     projector_status: str | None = Field(default=None, max_length=32)
     window_days: int | None = Field(default=None, ge=1, le=365)
     turn_window_days: int | None = Field(default=None, ge=1, le=365)
     read_back_to: dict[str, str | None] = Field(default_factory=dict)
+    sighting_run_ids: list[str] = Field(default_factory=list)
+    runs_used: list[dict[str, Any]] = Field(default_factory=list)
     sighting_scan_truncated: bool = False
     sighting_scan_limit: int | None = Field(default=None, ge=1)
     generated_at: datetime | None = None

@@ -164,8 +164,10 @@ def sanitize_sighting_for_unlock(
     else:
         obs_str = str(obs)
 
+    run_id_raw = str(row.get("run_id") or "").strip()
     model = EmergenceSanitizedSightingV1(
         sighting_id=str(row.get("sighting_id") or ""),
+        run_id=run_id_raw[:80] if run_id_raw else None,
         invariant=row["invariant"],
         domain_kind="physical" if row.get("domain_kind") == "physical" else "cognitive",
         seed_ref=seed_ref[:256],
@@ -243,6 +245,17 @@ def select_scoped_sightings(
     return (direct_rows + hop_rows)[: max(1, int(max_items))]
 
 
+_BLANK_TOKENS = frozenset({"(field missing)", "[redacted]", ARM_MARK})
+
+
+def _is_blanked_text(text: str) -> bool:
+    stripped = str(text or "").strip()
+    if not stripped or stripped in _BLANK_TOKENS:
+        return True
+    residual = stripped.replace("[redacted]", "").replace(ARM_MARK, "").replace("(field missing)", "").strip(" .,:;-")
+    return not residual
+
+
 def build_unlock_snapshot(
     seed_ref: str,
     sightings: Iterable[Mapping[str, Any]],
@@ -255,6 +268,7 @@ def build_unlock_snapshot(
     window_days: int | None = None,
     turn_window_days: int | None = None,
     read_back_to: Mapping[str, str | None] | None = None,
+    runs_used: Iterable[Mapping[str, Any]] | None = None,
     sighting_scan_truncated: bool = False,
     sighting_scan_limit: int | None = None,
 ) -> EmergenceUnlockSnapshotV1:
@@ -263,7 +277,7 @@ def build_unlock_snapshot(
     selected = select_scoped_sightings(seed_ref, sightings, max_hops=max_hops, max_items=max_items)
     kept: list[EmergenceSanitizedSightingV1] = []
     dropped_blind = 0
-    redacted_count = 0
+    redacted_sighting_count = 0
 
     for row in selected:
         model, had_redaction = sanitize_sighting_for_unlock(row)
@@ -271,43 +285,69 @@ def build_unlock_snapshot(
             dropped_blind += 1
             continue
         if had_redaction:
-            redacted_count += 1
+            redacted_sighting_count += 1
         kept.append(model)
 
-    if kept:
-        parts = [
-            f"Scoped unlock around {seed_ref} (max_hops={max_hops}): {len(kept)} sighting(s) returned "
-            "(sightings touching blind-registry experiments are withheld without counts). "
-            "Each sighting is a structural measurement over a bounded rolling window, not a fact about sentience."
-        ]
-    else:
-        parts = [
-            f"No stored emergence sightings were returned for {seed_ref} within {max_hops} hop(s) at approval time "
-            "(possible causes: quiet rest state, outside the current rolling window, or matched sightings were "
-            "withheld under the blind registry)."
-        ]
-    if window_days is not None or turn_window_days is not None:
-        parts.append(f"Window: {window_days}d general / {turn_window_days}d turns.")
-    if projector_status == "partial":
-        parts.append("Projector run status was partial (one or more source reads hit their row cap; see read_back_to).")
+    sighting_run_ids = sorted({m.run_id for m in kept if m.run_id})
+    runs_list = [dict(r) for r in (runs_used or ())]
+
+    # Warnings are built first and never truncated by the 1200-char note cap.
+    warnings: list[str] = []
+    if kept and all(_is_blanked_text(m.scaffolding_account) and _is_blanked_text(m.surplus_summary) for m in kept):
+        warnings.append(f"Warning: all {len(kept)} returned sighting(s) are blanked under redaction or missing text.")
+    if runs_list:
+        partial_runs = [str(r.get("run_id") or "?") for r in runs_list if r.get("status") == "partial"]
+        if partial_runs:
+            warnings.append(
+                f"Warning: contributing projector run(s) {', '.join(partial_runs[:3])} had status=partial "
+                "(one or more source reads hit their row cap; see runs_used.read_back_to)."
+            )
+    elif projector_status == "partial":
+        warnings.append(
+            "Warning: latest projector run status was partial (one or more source reads hit their row cap; see read_back_to)."
+        )
     if sighting_scan_truncated:
         cap = sighting_scan_limit or 5000
-        parts.append(
-            f"Warning: approval scan hit the {cap}-row sighting cap, so multi-hop reach may be incomplete."
+        warnings.append(
+            f"Warning: neighborhood scan hit the {cap}-row sighting cap (direct seed matches are still included, "
+            "but multi-hop reach may be incomplete)."
         )
-    note = " ".join(parts)[:1200]
+    if window_days is not None or turn_window_days is not None:
+        warnings.append(f"Window: {window_days}d general / {turn_window_days}d turns.")
+
+    seed_disp = seed_ref if len(seed_ref) <= 120 else (seed_ref[:117] + "...")
+    if kept:
+        body = (
+            f"Scoped unlock around {seed_disp} (max_hops={max_hops}): {len(kept)} sighting(s) returned. "
+            "The door cannot tell you whether a specific seed had sightings withheld under the blind registry. "
+            "Each sighting is a structural measurement over a bounded rolling window, not a fact about sentience."
+        )
+    else:
+        body = (
+            f"No stored emergence sightings were returned for {seed_disp} within {max_hops} hop(s) at approval time "
+            "(possible causes: quiet rest state, outside the current rolling window, or matched sightings withheld "
+            "under the blind registry; the door cannot tell you whether a specific seed had sightings withheld)."
+        )
+
+    suffix = (" " + " ".join(warnings)) if warnings else ""
+    budget = max(80, 1200 - len(suffix))
+    if len(body) > budget:
+        body = body[: budget - 3].rstrip() + "..."
+    note = (body + suffix)[:1200]
 
     return EmergenceUnlockSnapshotV1(
         seed_ref=seed_ref,
         max_hops=max(1, min(3, int(max_hops))),
         matched_sightings=kept,
         dropped_blind_count=dropped_blind,
-        redacted_sentence_count=redacted_count,
+        redacted_sighting_count=redacted_sighting_count,
         projector_run_id=projector_run_id,
         projector_status=projector_status,
         window_days=window_days,
         turn_window_days=turn_window_days,
         read_back_to=dict(read_back_to or {}),
+        sighting_run_ids=sighting_run_ids,
+        runs_used=runs_list,
         sighting_scan_truncated=bool(sighting_scan_truncated),
         sighting_scan_limit=sighting_scan_limit,
         generated_at=ts,

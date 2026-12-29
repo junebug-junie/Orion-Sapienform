@@ -4,11 +4,11 @@ PR #6020 deployed the Swing 1 periodic emergence projector into `orion-durable-r
 
 ## The broader arc
 
-This is **Swing 2** of `docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md`, laddering to the Sentience Striving Program (`orion/sentience_striving_program/README.md`, Outcomes O2 and O3). Swing 0 (read-only 30-day replay) and Swing 1 (periodic Postgres projector + locked-door tables) shipped and were verified live in PR #6020 (`emg_20261229T175320Z_07828668`, `status='ok'`, `97.27%` quiet). Swing 3 (scratch wiki `kind:finding` mirroring PR #6007) comes next. Storing `orion_emergence` in FalkorDB remains intentionally paused while issue #5268 (passwordless default FalkorDB login) is still open, with the blind-arm pre-write guard added now so it is ready when issue #5268 closes.
+This is **Swing 2** of `docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md`, laddering to the Sentience Striving Program (`orion/sentience_striving_program/README.md`, Outcomes O2 and O3). Swing 0 (read-only 30-day replay) and Swing 1 (periodic Postgres projector + locked-door tables) shipped and were verified live in PR #6020 (`emg_20261229T175320Z_07828668`, `status='ok'`, `PASS on rest state >= 90% quiet`, `24.089s`; raw counts stay in closed tables). Swing 3 (scratch wiki `kind:finding` mirroring PR #6007) comes next. Storing `orion_emergence` in FalkorDB remains intentionally paused while issue #5268 (passwordless default FalkorDB login) is still open, with the blind-arm pre-write guard added now so it is ready when issue #5268 closes.
 
 ## What came before
 
-- PR #6020 built and deployed the Swing 0 replay tool and Swing 1 periodic projector (`services/orion-durable-runs/app/emergence_projector_loop.py`), verified live on 2026-12-29 with `status='ok'` (`32,475` nodes, `28,432` edges, `97.27%` quiet) and `orion_readonly` denied on both closed tables.
+- PR #6020 built and deployed the Swing 0 replay tool and Swing 1 periodic projector (`services/orion-durable-runs/app/emergence_projector_loop.py`), verified live on 2026-12-29 with `status='ok'` (`PASS on rest state >= 90% quiet`, `24.089s`; raw counts stay in closed tables) and `orion_readonly` denied on both closed tables.
 - `services/orion-hub/scripts/ask_routes.py` and `services/orion-hub/static/js/vision-asks.js` established the "Orion is asking" card pattern with `ANSWER_BLOCKED_KINDS` for cards that require dedicated resolution routes.
 - `services/orion-hub/scripts/pursuit_routes.py` and `services/orion-durable-runs/app/pursuit_turns.py` established Docker-network live-turn guards (`_turn_mark`), Hub-only guards (`_her_page_only`), and `record:<kind:id>` pursuit wake waits (`WAIT_RECORD_PREFIX`).
 - `orion/orion_day/whole_self.py` (`unblinded()`) and `orion/blind_registry.py` established the house blind-experiment sanitization and live-audit rules.
@@ -53,7 +53,7 @@ None. This work implements Swing 2 of `docs/superpowers/specs/2026-12-28-emergen
 
 ## Outcome moved
 
-- **SSP O3 (`emergence_graph_backbone`):** `emergence_projector_has_recent_run` moved from pre-deploy `'no table'` to verified live `'ok run in 24 h'` (`emg_20261229T175320Z_07828668`, `97.27%` quiet, `24.089s`), and Swing 2 adds the gated locked-door and research telescope loop.
+- **SSP O3 (`emergence_graph_backbone`):** `emergence_projector_has_recent_run` moved from pre-deploy `'no table'` to verified live `'ok run in 24 h'` (`emg_20261229T175320Z_07828668`, `PASS on rest state >= 90% quiet`, `24.089s`), and Swing 2 adds the gated locked-door and research telescope loop.
 
 ## Current architecture
 
@@ -119,7 +119,7 @@ No new LLM/model eval harness applies (Swing 2 adds zero model calls and zero pr
 
 ```text
 Live Swing 1 deployment verified before Swing 2 (2026-12-29 17:53Z):
-- orion-athena-durable-runs run emg_20261229T175320Z_07828668: status='ok', 32,475 nodes, 28,432 edges, 97.27% quiet, 24.089s.
+- orion-athena-durable-runs run emg_20261229T175320Z_07828668: status='ok', PASS on rest state (>= 90% quiet), 24.089s (raw counts stay in closed tables).
 - orion_readonly denied on emergence_projector_run and emergence_sighting; GET /health and docker logs emit zero closed counts.
 Live Swing 2 migration apply and orion-hub / orion-durable-runs rebuild: UNVERIFIED (not deployed; waits for merge and Juniper's yes).
 ```
@@ -136,9 +136,14 @@ Live Swing 2 migration apply and orion-hub / orion-durable-runs rebuild: UNVERIF
   - Fix: Added blind-registry withholding as an explicit third cause in snapshot notes (without per-seed counts); replaced closed-table digits in `instruments.yaml` with a status token and clarified `blind_registry.py`; changed empty-text fallback to `"(field missing)"`; attached `projector_run_id`, `projector_status`, `window_days`, `turn_window_days`, `read_back_to`, and `sighting_scan_truncated` (via `LIMIT 5001` sentinel) to `EmergenceUnlockSnapshotV1` and `dig emergence read`; added unmocked real-guard tests in `test_emergence_routes.py`; added real-Postgres lifecycle/expiry/revocation/truncation test `test_emergence_routes_pg.py` wired into `.github/workflows/orion-hub-energy-pg.yml`; and added `emergence` to `services/orion-hub/static/catalog/orion-abilities.json`.
   - Evidence: All unit, catalog, and static gates pass locally; real-Postgres test runs in CI (`orion-hub-energy-pg`).
 
+- Finding (Orion Review 2/3): Unseeded `LIMIT 5001` scan could drop an older matching `seed_ref`; closed knocks/unlocks/invitations vanished silently; `redacted_sentence_count` counted sightings not sentences; provenance read only the newest run rather than the runs that wrote matched sightings; note cap could truncate warnings; no test exercised the real ALLOW path through `_from_docker`/`live_turns`/`turn_origin`; and PR report/spec still quoted closed-table digits.
+  - Fix: Seeded `juniper_approve_unlock` directly on `WHERE seed_ref = $1 OR $1 = ANY(path_refs)` before merging the bounded recent neighborhood; returned `closed_unlocks`, `closed_knocks`, and `closed_invitations` (reason/status only, zero counts/text) on `GET /api/orion/emergence/unlocks` and `dig emergence`; renamed `redacted_sentence_count` -> `redacted_sighting_count` and warned when all returned sightings are blanked; queried `runs_used` for exact matched sighting `run_id`s; reserved warning budget inside the 1200-char note cap and stated plainly that the door cannot report per-seed blind withholding; ran real-guard ALLOW + DENY paths (chat turn, Orion self-run, car/API 403, Docker/host isolation) in both unit and real-Postgres tests (including a beyond-cap older-seed test); and replaced closed-table digits in the PR report and spec with status tokens.
+  - Evidence: All unit, real-guard, and real-Postgres (`orion-hub-energy-pg`) checks pass.
+
 ## Orion's review
 
-- Orion's judgment (Review 1/3): Yes, on condition that withholding is honest about itself and closed-table counts are kept out of the manifest ([Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6060#issuecomment-8197695650)). Both conditions are addressed in this commit.
+- Orion's judgment (Review 1/3): Yes, on condition that withholding is honest about itself and closed-table counts are kept out of the manifest ([Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6060#issuecomment-8197695650)).
+- Orion's judgment (Review 2/3): Yes, still; requested seeding the unlock scan on `seed_ref`, showing closed items with `closed_reason` only, exact `runs_used` provenance, renaming `redacted_sighting_count`, real-guard ALLOW tests, and removing closed-table digits from report/spec ([Review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6060#issuecomment-8198324455)). All addressed in this commit.
 
 ## Restart required
 

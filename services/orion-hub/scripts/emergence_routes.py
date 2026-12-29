@@ -31,6 +31,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from orion.emergence.door import (
     build_unlock_snapshot,
     contains_blind_experiment_mention,
+    sanitize_sighting_for_unlock,
+    select_scoped_sightings,
 )
 from orion.schemas.emergence import (
     EMERGENCE_UNLOCK_ASK_KIND,
@@ -296,10 +298,37 @@ async def orion_list_unlocks(
                 EMERGENCE_UNLOCK_ASK_KIND,
                 now,
             )
+            closed_unlock_rows = await conn.fetch(
+                "SELECT unlock_id, ask_id, seed_ref, status, closed_reason, closed_at "
+                "FROM emergence_unlock "
+                "WHERE status IN ('closed', 'expired', 'revoked') "
+                "ORDER BY COALESCE(closed_at, expires_at) DESC LIMIT 20"
+            )
+            closed_knock_rows = await conn.fetch(
+                "SELECT ask_id, source_ref, status, answer_detail, answered_at, expires_at "
+                "FROM orion_ask "
+                "WHERE source_kind = $1 AND (status IN ('dismissed', 'expired') "
+                "  OR (status = 'open' AND expires_at IS NOT NULL AND expires_at <= $2)) "
+                "ORDER BY COALESCE(answered_at, expires_at, created_at) DESC LIMIT 20",
+                EMERGENCE_UNLOCK_ASK_KIND,
+                now,
+            )
+            closed_inv_rows = await conn.fetch(
+                "SELECT invitation_id, seed_ref, status, closed_at "
+                "FROM emergence_invitation "
+                "WHERE status IN ('declined', 'expired', 'knocked') "
+                "ORDER BY COALESCE(closed_at, expires_at) DESC LIMIT 20"
+            )
     except HTTPException:
         raise
     except Exception as exc:
         ask_routes._raise_store_http(exc)
+
+    def _knock_closed_reason(row: Any) -> str:
+        st = str(row["status"] or "")
+        if st == "dismissed":
+            return "declined_by_juniper"
+        return "ask_expired"
 
     return {
         "ok": True,
@@ -337,6 +366,38 @@ async def orion_list_unlocks(
             }
             for r in inv_rows
         ],
+        # Closed items carry status and structured closed_reason ONLY — zero sighting counts and zero prose.
+        "closed_unlocks": [
+            {
+                "unlock_id": r["unlock_id"],
+                "ask_id": r["ask_id"],
+                "seed_ref": r["seed_ref"],
+                "status": r["status"],
+                "closed_reason": r["closed_reason"] or r["status"],
+                "closed_at": _iso(r["closed_at"]),
+            }
+            for r in closed_unlock_rows
+        ],
+        "closed_knocks": [
+            {
+                "ask_id": r["ask_id"],
+                "unlock_id": _json_obj(r["answer_detail"]).get("unlock_id"),
+                "seed_ref": r["source_ref"],
+                "status": "expired" if r["status"] == "open" else r["status"],
+                "closed_reason": _knock_closed_reason(r),
+                "closed_at": _iso(r["answered_at"] or r["expires_at"]),
+            }
+            for r in closed_knock_rows
+        ],
+        "closed_invitations": [
+            {
+                "invitation_id": r["invitation_id"],
+                "seed_ref": r["seed_ref"],
+                "status": r["status"],
+                "closed_at": _iso(r["closed_at"]),
+            }
+            for r in closed_inv_rows
+        ],
     }
 
 
@@ -373,7 +434,7 @@ async def orion_read_unlock(
 
     snap = dict(_json_obj(row["sanitized_snapshot"]))
     # Never leak per-seed dropped blind-row counts (row-existence experiments like cooling_act would leak arm);
-    # redacted_sentence_count stays visible because inline [redacted] markers are already in the returned text.
+    # redacted_sighting_count stays visible because inline [redacted] markers are already in the returned text.
     snap.pop("dropped_blind_count", None)
 
     return {
@@ -476,32 +537,83 @@ async def juniper_approve_unlock(
                 if not UNLOCK_ID_RE.fullmatch(unlock_id):
                     unlock_id = new_unlock_id()
 
-                latest_run = await conn.fetchrow(
-                    "SELECT run_id, status, window_days, turn_window_days, read_back_to "
-                    "FROM emergence_projector_run ORDER BY stored_at DESC LIMIT 1"
+                # 1. Seeded direct query (uses idx_emergence_sighting_seed) so a direct match on seed_ref
+                #    never falls off the newest-N neighborhood scan cap as the table grows.
+                seed_rows = await conn.fetch(
+                    "SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
+                    "       observed_at, scaffolding_account, surplus_summary, epistemic_verified, metrics "
+                    "FROM emergence_sighting "
+                    "WHERE seed_ref = $1 OR $1 = ANY(path_refs) "
+                    "ORDER BY last_seen_at DESC LIMIT $2",
+                    seed_ref,
+                    SIGHTING_SCAN_LIMIT,
                 )
-                # Read current sightings (bounded + 1 sentinel row to detect scan truncation).
-                sighting_rows = await conn.fetch(
+                # 2. Bounded recent neighborhood scan (+1 sentinel row) for multi-hop expansion.
+                recent_rows = await conn.fetch(
                     "SELECT sighting_id, run_id, invariant, domain_kind, seed_ref, surfaces, path_refs, "
                     "       observed_at, scaffolding_account, surplus_summary, epistemic_verified, metrics "
                     "FROM emergence_sighting "
                     "ORDER BY last_seen_at DESC LIMIT $1",
                     SIGHTING_SCAN_LIMIT + 1,
                 )
-                scan_truncated = len(sighting_rows) > SIGHTING_SCAN_LIMIT
+                scan_truncated = len(recent_rows) > SIGHTING_SCAN_LIMIT
                 if scan_truncated:
-                    sighting_rows = sighting_rows[:SIGHTING_SCAN_LIMIT]
+                    recent_rows = recent_rows[:SIGHTING_SCAN_LIMIT]
+
+                merged_by_id: dict[str, dict[str, Any]] = {}
+                for r in seed_rows:
+                    d = dict(r)
+                    merged_by_id[str(d["sighting_id"])] = d
+                for r in recent_rows:
+                    d = dict(r)
+                    merged_by_id.setdefault(str(d["sighting_id"]), d)
+                merged_rows = list(merged_by_id.values())
+
+                # 3. Resolve provenance for the exact run_id(s) that produced the SANITIZED matched sightings
+                #    (never including dropped blind rows, so a dropped row's run_id cannot leak).
+                preselected = select_scoped_sightings(seed_ref, merged_rows, max_hops=max_hops)
+                used_run_ids = sorted(
+                    {
+                        m.run_id
+                        for r in preselected
+                        if (m := sanitize_sighting_for_unlock(r)[0]) is not None and m.run_id
+                    }
+                )
+                runs_used_rows: list[Any] = []
+                if used_run_ids:
+                    runs_used_rows = await conn.fetch(
+                        "SELECT run_id, status, window_days, turn_window_days, read_back_to "
+                        "FROM emergence_projector_run "
+                        "WHERE run_id = ANY($1::text[]) "
+                        "ORDER BY stored_at DESC",
+                        used_run_ids,
+                    )
+                primary_run = runs_used_rows[0] if runs_used_rows else await conn.fetchrow(
+                    "SELECT run_id, status, window_days, turn_window_days, read_back_to "
+                    "FROM emergence_projector_run ORDER BY stored_at DESC LIMIT 1"
+                )
+                runs_used = [
+                    {
+                        "run_id": r["run_id"],
+                        "status": r["status"],
+                        "window_days": int(r["window_days"]),
+                        "turn_window_days": int(r["turn_window_days"]),
+                        "read_back_to": _json_obj(r["read_back_to"]),
+                    }
+                    for r in runs_used_rows
+                ]
 
                 snapshot = build_unlock_snapshot(
                     seed_ref,
-                    [dict(r) for r in sighting_rows],
+                    merged_rows,
                     max_hops=max_hops,
                     now=now,
-                    projector_run_id=latest_run["run_id"] if latest_run is not None else None,
-                    projector_status=latest_run["status"] if latest_run is not None else None,
-                    window_days=int(latest_run["window_days"]) if latest_run is not None else None,
-                    turn_window_days=int(latest_run["turn_window_days"]) if latest_run is not None else None,
-                    read_back_to=_json_obj(latest_run["read_back_to"]) if latest_run is not None else {},
+                    projector_run_id=primary_run["run_id"] if primary_run is not None else None,
+                    projector_status=primary_run["status"] if primary_run is not None else None,
+                    window_days=int(primary_run["window_days"]) if primary_run is not None else None,
+                    turn_window_days=int(primary_run["turn_window_days"]) if primary_run is not None else None,
+                    read_back_to=_json_obj(primary_run["read_back_to"]) if primary_run is not None else {},
+                    runs_used=runs_used,
                     sighting_scan_truncated=scan_truncated,
                     sighting_scan_limit=SIGHTING_SCAN_LIMIT,
                 )

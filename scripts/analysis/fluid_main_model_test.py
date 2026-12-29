@@ -21,13 +21,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fcntl
+import heapq
 import importlib.util
 import json
+import random
 import re
 import sys
 import time
 import uuid
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -343,6 +346,23 @@ def q(v: list[float]) -> str:
     return f"{stored.quantile(v, .5):6.1f}{stored.quantile(v, .9):7.1f}  n={len(v)}" if v else "  none"
 
 
+def one_worker(arrivals: list[list[float]], reads: list[float] | None, small: float) -> list[float]:
+    """The builds of the log again, through the one worker they share (chat_stance.py, _run_on_stance_worker): the beliefs step
+    with its two graph reads, then two small steps, each at the back of the queue. ``reads``: the new reads, in place of the old."""
+    todo, free, done = [(t, i, 0) for i, (t, _, _) in enumerate(arrivals)], 0.0, {}
+    heapq.heapify(todo)
+    while todo:
+        t, i, step = heapq.heappop(todo)
+        _, beliefs, graph_ = arrivals[i]
+        took = small if step else beliefs if reads is None else max(0.0, beliefs - graph_) + reads[i % len(reads)]
+        free = max(t, free) + took
+        if step < 2:
+            heapq.heappush(todo, (free + .02, i, step + 1))
+        else:
+            done[i] = free - arrivals[i][0]
+    return list(done.values())
+
+
 def live_parts(d: Path) -> dict[str, list]:
     """What stands around the two calls on the live path, from its own records. Kept once, so a rerun reads the same."""
     path = d / "live_parts.json"
@@ -351,20 +371,22 @@ def live_parts(d: Path) -> dict[str, list]:
     import subprocess
     builds: dict[str, dict[str, float]] = {}
     for box in ("orion-athena-cortex-exec", "orion-athena-cortex-exec-chat"):
-        log = subprocess.run(["docker", "logs", "--since", "72h", box], capture_output=True, text=True, timeout=120, check=False)
+        log = subprocess.run(["docker", "logs", "-t", "--since", "72h", box], capture_output=True, text=True, timeout=120, check=False)
         for line in (log.stdout + log.stderr).splitlines():
             if m := re.search(r"stance_prepare_ready corr=(\S+).*build_ms=([\d.]+)", line):
-                builds.setdefault(m.group(1), {})["build"] = float(m.group(2)) / 1000
-            if m := re.search(r"stance_build_phase_timing corr=(\S+) queue_wait_ms=([\d.]+).*snapshot_ms=([\d.]+)", line):
-                builds.setdefault(m.group(1), {}).update(queue=float(m.group(2)) / 1000, graph=float(m.group(3)) / 1000)
+                ended = datetime.fromisoformat(line[:19] + "+00:00").timestamp()
+                builds.setdefault(m.group(1), {}).update(build=float(m.group(2)) / 1000, start=ended - float(m.group(2)) / 1000)
+            if m := re.search(r"stance_build_phase_timing corr=(\S+) queue_wait_ms=([\d.]+).*beliefs_ms=([\d.]+).*snapshot_ms=([\d.]+)", line):
+                builds.setdefault(m.group(1), {}).update(queue=float(m.group(2)) / 1000, graph=float(m.group(4)) / 1000, beliefs=float(m.group(3)) / 1000)
     # Juniper's own turns only: the route chat, and the calls of a chat turn on the main model.
     waits = [r["w"] / 1000 for r in stored.read(
         "select coalesce(wait_ms, 0) w from llm_call_usage where verb = 'stance_react' and pool_role = 'chat' and route = 'chat' "
         "and outcome = 'served' and recorded_at >= '2026-12-26'")]
     search = [r["l"] / 1000 for r in stored.read(
-        "select latency_ms l from recall_telemetry where verb = 'stance_react' and profile = 'chat.continuity.v1' and lived_status is null "
-        "and created_at >= now() - interval '14 days'")]
-    out = {"builds": [[b["build"], b["graph"], b["queue"]] for b in builds.values() if len(b) == 3], "waits": waits, "search": search}
+        "select latency_ms - coalesce((timings_ms->>'lived_memory_wait')::float, 0) l from recall_telemetry where verb = 'stance_react' "
+        "and profile = 'chat.continuity.v1' and created_at >= now() - interval '4 days'")]    # Fluid's own search leaves that wait out
+    out = {"builds": [[b["build"], b["graph"], b["queue"]] for b in builds.values() if len(b) == 5],
+           "arrivals": sorted([b["start"], b["beliefs"], b["graph"]] for b in builds.values() if len(b) == 5), "waits": waits, "search": search}
     write(path, out)
     return out
 
@@ -385,32 +407,35 @@ def report(d: Path, reach_file: Path) -> None:
     asked = [r for r in rows if r.get("stance")]
     check = {r["t"]: (ctx[r["t"]]["appraisal_ms"] or 0) / 1000 for r in rows}
     now = [b for b, _, _ in parts["builds"]]
-    rest, alone = [max(0.0, b - g) for b, g, _ in parts["builds"]], [max(0.0, b - g - w) for b, g, w in parts["builds"]]
+    rest = [max(0.0, b - g) for b, g, _ in parts["builds"]]
+    # Builds share one worker. These had it to themselves: no wait before the reads, and under a second around them.
+    alone = [b - g for b, g, w in parts["builds"] if w < 0.1 and b - g < 1]
     ahead, quiet = [x + g for x in rest for g in reads], [x + g for x in alone for g in reads]
-    even = lambda v, n: first.even(sorted(v), min(n, len(v)))  # noqa: E731 -- the same spread, fewer sums
     print("\npart                              median   p90")
     for name, v in (("pre-turn check", [check[r["t"]] for r in asked]), ("context build as deployed today", now), ("  two graph reads, old", [g for _, g, _ in parts["builds"]]),
-                    ("  two graph reads, new", reads), ("  waiting behind another build", [w for _, _, w in parts["builds"]]), ("  the rest", alone),
+                    ("  two graph reads, new", reads), ("  the rest, waits for other builds in it", rest), ("  the rest, no other build", alone),
                     ("memory search, no lived memory", parts["search"]), ("wait for the card, one call", parts["waits"]),
                     ("stance call", [took(r, "stance") for r in asked]), ("reply call", [took(r, "reply") for r in rows if r.get("reply")])):
         print(f"{name:32}{q(v)}")
-    bw, bs, w2 = even(parts["waits"], 15), even(parts["search"], 10), even(parts["waits"], 15)
-    for label, build_ in (("context build as deployed today", now), ("AS BUILT HERE (new graph read)", ahead), ("as built, no other build in front", quiet)):
-        bb, front, back, total = even(build_, 30), [], [], []
+    for label, seconds in (("one worker played through, old reads", None), ("one worker played through, new reads", reads)):
+        print(f"{label:38}{q(one_worker(parts['arrivals'], seconds, .15))}")
+    played = one_worker(parts["arrivals"], reads, .15)
+    rng = random.Random(20261229)
+    for label, build_ in (("context build as deployed today", now), ("AS BUILT HERE (new graph read, the waits of the last days)", ahead),
+                          ("as built, waits for other builds played through", played), ("as built, no other build running", quiet)):
+        front, back, total = [], [], []
         for r in asked:
-            head = [check[r["t"]] + b + s + w + took(r, "stance") for b in bb for s in bs for w in bw]
-            front += head
-            if r.get("reply") and r["path"] != "escalate":
-                tail = [w + took(r, "reply") for w in w2]
-                back += tail
-                total += [h + t for h in head for t in tail]
-            elif r["path"] != "escalate":
-                total += head
+            answered = r["path"] != "escalate"
+            for _ in range(4000):
+                head = check[r["t"]] + rng.choice(build_) + rng.choice(parts["search"]) + rng.choice(parts["waits"]) + took(r, "stance")
+                front.append(head)
+                if answered:
+                    tail = rng.choice(parts["waits"]) + took(r, "reply") if r.get("reply") else 0.0
+                    back.append(tail)
+                    total.append(head + tail)
         print(f"\n{label}\n  to the stance {q(front)}\n  the reply     {q(back)}\n  TOTAL         {q(total)}")
-        for a, b in ((20, 8), (30, 10), (35, 15), (40, 15), (45, 20), (60, 20)):
-            print(f"  with limits {a} s and {b} s: stance too late {100 * sum(x > a for x in front) / len(front):.0f}%, reply too late {100 * sum(x > b for x in back) / max(1, len(back)):.0f}%")
-        for p in (.95, .99):
-            print(f"  {p:.0%}: to the stance {stored.quantile(front, p):.1f}, reply {stored.quantile(back, p):.1f}")
+        late = lambda v, x: f"{100 * sum(y > x for y in v) / len(v):.0f}%"  # noqa: E731
+        print("  stance later than", {x: late(front, x) for x in (20, 25, 30, 35, 40, 45, 50, 60)}, " reply later than", {x: late(back, x) for x in (8, 10, 15, 20, 25, 30)})
     reach = {x["turn_id"]: x["cls"] for x in json.loads(reach_file.read_text())}
     print("\nwhat the live final used, by path:", {p: dict(Counter(reach.get(r["t"], "unknown") for r in rows if r["path"] == p)) for p in ("thin_reply", "thin_then_deep", "escalate")})
     print("decision as live:", share(sum((r.get("stance") or {}).get("after_gate") == ctx[r["t"]]["live_decision"] for r in asked), len(asked)),

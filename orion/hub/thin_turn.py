@@ -56,8 +56,10 @@ EXEC_REQUEST_CHANNEL = "orion:cortex:exec:request:chat"
 EXEC_RESULT_PREFIX = "orion:exec:result"
 THOUGHT_ARTIFACT_CHANNEL = "orion:thought:artifact"
 # The pre-turn check and the stance together. After this the unified turn answers.
-THIN_STANCE_WAIT_SEC = 20.0
-THIN_REPLY_WAIT_SEC = 8.0
+# From docs/superpowers/specs/2026-12-29-fluid-main-model-test.md: the shortest multiple of 5 s that at most 5% of the turns pass.
+# Usually it is 17 s and 7 s. The rest is a card that somebody else has: the full turn would wait for the same card.
+THIN_STANCE_WAIT_SEC = 60.0    # the pre-turn check, the context and the stance call
+THIN_REPLY_WAIT_SEC = 60.0
 THIN_REPLY_MAX_TOKENS = 220
 LIVE_TURN_ROUTE = "/turns/live"    # orion-mind
 LIVE_MARK_TIMEOUT_SEC = 2.0

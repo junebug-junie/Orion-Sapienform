@@ -15,7 +15,8 @@ requires_gpu: true
 # The caller hands over the memory the stance already recalled. This verb runs no recall of its own.
 requires_memory: false
 
-timeout_ms: 20000
+# As long as Hub waits (THIN_REPLY_WAIT_SEC): the main model has one slot, so most of a slow reply is waiting for it.
+timeout_ms: 60000
 max_recursion_depth: 0
 
 services:

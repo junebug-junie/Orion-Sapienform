@@ -30,7 +30,7 @@ logger = logging.getLogger("orion.cognition.thin_turn_hold")
 THIN_TURN_KEPT_CHANNEL = "orion:thin_turn:kept"
 THIN_TURN_KEPT_KIND = "thin.turn.kept.v1"
 # Well past the longest thin turn: both waits in orion/hub/thin_turn.py and the deeper turn's start. A test holds the two apart.
-HOLD_SEC = 180.0
+HOLD_SEC = 300.0
 MAX_TURNS = 256
 
 # Called with Hub's message and a connected bus. It reads the chat turn's id from the message.

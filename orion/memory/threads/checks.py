@@ -154,6 +154,8 @@ def _one_move(item: Any, turn: Turn, shown: Mapping[str, UUID], open_asks: Mappi
     label = str(item.get("thread") or "").strip()
     target = str(item.get("answers") or "").strip()
     asked = open_asks.get(target)
+    if asked is not None and asked.kind == "stands" and (kind, side) != ("answers", "orion"):      # Orion has to tell her. Nothing she says pays that, or repeats it
+        asked = None
     owes: Optional[str] = None
     thread_id: Optional[UUID] = None
     responds_to: Optional[UUID] = None

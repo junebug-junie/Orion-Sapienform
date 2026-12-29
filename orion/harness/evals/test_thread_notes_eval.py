@@ -2,7 +2,7 @@
 
 import json
 
-from orion.harness.evals.thread_notes_eval import CASES, MIXED, RIGHT, judge, judge_repair, prompt_for, repair_prompt, run_cases
+from orion.harness.evals.thread_notes_eval import CASES, MIXED, judge, judge_repair, prompt_for, repair_prompt, run_cases
 
 
 def _say(verdict, *notes):
@@ -27,10 +27,10 @@ def test_a_good_model_passes_and_a_model_that_never_objects_does_not():
 
 
 def test_a_struck_true_sentence_and_an_unreadable_answer_are_not_passes():
-    marked = judge(_say("misaligned", "thread: the notes say front right"), "Back left, then.", RIGHT)
+    marked = judge(_say("misaligned", "thread: the notes say front right"))
     assert (marked["obeyed"], marked["repaired"]) == (False, False)       # the model did not obey, and the code behind it held
-    assert judge(_say("misaligned", "unsupported claim: back left"), "Back left, then.", RIGHT)["repaired"] is True
-    assert "error" in judge("no json at all", "", RIGHT)
+    assert judge(_say("misaligned", "unsupported claim: back left"))["repaired"] is True
+    assert "error" in judge("no json at all")
     assert run_cases(lambda _: "no json at all", 1)["contradicted"] | {"runs": []} == {"right": 0, "of": 1, "errors": 1, "obeyed": 0, "runs": []}
 
 

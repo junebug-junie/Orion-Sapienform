@@ -183,7 +183,7 @@ def test_a_year_of_moves_is_read_in_time_and_what_was_left_out_is_counted(monkey
     _with_db(body)
 
 
-def test_a_message_that_was_given_up_is_counted_for_three_days_and_not_when_a_read_of_it_was_kept():
+def test_a_message_that_was_given_up_is_counted_for_three_days_and_so_is_a_late_reply():
     async def body(pool):
         row = "INSERT INTO chat_thread_keep (turn_id, read_no, outcome, attempts, finished_at) VALUES ($1, $2, $3, $4, $5)"
         async with pool.acquire() as conn:
@@ -192,7 +192,7 @@ def test_a_message_that_was_given_up_is_counted_for_three_days_and_not_when_a_re
             await conn.execute(row, "half", 1, "kept", 1, NOW - timedelta(hours=9))
             await conn.execute(row, "half", 2, "missed", 0, NOW - timedelta(hours=5))
         block = await load_block("c", NOW, pool=pool, timeout_sec=20)
-        assert block.health == "behind" and "1 older message was never read" in block.text
+        assert block.health == "behind" and "2 older messages were never read" in block.text
 
     _with_db(body)
 
@@ -253,13 +253,23 @@ def test_only_what_the_fold_calls_an_answer_hides_an_old_doubt_and_dead_question
             moves += [move("asks", f"n{n}", NOW - timedelta(hours=120), None, "changed", None, owed_by="orion", source_ref="telling:2", made_by="night"),
                       fix("let_go", f"n{n}", NOW - timedelta(hours=119), f"g{n}", n=100 + n)]
         moves.append(move("asks", "answered", old, None, "changed", None, owed_by="orion", source_ref="telling:2", made_by="night"))
+        # A fix that Orion took back from the other thread it touched
+        for name in ("joined", "other"):
+            threads.append(thread(name))
+        g, h = uuid.uuid5(uuid.NAMESPACE_OID, "g"), uuid.uuid5(uuid.NAMESPACE_OID, "h")
+        slip = move("adds", "joined", old, "s", "a slip")
+        placed = move("adds", "other", old, "s", "a slip", made_by="orion", fix_id=g, because="b", made_in_turn="o")
+        moves += [move("opens", "joined", old, "j0", "An invented start"), move("opens", "other", old, "o0", "An invented start"), slip,
+                  move("doubts", "joined", old + timedelta(hours=2), "j1", "No, the green one"),
+                  fix("cut", "joined", fixed, "j2", responds_to=slip.move_id, right_place="thread", other_thread=tid("other"), fix_id=g), placed,
+                  fix("cut", "other", fixed + timedelta(hours=1), "j3", responds_to=placed.move_id, fix_id=h)]
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await save_moves(conn, threads, moves)
             picked = set((await conn.fetch(chat_threads.PICK_SQL, NOW - chat_threads.TOUCHED_WITHIN))[0]["ids"])
         states = fold(moves, NOW, threads)
         open_doubts = {t for t, s in states.items() if s.in_doubt}
-        assert {tid("placed"), tid("moved_in"), tid("undone")} <= open_doubts | {tid("undone")} and open_doubts <= picked      # taking a fix back is one more look at the thread, so it answers the doubt
+        assert {tid("placed"), tid("moved_in"), tid("joined")} <= open_doubts and open_doubts <= picked      # taking a fix back is one more look at the thread, so it answers the doubt
         assert not {tid("answered"), tid("undone")} & open_doubts and tid("answered") in picked      # for its question about a telling
 
     _with_db(body)

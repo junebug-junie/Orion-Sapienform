@@ -145,6 +145,6 @@ def test_a_thread_with_nothing_owed_from_yesterday_names_the_day():
 
 def test_a_message_that_nobody_ever_read_is_a_loss_and_not_a_quiet_day():
     lost = _block([], kept=Kept(at(2.9), never_read=2))
-    assert lost.health == "behind" and "2 older messages were never read, and are in no thread" in lost.text
+    assert lost.health == "behind" and "2 older messages were never read, or only half of it" in lost.text
     assert _block(LIMP, kept=Kept(at(2.9), never_read=1)).health == "behind"
     assert _block([], kept=kept_from_rows([_row(2, "missed", 0)], NOW)).health != "behind"      # its own rows do not count it a second time as "not read yet"

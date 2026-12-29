@@ -227,22 +227,21 @@ async def _chain(draft: str, notes: list[str], repaired: str, threads: str | Non
 
 
 @pytest.mark.asyncio
-async def test_a_true_sentence_about_the_past_that_the_judge_calls_unsupported_is_sent_as_it_was() -> None:
-    """Orion's review of PR #6037, question 3."""
-    note = f"unsupported claim: {TOLD}; notes say: nothing"
-    chain, asked, outcomes = await _chain(TOLD, [note], "Is he resting?", SHOWN)
+async def test_a_lifted_verdict_is_on_the_record_and_the_judge_can_not_write_it() -> None:
+    chain, asked, outcomes = await _chain(TOLD, ["thread: the notes say front right"], "Is he resting?", SHOWN)
     assert chain.final_text == TOLD and not any("repair" in a for a in asked)
-    assert (chain.reflection.alignment_verdict, chain.reflection.judge_verdict, chain.reflection.thread_notes_dropped) == ("aligned", "misaligned", [note])
+    got = chain.reflection
+    assert (got.alignment_verdict, got.judge_verdict, got.thread_notes_dropped) == ("aligned", "misaligned", ["thread: the notes say front right"])
     assert [o.judge_verdict for o in outcomes] == ["misaligned"]
-    struck, asked, _ = await _chain(TOLD, [note], "Is he resting?", None)      # without a thread to back it, it is judged as before
-    assert struck.final_text == "Is he resting?" and struck.reflection.judge_verdict is None and struck.reflection.thread_notes_dropped == []
+    plain, _, _ = await _chain(TOLD, [CAMERA], "Is he resting?", None)
+    assert plain.reflection.judge_verdict is None and plain.reflection.thread_notes_dropped == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("draft", ["You said it is his back left leg and the camera agrees.", "I asked the camera and it is his back left leg.",
-                                   "You told me it's his back left leg, and the walkway camera saw him run up the hill at noon today."])
-async def test_a_camera_claim_that_borrows_the_words_of_a_thread_is_still_repaired(draft) -> None:
-    chain, asked, _ = await _chain(draft, ["unsupported claim: " + " ".join(draft.split()[:8]) + "; notes say: nothing"], "Is he resting?", SHOWN)
+@pytest.mark.parametrize("draft", ["You said it is his back left leg.", "You said it is his back left leg and the camera agrees.", "I asked the camera and it is his back left leg."])
+async def test_the_words_of_a_thread_never_lift_an_unsupported_claim(draft) -> None:
+    """The first may be false too: she may have said "I doubt it is his back left leg", and the keeper kept a piece."""
+    chain, asked, _ = await _chain(draft, [f"unsupported claim: {draft}; notes say: nothing"], "Is he resting?", SHOWN)
     assert any("repair" in a for a in asked) and chain.final_text == "Is he resting?" and chain.reflection.judge_verdict is None
 
 

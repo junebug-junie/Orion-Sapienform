@@ -99,7 +99,7 @@ def _first_line(kept: Kept, open_threads: int, now: datetime) -> tuple[str, Heal
     if kept.failed_today:
         said += f"; {_some(kept.failed_today, 'message')} could not be read today"
     if kept.never_read:      # a loss, so this is not "ok"
-        said += f"; {_some(kept.never_read, 'older message was', 'older messages were')} never read, and {'is' if kept.never_read == 1 else 'are'} in no thread"
+        said += f"; {_some(kept.never_read, 'older message was', 'older messages were')} never read, or only half of it"
         health = health if health == "waiting" else "behind"
     return f"{BLOCK_HEAD} ({said})", health
 

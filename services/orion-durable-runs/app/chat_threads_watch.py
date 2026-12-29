@@ -73,7 +73,7 @@ WHERE (chat_correlation_id = ANY(%(ids)s) OR (chat_correlation_id IS NULL AND co
 """
 KEEP_SQL = f"""
 SELECT turn_id, max(finished_at) FILTER (WHERE outcome IN ('kept', 'nothing') OR (outcome = 'failed' AND attempts >= {TRIES})) AS finished_at,
-       bool_or(outcome = 'missed') AND NOT bool_or(outcome IN ('kept', 'nothing')) AS missed,
+       (array_agg(outcome ORDER BY read_no DESC))[1] = 'missed' AS missed,
        max(asked_at) FILTER (WHERE outcome = 'waiting') AS refused_at
 FROM chat_thread_keep WHERE turn_id = ANY(%(ids)s) GROUP BY turn_id
 """
@@ -135,7 +135,7 @@ def notice(outage: ThreadOutageV1, *, source: str) -> NotificationRequest:
 
 def over_notice(outage: ThreadOutageV1, *, source: str) -> NotificationRequest:
     lost = int(outage.detail.get("never_read") or 0)
-    gone = f" {lost} message{' was' if lost == 1 else 's were'} never read, and {'is' if lost == 1 else 'are'} in no thread." if lost else ""
+    gone = f" {lost} message{' was' if lost == 1 else 's were'} never read, or only half of it." if lost else ""
     return NotificationRequest(
         notification_id=uuid5(outage.outage_id, "over"), source_service=source, event_kind=EVENT_KIND, severity="info", title="Conversation threads: the outage is over",
         body_text=f"{_OVER.get(str(outage.detail.get('ended')), _OVER['not_seen'])}. It began {outage.started_at.astimezone(TZ):%Y-%m-%d %H:%M} Denver time.{gone}",

@@ -23,7 +23,7 @@ from orion.cognition.cortex_payload_extract import (
 )
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.core.llm_json import parse_json_object
-from orion.harness.thread_claims import backed_claim, lost_sentences
+from orion.harness.thread_claims import lost_sentences
 from orion.harness.structured_output import canonicalize_structured_output  # noqa: F401 -- re-exported
 from orion.embodiment.intents import build_intent
 from orion.harness.cut_short import ensure_cut_short_marked
@@ -848,14 +848,13 @@ def extract_finalize_reflection_payload(result: dict[str, Any]) -> dict[str, Any
 THREAD_NOTE_PREFIX = "thread:"
 
 
-def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_id: str, draft_text: str = "", thread_notes: str | None = None) -> FinalizeReflectionV1:
+def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_id: str) -> FinalizeReflectionV1:
     """A thread never counts against a sentence. The judge is told so, and a prompt is not a guarantee: a note it marks as being about
     the threads is taken out before the repair can act on it, and a verdict that rests on nothing else is lifted. Counted on every turn
     where a verdict names a thread, by turn id and never with the words.
 
-    An unsupported claim stays one under either mark: "the camera saw her" is not backed because a thread names her. The one exception is
-    a sentence about earlier talk in the words of a thread that Orion was shown (``backed_claim``). No tool could show that, and the judge
-    sees no earlier talk. A verdict that asks for a look (``recommended_tool``) rests on more than the threads, so it is not lifted.
+    An unsupported claim stays one under either mark: "the camera saw her" is not backed because a thread names her. So is a true
+    sentence about earlier talk that the judge calls unsupported: code can not tell it from a false one (orion/harness/thread_claims.py). A verdict that asks for a look (``recommended_tool``) rests on more than the threads, so it is not lifted.
 
     What code did stays on the record, so that a wrong lift can be found: the notes in ``thread_notes_dropped``, and ``judge_verdict`` when it changed the verdict."""
     notes, others, dropped, about = list(reflection.alignment_notes or []), [], [], 0
@@ -863,11 +862,10 @@ def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_i
         said = str(note).strip()
         marked = said.lower().startswith(THREAD_NOTE_PREFIX)
         said = said[len(THREAD_NOTE_PREFIX):].strip() if marked else said
-        backed = backed_claim(said, draft_text, thread_notes)
-        about += marked or backed
-        if not marked and not backed:
+        about += marked
+        if not marked:
             others.append(note)
-        elif has_unsupported_claim_note(said) and not backed:
+        elif has_unsupported_claim_note(said):
             others.append(said)
         else:
             dropped.append(str(note))
@@ -1008,7 +1006,7 @@ async def run_finalize_reflection(
             correlation_id=correlation_id,
         ).reflection
         if thread_notes:
-            reflection = without_thread_objections(reflection, correlation_id=correlation_id, draft_text=draft_text, thread_notes=thread_notes)
+            reflection = without_thread_objections(reflection, correlation_id=correlation_id)
     except Exception as exc:
         degraded = maybe_quick_lane_verdict(
             correlation_id=correlation_id,

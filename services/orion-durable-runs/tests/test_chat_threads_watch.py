@@ -641,5 +641,5 @@ def test_a_missed_row_is_a_loss_and_never_proof_that_it_works():
             await watch.look()
         [o] = await w.outages()
         assert o.closed_at and o.detail["ended"] == "not_seen" and o.detail["never_read"] == 1
-        assert "1 message was never read, and is in no thread" in w.sent[-1].body_text
+        assert "1 message was never read, or only half of it" in w.sent[-1].body_text
     world(test)

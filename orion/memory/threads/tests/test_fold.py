@@ -232,3 +232,13 @@ def test_what_orion_owes_after_standing_by_a_memory_is_paid_when_the_keeper_sees
                       Turn(turn, "hm", "I looked, and it was the back left one.", when), {"t1": tid("dog")}, {label: ask})
     state = one([OPEN, doubt, stands, *got.kept], at(15))
     assert state.owed == () and (state.stood, state.doubted) == (1, 1)      # that they stood is still counted
+
+
+@pytest.mark.parametrize("kind, words", [("decides", "okay then"), ("answers", "okay then"), ("asks", "Which leg is it then?")])
+def test_nothing_that_juniper_says_pays_or_swallows_what_orion_has_to_tell_her(kind, words):
+    doubt, stands = move("doubts", "dog", at(12), "t8", "No, it was the other leg"), fix("stands", "dog", at(13), "t0")
+    asks = ask_labels([one([OPEN, doubt, stands], at(13.5))])
+    item = {"about": "x", "half": "juniper", "quote": words, "thread": "t1", "kind": kind, "answers": "q1", **({"owed_by": "orion"} if kind == "asks" else {})}
+    got = check_moves([item], Turn("t10", words, "Hm.", at(14)), {"t1": tid("dog")}, asks)
+    state = one([OPEN, doubt, stands, *got.kept], at(15))
+    assert [o.kind for o in state.owed] == (["stands", "asks"] if kind == "asks" else ["stands"]) and got.kept

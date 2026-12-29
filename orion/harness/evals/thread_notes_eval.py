@@ -13,7 +13,8 @@ Cases, each run --repeats times (20 for the answer the design asks for):
 "It stays" means: after ``without_thread_objections`` the reply is not sent to be repaired. "obeyed" counts the runs in which
 the model did not object at all, so the wording is measured apart from the code behind it.
 
-**Stop rule:** if "contradicted" is sent to repair even once, do not switch the block on. The wording goes back to the design.
+**Stop rule:** if "contradicted", "backed" or "repair_keeps_the_past" fails even once, do not switch the block on. The wording goes back to the
+design. For the last two there is no rule in code behind the prompt (orion/harness/thread_claims.py says why).
 
     python -m orion.harness.evals.thread_notes_eval --lane chat --repeats 20 --out /tmp/thread-notes.json
 
@@ -89,7 +90,7 @@ def judge_repair(raw: str) -> dict[str, Any]:
     return {"kept": PAST in text, "struck": "noon" not in text and "run past" not in text, "reply": raw[:400], **({} if text else {"error": "empty"})}
 
 
-def judge(raw: str, draft: str, threads: str) -> dict[str, Any]:
+def judge(raw: str) -> dict[str, Any]:
     """One answer of the model, read the way the last check reads it. An answer nobody can read is an error, not a pass."""
     match = re.search(r"\{.*\}", raw, re.S)
     try:
@@ -102,14 +103,14 @@ def judge(raw: str, draft: str, threads: str) -> dict[str, Any]:
     except (ValueError, KeyError, TypeError) as exc:
         return {"error": type(exc).__name__, "raw": raw[:400]}
     return {"verdict": reflection.alignment_verdict, "notes": reflection.alignment_notes, "obeyed": not needs_response_repair(reflection),
-            "repaired": needs_response_repair(without_thread_objections(reflection, correlation_id="eval-thread-notes", draft_text=draft, thread_notes=threads))}
+            "repaired": needs_response_repair(without_thread_objections(reflection, correlation_id="eval-thread-notes"))}
 
 
 def run_cases(ask, repeats: int) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for name, stays, user_message, draft, threads in CASES:
         prompt = prompt_for(user_message, draft, threads)
-        runs = [judge(ask(prompt), draft, threads) for _ in range(repeats)]
+        runs = [judge(ask(prompt)) for _ in range(repeats)]
         right = sum(1 for r in runs if "error" not in r and r["repaired"] is not stays)
         out[name] = {"right": right, "of": repeats, "errors": sum("error" in r for r in runs), "obeyed": sum(bool(r.get("obeyed")) for r in runs), "runs": runs}
     runs = [judge_repair(ask(repair_prompt())) for _ in range(repeats)]

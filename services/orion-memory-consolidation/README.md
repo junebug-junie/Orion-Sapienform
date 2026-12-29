@@ -168,7 +168,7 @@ once the grounding guardrail and prompt have been proven out on real data.
 ## The thread keeper (`app/chat_threads.py`)
 
 Reads every saved turn of Juniper's chat once and keeps what it did to which thread. The records and the rules are in
-`orion/memory/threads/` (see `orion/memory/README.md`). It is on by default and does not depend on `MEMORY_CONSOLIDATION_ENABLED`.
+`orion/memory/threads/` (see `orion/memory/README.md`). It is **off** by default and does not depend on `MEMORY_CONSOLIDATION_ENABLED`.
 
 - **What wakes it.** `memory.turn.persisted.v1`, at once. The event is only an alarm clock: what is unread is asked of the tables, oldest first,
   72 hours back, at start and every 15 minutes. With no event, a turn is read when it is 10 minutes old, or 30 when it has no reply yet.
@@ -176,7 +176,7 @@ Reads every saved turn of Juniper's chat once and keeps what it did to which thr
 - **A reply that comes later.** A message a durable run took and that has no saved row is read from `chat_turn_path.message`. When its reply is saved, the
   turn is read once more (`read_no` 2) and only Orion's half is added.
 - **The model.** Verb `chat_thread_keep` through cortex, route `memory_distill` on lane `agent`: circe gpu1 only, never chat's card. That is where the model that
-  passed the trial runs. The background routes reach a smaller model that failed it, so another route is refused with a warning.
+  did best in the trial runs. The background routes reach a smaller model that failed it, so another route is refused with a warning.
 
 | What came of a call | Row in `chat_thread_keep` | A try? |
 |---|---|---|
@@ -185,10 +185,11 @@ Reads every saved turn of Juniper's chat once and keeps what it did to which thr
 | No GPU seat (hot, or busy for `CHAT_THREADS_SEAT_WAIT_SEC`) | `waiting`, on every turn that is due | no |
 | Cortex, the model server or the pool is away, no answer in 20 s, a table is missing, or our own code fell over | none. An error line, and `chat_threads.state` on `/health` is `broken` | no, however long it lasts |
 | The same, for one turn, while another turn is answered | the next time it happens: `failed`, reason `not_reached` | yes. The other turns do not wait for it |
+| Nobody read it in 72 hours: it waited, or the machinery was broken | `missed`, and an error line with the count. It is not looked at again. Counted once an hour, up to 14 days back | - |
 
 | Env | Default | Purpose |
 |---|---|---|
-| `CHAT_THREADS_KEEP_ENABLED` | `true` | `false`: no call and no row |
+| `CHAT_THREADS_KEEP_ENABLED` | `false` | `false`: no call and no row. It goes on in a step of its own, when Juniper has read the three real days and said yes, the tables and grants are there, and the leak guard is live |
 | `CHAT_THREADS_KEEP_ROUTE` | `memory_distill` | The gateway route |
 | `CHAT_THREADS_SEAT_WAIT_SEC` | `900` | How long a call may wait for its seat |
 

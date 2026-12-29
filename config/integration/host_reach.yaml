@@ -101,9 +101,11 @@ services:
   services/orion-gpu-lane-controller/docker-compose.yml:gpu-lane-controller:
     socket:/var/run/docker.sock: {status: decided, why: 'Starts and stops the GPU lane containers. Spec non-goal: it keeps the socket; listed so D3 can show it.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-harness-governor/docker-compose.yml:harness-governor:
-    # Socket and writable ~/.fcc deleted by A1. Remaining: read-only dig record mount.
+    # Socket and writable ~/.fcc deleted by A1. Remaining: read-only dig record and wiki-clears mounts.
     data:/mnt/storage-warm/orion-record: {status: decided, why: A1 mounts the Docker-door record read-only so Orion can dig record. Read-only; the door alone writes it and seals it append-only., ref: '#4411',
       decided_by: Juniper, decided_on: '2026-12-04'}
+    data:/mnt/storage-warm/orion-wiki-clears: {status: decided, why: 'Read-only bind of Juniper''s one-click wiki clears registry written by Hub, so Orion can read cleared versions without being able to self-clear.',
+      ref: '#6014', decided_by: Juniper, decided_on: '2026-12-29'}
   services/orion-hub/docker-compose.yml:hub-retro-gateway:
     network_host: {status: decided, why: Hub's retro gateway runs on the host network with the Hub., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
     mount:/dev/null: {status: decided, why: 'A file masked with /dev/null (a compose default for an unset token file). Harmless, but the door counts any /dev bind; set the variable to a real file to clear

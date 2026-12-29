@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS chat_thread_telling (
 CREATE TABLE IF NOT EXISTS chat_thread_keep (
     turn_id        text NOT NULL,
     read_no        int NOT NULL DEFAULT 1 CHECK (read_no IN (1, 2)),   -- 2: the reply was saved after the first read
-    outcome        text NOT NULL CHECK (outcome IN ('kept', 'nothing', 'failed', 'waiting')),
+    outcome        text NOT NULL CHECK (outcome IN ('kept', 'nothing', 'failed', 'waiting', 'missed')),   -- missed: 72 hours went by and nobody read it
     attempts       int NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     refused        int NOT NULL DEFAULT 0 CHECK (refused >= 0),        -- calls the GPU pool refused. Not tries
     last_refusal   text NULL,

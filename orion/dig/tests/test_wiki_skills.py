@@ -158,10 +158,12 @@ def test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids(monkeypatc
 
         def run_csv(self, sql, flags):
             asked.append(sql)
-            return "a1,2,1\nb2,0,0\nc3,1,0\n", "", 0
+            return "a1,2,1,0,0\nb2,0,0,0,0\nc3,1,0,0,0\nd4,0,0,1,1\nf6,0,0,1,0\ng7,1,0,1,1\n", "", 0
 
     monkeypatch.setattr("orion.evals.model_replay.sandbox.ReadOnlyPsql", Psql)
-    assert wiki.turn_marks({"a1", "b2", "c3", "x'; DROP"}) == {"a1": True, "b2": False, "c3": None}
+    assert wiki.turn_marks({"a1", "b2", "c3", "d4", "f6", "g7", "x'; DROP"}) == {
+        "a1": True, "b2": False, "c3": None, "d4": True, "f6": None, "g7": True,
+    }
     assert "DROP" not in asked[0] and "r = 'dig_marks_unread'" in asked[0]     # marks that could not be read: nobody knows, so not a mark
     assert wiki.turn_marks({"x'; DROP"}) == {} and len(asked) == 1
     for answer in (("", "timed out", 3), ("a1,2\n", "", 0), ("a1|2|1\n", "", 0)):       # an empty answer would read as "no record"
@@ -284,6 +286,35 @@ def test_a_search_still_finds_an_archived_skill_and_opening_it_brings_it_back(wo
     out = run(capsys, "wiki", "find", "picture")[1]
     assert "looked in 1 page, 1 of them skill" in out and "ARCHIVED" in out
     assert "restored from archived" in run(capsys, "wiki", "small-picture")[1] and "small-picture" in run(capsys, "wiki")[1]
+
+
+def test_ordinary_page_carries_second_hand_mark_and_handwritten_page_is_unjudged(world, capsys, monkeypatch):
+    # Write an ordinary page in turn-a (marked) and open it in turn-b.
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "turn-a")
+    code, _, _ = run(capsys, "wiki", "write", "field-note", "Field note", "Some observations.")
+    assert code == 0
+
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "turn-b")
+    lines, data = wiki.open_page("field-note", marks=lambda _t: {"turn-a": True})
+    assert lines[0].startswith("SECOND-HAND PAGE field-note@1")
+    assert "MARKED PAGE" not in lines[0]
+    assert data["mark"].startswith("SECOND-HAND PAGE field-note@1")
+
+    # Direct file check (Read / cat) returns second_hand for ordinary page and first_hand for skill page.
+    note_path = str(wiki.wiki_root() / "field-note.md")
+    assert wiki.check_wiki_file_mark(note_path, current_turn_id="turn-b", marks=lambda _t: {"turn-a": True}) == (
+        "second_hand", "page:field-note@1",
+    )
+    assert wiki.check_wiki_file_mark(note_path, current_turn_id="turn-b", marks=lambda _t: {"turn-a": False}) == (
+        "clean", "",
+    )
+
+    # Hand-written file with no matching .v1.md version file is never judged clean.
+    hand = wiki.wiki_root() / "hand-made.md"
+    hand.write_text("wiki:hand-made v1 turn:turn-a written:2026-12-28T00:00:00Z\nHand\nbody\n", encoding="utf-8")
+    assert wiki.check_wiki_file_mark(str(hand), current_turn_id="turn-b", marks=lambda _t: {"turn-a": False}) == (
+        "second_hand", "unchecked_page:hand-made@1",
+    )
 
 
 def test_nested_skill_page_works_with_refs_worked_and_outside_content_marks(world, capsys, monkeypatch, marks):

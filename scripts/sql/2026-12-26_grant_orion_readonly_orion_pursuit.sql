@@ -10,8 +10,8 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT (pursuit_id, words, about, about_ref, why, opened_by, opened_turn_id, want_id, parent_act_id, opening_act_id, state, next_kind, next_because, wake_at, wait_ref, due_seen_at, turn_no, turns_in_row, active_turn_id, active_since, stopped_by, stopped_why, left_refs, broke_my_rule, opened_at, state_at, ended_at) ON public.orion_pursuit TO orion_readonly;
-GRANT SELECT (moment_id, pursuit_id, turn_no, verdict, said_by, because, turn_id, run_id, self_started, next_kind, wake_at, wait_ref, held_by, held_sec, ran, outside_sources, left_refs, act_id, at) ON public.orion_pursuit_moment TO orion_readonly;
-GRANT SELECT (step_id, pursuit_id, turn_no, turn_id, kind, words, because, expected, result, refs, act_id, closes_step_id, closed_as, at) ON public.orion_pursuit_step TO orion_readonly;
-GRANT SELECT (turn_id, pursuit_id, marked, at) ON public.orion_pursuit_trail_read TO orion_readonly;
+GRANT SELECT (moment_id, pursuit_id, turn_no, verdict, said_by, because, turn_id, run_id, self_started, next_kind, wake_at, wait_ref, held_by, held_sec, ran, outside_sources, second_hand, left_refs, act_id, at) ON public.orion_pursuit_moment TO orion_readonly;
+GRANT SELECT (step_id, pursuit_id, turn_no, turn_id, kind, words, because, expected, result, way_ref, outcome, refs, act_id, closes_step_id, closed_as, at) ON public.orion_pursuit_step TO orion_readonly;
+GRANT SELECT (turn_id, pursuit_id, marked, second_hand, at) ON public.orion_pursuit_trail_read TO orion_readonly;
 COMMIT;
 -- Undo: REVOKE SELECT ON public.orion_pursuit, public.orion_pursuit_moment, public.orion_pursuit_step, public.orion_pursuit_trail_read FROM orion_readonly;

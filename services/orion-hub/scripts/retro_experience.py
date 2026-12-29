@@ -580,7 +580,7 @@ class ZeldaExperience:
     async def settle(self, bet_id: str, body: ActionBetSettleV1) -> bool:
         """True when the service holds a result for this bet (settled now, same result, or a conflict)."""
         try:
-            status, _ = await self._call('POST', f'/action-bets/{bet_id}/settle', json=body.model_dump(mode='json'))
+            status, _ = await self._call('POST', f'/action-bets/{bet_id}/settle', json=body.model_dump(mode='json', exclude_none=True))
         except Exception as exc:  # noqa: BLE001
             logger.warning('action_bet_settle_failed bet_id=%s reason=%s', bet_id, type(exc).__name__)
             return False

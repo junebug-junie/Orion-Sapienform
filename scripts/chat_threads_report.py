@@ -22,6 +22,7 @@ from typing import Any, Iterable, Mapping
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.memory.threads.checks import Turn
+from orion.memory.threads.fold import counting
 from orion.memory.threads.keeper import prompt_again, sha
 from orion.memory.threads.page import nothing_page
 from orion.memory.threads.private import write_private
@@ -75,15 +76,20 @@ def can_be_made_again(keep: ThreadKeepV1, turns: Mapping[str, Turn], moves: Iter
 
 def figures(fetch: Fetch, since: datetime | None = None) -> dict[str, Any]:
     keeps = [ThreadKeepV1.model_validate(r) for r in fetch(KEEPS_SQL)]
-    asked = [k for k in keeps if k.finished_at]
+    asked = [k for k in keeps if k.finished_at and k.outcome != "missed"]
     moves, threads = [ThreadMoveV1.model_validate(r) for r in fetch(MOVES_SQL)], [ChatThreadV1.model_validate(r) for r in fetch(THREADS_SQL)]
+    # What Orion made of the keeper's work. A mistake that nobody noticed is not in here, so few corrections is not the same as right.
+    mine = {m.move_id for m in moves if m.made_by == "keeper"}
+    taken_out, stood_by = ({m.responds_to for m in counting(moves) if m.made_by == "orion" and m.kind in kinds} for kinds in (("cut", "split"), ("stands",)))
     turns = {t.turn_id: t for t in map(turn_from_row, fetch(TURNS_SQL))}
     again = Counter(can_be_made_again(k, turns, moves, threads) for k in asked)
     seconds = sorted(k.latency_ms / 1000 for k in asked)
     out: dict[str, Any] = {
-        "days": DAYS, "rows": len(keeps), "by_outcome": dict(Counter(k.outcome for k in keeps)), "read_twice": sum(k.read_no == 2 for k in keeps),
+        "days": DAYS, "rows": len(keeps), "by_outcome": dict(Counter(k.outcome for k in keeps)), "read_twice": sum(k.read_no == 2 for k in asked),
         "turns_that_waited_for_a_seat": sum(k.refused > 0 for k in keeps), "last_refusals": dict(Counter(k.last_refusal for k in keeps if k.last_refusal)),
-        "moves": len(moves), "threads": len(threads), "moves_refused": dict(Counter(_code(d.reason) for k in keeps for d in k.dropped)),
+        "since_the_start": {"threads": len(threads), "moves": len(moves), "keeper_moves": len(mine), "of_them_orion_took_out": len(mine & taken_out),
+                            "of_them_orion_stood_by": len(mine & stood_by)},
+        "moves_refused": dict(Counter(_code(d.reason) for k in keeps for d in k.dropped)),
         "answered_by": dict(Counter(str(k.model) for k in asked)), "prompt_versions": dict(Counter(str(k.prompt_version) for k in asked)),
         "seconds_a_call": {"median": round(statistics.median(seconds), 1), "slowest": round(seconds[-1], 1)} if seconds else None,
         "prompts_made_again": again[True], "prompts_that_no_longer_match": again[False]}

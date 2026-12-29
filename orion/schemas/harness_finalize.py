@@ -607,9 +607,13 @@ class HarnessRunV1(BaseModel):
     # sql-writer stores the payload as-is, and no consumer validates this model with extra="forbid".
     turn_end_review: dict[str, Any] | None = None
     # The outside sources the motor saw this turn take in (orion/harness/working_notes.py OutsideContent): web tools, most
-    # MCP tools, shell fetches, every helper. [] means it saw none. None means nobody knows (a cut turn, or a governor that
-    # predates the field), and a reader must treat that as "may have". Hub passes it on for a pursuit's trail.
+    # MCP tools, shell fetches, helpers whose calls could not be verified. [] means it saw none. None means nobody knows (a cut turn,
+    # or a governor that predates the field), and a reader must treat that as "may have". Hub passes it on for a pursuit's trail.
     outside_content: list[str] | None = None
+    # Second-hand marks (orion/harness/working_notes.py OutsideContent): ordinary wiki pages written after outside content, or
+    # notes/trails carrying a second-hand mark. Holds no notes back and marks no letter; travels with notes and pursuit trails so
+    # pages/ways written in this turn wait for review. [] means judged and none; None means an older governor (unjudged).
+    second_hand: list[str] | None = None
     compliance_verdict: Literal["completed", "partial", "failed", "refused"]
     grounding_status: str
     grammar_event_ids: list[str] = Field(default_factory=list)

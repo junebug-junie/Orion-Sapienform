@@ -54,7 +54,7 @@ SOURCES: tuple[tuple[str, str, Adapter], ...] = (
      adapters.turn_run),
     ("prediction_action_bet",
      "SELECT bet_id, domain, skill, p, placed_at, settled_at, result FROM prediction_action_bet "
-     "WHERE settled_at >= :since",
+     "WHERE settled_at >= :since AND body <> 'mind'",
      adapters.action_bet),
     ("prediction_forecast",
      "SELECT forecast_id, series_id, role, issued_at, scored_at, in_80 FROM prediction_forecast "

@@ -70,6 +70,8 @@ dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_
 _dream_day_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
 _integration_clock_task: asyncio.Task | None = None
+emergence_projector: Any = None  # app.emergence_projector_loop.EmergenceProjectorLoop while ORION_EMERGENCE_PROJECTOR_ENABLED
+_emergence_projector_task: asyncio.Task | None = None
 living_memory: Any = None
 _living_memory_task: asyncio.Task | None = None
 understanding: Any = None   # app.understanding_shadow.UnderstandingShadow while UNDERSTANDING_SHADOW_ENABLED (issue #5159)
@@ -915,6 +917,7 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, understanding
     global integration_clock, _integration_clock_task
+    global emergence_projector, _emergence_projector_task
     global living_memory, _living_memory_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
@@ -1011,6 +1014,15 @@ async def lifespan(app: FastAPI):
             _act_links_sync_task = asyncio.create_task(act_links_sync.run_forever(_stop), name="act-links-sync")
         else:
             logger.info("act_links_sync_not_started reason=ACT_LINKS_SYNC_ENABLED=false")
+        if _settings.emergence_projector_enabled:
+            from app.emergence_projector_loop import EmergenceProjectorLoop
+
+            emergence_projector = EmergenceProjectorLoop(settings=_settings, pool=_checkpointer_cm)
+            _emergence_projector_task = asyncio.create_task(
+                emergence_projector.run_forever(_stop), name="emergence-projector",
+            )
+        else:
+            logger.info("emergence_projector_not_started reason=ORION_EMERGENCE_PROJECTOR_ENABLED=false")
         if _settings.call_budget_sweeper_enabled:
             from app.call_budget_sweeper import CallBudgetSweeper
 
@@ -1398,6 +1410,9 @@ async def lifespan(app: FastAPI):
             _dream_day_task.cancel()
         if _integration_clock_task is not None:
             _integration_clock_task.cancel()
+        if _emergence_projector_task is not None:
+            _emergence_projector_task.cancel()
+            await asyncio.gather(_emergence_projector_task, return_exceptions=True)
         if _living_memory_task is not None:
             _living_memory_task.cancel()
         if understanding is not None:
@@ -1533,6 +1548,8 @@ async def health() -> dict[str, Any]:
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
+        # Emergence graph backbone Swing 1: last periodic projection run (Postgres receipts).
+        "emergence_projector": emergence_projector.health() if emergence_projector is not None else None,
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         "living_memory": living_memory.health() if living_memory is not None else None,
@@ -2582,27 +2599,36 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
        outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
-# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so these
-# two fields read the same for each side of that blind test (issue #4858).
-REPLICA_NOTE_HIDDEN = "not shown here while the curiosity replica test is open"
+# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so the
+# covered fields read the same for each side of that blind test (issue #4858).
+# The numbers are covered too, and the note says so, so an empty number is not taken for a missing one.
+REPLICA_NOTE_HIDDEN = ("this note, how it turned out and its numbers are not shown here while the curiosity replica "
+                       "test is open")
+# How the act turned out, and the numbers worked out from it. ``predicted`` is a running average of earlier
+# outcomes by actor, verb and signal, and the replica's reply thoughts share that average with its hidden plan
+# acts (orion/grammar/act_ledger.py ``_load_posterior``), so it is covered on every replica act, not only answers.
+REPLICA_COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
 
 
 def _blind_replica_act(row: dict) -> dict:
-    """The row with ``test_before`` and ``outcome_note`` covered when the act is the curiosity replica's.
+    """The row with ``test_before`` and ``outcome_note`` covered when the act is the curiosity replica's, and
+    ``REPLICA_COVERED`` with them.
     By actor alone, never by what the fields hold: a rule that covered only some rows would itself tell them
     apart. Every other actor's row is returned as stored."""
     from orion.temporal_self.sources import REPLICA_ACTORS
 
     if row.get("actor") not in REPLICA_ACTORS:
         return row
-    return {**row, "test_before": None, "outcome_note": REPLICA_NOTE_HIDDEN}
+    return {**row, **dict.fromkeys(REPLICA_COVERED), "test_before": None, "outcome_note": REPLICA_NOTE_HIDDEN}
 
 
 @app.get("/acts/{act_id}")
 async def act_by_id(act_id: str):
     """One act ledger row (grammar_acts) by id, or 404. Read-only. The resolver for reference kind
     ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``. On a
-    curiosity-replica act two fields are covered (``_blind_replica_act``)."""
+    curiosity-replica act some fields are covered (``_blind_replica_act``), and a replica plan act is a 404,
+    as it is absent from the view ``orion_scope.grammar_acts``."""
+    from orion.grammar.act_links import BLIND_GATE_REPLICA_PLAN_PREFIX
     from orion.refs import KINDS
 
     if not KINDS["act"].id_re.fullmatch(act_id):
@@ -2611,8 +2637,8 @@ async def act_by_id(act_id: str):
         raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
     async with _checkpointer_cm.connection() as conn:
         row = await (await conn.execute(ACT_BY_ID_SQL, {"a": act_id})).fetchone()
-    if row is None:
-        raise HTTPException(404, f"act {act_id} is not on the act ledger")
+    if row is None or str(row.get("object_ref") or "").startswith(BLIND_GATE_REPLICA_PLAN_PREFIX):
+        raise HTTPException(404, f"act {act_id} is not on the act ledger, or is not shown while a blind test is open")
     return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in _blind_replica_act(dict(row)).items()}
 
 
@@ -2885,6 +2911,22 @@ async def body_map_preview(pr_number: int):
 async def submit(request: DurableRunRequestV1):
     try:
         return await _admission().submit(request)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/memory/episodes/{episode_id}/distill-again", status_code=202)
+async def distill_episode_again(episode_id: str):
+    """By hand, for a conversation whose automatic runs are used up. Refused while MEMORY_EPISODE_WRITER_ENABLED is off."""
+    from app.episode_distill_reconcile import distill_again
+
+    runtime = _admission()
+    if not _settings.memory_episode_writer_enabled:
+        raise HTTPException(409, "MEMORY_EPISODE_WRITER_ENABLED is off")
+    try:
+        return {"run_id": await distill_again(runtime.pool, runtime.submit, _settings, episode_id)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

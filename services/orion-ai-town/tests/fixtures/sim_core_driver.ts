@@ -1,7 +1,7 @@
 // Driver for tests/test_sim_core.py. Runs every scenario against the shipped
 // core.ts + seed.ts (copied next to this file) and prints one JSON report.
 import { CLOCK_TICK_SECONDS, FAST_CLOCK_X, advanceClock, townNeedsGpu, MAX_EFFECTS, MAX_FACTS, MAX_OPEN_QUESTS, MAX_RESOLVED_QUESTS, MAX_RUMORS, SimError, applyEvent, checkEntities,
-  checkInjectSource, createState, tick } from './core.ts';
+  checkInjectSource, createState, legalResults, resolveScene, residents, tick } from './core.ts';
 import type { State } from './core.ts';
 import { SIM_CAST, SIM_SEED } from './seed.ts';
 
@@ -180,6 +180,92 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
     proto_trust_goal: q({ goal: [{ kind: 'trust', target: 'constructor', cmp: '>=', value: 0 }], participants: ['cam_lin'], deadline_in_minutes: 60 }),
     proto_need_goal: q({ goal: [{ kind: 'need', target: 'cam_lin.toString', cmp: '>=', value: 0 }], participants: ['cam_lin'], deadline_in_minutes: 60 }),
   };
+}
+
+// A goal no state can meet is refused when it is posted; an unlikely one still opens.
+{
+  let world = s0;
+  const post = (...goal: [string, string, string, unknown][]) => err(() => applyEvent(world, {
+    source: 'orion', kind: 'notice_board', title: 'q', quest: {
+      goal: goal.map(([kind, target, cmp, value]) => ({ kind, target, cmp, value })),
+      participants: ['cam_lin', 'sofia_bell'], deadline_in_minutes: 60 } } as any));
+  const T = 'cam_lin|sofia_bell';
+  const refused = () => ({
+    trust_over: post(['trust', T, '>=', 1.5]),
+    trust_above_ceiling: post(['trust', T, '>', 1]),
+    trust_under: post(['trust', T, '<', -1]),
+    trust_equal_outside: post(['trust', T, '==', 2]),
+    trust_equal_text: post(['trust', T, '==', 'high']),
+    trust_clash: post(['trust', T, '>=', 0.8], ['trust', T, '<', 0.2]),
+    need_over: post(['need', 'cam_lin.social', '>', 1]),
+    need_under: post(['need', 'cam_lin.money', '<', 0]),
+    stock_negative: post(['stock', 'diner.coffee', '<', 0]),
+    stock_fraction: post(['stock', 'diner.coffee', '==', 2.5]),
+    stock_between: post(['stock', 'diner.coffee', '>', 2], ['stock', 'diner.coffee', '<', 3]),
+    stock_unknown_item: post(['stock', 'diner.gold', '>=', 1]),
+    stock_visitor: post(['stock', 'orion.parts', '>=', 1]),
+    fact_order_on_text: post(['fact', 'generator.fixed', '>=', 'yes']),
+    fact_two_values: post(['fact', 'generator.fixed', '==', true], ['fact', 'generator.fixed', '==', false]),
+    long_text: post(['fact', 'a.b', '==', 'x'.repeat(400)], ['fact', 'a.b', '==', 'y'.repeat(400)]),
+    one_of_two: post(['trust', T, '>=', 0.4], ['need', 'cam_lin.rest', '>', 1]),
+    stock_item_of_the_other_kind: post(['stock', 'diner.cash', '>=', 1]),
+  });
+  const opens = () => ({
+    trust_ceiling: post(['trust', T, '>=', 1]),
+    trust_floor: post(['trust', T, '<=', -1]),
+    trust_near_ceiling: post(['trust', T, '>', 0.99]),
+    trust_window: post(['trust', T, '>', 0.4], ['trust', T, '<', 0.5]),
+    trust_not_ceiling: post(['trust', T, '>', 0.9], ['trust', T, '!=', 1]),
+    trust_not_text: post(['trust', T, '!=', 'high']),
+    both_directions: post(['trust', T, '>=', 0.8], ['trust', 'sofia_bell|cam_lin', '<', 0.2]),
+    need_full: post(['need', 'cam_lin.social', '==', 1]),
+    stock_far: post(['stock', 'diner.coffee', '>=', 999]),
+    stock_none: post(['stock', 'diner.coffee', '<', 0.5]),
+    stock_skip: post(['stock', 'diner.coffee', '>=', 3], ['stock', 'diner.coffee', '!=', 3], ['stock', 'diner.coffee', '!=', 4]),
+    // A resident starts with no part, and can be handed one (buy_part, lend_parts).
+    stock_resident_parts: post(...residents(world).map((id): [string, string, string, unknown] => ['stock', `${id}.parts`, '>=', 1])),
+    stock_new_key: post(['stock', 'workshop.coffee', '>=', 1]),
+    stock_visitor_none: post(['stock', 'orion.parts', '==', 0]),
+    fact_new: post(['fact', 'bridge.open', '==', true]),
+    fact_number: post(['fact', 'bridge.height', '>', 1e6]),
+    fact_huge: post(['fact', 'a.b', '>', 1e16]),
+    fact_huge_negative: post(['fact', 'a.b', '<', -1e16]),
+    fact_not_these: post(['fact', 'generator.fixed', '!=', true], ['fact', 'generator.fixed', '!=', false]),
+  });
+  out.impossible = refused();
+  out.possible = opens();
+
+  // That parts goal is reached in the seeded world by a result the town offers.
+  const goal = [{ kind: 'stock', target: 'sofia_bell.parts', cmp: '>=', value: 1 }];
+  const pair = ['cam_lin', 'sofia_bell'];
+  const buy = legalResults(s0, pair, 'ask_favor').filter((r) => r.id === 'buy_part');
+  const bought = resolveScene(s0, { lines: [], results: ['buy_part'], why: '' }, pair, buy);
+  const quested = applyEvent(bought, { source: 'orion', kind: 'notice_board', title: 'q', quest: {
+    goal, participants: pair, deadline_in_minutes: 60 } } as any);
+  out.parts_goal = { before: s0.stock['sofia_bell.parts'], after: bought.stock['sofia_bell.parts'],
+    quest: tick(quested.state, 5).state.quests[quested.event.id].status };
+
+  // The verdict depends on the goal and the cast, not on the day the notice is posted:
+  // the same goals in a world thirty days on, and in one with every shelf and pocket empty.
+  const later = tick(s0, 24 * 60).state;
+  let old = later;
+  for (let d = 1; d < 30; d++) old = tick(old, 24 * 60).state;
+  const empty = JSON.parse(j(s0)) as State;
+  for (const k of Object.keys(empty.stock)) empty.stock[k] = 0;
+  out.same_verdict_any_day = [old, empty].map((w) => {
+    world = w;
+    return { impossible: refused(), possible: opens() };
+  });
+}
+
+// A quest saved before that rule is not touched: it still runs to its deadline.
+{
+  const opened = applyEvent(s0, { source: 'orion', kind: 'notice_board', title: 'old', quest: {
+    goal: [{ kind: 'trust', target: 'cam_lin|sofia_bell', cmp: '>=', value: 0.9 }],
+    participants: ['cam_lin', 'sofia_bell'], deadline_in_minutes: 60 } });
+  opened.state.quests[opened.event.id].goal[0].value = 1.5;
+  const status = (minutes: number) => tick(opened.state, minutes).state.quests[opened.event.id].status;
+  out.impossible_saved = [status(30), status(60)];
 }
 
 // Extra keys on effects and conditions are dropped: stored and logged shapes

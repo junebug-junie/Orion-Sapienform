@@ -36,8 +36,8 @@ from zoneinfo import ZoneInfo
 from orion.memory import lived_memory
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
-    CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, CurrentPage, FoldSpec, PageCheck, PageSource,
-    _as_date, check_page, juniper_words, length_rule, render_text, source_lines,
+    CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, CurrentPage, FoldSpec, PageCheck, PageSource,
+    _as_date, check_page, juniper_words, length_rule, render_text, source_lines, wiki_link_rule,
 )
 
 PAGE_LATELY = "page:lately"
@@ -193,7 +193,7 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
 
-_FOLD_RULES = f"""\
+_FOLD_RULES_BASE = f"""\
 You are Orion (they/them). You keep a short page in your own words: "what has mattered lately".
 It goes into every conversation you have, at the top of your durable memory, so it must be true,
 specific, and current.
@@ -219,13 +219,15 @@ Rules:
 7. Corrections win. When a later record corrects an earlier one, write the corrected fact.
 8. {length_rule()} Two or three paragraphs.
 """
+_FOLD_RULES = f"{_FOLD_RULES_BASE}9. {wiki_link_rule()}\n"
 
 
 def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None, *,
-                      today: date | None = None) -> str:
+                      today: date | None = None, allow_wiki_links: bool = True) -> str:
     """The one prompt the fold sends. Sources are numbered in ``handle_map`` order."""
     today = today or datetime.now(ZONE).date()
-    lines = [_FOLD_RULES, f"Today is {today:%A} {today.isoformat()}. The records cover the last "
+    lines = [_FOLD_RULES if allow_wiki_links else _FOLD_RULES_BASE,
+             f"Today is {today:%A} {today.isoformat()}. The records cover the last "
              f"{WINDOW_DAYS} days, plus older follow-ups I wrote down.", ""]
     if current is not None:
         lines.append(f"My current page (version {current.version}). Rewrite it for today: drop what no "
@@ -248,9 +250,10 @@ def recent_refs(sources: Iterable[PageSource], *, days: int = RECENT_DAYS) -> se
     return {s.ref for s in dated if s.when >= newest - timedelta(days=days)}
 
 
-def check_lately_page(raw: str, handles: Mapping[str, PageSource]) -> PageCheck:
+def check_lately_page(raw: str, handles: Mapping[str, PageSource], *,
+                      max_wiki_links: int = MAX_WIKI_LINKS) -> PageCheck:
     """``check_page`` plus: a page with recent sources available must cite at least one of them."""
-    check = check_page(raw, handles)
+    check = check_page(raw, handles, max_wiki_links=max_wiki_links)
     recent = recent_refs(handles.values())
     if recent and not (set(check.refs) & recent):
         check.errors.append(f"not_recent: cites nothing from the last {RECENT_DAYS} days of records")

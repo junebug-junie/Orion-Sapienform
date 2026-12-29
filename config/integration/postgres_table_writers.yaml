@@ -584,6 +584,15 @@ services:
     - name: public.integration_measure
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/integration_measure_store.py
+    # Emergence graph backbone Swing 1 (2026-12-28): locked door (stays closed to orion_readonly).
+    - name: public.emergence_projector_run
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/emergence_projector_loop.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.emergence_sighting
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/emergence_projector_loop.py
+      primary_basis: migration REQUIRED-BY
     # UPDATE only sets quiet_at, once: when a need that reached for a want is first read as no longer risen.
     - name: public.orion_need_reach
       privileges: [INSERT, UPDATE, SELECT]

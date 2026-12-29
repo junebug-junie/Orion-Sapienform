@@ -9,6 +9,7 @@ backed-off attempt; the hold is released before persisting; persist receives val
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,18 +17,21 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from test_admitted_graph import CFG, World
-from app.admitted_graph import AdmissionDeps
+from app.admission_runtime import AdmissionRuntime
+from app.admitted_graph import AdmissionDeps, HoldLost, HoldRecalled
 from app.episode_distill_graph import (
     build_episode_distill_graph,
     finish_detail,
     rendered_prompt_version,
     request_from_closed_event,
 )
-from orion.memory.episode.distill import turns_from_rows, turns_to_state
+from orion.cognition.model_output import AnswerCutAtMaxTokens
+from orion.memory.episode.distill import split_point, turns_from_rows, turns_to_state
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.memory_episode import MEMORY_EPISODE_DISTILL_WORKFLOW, EpisodeDistillBriefV1
 
@@ -371,6 +375,14 @@ def test_answer_cut_at_max_tokens_is_named_truncation_not_invalid_json():
         world.grant()
         world.release = _regranting_release(world)
         d = Distiller(world, [(GOOD[: len(GOOD) // 2], "length"), GOOD])
+
+        async def one_turn(brief):  # one turn can not be split, so the cut is still a failed attempt
+            return {"turns": turns_to_state(turns_from_rows(ROWS))[:1], "candidate_referents": []}
+
+        async def no_command_turn(prompt, **kw):
+            return await Distiller.call_llm(d, prompt + "COMMAND", **kw)
+
+        d.load, d.call_llm = one_turn, no_command_turn
         await graph(world, saver, d).ainvoke(initial(), CFG)
         snap = await graph(world, saver, d).aget_state(CFG)
         assert snap.next == ("retry_wait",)
@@ -379,3 +391,158 @@ def test_answer_cut_at_max_tokens_is_named_truncation_not_invalid_json():
         assert d.persisted == []
 
     asyncio.run(run())
+
+
+# --- a conversation too long for one answer (live 2026-12-28: 29 turns, 3 runs, every answer cut at 8192) ---
+
+LONG_ROWS = [{"correlation_id": f"c-{i}", "prompt": f"Fact number {i} is about the garden gate.", "response": "Noted.",
+              "created_at": T0 + timedelta(minutes=i)} for i in range(1, 9)]
+
+
+class LimitedDistiller(Distiller):
+    """Answers with one memory per turn it was shown, and is cut when shown more than ``fits`` turns."""
+
+    def __init__(self, world, *, fits, refuses=True, fail_on=()):
+        super().__init__(world, [])
+        self.fits, self.refuses, self.fail_on = fits, refuses, list(fail_on)
+        self.asked, self.prompts = [], []
+
+    async def load(self, brief):
+        self.loads += 1
+        return {"turns": turns_to_state(turns_from_rows(LONG_ROWS)), "candidate_referents": []}
+
+    async def call_llm(self, prompt, *, brief, run_id, correlation_id, gpu_lease):
+        assert gpu_lease.model_dump() == self.world.ref()
+        shown = [i for i in range(1, 9) if f"Fact number {i} is" in prompt]
+        self.asked.append(shown)
+        self.prompts.append(prompt)
+        if len(shown) > self.fits:
+            if self.refuses:
+                raise AnswerCutAtMaxTokens("answer_cut_at_max_tokens:8192")
+            return {"text": '{"memories": [', "finish_reason": "length", "usage": {}, "model": "m", "latency_ms": 1}
+        if self.fail_on and shown == self.fail_on[0][0]:
+            raise self.fail_on.pop(0)[1]
+        memories = [{"purpose": "happened", "voice": "juniper_said", "stakes": "low", "stakes_reason": "none",
+                     "statement": f"Juniper said fact number {i} is about the garden gate.",
+                     "referents": [{"key": "place:garden-gate"}],
+                     "evidence": [{"turn": f"t{i}", "field": "prompt", "quote": f"Fact number {i} is"}]} for i in shown]
+        return {"text": json.dumps({"memories": memories, "questions": []}), "finish_reason": "stop",
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10 * len(shown)}, "model": "m", "latency_ms": 5}
+
+
+@pytest.mark.parametrize("refuses", [True, False], ids=["gateway_refuses_the_cut_answer", "finish_reason_length"])
+def test_a_conversation_too_long_for_one_answer_is_split_and_every_turn_is_remembered(refuses):
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        d = LimitedDistiller(world, fits=2, refuses=refuses)
+        result = await graph(world, saver, d).ainvoke(initial(), CFG)
+        assert result["status"] == "completed" and result["attempt"] == 1  # one attempt, one hold
+        assert world.releases == ["persist"]
+        assert d.asked == [list(range(1, 9)), [1, 2, 3, 4], [1, 2], [3, 4], [5, 6, 7, 8], [5, 6], [7, 8]]
+        (kept,) = d.persisted
+        assert kept["result"].rejections == []  # turn labels stay the conversation's own, so late quotes verify
+        assert [m.statement for m in kept["result"].memories] == [
+            f"Juniper said fact number {i} is about the garden gate." for i in range(1, 9)]
+        assert kept["usage"] == {"prompt_tokens": 400, "completion_tokens": 80} and kept["llm_latency_ms"] == 20
+        assert result["distill_parts"] is None and {k: finish_detail(result)[k] for k in ("parts", "split_at", "cut_answers")} == {
+            "parts": 4, "split_at": ["t3", "t5", "t7"], "cut_answers": 3}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", [RuntimeError("gateway_error:boom"), TimeoutError(), HoldLost("gone"), HoldRecalled("max_hold")],
+                         ids=lambda e: type(e).__name__)
+def test_a_failed_part_is_asked_again_without_asking_for_the_finished_ones(error):
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        world.release = _regranting_release(world)
+        d = LimitedDistiller(world, fits=4, fail_on=[([5, 6, 7, 8], error)])
+        result = await graph(world, saver, d).ainvoke(initial(), CFG)
+        if not isinstance(error, (HoldLost, HoldRecalled)):  # those replay at once: the fake pool grants again
+            assert (await graph(world, saver, d).aget_state(CFG)).next == ("retry_wait",) and d.persisted == []
+            world.now += timedelta(hours=1)
+            result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
+        assert result["status"] == "completed", result.get("last_error")
+        assert d.asked == [list(range(1, 9)), [1, 2, 3, 4], [5, 6, 7, 8], [5, 6, 7, 8]]
+        assert len(d.persisted[0]["result"].memories) == 8
+
+    asyncio.run(run())
+
+
+def test_an_attempt_that_got_parts_done_is_not_counted_against_the_run():
+    """All parts share one time budget. Here it runs out after every answer: more failures than the 4 attempts."""
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        world.release = _regranting_release(world)
+        d = LimitedDistiller(world, fits=1, fail_on=[([i], TimeoutError()) for i in range(2, 9)])
+        result = await graph(world, saver, d).ainvoke(initial(), CFG)
+        for _ in range(7):
+            world.now += timedelta(hours=1)
+            result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
+        assert result["status"] == "completed" and result["attempt"] == 1
+        assert len(d.persisted[0]["result"].memories) == 8
+
+    asyncio.run(run())
+
+
+def test_a_part_that_never_answers_still_ends_the_run():
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        world.release = _regranting_release(world)
+        d = LimitedDistiller(world, fits=4, fail_on=[([5, 6, 7, 8], TimeoutError())] * 50)
+        result = await graph(world, saver, d).ainvoke(initial(), CFG)
+        for _ in range(10):
+            if result["status"] == "failed":
+                break
+            world.now += timedelta(hours=1)
+            result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
+        assert result["status"] == "failed" and result["attempt"] == 4 and d.persisted == []
+        # The row Orion reads says what was lost, not only the error.
+        assert AdmissionRuntime._terminal_detail_for(MEMORY_EPISODE_DISTILL_WORKFLOW, "failed", result) == {
+            "error": "TimeoutError: ", "parts": 2, "parts_answered": 1, "split_at": ["t5"],
+            "turns_unanswered": ["t5", "t6", "t7", "t8"], "cut_answers": 1}
+        never_split = {**result, "distill_parts": None}
+        assert AdmissionRuntime._terminal_detail_for(MEMORY_EPISODE_DISTILL_WORKFLOW, "failed", never_split) == {"error": "TimeoutError: "}
+
+    asyncio.run(run())
+
+
+def test_a_later_part_is_shown_the_referent_keys_the_earlier_ones_used():
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        d = LimitedDistiller(world, fits=4)
+        await graph(world, saver, d).ainvoke(initial(), CFG)
+        whole, first, second = d.prompts
+        assert "- place:garden-gate" not in whole + first and "- place:garden-gate" in second
+
+    asyncio.run(run())
+
+
+def test_parts_answered_under_another_template_are_asked_again():
+    """A deploy between two attempts: one stored answer must not mix two prompt versions."""
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        d = LimitedDistiller(world, fits=8)
+        state = {**initial(), "distill_parts": {"version": "memory_episode_distill.v0", "parts": [
+            {"start": 0, "end": 4, "text": "{}", "usage": {}, "model": "m", "latency_ms": 1}, {"start": 4, "end": 8}]}}
+        await graph(world, saver, d).ainvoke(state, CFG)
+        assert d.asked == [list(range(1, 9))] and len(d.persisted[0]["result"].memories) == 8
+
+    asyncio.run(run())
+
+
+def test_the_split_balances_length_and_never_leaves_an_empty_half():
+    def turns(*sizes):
+        return turns_from_rows([{"correlation_id": str(i), "prompt": "x" * n, "response": "",
+                                 "created_at": T0 + timedelta(minutes=i)} for i, n in enumerate(sizes)])
+
+    assert split_point(turns(10, 10, 10, 10)) == 2
+    assert split_point(turns(900, 10, 10, 10)) == 1
+    assert split_point(turns(10, 10, 10, 900)) == 3
+    assert split_point(turns(0, 0)) == 1

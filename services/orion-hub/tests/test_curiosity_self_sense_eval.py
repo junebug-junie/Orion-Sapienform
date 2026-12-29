@@ -282,6 +282,9 @@ def test_durable_dispatch_hands_the_run_to_cortex_and_does_not_ask_in_process() 
     assert request.workflow == "self_sense_eval"
     assert request.brief.line == "self_sense_eval"
     assert {k for k, _ in request.brief.questions} == {k for k, _ in SELF_SENSE_QUESTIONS}
+    # The prompt names no count (it said "four" to a six-question run), and run_story still skips it.
+    from orion.curiosity.run_story import _PLACEHOLDER_PROMPTS
+    assert request.brief.prompt in _PLACEHOLDER_PROMPTS and "four" not in request.brief.prompt
     assert request.brief.session_id == SELF_SENSE_SESSION_ID
     assert request.brief.self_definition_version == 5  # from _SenseEvalConn's default
     # The slot is still recorded here (scheduling stays in Hub either way).

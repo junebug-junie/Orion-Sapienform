@@ -88,11 +88,14 @@ from app.dream_carry_graph import (
     DEFAULT_FINISH_GRACE_SEC as DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC, DreamCarryDeps, build_dream_carry_graph,
     finish_detail as dream_carry_finish_detail, terminal_detail as dream_carry_terminal_detail,
 )
+from orion.durable_runs.turn_identity import WONDER_MAX_TURNS, wonder_turn_correlation_id
 from orion.schemas.dream_carry import DREAM_CARRY_WORKFLOW, dream_hop_dispatch_id
 from orion.schemas.curiosity_compaction import CURIOSITY_COMPACTION_WORKFLOW
 from orion.curiosity.compaction_store import Store as CuriosityCompactionStore
 from app.curiosity_compaction_graph import build_curiosity_compaction_graph, finish_detail as curiosity_compaction_finish_detail
-from app.episode_distill_graph import build_episode_distill_graph, finish_detail as episode_distill_finish_detail
+from app.episode_distill_graph import (
+    build_episode_distill_graph, failed_split_detail, finish_detail as episode_distill_finish_detail,
+)
 from orion.schemas.memory_episode import MEMORY_EPISODE_DISTILL_WORKFLOW
 from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
@@ -861,6 +864,8 @@ class AdmissionRuntime:
             detail["turn_correlation_id"] = corr
         if workflow == ORION_DAY_WORKFLOW:   # the day with no letter is the one whose tries matter most
             detail["letter_failures"] = list(state.get("letter_failures") or [])
+        if workflow == MEMORY_EPISODE_DISTILL_WORKFLOW:   # parts that were answered and then lost with the run
+            detail.update(failed_split_detail(state))
         if urgent is not None:
             detail["urgent"] = urgent
         return detail
@@ -1714,6 +1719,9 @@ class AdmissionRuntime:
         ids: list[str] = []
         try:
             ids.append(turn_correlation_id(state))
+            if (state.get("brief") or {}).get("line") == "wonder":
+                # One sitting is several harness turns: whichever is running is the one to stop.
+                ids.extend(wonder_turn_correlation_id(ids[0], n) for n in range(1, WONDER_MAX_TURNS + 1))
         except Exception:  # noqa: BLE001 -- state may lack lease/run_id
             pass
         meta = state.get("harness_turn_meta") if isinstance(state.get("harness_turn_meta"), dict) else {}

@@ -614,7 +614,8 @@ def test_an_over_cap_reject_makes_the_next_attempt_ask_for_a_shorter_page():
     assert second.decision == "folded"
     assert calls[1].endswith(f"Your last page was {words} words in {sentences} sentences, over the 350-word cap, "
                              "and was thrown away. Write a shorter page: at most 12 sentences, about 280 words. "
-                             "Cut the least important sentences; keep every sentence cited.")
+                             "Cut the least important sentences; keep every sentence cited. Drop optional [[slug]] "
+                             "links first if present.")
 
 
 def test_the_retry_note_is_for_today_only_real_attempts_and_the_last_reject():
@@ -1119,3 +1120,123 @@ def test_not_started_writes_one_row_per_page_per_denver_day_with_the_reason():
     _asyncio.run(go())
     days = [r["local_date"] for r in loop_pool.tick_rows]
     assert len(days) == 2 and days[0] != days[1]          # one row per Denver day, not one per loop
+
+
+def test_swing_4_fold_publishes_wiki_links_and_sanitizes_invalid_link_retries():
+    good_with_link = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook, Vermont, see [[lately]] [S2]. "
+        "Our Biscuit is a dog [S3]."
+    )
+    h = Harness(answer=good_with_link)
+    res = h.tick()
+    assert res.decision == "folded"
+    assert len(h.published) == 1
+    assert "[[lately]]" in h.published[0][2].content
+    safe = res.as_dict(with_text=False)
+    assert safe["check"]["wiki_links"] == 1
+    assert "lately" not in json.dumps(safe)
+
+    bad_link = (
+        "Juniper uses she/her [[SecretBad]] [S1]. "
+        "She lives in Millbrook, Vermont [S2]. "
+        "Our Biscuit is a dog [S3]."
+    )
+    pool = FakePool()
+    answers = iter([bad_link, good_with_link])
+    calls: list[str] = []
+    published: list = []
+
+    async def call_llm(prompt):
+        calls.append(prompt)
+        return {"text": next(answers), "model": "test-27b"}
+
+    async def publish(channel, kind, model, corr):
+        published.append((channel, kind, model, corr))
+        return True
+
+    folder = CorePageFolder(settings=settings(), pool=pool, call_llm=call_llm, publish=publish, now=lambda: NOW)
+    rej = asyncio.run(folder.tick_once())
+    assert rej.decision == "rejected"
+    assert pool.attempt_rows[-1]["error_kinds"] == ["invalid_wiki_link"]
+    safe_rej = rej.as_dict(with_text=False)
+    assert "SecretBad" not in json.dumps(safe_rej)
+    assert safe_rej["error_kinds"] == ["invalid_wiki_link"]
+    # Next attempt carries the generic wiki-link retry note without echoing the rejected slug.
+    ok = asyncio.run(folder.tick_once())
+    assert ok.decision == "folded"
+    assert len(published) == 1
+    assert "malformed [[slug]]" in calls[-1]
+    assert "SecretBad" not in calls[-1]
+
+    # Same privacy + retry loop for wiki_link_in_quote.
+    in_quote = (
+        "Juniper uses she/her [S1]. "
+        'She lives in "Millbrook [[private-slug]] Vermont" [S2]. '
+        "Our Biscuit is a dog [S3]."
+    )
+    pool3 = FakePool()
+    answers3 = iter([in_quote, good_with_link])
+    calls3: list[str] = []
+
+    async def call_llm3(prompt):
+        calls3.append(prompt)
+        return {"text": next(answers3), "model": "test-27b"}
+
+    async def publish3(channel, kind, model, corr):
+        return True
+
+    folder3 = CorePageFolder(settings=settings(), pool=pool3, call_llm=call_llm3, publish=publish3, now=lambda: NOW)
+    rej3 = asyncio.run(folder3.tick_once())
+    assert rej3.decision == "rejected"
+    assert "wiki_link_in_quote" in pool3.attempt_rows[-1]["error_kinds"]
+    assert "private-slug" not in json.dumps(rej3.as_dict(with_text=False))
+    ok3 = asyncio.run(folder3.tick_once())
+    assert ok3.decision == "folded"
+    assert "inside quotation marks" in calls3[-1]
+    assert "private-slug" not in calls3[-1]
+
+
+def test_core_page_wiki_links_enabled_false_disables_links_and_guard_row_records_count():
+    """Orion review 2/3 Q3 & Q6: kill-switch turns off links cleanly; guard detail stores wiki_links count."""
+    from orion.memory.pages.fold import wiki_link_rule
+
+    linked = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook, Vermont, see [[lately]] [S2]. "
+        "Our Biscuit is a dog [S3]."
+    )
+    pool_on = FakePool()
+    h_on = Harness(pool=pool_on, answer=linked, core_page_wiki_links_enabled=True)
+    res_on = h_on.tick()
+    assert res_on.decision == "folded"
+    assert wiki_link_rule() in h_on.calls[0]
+    assert json.loads(pool_on.guard_rows[-1]["detail"])["wiki_links"] == 1
+
+    # Flag off: prompt omits wiki_link_rule, any [[slug]] is rejected with too_many_wiki_links, and retry says turned off.
+    pool_off = FakePool()
+    answers = iter([linked, GOOD])
+    calls: list[str] = []
+
+    async def call_llm(prompt):
+        calls.append(prompt)
+        return {"text": next(answers), "model": "test-27b"}
+
+    async def publish(channel, kind, model, corr):
+        return True
+
+    folder = CorePageFolder(
+        settings=settings(core_page_wiki_links_enabled=False),
+        pool=pool_off,
+        call_llm=call_llm,
+        publish=publish,
+        now=lambda: NOW,
+    )
+    rej = asyncio.run(folder.tick_once())
+    assert rej.decision == "rejected"
+    assert wiki_link_rule() not in calls[0]
+    assert pool_off.attempt_rows[-1]["error_kinds"] == ["too_many_wiki_links"]
+    ok = asyncio.run(folder.tick_once())
+    assert ok.decision == "folded"
+    assert "currently turned off" in calls[1]
+    assert json.loads(pool_off.guard_rows[-1]["detail"])["wiki_links"] == 0

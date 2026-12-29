@@ -21,4 +21,13 @@ def durable_turn_correlation_id(run_id: str, correlation_id: str, lease_id: str,
     return str(uuid5(NAMESPACE_URL, identity))
 
 
-__all__ = ["durable_turn_correlation_id"]
+#: The most turns one wonder sitting holds: pick, meeting, position, a reason for moving it, acting on it, and one spare.
+WONDER_MAX_TURNS = 6
+
+
+def wonder_turn_correlation_id(run_turn_correlation_id: str, turn_n: int) -> str:
+    """One harness turn of a wonder sitting. Hub stamps it; durable-runs derives it to cancel a turn left running."""
+    return str(uuid5(NAMESPACE_URL, f"orion:wonder:turn:{run_turn_correlation_id}:{int(turn_n)}"))
+
+
+__all__ = ["WONDER_MAX_TURNS", "durable_turn_correlation_id", "wonder_turn_correlation_id"]

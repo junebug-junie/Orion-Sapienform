@@ -33,7 +33,10 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans
+from orion.dig import wiki as scratch_wiki
+from orion.memory.pages.fold import (
+    PRODUCED_BY, WIKI_CORE_PAGE_SLUGS, _norm, extract_wiki_links, quoted_spans, render_text,
+)
 from orion.memory.pages.guard import PIN_MIN_WORDS, Veto, page_sentences, veto_check
 from orion.memory.pages.page_view import MAX_VERSIONS, PAGE_SLUGS, REVIEWABLE, page_view
 
@@ -165,6 +168,31 @@ async def list_pages(request: Request) -> dict[str, Any]:
     return {"ok": True, "pages": pages, "notes": notes}
 
 
+def _read_scratch_states(notes: list[str]) -> dict[str, str] | None:
+    """Read-only map of live scratch wiki slugs -> 'scratch' | 'archived' | 'stale' for resolving
+    core-page [[slug]] links. Never writes .opens.jsonl; returns None plus a note if unreadable."""
+    try:
+        listing = scratch_wiki.shelf_list()
+    except Exception as exc:  # noqa: BLE001 -- degraded shelf must not block core-page view
+        logger.warning("memory_pages_wiki_shelf_unreadable error=%s", type(exc).__name__)
+        notes.append("wiki_shelf_unavailable")
+        return None
+    if not listing.get("wiki_dir_present"):
+        return {}
+    states: dict[str, str] = {}
+    for p in listing.get("pages") or ():
+        slug = p.get("slug")
+        if not slug:
+            continue
+        if p.get("stale"):
+            states[str(slug)] = "stale"
+        elif p.get("archived"):
+            states[str(slug)] = "archived"
+        else:
+            states[str(slug)] = "scratch"
+    return states
+
+
 @router.get("/{slug}")
 async def get_page(slug: str, request: Request) -> dict[str, Any]:
     key = _slug(slug)
@@ -187,11 +215,17 @@ async def get_page(slug: str, request: Request) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("memory_pages_read_failed page=%s error=%s", cid, exc)
         raise HTTPException(status_code=503, detail="memory_pages_unavailable") from exc
+    needs_scratch = any(
+        link not in WIKI_CORE_PAGE_SLUGS
+        for r in rows
+        for link in extract_wiki_links(render_text(str(r.get("content") or "")))
+    )
+    scratch_states = _read_scratch_states(notes) if needs_scratch else None
     view = page_view(key, rows, guard_rows=guards, reviews=reviews, anchor_rows=anchor_rows,
                      # A reviewable page anchors only on fold versions, even when it has none yet (every
                      # button then refuses, as the POST does); page:anchor lists all of its versions.
                      fold_versions=fold_versions if key in REVIEWABLE else (fold_versions or None),
-                     truncated=truncated, vetoes=vetoes)
+                     truncated=truncated, vetoes=vetoes, scratch_states=scratch_states)
     view["ok"] = True
     view["notes"] = notes
     return view

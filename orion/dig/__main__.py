@@ -114,6 +114,7 @@ path of a file with the full result; read only what you need from that file.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
+  body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
@@ -3134,6 +3135,24 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     return capped(text.splitlines(), tail=f"full: {path}")
 
 
+def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | None = None) -> str:
+    """`body-answers [<run id>]`: the "How does my body live as one?" sittings, or one with its citations and its commands."""
+    from orion.dig import body_answers
+    from orion.harness.session_resume import claude_home
+
+    try:
+        sittings = body_answers.gather(runner or _project_psql(), home or claude_home())
+    except ValueError as exc:
+        raise DigError(str(exc)) from exc
+    path = out.write("body-answers", {"sittings": sittings})
+    if run_id is None:
+        return capped(body_answers.render_list(sittings), tail=f"full: {path}")
+    one = next((s for s in sittings if s["run_id"] == run_id), None)
+    if one is None:
+        raise DigError(f"body-answers: no sitting {run_id} asked that question")
+    return capped(body_answers.render_one(one), tail=f"full: {path}")
+
+
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     """`wants [<words>]`: Orion's active wants, the held ones (`wants held`), or every want holding those words."""
     from orion.dig import wants
@@ -3330,6 +3349,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_wants(a, out)
         elif ns.command == "wonder":
             text = cmd_wonder(a, out)
+        elif ns.command == "body-answers" and len(a) <= 1:
+            text = cmd_body_answers(a[0] if a else None, out)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
         elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):

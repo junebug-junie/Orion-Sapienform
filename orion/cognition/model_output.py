@@ -11,5 +11,9 @@ Subclasses ``ValueError`` so every existing ``except ValueError`` caller keeps c
 from __future__ import annotations
 
 
+class AnswerCutAtMaxTokens(RuntimeError):
+    """The model's answer ran out of its output budget. The same prompt again would be cut again."""
+
+
 class ModelOutputRejected(ValueError):
     """The model's answer failed parsing or validation; a new sample may pass."""

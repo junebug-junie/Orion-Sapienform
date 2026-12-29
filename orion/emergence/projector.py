@@ -139,6 +139,7 @@ def surface_for_ref(ref: str) -> str:
         "orion_day_letter": "self_inquiry",
         "organ": "organ",
         "channel": "organ",
+        "topic_foundry_model": "topic_foundry",
     }
     return mapping.get(kind, kind)
 
@@ -223,22 +224,34 @@ def project_causal_geometry(graph: EmergenceGraph, snapshots: Iterable[Mapping[s
 
 
 def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]]) -> None:
-    """Project unified acts (Prime, replicants, curiosity, chat, outreach, dreams, reviews, etc.)."""
-    for act in acts:
+    """Project unified acts (Prime, replicants, curiosity, chat, outreach, dreams, reviews, etc.).
+
+    Excludes blind-experiment acts (Prime ``ask``/``regulate`` and ``curiosity_replica_plan:``)
+    and records their refs in ``graph.excluded_refs`` so neither ``parent_act_id`` nor
+    ``act_links`` can resurrect them.
+    """
+    act_list = list(acts)
+    for act in act_list:
         act_id = str(act.get("act_id") or "").strip()
         if not act_id:
             continue
-        # Never ingest Prime's blind-test ask/regulate acts into the emergence graph.
-        actor = str(act.get("actor") or "")
-        verb = str(act.get("verb") or "")
-        if actor == "prime" and verb in ("ask", "regulate"):
+        actor = str(act.get("actor") or "").strip().lower()
+        verb = str(act.get("verb") or "").strip().lower()
+        obj_ref = str(act.get("object_ref") or "").strip()
+        if (actor == "prime" and verb in ("ask", "regulate")) or obj_ref.startswith("curiosity_replica_plan:"):
+            graph.excluded_refs.add(f"act:{act_id}")
+
+    for act in act_list:
+        act_id = str(act.get("act_id") or "").strip()
+        if not act_id:
             continue
-        note = str(act.get("outcome_note") or "")
-        if is_blind_arm_text(note):
-            note = "(blind-test text withheld)"
+        ref = f"act:{act_id}"
+        if ref in graph.excluded_refs:
+            continue
+        actor = str(act.get("actor") or "").strip().lower()
+        verb = str(act.get("verb") or "").strip().lower()
         surface = surface_for_actor(actor)
         ts = str(act.get("opened_at") or "") or None
-        ref = f"act:{act_id}"
         graph.add_node(
             GraphNode(
                 ref=ref,
@@ -254,17 +267,18 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
         parent = str(act.get("parent_act_id") or "").strip()
         if parent:
             parent_ref = f"act:{parent}"
-            graph.add_edge(
-                GraphEdge(
-                    src=ref,
-                    dst=parent_ref,
-                    rel="TRIGGERED_BY",
-                    layer="designed",
-                    ts=ts,
-                    source_table="orion_scope.grammar_acts",
-                    source_id=f"parent:{act_id}",
+            if parent_ref not in graph.excluded_refs:
+                graph.add_edge(
+                    GraphEdge(
+                        src=ref,
+                        dst=parent_ref,
+                        rel="TRIGGERED_BY",
+                        layer="designed",
+                        ts=ts,
+                        source_table="orion_scope.grammar_acts",
+                        source_id=f"parent:{act_id}",
+                    )
                 )
-            )
         corr = str(act.get("correlation_id") or "").strip()
         if corr:
             turn_ref = f"turn:{corr}"
@@ -321,11 +335,18 @@ def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]
 
 
 def project_act_links(graph: EmergenceGraph, links: Iterable[Mapping[str, Any]]) -> None:
-    """Project ``orion_scope.act_links`` between acts."""
+    """Project ``orion_scope.act_links`` between acts, never resurrecting blind-excluded acts."""
     for link in links:
         src_id = str(link.get("from_act_id") or "").strip()
         dst_id = str(link.get("to_act_id") or "").strip()
         if not src_id or not dst_id:
+            continue
+        src_ref = f"act:{src_id}"
+        dst_ref = f"act:{dst_id}"
+        if src_ref in graph.excluded_refs or dst_ref in graph.excluded_refs:
+            continue
+        ev_ref = str(link.get("evidence_ref") or "").strip()
+        if ev_ref.startswith("curiosity_replica_plan:") or is_blind_arm_text(ev_ref):
             continue
         kind = str(link.get("kind") or "cites").lower()
         written_by = str(link.get("written_by") or "")
@@ -333,8 +354,8 @@ def project_act_links(graph: EmergenceGraph, links: Iterable[Mapping[str, Any]])
         is_parent = "parent_act" in written_by
         graph.add_edge(
             GraphEdge(
-                src=f"act:{src_id}",
-                dst=f"act:{dst_id}",
+                src=src_ref,
+                dst=dst_ref,
                 rel="TRIGGERED_BY" if is_parent else ("CAUSED" if "caused" in kind else "CITES"),
                 layer="designed" if is_parent else "observed",
                 ts=ts,

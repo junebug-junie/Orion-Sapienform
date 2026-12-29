@@ -2859,3 +2859,19 @@ Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`
 - **What became of each transition in Attention:** `scripts/analysis/feeling_attention_reach.sql`, by kind. The share to read is `won / met_a_contest` (`won`: Attention went to it, not only first in the ranking), not wins of all contests: the contest log gets thinner and denser with the time a graph load takes (29 contests an hour on 2026-12-21, 12 to 14 on 2026-12-26), and that would move the share without any change in Feeling. `missed_other` also counts news that nobody read. The Redis key lives 360 s, so when substrate-runtime is down for longer, the news is gone and no log line says so. Only this query does.
 - **Prime catch-up:** a transition is one beat of the at most 12 a thought is shown (`CATCHUP_FRAME_BEATS`), not one of the 32 seats of the now. Nothing loses its place for good there: other beats wait for a later thought. The transitions stored before the deploy are unread too, so the first thoughts after it are mostly those.
 - **Rollback:** `FEELING_SHADOW_ENABLED=false` stops writes. `FEELING_ATTENTION_ENABLED=false` and `FEELING_UNDERSTANDING_ENABLED=false` sever those joins. The now, catch-up and explorers have no switch of their own: `FEELING_SHADOW_ENABLED=false` stops new rows, and the stored ones leave those windows as they age. Restart after a switch change. With `FEELING_ATTENTION_ENABLED=false` in substrate-runtime the node is not written, so the ladder watch cards `signal:substrate.feeling` after 30 min, as it does for a switched-off strain alarm. A retirement for good removes the rung and adds a line to `RETIRED_RUNGS` (`orion/substrate_ladder_liveness.py`). Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.
+
+
+### Emergence graph backbone projector (Swing 1, 2026-12-28)
+
+`app/emergence_projector_loop.py` (`EmergenceProjectorLoop`) runs every `ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC`
+(default `1800 s`) under a Postgres session advisory lock (`EMERGENCE_ADVISORY_LOCK_KEY`). Each pass loads the
+rolling `ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS` (default `30`) window from Postgres (`grammar_acts`, `act_links`,
+`experience_edge`, `cockpit_turn_sighting`, `orion_want_event`, `orion_pursuit` + steps/moments,
+`curiosity_run_outcomes`, `causal_geometry_snapshots`, `self_concept_history`), reads `orion_bus_synapse` via
+`GRAPH.RO_QUERY` when `FALKORDB_URI` is set, optionally scans `ORION_EMERGENCE_WIKI_DIR` read-only,
+computes the six structural invariants (`orion/emergence/invariants.py`), syncs `ORION_EMERGENCE_GRAPH`
+(default `orion_emergence`, name-guarded and generation-pruned with a 256 MiB memory-growth cap), and writes
+receipts to `public.emergence_projector_run` and `public.emergence_sighting`
+(`services/orion-sql-db/manual_migration_emergence_v1.sql`). Both tables stay closed to `orion_readonly` until
+Swing 2 adds scoped unlocks through Orion's Asking in Hub. Health is exposed under `GET /health` →
+`emergence_projector`. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.

@@ -80,19 +80,14 @@ def _export_shadow_falkor(graph: EmergenceGraph, graph_name: str, host: str, por
         raise ValueError(f"refused non-shadow graph name {graph_name!r}; must start with {ALLOWED_SHADOW_PREFIXES}")
     import redis  # type: ignore[import-untyped]
 
+    from orion.emergence.falkor_sync import sync_emergence_graph_to_falkor
+
     r = redis.Redis(host=host, port=port, decode_responses=True, socket_timeout=30)
     try:
-        r.execute_command("GRAPH.DELETE", graph_name)
-    except Exception:
-        pass
-    node_stmts, edge_stmts = graph.to_falkor_cypher_batches()
-    for q, params in node_stmts:
-        header = "CYPHER " + " ".join(f"{k}={json.dumps(v)}" for k, v in params.items()) + " "
-        r.execute_command("GRAPH.QUERY", graph_name, header + q)
-    for q, params in edge_stmts:
-        header = "CYPHER " + " ".join(f"{k}={json.dumps(v)}" for k, v in params.items()) + " "
-        r.execute_command("GRAPH.QUERY", graph_name, header + q)
-    return len(node_stmts), len(edge_stmts)
+        res = sync_emergence_graph_to_falkor(graph, r, graph_name=graph_name, prune_stale=True)
+        return res.nodes_written, res.edges_written
+    finally:
+        r.close()
 
 
 def build_replay_graph(*, days: int, falkor_host: str, falkor_port: int, wiki_dir: str) -> EmergenceGraph:

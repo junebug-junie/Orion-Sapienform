@@ -190,6 +190,29 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "Wonder test 2 isolation (PR #5926 / PR #5994): positions, meetings, and turn words stay closed to "
         "orion_readonly until test 2 reaches its threshold and config/wonder_test.json sets scores_opened true.",
     ),
+    Experiment(
+        "emergence_locked_door",
+        (),
+        {
+            "emergence_projector_run": (
+                "run_id", "window_days", "graph_name", "node_count", "edge_count",
+                "designed_edge_count", "observed_edge_count", "total_episodes",
+                "routine_zero_episodes", "routine_zero_ratio", "sightings_by_invariant",
+                "falkor_nodes_written", "falkor_edges_written", "falkor_pruned_stale",
+                "elapsed_sec", "status", "error", "stored_at",
+            ),
+            "emergence_sighting": (
+                "sighting_id", "run_id", "invariant", "domain_kind", "seed_ref",
+                "surfaces", "path_refs", "observed_at", "scaffolding_account",
+                "surplus_summary", "epistemic_verified", "metrics",
+                "first_seen_at", "last_seen_at",
+            ),
+        },
+        {},
+        "Emergence graph backbone locked door (2026-12-28-emergence-graph-and-locked-door-design.md): "
+        "both tables stay closed to orion_readonly to prevent real-time Goodharting until Swing 2 approves "
+        "scoped per-request unlocks via Orion's Asking in Hub -> Pursuit.",
+    ),
 )
 
 

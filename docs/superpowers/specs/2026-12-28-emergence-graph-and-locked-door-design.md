@@ -1,8 +1,8 @@
 # Emergence Graph Backbone, Locked Door, and Scratch Wiki Integration
 
 **Date:** 2026-12-28
-**Status:** PROPOSAL (Swing 0 read-only replay built in this branch; Swings 1–3 wait on Juniper's sign-off after inspecting Swing 0 live findings).
-**Proposal mode:** memory, self-modeling, autonomy, and cognition-loop observation. Nothing in Swings 1–3 is wired live or deployed here.
+**Status:** Swing 0 (read-only 30d replay) and Swing 1 (schemas, SQL migration, FalkorDB sync, periodic `orion-durable-runs` projector, SSP manifest entry) built in this branch; Swings 2–3 (locked door Hub UI/Asking→Pursuit, scratch wiki `kind:finding`) wait on Juniper's sign-off. No live migration or service restart has been run.
+**Proposal mode:** memory, self-modeling, autonomy, and cognition-loop observation. Swings 0 and 1 are built in this branch (apply `manual_migration_emergence_v1.sql` and role grants before deploying `orion-durable-runs`; no live migration or restart has been run). Swings 2–3 are not wired yet.
 **Related specs:**
 - `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` (Orion scratch wiki, PR #6007 skill pages)
 - `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md` (Pursuits and pursuit arcs)
@@ -130,7 +130,14 @@ Every edge carries `layer: "designed" | "observed"` so Cypher can compute struct
   - `orion/emergence/invariants.py`: pure structural invariant evaluators + matching Cypher templates for FalkorDB.
   - `orion/emergence/projector.py`: row-dict projectors for `grammar_acts`, `act_links`, `experience_edge`, `cockpit_turn_sighting`, `orion_want_event`, `orion_pursuit` (+ steps/moments), `curiosity_run_outcomes`, `causal_geometry_snapshots`, `self_concept_history`, scratch wiki files, and `orion_bus_synapse`.
   - `orion/emergence/replay.py`: read-only CLI (`python -m orion.emergence.replay --days 30`) using `orion_readonly` + `GRAPH.RO_QUERY` + optional shadow Falkor export (`--write-falkor-shadow`, strictly refusing non-shadow graph names).
-- **Swing 1 (future PR):** `orion/schemas/emergence.py`, `manual_migration_emergence_v1.sql`, periodic projector job, `orion/sentience_striving_program/instruments.yaml`, `orion/blind_registry.py`.
+- **Swing 1 (built in this branch):**
+  - `orion/schemas/emergence.py`: `EmergenceSightingV1`, `EmergenceProjectorRunV1`, `deterministic_sighting_id` (registered in both `_REGISTRY` and `SCHEMA_REGISTRY` in `orion/schemas/registry.py`).
+  - `orion/emergence/falkor_sync.py`: name-guarded, generation-pruned, memory-capped FalkorDB sync into `orion_emergence`.
+  - `services/orion-sql-db/manual_migration_emergence_v1.sql`: `public.emergence_projector_run` and `public.emergence_sighting` (explicitly revoked from `orion_readonly`).
+  - `services/orion-durable-runs/app/emergence_projector_loop.py` + `settings.py` + `main.py` + `.env_example` + `docker-compose.yml` + `README.md`: advisory-locked periodic projector loop with `/health` readout and `ORION_EMERGENCE_PROJECTOR_ENABLED` rollback switch.
+  - `config/integration/postgres_table_writers.yaml`: writer grants for `orion-durable-runs`.
+  - `orion/sentience_striving_program/instruments.yaml`: `emergence_graph_backbone` entry laddering to O3.
+  - Cognitive vs. physical separation: Causal Geometry `observed_only` leads tagged `domain_kind = "physical"`; cross-surface behavioral sightings tagged `domain_kind = "cognitive"`; `topic_foundry_model` normalized into `topic_foundry`.
 - **Swing 2 (future PR):** `emergence_unlock`, Hub Asking approve route → `orion_pursuit` bridge, Hub telescope panel.
 - **Swing 3 (future PR):** `orion/dig/wiki.py` (`kind:finding`, `--from`), `orion/dig/brief.py`, `orion/temporal_self/arcs.py`, `.agents/wiki/digs.md`.
 

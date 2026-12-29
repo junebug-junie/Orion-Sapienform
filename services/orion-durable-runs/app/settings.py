@@ -782,6 +782,15 @@ class Settings(BaseSettings):
         if v >= cap:
             raise ValueError("FEELING_NEWS_RESERVED_FOR_NEWS must be strictly less than FEELING_NEWS_MAX_PER_DAY")
         return v
+    # Emergence graph backbone Swing 1 (docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md):
+    # Periodic projector into FalkorDB ``orion_emergence`` + closed Postgres tables (emergence_projector_run,
+    # emergence_sighting). Shipped on; rollback: ORION_EMERGENCE_PROJECTOR_ENABLED=false + restart.
+    emergence_projector_enabled: bool = Field(True, alias="ORION_EMERGENCE_PROJECTOR_ENABLED")
+    emergence_projector_interval_sec: float = Field(1800.0, ge=60.0, le=86400.0, alias="ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC")
+    emergence_projector_window_days: int = Field(30, ge=1, le=365, alias="ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS")
+    emergence_projector_graph: str = Field("orion_emergence", alias="ORION_EMERGENCE_GRAPH")
+    emergence_projector_wiki_dir: str = Field("", alias="ORION_EMERGENCE_WIKI_DIR")
+
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

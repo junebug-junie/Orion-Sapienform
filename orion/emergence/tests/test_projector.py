@@ -10,6 +10,7 @@ from orion.emergence.invariants import evaluate_all_invariants
 from orion.emergence.model import EmergenceGraph
 from orion.emergence.projector import (
     is_blind_arm_text,
+    project_act_links,
     project_causal_geometry,
     project_curiosity_outcomes,
     project_grammar_acts,
@@ -25,21 +26,36 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
 
-def test_grammar_acts_skips_prime_blind_ask_and_regulate() -> None:
+def test_grammar_acts_skips_prime_blind_and_replica_plan_and_never_resurrects() -> None:
     g = EmergenceGraph()
     project_grammar_acts(
         g,
         [
-            {"act_id": "a_blind", "actor": "prime", "verb": "ask", "object_ref": "prime_concern:c1", "opened_at": "2026-12-28T01:00:00Z"},
+            {"act_id": "a_blind", "actor": "Prime", "verb": "ask", "object_ref": "prime_concern:c1", "opened_at": "2026-12-28T01:00:00Z"},
             {"act_id": "a_reg", "actor": "prime", "verb": "regulate", "object_ref": "prime_concern:c1", "opened_at": "2026-12-28T01:00:00Z"},
-            {"act_id": "a_ok", "actor": "prime", "verb": "infer", "object_ref": "prime_thought:t1", "opened_at": "2026-12-28T01:00:00Z"},
+            {"act_id": "a_plan", "actor": "curiosity.replica", "verb": "make", "object_ref": "curiosity_replica_plan:p1", "opened_at": "2026-12-28T01:02:00Z"},
+            # Child pointing at excluded parent must NOT resurrect parent.
+            {"act_id": "a_child_of_blind", "actor": "durable.curiosity_investigate", "verb": "infer", "object_ref": "curiosity:c1", "parent_act_id": "a_blind", "opened_at": "2026-12-28T01:03:00Z"},
+            # Child arriving BEFORE parent (ORDER BY opened_at DESC) must still populate designed surface wire.
             {"act_id": "a_rep", "actor": "curiosity.replica", "verb": "infer", "object_ref": "curiosity:r1", "parent_act_id": "a_ok", "opened_at": "2026-12-28T01:05:00Z"},
+            {"act_id": "a_ok", "actor": "prime", "verb": "infer", "object_ref": "prime_thought:t1", "opened_at": "2026-12-28T01:00:00Z"},
+        ],
+    )
+    project_act_links(
+        g,
+        [
+            {"from_act_id": "a_ok", "to_act_id": "a_blind", "kind": "cites", "evidence_ref": "prime:1", "written_by": "x"},
+            {"from_act_id": "a_ok", "to_act_id": "a_plan", "kind": "cites", "evidence_ref": "curiosity_replica_plan:p1", "written_by": "x"},
+            {"from_act_id": "a_ok", "to_act_id": "a_rep", "kind": "cites", "evidence_ref": "holdback control arm", "written_by": "x"},
         ],
     )
     assert "act:a_blind" not in g.nodes
     assert "act:a_reg" not in g.nodes
+    assert "act:a_plan" not in g.nodes
     assert g.nodes["act:a_ok"].surface == "prime"
     assert g.nodes["act:a_rep"].surface == "replicant"
+    # Edge-before-node backfill: replicant -> prime designed wire must be recorded.
+    assert g.has_designed_surface_wire("replicant", "prime") is True
     assert is_blind_arm_text("this was a holdback control arm") is True
     assert is_blind_arm_text("normal curiosity summary") is False
 

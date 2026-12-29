@@ -1,0 +1,224 @@
+"""Unit tests for services/orion-durable-runs/app/emergence_projector_loop.py."""
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+SERVICE_DIR = Path(__file__).resolve().parents[1]
+if str(SERVICE_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVICE_DIR))
+
+from app.emergence_projector_loop import (  # noqa: E402
+    EMERGENCE_ADVISORY_LOCK_KEY,
+    EmergenceProjectorLoop,
+)
+from app.settings import Settings  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+
+class _FakeCursor:
+    def __init__(self, rows: list[Any], cols: tuple[str, ...] = ()) -> None:
+        self._rows = rows
+        self.description = [(c,) for c in cols]
+
+    async def fetchone(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+    async def fetchall(self) -> list[Any]:
+        return list(self._rows)
+
+
+class _FakeTxCtx:
+    def __init__(self, conn: _FakeConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> None:
+        self._conn.tx_depth += 1
+        self._conn.tx_started += 1
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._conn.tx_depth -= 1
+        if exc_type is None:
+            self._conn.tx_committed += 1
+        else:
+            self._conn.tx_rolled_back += 1
+
+
+class _FakeConn:
+    def __init__(
+        self,
+        *,
+        locked: bool = True,
+        fail_on_sighting: bool = False,
+        long_url: bool = False,
+        tuple_rows: bool = False,
+    ) -> None:
+        self.locked = locked
+        self.fail_on_sighting = fail_on_sighting
+        self.long_url = long_url
+        self.tuple_rows = tuple_rows
+        self.executed: list[tuple[str, tuple[Any, ...], int]] = []
+        self.unlocked = False
+        self.tx_depth = 0
+        self.tx_started = 0
+        self.tx_committed = 0
+        self.tx_rolled_back = 0
+
+    def transaction(self) -> _FakeTxCtx:
+        return _FakeTxCtx(self)
+
+    async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _FakeCursor:
+        self.executed.append((sql, params, self.tx_depth))
+        if "pg_try_advisory_lock" in sql:
+            assert params == (EMERGENCE_ADVISORY_LOCK_KEY,)
+            return _FakeCursor([(self.locked,)] if self.tuple_rows else [{"locked": self.locked}], ("locked",))
+        if "pg_advisory_unlock" in sql:
+            self.unlocked = True
+            return _FakeCursor([{"unlocked": True}])
+        if "INSERT INTO public.emergence_sighting" in sql:
+            if self.fail_on_sighting:
+                raise RuntimeError("boom_sighting")
+            return _FakeCursor([])
+        if "FROM public.orion_want_event" in sql:
+            wid = ("want_" + "x" * 300) if self.long_url else "want_abc"
+            row = {
+                "want_id": wid,
+                "action": "spoke",
+                "words": "check repeats by place_id",
+                "turn_corr": "corr-1",
+                "supersedes_event_id": None,
+                "at": "2026-12-28T02:40:00Z",
+                "stored_at": "2026-12-28T02:40:00Z",
+            }
+            if self.tuple_rows:
+                cols = tuple(row.keys())
+                return _FakeCursor([tuple(row.values())], cols)
+            return _FakeCursor([row])
+        if "FROM public.orion_pursuit ORDER" in sql:
+            wid = ("want_" + "x" * 300) if self.long_url else "want_abc"
+            return _FakeCursor([
+                {
+                    "pursuit_id": "pursuit_xyz",
+                    "words": "compare grader prompts",
+                    "about_ref": None,
+                    "opened_by": "orion",
+                    "opened_turn_id": "corr-2",
+                    "want_id": wid,
+                    "state": "waiting",
+                    "opened_at": "2026-12-28T04:41:00Z",
+                }
+            ])
+        return _FakeCursor([])
+
+
+class _FakeConnCtx:
+    def __init__(self, conn: _FakeConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _FakeConn:
+        return self._conn
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+class _FakePool:
+    def __init__(self, conn: _FakeConn) -> None:
+        self._conn = conn
+
+    def connection(self) -> _FakeConnCtx:
+        return _FakeConnCtx(self._conn)
+
+
+class _FakeFalkor:
+    def __init__(self) -> None:
+        self.commands: list[tuple[object, ...]] = []
+        self.closed = False
+
+    def execute_command(self, *args: object) -> list[object]:
+        self.commands.append(args)
+        if args and args[0] == "GRAPH.RO_QUERY":
+            return [[], [["orion-hub", "PUB", "orion:chat"]]]
+        return []
+
+    def info(self, section: str = "memory") -> dict[str, int]:
+        return {"used_memory_rss": 1_000_000}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_projector_skips_cleanly_when_advisory_lock_busy() -> None:
+    conn = _FakeConn(locked=False)
+    settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="")
+    loop = EmergenceProjectorLoop(
+        settings=settings,
+        pool=_FakePool(conn),
+        now=lambda: datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc),
+    )
+    res = await loop.tick_once()
+    assert res["status"] == "skipped"
+    assert res["reason"] == "lock_busy"
+    assert loop.health() == res
+    assert conn.unlocked is False
+
+
+@pytest.mark.asyncio
+async def test_projector_uses_real_settings_falkordb_uri_atomic_tx_and_truncates_long_refs() -> None:
+    conn = _FakeConn(locked=True, long_url=True, tuple_rows=True)
+    falkor = _FakeFalkor()
+    seen_uris: list[str] = []
+
+    def _factory(uri: str) -> _FakeFalkor:
+        seen_uris.append(uri)
+        return falkor
+
+    settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
+    loop = EmergenceProjectorLoop(
+        settings=settings,
+        pool=_FakePool(conn),
+        falkor_client_factory=_factory,
+        now=lambda: datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc),
+    )
+    res = await loop.tick_once()
+    assert seen_uris == ["redis://localhost:6380"]
+    assert res["status"] == "ok"
+    assert res["falkor_synced"] is True
+    assert res["sightings_upserted"] >= 1
+    assert falkor.closed is True
+    assert conn.unlocked is True
+    # 2 transactions: 1 read-only timeout-bounded load tx, 1 atomic write tx.
+    assert conn.tx_started == 2
+    assert conn.tx_committed == 2
+    assert any("SET LOCAL statement_timeout" in sql and depth == 1 for sql, _, depth in conn.executed)
+    assert any("INSERT INTO public.emergence_projector_run" in sql and depth == 1 for sql, _, depth in conn.executed)
+    assert any("INSERT INTO public.emergence_sighting" in sql and depth == 1 for sql, _, depth in conn.executed)
+    # Blind filter present in SQL for grammar_acts and act_links.
+    assert any("curiosity_replica_plan:" in sql for sql, _, _ in conn.executed)
+
+
+@pytest.mark.asyncio
+async def test_projector_rolls_back_atomic_tx_and_closes_falkor_and_unlocks_on_error() -> None:
+    conn = _FakeConn(locked=True, fail_on_sighting=True)
+    falkor = _FakeFalkor()
+    settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
+    loop = EmergenceProjectorLoop(
+        settings=settings,
+        pool=_FakePool(conn),
+        falkor_client_factory=lambda uri: falkor,
+        now=lambda: datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc),
+    )
+    with pytest.raises(RuntimeError, match="boom_sighting"):
+        await loop.tick_once()
+    assert conn.tx_rolled_back == 1
+    assert falkor.closed is True
+    assert conn.unlocked is True

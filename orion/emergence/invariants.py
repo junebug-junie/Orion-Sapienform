@@ -44,18 +44,20 @@ ARTIFACT_KINDS = frozenset({
     "orion_want",
 })
 
-# Canonical FalkorDB Cypher queries mirroring the Python evaluators for Swing 1+.
+# Canonical FalkorDB-compatible OpenCypher queries (no APOC, no Neo4j-5 EXISTS{} subqueries).
 FALKOR_CYPHER_INVARIANTS: dict[str, str] = {
     "topology_divergence": (
         "MATCH (a:EmergenceNode)-[r {layer: 'observed'}]->(b:EmergenceNode) "
         "WHERE a.surface <> b.surface AND a.surface <> 'unknown' AND b.surface <> 'unknown' "
-        "AND NOT EXISTS { MATCH (a)-[*1..3 {layer: 'designed'}]->(b) } "
+        "OPTIONAL MATCH d=(a)-[*1..3 {layer: 'designed'}]->(b) "
+        "WITH a, r, b, d WHERE d IS NULL "
         "RETURN a.ref, type(r), b.ref, a.surface, b.surface, r.ts LIMIT 100"
     ),
     "unprompted_drilldown": (
         "MATCH (e:EmergenceNode)-[r:INSPECTED_PRIMARY {layer: 'observed'}]->(rec:EmergenceNode) "
-        "WHERE NOT EXISTS { MATCH (e)-[:ENVELOPE_ALLOWED {layer: 'designed'}]->(rec) } "
+        "OPTIONAL MATCH (e)-[al:ENVELOPE_ALLOWED {layer: 'designed'}]->(rec) "
         "OPTIONAL MATCH (e)-[v:VERIFIED_AGAINST_SOURCE {layer: 'observed'}]->(rec) "
+        "WITH e, r, rec, al, v WHERE al IS NULL "
         "RETURN e.ref, rec.ref, v IS NOT NULL AS verified, r.ts LIMIT 100"
     ),
     "diachronic_reach": (
@@ -66,9 +68,10 @@ FALKOR_CYPHER_INVARIANTS: dict[str, str] = {
     ),
     "self_modeling_cycle": (
         "MATCH p=(a:EmergenceNode)-[*2..6 {layer: 'observed'}]->(a) "
-        "WITH a, p, [n IN nodes(p) | n.surface] AS surfs "
-        "WHERE size(apoc.coll.toSet(surfs)) >= 2 "
-        "RETURN a.ref, [n IN nodes(p) | n.ref], surfs LIMIT 50"
+        "UNWIND nodes(p) AS n "
+        "WITH a, p, count(DISTINCT n.surface) AS n_surfs "
+        "WHERE n_surfs >= 2 "
+        "RETURN a.ref, [x IN nodes(p) | x.ref], n_surfs LIMIT 50"
     ),
     "counter_envelope_motif": (
         "MATCH (e:EmergenceNode)-[env:TRIGGERED_BY|ENVELOPE_ALLOWED|COMMISSIONED_BY {layer: 'designed'}]->(in_n) "
@@ -130,7 +133,11 @@ def find_topology_divergences(graph: EmergenceGraph) -> list[EmergenceSighting]:
                     scaffolding_account="causal_geometry designed_topology has no edge for this pair",
                     surplus_summary=f"observed_only causal lead {e.src} -> {e.dst} (strength={e.meta.get('observed_strength')})",
                     epistemic_verified=True,
-                    metrics={"observed_strength": e.meta.get("observed_strength"), "kind": "causal_geometry"},
+                    metrics={
+                        "observed_strength": e.meta.get("observed_strength"),
+                        "kind": "causal_geometry",
+                        "domain_kind": "physical",
+                    },
                 )
             )
             continue
@@ -152,7 +159,7 @@ def find_topology_divergences(graph: EmergenceGraph) -> list[EmergenceSighting]:
                 scaffolding_account=_scaffolding_for(graph, e.src),
                 surplus_summary=f"unwired cross-surface link ({a.surface} -[{e.rel}]-> {b.surface}): {e.src} -> {e.dst}",
                 epistemic_verified=None,
-                metrics={"rel": e.rel, "src_surface": a.surface, "dst_surface": b.surface},
+                metrics={"rel": e.rel, "src_surface": a.surface, "dst_surface": b.surface, "domain_kind": "cognitive"},
             )
         )
     return sightings

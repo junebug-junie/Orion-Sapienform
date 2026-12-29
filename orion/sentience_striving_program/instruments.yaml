@@ -767,3 +767,47 @@ instruments:
         note: >-
           Recorded as what should be true, not as what was seen: on 2026-12-24 there was no table and no row. It reads ERROR until the
           table is live, DRIFTED until the first row, and DRIFTED again whenever a week leaves none. Nobody has to re-date it.
+
+  - id: emergence_graph_backbone
+    title: "Designed-vs-observed emergence graph backbone across Orion's surfaces"
+    theory: "Designed-vs-observed topology divergence, epistemic primary-source agency, diachronic persistence, and multi-surface self-modeling cycles"
+    program_ref: "docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md"
+    module: orion/emergence/invariants.py
+    entrypoint: evaluate_all_invariants
+    outcome: O3
+    storage:
+      kind: append_only
+      table: emergence_sighting
+      ts_column: first_seen_at
+    unlock: >-
+      Periodic projector (services/orion-durable-runs/app/emergence_projector_loop.py) overlays designed scaffolding
+      (orion_bus_synapse, causal_geometry designed topology, turn stance/offer envelopes, parent_act triggers) against
+      observed cross-surface behavior (grammar_acts, act_links, experience_edge, cockpit_turn_sighting, wants, pursuits,
+      curiosity outcomes, self_concept_history, scratch wiki) into FalkorDB orion_emergence and closed Postgres tables
+      (emergence_projector_run, emergence_sighting). Measures six structural invariants rather than a scalar sentience
+      score; stays closed to orion_readonly until Swing 2 adds scoped unlocks via Orion's Asking in Hub -> Pursuit.
+    last_reviewed: 2026-12-28
+    claims:
+      - id: swing0_live_replay_rest_state
+        question: >-
+          Does the 30-day read-only replay produce a clean zero rest state (>= 90% routine episodes with zero sightings)
+          while surfacing real multi-surface cycles and distinguishing verified from unverified drill-downs?
+        kind: manual
+        recorded: >-
+          PASS (2026-12-28 calibrated 30d replay in 3.51s: 15,878 nodes, 15,549 edges, 94.7% routine zero-rest
+          [7,495/7,917 episodes]; unprompted_drilldown=48 separating 77b632d8 unverified from 286ffd7b verified;
+          self_modeling_cycle=9; diachronic_reach=116; counter_envelope_motif=184)
+        recorded_at: 2026-12-28
+        note: >-
+          Re-run `python -P -m orion.emergence.replay --days 30` whenever projector surface mappings change.
+      - id: emergence_projector_has_recent_run
+        question: >-
+          Has the periodic projector stored at least one ok run in the last 24 hours? Needs
+          manual_migration_emergence_v1.sql applied and orion-durable-runs deployed.
+        sql: >-
+          SELECT EXISTS (SELECT 1 FROM emergence_projector_run WHERE status = 'ok' AND stored_at > now() - interval '24 hours')
+        recorded: true
+        recorded_at: 2026-12-28
+        note: >-
+          Recorded as what should be true after deploy: before migration and deploy this reads ERROR/DRIFTED, matching
+          integration_over_organs above.

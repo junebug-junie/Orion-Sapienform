@@ -112,6 +112,7 @@ class EmergenceGraph:
         self._out: dict[str, list[GraphEdge]] = defaultdict(list)
         self._in: dict[str, list[GraphEdge]] = defaultdict(list)
         self._designed_surface_adj: dict[str, set[str]] = defaultdict(set)
+        self.excluded_refs: set[str] = set()
 
     def add_node(self, node: GraphNode) -> None:
         existing = self.nodes.get(node.ref)
@@ -133,6 +134,18 @@ class EmergenceGraph:
             source_id=existing.source_id or node.source_id,
             meta=merged_meta,
         )
+        # If an edge arrived before this node (e.g., child before parent), backfill designed surface wires now.
+        if existing.surface in ("", "unknown") and merged_surface not in ("", "unknown"):
+            for e in self._out.get(node.ref, ()):
+                if e.layer == "designed":
+                    s_dst = self.nodes[e.dst].surface
+                    if s_dst not in ("", "unknown"):
+                        self._designed_surface_adj[merged_surface].add(s_dst)
+            for e in self._in.get(node.ref, ()):
+                if e.layer == "designed":
+                    s_src = self.nodes[e.src].surface
+                    if s_src not in ("", "unknown"):
+                        self._designed_surface_adj[s_src].add(merged_surface)
 
     def ensure_node(self, ref: str, *, kind: str = "unknown", surface: str = "unknown", ts: Optional[str] = None) -> None:
         if ref not in self.nodes:
@@ -213,7 +226,9 @@ class EmergenceGraph:
             ))
         edge_stmts: list[tuple[str, dict[str, Any]]] = []
         for e in self.edges:
-            rel_safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in e.rel.upper())
+            rel_safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in e.rel.upper()) or "RELATED"
+            if not rel_safe[0].isalpha():
+                rel_safe = "R_" + rel_safe
             edge_stmts.append((
                 f"MATCH (a:EmergenceNode {{ref: $src}}), (b:EmergenceNode {{ref: $dst}}) "
                 f"MERGE (a)-[r:{rel_safe} {{layer: $layer, source_id: $source_id}}]->(b) "

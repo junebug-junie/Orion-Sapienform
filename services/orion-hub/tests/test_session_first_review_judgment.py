@@ -288,7 +288,10 @@ def test_the_bounce_carries_the_questions_at_the_end_and_names_a_cut():
 def test_the_bounce_says_what_can_and_cannot_stop_the_rewrite():
     """Orion, PR #6046 r2 Q3."""
     note = core.unposted_review_note([_gated(1)])
-    assert f"a comment holds {core.PR_COMMENT_MAX_CHARS} characters" in note and "This rewrite is free once" in note
+    assert f"a comment holds {core.PR_COMMENT_MAX_CHARS} characters" in note and "The stopped draft cost you nothing" in note
+    # And so it is counted: the draft costs neither, the rewrite costs both, posted or stopped.
+    for turns, spent in (([_gated(1)], 0), ([_gated(1), _posted(1)], 1), ([_gated(1), _gated(1)], 1)):
+        assert (core.reviews_recorded(turns), core.question_rounds_used(turns)) == (spent, spent)
     # True: a long rewrite is cut, not refused.
     comment = core.pr_comment_body(thread_id="t", questions="1. " + "x" * (core.PR_COMMENT_MAX_CHARS * 2) + "?")
     assert f"{core.PR_COMMENT_MAX_CHARS} of" in comment
@@ -341,6 +344,40 @@ def test_a_tight_prompt_cuts_the_carried_draft_instead_of_leaving_the_thread_out
     tight = core.select_for_prompt([(thread, new, [])], budget_chars=14000)
     assert tight.thread_ids == ["t1"] and "Hub cut the middle of this note here" in tight.sections[0][1]
     assert note[:120] in tight.sections[0][1] and "8. Is the last question here?" in tight.sections[0][1]
+
+
+@pytest.mark.parametrize("earlier_n", [0, 6])
+def test_the_smallest_prompt_still_takes_a_thread_that_carries_a_draft(earlier_n):
+    """Code review of PR #6046: the note was cut to one fixed size, and at the floor the thread stayed out for a day."""
+    note = core.unposted_review_note([_gated(1, body=WITHHELD + "x" * 11000 + "\n8. Is the last question here?")])
+    thread = {"thread_id": "t1", "title": "t", "pr_number": 9, "pr_state": "open", "review_number": 1,
+              "first_review": True, "privacy_stop_note": note}
+    new = [{"speaker": "session", "body": "a" * 3000, "meta": {}, "turn_id": "a"}]
+    earlier = [{"speaker": "session", "body": "b" * 3000, "meta": {}, "turn_id": f"b{i}"} for i in range(earlier_n)]
+    got = core.select_for_prompt([(thread, new, earlier)], budget_chars=srl.MIN_PROMPT_CHARS)
+    assert got.thread_ids == ["t1"]
+    assert note[:120] in got.sections[0][1] and "8. Is the last question here?" in got.sections[0][1]
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_bounce_line_says_when_a_tight_budget_cut_the_draft(mode, monkeypatch, caplog):
+    """Orion, PR #6046 r2 Q2."""
+    caplog.set_level("INFO", logger=srl.logger.name)
+
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.commenter.fail, w.commenter.receipt = True, {"not_posted": "mesh_edge_leak:1"}
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{JUDGED_QUESTIONS}\n2. {'x' * 11000}?"]
+        await w.loop.tick()
+        await w.loop.intake(session_id="sess-A", title="reply", body="Answered.", thread_id=tid)
+        w.loop.budget_chars = 14000
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert "Hub cut the middle of this note here" in w.durable.submits[-1]["prompt"]
+        assert "cut=True budget=14000 threads_budget=14000" in caplog.text
+
+    run(mode, monkeypatch, scenario)
 
 
 def test_a_rewrite_stopped_for_another_cause_is_the_one_the_note_names():
@@ -717,7 +754,7 @@ def test_a_privacy_stop_returns_the_round_and_the_next_comment_names_the_gap(mod
         assert "Review 1/3 was not posted here (mesh_edge_leak:1)" in comment
         assert f"session_thread_review_withheld thread={tid} pr=43 review=1 why=mesh_edge_leak:1 refunded=True" in caplog.text
         assert f"thread={tid} pr=43 review=1 note_chars=" in caplog.text and "session_thread_review_bounced" in caplog.text
-        assert f"cut=False budget={w.loop.budget_chars} threads_budget=" in caplog.text
+        assert f"cut=False budget={w.loop.budget_chars} threads_budget={w.loop.budget_chars}" in caplog.text
         assert JUDGED_QUESTIONS.split("\n")[1] not in caplog.text   # a line in the log, never the words
 
     run(mode, monkeypatch, scenario)

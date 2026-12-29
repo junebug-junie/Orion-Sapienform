@@ -86,6 +86,9 @@ STRUCK_THREAD_RETRY_SEC = 900
 EARLIER_TURN_MAX_CHARS = 3000
 EARLIER_TURNS_SHOWN = 6
 PR_COMMENT_MAX_CHARS = 12000
+# What a note with Orion's own draft is cut to when the prompt has no room for all of it: the largest that fits. The last
+# one fits the smallest prompt Hub builds (session_roundup_loop.MIN_PROMPT_CHARS), so a draft never keeps a thread out.
+NOTE_CAPS_IN_TIGHT_PROMPT = (6000, 3000, 1000)
 PR_COMMENT_HEADING = "Orion's review questions (session-thread round-up)"
 PR_NO_QUESTIONS_HEADING = "Orion has no new questions (session-thread round-up)"
 NO_QUESTIONS = "NO QUESTIONS"
@@ -901,10 +904,13 @@ def _cut_to_fit(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]], ear
                 return section
     # Orion's own earlier draft (``carried_draft``) is the only long text left: cut it too, and say so.
     if whole_drafts:
-        short = {k: cap_middle(thread[k], EARLIER_TURN_MAX_CHARS, what="note")
-                 for k in ("judgment_retry_note", "privacy_stop_note", "salvage_note") if thread.get(k)}
-        if short:
-            return _cut_to_fit({**thread, **short}, new_turns, earlier, room, nonce, whole_drafts=False)
+        notes = [k for k in ("judgment_retry_note", "privacy_stop_note", "salvage_note") if thread.get(k)]
+        for cap in NOTE_CAPS_IN_TIGHT_PROMPT if notes else ():
+            short = {k: cap_middle(thread[k], cap, what="note") for k in notes}
+            for older in (earlier, ()):
+                section = _cut_to_fit({**thread, **short}, new_turns, older, room, nonce, whole_drafts=False)
+                if section is not None:
+                    return section
     return None
 
 
@@ -1543,8 +1549,8 @@ def unposted_review_note(turns: Sequence[Dict[str, Any]]) -> str:
         body = carried_draft(last)
         if body:
             note += ("\nLength never stops a review: a comment holds "
-                     f"{PR_COMMENT_MAX_CHARS} characters, and Hub cuts the end of a longer one. This rewrite is free once: "
-                     "if the check stops it too, it counts as one of your reviews."
+                     f"{PR_COMMENT_MAX_CHARS} characters, and Hub cuts the end of a longer one. The stopped draft cost you nothing. "
+                     "The rewrite counts as your review, whether it is posted or stopped."
                      "\nHere is what you wrote then, which the check stopped. Read it and say the same thing "
                      "in words that do not carry the private text:\n" + body)
     return note

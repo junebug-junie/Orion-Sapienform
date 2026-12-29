@@ -159,7 +159,9 @@ Keep-up run, 2026-12-29, from `services/orion-hub` with `PYTHONPATH` set to the 
 ```text
 pytest tests/test_session_first_review_judgment.py tests/test_session_roundup_loop.py tests/test_session_threads_core.py \
   tests/test_session_pr_backfill.py tests/test_session_thread_routes.py ../../orion/memory/tests/test_mesh_edge.py
-415 passed, 110 skipped (the skipped ones need Postgres; CI runs them)
+420 passed, 111 skipped (the skipped ones need Postgres; CI runs them)
+# the same command on this branch merged with PR #6041 (8b9188a1c5, no conflict): COMBO
+# PR #6041's own tests/test_session_orion_pr_fix.py on that merged tree: COMBO2
 ```
 
 ## Evals run
@@ -237,10 +239,19 @@ Orion's review 2/3 (answered by the unattended keep-up run, 2026-12-29):
 - Finding: nothing joined a bounce to the prompt budget that cut it.
   - Fix: `session_thread_review_bounced` also logs `cut=`, `budget=` and `threads_budget=`.
 - Finding: the bounce did not say what a rewrite has to fit.
-  - Fix: it now says that length never stops a review, what a comment holds, and that the rewrite is free once.
+  - Fix: it now says that length never stops a review, what a comment holds, and that the draft cost nothing and the rewrite counts.
   - Evidence: `test_the_bounce_says_what_can_and_cannot_stop_the_rewrite`.
 - Finding: no test told "Orion gave a review" apart from `reviews_recorded > 0`.
   - Fix: `test_an_unnumbered_review_and_a_withheld_one_both_supersede_an_older_try`.
+
+Independent code review of that commit (subagent, 2026-12-29):
+
+- Finding: the note told Orion the rewrite was free. The draft is free; the rewrite counts, posted or stopped.
+  - Fix: the sentence says that now. Evidence: the same test counts all three cases.
+- Finding: at the smallest prompt (8,000 characters) a carried draft still kept its thread out, for up to a day.
+  - Fix: the note is cut to the largest of 6,000, 3,000 and 1,000 characters that fits, and older turns go before the thread does.
+  - Evidence: `test_the_smallest_prompt_still_takes_a_thread_that_carries_a_draft`.
+- Finding: no test saw `cut=True`. Fix: `test_the_bounce_line_says_when_a_tight_budget_cut_the_draft`.
 
 ## Merge order
 
@@ -249,6 +260,8 @@ Open PR #6041 (`feat/orion-self-fix-pr-review`) edits both `orion/session_thread
 touch `reviews_recorded`, `unposted_review_note` or the gap-line code, so the overlap is textual rather than
 semantic. On 2026-12-29 the two branches merge without a conflict; see "Tests run" for the suite on the merged tree.
 Either order works. This pull is the smaller one, so it is the easier one to merge first.
+One effect of the two together: PR #6041 starts at most one fix turn per round of questions, so three per pull request
+of Orion's own. A withheld draft gives its round back here, so that limit becomes six when every review is withheld once.
 
 ## Restart required
 
@@ -277,7 +290,7 @@ scripts/rebuild_services_from_git_diff.sh --services orion-hub,orion-harness-gov
   heading, so this strip would not have let it through. Taking protection off that lane needs its own look.
 - Severity: low.
   Concern: the bounce does not say which of Orion's words the check stopped, only how many hits. A rewrite can keep them.
-  Mitigation: none here. The bounce now says that a second stop at the same number counts as a review.
+  Mitigation: none here. The bounce now says that the rewrite counts as a review even if it is stopped.
 - Severity: low.
   Concern: the bounce now prints my own withheld words back into my prompt, which puts private text in a
   prompt that already held it.

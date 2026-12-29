@@ -2768,6 +2768,22 @@ turns (`services/orion-mind/app/prime_loop.py`).
   `cockpit_turn_sighting` shows a block the motor did not get until the governor is rebuilt.
 - **Finalize judge:** the governor passes the block to the judge ahead of the Situation notes, so a
   correct "I'm holding X [prime_concern:..]" is grounded for the judge too.
+
+### Conversation threads in every turn of Juniper's
+
+With each of Juniper's own turns, typed or spoken, Orion sees a short block of the subjects that are still open between them: what
+is owed and by whom, and what is in doubt. A guest, a relayed room, the car, a consult and Orion's own turns get none.
+
+- **How:** `orion/hub/chat_threads.py` reads the thread tables and the saved chat, `orion/memory/threads/block.py` renders at most 6
+  threads and 1,200 characters. No model writes it. What does not fit is counted on the last line.
+- **Broken does not look quiet:** the first line always says how far the messages were read. A read that fails, or takes over one
+  second, gives a block that says the threads could not be read. The log line is `chat_threads_unread`.
+- **Receipt:** the governor looks for the block in the finished prompt and stores the thread ids, a hash and the health word in
+  `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). orion-durable-runs watches those.
+- **The last check** reads the block as notes of its own that can back a sentence and never count against one.
+- **Kill switch:** `CHAT_THREADS_BLOCK_ENABLED=false`, here and on orion-durable-runs.
+- **Deploy order:** orion-cortex-exec (the prompts of the last check) and the governor first, then Hub. An older governor drops the
+  block without an error.
 - **Eval:** `python orion/prime/evals/run_prime_block_eval.py [--live [--durable-runs URL]]`.
 - **Tending lines (personality rev 4, 2026-11-13):** at most 2 lines `- tending: <label>
   [disposition:<id>]` from `<HUB_CURIOSITY_DURABLE_RUNS_URL>/personality/frame` (orion/prime/tending.py):

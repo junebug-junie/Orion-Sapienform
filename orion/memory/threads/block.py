@@ -1,0 +1,183 @@
+"""The short block of open threads that Orion sees with each of Juniper's turns. Pure: rows in, text out.
+
+It says three things: how well the keeping works, what is owed, and what is in doubt. The first line always says how it works,
+because a keeper that died must not look like a quiet day. The reads and the clock are in ``orion/hub/chat_threads.py``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
+
+from orion.memory.threads.fold import Owed, ThreadState
+from orion.memory.threads.keeper import by_need
+from orion.memory.threads.source import TZ, is_juniper_chat, local_day
+
+BLOCK_THREADS = 6
+BLOCK_CHARS = 1200
+LINE_CHARS = 330           # so that at least three threads fit, whatever their titles and quotes
+TITLE_CHARS = 70
+QUOTE_CHARS = 90
+READ_BACK = timedelta(hours=72)            # as far as the keeper's catch-up goes
+REAL_TRIES = 3                             # after these a turn stays failed, and the first line counts it
+STILL_WAITING = timedelta(minutes=30)      # a call the pool refused this recently is waiting for a cool machine, not lost
+BLOCK_HEAD = "THREADS WITH JUNIPER"
+
+Health = Literal["ok", "quiet", "behind", "waiting", "unread"]
+
+
+@dataclass(frozen=True)
+class Kept:
+    """How far the keeper has come, counted from the saved chat and not from the keeper's own rows. So a keeper that was
+    never woken reads as behind."""
+
+    last_kept: Optional[datetime] = None       # when the newest message that was read was said
+    not_read: int = 0
+    waiting: int = 0                           # of those, refused by the GPU pool a moment ago
+    failed_today: int = 0
+
+
+@dataclass(frozen=True)
+class ThreadsBlock:
+    text: str
+    thread_ids: tuple[str, ...]
+    health: Health
+
+
+def kept_from_rows(rows: Iterable[Mapping[str, Any]], now: datetime) -> Kept:
+    """One row for each saved message of the last 72 hours, with its newest keep row or none (``HEALTH_SQL``)."""
+    last, not_read, waiting, failed = None, 0, 0, 0
+    for r in rows:
+        if not (r.get("durable_only") or is_juniper_chat(r)) or not (r["has_prompt"] or r["has_reply"]):
+            continue
+        outcome, said_at = r["outcome"], r["said_at"]
+        done = outcome in ("kept", "nothing")
+        lost = outcome == "failed" and (r["attempts"] or 0) >= REAL_TRIES
+        if done:
+            last = max(last, said_at) if last else said_at
+        elif lost:
+            failed += local_day(said_at) == local_day(now)
+        else:
+            not_read += 1
+            waiting += outcome == "waiting" and r["asked_at"] is not None and now - r["asked_at"] <= STILL_WAITING
+    return Kept(last, not_read, waiting, failed)
+
+
+def _at(at: datetime, now: datetime) -> str:
+    local = at.astimezone(TZ)
+    if local.date() == now.astimezone(TZ).date():
+        return local.strftime("%H:%M")
+    return local.strftime("%d %b" if now - at > timedelta(days=6) else "%a %H:%M")
+
+
+def _cut(text: Optional[str], limit: int) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _some(n: int, one: str, many: Optional[str] = None) -> str:
+    return f"{n} {one if n == 1 else many or one + 's'}"
+
+
+def _first_line(kept: Kept, open_threads: int, now: datetime) -> tuple[str, Health]:
+    last = f"last kept {_at(kept.last_kept, now)}" if kept.last_kept else "none kept yet"
+    if kept.not_read:
+        said, health = f"{_some(kept.not_read, 'message')} not read yet, {last}", "behind"
+        if kept.waiting:
+            said, health = f"{said}, waiting for a cool machine", "waiting"
+    else:
+        upto = f"kept up to {_at(kept.last_kept, now)}" if kept.last_kept else "nothing new to read in the last 3 days"
+        said, health = (f"{upto}, nothing waiting", "ok") if open_threads else (f"no open threads, {upto}", "quiet")
+    if kept.failed_today:
+        said += f"; {_some(kept.failed_today, 'message')} could not be read today"
+    return f"{BLOCK_HEAD} ({said})", health
+
+
+def _owed(o: Owed, now: datetime) -> str:
+    if o.kind == "stands":
+        return "You kept your memory of it after a doubt. You have not told Juniper that yet."
+    if o.about_a_telling:
+        return "You have not said yet what is different in its last telling."
+    who = {"juniper": "Juniper owes you", "orion": "You owe Juniper"}.get(o.by, "Somebody else owes")
+    what = "an answer" if o.kind == "asks" else "a yes or no"
+    again = f", asked again {_some(o.asked_again, 'time')}" if o.asked_again else ""
+    return f'{who} {what} since {_at(o.since, now)}{again}: "{_cut(o.quote, QUOTE_CHARS)}"'
+
+
+def _doubt(state: ThreadState, now: datetime) -> str:
+    open_ones = {d for d, _ in state.doubts}
+    last = next((m for m in reversed(state.moves) if m.move_id in open_ones), None)
+    if last is None:
+        return "IN DOUBT."
+    who = {"juniper": "Juniper said", "orion": "you said"}.get(last.side or "", "")
+    if last.made_by == "night" or not who:
+        return "IN DOUBT: your look back at night found a part that may not belong here."
+    return f'IN DOUBT: {who} "{_cut(last.quote, QUOTE_CHARS)}"'
+
+
+def _line(state: ThreadState, owed: Sequence[Owed], now: datetime) -> str:
+    parts = [f"- {_cut(state.title, TITLE_CHARS)} [{str(state.thread_id)[:8]}]."]
+    if state.in_doubt:
+        parts.append(_doubt(state, now))
+    # What Orion owes comes first, then the oldest. A line that would run long says how many more there are.
+    ordered = sorted(owed, key=lambda o: (o.by != "orion", o.since))
+    tail = f"Open since {_at(state.opened_at, now)}, last touched {_at(state.last_touched, now)}."
+    counts = [f"came back {_some(state.came_back, 'time')}" if state.came_back else "", f"doubted {_some(state.doubted, 'time')}" if state.doubted else "",
+              f"you stood by it {_some(state.stood, 'time')}" if state.stood else ""]
+    if any(counts):
+        said = ", ".join(c for c in counts if c)
+        tail += f" {said[0].upper()}{said[1:]}."
+    left = len(ordered)
+    for o in ordered:
+        said = _owed(o, now)
+        if len(" ".join([*parts, said, tail])) > LINE_CHARS - 20:
+            break
+        parts.append(said)
+        left -= 1
+    if left:
+        parts.append(f"{left} more owed.")
+    return " ".join([*parts, tail])
+
+
+def unread_block() -> ThreadsBlock:
+    return ThreadsBlock(f"{BLOCK_HEAD}: threads could not be read. You cannot see what is open or owed right now. That is not the same as nothing open.",
+                        (), "unread")
+
+
+def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime) -> ThreadsBlock:
+    """At most 6 threads and 1,200 characters: a doubt first, then what Orion owes, then what is owed to them, then the newest.
+    What does not fit is counted on the last line."""
+    states = list(states)
+    # One question about a telling at a time, the newest. It may sit on a thread that rests.
+    asked = sorted(((o.since, str(s.thread_id)) for s in states for o in s.owed if o.about_a_telling and s.standing != "not_kept"), reverse=True)
+    newest = asked[0][1] if asked else None
+
+    def owed(s: ThreadState) -> list[Owed]:
+        return [o for o in s.owed if not o.about_a_telling or str(s.thread_id) == newest]
+
+    live = [s for s in states if s.standing != "not_kept"]
+    shown_first = by_need(s for s in live if s.standing == "open" or s.in_doubt or str(s.thread_id) == newest)
+    first, health = _first_line(kept, sum(s.standing == "open" for s in live), now)
+    listed = {s.thread_id for s in shown_first}
+    resting = [s for s in live if s.standing == "resting" and s.thread_id not in listed]
+
+    def last_line(left: int) -> list[str]:
+        said = [f"{left} more open" if left else "",
+                f"{len(resting)} resting" + (f" ({n} with something you owe)" if (n := sum(any(o.by == "orion" for o in s.owed) for s in resting)) else "")
+                if resting else "", f"{_some(len(asked) - 1, 'more telling')} you have not described" if len(asked) > 1 else ""]
+        said = [x for x in said if x]
+        return [f"Not shown: {', '.join(said)}. See them with: recollect list"] if said else []
+
+    lines: list[str] = []
+    ids: list[str] = []
+    for n, state in enumerate(shown_first):
+        line = _line(state, owed(state), now)
+        if n >= BLOCK_THREADS or len("\n".join([first, *lines, line, *last_line(len(shown_first) - n - 1)])) > BLOCK_CHARS:
+            break
+        lines.append(line)
+        ids.append(str(state.thread_id))
+    return ThreadsBlock("\n".join([first, *lines, *last_line(len(shown_first) - len(ids))]), tuple(ids), health)
+
+
+__all__ = ["BLOCK_CHARS", "BLOCK_HEAD", "BLOCK_THREADS", "Kept", "READ_BACK", "ThreadsBlock", "kept_from_rows", "render_block", "unread_block"]

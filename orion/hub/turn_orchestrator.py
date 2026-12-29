@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.hub.association import build_hub_association_bundle
 from orion.hub.chat_route import CHAT_ROUTE_UNIFIED_TURN_HARNESS
+from orion.hub.chat_threads import threads_for_turn
 from orion.hub.chat_turn_path import refused_for_no_gpu
 from orion.cockpit.builders import extract_mind_quality_fields
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
@@ -1858,6 +1859,9 @@ async def _execute_unified_turn_body(
 
     # The Prime read (two Redis GETs plus the tending GET, concurrent, each <= 1 s) runs alongside the situation build, not after it.
     prime_task = asyncio.create_task(_build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
+    # The open conversation threads, read beside it and never for longer than a second. None: not Juniper's own chat, or switched off.
+    threads_task = asyncio.create_task(threads_for_turn(
+        payload, settings=cfg, correlation_id=correlation_id, utterance_origin=utterance_origin, turn_origin=turn_origin, session_id=session_id))
     situation_bundle = await _build_situation_prompt_fragment(
         session_id=session_id,
         user_message=heard_message,
@@ -1887,6 +1891,7 @@ async def _execute_unified_turn_body(
         situation_prompt_fragment, bus, settings=cfg, correlation_id=correlation_id
     )
     prime_block = await prime_task
+    threads_block = await threads_task
     # Map builder statuses onto CockpitHopStatusV1 (no "empty" in the schema).
     situation_hop_status = str(situation_bundle.get("status") or "ok")
     if situation_hop_status == "empty":
@@ -2058,6 +2063,8 @@ async def _execute_unified_turn_body(
         situation_prompt_fragment=situation_prompt_fragment,
         prime_block=prime_block.text if prime_block is not None else None,
         **_prime_block_counts(prime_block),
+        **({"chat_threads_block": threads_block.text, "chat_thread_ids": list(threads_block.thread_ids), "chat_threads_health": threads_block.health}
+           if threads_block is not None else {}),
         draft_preview=bool(draft_preview),
         open_promises=list(promise_view.open_promises) if promise_view is not None else [],
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],
@@ -2087,6 +2094,7 @@ async def _execute_unified_turn_body(
             recent_turns=list(harness_req.recent_turns or []),
             situation_prompt_fragment=harness_req.situation_prompt_fragment,
             prime_block=harness_req.prime_block,
+            chat_threads_block=harness_req.chat_threads_block,
             first_reply=harness_req.first_reply,
         )
     except Exception:

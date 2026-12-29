@@ -477,7 +477,7 @@ class Settings(BaseSettings):
     # Understanding Step 1b (app/understanding_picture.py). On: Prime may read the picture, each new version is one event in Temporal
     # Self, and the events it cites go to experience_use. orion-mind has the same key and asks for the picture: both must be on.
     # While config/attention_win_test.json says a test is open, on does nothing here.
-    understanding_reaches_prime_enabled: bool = Field(False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    understanding_reaches_prime_enabled: bool = Field(True, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
     # The share of Prime's thoughts the picture is held back from, so what it does to Prime's picks can be measured.
     understanding_prime_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="UNDERSTANDING_PRIME_HOLDBACK_FRACTION")
     # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it

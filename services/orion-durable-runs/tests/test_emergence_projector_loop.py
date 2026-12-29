@@ -1,6 +1,8 @@
 """Unit tests for services/orion-durable-runs/app/emergence_projector_loop.py."""
 from __future__ import annotations
 
+import asyncio
+import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +24,9 @@ from app.settings import Settings  # noqa: E402
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
+
+
+_SIGHTING_ERROR = "boom_sighting"  # a name, so a traceback's source line does not show the text
 
 
 class _FakeCursor:
@@ -89,7 +94,7 @@ class _FakeConn:
             return _FakeCursor([{"unlocked": True}])
         if "INSERT INTO public.emergence_sighting" in sql:
             if self.fail_on_sighting:
-                raise RuntimeError("boom_sighting")
+                raise RuntimeError(_SIGHTING_ERROR)
             return _FakeCursor([])
         if "FROM public.grammar_acts a" in sql and not self.no_acts:
             return _FakeCursor([{"act_id": "a1", "parent_act_id": None, "actor": "hub.chat_reply", "verb": "make",
@@ -273,6 +278,41 @@ def test_every_read_has_a_row_limit_that_is_checked() -> None:
     assert run_problems(acts, [{}] * BUS_WIRING_LIMIT) == ["row limit reached: designed bus wiring"]
 
     assert set(_ROW_LIMITS) == set(_TIME_COLUMN)
+
+
+@pytest.mark.asyncio
+async def test_the_log_carries_no_closed_count(caplog: pytest.LogCaptureFixture) -> None:
+    # Orion can read this service's log with `docker logs`. It gets what GET /health gets.
+    caplog.set_level(logging.DEBUG)
+    settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
+    loop = EmergenceProjectorLoop(settings=settings, pool=_FakePool(_FakeConn()), falkor_client_factory=lambda uri: _FakeFalkor())
+    res = await loop.tick_once()
+    lines = [r.getMessage() for r in caplog.records if "emergence" in r.name]
+    assert lines == [f"emergence_projector_done {loop.health()}"]
+    closed = set(res) - set(loop.health())
+    assert {"nodes", "edges", "routine_zero_ratio", "sightings_upserted", "sightings_by_invariant"} <= closed
+    assert not [k for k in closed if k in lines[0]]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_tick_logs_where_it_failed_but_not_the_message(caplog: pytest.LogCaptureFixture) -> None:
+    # A Postgres error can quote the sighting row it refused.
+    settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
+    loop = EmergenceProjectorLoop(
+        settings=settings,
+        pool=_FakePool(_FakeConn(fail_on_sighting=True)),
+        falkor_client_factory=lambda uri: _FakeFalkor(),
+    )
+    stop = asyncio.Event()
+    task = asyncio.create_task(loop.run_forever(stop))
+    while loop.last is None:
+        await asyncio.sleep(0.01)
+    stop.set()
+    await asyncio.wait_for(task, timeout=5)
+    assert loop.health()["error"] == "RuntimeError"
+    assert "emergence_projector_tick_failed error=RuntimeError" in caplog.text
+    assert "in tick_once" in caplog.text
+    assert "boom_sighting" not in caplog.text
 
 
 @pytest.mark.asyncio

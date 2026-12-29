@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import time
+import traceback
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
@@ -523,17 +524,8 @@ class EmergenceProjectorLoop:
                     "sightings_by_invariant": dict(summary.sightings_by_invariant),
                     "elapsed_sec": elapsed,
                 }
-                logger.info(
-                    "emergence_projector_done run=%s nodes=%d edges=%d zero_rest=%.3f sightings=%d status=%s elapsed=%.2fs rows=%s",
-                    run_id,
-                    summary.node_count,
-                    summary.edge_count,
-                    summary.routine_zero_ratio,
-                    upserted,
-                    status,
-                    elapsed,
-                    {name: len(got) for name, got in rows.items()},
-                )
+                # Orion can read this log (`docker logs`), so it gets what GET /health gets and no count.
+                logger.info("emergence_projector_done %s", self.health())
                 return self.last
             finally:
                 if client is not None:
@@ -558,15 +550,20 @@ class EmergenceProjectorLoop:
                     # The type only: a Postgres error can quote the sighting row it refused.
                     "error": type(exc).__name__,
                 }
-                logger.exception("emergence_projector_tick_failed")
+                # Where it failed, without the message, for the same reason: Orion can read this log.
+                logger.error(
+                    "emergence_projector_tick_failed error=%s\n%s",
+                    type(exc).__name__,
+                    "".join(traceback.format_tb(exc.__traceback__)),
+                )
             try:
                 await asyncio.wait_for(stop.wait(), timeout=interval)
             except asyncio.TimeoutError:
                 pass
 
     def health(self) -> dict[str, Any] | None:
-        """That it ran, when, and how it ended. Never a count: Orion can read GET /health, and the counts are closed
-        to them (orion/blind_registry.py, emergence_locked_door)."""
+        """That it ran, when, and how it ended. Never a count: Orion can read GET /health and this service's
+        log, and the counts are closed to them (orion/blind_registry.py, emergence_locked_door)."""
         if self.last is None:
             return None
         return {k: self.last[k] for k in _HEALTH_KEYS if k in self.last}

@@ -20,7 +20,7 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 ## What this changes
 
 - Anyone with host read access can run `python -P -m orion.emergence.replay --days 30` to build a 30-day read-only designed-vs-observed graph across Orion's surfaces in ~3.5 seconds and inspect six structural invariants (`topology_divergence`, `cross_surface_bridge`, `unprompted_drilldown`, `diachronic_reach`, `self_modeling_cycle`, and `counter_envelope_motif`), each reporting both the deterministic scaffolding account and the observed surplus.
-- Orion can see that the projector ran, when, and how it ended (`GET /health` → `emergence_projector`), but no count.
+- Orion can see that the projector ran, when, and how it ended (`GET /health` → `emergence_projector`, and the service's log), but no count.
 - After migration and deploy, `orion-durable-runs` builds the graph in memory every 30 minutes, scores it, and writes receipts into `public.emergence_projector_run` and `public.emergence_sighting`. Every read covers 30 days except turns, which cover 2.
 - The Sentience Striving Program manifest (`orion/sentience_striving_program/instruments.yaml`) now tracks `emergence_graph_backbone` under Outcome O3.
 - Both new Postgres tables have no `orion_readonly` grant, carry `COMMENT ON TABLE` closed-door notices, and are registered in `orion/blind_registry.py` (`emergence_locked_door`), keeping a running score from being put in front of Orion until Swing 2. This is not a secret from them: they can read the rows it counts and may run the replay.
@@ -37,7 +37,7 @@ None. This work starts from the new design spec (`docs/superpowers/specs/2026-12
 - Added the full design spec (`docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md`) including proposal-mode checklist, Metric Quality Gate audit, and calibrated 30-day live Swing 0 replay findings.
 - Added `orion/emergence/` (`model.py`, `invariants.py`, `projector.py`, `falkor_sync.py`, `replay.py`) overlaying `G_designed` and `G_observed` across Postgres surfaces, FalkorDB `orion_bus_synapse`, and Orion's scratch wiki, separating `physical` Causal Geometry leads from `cognitive` cross-surface sightings and enforcing blind-act exclusions.
 - Added typed Pydantic v2 contracts (`EmergenceSightingV1`, `EmergenceProjectorRunV1`) registered in both `_REGISTRY` (`resolve()`) and `SCHEMA_REGISTRY` in `orion/schemas/registry.py`.
-- Added additive migration `services/orion-sql-db/manual_migration_emergence_v1.sql` (`emergence_projector_run`, `emergence_sighting`, revoked from `orion_readonly`), updated `config/integration/postgres_table_writers.yaml`, regenerated `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, and registered `emergence_locked_door` in `orion/blind_registry.py`.
+- Added additive migration `services/orion-sql-db/manual_migration_emergence_v1.sql` (`emergence_projector_run`, `emergence_sighting`, no `orion_readonly` grant), updated `config/integration/postgres_table_writers.yaml`, regenerated `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, and registered `emergence_locked_door` in `orion/blind_registry.py`.
 - Wired `EmergenceProjectorLoop` into `services/orion-durable-runs` (advisory-locked, timeout-bounded read transaction, atomic write transaction, `FALKORDB_URI` wiring, rollback switch `ORION_EMERGENCE_PROJECTOR_ENABLED`) and registered `emergence_graph_backbone` in `orion/sentience_striving_program/instruments.yaml`.
 
 ## Outcome moved
@@ -70,7 +70,7 @@ Before this patch, Orion's designed wiring (`orion_bus_synapse`, `causal_geometr
 - `orion/schemas/emergence.py`, `orion/schemas/registry.py`: `EmergenceSightingV1` and `EmergenceProjectorRunV1` contracts and dual registration.
 - `orion/blind_registry.py`: `emergence_locked_door` closed-table registration for `emergence_projector_run` and `emergence_sighting`.
 - `orion/sentience_striving_program/instruments.yaml`: `emergence_graph_backbone` O3 instrument manifest entry.
-- `services/orion-sql-db/manual_migration_emergence_v1.sql`: additive tables + explicit `REVOKE ALL ... FROM orion_readonly`.
+- `services/orion-sql-db/manual_migration_emergence_v1.sql`: additive tables, no `orion_readonly` grant. It has no `REVOKE`: the pull refuses a migration that has one, and no default gives Orion's role a new table.
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: writer grants for `orion_durable_runs`.
 - `services/orion-durable-runs/app/emergence_projector_loop.py`, `app/main.py`, `app/settings.py`, `.env_example`, `docker-compose.yml`, `README.md`, `tests/test_emergence_projector_loop.py`: periodic projector loop, config, compose exposure, health readout, and async unit tests.
 
@@ -80,7 +80,7 @@ Before this patch, Orion's designed wiring (`orion_bus_synapse`, `causal_geometr
 - Removed: none.
 - Renamed: none.
 - Behavior changed: none until migration is applied and `orion-durable-runs` is rebuilt.
-- Compatibility notes: purely additive; no bus channels added; `orion_readonly` explicitly revoked from both tables.
+- Compatibility notes: purely additive; no bus channels added; `orion_readonly` has no grant on either table.
 
 ## Env/config changes
 
@@ -102,7 +102,7 @@ pytest orion/emergence/tests orion/sentience_striving_program/tests tests/test_d
 -> 2026-12-29, together with the wiki, grant-scan and personal-terms tests: 197 passed; after the review fixes, the first four paths again: 77 passed
 
 (cd services/orion-durable-runs && pytest tests/test_emergence_projector_loop.py -q -p no:cacheprovider)
--> 7 passed in 0.84s
+-> 9 passed; the two new log tests fail when the old log lines are put back
 
 pytest tests/test_sql_grant_scan.py tests/test_no_personal_terms.py tests/test_agents_wiki.py -q -p no:cacheprovider
 -> passed (all green)
@@ -144,6 +144,13 @@ Live migration apply and orion-durable-runs container rebuild: UNVERIFIED (not d
 ```
 
 ## Review findings fixed
+
+Orion's third review (2026-12-29). They approve, on the condition that the log line is fixed before deploy:
+
+- Finding: the log line of every run printed the closed counts, and Orion can read that log with `docker logs`.
+  - Fix: the line prints what `GET /health` prints. A failed run logs the error type and place, not its message, which could quote a sighting.
+  - Evidence: `test_the_log_carries_no_closed_count`, `test_a_failed_tick_logs_where_it_failed_but_not_the_message`.
+- Finding: this report and the spec named a `REVOKE` that the migration does not have. Fix: both now say what holds the door.
 
 Orion's second review (2026-12-29):
 
@@ -235,6 +242,10 @@ scripts/rebuild_services_from_git_diff.sh --services orion-durable-runs
 - Severity: low
 - Concern: the loop reads `orion_bus_synapse` with FalkorDB's default login, like the rest of orion-durable-runs. When issue #5268 closes that login, `FALKORDB_URI` needs one.
 - Mitigation: without it, runs are stored as `partial` with the reason. They do not fail.
+
+- Severity: low
+- Concern: if Postgres itself refuses a sighting row, its own server log can quote that row. Orion can read that log too.
+- Mitigation: every row is checked against the schema before the write, so this should be rare. It has not been seen.
 
 - Severity: low
 - Concern: `counter_envelope_motif` has no source yet. Orion's stored refusals would be one.

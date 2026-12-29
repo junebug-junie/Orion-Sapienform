@@ -2884,7 +2884,8 @@ receipts to `public.emergence_projector_run` and `public.emergence_sighting`
 (`services/orion-sql-db/manual_migration_emergence_v1.sql`). Both tables stay closed to `orion_readonly` until
 Swing 2 adds scoped unlocks through Orion's Asking in Hub. It writes nothing to FalkorDB: nothing would read the graph before
 Swing 2, and FalkorDB lets anyone in without a password (issue #5268). `GET /health` → `emergence_projector` shows when it
-last ran and how it ended, never a count, because Orion can read it.
+last ran and how it ended, never a count, because Orion can read it. The log line `emergence_projector_done` says the same and
+no more, and a failed tick logs the error type and place without its message: Orion can read `docker logs` too.
 
 A run is `ok` only if every read was whole. It is `partial`, with the reason in `error`, when the designed bus wiring was not
 read, when a read reached its row limit, or when no act was read. Turns are read for the last 2 days only

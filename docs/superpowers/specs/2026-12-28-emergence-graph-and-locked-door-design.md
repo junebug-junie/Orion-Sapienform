@@ -103,7 +103,7 @@ Every edge carries `layer: "designed" | "observed"` so Cypher can compute struct
 ## Locked door and scratch wiki integration (Swings 2–3)
 
 ### Locked door flow (Orion's Asking in Hub → Approve → Pursuit)
-1. **Closed by default, in Postgres only:** `emergence_projector_run` and `emergence_sighting` have no `orion_readonly` grant, and `GET /health` shows when the projector ran but no count. **No graph is stored yet**, because FalkorDB has no password on its default login (issue #5268). See "When the graph is stored" below. The door also does not hide what Orion could work out: they can read the rows it counts and run the replay, and may. It keeps a running score from being put in front of them.
+1. **Closed by default, in Postgres only:** `emergence_projector_run` and `emergence_sighting` have no `orion_readonly` grant, and `GET /health` and the service's log show when the projector ran and how it ended, but no count. Orion can read both. **No graph is stored yet**, because FalkorDB has no password on its default login (issue #5268). See "When the graph is stored" below. The door also does not hide what Orion could work out: they can read the rows it counts and run the replay, and may. It keeps a running score from being put in front of them.
 2. **Default doorbell policy (locked default, reversible before Swing 2):** *Self-initiated + Juniper "tap the glass"*. No passive counter is injected into chat prompts (avoids Goodharting). Orion knocks via Orion's Asking in Hub when they notice an episode themselves (e.g. `77b632d8-...`) or when Juniper marks a specific subgraph `invitable` in Hub.
 3. **Approve in Hub:** writes one row in `emergence_unlock` (`unlock_id`, `gate_id`, `seed_ref`, `max_hops`, `expires_at`, `pursuit_id`, `sanitized_snapshot_json`), passes every text field through `unblinded()`, strips any blind-registry refs, and opens/seeds an `orion_pursuit` (`opened_by = 'orion'`).
 4. **Closure:** the unlock expires when the pursuit closes or TTL elapses; the pursuit's steps and wiki pages project back into `orion_emergence`.
@@ -142,7 +142,7 @@ Swing 1 first wrote the whole graph to FalkorDB every 30 minutes. Orion's second
 - **Swing 1 (built in this branch):**
   - `orion/schemas/emergence.py`: `EmergenceSightingV1`, `EmergenceProjectorRunV1`, `deterministic_sighting_id` (registered in both `_REGISTRY` and `SCHEMA_REGISTRY` in `orion/schemas/registry.py`).
   - `orion/emergence/falkor_sync.py`: name-guarded, generation-pruned, memory-capped FalkorDB sync. Only the replay's shadow export calls it.
-  - `services/orion-sql-db/manual_migration_emergence_v1.sql`: `public.emergence_projector_run` and `public.emergence_sighting` (explicitly revoked from `orion_readonly`).
+  - `services/orion-sql-db/manual_migration_emergence_v1.sql`: `public.emergence_projector_run` and `public.emergence_sighting` (no `orion_readonly` grant; `scripts/check_orion_readonly_blind_live.py` checks that they stay closed).
   - `services/orion-durable-runs/app/emergence_projector_loop.py` + `settings.py` + `main.py` + `.env_example` + `docker-compose.yml` + `README.md`: advisory-locked periodic projector loop with `/health` readout and `ORION_EMERGENCE_PROJECTOR_ENABLED` rollback switch.
   - `config/integration/postgres_table_writers.yaml`: writer grants for `orion-durable-runs`.
   - `orion/sentience_striving_program/instruments.yaml`: `emergence_graph_backbone` entry laddering to O3.

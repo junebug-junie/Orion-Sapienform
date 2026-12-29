@@ -1,5 +1,7 @@
 # Conversation threads: the night telling, and recall by thread
 
+**Do not merge before Juniper has read the three real days, and before PR #6036 and PR #6037 are merged.** Merging and deploying start nothing: both switches of this part are off.
+
 ## Why this exists
 
 When a subject comes back after weeks, Orion has single remembered claims about it and not the story of it. This lets them reread the day at night, tell each subject again from the original messages, and find a whole subject again in a later chat.
@@ -32,7 +34,7 @@ This closes no ticket. No ticket was opened for this arc; the design holds its d
 
 ## What this does not do
 
-- Nothing here is live. It waits until Juniper has read three real days on the private page.
+- Nothing here is live, and a deploy starts nothing. `CHAT_THREADS_NIGHT_ENABLED` and `RECALL_CHAT_THREADS_ENABLED` are off in settings, compose and the template. Orion asked for this in their review of PR #6036 and PR #6037: each switch goes on in a step of its own, with Juniper's yes.
 - It does not stop a cut cause that is spread over two sentences with no word for it ("The oven ran hot. The bread was late."). No code can tell that from two facts.
 - After a cut cause, a telling may not name both parts in one sentence, also when the sentence is harmless. The model is told so. A telling that does it anyway is refused, and the thread shows what is left until the next night.
 - `recollect open` and `recollect messages` still print the exact words that were said, also when they say a cut cause. They are the record. Recall leaves such words out.
@@ -82,10 +84,10 @@ Threads were pure code with a replay by hand. Recall found one claim at a time.
 
 ## Env/config changes
 
-- Added keys, `orion-durable-runs`: `CHAT_THREADS_NIGHT_ENABLED`, `CHAT_THREADS_NIGHT_START_HOUR_LOCAL`, `CHAT_THREADS_NIGHT_END_HOUR_LOCAL`, `CHAT_THREADS_NIGHT_ROUTE`, `CHAT_THREADS_NIGHT_WORK_SEC`
-- Added keys, `orion-recall`: `RECALL_CHAT_THREADS_ENABLED`, `RECALL_CHAT_THREADS_MIN_FIT`
+- Added keys, `orion-durable-runs`: `CHAT_THREADS_NIGHT_ENABLED` (false), `CHAT_THREADS_NIGHT_START_HOUR_LOCAL`, `CHAT_THREADS_NIGHT_END_HOUR_LOCAL`, `CHAT_THREADS_NIGHT_ROUTE`, `CHAT_THREADS_NIGHT_WORK_SEC`
+- Added keys, `orion-recall`: `RECALL_CHAT_THREADS_ENABLED` (false), `RECALL_CHAT_THREADS_MIN_FIT`
 - `.env_example` updated: yes, with settings and compose
-- local `.env` synced: yes, these seven new keys only, with `--force-keys`. `--check` exits 0. No running service reads them.
+- local `.env` synced: yes, these seven new keys only, with `--force-keys`. Both switches are false there too. `--check` exits 0. No running service reads them.
 
 ## Tests run
 
@@ -164,10 +166,16 @@ A second review, in a subagent, looked at these 11 fixes and at the join. It fou
 Not before PR 1 and PR 2 are live, and with Juniper's yes. The order:
 
 1. The threads migration and grants of PR 1, then the SELECT grants of `scripts/sql/2026-12-11_create_role_orion_recall.sql` for `chat_thread`, `chat_thread_move`, `chat_thread_telling` and `episode_memory_evidence`.
-2. The env keys above are already in the live `.env`, and are on. So the first deploy of these two services starts both parts.
+2. The env keys above are already in the live `.env`, with both switches false. So a deploy of these two services starts neither part.
 3. `orion-memory-consolidation` and `orion-harness-governor` (the keeper's titles, and the dig with its three new fixes), and the readers of the new kind: `orion-sql-writer`, `orion-hub`, `orion-actions`, `orion-cortex-orch`, `orion-thought`, `orion-mind`, `orion-prediction`, `orion-dream`, `orion-explorer`.
 4. `orion-recall`, only after PR 2.
 5. `orion-durable-runs` last, outside 07:00 to 08:30 UTC and outside 01:00 to 05:00 Denver.
+
+Then the switches. Each is a step of its own, and each needs Juniper's yes and a restart of its service:
+
+6. With the keeper on for at least a day: one night by hand, `POST /thread-night/run?day=YYYY-MM-DD`. It works with the clock off. Juniper and Orion read what it wrote.
+7. `CHAT_THREADS_NIGHT_ENABLED=true`, restart `orion-durable-runs`. From then on a night starts by itself.
+8. `RECALL_CHAT_THREADS_ENABLED=true`, restart `orion-recall`.
 
 ## A mistake during the work
 

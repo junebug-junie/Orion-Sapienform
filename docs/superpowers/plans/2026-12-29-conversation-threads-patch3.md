@@ -163,6 +163,8 @@ The memory search is not touched. It runs after the memories are chosen, in the 
 5. `orion-recall`.
 6. `orion-durable-runs` last, outside 07:00 to 08:30 UTC and outside 01:00 to 05:00 Denver, when the night runs.
 
+Both switches ship off, so none of these steps starts anything (changed after Orion's review of PR #6036 and PR #6037). Then, each with Juniper's yes: one night by hand, `CHAT_THREADS_NIGHT_ENABLED=true`, and `RECALL_CHAT_THREADS_ENABLED=true`.
+
 Back out: `CHAT_THREADS_NIGHT_ENABLED=false` stops the night, `RECALL_CHAT_THREADS_ENABLED=false` stops recall by thread. The rows stay.
 
 ## Not known

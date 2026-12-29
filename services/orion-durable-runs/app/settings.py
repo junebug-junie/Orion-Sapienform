@@ -717,7 +717,8 @@ class Settings(BaseSettings):
     # these Denver hours, one memory.thread_night run rereads the day before and tells the threads it touched again, from the original
     # messages. A run that made no call by the end hour writes a ``not_run`` row for its day. Needs admission and the chat_thread tables.
     # false -> no clock: no night starts by itself. POST /thread-night/run still starts one by hand.
-    chat_threads_night_enabled: bool = Field(True, alias="CHAT_THREADS_NIGHT_ENABLED")
+    # Off until Juniper has read the three real days, the keeper and the leak guard are live, and the first night was run by hand.
+    chat_threads_night_enabled: bool = Field(False, alias="CHAT_THREADS_NIGHT_ENABLED")
     chat_threads_night_start_hour_local: int = Field(1, ge=0, le=22, alias="CHAT_THREADS_NIGHT_START_HOUR_LOCAL")
     chat_threads_night_end_hour_local: int = Field(5, ge=1, le=23, alias="CHAT_THREADS_NIGHT_END_HOUR_LOCAL")
     # The pool route. memory_distill reaches only the agent seat (Qwen3.8-Flash-Next), the model that passed the trial. Route `agent`

@@ -23,9 +23,10 @@ TURNS_SQL = _TEXT + " WHERE correlation_id = ANY(%s) ORDER BY created_at, correl
 TELLINGS_SQL = f"SELECT {', '.join(columns(ThreadTellingV1))} FROM chat_thread_telling ORDER BY thread_id, version"
 REFUSED_BEFORE_SQL = "SELECT refused FROM chat_thread_night WHERE day <> %s AND outcome IN ('done', 'partly_read') ORDER BY finished_at DESC LIMIT 1"
 BEGAN_SQL = "SELECT min(coalesce(asked_at, finished_at)) AS at FROM chat_thread_keep"
+# missed: 72 hours went by and nobody read it, so nobody will. The second look reads it.
 KEEP_TRIES = 3      # TRIES in orion-memory-consolidation's app/chat_threads.py: a failed read is tried again until then
 KEPT_SQL = f"""SELECT turn_id FROM (SELECT DISTINCT ON (turn_id) turn_id, outcome, attempts FROM chat_thread_keep WHERE turn_id = ANY(%s) ORDER BY turn_id, read_no DESC) k
-WHERE outcome IN ('kept', 'nothing') OR (outcome = 'failed' AND attempts >= {KEEP_TRIES})"""
+WHERE outcome IN ('kept', 'nothing', 'missed') OR (outcome = 'failed' AND attempts >= {KEEP_TRIES})"""
 # The same turns as DAY_SQL, with no word of them.
 DAY_IDS_SQL = f"""SELECT {_META}, coalesce(btrim(prompt), '') <> '' AS has_prompt, coalesce(btrim(response), '') <> '' AS has_reply
 FROM chat_history_log WHERE created_at >= %s AND created_at < %s"""

@@ -227,7 +227,8 @@ are still recognized settings, not because vector retrieval is live.
   thread is given and the prompt says so.
 - A memory that quotes a message of a thread found here is shown under it, once. Which memories are found does not change.
 - Trace: `recall_telemetry.lived_trace.threads` (every thread scored, which were shown and how; ids, never a title).
-- `RECALL_CHAT_THREADS_ENABLED=false` turns it off. `RECALL_CHAT_THREADS_MIN_FIT` is the bar; no replay has tuned it for threads yet.
+- `RECALL_CHAT_THREADS_ENABLED` is off by default. Turn it on only when Juniper has read the three real days and said yes, the keeper and
+  the leak guard are live, and one night was started by hand and read. `RECALL_CHAT_THREADS_MIN_FIT` is the bar; no replay has tuned it for threads yet.
 
 ### Bounded retrieval (query intake, capped expansion, deadline)
 

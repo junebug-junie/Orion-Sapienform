@@ -636,7 +636,9 @@ Each night Orion looks back over one day of chat with Juniper, and tells the thr
 - **Model.** Route `memory_distill`, the agent seat only (Qwen3.8-Flash-Next). One GPU hold for the whole run.
 - **By hand.** `GET /thread-night/plan[?day=...]` is a dry run. `POST /thread-night/run?day=YYYY-MM-DD` reads one closed day of the
   last week at any hour. It writes real memories. It also works with the clock off.
-- **Off.** `CHAT_THREADS_NIGHT_ENABLED=false`, restart. Then no night starts by itself, and `/health` says `clock_off`.
+- **The switch.** `CHAT_THREADS_NIGHT_ENABLED` is off by default. While it is off no night starts by itself, and `/health` says `clock_off`.
+  Turn it on only when Juniper has read the three real days and said yes, the keeper and the leak guard are live, and one night was
+  started by hand and read. Turning it off again: set it to false, restart.
 
 ### How linked Orion's organs are: weekly clock + `integration.measure` (2026-12-23, issue #3296 patch 3)
 

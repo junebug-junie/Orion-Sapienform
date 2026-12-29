@@ -259,8 +259,8 @@ services:
       - DREAM_DAY_ROUTE=${DREAM_DAY_ROUTE:-memory_distill}
       - DREAM_DAY_TURN_TIMEOUT_SEC=${DREAM_DAY_TURN_TIMEOUT_SEC:-1200}
       - DREAM_DAY_GROUNDING_GATE_ENABLED=${DREAM_DAY_GROUNDING_GATE_ENABLED:-true}
-      # Conversation threads, the night telling (app/thread_night_poll.py)
-      - CHAT_THREADS_NIGHT_ENABLED=${CHAT_THREADS_NIGHT_ENABLED:-true}
+      # Conversation threads, the night telling (app/thread_night_poll.py). Off until what .env_example lists is true
+      - CHAT_THREADS_NIGHT_ENABLED=${CHAT_THREADS_NIGHT_ENABLED:-false}
       - CHAT_THREADS_NIGHT_START_HOUR_LOCAL=${CHAT_THREADS_NIGHT_START_HOUR_LOCAL:-1}
       - CHAT_THREADS_NIGHT_END_HOUR_LOCAL=${CHAT_THREADS_NIGHT_END_HOUR_LOCAL:-5}
       - CHAT_THREADS_NIGHT_ROUTE=${CHAT_THREADS_NIGHT_ROUTE:-memory_distill}

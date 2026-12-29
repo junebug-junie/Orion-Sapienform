@@ -8,7 +8,7 @@
 
 ## Outcome moved
 
-2026-10-05, correlation `5063fb71-471c-46e2-860d-8415f9253e14`: Juniper was away on a trip and mentioned a camera at home. Orion's reply placed that camera at her hotel (described, not quoted). Recall had the trip city 4x and [home city] 0x; the Situation block had no place at all.
+2026-10-05, correlation `5063fb71-471c-46e2-860d-8415f9253e14`: Juniper was away on a trip and mentioned a camera at home. Orion replied "whatever [a trip city] looks like at 2 AM from your hotel window" (private detail redacted). Recall had the trip city 4x and [home city] 0x; the Situation block had no place at all.
 
 ## Current architecture
 

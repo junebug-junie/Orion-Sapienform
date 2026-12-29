@@ -139,16 +139,18 @@ def _read_camera_frame_bytes(
 REMEMBER_ABOUT_SQL = (
     "SELECT memory_id AS id, occurred_at, statement FROM ("
     "  SELECT memory_id, occurred_at, statement, "
-    "    (SELECT count(*) FROM unnest($1::text[]) AS p(pat) WHERE statement ILIKE p.pat) AS shared "
+    "    (SELECT count(*) FROM unnest($1::text[]) AS p(pat) WHERE statement ~* p.pat) AS shared "
     "  FROM episode_memory WHERE status = 'active' AND statement IS NOT NULL AND statement <> ''"
     ") m WHERE shared >= $2 ORDER BY shared DESC, occurred_at DESC NULLS LAST LIMIT 1"
 )
 
 
 def _word_patterns(about: str) -> list[str]:
-    """One ILIKE pattern per word of four letters or more, at most eight, each once."""
-    words = dict.fromkeys(w for w in re.findall(r"\w+", about.lower()) if len(w) >= 4)
-    return [f"%{w}%" for w in list(words)[:8]]
+    """One pattern per word of four letters or more, at most eight, each once; three-letter words when there are no longer
+    ones. A pattern starts at the start of a word: "rain" finds "raining" and not "brain" or "training"."""
+    words = list(dict.fromkeys(re.findall(r"\w+", about.lower())))
+    used = [w for w in words if len(w) >= 4] or [w for w in words if len(w) == 3]
+    return [rf"\m{w}" for w in used[:8]]
 
 
 def _tokenize_pattern(raw: str) -> str:
@@ -232,6 +234,7 @@ async def execute_wonder_hand(
     words = "Nothing came back."
     day = today
     source = ""
+    searched: Optional[int] = None
     image_b64: Optional[str] = None
     mime_type: Optional[str] = None
 
@@ -241,6 +244,8 @@ async def execute_wonder_hand(
             # The memory that shares the most of the words, in any order. No match is said as no match: the newest
             # memory handed over in its place would read as a recollection of something it is not about.
             patterns = _word_patterns(about)
+            # How many, never which: in a closing sitting the words can be the position itself, closed until test 2.
+            searched = len(patterns)
             row = await pool.fetchrow(REMEMBER_ABOUT_SQL, patterns, min(2, len(patterns))) if patterns else None
             if row is None:
                 words = "No memory with those words came back. Other words may find one."
@@ -385,14 +390,16 @@ async def execute_wonder_hand(
             if item.get("hand") == req.hand and item.get("source") == "pending":
                 item["day"] = day or today
                 item["source"] = source
+                if searched is not None:
+                    item["searched"] = searched
                 break
         await pool.execute(
             "UPDATE wonder_sitting SET hands = $2::jsonb WHERE sitting_id = $1",
             req.sitting_id,
             json.dumps(current),
         )
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the hand already ran and its words are owed; the row keeps saying "pending"
+        logger.warning("wonder_hand_unstamped sitting=%s hand=%s source=%s err=%s", req.sitting_id, req.hand, source, exc)
     return WonderHandResponseV1(
         words=words,
         day=day,

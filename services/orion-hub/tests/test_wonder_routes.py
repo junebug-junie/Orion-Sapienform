@@ -363,7 +363,9 @@ def test_wonder_reads_of_old_memories_name_a_real_column(caplog):
     tensions = asyncio.run(wonder_run.gather_live_tensions(pool, now=T0))
     assert any("rain" in t.words for t in tensions)
     with caplog.at_level(logging.WARNING, logger="orion-hub.wonder-run"):
-        assert asyncio.run(wonder_run.gather_live_surprises(pool, recent_refs=[]))["ref"] == "episode_memory:m1"
+        unread = []
+        assert asyncio.run(wonder_run.gather_live_surprises(pool, recent_refs=[], unread=unread))["ref"] == "episode_memory:m1"
+    assert unread == ["letters"]
     assert any("wonder_source_unread" in r.getMessage() and "letters are down" in r.getMessage() for r in caplog.records)
     req = WonderHandRequestV1(sitting_id="s1", turn_id="t1", token="tok", hand="remember", args={"about": "rain"})
     res = asyncio.run(execute_wonder_hand(req, pool=pool, bus=None, source_ref=None, now=T0))
@@ -423,11 +425,41 @@ def test_remember_says_so_when_no_memory_matches():
 
     pool = _Pool()
     words, source = reach(pool, "the storage failure")
-    assert pool.asked == (["%storage%", "%failure%"], 2)
+    assert pool.asked == ([r"\mstorage", r"\mfailure"], 2)
+    assert json.loads(pool.log)[-1]["searched"] == 2, "how many words were searched, never which"
+    assert "storage" not in pool.log
     assert "No memory with those words" in words and source == "episode_memory:none"
     pool.match = {"id": "m1", "occurred_at": T0, "statement": "The storage died."}
     assert reach(pool, "the storage failure") == ("The storage died.", "episode_memory:m1")
     assert reach(pool, "")[1] == "episode_memory:newest"
+    assert hands._word_patterns("the sky") == [r"\mthe", r"\msky"] and hands._word_patterns("the open sky") == [r"\mopen"]
+
+
+def test_a_hand_that_could_not_be_stamped_says_so(caplog):
+    import asyncio
+    import logging
+
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_hands_backend as hands
+
+    class _Pool:
+        writes = 0
+
+        async def fetchval(self, sql, *args):
+            return "[]"
+
+        async def execute(self, sql, *args):
+            self.writes += 1
+            if self.writes > 1:
+                raise RuntimeError("database went away")
+
+        async def fetchrow(self, sql, *args):
+            return {"id": "m1", "occurred_at": T0, "statement": "The storage died."}
+
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="t1", token="tok", hand="remember", args={})
+    with caplog.at_level(logging.WARNING, logger="orion-hub.wonder-hands"):
+        assert asyncio.run(hands.execute_wonder_hand(req, pool=_Pool(), now=T0)).words == "The storage died."
+    assert "wonder_hand_unstamped" in caplog.text and "episode_memory:m1" in caplog.text
 
 
 def test_old_memories_are_drawn_and_not_the_same_oldest_rows():

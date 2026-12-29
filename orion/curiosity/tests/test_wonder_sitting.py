@@ -107,6 +107,38 @@ def test_a_resumed_sitting_keeps_its_thread_and_names_the_surprise_it_showed():
     assert "A long drive." in seen["turn2"]
     assert store.sittings["run-4"]["surprise_ref"] == "episode_memory:b"
     fail["turn"] = ""
-    asyncio.run(attempt({"ref": "episode_memory:c", "words": "Snow.", "day": "2026-10-01"}))
+    asyncio.run(attempt(None))  # turn 2 is saved, so nothing is drawn again and nothing is called missing
     row = store.sittings["run-4"]
+    assert "Nothing extra" not in store.turns[("run-4", 2)]["shown"] and not row["unreadable"].get("surprise")
     assert (row["outcome"], row["thread_id"], row["surprise_ref"]) == ("page", "infinity", "episode_memory:b")
+
+
+def test_the_row_names_the_sources_that_could_not_be_read_and_a_retry_corrects_it():
+    from orion.dig.wonder import _format_unreadable
+
+    store = MemoryWonderStore()
+    fail = {"turn": "turn2"}
+
+    async def ask(step: str, prompt: str) -> str:
+        if step == fail["turn"]:
+            raise RuntimeError("wonder_not_idle_between_turns")
+        return {"turn1": "PICK: 1\nAlive.", "turn2": "Still open."}.get(step, "Where I am with this.\n")
+
+    async def attempt(surprise, offers_unread=(), surprise_unread=()):
+        try:
+            await WonderSittings(store=store, ask=ask, clock=lambda: T0).sit(
+                "run-5", offered=[{"thread_id": "being-alive", "words": "What is it to be alive?"}],
+                surprise=surprise, offers_unread=offers_unread, surprise_unread=surprise_unread)
+        except RuntimeError:
+            pass
+        return store.sittings["run-5"]["unreadable"]
+
+    first = asyncio.run(attempt(None, ["lost_bets"], ["letters", "dreams"]))
+    assert first["offers"] == ["lost_bets"] and first["surprise_sources"] == ["letters", "dreams"]
+    assert first["surprise"] == "empty" and "letters" in _format_unreadable(first)
+    fail["turn"] = ""
+    last = asyncio.run(attempt({"ref": "dream_day:x", "words": "A door.", "day": "2026-08-01", "mode": "vector_band"}))
+    # Turn 1 was saved with a source missing: that stays. Turn 2 then had its surprise: that is corrected.
+    assert last["offers"] == ["lost_bets"]
+    assert not last["surprise"] and not last["surprise_sources"]
+    assert _format_unreadable(last) == "offers=['lost_bets']"

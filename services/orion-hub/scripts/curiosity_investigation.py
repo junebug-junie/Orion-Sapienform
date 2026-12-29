@@ -5170,9 +5170,10 @@ class CuriosityInvestigation:
                 )
                 quiet_due = await store.find_quiet_due_threads(now)
                 if not has_answered_card and not quiet_due:
-                    tensions = await gather_live_tensions(pool, now=now)
+                    unread: list[str] = []
+                    tensions = await gather_live_tensions(pool, now=now, unread=unread)
                     if not tensions:
-                        return await _mark("no_tension")
+                        return await _mark("sources_unread" if unread else "no_tension")
         except Exception as exc:  # noqa: BLE001
             if _is_missing_relation(exc):
                 logger.warning("wonder_skipped reason=tables_missing err=%s", exc)

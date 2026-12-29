@@ -14,7 +14,7 @@ WonderSittingKind = Literal["open_out", "take_a_stand"]
 WonderOutcome = Literal["page", "stand", "not_yet", "declined", "gave_up_waiting", "failed"]
 WonderStandMove = Literal["first", "keep", "change", "let_go"]
 WonderMeetingAnswer = Literal["fits", "against", "nothing_to_do_with_it"]
-WonderLineState = Literal["queued", "gave_up_waiting", "no_tension", "not_idle", "daily_cap", "cooldown", "off", "idle"]
+WonderLineState = Literal["queued", "gave_up_waiting", "no_tension", "sources_unread", "not_idle", "daily_cap", "cooldown", "off", "idle"]
 WonderMoveLabel = Literal["parts", "borrowed", "agreeing", "settled", "vague", "open"]
 
 

@@ -796,10 +796,13 @@ class WonderSittings:
         ended_cards: Sequence[Mapping[str, Any]] = (),
         closed_answer: Optional[Mapping[str, str]] = None,
         surprise: Optional[Mapping[str, str]] = None,
+        offers_unread: Sequence[str] = (),
+        surprise_unread: Sequence[str] = (),
         served_model: Optional[str] = None,
         get_served_model: Optional[Callable[[], Optional[str]]] = None,
     ) -> str:
-        """Run one opening sitting (`open_out`)."""
+        """Run one opening sitting (`open_out`). ``offers_unread`` and ``surprise_unread`` name the sources that could
+        not be read, so the row tells a sitting with little ground from one whose ground was out of reach."""
         if not offered:
             raise ValueError("Rule 1: an opening sitting cannot start with no offered threads")
         now = self.clock()
@@ -814,6 +817,11 @@ class WonderSittings:
                 "served_model": served_model or existing.get("served_model"),
             }
         )
+        # Until turn 1 is saved each attempt reads the sources again, so its answer replaces the last one's.
+        if not await self.store.get_turn(sitting_id, 1):
+            await self.store.save_sitting(
+                {"sitting_id": sitting_id, "kind": "open_out", "unreadable": {"offers": list(offers_unread)}}
+            )
         _, notices = _ended_card_notices(ended_cards)
         prompt1 = w.turn1_prompt(offered, closed_answer=closed_answer, ended_notices=notices)
         try:
@@ -911,10 +919,15 @@ class WonderSittings:
         unreadable: dict[str, Any] = {}
         if voice_receipt is not None:
             unreadable["anchor_voice"] = voice_receipt
-        if surprise is None:
-            unreadable["surprise"] = "empty"
-        elif surprise.get("mode") and surprise.get("mode") != "vector_band":
-            unreadable["surprise_mode"] = str(surprise["mode"])
+        if not shown:  # after turn 2 is saved, the row already says what that turn had
+            unreadable["surprise"] = "empty" if surprise is None else ""
+            mode = str((surprise or {}).get("mode") or "")
+            unreadable["surprise_mode"] = "" if mode == "vector_band" else mode
+            unreadable["surprise_sources"] = list(surprise_unread)
+            # Empty over a value a failed attempt left, else nothing to say.
+            kept = existing.get("unreadable") or {}
+            kept = json.loads(kept) if isinstance(kept, str) else kept
+            unreadable = {k: v for k, v in unreadable.items() if v or kept.get(k)}
         if unreadable:
             await self.store.save_sitting(
                 {

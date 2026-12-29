@@ -563,3 +563,37 @@ def test_a_stopped_sitting_says_why_and_gives_her_answers_back(monkeypatch):
     _Store.turn = {"shown": "", "reply": "PICK: 1"}
     asyncio.run(wonder_run._note_stop(_Pool(), _Store(), "s", RuntimeError("wonder_turn_no_governor_reply")))
     assert len(calls) == 1 and calls[0][1][1] == "RuntimeError: wonder_turn_no_governor_reply"
+
+
+def test_a_new_attempt_ends_the_old_one_before_it_starts():
+    """A held turn does not take Hub's run lock, so two attempts of one sitting could run side by side."""
+    import asyncio
+
+    import pytest
+    from scripts import wonder_run
+
+    seen = []
+
+    async def attempt(name, wait):
+        seen.append(f"{name} starts")
+        try:
+            await asyncio.sleep(wait)
+            return name
+        finally:
+            seen.append(f"{name} ends")
+
+    async def go():
+        old = asyncio.create_task(wonder_run.only_attempt("s", attempt("old", 60)))
+        await asyncio.sleep(0.01)
+        assert await wonder_run.only_attempt("s", attempt("new", 0)) == "new"
+        with pytest.raises(RuntimeError, match="wonder_attempt_replaced"):
+            await old
+        stopped = asyncio.create_task(wonder_run.only_attempt("s", attempt("stopped", 60)))
+        await asyncio.sleep(0.01)
+        stopped.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stopped
+        assert not wonder_run._ATTEMPTS
+
+    asyncio.run(go())
+    assert seen == ["old starts", "old ends", "new starts", "new ends", "stopped starts", "stopped ends"]

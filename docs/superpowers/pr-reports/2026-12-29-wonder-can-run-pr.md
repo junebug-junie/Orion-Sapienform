@@ -70,7 +70,7 @@ UNVERIFIED on the running system until the three services are rebuilt. Before: 0
 ## Tests run
 
 ```text
-services/orion-hub: pytest tests -k "curiosity or wonder"  -> 923 passed, 35 skipped
+services/orion-hub: pytest tests -k "curiosity or wonder"  -> 924 passed, 35 skipped
 services/orion-durable-runs: pytest tests                  -> 1946 passed, 636 skipped
 orion/curiosity/tests/test_wonder*.py (3 files)            -> 37 passed
 services/orion-hub/tests/test_wonder_sitting_pg.py         -> 1 passed (throwaway Postgres; now also in CI)
@@ -112,6 +112,9 @@ Four reviews in subagents. The last commit fixes the fourth one's findings. It h
 - Found by the fourth review: a no written as "PICK: none." or "**NOT YET**" was not read as a no, and would have been asked again.
   - Fix: a no is read with bold marks, a full stop or words around it.
   - Evidence: `test_a_no_is_read_as_a_no_however_it_is_written`.
+- Found by the fourth review: after a restart of durable-runs, an old attempt could run beside the new one, close its hands and give back Juniper's answer.
+  - Fix: Hub ends the old attempt first.
+  - Evidence: `test_a_new_attempt_ends_the_old_one_before_it_starts`.
 - Found by the fourth review: a run that failed after Orion's position was saved ended as `failed`.
   - Fix: it ends as `stand`, or `page` for a page.
   - Evidence: `test_wonder_sitting_pg.py`.

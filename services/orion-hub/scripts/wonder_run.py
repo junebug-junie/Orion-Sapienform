@@ -5,12 +5,13 @@ Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (sections 2, 3
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Coroutine, Mapping, Optional, Sequence
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -457,6 +458,29 @@ async def _note_stop(pool: Any, store: Any, run_id: str, exc: Exception) -> None
         )
     except Exception as err:  # noqa: BLE001 -- the attempt's own fault is the one to raise
         logger.warning("wonder_stop_not_noted sitting=%s err=%s", run_id, err)
+
+
+_ATTEMPTS: dict[str, asyncio.Task] = {}
+
+
+async def only_attempt(run_id: str, attempt: Coroutine[Any, Any, str]) -> str:
+    """Run one attempt of a sitting, ending an older one this Hub still has going. durable-runs can come back from a restart
+    and ask again while the old attempt lives; its end would close the new one's hands and hand back Juniper's answer."""
+    old = _ATTEMPTS.get(run_id)
+    if old is not None and not old.done():
+        logger.warning("wonder_attempt_replaced sitting=%s", run_id)
+        old.cancel()
+        await asyncio.wait({old})
+    task = _ATTEMPTS[run_id] = asyncio.ensure_future(attempt)
+    try:
+        return await task
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise  # this call itself is being stopped
+        raise RuntimeError("wonder_attempt_replaced") from None
+    finally:
+        if _ATTEMPTS.get(run_id) is task:
+            del _ATTEMPTS[run_id]
 
 
 async def execute_wonder_sitting_run(

@@ -5230,7 +5230,7 @@ class CuriosityInvestigation:
         return None
 
     async def _wonder_turn(self, request: CuriosityTurnRequestV1, *, received: float) -> str:
-        from scripts.wonder_run import execute_wonder_sitting_run
+        from scripts.wonder_run import execute_wonder_sitting_run, only_attempt
 
         pool = self._pool_provider()
         if pool is None:
@@ -5240,7 +5240,7 @@ class CuriosityInvestigation:
         # container name: with one here every hand answers "could not reach Hub" and the sitting holds nothing of Orion's life.
         hub_url = self.hub_url
         durable_url = str(getattr(self, "durable_runs_url", "") or os.environ.get("HUB_CURIOSITY_DURABLE_RUNS_URL", ""))
-        status = await execute_wonder_sitting_run(
+        status = await only_attempt(request.run_id, execute_wonder_sitting_run(
             pool=pool,
             bus=self._bus,
             source_ref=self._source_ref,
@@ -5253,7 +5253,7 @@ class CuriosityInvestigation:
             gpu_lease=request.gpu_lease,
             is_idle=self._wonder_is_idle,
             turn_corr=request.correlation_id,
-        )
+        ))
         self._wonder_last_monotonic = time.monotonic()
         if status not in ("no_tension", "sources_unread", "gave_up_waiting"):
             self._wonder_done_today += 1

@@ -52,7 +52,6 @@ orion-thought only.
 - `services/orion-thought/app/bus_listener.py`: passes the head start on
 - `services/orion-thought/.env_example`, `README.md`: what comes before the switch
 - `services/orion-thought/tests/test_intent_head_start.py`: the test for the fault
-
 - `scripts/analysis/compare_chat_head_start.py` and its test: the blind comparison
 
 ## Schema / bus / API changes
@@ -69,13 +68,13 @@ No key or value changes. The comment above the switch in `.env_example` changed.
 orion-thought, whole suite: 757 passed, 36 skipped in 40.07s
 tests/test_intent_head_start.py: 32 passed
 the same file without the one-line fix: 1 failed (KeyError: 'intent_head_start'), 31 passed
-scripts/analysis/tests/test_compare_chat_head_start.py: 12 passed
+scripts/analysis/tests/test_compare_chat_head_start.py: 15 passed
 ```
 
 ## Evals run
 
 ```text
-Blind comparison, 13 turns, 2 rounds: prompts saved, run started 2026-12-29 08:50Z, waiting for a free GPU seat. NOT READ YET.
+Blind comparison, 13 turns, 2 rounds: prompts saved, run started 2026-12-29 08:58Z, waiting for a free GPU seat. NOT READ YET.
 Its files hold conversation and stay off GitHub.
 ```
 
@@ -103,6 +102,19 @@ The code review ran in a subagent on 2026-12-29. It found no code bug and no oth
 - Finding: "about a minute" was too much for the time saved.
   - Fix: about half a minute, with how that was estimated.
   - Evidence: `stance_prepare_overlap` log lines, n=60: Mind 47.0 s, preparation 11.6 s, difference 31.1 s (medians).
+
+A second review read the comparison script, before it had asked the model anything.
+
+- Finding: the picture's claims were in a scrambled order.
+  - Fix: stored order, as the live code has it, with a test.
+  - Evidence: the script's picture and the live `GET /understanding/picture` are now the same text.
+- Finding: 8 of the 13 turns went to Deep Thinker's model, and the run asks the chat card's model.
+  - Fix: the result is counted apart by route, and the script can ask Deep Thinker's card. That second run is not done.
+- Finding: one rule in the judge's instructions leaned against a plan that uses something Orion remembers.
+  - Fix: removed.
+- Finding: on a new chat, Prime's block could have taken the live stance with it.
+  - Fix: only the block's own lines are read, with a test. It had not happened in the 13 turns.
+- Smaller ones, fixed: split picks are not counted as ties, a failed answer is asked once more, two rounds of one turn count as one turn, the private file is replaced in one step and never overwritten by a new capture, and no model text or gateway error reaches the terminal.
 
 ## Restart required
 

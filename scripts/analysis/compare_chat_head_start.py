@@ -3,7 +3,7 @@
 docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md: "blind comparison of answers").
 
   capture   save the stance prompts that were really sent for her turns. The bus mirror keeps about a day: run it soon after the turns.
-  run       ask the same model, for each saved prompt:
+  run       ask one local model (--lane), for each saved prompt:
               mind      the prompt as it was sent, with this message's Mind run in it
               again     the same prompt once more: how much two answers differ for no reason
               picture   Mind's part taken out and the head start put in: the standing picture and Prime's block of that time
@@ -16,7 +16,10 @@ It compares stances, not whole replies: a reply is a turn of minutes, with tools
 came in, from the stored versions, drops, grades and guesses. Prime's block is the one the turn's writer got about a minute later, without
 its "tending" lines, which the head start never has.
 
-One operator hold on the agent card, never the chat card. A recalled hold stops the run with exit 3; the same command goes on from what is saved.
+A turn is counted under the route it was really sent on. The agent card runs the chat card's model, not Deep Thinker's: what it says of a
+Deep Thinker turn (deep.thinker.v1) is about the prompt, not about that model. For that: --route deep.thinker.v1 --lane agent-deep, on a copy of the file.
+
+One operator hold, never on the chat card. A recalled hold stops the run with exit 3; the same command goes on from what is saved.
 Every file is private (mode 600): it holds conversation. Only counts go to stdout."""
 from __future__ import annotations
 
@@ -41,6 +44,7 @@ import benchmark_understanding_prompt as bench  # noqa: E402
 from orion.cognition.prompt_render import prompt_environment  # noqa: E402
 from orion.expecting.view import picture_lines  # noqa: E402
 from orion.understanding.picture import picture_text, shown_claims  # noqa: E402
+from orion.understanding.verify import claim_id_for  # noqa: E402
 
 HOLDER = "operator:chat-head-start"
 MIRROR = "/mnt/postgres/bus-mirror/data/bus_mirror.sqlite"
@@ -48,7 +52,7 @@ TEMPLATE = REPO / "orion/cognition/prompts/stance_react.j2"
 STANCE_MARK = "internal stance reactor for unified Hub turns"
 MIND_HEADER = "PRIOR SELF-SIGNAL (advisory — from Oríon's Mind"
 # What can follow Mind's part in stance_react.j2. Mind's values are JSON on one line, so a line that starts like this is never inside it.
-AFTER_MIND = re.compile(r"^(?:WHAT YOU ALREADY HOLD|MY DAY SO FAR|MY BODY RIGHT NOW|HOW I AM RUNNING|MY TRACK RECORD|WHAT I KEEP COMING BACK TO|"
+AFTER_MIND = re.compile(r"^(?:WHAT YOU ALREADY HOLD|MY DAY SO FAR|MY BODY RIGHT NOW|HOW I AM RUNNING|MY TRACK RECORD|(?:MY )?OPEN PROMISES|WHAT I KEEP COMING BACK TO|"
                         r"ATTENTION FRAME|PRIOR SELF-SIGNAL|POSTURE ASSESSMENT)\b", re.M)
 ARMS = ("mind", "again", "picture")
 RIVALS = ("again", "picture", "plant")
@@ -65,7 +69,7 @@ WHERE correlation_id = ANY(%(ids)s) AND stage = 'motor_boot' ORDER BY correlatio
 VERSION_SQL = """
 SELECT version_id, created_at FROM understanding_version WHERE coalesce(stored_at, created_at) <= %(at)s ORDER BY created_at DESC LIMIT 1
 """
-CLAIMS_SQL = "SELECT * FROM understanding_claim WHERE version_id = %(id)s ORDER BY length(claim_id), claim_id"
+CLAIMS_SQL = "SELECT * FROM understanding_claim WHERE version_id = %(id)s"
 DROPS_SQL = "SELECT dropped_claims FROM understanding_miss WHERE created_at > %(since)s AND created_at <= %(at)s"
 GRADES_SQL = """
 SELECT grade_status, grade_summary, (thrown_out AND coalesce(thrown_out_at, recorded_at) <= %(at)s) AS thrown_out
@@ -110,10 +114,9 @@ def swap_mind(prompt: str, head_start: str) -> str:
 
 def prime_block_of(boot_prompt: str) -> Optional[str]:
     """Prime's block as the writer got it, without the tending lines. None when it was stale or absent: the live turn would run Mind."""
-    found = re.search(r"^PRIME \(my slow loop.*?(?=^RECENT CONVERSATION|\n\n)", boot_prompt, re.S | re.M)
-    if found is None or not found.group(0).split("\n", 1)[0].rstrip().endswith("ago:"):
-        return None
-    return "\n".join(line for line in found.group(0).strip().split("\n") if not line.startswith("- tending:"))
+    # Only its own lines: what follows it can be her message and the live stance, which had Mind.
+    found = re.search(r"^PRIME \(my slow loop[^\n]*ago:\n(?:(?:- |\()[^\n]*(?:\n|\Z))+", boot_prompt, re.M)
+    return None if found is None else "\n".join(line for line in found.group(0).strip().split("\n") if not line.startswith("- tending:"))
 
 
 def stance_of(reply: str) -> Optional[dict[str, Any]]:
@@ -146,7 +149,6 @@ def judge_prompt(message: str, before: Sequence[str], a: str, b: str) -> str:
     return (f"Juniper wrote a message to Orion. Before Orion answers, Orion writes a short plan for the answer. Two plans follow.\n\n"
             f"THE CONVERSATION BEFORE\n{talk}\n\nJUNIPER'S MESSAGE\n{message[:6000]}\n\nPLAN A\n{a}\n\nPLAN B\n{b}\n\n"
             "Which plan reads her message better: what she means, what it answers or points back to, and what she wants from the reply? "
-            "A plan that brings in things her message does not touch, or tells old things as if they were new, is worse. "
             "Length and style do not count.\n"
             'Answer with JSON only: {"why": "<one sentence>", "better": "A" or "B" or "same"}')
 
@@ -163,7 +165,9 @@ def verdict(first: Optional[str], second: Optional[str]) -> str:
     """``first``: the pick with ``mind`` as A. ``second``: with ``mind`` as B. A side wins only when both orders say so."""
     if first is None or second is None:
         return "unread"
-    return "mind" if (first, second) == ("A", "B") else "rival" if (first, second) == ("B", "A") else "same"
+    if (first, second) in (("A", "B"), ("B", "A")):
+        return "mind" if first == "A" else "rival"
+    return "same" if first == second == "same" else "split"
 
 
 def summary(turns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -172,15 +176,26 @@ def summary(turns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for arm in ARMS:
         got = [a[arm] for a in asks if arm in a]
         out[arm] = {"asked": len(got), "not_a_stance": sum(g["stance"] is None for g in got),
-                    "disposition": dict(Counter(str(g["stance"].get("disposition")) for g in got if g["stance"])),
+                    "disposition": dict(Counter(d if (d := g["stance"].get("disposition")) in ("proceed", "defer", "refuse") else "other" for g in got if g["stance"])),
                     "no_evidence_refs": sum(not g["stance"].get("evidence_refs") for g in got if g["stance"]),
                     "prompt_tokens_median": bench.percentile([g["prompt_tokens"] for g in got if g.get("prompt_tokens")], 0.5)}
     for rival in ("again", "picture"):
         both = [alike(a["mind"]["stance"], a[rival]["stance"]) for a in asks if all(x in a and a[x]["stance"] for x in ("mind", rival))]
         out[f"mind_and_{rival}_alike"] = {"n": len(both), **{k: round(sum(x[k] for x in both) / len(both), 3) for k in (both[0] if both else ())}}
     for rival in RIVALS:
-        out[f"judge_mind_against_{rival}"] = dict(Counter(verdict(*a["judged"][rival]) for a in asks if rival in a.get("judged", {})))
+        said = [[verdict(*a["judged"][rival]) for a in t.get("asks", ()) if rival in a.get("judged", {})] for t in turns]
+        out[f"judge_mind_against_{rival}"] = {
+            "asks": dict(Counter(v for vs in said for v in vs)), "not_judged": len(asks) - sum(map(len, said)),
+            # Rounds of one turn are not separate turns: here a turn counts once, for the side with more wins.
+            "turns": dict(Counter("mind" if (d := vs.count("mind") - vs.count("rival")) > 0 else "rival" if d < 0 else "neither" for vs in said if vs))}
     return out
+
+
+def report(result: Mapping[str, Any]) -> dict[str, Any]:
+    """All turns, then apart by the route each was really sent on."""
+    routes = sorted({t["route"] for t in result["turns"] if t.get("route")})
+    return {"model_asked": result.get("model"), "all": summary(result["turns"]),
+            **{r: summary([t for t in result["turns"] if t.get("route") == r]) for r in routes}}
 
 
 def blind_page(turns: Sequence[Mapping[str, Any]], seed: str) -> tuple[str, dict[str, str]]:
@@ -214,7 +229,10 @@ def picture_at(conn: Any, at: datetime) -> tuple[Optional[str], Optional[str], O
         return None, "no_version", None
     params = {"id": version["version_id"], "at": at, "since": version["created_at"]}
     gone = {d["claim_id"] for r in conn.execute(DROPS_SQL, params).fetchall() for d in r["dropped_claims"]}
-    claims = [{**r, "citations": r["citations_json"]} for r in conn.execute(CLAIMS_SQL, params).fetchall() if r["claim_id"] not in gone]
+    rows = conn.execute(CLAIMS_SQL, params).fetchall()
+    place = {claim_id_for(version["version_id"], i): i for i in range(len(rows))}  # a claim id is a hash of its place
+    claims = [{**r, "citations": r["citations_json"]} for r in sorted(rows, key=lambda r: (place.get(r["claim_id"], len(rows)), r["claim_id"]))
+              if r["claim_id"] not in gone]
     age = (at - version["created_at"]).total_seconds()
     if not claims:
         return None, "emptied", age
@@ -241,16 +259,26 @@ def first_row_at(db: sqlite3.Connection, t: datetime, lo: int, hi: int) -> int:
     return lo
 
 
-def sent_prompt(db: sqlite3.Connection, corr: str, begin: int, end: int, step: int = 2000) -> Optional[list[dict[str, str]]]:
+def sent_prompt(db: sqlite3.Connection, corr: str, begin: int, end: int, step: int = 2000) -> Optional[dict[str, Any]]:
+    """The payload of the call: its messages, and the route it went on."""
     for at in range(begin, end + 1, step):
         for (env,) in db.execute("SELECT envelope_json FROM bus_events WHERE rowid BETWEEN ? AND ? AND channel = 'orion:exec:request:LLMGatewayService'",
                                  (at, min(end, at + step - 1))).fetchall():
             if STANCE_MARK in env and corr in env:
-                return json.loads(env)["payload"]["messages"]
+                return json.loads(env)["payload"]
     return None
 
 
+def save_private(path: str, value: Any) -> None:
+    """Beside the old file, then in its place: a kill half way must not lose prompts that the mirror no longer has."""
+    out = Path(path).expanduser()
+    bench.write_private(f"{out}.new", json.dumps(value, indent=1))
+    os.replace(f"{out}.new", out)
+
+
 def capture(args: argparse.Namespace) -> int:
+    if Path(args.file).expanduser().exists():
+        raise SystemExit("that file is there already, and may hold answers: name another one")
     with bench.connect(bench._live_tools()[1]()) as conn:
         came = [r for r in conn.execute(INGRESS_SQL, {"since": datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=args.hours)}).fetchall()
                 if isinstance(r["raw"], dict) and {"mode", "surface_context"} <= r["raw"].keys()]
@@ -261,15 +289,17 @@ def capture(args: argparse.Namespace) -> int:
         for r in came:
             at, boot = utc(r["ts"]), boots.get(r["correlation_id"])
             end = (utc(boot["ts"]) if boot else at + timedelta(minutes=6)) + timedelta(seconds=5)
-            messages = sent_prompt(db, r["correlation_id"], first_row_at(db, at, lo, hi), first_row_at(db, end, lo, hi))
+            sent = sent_prompt(db, r["correlation_id"], first_row_at(db, at, lo, hi), first_row_at(db, end, lo, hi))
+            messages = sent["messages"] if sent else None
             picture, why, age = picture_at(conn, at)
             prime = prime_block_of(boot["prompt"]) if boot else None
             why = ("prompt_not_kept" if messages is None else "no_mind_part" if MIND_HEADER not in messages[0]["content"] else
                    why or ("picture_too_old" if age > 86400 else None if prime else "no_prime_block"))
             turns.append({"id": r["correlation_id"], "at": at.isoformat(), "message": r["raw"].get("user_message") or "", "messages": messages,
+                          "route": sent["route"] if sent else None,
                           "picture": picture, "prime": prime, "picture_age_h": round(age / 3600, 1) if age is not None else None,
                           **({"skip": why} if why else {})})
-    bench.write_private(args.file, json.dumps({"at": datetime.now(timezone.utc).isoformat(), "turns": turns}, indent=1))
+    save_private(args.file, {"at": datetime.now(timezone.utc).isoformat(), "turns": turns})
     print(json.dumps({"her_turns": len(turns), "usable": sum("skip" not in t for t in turns), "left_out": dict(Counter(t["skip"] for t in turns if "skip" in t)),
                       "picture_age_h": [t["picture_age_h"] for t in turns if "skip" not in t]}))
     return 0
@@ -278,12 +308,12 @@ def capture(args: argparse.Namespace) -> int:
 # -------------------------------------------------------------------------------------------- asking
 
 def run(args: argparse.Namespace) -> int:
-    from orion.evals.leased_llm import EXIT_RECALLED, LaneCallError, LaneRecalled, operator_lane_sync
+    from orion.evals.leased_llm import EXIT_RECALLED, EXIT_UNAVAILABLE, LaneCallError, LaneRecalled, LaneUnavailable, operator_lane_sync
 
     path = Path(args.file).expanduser()
     result = json.loads(path.read_text())
-    turns = [t for t in result["turns"] if "skip" not in t]
-    save = lambda: bench.write_private(args.file, json.dumps(result, indent=1))  # noqa: E731
+    turns = [t for t in result["turns"] if "skip" not in t and args.route in (None, t["route"])]
+    save = lambda: save_private(args.file, result)  # noqa: E731
 
     def ask(lane: Any, messages: Sequence[Mapping[str, str]], max_tokens: int, temperature: float) -> dict[str, Any]:
         got = lane.chat({"messages": list(messages), "max_tokens": max_tokens, "temperature": temperature, "stream": False,
@@ -293,7 +323,7 @@ def run(args: argparse.Namespace) -> int:
 
     code = 0
     try:
-        with operator_lane_sync("agent", holder=HOLDER, bus_url=args.bus_url, gateway=args.gateway, queue_wait_sec=args.queue_wait) as lane:
+        with operator_lane_sync(args.lane, holder=HOLDER, bus_url=args.bus_url, gateway=args.gateway, queue_wait_sec=args.queue_wait) as lane:
             for n in range(args.repeats):
                 for t in turns:
                     asks = t.setdefault("asks", [])
@@ -304,7 +334,10 @@ def run(args: argparse.Namespace) -> int:
                         if arm in asks[n]:
                             continue
                         system, *rest = t["messages"]
-                        got = ask(lane, [{**system, "content": swap_mind(system["content"], head)} if arm == "picture" else system, *rest], 8000, 0.7)
+                        sent = [{**system, "content": swap_mind(system["content"], head)} if arm == "picture" else system, *rest]
+                        got = ask(lane, sent, 8000, 0.7)
+                        if stance_of(got["text"]) is None:  # once more, for every arm alike
+                            got = ask(lane, sent, 8000, 0.7)
                         asks[n][arm] = {"stance": stance_of(got["text"]), "text": got["text"], "prompt_tokens": got["prompt_tokens"]}
                         save()
                     print(f"asked {t['at'][:16]} round {n + 1}", flush=True)
@@ -325,12 +358,15 @@ def run(args: argparse.Namespace) -> int:
         print(f"stopped: {exc}. The same command goes on from here.", file=sys.stderr)
         code = EXIT_RECALLED
     except LaneCallError as exc:
-        print(f"stopped: {exc}", file=sys.stderr)
+        print(f"stopped: the call failed, http {exc.status}", file=sys.stderr)  # the message can quote the prompt
         code = 1
+    except LaneUnavailable as exc:
+        print(f"stopped: {exc}", file=sys.stderr)
+        code = EXIT_UNAVAILABLE
     page, result["key"] = blind_page(turns, result["at"])
     bench.write_private(args.pairs or str(path.with_suffix(".pairs.md")), page)
     save()
-    print(json.dumps(summary(result["turns"]), indent=2))
+    print(json.dumps(report(result), indent=2))
     return code
 
 
@@ -341,6 +377,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--hours", type=float, default=26.0, help="capture: how far back")
     ap.add_argument("--mirror", default=MIRROR)
     ap.add_argument("--repeats", type=int, default=2, help="run: rounds of all three arms for each turn")
+    ap.add_argument("--lane", default="agent", choices=("agent", "agent-deep"))
+    ap.add_argument("--route", help="run: only turns that were sent on this route")
     ap.add_argument("--pairs", help="run: the blind page (default: beside --file)")
     ap.add_argument("--bus-url", default=os.environ.get("ORION_BUS_URL"))
     ap.add_argument("--gateway", default=os.environ.get("ORION_LLM_GATEWAY_URL"))
@@ -348,7 +386,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--queue-wait", type=float, default=6 * 3600.0)
     args = ap.parse_args(argv)
     if args.what == "report":
-        print(json.dumps(summary(json.loads(Path(args.file).expanduser().read_text())["turns"]), indent=2))
+        print(json.dumps(report(json.loads(Path(args.file).expanduser().read_text())), indent=2))
         return 0
     return capture(args) if args.what == "capture" else run(args)
 

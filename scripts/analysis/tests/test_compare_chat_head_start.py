@@ -49,9 +49,34 @@ def test_primes_block_leaves_out_what_the_head_start_never_has():
     assert c.prime_block_of(boot) == block.rsplit("\n", 1)[0]
     assert c.prime_block_of("PRIME (my slow loop between turns): absent (no state). Do not guess.\nRECENT CONVERSATION") is None
     assert c.prime_block_of("no block") is None
+    # A new chat has no conversation part: her message and the live stance come straight after the block.
+    assert c.prime_block_of(f"{block}\nMessage: hi\nImperative: search") == block.rsplit("\n", 1)[0]
 
 
-@pytest.mark.parametrize("picks, said", [(("A", "B"), "mind"), (("B", "A"), "rival"), (("A", "A"), "same"), (("same", "A"), "same"), ((None, "A"), "unread")])
+def test_the_picture_has_its_claims_in_the_order_they_were_stored():
+    at = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    stored = [{"claim_id": c.claim_id_for("uv_1", i), "claim_text": f"claim number {i}", "concern_id": None,
+               "citations_json": [{"event_id": "e", "occurred_at": at.isoformat()}]} for i in range(8)]
+    answers = {c.VERSION_SQL: [{"version_id": "uv_1", "created_at": at}], c.CLAIMS_SQL: sorted(stored, key=lambda r: r["claim_id"]),
+               c.DROPS_SQL: [{"dropped_claims": [{"claim_id": stored[3]["claim_id"]}]}]}
+
+    class Conn:
+        def execute(self, sql, params):
+            rows = answers.get(sql, [])
+            return type("Rows", (), {"fetchone": lambda _: rows[0] if rows else None, "fetchall": lambda _: rows})()
+
+    text, why, age = c.picture_at(Conn(), at + timedelta(hours=1))
+    assert why is None and age == 3600.0
+    assert [int(line.split("claim number ")[1][0]) for line in text.splitlines()[1:]] == [0, 1, 2, 4, 5, 6, 7]
+
+
+def test_a_capture_never_writes_over_a_file(tmp_path):
+    (tmp_path / "x.json").write_text("{}")
+    with pytest.raises(SystemExit):
+        c.main(["capture", "--file", str(tmp_path / "x.json")])
+
+
+@pytest.mark.parametrize("picks, said", [(("A", "B"), "mind"), (("B", "A"), "rival"), (("A", "A"), "split"), (("same", "A"), "split"), (("same", "same"), "same"), ((None, "A"), "unread")])
 def test_a_side_wins_only_in_both_orders(picks, said):
     assert c.verdict(*picks) == said
 
@@ -69,7 +94,8 @@ def test_the_summary_counts_and_the_page_hides_the_arm():
     turns = [{"at": "2026-12-28T21:55:22", "message": "hi", "asks": asks}, {"at": "x", "message": "y", "skip": "no_prime_block"}]
     out = c.summary(turns)
     assert out["mind_and_again_alike"]["words"] == 1.0 and out["mind_and_picture_alike"]["disposition"] == 0.0
-    assert (out["judge_mind_against_picture"], out["judge_mind_against_plant"]) == ({"rival": 1}, {"mind": 1})
+    assert out["judge_mind_against_picture"] == {"asks": {"rival": 1}, "not_judged": 0, "turns": {"rival": 1}}
+    assert out["judge_mind_against_plant"]["asks"] == {"mind": 1}
     assert out["left_out"] == {"no_prime_block": 1}
     page, key = c.blind_page(turns, "seed")
     assert sorted(key) == ["1"] and "picture" not in page and "mind" not in page
@@ -87,5 +113,5 @@ def test_the_mirror_is_searched_by_time_without_an_index():
                    ((at if i % 2 else at.replace(tzinfo=None)).isoformat(), json.dumps(env)))
     begin, end = (c.first_row_at(db, t0 + timedelta(seconds=s), 1, 50) for s in (20, 40))
     assert (begin, end) == (21, 41)
-    assert c.sent_prompt(db, "c-1", begin, end, step=7) == [{"role": "system", "content": c.STANCE_MARK}]
+    assert c.sent_prompt(db, "c-1", begin, end, step=7) ["messages"] == [{"role": "system", "content": c.STANCE_MARK}]
     assert c.sent_prompt(db, "c-2", begin, end) is None

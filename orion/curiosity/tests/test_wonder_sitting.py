@@ -284,3 +284,16 @@ def test_a_choice_reads_the_same_from_the_database_as_from_a_dict():
     row = {"declined_all": False, "chosen": {"key": "a", "text": "the sea"}, "alternatives": [{"key": "b", "text": "the hill"}]}
     raw = {**row, "chosen": json.dumps(row["chosen"]), "alternatives": json.dumps(row["alternatives"])}
     assert format_readable_choice(raw) == format_readable_choice(row) and "the sea" in format_readable_choice(raw)
+
+
+def test_a_no_is_read_as_a_no_however_it_is_written():
+    """A no that can not be read would be asked again, and Orion's no is an answer."""
+    from orion.curiosity import wonder as w
+
+    for no in ("PICK: none", "PICK: none.", "**PICK: none**", "PICK: **none**", "- PICK: None of these", "Not today.\nPICK: none, thanks"):
+        assert w.read_pick(no, n=3)[0] == "none", no
+    for no in ("NOT YET", "**NOT YET**. The river is in the way", "I have thought about it.\nNOT YET. The river is in the way"):
+        assert w.read_stand(no, has_prior=True)["move"] == "not_yet", no
+    assert w.read_pick("**PICK: 2**\nThis.", n=3) == (2, "This.")
+    assert w.read_stand("**HOLD:** I stay.\n**SO:** I ask.")["holds"] == "I stay."
+    assert w.read_stand("HOLD: I stay.\nNOT YET sure about the rest.")["holds"].startswith("I stay.")

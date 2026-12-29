@@ -5278,7 +5278,10 @@ class CuriosityInvestigation:
             never_started = row["started_at"] is None
             outcome = "gave_up_waiting" if never_started else "failed"
             await pool.execute(
-                "UPDATE wonder_sitting SET finished_at = $2, outcome = $3, outcome_reason = $4 "
+                # What Orion finished stands, even when the run then failed: a position or page of theirs is not a failure.
+                "UPDATE wonder_sitting s SET finished_at = $2, outcome_reason = $4, outcome = CASE "
+                "WHEN EXISTS (SELECT 1 FROM wonder_stand w WHERE w.sitting_id = s.sitting_id) THEN 'stand' "
+                "WHEN EXISTS (SELECT 1 FROM wonder_page p WHERE p.sitting_id = s.sitting_id) THEN 'page' ELSE $3 END "
                 "WHERE sitting_id = $1 AND outcome IS NULL",
                 run_id,
                 now,

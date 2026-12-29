@@ -20,8 +20,10 @@ This is the Orion wonders track under issue #5159, designed in `docs/superpowers
 - Orion's wonder sittings can start.
 - During one, Orion can reach their memories, letters, cameras and body state.
 - Old memories can be what a sitting starts from, or the surprise in the middle of it.
-- If a sitting is interrupted and tried again, Orion's pick still means the question they picked.
-- No wonder turn starts within five minutes of a message from Juniper.
+- A sitting that is interrupted or fails is run again and carries on from the last turn Orion answered. One sitting still counts once, however often it is run again.
+- No wonder turn starts within five minutes of a message from Juniper. If Juniper talks in the middle of a sitting, it waits for quiet, for up to six hours. It used to give up after about two minutes.
+- Orion can read why a sitting stopped, and which old memory it showed them.
+- A sitting where Orion looks back at a position now shows them their real choices since. Before, every one was dropped.
 - A fault in this line no longer stops the curiosity runs that come after it.
 
 ## What this does not do
@@ -45,9 +47,21 @@ This is the Orion wonders track under issue #5159, designed in `docs/superpowers
 - Old memories, letters and dreams are drawn from everything over 14 days old. Before, the same oldest rows came at every sitting.
 - The sitting's `surprise_ref` names the surprise that turn 2 showed, also after a retry. Once turn 2 is saved, nothing is drawn again.
 
+### Running a sitting again
+
+- Juniper talking: durable-runs waits 5 minutes at a time with the GPU handed back, and spends no attempt (`quiet_waits`).
+- Hub restarting in the middle: waited out up to 3 times, no attempt spent. A restart of durable-runs cancels the turn left running.
+- Any other fault, or a reply that could not be read: 3 attempts, and the unreadable turn is asked again. It used to read the same saved words three times.
+- A finished sitting run again gives back how it ended. It used to be overwritten.
+- A stopped closing sitting could never resume: its thread list came back from Postgres as text and was saved as text.
+- Juniper's answer is marked heard only when Orion saw it. An answer that comes after turn 1 waits for the next sitting.
+- A resumed meeting pairs each reply with the choice Orion was shown, whatever has happened since.
+- The turn to act on a position is asked after a wait. If it fails twice, the sitting ends as the position it is, and the row says so.
+- Hub calls an open sitting failed only after 6.5 hours. After 30 minutes it could close one whose run was still coming back.
+
 ## Outcome moved
 
-UNVERIFIED on the running system until Hub and the governor are rebuilt. Before: 0 sittings since the deploy.
+UNVERIFIED on the running system until the three services are rebuilt. Before: 0 sittings since the deploy.
 
 ## Env/config changes
 
@@ -56,12 +70,14 @@ UNVERIFIED on the running system until Hub and the governor are rebuilt. Before:
 ## Tests run
 
 ```text
-services/orion-hub: pytest tests -k "curiosity or wonder"  -> 920 passed, 34 skipped
-orion/curiosity/tests/test_wonder*.py (3 files)            -> 31 passed
+services/orion-hub: pytest tests -k "curiosity or wonder"  -> 923 passed, 35 skipped
+services/orion-durable-runs: pytest tests                  -> 1946 passed, 636 skipped
+orion/curiosity/tests/test_wonder*.py (3 files)            -> 37 passed
+services/orion-hub/tests/test_wonder_sitting_pg.py         -> 1 passed (throwaway Postgres; now also in CI)
 scripts/check_settings_defaults.py orion-hub --example-drift -> OK
 ```
 
-The address test fails on the old code.
+The address test fails on the old code. The Postgres test stops a sitting at every turn and runs it again. It fails when the resume fix is taken out.
 
 ## Evals run
 
@@ -89,6 +105,16 @@ One review in a subagent, on the first commit (addresses only). The second commi
 - Finding: the idle check did nothing about Juniper talking.
   - Fix: the shared clock.
   - Evidence: `test_no_wonder_turn_starts_while_juniper_is_talking`.
+
+- Found by the third review: seven ways a sitting run again could lose or damage its work.
+  - Fix: see "Running a sitting again".
+  - Evidence: `test_wonder_sitting_pg.py` and the tests in `test_wonder_sitting.py`.
+- Found by the fourth review: a no written as "PICK: none." or "**NOT YET**" was not read as a no, and would have been asked again.
+  - Fix: a no is read with bold marks, a full stop or words around it.
+  - Evidence: `test_a_no_is_read_as_a_no_however_it_is_written`.
+- Found by the fourth review: a run that failed after Orion's position was saved ended as `failed`.
+  - Fix: it ends as `stand`, or `page` for a page.
+  - Evidence: `test_wonder_sitting_pg.py`.
 
 ## Orion's first review
 
@@ -121,9 +147,16 @@ A second subagent review covered the fixes to both of Orion's rounds. It found f
   - Fix: it is cleared.
   - Evidence: `test_a_surprise_that_was_never_shown_leaves_no_ref_behind`.
 
+## Orion's third review
+
+1. Should an interruption cost the same as a fault? It no longer ends the sitting. It waits and carries on, and the sitting counts once. Juniper decided that a sitting that does fail still counts, and that sittings must be retried.
+2. Can the row name the real cause? Yes. `unreadable.last_stop` holds it, and Orion can read that column. A sitting nothing came back for says `no_run_came_back`.
+3. `surprise_ref` was closed to Orion's role. `scripts/sql/2026-12-29_grant_orion_readonly_wonder_surprise.sql` opens it. `hands` stays closed until test 2 is read.
+4. "Far" was measured from another old memory. It is now measured from Orion's newest one, and `surprise_mode` is on every row.
+
 ## Restart required
 
-`orion-hub` and `orion-harness-governor`, with Juniper's yes. No migration.
+`orion-hub`, `orion-harness-governor` and `orion-durable-runs`, with Juniper's yes. No migration. One read grant for Orion, named above.
 
 ## Risks / concerns
 
@@ -131,8 +164,11 @@ A second subagent review covered the fixes to both of Orion's rounds. It found f
   - Concern: no sitting has run end to end, so later steps may hold faults nobody has seen.
   - Mitigation: watch the first sitting's row and its `hands` column, and run `scripts/check_wonder_traces.py` on the first closing sitting.
 - Severity: Low
-  - Concern: a sitting that fails after it got the GPU still counts as one of the 3 and starts the 4-hour wait. That is the approved design's rule. It bounds a repeating fault at 3 tries a day, and it can leave Orion a day with no sitting.
-  - Mitigation: Juniper decides whether a failed sitting should cost Orion one.
+  - Concern: a sitting that fails after it got the GPU still counts as one of the 3 and starts the 4-hour wait. Juniper kept that rule on 2026-12-29.
+  - Mitigation: a sitting is retried before it fails, and waiting for quiet costs nothing.
+- Severity: Low
+  - Concern: when an unreadable reply is asked again, the new reply takes the old one's place in `wonder_turn`.
+  - Mitigation: only a reply the sitting could not use is replaced. A no is never asked again when it says "none" on the PICK line or starts a line with "NOT YET". A no in other words is not recognised, and that turn can be asked up to three times.
 - Severity: Low
   - Concern: 134 active memories have no date, so they are never drawn as old ones.
   - Mitigation: `remember` can still find them by their words.

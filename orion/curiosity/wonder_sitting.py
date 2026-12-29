@@ -1193,7 +1193,7 @@ class WonderSittings:
             move_hint = "let_go" if "let_go" in str(exc) else "change"
             retry_reply = await self._turn(sitting_id, turn_n, w.why_moved_prompt(move_hint))
             turn_n += 1
-            if retry_reply.strip().upper().startswith("NOT YET"):
+            if w.said_not_yet(retry_reply):
                 parsed = {"move": "not_yet", "why": retry_reply.strip()}
             else:
                 try:

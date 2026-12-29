@@ -115,6 +115,18 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
         stands = await pool.fetch("SELECT sitting_id, version, move FROM wonder_stand ORDER BY version")
         assert [tuple(s) for s in stands] == [("w2", 1, "first"), ("w4", 2, "keep")]
 
+        # A run that fails after Orion's position is saved: it is a stand, not a failure.
+        from scripts.curiosity_investigation import CuriosityInvestigation
+
+        loop = object.__new__(CuriosityInvestigation)
+        loop._pool_provider = lambda: pool
+        await pool.execute("UPDATE wonder_sitting SET outcome = NULL, finished_at = NULL WHERE sitting_id IN ('w1', 'w4')")
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at) "
+                           "VALUES ('w5', 'open_out', '[]', now(), now())")
+        for run_id, want in (("w1", "page"), ("w4", "stand"), ("w5", "failed")):
+            await loop._wonder_run_ended(run_id, status="failed", reason="run_failed: x")
+            assert await pool.fetchval("SELECT outcome FROM wonder_sitting WHERE sitting_id = $1", run_id) == want
+
     async def go():
         schema = "wonder_sitting_test_" + uuid4().hex[:10]
         admin = await asyncpg.connect(DSN)

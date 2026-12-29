@@ -216,9 +216,20 @@ def living_it_prompt(*, holds: str, so: str) -> str:
     )
 
 
+def _unmarked(reply: Optional[str]) -> str:
+    """The reply without bold marks. They hid Orion's answer, and a no that is not read as a no would be asked again."""
+    return re.sub(r"\*\*|__", "", reply or "").strip()
+
+
+def said_not_yet(reply: Optional[str]) -> bool:
+    text = _unmarked(reply)
+    return bool(re.match(r"(?i)\W*NOT YET\b", text)
+                or (re.search(r"(?im)^\W*NOT YET\b", text) and not _field(text, "HOLD")))
+
+
 def read_pick(reply: str, *, n: int) -> tuple[Any, str]:
-    text = (reply or "").strip()
-    m = re.search(r"(?im)^PICK:\s*(none|\d+)\s*$", text)
+    text = _unmarked(reply)
+    m = re.search(r"(?im)^\W*PICK:\W*(none|\d+)\b[^\n]*$", text)
     if not m:
         raise UnclearReply("no PICK line")
     rest = text[m.end():].strip()
@@ -236,7 +247,7 @@ def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
     new_q = None
     kept = []
     for ln in lines:
-        if ln.strip() == "READY":
+        if _unmarked(ln).rstrip(".!") == "READY":
             ready = True
             continue
         if ln.strip().upper().startswith("NEW QUESTION:"):
@@ -255,7 +266,8 @@ _FIELD_BOUNDARY = r"(?:HOLD|BECAUSE|SO|WOULD CHANGE IT)\s*:|(?:KEEP|CHANGE|LET G
 
 
 def _field(reply: str, name: str) -> Optional[str]:
-    m = re.search(rf"(?im)^{name}:[ \t]*(.*)$", reply or "")
+    reply = _unmarked(reply)
+    m = re.search(rf"(?im)^{name}:[ \t]*(.*)$", reply)
     if not m:
         return None
     parts = [m.group(1).strip()] if m.group(1).strip() else []
@@ -299,8 +311,8 @@ def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Option
 
 
 def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
-    text = (reply or "").strip()
-    if re.match(r"(?is)^NOT YET\b", text):
+    text = _unmarked(reply)
+    if said_not_yet(text):
         return {"move": "not_yet", "why": text}
     move, why_moved = _move_and_reason(text, has_prior=has_prior)
     if move == "let_go":
@@ -333,6 +345,7 @@ def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
 
 def read_meeting(reply: str, n: int) -> list[str]:
     found: dict[int, str] = {}
+    reply = _unmarked(reply)
     for m in re.finditer(r"(?im)^\s*(\d+)\s*[.:)\-]\s*(fits|against|nothing to do with it)\b", reply or ""):
         found[int(m.group(1))] = m.group(2).lower().replace(" ", "_")
     if len(found) < n or any(i not in found for i in range(1, n + 1)):

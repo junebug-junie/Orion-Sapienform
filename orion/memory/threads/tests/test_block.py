@@ -137,6 +137,33 @@ def test_it_keeps_to_six_threads_and_1200_characters_and_counts_the_rest():
     assert len(small.thread_ids) == 6 and "3 more open" in small.text.splitlines()[-1]
 
 
+WORDS = " that goes on and on about one thing and then another" * 4
+
+
+def test_three_threads_fit_when_everything_that_can_be_long_is_long():
+    """The review of round two: with a long first line and a long last line only two fitted, and the thread touched last was the one that fell out."""
+    moves, names = [], [f"n{i}" for i in range(14)]
+    for i, n in enumerate(names):
+        doubt = move("doubts", n, at(days=-30, hours=i), f"d{i}", f"No, it was {i}{WORDS}")
+        moves += [move("opens", n, at(days=-40), f"o{i}", WORDS), doubt, move("asks", n, at(days=-29, hours=i), f"q{i}", f"Old {i}{WORDS}", owed_by="orion")]
+    moves += [move("opens", "now", at(days=-3), "a", WORDS), move("asks", "now", at(days=-2.9), "b", f"An older one{WORDS}", "orion", owed_by="juniper"),
+              move("asks", "now", at(days=-2.8), "c", f"Did you check?{WORDS}", owed_by="orion"), move("doubts", "now", at(days=-2.7), "d", f"No{WORDS}"),
+              move("asks", "now", at(1), "e", f"Which leg?{WORDS}", "orion", owed_by="juniper"), move("opens", "last", at(2), "f", WORDS)]
+    for i in range(11):
+        moves += [move("opens", f"r{i}", at(days=-20), f"r{i}", WORDS), move("asks", f"r{i}", at(days=-20), f"s{i}", "Will you check?", owed_by="orion")]
+    names += ["now", "last", *(f"r{i}" for i in range(11))]
+    kept = Kept(at(days=-9), not_read=123, waiting=12, failed_today=45, never_read=67)
+    block = render_block(fold(moves, NOW, [thread(n, f"{n}{WORDS}") for n in names]).values(), kept, NOW, not_read=1234)
+    assert len(block.text) <= BLOCK_CHARS and len(block.thread_ids) >= 3 and {str(tid("now")), str(tid("last"))} < set(block.thread_ids)
+    assert "Which leg?" in block.text      # and not only "3 more owed" on the thread that has its place for it
+
+
+def test_the_question_that_gives_a_thread_its_place_is_said_before_older_ones():
+    asks = [move("asks", "limp", at(0.1 * k), f"q{k}", f"{k}{WORDS}", owed_by="orion") for k in range(1, 5)]
+    text = _block([move("opens", "limp", at(0)), *asks, move("asks", "limp", at(2), "z", "Which leg?", "orion", owed_by="juniper")]).text
+    assert 'Juniper owes you an answer since 11:00: "Which leg?"' in text and "more owed" in text
+
+
 def test_a_thread_with_nothing_owed_from_yesterday_names_the_day():
     text = _block([move("opens", "x", at(days=-1), "d")]).text
     assert "Open since Sun 09:00" in text

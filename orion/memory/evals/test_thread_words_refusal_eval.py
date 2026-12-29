@@ -46,8 +46,13 @@ def test_it_measures_again_when_the_words_doubled_and_says_so_once(tmp_path, cap
     day[0] += timedelta(days=30)
     assert go() == 1 and len(cards) == 3
 
+    day[0] += timedelta(days=30)
+    assert run_live(if_grown=False, state_file=state, now=day[0], comments=lambda: comments, fetch=lambda sql: [{"text": k} for k in kept]) == 1      # by hand, no card
+    assert go() == 1 and len(cards) == 4      # so the daily run still tells her
     good, comments[:] = list(comments), []      # GitHub gave nothing
     day[0] += timedelta(days=30)
-    assert [go(), go()] == [2, 2] and len(cards) == 4 and "could not be measured" in cards[3]
+    assert [go(), go()] == [2, 2] and len(cards) == 5 and "could not be measured" in cards[4]
+    day[0] += timedelta(days=30)
+    assert go() == 2 and len(cards) == 6      # still broken a month later, and she hears it again
     comments[:] = good[:1] + [("fine", "All is well")] * 400
-    assert go() == 0 and "failing" not in json.loads(state.read_text()) and "kettle" not in capsys.readouterr().out + state.read_text()
+    assert go() == 0 and "failure_told_at" not in json.loads(state.read_text()) and "kettle" not in capsys.readouterr().out + state.read_text()

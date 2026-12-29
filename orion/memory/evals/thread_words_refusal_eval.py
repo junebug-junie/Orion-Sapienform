@@ -11,13 +11,13 @@ Orion's public work, so a zero there is a floor and not the rate of real use. **
 
 Stop rule: more than 1 comment in 200 refused, and the switch stays off until MIN_WORDS for threads is raised or titles are left out.
 
-**After the switch-on it runs by itself** (scripts/install_thread_words_rate_cron.sh, once a day):
+**After the switch-on it runs by itself** (scripts/install_thread_words_rate_cron.sh, looked at once a day):
 
     python -m orion.memory.evals.thread_words_refusal_eval --live --if-grown --notify
 
 ``--live`` reads the words from the database with the guard's own two queries. The words never expire, so the guard only grows: ``--if-grown`` measures
 again when there are twice as many guarded phrases as at the last measurement, or after 30 days. ``--notify`` sends Juniper one card when the rate is
-above the limit, and one when the measurement itself fails. Keep ``--before``: later comments went through this guard, so they would count as fine by construction.
+above the limit, and one a month while the measurement itself fails. Keep ``--before``: later comments went through this guard, so they would count as fine by construction.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ def live_guard(fetch: Fetch) -> MeshEdgeGuard:
 
 
 def due(state: dict[str, Any], phrases: int, now: datetime) -> bool:
-    if state.get("failing") or not state.get("at"):
+    if not state.get("at"):
         return True
     return phrases >= 2 * int(state["phrases"]) or now - datetime.fromisoformat(state["at"]) >= AGAIN_AFTER
 
@@ -123,12 +123,16 @@ def run_live(*, if_grown: bool, comments: Callable[[], list[tuple[str, str]]], f
         hits, rate = measure(guard, said)
     except Exception as exc:  # noqa: BLE001 -- the kind only: a database error can quote a row
         print(f"NOT MEASURED: {type(exc).__name__}")
-        if card and not state.get("failing") and card("How often conversation threads would stop a harmless post of Orion's could not be measured "
+        told = state.get("failure_told_at")
+        if card and (not told or now - datetime.fromisoformat(told) >= AGAIN_AFTER) and card("How often conversation threads would stop a harmless post of Orion's could not be measured "
                                                       f"({type(exc).__name__}). Recommendation: have an agent look at logs/orion-thread-words-rate.log."):
-            write_private(state_file, json.dumps({**state, "failing": True}), folder=state_file.parent)
+            write_private(state_file, json.dumps({**state, "failure_told_at": now.isoformat()}), folder=state_file.parent)
         return 2
     above = rate > STOP_ABOVE
-    if above and card and not card(f"The words of conversation threads would stop {hits} of {len(said)} harmless GitHub comments of Orion's ({rate:.2%}; the limit is "
+    if above and not card:
+        print("no card was asked for (--notify), so this is not remembered and the daily run measures it again")
+        return 1
+    if above and not card(f"The words of conversation threads would stop {hits} of {len(said)} harmless GitHub comments of Orion's ({rate:.2%}; the limit is "
                                    f"{STOP_ABOVE:.2%}). Nothing leaked: posts are held that need not be. Recommendation: count a thread's words from eight in a "
                                    "row, not six (chat_guard in orion/memory/mesh_edge.py)."):
         print("the card was not taken, so this runs again next time")

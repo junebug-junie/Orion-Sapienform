@@ -40,7 +40,7 @@ Before: a cut answer meant 0 memories from that conversation, however often it w
 
 ## Schema / bus / API changes
 
-None. The run's checkpoint gains `distill_parts`, `distill_split_at` and `distill_cut_answers`. The finish detail (`substrate_durable_run_state.detail`, which Orion can read) gains `parts`, `split_at` and `cut_answers` when the conversation was split.
+None. The run's checkpoint gains `distill_parts`, `distill_split_at` and `distill_cut_answers`. The finish detail (`substrate_durable_run_state.detail`, which Orion can read) gains `parts`, `split_at` and `cut_answers` when the conversation was split. A split run that fails says the same, plus `parts_answered` and `turns_unanswered`.
 
 ## Env/config changes
 
@@ -48,7 +48,7 @@ None. `MEMORY_EPISODE_DISTILL_MAX_TOKENS` stays 8192 and now applies to each cal
 
 ## Tests run
 
-- orion-durable-runs, whole suite: 1957 passed, 636 skipped, 14 warnings in 124.93s (0:02:04). Most skipped ones need a Postgres; GitHub runs them.
+- orion-durable-runs, whole suite: 1957 passed, 637 skipped, 14 warnings in 128.06s (0:02:08). Most skipped ones need a Postgres; GitHub runs them.
 - `orion/memory/episode` and `orion/memory/referents`: 526 passed, 55 skipped in 5.66s.
 - With splitting switched off by hand, the new split and resume tests fail.
 - `tests/test_episode_distill_postgres.py`, `tests/test_episode_distill_graph.py` and `tests/test_admission_runtime_postgres.py` on a throwaway Postgres: 41 passed. The new one resumes a split conversation with a new graph and a new saver.

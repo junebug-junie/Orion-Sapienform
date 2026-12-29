@@ -140,6 +140,19 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def failed_split_detail(state: dict[str, Any]) -> dict[str, Any]:
+    """For a run that failed after a split: what was answered and then lost with it. {} when it was never split."""
+    progress = state.get("distill_parts") or {}
+    parts = progress.get("parts") or []
+    if len(parts) < 2:
+        return {}
+    labels = [t["label"] for t in state.get("turns") or []]
+    return {"parts": len(parts), "parts_answered": sum("text" in p for p in parts),
+            "split_at": [labels[p["start"]] for p in parts[1:]],
+            "turns_unanswered": [label for p in parts if "text" not in p for label in labels[p["start"]:p["end"]]],
+            "cut_answers": progress.get("cut_answers", 0)}
+
+
 def _hold_wait_ms(state: dict[str, Any]) -> int | None:
     """Time from the episode loading (just before the hold request) to the distill call starting."""
     try:

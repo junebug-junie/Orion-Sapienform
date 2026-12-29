@@ -22,6 +22,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from test_admitted_graph import CFG, World
+from app.admission_runtime import AdmissionRuntime
 from app.admitted_graph import AdmissionDeps, HoldLost, HoldRecalled
 from app.episode_distill_graph import (
     build_episode_distill_graph,
@@ -500,6 +501,12 @@ def test_a_part_that_never_answers_still_ends_the_run():
             world.now += timedelta(hours=1)
             result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
         assert result["status"] == "failed" and result["attempt"] == 4 and d.persisted == []
+        # The row Orion reads says what was lost, not only the error.
+        assert AdmissionRuntime._terminal_detail_for(MEMORY_EPISODE_DISTILL_WORKFLOW, "failed", result) == {
+            "error": "TimeoutError: ", "parts": 2, "parts_answered": 1, "split_at": ["t5"],
+            "turns_unanswered": ["t5", "t6", "t7", "t8"], "cut_answers": 1}
+        never_split = {**result, "distill_parts": None}
+        assert AdmissionRuntime._terminal_detail_for(MEMORY_EPISODE_DISTILL_WORKFLOW, "failed", never_split) == {"error": "TimeoutError: "}
 
     asyncio.run(run())
 

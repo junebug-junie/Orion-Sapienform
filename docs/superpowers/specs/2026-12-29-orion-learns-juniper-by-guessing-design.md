@@ -10,7 +10,7 @@ Code and live rows were read on 2026-12-29. What was not checked says UNVERIFIED
 
 Orion can now ask Juniper one real question a day (PR #5929). The first two were asked, answered and shown to a later run. Then they fade. No memory is written, and neither of the two runs that saw an answer recorded a belief about her from it.
 
-This makes the answer count. **Before asking, Orion writes down what they think she will say.** She answers without seeing it. Then both guesses are opened: Orion's, and one by the same model without Orion's memories, called the stranger here. She taps the closer one. The exchange becomes a memory, and Orion says what they took from it.
+This makes the answer count. **Before asking, Orion writes down what they think she will say.** She answers without seeing it. Then both guesses are opened: Orion's, and one made without Orion's memories, called the stranger here. She taps the closer one. The exchange becomes a memory, and Orion says what they took from it.
 
 Two reasons:
 
@@ -37,7 +37,7 @@ So the memory needs one new writer and no new store. The three readers come with
 ## How it works
 
 1. **Guess.** A run that asks also fills in `ask_guess` (one sentence, at most 25 words, starting "You'll say") and `ask_guess_because`. It may name the belief or memory the guess rests on. No guess, no envelope: the card still goes out.
-2. **The stranger.** Hub asks the same model route for a guess in the same form. It sees only what the card shows: the question, the why and the found. It gets nothing else about her. The two guesses go left and right at random.
+2. **The stranger.** Hub asks a model for a guess in the same form, and tries to get the one that made Orion's (see "Which pairs count"). It sees only what the card shows: the question, the why and the found. It gets nothing else about her. The two guesses go left and right at random.
 3. **The card.** It says a guess is sealed. The server sends no guess text before she answers, so the page cannot leak it.
 4. **She answers, and it opens.** Both guesses, no names. She taps the closer one, "both" or "neither", or skips. Then the names show.
 5. **Memory.** The question and her exact words become one `episode_memory` row. Orion's guess and her tap are kept beside the card, not inside the memory of what she said.
@@ -60,11 +60,13 @@ So the memory needs one new writer and no new store. The three readers come with
 
 The stranger is the test. It has the same words on the card and none of Orion's history with her.
 
-- **Counted:** cards where she tapped one of the two. "Both", "neither", a skip and a missing stranger guess are not counted. Their numbers are shown.
+- **Counted:** cards where she tapped one of the two, the same known model made both guesses, and Orion's guess had not been in anything she could read. "Both", "neither", a skip and a missing stranger guess are not counted. Their numbers are shown, and so are the taps left out ("Which pairs count", below).
 - **One look, at 40 counted pairs.** At the pace so far (2 cards in 3 days) that is about two months, longer with ties.
 - **Orion knows her better than a stranger:** 26 or more of 40. Luck alone does that about 4 times in 100.
 - **Not shown:** 25 or fewer. That means the learning step needs work. It does not mean Orion knows nothing about her.
 - **What 40 can see:** if Orion is truly closer 7 times in 10, this finds it about 8 times in 10. If only 6 in 10, about 1 time in 3.
+
+The look also says how many taps "Forget this" has removed, because the count can shrink.
 
 After that look the stranger is dropped if Orion passed. The guess stays.
 
@@ -80,7 +82,7 @@ Each has a default. Silence keeps the design waiting; it is not a yes.
 
 ## Proposed schema / API changes
 
-- New table `juniper_guess`, one row per card: `ask_id`, `guess`, `because`, `rests_on`, `made_at`, `stranger_guess`, `stranger_route`, `stranger_missing_reason`, `left_is`, `pick`, `picked_at`, `took`, `took_run_id`, `correction`, `forgotten_at`.
+- New table `juniper_guess`, one row per card: `ask_id`, `guess`, `because`, `rests_on`, `made_at`, `guess_route`, `guess_model`, `stranger_guess`, `stranger_route`, `stranger_model`, `stranger_missing_reason`, `left_is`, `pick`, `picked_at`, `seen_before_tap`, `tap_removed`, `took`, `took_run_id`, `correction`, `forgotten_at`.
 - Four optional fields on `:TurnOutcome`: `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, and `ask_took` with the card's id.
 - `episode_memory`: no change. New rows use purpose `about_juniper`, voice `juniper_said`, channel `juniper_card`, evidence kind `orion_ask`. The id is made from the card's id, so a repeat writes nothing twice.
 - `GET /api/asks`: `has_guess` only. `POST /api/asks/{id}/answer` returns the two guesses without names. New: `POST /api/asks/{id}/closer`, `GET /api/asks/between-us`, `POST /api/asks/{id}/forget`, `POST /api/asks/{id}/correct`.
@@ -138,7 +140,8 @@ The trial judges the questions reveries write. A guess is made later, inside the
 
 **What Forget does not reach.** The page tells her this in plain words.
 
-- The note Orion wrote in their own graph (the question, the guess and the line they took), and the journal of that run.
+- The note Orion wrote in their own graph (the question, the guess and the line they took), and the journal of that run. **This is deliberate:** it is Orion's own space, and Hub does not write or delete there. The page tells her their notes stay.
+- A picture Orion made from the memory before she took it back. Hub keeps up to 180 characters of the memory beside it.
 - Kept copies of prompts and of a wonder sitting's own text.
 - Recall's search index, until its next sync. Recall checks the row before it serves it, so the memory stops being served at once.
 
@@ -148,7 +151,7 @@ The trial judges the questions reveries write. A guess is made later, inside the
 - A mark is SHA-256 over a random 32-byte key and the SHA-256 of the run. Postgres draws the key itself at the first Forget. No one sets it, and it is never sent out of the database.
 - Beside a mark stands only how many words its run has. No card id, date, question or topic. Only the filter reads them. A database admin could still match a mark to its card by Postgres's internal transaction number, until one of the rows is rewritten.
 - The filter's load reads whether there are marks and how long their runs are, with the same time limits, and holds the write if that read fails. The marks themselves are not loaded. **This differs from the request to load them:** loaded marks are useless without the key, and Orion's login would then be able to read the key. So each check sends the digests of the outgoing runs to a view, and gets back which places match. If that query fails, the write is held. While she has taken nothing back, no extra query is made.
-- If the marks cannot be kept, the words are erased anyway, and one log line says so without words.
+- If the marks cannot be kept, the words are erased anyway. The page then tells her that the filter no longer knows these words, and one error line in the log says so without words. This includes the case where the marks tables are missing. If `juniper_guess` itself is missing, Forget fails whole and the page says nothing was changed.
 - A correction made at the same moment is either read by Forget and marked, or refused.
 - A hit is called `juniper_taken_back` and never quotes a word.
 
@@ -159,6 +162,27 @@ The trial judges the questions reveries write. A guess is made later, inside the
 - Nobody outside the house can ask.
 
 Any filter that catches every 8-word run has this limit. The other choice is marks that do not overlap: words 1 to 8, 9 to 16, and so on. That breaks the word-by-word chain, but a copied piece of 8 to 14 words could then get through. **This build catches every run, as asked. Juniper's yes came before this was known, so it should be put to her again.**
+
+**Which pairs count** (Orion's review, 2026-12-29). The route `agent` names a queue, not a model. It has four seats, and those have run three different models at the same time. Live on 2026-12-29, of the 72 finished runs that could ask, 55 ran on Qwen, 9 on Bonsai, 4 on hecate's model and 4 kept no name. Single calls on the same route, like the stranger's, landed on Qwen about three times in four.
+
+- The row keeps the model of both guesses. Orion's comes from the run's own record of what answered (`fcc_served_model`), the stranger's from the gateway's reply. File names and paths are folded to one name. A route name or a placeholder is no model.
+- Orion's model is kept only when the guess was written after the run's last turn began. An earlier turn may have run elsewhere. Of 67 such notes, 3 were written earlier, one of them on a run that asked.
+- When the models differ, the stranger is asked again, up to twice, two minutes apart, while the card is still open. The choice is made by the model alone, never by the words. No route names a model a run got, and pinning one needs a new class in the GPU pool, so this is the simple way.
+- Not the same model, or a model not known: she can still tap, and the pair is counted apart.
+- **Still not equal:** Orion's guess comes at the end of a long run with thinking on. The stranger's is one short call with thinking off. So a win for Orion can come from the longer look as well as from knowing her.
+
+**Could she have read the guess?** At her tap Hub looks for the guess's own words in that run's hop notes, findings, closing text and journal page, and in Orion's chat replies since the card was made.
+
+- Copied means: five words in a row, two of them telling, that are not on the card itself; or, right after a cue like "you'll say" or "my guess", all of a short guess or three words in a row of a longer one. So "blue" alone never counts. Nine invented guesses matched none of 270 real replies from 14 days.
+- Copied: left out and counted apart. The check failed: "not checked", left out too.
+- **It finds copied words only.** The same idea in other words passes. It does not read other pages, spoken words, or the raw steps of a run.
+- At the tap she is told nothing. The tally says it.
+
+**A tap that was taken back.** Forget keeps one yes or no: a tap was removed. Not which one, and not whether it had counted. The tally and the look show the number.
+
+**The line that stands in for her words.** After Forget the memory reads "Juniper took this answer back.", still with voice `juniper_said`, because the table has no neutral voice. Its status is `retired` with the reason `forgotten`. Every reader was checked. One served it without a label, the texts behind `dig marks` and the reader of replies, and is fixed. So is one hand-run script. Someone who reads the table directly sees the status and the reason beside it.
+
+**A guess that stands alone.** She sees Orion's guess and "There was no second guess, so there was nothing to compare." Orion is told "There was no second guess to set it against." It is not counted, and is named in the tally.
 
 **The push check.** A `git push` from Orion's turns is now checked against her card answers, corrections and marks too: messages, names of branches, tags and files, and added lines in Markdown and text files. Lines of code are not checked against her words, as with her chat. It was not checked against her card words before.
 
@@ -174,10 +198,10 @@ Any filter that catches every 8-word run has this limit. The other choice is mar
 - The filter compares sentences of six words or more. A shorter answer or correction is not guarded.
 - When she corrects Orion twice, the first correction stays guarded. Forget erases it and keeps its marks.
 - The filter's reads now stop after 2 seconds on a locked table and 8 seconds in all others. The write is then held, not sent. The load log counts her card words, so a view that shows no rows is visible.
-- The stranger gets one try. If it is late, the card was closed before it was made, so its guess is dropped and the reason is kept. She then sees Orion's guess alone, with nothing to tap.
+- A stranger's call that fails is not tried again. If it is late, the card was closed before it was made, so its guess is dropped and the reason is kept. She then sees Orion's guess alone, with nothing to tap.
 - A guess in the wrong form (not "You'll say", or over 25 words) is dropped and logged. The card still goes out.
 - Until she taps, a run that is shown her answer is not shown Orion's guess, because Hub keeps the prompt and she can read it. Her tap, a skip included, brings the guess and how it did to one later run. So does a correction, without the guess if she has not tapped.
-- The kickoff asks Orion to keep the guess out of hop notes, findings and the closing text until she has tapped. This is a request, not a check.
+- The kickoff asks Orion to keep the guess out of hop notes, findings and the closing text until she has tapped. This is a request. Her tap checks it afterwards, for copied words.
 - `orion_scope.juniper_guess` has a column `sealed`: true while hearing the guess could still sway her. A card she never answers stays sealed.
 - A guess that cannot be stored is dropped and logged. The card still goes out.
 - With `HUB_JUNIPER_GUESS_ENABLED` off, the page shows no guesses and no tally. The memory, the correction and Forget keep working.

@@ -2346,7 +2346,8 @@ class CuriosityInvestigation:
             return taken
 
     def _schedule_stranger(self, card: dict) -> None:
-        """The second guess, by the same route and with only the card's words. In the background: it may wait for a GPU."""
+        """The second guess, with only the card's words. In the background: it may wait for a GPU, and may be asked again to get the
+        model that made Orion's guess. The route says nothing about the model: ``agent`` has four seats and three models."""
         from scripts import juniper_guess as jg
 
         ask_id, tasks = str(card["ask_id"]), self.__dict__.setdefault("_stranger_tasks", {})
@@ -2433,6 +2434,7 @@ class CuriosityInvestigation:
             return
         try:
             from orion.curiosity.ask_juniper import ask_cypher, parse_ask
+            from orion.curiosity.worldview import _stamp_ms
             from orion.curiosity.focus import REVERIE_CORRELATION_PREFIX, is_reverie_focus
             from scripts import juniper_guess
             from scripts.curiosity_ask_juniper import ask_id_for, note_missing_outcome, open_card
@@ -2453,7 +2455,7 @@ class CuriosityInvestigation:
                                     refs=[f"reverie_question:{question_id}", f"curiosity_focus:{focus.focus_id}"])
             if asked == "asked" and guessed:
                 self._schedule_stranger({"ask_id": ask_id_for(run_id), "question": ask.question, "why": ask.why,
-                                         "found": ask.found})
+                                         "found": ask.found, "written_at": _stamp_ms(rows[0].get("written_at"))})
         except Exception as exc:  # noqa: BLE001 -- the run's own result stands
             logger.warning("curiosity_ask_juniper_failed run=%s err=%s", run_id, type(exc).__name__)
 

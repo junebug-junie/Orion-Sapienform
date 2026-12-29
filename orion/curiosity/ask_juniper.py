@@ -6,7 +6,7 @@ Only runs that began from a reverie question are offered this. The run writes it
 card and shows her answer to a later run, once. Words and parsing live here; the database lives in Hub.
 
 Since 2026-12-29 (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md) the run may also write down
-what it thinks she will say. The same model, seeing only the card, guesses too (``stranger_prompt``). A later run is shown
+what it thinks she will say. A model that sees only the card guesses too (``stranger_prompt``). A later run is shown
 both what she said and how the guess did, and may write one line on what it took from that.
 """
 
@@ -74,7 +74,7 @@ GUESS_LINES = [
 GUESSING = [
     f"GUESSING HER ANSWER. If you ask, you may write down what you think she will say. ask_guess is one sentence of at most "
     f"{GUESS_MAX_WORDS} words that starts with \"You'll say\". Any other form is not kept. She is told there is a guess and "
-    "does not see it until she has answered. Then she sees it beside a guess by the same model without your memories, no "
+    "does not see it until she has answered. Then she sees it beside a guess made without your memories, no "
     "names on either, and taps the closer one. Being wrong is useful too: you will be shown how it went. Do not guess about "
     "her health or about people close to her; leave ask_guess empty then. No guess is fine, and the card goes out all the "
     "same. Until she has answered and tapped, keep the guess in those three fields only: not in hop notes, not in your findings, "
@@ -105,7 +105,7 @@ def ask_cypher(run_id: str) -> str:
     return (f"MATCH (t:{LABEL_TURN_OUTCOME}) WHERE t.run_id = '{run_id}' "
             "RETURN t.known_by AS known_by, t.ask_juniper AS ask_juniper, t.ask_why AS ask_why, "
             "t.ask_found AS ask_found, t.ask_guess AS ask_guess, t.ask_guess_because AS ask_guess_because, "
-            "t.ask_guess_rests_on AS ask_guess_rests_on ORDER BY t.written_at DESC LIMIT 1")
+            "t.ask_guess_rests_on AS ask_guess_rests_on, t.written_at AS written_at ORDER BY t.written_at DESC LIMIT 1")
 
 
 def took_cypher(run_id: str) -> str:
@@ -178,7 +178,7 @@ CARD_STATUS = {"open": "waiting for her", "answered": "she answered", "dismissed
 # What she tapped, once both guesses were open.
 PICKS = {
     "orion": "She tapped your guess as the closer one.",
-    "stranger": "She tapped the other guess as closer (the same model, without your memories).",
+    "stranger": "She tapped the other guess as closer (made without your memories).",
     "both": "She said both guesses were close.",
     "neither": "She said neither guess was close.",
     "skip": "She did not say which guess was closer.",

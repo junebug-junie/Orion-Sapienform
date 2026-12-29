@@ -10,6 +10,10 @@
     skip: "You skipped this one",
   };
 
+  // Her words are gone either way. This is the one thing that did not work, and nobody else would tell her.
+  const UNMARKED = "Forgotten, but the marks could not be saved. The filter that keeps your words off GitHub no longer knows these " +
+    "words, so a copy Orion still has could get through it.";
+
   function dayText(value) {
     const at = value ? new Date(value) : null;
     if (!at || Number.isNaN(at.getTime())) return "";
@@ -30,9 +34,14 @@
     lines.push(n("pairs") ? "Orion was closer in " + n("orion") + " of " + n("pairs") + "." : "No pair has been counted yet.");
     lines.push("Not counted: both close " + n("both") + ", neither " + n("neither") + ", skipped " + n("skipped") +
       ", no second guess " + n("no_stranger") + ", not tapped yet " + n("not_tapped") + ".");
+    lines.push("Tapped but not counted: " + n("other_model") + " not the same model, " + n("model_unknown") + " model unknown, " +
+      n("seen") + " where Orion's guess was already in something you could read, " + n("not_checked") + " where that could not be checked.");
+    const removed = n("taps_removed") + (n("taps_removed") === 1 ? " tap" : " taps") + " removed by Forget.";
+    lines.push(removed);
     if (lookAt) {
-      lines.push("The stranger is the same model without Orion's memories. The one look is at " + lookAt +
-        " counted pairs: 26 or more for Orion means they know you better than a stranger does.");
+      lines.push("The stranger has none of Orion's memories. A pair counts only when the same model made both guesses. " +
+        "The check of what you could read finds copied words, not the same idea in other words. The one look is at " + lookAt +
+        " counted pairs, with " + removed.replace(".", "") + ": 26 or more for Orion means they know you better than a stranger does.");
     }
     return lines;
   }
@@ -139,7 +148,7 @@
       busy = false;
       if (got.ok) {
         if (what !== "closer") delete drafts[id];
-        return onChanged();
+        return onChanged(got.data && got.data.marks_kept === false ? UNMARKED : "");
       }
       error.textContent = got.line;
     }
@@ -179,7 +188,8 @@
     dropBox.hidden = true;
     dropBox.appendChild(el(doc, "p", "", "Erase your answer, the guesses, what Orion took from it and the memory? This can't be undone."));
     dropBox.appendChild(el(doc, "p", "quiet", "It does not reach what Orion already wrote elsewhere. Their page about you is " +
-      "written again the next night; older versions of it, and the notes of their own runs, stay as they are. " +
+      "written again the next night; older versions of it, and the notes of their own runs, stay as they are, and so does the line beside a picture they made from your answer. If you had tapped a guess, " +
+      "only the fact that a tap was removed stays. " +
       "The filter that keeps your words off GitHub keeps one-way marks of your answer and corrections, so it still knows them. " +
       "Nobody can read your words straight from the marks. But someone inside this system who already has part of a sentence, " +
       "Orion included, could use the marks to work out the rest word by word. " +
@@ -232,7 +242,7 @@
       }
       return { data: all };
     }
-    async function refresh() {
+    async function refresh(notice) {
       let data = null;
       let line = "Can't reach the Hub to load these.";
       try {
@@ -241,6 +251,11 @@
         line = got.line || line;
       } catch (_e) { /* the line says it */ }
       while (root.firstChild) root.removeChild(root.firstChild);
+      if (notice) {
+        const said = el(doc, "p", "error", notice);
+        said.setAttribute("role", "alert");
+        root.appendChild(said);
+      }
       if (!data) {
         root.appendChild(el(doc, "p", "error", line));
         return;

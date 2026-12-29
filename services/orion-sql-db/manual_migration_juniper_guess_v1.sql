@@ -15,13 +15,19 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
     because text,
     rests_on text,
     made_at timestamptz,
+    guess_route text,
+    guess_model text,             -- the weights the run's own record names; empty = not certain which model made the guess
     stranger_guess text,
     stranger_route text,
+    stranger_model text,          -- the weights the gateway named in its reply
     stranger_missing_reason text,
     stranger_at timestamptz,
     left_is text CHECK (left_is IN ('orion', 'stranger')),
     pick text CHECK (pick IN ('orion', 'stranger', 'both', 'neither', 'skip')),
     picked_at timestamptz,
+    -- Had Orion's guess been in something she could read before her tap? Copied words only. Set when she taps one of the two.
+    seen_before_tap text CHECK (seen_before_tap IN ('yes', 'no', 'not_checked')),
+    tap_removed boolean NOT NULL DEFAULT false,   -- "Forget this" took a tap away with the rest. Not which one.
     took text,
     took_voice text NOT NULL DEFAULT 'orion_thought' CHECK (took_voice = 'orion_thought'),
     took_run_id text,
@@ -35,7 +41,8 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
     forgotten_at timestamptz,
     CONSTRAINT juniper_guess_forgotten_chk CHECK (
         forgotten_at IS NULL OR (guess IS NULL AND because IS NULL AND rests_on IS NULL AND stranger_guess IS NULL
-                                 AND took IS NULL AND correction IS NULL AND earlier_corrections = '{}'))
+                                 AND took IS NULL AND correction IS NULL AND earlier_corrections = '{}'
+                                 AND pick IS NULL AND picked_at IS NULL))
 );
 
 -- One-way marks of what she took back with "Forget this", for the privacy filter (orion/memory/mesh_edge.py). A mark is SHA-256

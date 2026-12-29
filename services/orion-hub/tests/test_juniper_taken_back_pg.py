@@ -137,7 +137,7 @@ def test_marks_that_cannot_be_kept_never_stop_forget(monkeypatch, caplog):
         await _ready(pool)
         await jg.correct(pool, "c1", FIRST)
         await pool.execute("ALTER TABLE juniper_taken_back_mark ADD CONSTRAINT boom CHECK (words < 0)")
-        assert await jg.forget(pool, "c1") == "ok"
+        assert await jg.forget(pool, "c1") == "ok_unmarked"    # the page tells her (test_juniper_guess_counts_pg.py)
         stored = (await _every_word_in_the_database(pool)).lower()
         assert [w for w in WORDS if w in stored] == [] and await pool.fetchval("SELECT count(*) FROM juniper_taken_back_mark") == 0
         assert await pool.fetchval("SELECT status FROM orion_ask") == "taken_back"

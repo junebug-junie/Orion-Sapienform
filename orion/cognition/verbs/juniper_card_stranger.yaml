@@ -1,8 +1,8 @@
 name: juniper_card_stranger
 label: A stranger's guess of an answer
 description: >
-  Orion asked Juniper a question on a card and wrote down what they think she will say. This verb asks the same model for a
-  guess in the same form, from the card's words alone. Orion's Hub sends the whole prompt as the user message
+  Orion asked Juniper a question on a card and wrote down what they think she will say. This verb asks for a
+  guess in the same form, from the card's words alone. Hub compares the models that served both guesses afterwards. Orion's Hub sends the whole prompt as the user message
   (options.caller_messages_verbatim), so nothing is added to it: no identity block, no recall, nothing about her.
   The prompt is orion/curiosity/ask_juniper.py stranger_prompt, and a test pins its exact text.
 

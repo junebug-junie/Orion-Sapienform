@@ -4,10 +4,15 @@ const page = require('./between-us.js');
 const asks = require('./vision-asks.js');
 
 test('only taps on one of the two are counted, and the rest are named', () => {
-  const [first, rest, look] = page.countLines({ orion: 3, stranger: 2, pairs: 5, both: 1, neither: 0, skipped: 2, no_stranger: 1, not_tapped: 4 }, 40);
+  const [first, rest, left_out, removed, look] = page.countLines({ orion: 3, stranger: 2, pairs: 5, both: 1, neither: 0, skipped: 2, no_stranger: 1,
+    not_tapped: 4, other_model: 2, model_unknown: 1, seen: 3, not_checked: 1, taps_removed: 2 }, 40);
+  assert.equal(left_out, "Tapped but not counted: 2 not the same model, 1 model unknown, 3 where Orion's guess was already in something you could read, " +
+    "1 where that could not be checked.");
+  assert.equal(removed, '2 taps removed by Forget.');
+  assert.match(look, /copied words, not the same idea/);
   assert.equal(first, 'Orion was closer in 3 of 5.');
   assert.equal(rest, 'Not counted: both close 1, neither 0, skipped 2, no second guess 1, not tapped yet 4.');
-  assert.match(look, /40 counted pairs: 26 or more/);
+  assert.match(look, /40 counted pairs, with 2 taps removed by Forget: 26 or more/);
   assert.equal(page.countLines({}, 0)[0], 'No pair has been counted yet.');
   assert.deepEqual(page.countLines(null, 40), []);   // guessing is switched off
 });

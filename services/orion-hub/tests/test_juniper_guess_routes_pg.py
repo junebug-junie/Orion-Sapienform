@@ -58,7 +58,7 @@ def test_no_guess_leaves_hub_before_her_answer_and_no_name_before_her_tap(monkey
         assert (await client.post(f"/api/asks/{ask_id}/closer", json={"pick": "right"})).status_code == 409  # once
         page = await _page(client)
         assert page["cards"][0]["took"] == "I said blue. Wrong."
-        assert page["cards"][0]["pick"] == told["pick"] and page["counts"]["pairs"] == 1 == page["counts"][told["pick"]]
+        assert page["cards"][0]["pick"] == told["pick"] and page["counts"]["pairs"] == 0 and page["counts"]["not_checked"] == 1
     _run(body, monkeypatch)
 
 
@@ -73,7 +73,8 @@ def test_a_tap_on_a_side_is_a_tap_on_who_stood_there(monkeypatch, left_is, pick,
         assert said["left"] == (MINE if left_is == "orion" else THEIRS)
         assert (await client.post(f"/api/asks/{ask_id}/closer", json={"pick": pick})).json()["pick"] == who
         counts = (await _page(client))["counts"]
-        assert counts["pairs"] == (0 if who == "neither" else 1) and counts[who] == 1
+        # No run record here, so the tap on a side stands but is not counted (test_juniper_guess_counts_pg.py has those that are).
+        assert counts["pairs"] == 0 and counts["not_checked"] == (0 if who == "neither" else 1) and counts["neither"] == (who == "neither")
     _run(body, monkeypatch)
 
 

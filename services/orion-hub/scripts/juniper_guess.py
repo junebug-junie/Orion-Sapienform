@@ -2,11 +2,14 @@
 (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md). The one writer of ``juniper_guess``.
 
 * ``store_guess``: in the transaction that opens the card (``curiosity_ask_juniper.open_card``).
-* ``ask_the_stranger``: one call of the same model route, shown the card's words and nothing else. One try. A failure leaves
-  its reason on the row and the card works as before.
+* ``ask_the_stranger``: one call, shown the card's words and nothing else. A failure leaves its reason on the row and the card
+  works as before. The GPU pool may serve it by another model than the run's: then it is asked again, at most twice, while the
+  card is open. Both models are kept, as the run's record and the gateway name them.
 * ``open_envelope``: after her answer is stored, both guesses as left and right. Nothing before that call reads a guess for
   her page; ``has_guess`` is all it is told.
-* ``pick_closer``: her tap, once. Names come back only here and, later, in ``between_us``.
+* ``pick_closer``: her tap, once. Names come back only here and, later, in ``between_us``. It also looks whether she could have
+  read Orion's guess before.
+* ``COUNTS_SQL``: which taps count. Same known model on both sides, and no copy of the guess in what she could read.
 * ``between_us``, ``correct``, ``forget``: the page of past questions.
 * ``add_guesses``, ``take_news``, ``confirm_news``, ``release_news``, ``keep_what_was_taken``: what a later run is shown and writes.
 
@@ -14,15 +17,21 @@ No log line here carries a word of hers or of a guess.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence
 from uuid import uuid4
 
 from orion.cognition.cortex_payload_extract import cortex_payload_truncated, looks_like_error_text
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage
 from orion.curiosity.ask_juniper import AskForJuniper, clean_guess, stranger_prompt
+from orion.curiosity.guess_seen import guess_was_shown
+from orion.curiosity.worldview import LABEL_FINDING, hops_for_run_cypher, outcome_for_run_cypher
+from orion.llm.resource_lease import GPU_LEASE_ROUTE
+from orion.llm.routes import ACCEPTED_LLM_ROUTES
 from orion.memory.episode.card_answer import CARD_KINDS, forget_answer
 from orion.memory.mesh_edge import runs_to_mark
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
@@ -32,6 +41,12 @@ logger = logging.getLogger("orion-hub.juniper-guess")
 STRANGER_VERB = "juniper_card_stranger"
 STRANGER_MAX_TOKENS = 200
 STRANGER_TIMEOUT_SEC = 600.0
+SAME_MODEL_TRIES = 3            # calls in all, to get the stranger's guess from the model that made Orion's
+SAME_MODEL_WAIT_SEC = 120.0     # the pool places each call by what is free right then
+RUN_RECORD_TRIES, RUN_RECORD_WAIT_SEC = 6, 5.0    # the run's record is written by another service, seconds after it ends
+SEEN_TIMEOUT_SEC = 8.0
+SEEN_MAX_REPLIES = 3000
+GRAPH_ROWS = 200
 PICKS = ("left", "right", "both", "neither", "skip")
 TOO_LATE = "the card was closed before it was made"
 TAKEN_BACK = "taken_back"
@@ -46,6 +61,17 @@ STORE_GUESS_SQL = (
     "INSERT INTO juniper_guess (ask_id, guess, because, rests_on, made_at) VALUES ($1, $2, nullif($3, ''), nullif($4, ''), now()) "
     "ON CONFLICT (ask_id) DO NOTHING"
 )
+# The run's last turn, and the model its own record says answered. attempts: a turn before the last may have run on another model.
+GUESS_RUN_SQL = (
+    "SELECT h.run_artifact ->> 'fcc_served_model' AS model, (s.detail ->> 'harness_started_at')::timestamptz AS started_at, "
+    "EXISTS (SELECT 1 FROM gpu_pool_events e WHERE e.holder = 'durable-runs:' || s.run_id AND e.event = 'granted' "
+    "AND e.generated_at > (s.detail ->> 'harness_started_at')::timestamptz - interval '1 day') AS held "
+    "FROM substrate_durable_run_state s LEFT JOIN harness_turn_trace h ON h.correlation_id = s.detail ->> 'turn_correlation_id' "
+    "WHERE s.run_id = $1 AND s.status = 'completed' ORDER BY s.created_at DESC LIMIT 1"
+)
+STORE_GUESS_MODEL_SQL = (
+    "UPDATE juniper_guess SET guess_model = $2, guess_route = $3 WHERE ask_id = $1 AND guess IS NOT NULL AND forgotten_at IS NULL"
+)
 HAS_GUESS_SQL = "SELECT 1 FROM juniper_guess WHERE ask_id = $1 AND guess IS NOT NULL AND stranger_at IS NULL"
 WAITING_SQL = (
     "SELECT g.ask_id, a.question, a.answer_detail ->> 'why' AS why, a.answer_detail ->> 'found' AS found FROM juniper_guess g "
@@ -55,8 +81,15 @@ WAITING_SQL = (
 # Only while the card is open: a guess that arrives after her answer is not one she could have been shown.
 STORE_STRANGER_SQL = (
     "UPDATE juniper_guess g SET stranger_guess = $2, stranger_route = $3, stranger_missing_reason = $4, left_is = $5, "
-    "stranger_at = now() FROM orion_ask a WHERE a.ask_id = g.ask_id AND g.ask_id = $1 AND a.status = 'open' "
+    "stranger_model = $6, stranger_at = now() FROM orion_ask a WHERE a.ask_id = g.ask_id AND g.ask_id = $1 AND a.status = 'open' "
     "AND g.guess IS NOT NULL AND g.stranger_at IS NULL AND g.forgotten_at IS NULL RETURNING g.ask_id"
+)
+# Same pair, now from the same model. Chosen by the model alone, never by what the guess says, and only before she has seen either.
+_STILL_CLOSED = "a.ask_id = g.ask_id AND g.ask_id = $1 AND a.status = 'open' AND g.stranger_guess IS NOT NULL AND g.forgotten_at IS NULL"
+STILL_CLOSED_SQL = f"SELECT 1 FROM juniper_guess g JOIN orion_ask a USING (ask_id) WHERE {_STILL_CLOSED}"
+SWAP_STRANGER_SQL = (
+    "UPDATE juniper_guess g SET stranger_guess = $2, stranger_model = $3, stranger_at = now() FROM orion_ask a "
+    f"WHERE {_STILL_CLOSED} RETURNING g.ask_id"
 )
 TOO_LATE_SQL = (
     "UPDATE juniper_guess SET stranger_missing_reason = $2, stranger_at = now() WHERE ask_id = $1 AND guess IS NOT NULL "
@@ -68,23 +101,46 @@ ENVELOPE_SQL = (
 )
 PICK_SQL = (
     "UPDATE juniper_guess g SET pick = CASE $2::text WHEN 'left' THEN g.left_is "
-    "WHEN 'right' THEN CASE g.left_is WHEN 'orion' THEN 'stranger' ELSE 'orion' END ELSE $2::text END, picked_at = now() "
+    "WHEN 'right' THEN CASE g.left_is WHEN 'orion' THEN 'stranger' ELSE 'orion' END ELSE $2::text END, picked_at = now(), "
+    "seen_before_tap = 'not_checked' "
     "FROM orion_ask a WHERE a.ask_id = g.ask_id AND g.ask_id = $1 AND a.status = 'answered' AND g.picked_at IS NULL "
-    "AND g.stranger_guess IS NOT NULL AND g.forgotten_at IS NULL RETURNING g.pick, g.left_is"
+    "AND g.stranger_guess IS NOT NULL AND g.forgotten_at IS NULL RETURNING g.pick, g.left_is, g.guess, g.made_at, g.picked_at, "
+    "concat_ws(' ', a.question, a.answer_detail ->> 'why', a.answer_detail ->> 'found') AS card"
 )
+# What Hub could show her: that run's closing text, the start of it kept as its finding, and its journal page; and Orion's chat replies.
+RUN_TEXT_SQL = (
+    "SELECT h.run_artifact ->> 'final_text' AS final_text, s.detail ->> 'finding_text' AS finding_text, j.title, j.body "
+    "FROM substrate_durable_run_state s JOIN harness_turn_trace h ON h.correlation_id = s.detail ->> 'turn_correlation_id' "
+    "LEFT JOIN journal_entries j ON j.entry_id = s.detail ->> 'journal_entry_id' "
+    "WHERE s.run_id = $1 AND s.status = 'completed' ORDER BY s.created_at DESC LIMIT 1"
+)
+REPLIES_SQL = (   # created_at there is UTC without a zone
+    "SELECT response FROM chat_history_log WHERE created_at BETWEEN $1 AND $2 AND response <> '' LIMIT $3"
+)
+STORE_SEEN_SQL = "UPDATE juniper_guess SET seen_before_tap = $2 WHERE ask_id = $1 AND picked_at IS NOT NULL AND forgotten_at IS NULL"
 PAGE_SQL = (
     "SELECT a.ask_id, a.source_kind, a.status, a.question, a.answer, a.created_at, a.answered_at, g.guess, g.because, "
     "g.stranger_guess, g.stranger_missing_reason, g.left_is, g.pick, g.took, g.took_at, g.correction, g.corrected_at, "
     "g.forgotten_at FROM orion_ask a LEFT JOIN juniper_guess g USING (ask_id) WHERE a.source_kind = ANY($1::text[]) "
     "AND a.status IN ('answered', 'taken_back') ORDER BY coalesce(a.answered_at, a.created_at) DESC, a.ask_id LIMIT $2 OFFSET $3"
 )
+# Why a tap on one of the two does or does not count. One reason each, the first that fits.
 COUNTS_SQL = (
-    "SELECT count(*) FILTER (WHERE pick = 'orion') AS orion, count(*) FILTER (WHERE pick = 'stranger') AS stranger, "
+    "WITH p AS (SELECT g.pick, g.guess, g.stranger_guess, g.tap_removed, g.forgotten_at, a.status, CASE "
+    "WHEN g.pick IS NULL OR g.pick NOT IN ('orion', 'stranger') THEN 'no_side' "
+    "WHEN g.seen_before_tap = 'yes' THEN 'seen' WHEN g.seen_before_tap IS DISTINCT FROM 'no' THEN 'not_checked' "
+    "WHEN g.guess_model IS NULL OR g.stranger_model IS NULL THEN 'model_unknown' "
+    "WHEN g.guess_model <> g.stranger_model THEN 'other_model' ELSE 'counts' END AS use "
+    "FROM juniper_guess g JOIN orion_ask a USING (ask_id)) "
+    "SELECT count(*) FILTER (WHERE pick = 'orion' AND use = 'counts') AS orion, "
+    "count(*) FILTER (WHERE pick = 'stranger' AND use = 'counts') AS stranger, "
+    "count(*) FILTER (WHERE use = 'other_model') AS other_model, count(*) FILTER (WHERE use = 'model_unknown') AS model_unknown, "
+    "count(*) FILTER (WHERE use = 'seen') AS seen, count(*) FILTER (WHERE use = 'not_checked') AS not_checked, "
     "count(*) FILTER (WHERE pick = 'both') AS both, count(*) FILTER (WHERE pick = 'neither') AS neither, "
     "count(*) FILTER (WHERE pick = 'skip') AS skipped, "
-    "count(*) FILTER (WHERE guess IS NOT NULL AND stranger_guess IS NULL AND a.status = 'answered') AS no_stranger, "
-    "count(*) FILTER (WHERE stranger_guess IS NOT NULL AND pick IS NULL AND a.status = 'answered') AS not_tapped "
-    "FROM juniper_guess g JOIN orion_ask a USING (ask_id) WHERE g.forgotten_at IS NULL"
+    "count(*) FILTER (WHERE guess IS NOT NULL AND stranger_guess IS NULL AND status = 'answered') AS no_stranger, "
+    "count(*) FILTER (WHERE stranger_guess IS NOT NULL AND pick IS NULL AND status = 'answered') AS not_tapped, "
+    "count(*) FILTER (WHERE tap_removed) AS taps_removed FROM p"
 )
 OWN_CARD_SQL = "SELECT status FROM orion_ask WHERE ask_id = $1 AND source_kind = ANY($2::text[])"
 CORRECT_SQL = (
@@ -107,7 +163,8 @@ FORGET_COPIES_SQL = (
 FORGET_GUESS_SQL = (
     "INSERT INTO juniper_guess (ask_id, forgotten_at) VALUES ($1, now()) ON CONFLICT (ask_id) DO UPDATE SET guess = NULL, "
     "because = NULL, rests_on = NULL, stranger_guess = NULL, stranger_missing_reason = NULL, left_is = NULL, pick = NULL, "
-    "picked_at = NULL, took = NULL, took_run_id = NULL, took_at = NULL, correction = NULL, corrected_at = NULL, "
+    "guess_model = NULL, guess_route = NULL, stranger_model = NULL, stranger_route = NULL, seen_before_tap = NULL, "
+    "tap_removed = juniper_guess.picked_at IS NOT NULL, picked_at = NULL, took = NULL, took_run_id = NULL, took_at = NULL, correction = NULL, corrected_at = NULL, "
     "earlier_corrections = '{}', news_run_id = NULL, news_claimed_at = NULL, forgotten_at = now()"
 )
 # The row first, so a correction made at the same moment waits for Forget, or is read by it.
@@ -174,8 +231,42 @@ def draw_side() -> str:
     return secrets.choice(("orion", "stranger"))
 
 
+def _run_id(ask_id: str) -> str:
+    return ask_id.removeprefix("curiosity-question-")     # curiosity_ask_juniper.ask_id_for
+
+
 async def store_guess(conn: Any, ask_id: str, ask: AskForJuniper) -> None:
     await conn.execute(STORE_GUESS_SQL, ask_id, ask.guess, ask.because, ask.rests_on)
+
+
+def model_name(raw: Any) -> Optional[str]:
+    """One name for one set of weights: the run's record and the gateway spell it differently. None for what names no weights: a
+    route, a placeholder ("Active-GGUF-Model"), or nothing."""
+    name = str(raw or "").strip().replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    name = re.sub(r"(-\d{5}-of-\d{5})?\.gguf$", "", name)
+    return None if not name or name.startswith("<") or name == "active-gguf-model" or name in ACCEPTED_LLM_ROUTES else name
+
+
+async def _keep_guess_model(pool: Any, ask_id: str, written_at_ms: Optional[int], route: str) -> Optional[str]:
+    """Which model made Orion's guess, onto the row. None, and left empty, when that is not certain: no record of the run's model, or a guess
+    written before the run's last turn began (an earlier try, maybe on another model). Never raises."""
+    model = None
+    try:
+        for tries in range(RUN_RECORD_TRIES):
+            if tries:
+                await asyncio.sleep(RUN_RECORD_WAIT_SEC)
+            run = await pool.fetchrow(GUESS_RUN_SQL, _run_id(ask_id))
+            if run is not None and run["model"]:
+                break
+        if run is not None:
+            started = run["started_at"]
+            if started is not None and written_at_ms is not None and written_at_ms >= started.timestamp() * 1000:
+                model = model_name(run["model"])
+            await pool.execute(STORE_GUESS_MODEL_SQL, ask_id, model, GPU_LEASE_ROUTE if run["held"] else route)
+    except Exception as exc:  # noqa: BLE001 -- the pair is then counted as "model unknown"
+        logger.warning("juniper_guess_model_not_kept ask_id=%s err=%s", ask_id, type(exc).__name__)
+        return None
+    return model
 
 
 async def cards_waiting_for_a_stranger(pool: Any) -> List[Dict[str, Any]]:
@@ -198,7 +289,8 @@ def stranger_request(prompt: str, *, route: str, trace_id: str) -> CortexClientR
     )
 
 
-async def _call(bus: Any, prompt: str, *, route: str, source: Any, request_channel: str, result_prefix: str) -> str:
+async def _call(bus: Any, prompt: str, *, route: str, source: Any, request_channel: str, result_prefix: str) -> tuple[str, Optional[str]]:
+    """The guess, and the model the gateway says served it."""
     corr = uuid4()
     reply = f"{result_prefix}:{corr}"
     try:
@@ -221,27 +313,47 @@ async def _call(bus: Any, prompt: str, *, route: str, source: Any, request_chann
     guess = clean_guess(text)
     if not guess:
         raise StrangerFailed("the reply was not in the agreed form")
-    return guess
+    meta = payload.get("metadata")
+    return guess, model_name(meta.get("model")) if isinstance(meta, dict) else None
 
 
 async def ask_the_stranger(pool: Any, bus: Any, card: Dict[str, Any], *, route: str, source: Any, request_channel: str,
                            result_prefix: str) -> Optional[str]:
-    """One card, one try. Returns "guessed", the reason there is none, or None when the row had moved on."""
+    """One card. Returns "guessed", the reason there is none, or None when the row had moved on.
+
+    A failed first call is final. A guess by another model than Orion's is kept, and the stranger is asked again while the card is
+    open. No route of the pool names the model a run got, so asking again is the simple way to the same one."""
     ask_id = str(card["ask_id"])
     if not await pool.fetchval(HAS_GUESS_SQL, ask_id):   # the card went out without its guess: no pair, no call
         return None
+    mine = await _keep_guess_model(pool, ask_id, card.get("written_at"), route)
     prompt = stranger_prompt(str(card["question"]), str(card.get("why") or ""), str(card.get("found") or ""))
-    guess: Optional[str] = None
-    reason: Optional[str] = None
+    guess = theirs = reason = None
+
+    async def ask() -> tuple[str, Optional[str]]:
+        return await _call(bus, prompt, route=route, source=source, request_channel=request_channel, result_prefix=result_prefix)
+
     try:
-        guess = await _call(bus, prompt, route=route, source=source, request_channel=request_channel, result_prefix=result_prefix)
+        guess, theirs = await ask()
     except StrangerFailed as exc:
         reason = str(exc)
-    stored = await pool.fetchval(STORE_STRANGER_SQL, ask_id, guess, route, reason, draw_side() if guess else None)
+    stored = await pool.fetchval(STORE_STRANGER_SQL, ask_id, guess, route, reason, draw_side() if guess else None, theirs)
     if stored is None:
         await pool.execute(TOO_LATE_SQL, ask_id, TOO_LATE)
-    logger.info("juniper_guess_stranger ask_id=%s route=%s outcome=%s", ask_id, route,
-                "too_late" if stored is None else reason or "guessed")
+    calls = 1
+    while stored is not None and guess and mine and theirs != mine and calls < SAME_MODEL_TRIES:
+        await asyncio.sleep(SAME_MODEL_WAIT_SEC)
+        if not await pool.fetchval(STILL_CLOSED_SQL, ask_id):
+            break
+        calls += 1
+        try:
+            again, by = await ask()
+        except StrangerFailed:
+            continue
+        if by == mine and await pool.fetchval(SWAP_STRANGER_SQL, ask_id, again, by) is not None:
+            theirs = by
+    logger.info("juniper_guess_stranger ask_id=%s route=%s outcome=%s calls=%d guess_model=%s stranger_model=%s", ask_id, route,
+                "too_late" if stored is None else reason or "guessed", calls, mine, theirs)
     return None if stored is None else reason or "guessed"
 
 
@@ -264,12 +376,48 @@ async def cards_with_a_guess(conn: Any, ask_ids: Sequence[str]) -> set[str]:
     return {str(r["ask_id"]) for r in rows}
 
 
-async def pick_closer(pool: Any, ask_id: str, pick: str) -> Optional[Dict[str, str]]:
+async def _what_she_could_read(pool: Any, reader: Any, row: Any, ask_id: str) -> List[str]:
+    """What Hub could show her before her tap. Raises when any of it cannot be read: no answer is not a clean answer."""
+    run_id = _run_id(ask_id)
+    run = await pool.fetchrow(RUN_TEXT_SQL, run_id)
+    if run is None or not run["final_text"]:
+        raise LookupError("no record of the run's text")
+    # An hour early: a reply may be stored under the time its turn began.
+    span = [t.astimezone(timezone.utc).replace(tzinfo=None) for t in (row["made_at"] - timedelta(hours=1), row["picked_at"])]
+    replies = [str(r["response"]) for r in await pool.fetch(REPLIES_SQL, *span, SEEN_MAX_REPLIES)]
+    if reader is None:
+        raise LookupError("no graph to read")
+    findings = f"MATCH (f:{LABEL_FINDING}) WHERE f.run_id = '{run_id}' RETURN f.text AS text, f.evidence AS evidence LIMIT {GRAPH_ROWS}"
+
+    def graph() -> List[List[Dict[str, Any]]]:
+        return [reader.query(q) for q in (hops_for_run_cypher(run_id), findings, outcome_for_run_cypher(run_id))]
+
+    notes = await asyncio.to_thread(graph)
+    if len(replies) >= SEEN_MAX_REPLIES or any(len(rows) >= GRAPH_ROWS for rows in notes):
+        raise LookupError("too much to read")
+    return [str(v) for v in run.values() if v] + replies + [str(v) for rows in notes for r in rows for v in r.values() if v]
+
+
+async def _keep_seen(pool: Any, reader: Any, row: Any, ask_id: str) -> None:
+    """Whether Orion's guess was already in something she could read. The row says "not_checked" from her tap until this has an answer,
+    and keeps saying so when it fails. Never raises, never logs a word."""
+    try:
+        texts = await asyncio.wait_for(_what_she_could_read(pool, reader, row, ask_id), SEEN_TIMEOUT_SEC)
+        seen = await asyncio.to_thread(guess_was_shown, str(row["guess"]), str(row["card"] or ""), texts)
+        await pool.execute(STORE_SEEN_SQL, ask_id, "yes" if seen else "no")
+        logger.info("juniper_guess_seen_check ask_id=%s seen=%s texts=%d", ask_id, seen, len(texts))
+    except Exception as exc:  # noqa: BLE001 -- her tap stands; the pair is left out of the count
+        logger.warning("juniper_guess_seen_not_checked ask_id=%s err=%s", ask_id, type(exc).__name__)
+
+
+async def pick_closer(pool: Any, ask_id: str, pick: str, *, reader: Any = None) -> Optional[Dict[str, str]]:
     """Her tap, once. None when there is nothing to tap: no pair, not answered, taken back, or tapped already."""
     row = await pool.fetchrow(PICK_SQL, ask_id, pick)
     if row is None:
         return None
     logger.info("juniper_guess_tapped ask_id=%s", ask_id)
+    if row["pick"] in ("orion", "stranger"):
+        await _keep_seen(pool, reader, row, ask_id)
     return {"pick": str(row["pick"]), "left_is": str(row["left_is"])}
 
 
@@ -333,13 +481,14 @@ async def _keep_marks(conn: Any, words: Sequence[str]) -> str:
             await conn.execute(KEEP_MARKS_SQL, [d for d, _ in runs], [n for _, n in runs])
             return "kept"
     except Exception as exc:  # noqa: BLE001 -- her words must go whatever happens here
-        logger.warning("juniper_taken_back_marks_not_kept err=%s", type(exc).__name__)
+        logger.error("juniper_taken_back_marks_not_kept err=%s", type(exc).__name__)
         return "failed"
 
 
 async def forget(pool: Any, ask_id: str) -> str:
     """Take the whole exchange back, all of it or none: the card's words, both guesses, Orion's line, her correction and the
-    memory. The row stays with its id and dates, and one-way marks of her words stay with nothing. "ok" (also the second time), not_found, or not_answered."""
+    memory. The row stays with its id and dates, and one-way marks of her words stay with nothing. "ok" (also the second time), "ok_unmarked" (erased, but the marks could not be kept: the page tells
+    her), not_found, or not_answered."""
     async with pool.acquire() as conn:
         async with conn.transaction():
             status = await conn.fetchval(OWN_CARD_SQL + " FOR UPDATE", ask_id, list(CARD_KINDS))
@@ -357,7 +506,7 @@ async def forget(pool: Any, ask_id: str) -> str:
             had_memory = await forget_answer(conn, ask_id)
             marks = await _keep_marks(conn, words)
     logger.info("juniper_card_taken_back ask_id=%s had_memory=%s marks=%s", ask_id, had_memory, marks)
-    return "ok"
+    return "ok_unmarked" if marks == "failed" else "ok"
 
 
 async def add_guesses(pool: Any, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

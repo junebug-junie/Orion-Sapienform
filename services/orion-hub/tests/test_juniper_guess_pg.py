@@ -39,12 +39,12 @@ class Bus:
         return {"data": {"ok": self.ok, "final_text": self.text}}
 
 
-async def ready(pool, *, guess=True):
+async def ready(pool, *, guess=True, run_id="aa11"):
     await memory_tables(pool)
     await pool.execute("CREATE TABLE orion_want_event (event_id text PRIMARY KEY, want_id text, about text[] DEFAULT '{}')")
     ask = ASK if guess else AskForJuniper(ASK.question, ASK.why, ASK.found, ASK.known_by)
-    assert await caj.open_card(pool, run_id="aa11", ask=ask, with_guess=True) == "asked"
-    return caj.ask_id_for("aa11")
+    assert await caj.open_card(pool, run_id=run_id, ask=ask, with_guess=True) == "asked"
+    return caj.ask_id_for(run_id)
 
 
 async def stranger(pool, bus, ask_id):

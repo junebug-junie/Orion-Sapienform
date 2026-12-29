@@ -7,7 +7,7 @@
 -- it that filter cannot load, and it then refuses every GitHub write and every email it guards, and holds every consult Hub sends
 -- to Claude (services/orion-hub/scripts/consult_loop.py).
 --
--- orion_scope.juniper_guess: Orion's own guesses. The stranger's guess, and why there is none, show only after Juniper's
+-- orion_scope.juniper_guess: Orion's own guesses. The stranger's guess, its model, and why there is none, show only after Juniper's
 --   tap (picked_at). left_is stays out: it says which side each guess was on, and nothing needs it.
 --   sealed = true: hearing the guess could still sway her. It turns false once she has answered and tapped, or has answered and
 --   there was no second guess to tap. A card she never answers stays sealed.
@@ -27,10 +27,13 @@ CREATE OR REPLACE VIEW orion_scope.juniper_guess AS
                                       AND (g.picked_at IS NOT NULL OR g.stranger_guess IS NULL)) AS sealed,
          CASE WHEN g.picked_at IS NOT NULL THEN g.stranger_guess END AS stranger_guess,
          CASE WHEN g.picked_at IS NOT NULL THEN g.stranger_missing_reason END AS stranger_missing_reason,
-         g.pick, g.picked_at, g.took, g.took_voice, g.took_run_id, g.took_at, g.correction, g.corrected_at, g.forgotten_at
+         g.guess_model, CASE WHEN g.picked_at IS NOT NULL THEN g.stranger_model END AS stranger_model,
+         g.pick, g.picked_at, g.seen_before_tap, g.tap_removed, g.took, g.took_voice, g.took_run_id, g.took_at, g.correction, g.corrected_at, g.forgotten_at
     FROM public.juniper_guess g LEFT JOIN public.orion_ask a USING (ask_id);
 COMMENT ON VIEW orion_scope.juniper_guess IS 'What Orion guessed Juniper would say on a question card, and how it did. Where sealed is true she has not answered and tapped yet: do not tell her the guess, or what you took from her answer.';
 COMMENT ON COLUMN orion_scope.juniper_guess.sealed IS 'true: hearing the guess could still sway her. false: she has answered and tapped the closer guess, or has answered and there was no second guess to tap.';
+COMMENT ON COLUMN orion_scope.juniper_guess.seen_before_tap IS 'Whether the words of your guess were in something she could read before she tapped (run notes, closing text, chat replies). yes and not_checked are left out of the count, and so is a pair whose guess_model and stranger_model are not the same.';
+COMMENT ON COLUMN orion_scope.juniper_guess.tap_removed IS 'true: she took the exchange back after she had tapped. Which guess she tapped is not kept.';
 CREATE OR REPLACE VIEW orion_scope.juniper_card_words AS
   SELECT ask_id, 'answer'::text AS kind, answer AS words
     FROM public.orion_ask

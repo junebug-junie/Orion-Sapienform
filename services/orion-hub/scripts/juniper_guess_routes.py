@@ -39,7 +39,16 @@ def _only_her_page(request: Request, x_requested_with: Optional[str]) -> None:
         raise HTTPException(status_code=403, detail="only_from_the_hub_page")
 
 
+def _graph() -> Any:
+    """Orion's own graph, read-only, for the check of what she could have read. None when Hub has none."""
+    from scripts.curiosity_routes import _build_reader
+
+    return _build_reader()
+
+
 def _answer(outcome: str) -> dict[str, Any]:
+    if outcome == "ok_unmarked":
+        return {"ok": True, "marks_kept": False}
     if outcome != "ok":
         status, detail = _REFUSALS[outcome]
         raise HTTPException(status_code=status, detail=detail)
@@ -71,7 +80,7 @@ async def closer(request: Request, ask_id: str, body: CloserBody) -> dict[str, A
     if not juniper_guess.enabled():
         raise HTTPException(status_code=404, detail="juniper_guess_off")
     try:
-        told = await juniper_guess.pick_closer(ask_routes._pool(request), ask_id, body.pick)
+        told = await juniper_guess.pick_closer(ask_routes._pool(request), ask_id, body.pick, reader=_graph())
     except HTTPException:
         raise
     except Exception as exc:

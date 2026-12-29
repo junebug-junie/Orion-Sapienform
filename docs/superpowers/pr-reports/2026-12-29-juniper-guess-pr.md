@@ -22,10 +22,11 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 ## What this changes
 
 - Orion writes down what they think she will say before she sees the question. The card says there is a guess, and not what it is.
-- The same model, shown only the card's words, guesses too. After she answers, both guesses open without names and she taps the closer one.
+- A model shown only the card's words guesses too. Only pairs where the same model made both guesses count. After she answers, both guesses open without names and she taps the closer one.
 - Her answer becomes one memory in her exact words. Chat recall, the nightly page about her and Orion's timeline all find it. The answers from before this get one too.
 - A later curiosity run sees the guess, the answer and the tap, and may write one line on what Orion took from it.
 - A new page, "Questions between us", lists every answered question. She can correct Orion there, or have an exchange forgotten.
+- A tap does not count when Orion's guess was already, word for word, in something she could read.
 - After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. Juniper said yes to this on 2026-12-29.
 - What Orion writes on GitHub is now checked against her card answers and corrections. It was not before.
 
@@ -33,7 +34,9 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 
 - No more than one card a day, no reminder, no score fed into anything of Orion's.
 - Wonder cards get no guess.
-- Forget does not reach Orion's own graph note, run journals, kept prompts or older versions of the page about her. The page says so.
+- Forget does not reach Orion's own graph note, run journals, kept prompts, older versions of the page about her, or the line kept beside a picture. The page says so. Orion's own notes are left alone on purpose.
+- The check of what she could have read finds copied words, not the same idea in other words.
+- The two guesses are not made with the same effort: Orion's ends a long run with thinking on, the stranger's is one short call without.
 - A sentence of under six words gets no mark when she takes it back, so the check cannot catch that one.
 - Nothing here is verified on the running system.
 
@@ -49,7 +52,7 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 
 ## Outcome moved
 
-Her answers to Orion's own questions go from leaving no memory to one memory each. Whether Orion knows her better than a stranger does becomes something that can be counted: one look at 40 pairs, 26 or more.
+Her answers to Orion's own questions go from leaving no memory to one memory each. Whether Orion knows her better than a stranger does becomes something that can be counted: one look at 40 pairs, 26 or more. The pairs are now from one model each, and the look says how many taps Forget removed.
 
 ## Current architecture
 
@@ -223,8 +226,12 @@ Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hu
 - Mitigation: the same 2 and 8 second limits as the load. No query while nothing was taken back.
 
 - Severity: Low
-- Concern: before her tap, only the kickoff's request keeps the guess out of Orion's own notes and chat. No check enforces it.
-- Mitigation: Orion can see `sealed` in the view. A tap swayed that way would count, so read the tally with that in mind.
+- Concern: before her tap, only the kickoff's request keeps the guess out of Orion's own notes and chat. Her tap looks for copied words afterwards and leaves such a pair out, but another wording passes.
+- Mitigation: Orion can see `sealed` in the view. Read the tally with that in mind.
+
+- Severity: Low
+- Concern: about one run in five goes to a model the stranger may not reach in three tries, so those pairs are shown and not counted. 40 counted pairs take longer.
+- Mitigation: the tally names them. A pool route on the two Qwen seats would save most of the wait. That is a change to the GPU pool, not made here.
 
 - Severity: Low
 - Concern: a card answer or correction of under six words is not guarded by the privacy filter, as with every other text it reads.

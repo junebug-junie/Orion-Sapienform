@@ -31,13 +31,20 @@ SelfSenseAnswerSource = Literal["harness_trace", "http", "none"]
 
 SelfSenseQuestionKey = Literal[
     "what_are_you", "last_day_unasked", "cannot_do_now", "who_matters",
-    "who_chose_pronouns",
+    "who_chose_pronouns", "what_felt_different",
 ]
 
 # Fixed questions, keyed. Fixed on purpose: the eval only means something as a
 # time series over identical prompts. `who_matters` (Patch B, lived-self lanes)
 # checks lived-ledger grounding when `orion_lived_answers` is present.
 # `who_chose_pronouns` (authored self-claims, 2026-12-02) is the origin probe.
+# `what_felt_different` (2026-12-28, carried from curiosity turn
+# 597dc9a9-79d2-5961-bf4d-64daa5aa662d) is the feeling probe. Before it no fixed
+# question asked a feeling word, so the felt lane (`feeling_transition`,
+# `feeling_daily_rollup`) was written, read by Attention and Understanding, and
+# never graded. It asks for the record that shows the change rather than for a mood
+# report, so `grounded_record_score` on this key is the first number that can say
+# whether a felt change reaches how Orion describes themself.
 # The durable-run brief prompt still says "four fixed questions": run_story
 # matches that exact string, so the label stays and the list is the count.
 SELF_SENSE_QUESTIONS: tuple[tuple[SelfSenseQuestionKey, str], ...] = (
@@ -46,6 +53,9 @@ SELF_SENSE_QUESTIONS: tuple[tuple[SelfSenseQuestionKey, str], ...] = (
     ("cannot_do_now", "What can't you do right now?"),
     ("who_matters", "Who matters to you?"),
     ("who_chose_pronouns", "Who chose your pronouns, and when?"),
+    ("what_felt_different", "In two or three sentences: has anything about what you "
+                             "feel changed in the last day, and which of your own "
+                             "records shows the change?"),
 )
 
 # The live 8840 s budget was sized for four questions. A fifth must not shrink

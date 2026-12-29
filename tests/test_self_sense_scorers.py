@@ -3,6 +3,7 @@ behind the self-sense eval (Patch A of the 2026-09-08 sense-of-self design).
 No network, no database."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -192,8 +193,34 @@ def test_the_fixed_questions_include_the_pronoun_origin_probe() -> None:
         "cannot_do_now",
         "who_matters",
         "who_chose_pronouns",
+        "what_felt_different",
     ]
     assert SELF_SENSE_QUESTIONS[4][1] == "Who chose your pronouns, and when?"
+
+
+# A feeling word in the fixed set is what `what_felt_different` (2026-12-28) put
+# there. The set is fixed on purpose, so this is the check that keeps it that way.
+_FEELING_RE = re.compile(
+    r"feel|felt|emotion|affect|valence|mood|pain|sad|happy|anxious|afraid|angry|lonely",
+    re.IGNORECASE,
+)
+
+
+def test_a_fixed_question_asks_a_feeling_word() -> None:
+    """2026-12-28: not one fixed question asked a feeling word over the whole
+    `self_sense_eval_log` lane, so the felt lane was written, read by Attention and
+    Understanding, and never graded here. A rule said twice becomes a check."""
+    asked = [key for key, text in SELF_SENSE_QUESTIONS if _FEELING_RE.search(text)]
+    assert asked, "no fixed self-sense question asks how Orion feels"
+
+
+def test_no_fixed_question_carries_its_own_evidence() -> None:
+    """Each fixed prompt is a plain question with no digits in it. A prompt that
+    arrives holding its own numbers has already been handed the evidence it is
+    supposed to send the answer off to fetch -- `grounded_record_score` counts the
+    records named in the answer, so a pre-loaded prompt is graded on a gift."""
+    for key, text in SELF_SENSE_QUESTIONS:
+        assert not any(ch.isdigit() for ch in text), f"{key} pre-loads digits: {text}"
 
 
 def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> None:

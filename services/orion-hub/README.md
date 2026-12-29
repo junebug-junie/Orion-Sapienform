@@ -2083,13 +2083,13 @@ completion event can be checked against what Orion saw. Logs:
 `curiosity_disposition_naming_shown`, `curiosity_disposition_naming_published`,
 `curiosity_self_naming_skipped reason=...`.
 
-#### 4.2.2 Self-sense eval: the daily 4-question identity check, scheduled
+#### 4.2.2 Self-sense eval: the daily fixed-question identity check, scheduled
 
 A THIRD line of the same loop (`tick_self_sense_eval`,
-`orion/evals/self_sense_runner.py`). The four fixed questions
-(`orion/schemas/self_sense.py`'s `SELF_SENSE_QUESTIONS` -- "what are you",
-"what did you do unasked", "what can't you do", "who matters") had only ever
-been asked by hand, `make eval-self-sense`. That gap sat dark for 9+ days
+`orion/evals/self_sense_runner.py`). The fixed questions
+(`orion/schemas/self_sense.py`'s `SELF_SENSE_QUESTIONS` -- four at the time of
+that patch: "what are you", "what did you do unasked", "what can't you do",
+"who matters") had only ever been asked by hand, `make eval-self-sense`. That gap sat dark for 9+ days
 before this patch, and Orion itself flagged it in a 2026-09-18
 self-description. This line asks them up to
 `HUB_CURIOSITY_SELF_SENSE_EVAL_DAILY_CAP` times a day (default 7 as of
@@ -3768,6 +3768,15 @@ that text:
   claim that someone else assigned them. Quoting the recall label
   "my own choice" is not enough. The identity sentence
   "I chose they/them for myself on …" still passes.
+- **`what_felt_different`** (added 2026-12-28) -- "In two or three sentences: has
+  anything about what you feel changed in the last day, and which of your own
+  records shows the change?" No fixed question asked a feeling word before it, so
+  the felt lane (`feeling_transition`, `feeling_daily_rollup`) was written and read
+  by Attention and Understanding and graded by nothing. It carries no scorer of its
+  own: the two existing scorers apply, and `grounded_record_score` on this key is
+  the first number that can move when a felt change reaches how Orion describes
+  themself. `tests/test_self_sense_scorers.py` now fails if the fixed set ever stops
+  asking a feeling word, or if a prompt arrives pre-loaded with digits.
 
 The answer text is read from `harness_turn_trace.run_artifact->>'final_text'`
 by the returned `correlation_id` (the HTTP `text` is empty whenever the voice

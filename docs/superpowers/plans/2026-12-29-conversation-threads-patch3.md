@@ -128,6 +128,16 @@ The memory search is not touched. It runs after the memories are chosen, in the 
 
 - [x] Failing tests: at most 2 and 900 characters; story while vivid, gist after; the doubt is shown; a cut cause is not served from the copy; a memory of a found thread is shown under it, once; with threads on, the memories found are the same as before; a database that fails gives a line that says so.
 
+### Task 8b: the join with part 2 (added on 2026-12-29)
+
+**Files:** `orion/dig/recollect.py`, `orion/memory/threads/{block,page,retell,checks}.py`, `orion/hub/chat_threads.py`, `orion/memory/mesh_edge.py`, `services/orion-durable-runs/app/{main,thread_night_poll}.py`.
+
+- [x] The dig calls `fixes.py`. From the command through the real writer to the tables and back, on a throw-away Postgres.
+- [x] Every title goes through `title_of`. A cause cut in a thread nobody touched for 90 days still counts.
+- [x] The leak guard reads every text a night writes.
+- [x] One night by hand with the clock off.
+- [x] After the second review: a cut cause stays cut when one part leaves the thread, and two parts that were taken apart share no sentence.
+
 ### Task 9: checks, review, report
 
 - [x] Tests for all that was touched, the static gates in `.github/workflows`, a trial merge with PR #6019, code review in a subagent, the report file.

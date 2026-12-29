@@ -146,7 +146,7 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
                     " scaffolding_account, surplus_summary, epistemic_verified, metrics, first_seen_at, last_seen_at) "
                     "VALUES "
                     "('ems_pg_old_seed', 'emg_pg_run_ok', 'unprompted_drilldown', 'cognitive', 'turn:pg_old_seed', "
-                    " ARRAY['chat','roam'], ARRAY['turn:pg_old_seed','table:body_roam_decision'], $1, "
+                    " ARRAY['chat','want'], ARRAY['turn:pg_old_seed','want:pg_old_want'], $1, "
                     " 'designed envelope: TRIGGERED_BY(trigger:chat:old).', 'older seed beyond scan cap', true, "
                     " '{\"query_count\": 1}'::jsonb, $1, $1), "
                     "('ems_pg_good', 'emg_pg_run_ok', 'unprompted_drilldown', 'cognitive', 'turn:pg1', "

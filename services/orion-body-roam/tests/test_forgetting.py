@@ -313,6 +313,22 @@ def test_a_lost_answer_and_a_late_look_do_not_count_a_picture_twice(op):
     asyncio.run(go())
 
 
+def test_a_look_without_numbers_stored_between_the_two_calls_stops_the_refusal():
+    async def go():
+        c = Case()
+        code = (await c.ask("refuse")).code
+        c.store.over = {"caught_by_middle": 1}
+        assert (await c.ask("refuse", code=code)).reason == "looks_without_numbers"
+        assert c.there and c.bets == 4 and c.store.log == [] and len(c.places) == 1 and c.keeper.known
+        # Once it began, the same code can always end it.
+        c.store.over, c.store.fail = {}, OSError("database")
+        assert (await c.ask("refuse", code=code)).reason == "not_finished"
+        c.store.over, c.store.fail = {"caught_by_middle": 1}, None
+        assert (await c.ask("refuse", code=code)).done
+
+    asyncio.run(go())
+
+
 def test_a_place_whose_looks_were_never_stored_is_not_refused():
     async def go():
         c = Case()

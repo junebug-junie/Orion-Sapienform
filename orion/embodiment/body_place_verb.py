@@ -86,9 +86,9 @@ GUIDANCE = {
                                  "It is a setting, not something you did: BODY_ROAM_PERCEPT_KEEP_TOKEN in orion-body-roam must be the "
                                  "PERCEPT_KEEP_LONG_TOKEN of orion-percept-store. Once it is put right, ask again with the same code, "
                                  "or without one if that code is no longer known. " + HOW_TO_CHECK),
-    "looks_without_numbers": ("Nothing changed, and there is no code. A refusal is offered only when its reach comes from the looks' own "
-                              "numbers. This place, or one inside its reach, has looks that kept none, or a look could not be "
-                              "compared, or no look of the place is stored. Numbers that were not kept do not come back, so this "
+    "looks_without_numbers": ("Nothing changed, and there is no code. A refusal is offered only when every look it would catch was compared "
+                              "by its own numbers. This place, or one inside its reach, has looks that kept none, or a look anywhere in "
+                              "the house could not be compared, or no look of the place is stored. Numbers that were not kept do not come back, so this "
                               "stays closed as long as those looks are stored. You can forget the place now, but that has no "
                               "undo, and it is not sure that you can refuse it afterwards."),
     "not_finished": ("It did not finish. Some of it may be gone and some may still be there. " + HOW_TO_CHECK +
@@ -191,6 +191,11 @@ def _reach_lines(reach: Optional[Mapping[str, Any]]) -> list[str]:
                      "the middle of the place stood in for each.")
     if r["looks_not_compared"]:
         lines.append(f"{_n(r['looks_not_compared'], 'look', 'looks')} could not be compared at all.")
+    if r.get("outside_by_middle"):
+        lines.append(f"{_n(r['outside_by_middle'], 'look', 'looks')} without numbers of their own were taken as outside, by the middle of "
+                     "their place. Some of them may be inside, so the reach may be larger than said here.")
+    if r.get("stand_in_places"):
+        lines.append(f"The places that keep this refusal closed: {', '.join(r['stand_in_places'])}.")
     unlike = ("How unlike it the caught looks are is not known: none of them kept its embedding."
               if r["unlike_median"] is None else
               f"How unlike it the caught looks are, where 0 is the same: {r['unlike_median']:.2f} in the middle, "

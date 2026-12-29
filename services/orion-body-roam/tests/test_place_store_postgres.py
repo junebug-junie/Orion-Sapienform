@@ -250,6 +250,7 @@ def test_a_refusal_names_its_whole_reach_with_old_looks_too(role_dsn):
     reach = maps.reach("big", at(0.0), "m", 0.25)
     assert (reach.looks_total, reach.looks_caught, reach.caught_by_middle, reach.looks_not_compared) == (10, 6, 3, 2)
     assert (reach.places_total, reach.places_inside, reach.places_inside_looks) == (3, 1, 3)
+    assert (reach.outside_by_middle, reach.stand_in_places) == (1, ["big", "gone", "inside", "other"])
     assert (round(reach.unlike_median, 3), round(reach.unlike_max, 3)) == (0.1, 0.2)
     # A place first seen after the map's end is counted by its middle, like an old one. Forgetting gates on that count.
     with admin.begin() as conn:

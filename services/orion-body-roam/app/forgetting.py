@@ -5,7 +5,7 @@ nothing: it says what would go and gives a code. The same request with that code
 
 A refusal goes by likeness. It gets a code only when its reach was worked out from the looks' own numbers, every one (Orion,
 2026-12-29): a look that kept none is counted by the middle of its place, and that is a stand-in. Such looks are from before
-the map, from after its end, or never stored. No setting opens this. The place can be forgotten.
+the map, from after its end, or never stored. One that its middle puts outside does not close it, but is counted and said. No setting opens this. The place can be forgotten.
 
 Order: memory closes first, so that a roam that starts now remembers nothing. Then the pictures and the bets go, in
 their own services (the pictures while the database still knows their addresses), then one database transaction, then memory reads the database again and opens. A failure on the way
@@ -53,6 +53,7 @@ class _Offer:
     said: dict[str, Any] = field(default_factory=dict)
     refusal_id: Optional[str] = None  # chosen here, so that a refusal whose commit was not confirmed can be looked up
     tried: bool = False               # its write was sent to the database
+    checked: bool = False             # refuse: the gate was asked again before anything went
     went: bool = False                # and it happened. A later try only takes away what came after it
 
 
@@ -175,16 +176,21 @@ class Forgetting:
         there = await asyncio.gather(*(self._picture_there(sha) for sha in shas))
         return [sha for sha, yes in zip(shas, there) if yes]
 
+    async def _reach(self, place_id: str, holds: Any) -> tuple[Any, bool]:
+        """How far a refusal of this place reaches, and whether that was worked out from the looks' own numbers."""
+        reach = await asyncio.to_thread(self.store.reach, place_id, holds.embedding, holds.embedding_model,
+                                        self.keeper.places.threshold)
+        # A place's own looks without numbers are caught by its middle, so they are in the first count. No stored look
+        # at all: its rows were lost, and nothing says what its looks were either.
+        return reach, not (reach.caught_by_middle or reach.looks_not_compared or not holds.looks)
+
     async def _ask(self, req: BodyPlaceRequestV1) -> dict[str, Any]:
         holds = await asyncio.to_thread(self.store.holds, req.target_id)
         if holds is None or (req.op == "refuse" and holds.embedding is None):
             return {"ok": False, "reason": "unknown_place"}
         if req.op == "refuse":
-            reach = await asyncio.to_thread(self.store.reach, req.target_id, holds.embedding, holds.embedding_model,
-                                            self.keeper.places.threshold)
-            # A place's own looks without numbers are caught by its middle, so they are in the first count. No stored look
-            # at all: its rows were lost, and nothing says what its looks were either.
-            if reach.caught_by_middle or reach.looks_not_compared or not holds.looks:
+            reach, own_numbers = await self._reach(req.target_id, holds)
+            if not own_numbers:
                 return {"ok": False, "reason": "looks_without_numbers", "looks": holds.looks, "reach": reach}
         kept = await self._kept(req.target_id, holds.pictures)
         if kept and not self._has_picture_key():
@@ -231,6 +237,12 @@ class Forgetting:
             gone.receipt = None
         if refuses and not offer.went and holds.embedding is None:
             return {"ok": False, "reason": "unknown_place"}
+        if refuses and not offer.checked and not offer.went:
+            # A row can be stored between the two calls. Only before the first try: a refusal that began must be able to end.
+            reach, own_numbers = await self._reach(place, holds)
+            if not own_numbers:
+                return {"ok": False, "reason": "looks_without_numbers", "looks": holds.looks, "reach": reach}
+            offer.checked = True
         kept = await self._kept(place, holds.pictures)
         gone.dropped |= gone.asked - set(kept)  # an earlier try deleted it, and only the answer was lost
 

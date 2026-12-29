@@ -83,8 +83,10 @@ when the database breaks off during a forget: memory stays closed until it was r
 
 A refusal goes by likeness. The first call says its reach: looks and other places it covers, how unlike they are, and that
 the cut-off (0.25) is not measured yet. Looks from before the map, or after its end, have no embedding and are counted by the
-middle of their place. That is a stand-in, so a refusal whose reach holds one such look, or a look that cannot be compared,
-gets no code: `looks_without_numbers`, with the reach. The same holds for a place with no stored look. No setting opens it.
+middle of their place. That is a stand-in, so a refusal that would catch one such look gets no code, nor does any
+refusal while a look anywhere cannot be compared (a change of the embedding model does that to every older look):
+`looks_without_numbers`, with the reach and the places that hold those looks. Looks without numbers that lie outside by the
+middle of their place are only counted. The same holds for a place with no stored look. No setting opens it.
 The place can be forgotten. `PLACE_DISTANCE_THRESHOLD_MEASURED` only changes what is said about the cut-off. A forgotten place that the car sees
 again becomes a new place only when no other known place is within the cut-off. Else it joins that one.
 

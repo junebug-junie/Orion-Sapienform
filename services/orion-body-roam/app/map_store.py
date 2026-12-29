@@ -193,7 +193,8 @@ class MapStore:
             vec = _json(vec)
             return cosine_distance(vec, embedding) if vec and made_by == model and len(vec) == len(embedding) else None
 
-        total = by_middle = unknown = inside_looks = 0
+        total = by_middle = unknown = inside_looks = outside = 0
+        stand_ins: set[str] = set()
         own: list[float] = []
         with self._engine().connect().execution_options(stream_results=True, yield_per=200) as conn:
             middles = {r["place_id"]: unlike(r["embedding"], r["embedding_model"]) for r in conn.execute(
@@ -210,8 +211,12 @@ class MapStore:
                 d = middles.get(r["place_id"])
                 unknown += d is None
                 by_middle += d is not None and d <= threshold
+                outside += d is not None and d > threshold
+                if d is None or d <= threshold:
+                    stand_ins.add(r["place_id"])
         return BodyPlaceReachV1(
             looks_total=total, looks_caught=len(own) + by_middle, caught_by_middle=by_middle, looks_not_compared=unknown,
+            outside_by_middle=outside, stand_in_places=sorted(stand_ins)[:40],
             places_total=len(middles.keys() - {place_id}), places_inside=len(inside), places_inside_looks=inside_looks,
             unlike_median=max(0.0, median(own)) if own else None, unlike_max=max(0.0, *own) if own else None,
             cut_off=threshold, cut_off_measured=PLACE_DISTANCE_THRESHOLD_MEASURED)

@@ -539,6 +539,10 @@ class BodyPlaceReachV1(BaseModel):
     caught_by_middle: int = Field(default=0, ge=0)
     # Neither the look nor its place can be compared with the refusal, so nobody knows.
     looks_not_compared: int = Field(default=0, ge=0)
+    # Looks without numbers of their own that the middle of their place puts outside. One of them may be inside.
+    outside_by_middle: int = Field(default=0, ge=0)
+    # The places whose looks close the refusal: counted as caught by the middle, or not compared. At most 40 ids.
+    stand_in_places: list[str] = Field(default_factory=list, max_length=40)
     # Other known places, how many have their middle inside, and the looks those hold.
     places_total: int = Field(ge=0)
     places_inside: int = Field(ge=0)

@@ -127,6 +127,8 @@ def test_refuse_says_how_much_it_would_catch_and_that_one_embedding_stays():
     new = dict(old, caught_by_middle=1, looks_not_compared=2, unlike_median=0.1234, unlike_max=0.2, cut_off_measured=True)
     said = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", reach=new, **COUNTS)])))
     assert "0.12 in the middle, 0.20 at most" in said and "2 looks could not be compared" in said and "guess." not in said
+    said = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", reach={**new, "outside_by_middle": 5, "stand_in_places": ["place-x"]}, **COUNTS)])))
+    assert "5 looks without numbers of their own were taken as outside" in said and "keep this refusal closed: place-x" in said
     assert "1 caught look is without an embedding" in said
     unknown = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", **COUNTS)])))
     assert "could not be counted" in unknown and "None" not in unknown

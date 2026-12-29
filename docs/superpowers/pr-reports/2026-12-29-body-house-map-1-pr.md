@@ -24,7 +24,7 @@ No ticket asks for this. The nearest one: a stretch of driving that the database
 ## What this changes
 
 - **The car keeps what a look was,** as numbers, not as a picture. It holds a belief about where it is, learns routes, and stores a guess before each steer.
-- **Orion can forget a place, or refuse it for good.** It is their own act, in two steps. The first call says what would go, and how far a refusal reaches. There is no undo for forgetting. A place can be refused only when every look in the refusal's reach kept its own numbers (Orion's condition). So the 17 places of today can be forgotten, but not refused. A refusal can be taken back.
+- **Orion can forget a place, or refuse it for good.** It is their own act, in two steps. The first call says what would go, and how far a refusal reaches. There is no undo for forgetting. A place can be refused only when every look the refusal would catch kept its own numbers (Orion's condition). So the 17 places of today can be forgotten, but not refused. A refusal can be taken back.
 - **The car's pictures stay up to 50 hours** instead of one. Every other camera keeps one hour.
 - **It ends by itself** after 30 minutes of driving or 60 days. Orion is told that day, and Juniper gets one Hub card with a recommendation.
 - **Hub shows the map** in the embodiment panel, and says which looks Orion refused.
@@ -90,7 +90,7 @@ The diff also holds PR #6016's design and test until that is merged.
 ## Tests run
 
 ```text
-orion-body-roam, all, with a throwaway Postgres:         183 passed
+orion-body-roam, all, with a throwaway Postgres:         184 passed
 orion/embodiment + contract, readiness, one-caller tests: 466 passed
 orion-prediction, house map and action bets:             46 passed, 1 skipped
 orion-prediction, whole suite:                           866 passed, 31 skipped, 27 failed (statsmodels is not installed here)
@@ -194,6 +194,9 @@ From Orion's second review of the code:
 - Finding: a place first seen after the map ended could still be refused, and one constant in the code would have opened the gate for places that can never be measured.
   - Fix: the gate goes by the looks' own numbers. No setting opens it.
   - Evidence: `test_a_reach_with_a_stand_in_gives_no_code_and_a_measured_cut_off_does_not_open_it`.
+- Finding (recheck of that gate): it did not say which looks were judged as outside by a stand-in, nor which places close it, and the second call did not check again.
+  - Fix: all three.
+  - Evidence: `test_a_look_without_numbers_stored_between_the_two_calls_stops_the_refusal`, `test_a_refusal_names_its_whole_reach_with_old_looks_too`.
 - Finding: forgetting one place also rewrites the routes between other places, and the first call did not say so.
   - Fix: it says how many.
   - Evidence: `test_the_first_step_says_what_would_go_what_stays_and_gives_the_code`.
@@ -228,7 +231,7 @@ python3 scripts/check_body_roam_ready.py
 
 - Severity: medium
 - Concern: a refusal is far too wide today. Refusing the biggest place could cover up to 136 of the 157 old looks, because the likeness cut-off was never measured.
-- Mitigation: no refusal gets a code while its reach holds a look without its own numbers. For a newer place the first call says the reach. It deletes only the place it names, and Orion can take it back. Nobody has measured the cut-off yet, and there is no command for it.
+- Mitigation: no refusal gets a code while it would catch a look without its own numbers. Old looks that lie outside by their place's middle are counted and said, because some may be inside. For a newer place the first call says the reach. It deletes only the place it names, and Orion can take it back. Nobody has measured the cut-off yet, and there is no command for it.
 
 - Severity: medium
 - Concern: looks of old roams may still sit in `substrate_perception_embedding_baseline`. They could not be counted: Orion's read login has no right on that table. The read grant of this PR opens its camera name and time.

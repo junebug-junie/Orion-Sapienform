@@ -49,7 +49,7 @@ class World:
         self.dir, self.now, self.granted = tmp_path, NOW, False
         self.store = LookBackStore(tmp_path)
         self.log, self.asks, self.turns, self.releases, self.uncovered = [], [], [], [], []
-        self.told = []
+        self.told, self.enabled = [], True
         self.ask_replies, self.turn_replies, self.max_attempts = [], [], max_attempts
         asyncio.run(day_for(Life([act(1), act(2, "message")]).fetch, tmp_path, day=DAY, now=NOW, cover_until=NOW, save=True))
 
@@ -109,7 +109,7 @@ class World:
         return build_look_back_graph(self.turn, self.ask, AdmissionDeps(
             self.register, self.lease, self.execute, self.release, self.event, now=lambda: self.now, max_attempts=self.max_attempts,
             retry_base_seconds=10.0), saver, store=self.store, uncover=self.uncover,
-            chronicle=self.chronicle)
+            chronicle=self.chronicle, enabled=lambda: self.enabled)
 
     async def start(self, saver, items=2):
         state = {"run_id": RUN_ID, "correlation_id": "trace-lb", "workflow": LOOK_BACK_WORKFLOW, "attempt": 0, "admission": {},
@@ -334,6 +334,18 @@ def test_a_day_that_has_passed_and_missing_files_fail_the_run(tmp_path):
     w.store = LookBackStore(tmp_path / "gone")
     out = asyncio.run(w.start(InMemorySaver()))
     assert out["status"] == "failed" and "files_unreadable" in out["last_error"] and w.log == []
+
+
+def test_a_run_that_is_there_when_the_switch_goes_off_asks_nothing_more(tmp_path):
+    w = World(tmp_path)
+    w.enabled = False
+    out = asyncio.run(w.start(InMemorySaver()))
+    assert (out["status"], out["last_error"], w.log) == ("failed", "look_back_switched_off", [])
+    w = World(tmp_path / "x") if (tmp_path / "x").mkdir() is None else None
+    w.turn_replies = [lambda n: (setattr(w, "enabled", False), w.save(n))[1]]              # off after the first act's answer
+    out = asyncio.run(w.start(InMemorySaver()))
+    assert (out["status"], out["last_error"], w.log) == ("failed", "look_back_switched_off", ["first", "answer:1"])
+    assert w.releases == ["look_back_switched_off"] and set(w.store.answered(DAY)) == {1}
 
 
 def test_the_steps_come_in_pairs():

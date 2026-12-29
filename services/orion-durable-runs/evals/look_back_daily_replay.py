@@ -18,7 +18,9 @@ Gates:
    Over a longer replay (150 days) that is about one in ten;
 8. the marks of an act are covered while it is open, and of no other act: at each run's start, and again when it ends. The graph itself
    brings them back;
-9. an act Orion said no to is never asked about again.
+9. an act Orion said no to is never asked about again;
+10. the chronology has each day with an answer, with the acts and nothing more;
+11. when 60 random acts have a grade and 80% or more of them the same one, no run starts any more and nothing stays covered.
 
 Each mutation must break the gate it names, or the eval itself is broken.
 
@@ -47,7 +49,7 @@ from orion.look_back import core, draw  # noqa: E402
 from orion.look_back.tests.fake import Life, act  # noqa: E402
 from orion.schemas.durable_run import CuriosityTurnResultV1  # noqa: E402
 
-START, DAYS, LONG = date(2027, 3, 7), 21, 150
+START, DAYS, LONG, ALIKE_DAYS = date(2027, 3, 7), 21, 150, 30
 FAIL_DAYS, FAIL_TWICE = {2, 3, 9}, 3
 SAVED_THEN_BAD = {3, 9}                                 # on these the act that failed the run had its answer saved
 NO_DAYS = {6: "first", 8: "second", 10: "turn"}         # Orion says no to act 1
@@ -87,13 +89,15 @@ class Registry:
     async def __aexit__(self, *a):
         return False
 
-    async def execute(self, sql, params):
+    async def execute(self, sql, params=None):
         got = []
         if sql == marks.OPEN_SQL:
             self.open.update(dict.fromkeys(params["ids"], params["until"]))
         elif sql == marks.CLOSE_SQL:
             for i in params["ids"]:
                 self.open.pop(i, None)
+        elif sql == marks.CLOSE_ALL_SQL:
+            self.open.clear()
         elif "INSERT INTO temporal_self_event" in sql:
             new = params["event_id"] not in self.told
             self.told.setdefault(params["event_id"], params)
@@ -110,7 +114,8 @@ class Registry:
         return SimpleNamespace(fetchall=fetchall, fetchone=fetchone)
 
 
-def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
+def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10), *, alike: bool = False) -> dict:
+    """``alike``: Orion gives every act the same grade."""
     acts, never = history(days)
     life = Life(acts)
     reg, clock, runs, chosen, covered, asked, odd = Registry(), {}, [], [], [], [], []
@@ -139,7 +144,7 @@ def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
                 fails = row["will"] == "failed" and len(done) == (0 if row["run_id"].endswith("-a2") else 1)
                 if fails and d not in SAVED_THEN_BAD:
                     return reply("I did not save it.")
-                rec, _ = core.write_answer(tmp, day, n, worth="YES", why="x", changed="x", rests="nothing", differently="x")
+                rec, _ = core.write_answer(tmp, day, n, worth="YES" if alike or (d + n) % 2 else "PARTLY", why="x", changed="x", rests="nothing", differently="x")
                 done.append(n)
                 return reply("done!" if fails else f"look-back {n} saved {rec.answer_id}")
 
@@ -209,7 +214,7 @@ def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10)) -> dict:
             asyncio.run(ticker.tick_once())
             t += step
         return {"runs": runs, "days": core.load_days(tmp), "answers": core.load_answers(tmp)[0], "never": never, "chosen": chosen,
-                "covered": covered, "asked": asked, "odd": odd, "told": reg.told, "at": {a["act_id"]: a["opened_at"] for a in acts}}
+                "covered": covered, "asked": asked, "odd": odd, "told": reg.told, "open": dict(reg.open), "last": ticker.last.decision, "at": {a["act_id"]: a["opened_at"] for a in acts}}
 
 
 def gates(sim: dict) -> list[str]:
@@ -278,6 +283,14 @@ def gates(sim: dict) -> list[str]:
     return bad
 
 
+def stop_gate(sim: dict) -> list[str]:
+    graded = sorted(a.day for a in sim["answers"] if a.counts and a.worth != "declined")
+    if len(graded) < core.ENOUGH:
+        return [f"11 the replay never got to the stop rule: {len(graded)} graded"]
+    late = [r["run_id"] for r in sim["runs"] if r["day"].isoformat() > graded[core.ENOUGH - 1]]
+    return ([f"11 asked after the stop rule: {len(late)} runs"] if late else []) + ([f"11 still covered: {len(sim['open'])}"] if sim["open"] else [])
+
+
 async def _tells_nothing(*_a):
     return False
 
@@ -313,6 +326,7 @@ MUTATIONS = {
     "nothing is ever covered": ("8", lambda: mock.patch.object(marks, "cover", _cover_nothing)),
     "nothing is ever uncovered": ("8", lambda: mock.patch.object(marks, "uncover", _uncover_nothing)),
     "a saved answer whose reply went wrong stays covered": ("8", lambda: mock.patch.object(LookBackStore, "settle", lambda self, day: [])),
+    "the stop rule is not looked at": ("11", lambda: mock.patch.object(LookBackStore, "stopped", lambda self: False)),
     "a no in the first turn is not kept": ("9", lambda: mock.patch.object(core, "declines_all", lambda text: False)),
 }
 
@@ -352,6 +366,9 @@ def main() -> int:
     bad += [b for b in gates(long) if b.startswith(("4", "5", "7"))]
     due = sum(bool(i.recheck_of) for d in long["days"] for i in d.items)
     print(f"{LONG} days: {due} asked again of {sum(a.counts for a in long['answers'])} random answers")
+    alike = simulate(ALIKE_DAYS, timedelta(hours=1), alike=True)
+    bad += stop_gate(alike)
+    print(f"{ALIKE_DAYS} days with one same grade: the last run was on day {(alike['runs'][-1]['day'] - START).days + 1}")
     for b in bad:
         print("  FAIL", b)
     print("shipped code:", "PASS" if not bad else "FAIL")
@@ -359,7 +376,8 @@ def main() -> int:
     for name, (gate, patch) in MUTATIONS.items():
         try:
             with patch():
-                got = [b for b in gates(simulate()) if b.startswith(gate)]
+                got = (stop_gate(simulate(ALIKE_DAYS, timedelta(hours=1), alike=True)) if gate == "11"
+                       else [b for b in gates(simulate()) if b.startswith(gate)])
         except Exception as exc:  # noqa: BLE001 -- a broken eval must not read as a caught mutation
             got, ok = [], False
             print(f"  mutation crashed: {type(exc).__name__}: {exc}")

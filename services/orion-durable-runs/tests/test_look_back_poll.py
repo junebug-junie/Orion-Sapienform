@@ -12,9 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from psycopg.errors import UndefinedTable
+
 from app import look_back_marks as marks
 from app.look_back_event import INSERT_SQL
-from app.look_back_poll import LookBackTicker, next_run_id
+from app.look_back_poll import LookBackTicker, next_run_id, ticker_or_uncover
 from app.look_back_store import LookBackStore
 from app.reminiscence_poll import window
 from orion.look_back import core, gather as g
@@ -41,15 +43,17 @@ class Pool:
     async def __aexit__(self, *a):
         return False
 
-    async def execute(self, sql, params):
+    async def execute(self, sql, params=None):
         got = []
-        if sql in (marks.OPEN_SQL, marks.CLOSE_SQL) and not self.table:
-            raise RuntimeError('relation "look_back_open" does not exist')
+        if sql in (marks.OPEN_SQL, marks.CLOSE_SQL, marks.CLOSE_ALL_SQL) and not self.table:
+            raise UndefinedTable('relation "look_back_open" does not exist')
         if sql == marks.OPEN_SQL:
             self.open.update(dict.fromkeys(params["ids"], params["until"]))
         elif sql == marks.CLOSE_SQL:
             for i in params["ids"]:
                 self.open.pop(i, None)
+        elif sql == marks.CLOSE_ALL_SQL:
+            self.open.clear()
         elif sql == INSERT_SQL:
             if not self.table:
                 raise RuntimeError("the database is away")
@@ -212,3 +216,41 @@ def test_a_first_answer_is_kept_once(tmp_path):
     store.save_first(DAY, 2, text="WORTH: NO, nothing came of it", model="m")
     store.save_first(DAY, 2, text="WORTH: YES", model="m")
     assert store.item(DAY, 2).first.worth == "no" and store.firsts(DAY) == {2}
+
+
+def graded(n, worth):
+    day = (date(2026, 1, 1) + timedelta(days=n)).isoformat()
+    return core.LookedBackV1(answer_id=f"lb:{day}:1:0", day=day, n=1, act_id=f"act_{n}", act_name="x", family=FAMS[n % 4], act_at="t", chosen_by="random",
+                             worth=worth, first_text="x", first_model="m", written_at=f"{day}T18:00:00+00:00")
+
+
+@pytest.mark.parametrize("same,decision", [(48, "stopped"), (47, "submitted")])
+def test_when_the_stop_rule_fires_nothing_is_asked_and_every_cover_ends_at_once(tmp_path, same, decision):
+    t, pool, sent = ticker(tmp_path)
+    pool.open["act_left_over"] = NOW + timedelta(hours=5)
+    (tmp_path / core.LEDGER_FILE).write_text("".join(graded(i, "partly" if i < same else "yes").model_dump_json() + "\n" for i in range(60)))
+    dry = asyncio.run(t.tick_once(dry_run=True))
+    assert dry.decision == {"stopped": "stopped", "submitted": "would_submit"}[decision] and pool.open
+    assert asyncio.run(t.tick_once()).decision == decision
+    if decision == "stopped":
+        assert not sent and not pool.open and core.load_day(tmp_path, DAY) is None and t.health()["decision"] == "stopped"
+        assert asyncio.run(t.tick_once()).decision == "stopped" and not pool.open       # and it stays off
+    else:
+        assert len(sent) == 1 and len(pool.open) == 4
+
+
+@pytest.mark.parametrize("table", [True, False])
+def test_switched_off_there_is_no_ticker_and_every_cover_ends_at_the_start_of_the_service(tmp_path, table):
+    pool = Pool(table=table)
+    pool.open["act_left_over"] = NOW + timedelta(hours=5)
+    settings = SimpleNamespace(look_back_enabled=False, look_back_ledger_dir=str(tmp_path))
+    assert asyncio.run(ticker_or_uncover(settings, pool, None)) is None
+    assert (pool.open == {}) is table                                        # with no table there is nothing to end, and no error
+    settings.look_back_enabled = True
+    assert isinstance(asyncio.run(ticker_or_uncover(settings, pool, None)), LookBackTicker)
+
+
+def test_the_service_starts_the_look_back_through_that_one_function():
+    from pathlib import Path
+    main = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    assert "look_back = await look_back_poll.ticker_or_uncover(_settings, admission.pool, admission.submit)" in main and "LookBackTicker(" not in main

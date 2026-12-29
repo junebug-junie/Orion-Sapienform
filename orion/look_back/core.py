@@ -18,6 +18,7 @@ import random
 import re
 import tempfile
 import time
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -54,6 +55,12 @@ Worth = Literal["yes", "partly", "no", "cant_tell", "declined"]
 GRADES: dict[str, str] = {"YES": "yes", "PARTLY": "partly", "NO": "no", "CAN'T TELL": "cant_tell",
                           "RATHER NOT SAY": "declined"}
 GRADE_WORDS = {v: k for k, v in GRADES.items()}
+TOUCHED_WORDS = {"yes": "yes, of this act", "another_act": "another act's", "no": "no", "cannot_tell": "cannot tell"}
+
+#: The stop rule, fixed before the first answer: from this many graded random acts on, this share of one same grade says that the question
+#: tells acts apart too little. The daily question then ends by itself (services/orion-durable-runs/app/look_back_poll.py).
+ENOUGH = 60
+SAME_GRADE_LIMIT = 0.80
 DECLINE = "RATHER NOT SAY"
 NOTHING = "NOTHING I CAN POINT TO"
 WHY_MAX, CHANGED_MAX, DIFFERENTLY_MAX = 800, 1500, 1000
@@ -106,6 +113,8 @@ class DayItemV1(_M):
     chosen_by: Literal["random", "orion"]
     recheck_of: Optional[str] = None
     sheet: SheetV1
+    #: The curiosity run the act was, else None. Its marks are stored by this id.
+    run_id: Optional[str] = None
     first: Optional[FirstAnswerV1] = None
     #: Orion replied RATHER NOT SAY and nothing else, in either turn, or refused the turn. A no to all of it: declined, and not asked again.
     refused: bool = False
@@ -159,9 +168,9 @@ class LookedBackV1(_M):
     supersedes: Optional[str] = None         # the answer id this line corrects; the old line stays in the file
     #: Tool calls of the second turn before this was saved, other than saving. None: not known (orion/look_back/lookups.py).
     lookups: Optional[int] = Field(default=None, ge=0)
-    #: Did a mark of code come up in them? "yes": beside its value, in a result that names an act. "no": nothing Orion ran or got back named
-    #: one or told it in words. Never a guess.
-    touched_marks: Literal["yes", "no", "cannot_tell"] = "cannot_tell"
+    #: Did a mark of code come up in them? "yes": one of this act. "another_act": only ones of other acts. "no": nothing Orion ran or got back
+    #: named one or told it in words. Never a guess.
+    touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell"
 
     @property
     def counts(self) -> bool:
@@ -366,21 +375,44 @@ def is_rechecked(act_id: str) -> bool:
     return random.Random(f"look_back_recheck:{act_id}").random() < RECHECK_SHARE
 
 
-def due_recheck(self_dir: str | Path, today: date) -> Optional[tuple[LookedBackV1, SheetV1]]:
-    """The oldest counted answer that is due a second asking, with the sheet it was first asked with: a changed answer then says
-    the answer moved, not the facts."""
+def due_recheck(self_dir: str | Path, today: date) -> Optional[tuple[LookedBackV1, DayItemV1]]:
+    """The oldest counted answer that is due a second asking, with the item (its sheet) it was first asked with: a changed answer then
+    says the answer moved, not the facts."""
     days = load_days(self_dir)
     asked = {i.recheck_of for d in days for i in d.items if i.recheck_of}
-    sheets = {(d.day, i.n): i.sheet for d in days for i in d.items}
+    items = {(d.day, i.n): i for d in days for i in d.items}
     refused = {(d.day, i.n) for d in days for i in d.items if i.refused}
     refused |= {(a.day, a.n) for a in load_answers(self_dir)[0] if a.worth == "declined"}     # also one said later that day
     for a in load_counted(self_dir)[0]:
         if a.worth == "declined" or (a.day, a.n) in refused:   # a no is not asked again
             continue
-        if (a.counts and is_rechecked(a.act_id) and a.answer_id not in asked and (a.day, a.n) in sheets
+        if (a.counts and is_rechecked(a.act_id) and a.answer_id not in asked and (a.day, a.n) in items
                 and date.fromisoformat(a.day) + timedelta(days=RECHECK_AFTER_DAYS) <= today):
-            return a, sheets[(a.day, a.n)]
+            return a, items[(a.day, a.n)]
     return None
+
+
+def held_back(self_dir: str | Path, today: date) -> dict[str, DayItemV1]:
+    """act id -> today's item, for each act that is asked about a second time today and has no answer to that yet. What Orion said the
+    first time is not shown until then: a second answer that was led by the first says nothing about how steady the question is."""
+    day = load_day(self_dir, today)
+    if day is None:
+        return {}
+    newest, _bad = newest_lines(self_dir)
+    return {i.act_id: i for i in day.items if i.recheck_of and not i.refused and (day.day, i.n) not in newest}
+
+
+def one_grade_share(answers: Iterable[LookedBackV1]) -> tuple[Optional[str], int, int]:
+    """(the most common grade, how many have it, how many have a grade). A declined act has none."""
+    grades = Counter(a.worth for a in answers if a.worth != "declined")
+    top, n = grades.most_common(1)[0] if grades else (None, 0)
+    return top, n, sum(grades.values())
+
+
+def stopped(self_dir: str | Path) -> bool:
+    """The stop rule has fired."""
+    _top, n, graded = one_grade_share(a for a in load_counted(self_dir)[0] if a.counts)
+    return graded >= ENOUGH and n / graded >= SAME_GRADE_LIMIT
 
 
 # --- Orion's choice -----------------------------------------------------------------------------------------------------
@@ -462,8 +494,8 @@ MARKS_WORDS = (
 
 #: Said before Orion looks, not found out after.
 KEPT_WORDS = (
-    "With your answer code keeps how many times you looked something up in this turn, and whether one of those marks came up: yes, no, or "
-    "cannot tell. It does not keep what you looked at. You can read both back with look-back.")
+    "With your answer code keeps how many times you looked something up in this turn, and whether one of those marks came up: yes for this "
+    "act, another act's, no, or cannot tell. It does not keep what you looked at. You can read both back with look-back.")
 
 
 #: The labels of a saved answer, in the order the form shows them -> the name write_answer gives each.
@@ -578,7 +610,7 @@ def _words(label: str, said: str, most: int, *, may_be_empty: bool = False) -> O
 
 def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: str, changed: str, rests: str,
                  differently: str, lookups: Optional[int] = None,
-                 touched_marks: Literal["yes", "no", "cannot_tell"] = "cannot_tell") -> tuple[LookedBackV1, bool]:
+                 touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell") -> tuple[LookedBackV1, bool]:
     """(the saved answer, True when this call saved it). The same words twice are saved once. Other words on the same day are a
     correction: a new line that names the one it replaces. What Orion wrote is theirs to put right, and the shell can spoil it."""
     with ledger_lock(self_dir):
@@ -623,7 +655,7 @@ def answer_lines(a: LookedBackV1) -> list[str]:
             f"  what changed: {a.changed if a.changed is not None else 'rather not say'}", f"  rests on: {rests}",
             f"  what you would do differently: {a.differently if a.differently is not None else 'rather not say'}",
             f"  looked up before saving: {'not known' if a.lookups is None else a.lookups}; a mark of code came up: "
-            f"{a.touched_marks.replace('_', ' ')}", f"  act {a.act_id}, answer {a.answer_id}"]
+            f"{TOUCHED_WORDS[a.touched_marks]}", f"  act {a.act_id}, answer {a.answer_id}"]
 
 
 def pair_lines(before: LookedBackV1, after: LookedBackV1) -> list[str]:

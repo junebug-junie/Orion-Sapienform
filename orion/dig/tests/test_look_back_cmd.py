@@ -59,11 +59,11 @@ def test_write_prints_the_receipt_and_read_shows_the_words(home, capsys):
 def test_the_lookups_of_the_turn_are_kept_and_shown(home, capsys, tmp_path, monkeypatch):
     from orion.look_back import lookups
 
-    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n: lookups.Lookups(4, "cannot_tell"))
+    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n, act_id, run_id: lookups.Lookups(4, "another_act") if (act_id, run_id) == ("act_00000001", None) else None)
     assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
     (saved,), _ = core.load_answers(home / "self")
-    assert (saved.lookups, saved.touched_marks) == (4, "cannot_tell")
-    assert "looked up before saving: 4; a mark of code came up: cannot tell" in run(capsys, "look-back")[1]
+    assert (saved.lookups, saved.touched_marks) == (4, "another_act")
+    assert "looked up before saving: 4; a mark of code came up: another act's" in run(capsys, "look-back")[1]
 
 
 def test_a_save_outside_the_run_says_not_known(home, capsys):
@@ -81,6 +81,30 @@ def test_the_second_asking_is_shown_beside_the_first_once_it_is_saved(home, caps
     out = run(capsys, "look-back", TODAY.isoformat())[1]
     assert "asked about this act twice, on purpose" in out and "on 2026-01-01 you said: PARTLY. half" in out and "you said: YES. it held" in out
     assert "twice" not in run(capsys, "look-back", "2026-01-01")[1]
+
+
+@pytest.mark.parametrize("end", ["saved", "said no"])
+def test_what_was_said_the_first_time_is_held_back_until_the_second_asking_is_over(home, capsys, end):
+    day = core.load_day(home / "self", TODAY)
+    item = day.items[0].model_copy(update={"recheck_of": "lb:2026-01-01:1:0"})
+    core.save_day(home / "self", day.model_copy(update={"items": [item]}))
+    old = core.LookedBackV1(answer_id="lb:2026-01-01:1:0", day="2026-01-01", n=1, act_id=item.act_id, act_name="a painting", family="painting", act_at="t",
+                            chosen_by="random", worth="no", why="FIRST WORDS", first_text="FIRST WORDS", first_model="m", written_at="2026-01-01T17:00:00+00:00")
+    other = old.model_copy(update={"answer_id": "lb:2026-01-02:1:0", "day": "2026-01-02", "act_id": "act_00000002", "worth": "yes", "why": "another act", "first_text": "x"})
+    (home / "self" / core.LEDGER_FILE).write_text(old.model_dump_json() + "\n" + other.model_dump_json() + "\n")
+    assert "FIRST WORDS" not in core.answer_prompt(item) and "FIRST WORDS" not in core.first_prompt(item.sheet)
+    for argv in (["look-back"], ["look-back", "2026-01-01"]):
+        out = run(capsys, *argv)[1]
+        full = Path(out.split("in full: ")[1].splitlines()[0].split(" ")[0]).read_text()
+        assert "FIRST WORDS" not in out + full and "NO" not in out and f"held back: what you said before about {item.act_id}" in out
+        assert "is not closed" in out                                    # the raw file can be opened, and that is said
+    assert "another act" in run(capsys, "look-back")[1]
+    if end == "saved":
+        assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
+    else:
+        core.save_day(home / "self", day.model_copy(update={"items": [item.model_copy(update={"refused": True})]}))
+    out = run(capsys, "look-back")[1]
+    assert "FIRST WORDS" in out and "held back" not in out
 
 
 def test_the_command_in_the_prompt_keeps_every_word_through_a_real_shell(home):

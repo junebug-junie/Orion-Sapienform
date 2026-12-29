@@ -11,9 +11,12 @@ from orion.look_back import core, lookups
 from orion.look_back.lookups import NOT_KNOWN, Lookups
 from orion.orion_day.temporal_core import render_temporal_core
 from orion.orion_day.tests.test_day_input import _core_day
+from orion.refs import _render_act
 
 DAY = date(2027, 3, 20)
-ACT = "act_0123456789abcdef01234567"
+ACT = "act_0123456789abcdef01234567"       # the act Orion is asked about
+OTHER = "act_fedcba9876543210fedcba98"
+RUN = "a1b2c3d4e5f6"
 KEY = "look-back-2027-03-20:look_back_1"
 SAVE = core.save_command(1)
 
@@ -35,7 +38,7 @@ def turn(home, *calls, key=KEY, generation=0, last=None):
 
 
 def of(home, n=1):
-    return lookups.of_answer(home, DAY, n, wait_s=0)
+    return lookups.of_answer(home, DAY, n, ACT, RUN, wait_s=0)
 
 
 def test_lookups_are_counted_and_the_save_itself_is_not(tmp_path):
@@ -49,8 +52,21 @@ def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
 
 
 @pytest.mark.parametrize("command,result,marks", [
-    ("python -P -m orion.dig act act_1", f"act {ACT}\nclosed t: \noutcome 1.0 (resolver)", "yes"),
-    ("python -P -m orion.dig act act_1", f"act {ACT} closed t: outcome None (covered_while_looking_back)", "no"),
+    ("python -P -m orion.dig act act_1", "\n".join(_render_act({"act_id": ACT, "closed_at": "t", "outcome_value": 1.0, "outcome_source": "resolver"})), "yes"),
+    ("python -P -m orion.dig act act_1", "\n".join(_render_act({"act_id": ACT, "closed_at": "t", "outcome_source": "covered_while_looking_back"})), "no"),
+    # A mark of another act tells nothing about this one, and is its own answer.
+    ("python -P -m orion.dig act act_2", "\n".join(_render_act({"act_id": OTHER, "closed_at": "t", "outcome_value": 1.0, "outcome_source": "resolver"})), "another_act"),
+    ("curl x/acts/act_2", '{"act_id": "' + OTHER + '", "parent_act_id": "act_' + "1" * 24 + '", "outcome_value": 0.5}', "another_act"),
+    ("sql 'from grammar_acts'", json.dumps([{"act_id": ACT, "outcome_value": None}, {"act_id": OTHER, "outcome_value": 1}]), "another_act"),
+    ("sql 'from grammar_acts'", json.dumps({"rows": [{"act_id": OTHER, "outcome_value": 1}, {"outcome_value": 1, "act_id": ACT}]}), "yes"),
+    ("sql x", '{"act_id": "' + OTHER + '", "error": null}\n{"act_id": "' + ACT + '", "surprise_nats": 0.2}', "yes"),
+    ("sql x", json.dumps([{"act_id": OTHER, "parent_act_id": ACT, "outcome_value": 1}]), "cannot_tell"),       # it names both
+    ("sql x", json.dumps([{"act_id": OTHER, "outcome_value": 1}, {"outcome_value": 0.2}]), "cannot_tell"),    # the second could be this one
+    ("sql x; cat orion_day.md", json.dumps([{"act_id": OTHER, "outcome_value": 1}]), "cannot_tell"),
+    # A curiosity run's marks are stored by its run id.
+    ("sql x", json.dumps([{"run_id": RUN, "realized_nats": 0.31}]), "yes"),
+    ("sql x", json.dumps([{"run_id": "0f0f0f0f0f0f", "realized_nats": 0.31}]), "another_act"),
+    ("sql x", json.dumps([{"run_id": None, "realized_nats": 0.31}]), "cannot_tell"),
     ("curl x/acts/act_1", '{"act_id": "' + ACT + '", "outcome_value": 0.5}', "yes"),
     ("curl x/acts/act_1", '{"outcome_value": null, "surprise_nats": null}', "no"),
     ("cat page", f"{ACT} verdict claim_upheld=true", "yes"),
@@ -84,6 +100,13 @@ def test_the_real_text_of_a_day_that_tells_what_held_is_never_a_no(tmp_path):
     for line in lines:
         turn(tmp_path, ("cat page", "the day\n" + line), (SAVE, None))
         assert of(tmp_path) == Lookups(1, "cannot_tell"), line
+
+
+def test_this_acts_mark_counts_before_everything_else_and_another_acts_only_when_all_else_is_clear(tmp_path):
+    mine, others, page = f'{{"act_id": "{ACT}", "outcome_value": 1}}', f'{{"act_id": "{OTHER}", "outcome_value": 1}}', "2 held"
+    for results, marks in (((others, page, mine), "yes"), ((others, page), "cannot_tell"), ((others, "a file"), "another_act")):
+        turn(tmp_path, *(("cat x", r) for r in results), (SAVE, None))
+        assert of(tmp_path) == Lookups(len(results), marks)
 
 
 def test_a_helper_kept_its_commands_elsewhere(tmp_path):

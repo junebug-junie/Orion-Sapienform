@@ -100,8 +100,10 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[str, str]]], admission: AdmissionDeps, checkpointer: Any,
-                          *, store: Any, uncover: Callable[[list[str]], Awaitable[None]], chronicle: Callable[[date], Awaitable[Any]]):
+                          *, store: Any, uncover: Callable[[list[str]], Awaitable[None]], chronicle: Callable[[date], Awaitable[Any]],
+                          enabled: Callable[[], bool] = lambda: True):
     """``ask``: runner._call_verb_reply. ``store``: app.look_back_store.LookBackStore. ``uncover(act_ids)`` ends the covering of marks.
+    ``enabled()``: LOOK_BACK_ENABLED. A run that is already there asks nothing more once it is off: nothing is covered then.
     ``chronicle(day)`` puts the finished day in Orion's chronology (app/look_back_event.py)."""
     from langgraph.graph import END, START, StateGraph
 
@@ -134,6 +136,8 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
 
     async def precheck(state: LookBackState) -> dict:
         brief = LookBackRunBriefV1.model_validate(state["brief"])
+        if not enabled():
+            return {"status": "failed", "last_error": "look_back_switched_off"}
         if today() != brief.day:
             return {"status": "failed", "last_error": f"look_back_day_passed:{brief.day}"}
         try:
@@ -155,6 +159,9 @@ def build_look_back_graph(run_turn: RunTurn, ask: Callable[..., Awaitable[dict[s
             return {"status": "running"}
         brief = LookBackRunBriefV1.model_validate(state["brief"])
         steps = dict(state.get("steps") or {})
+        if not enabled():
+            released = await admission.release(state, "look_back_switched_off")
+            return {**released, "status": "failed", "last_error": "look_back_switched_off"}
         if today() != brief.day:
             released = await admission.release(state, "look_back_day_passed")
             return {**released, "status": "failed", "last_error": f"look_back_day_passed:{brief.day}"}

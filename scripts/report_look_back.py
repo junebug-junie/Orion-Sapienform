@@ -5,7 +5,9 @@ Design: docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md
 directory: the drawn days and the answers. The two rules below were fixed before the first answer (Orion's first review of PR #6062):
 
 * 60 random acts with a grade are needed before anything is read. An act Orion declined has no grade: it is counted apart and never
-  toward the 60. CAN'T TELL is a grade. If 80% or more of the 60 have one same grade, the question tells acts apart too little: stop.
+  toward the 60. CAN'T TELL is a grade. If 80% or more of the 60 have one same grade, the question tells acts apart too little: it stops
+  by itself (services/orion-durable-runs/app/look_back_poll.py).
+* A family with 10 or more graded acts, 80% or more of them with one same grade, may not be used by any chooser, whatever the total says.
 * Asked again after 14 days: at least 10 pairs are needed. If more than 30% of them have a different grade, the answers are too unsteady
   for anything to choose by them. That is never called an error: an act can come to look different.
 
@@ -23,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.look_back import core  # noqa: E402
 
-ENOUGH = 60
-SAME_GRADE_LIMIT = 0.80
+ENOUGH, SAME_GRADE_LIMIT = core.ENOUGH, core.SAME_GRADE_LIMIT
+ENOUGH_IN_A_FAMILY = 10
 ENOUGH_PAIRS = 10
 CHANGED_LIMIT = 0.30
 GRADES = ("yes", "partly", "no", "cant_tell")
@@ -33,6 +35,14 @@ GRADES = ("yes", "partly", "no", "cant_tell")
 def _counts(grades: Iterable[str]) -> str:
     c = Counter(grades)
     return ", ".join(f"{g} {c[g]}" for g in GRADES if c[g]) or "none"
+
+
+def marks_report(graded: list[core.LookedBackV1]) -> list[str]:
+    """The grades split by whether a mark of code came up, unless that is not known for half of the answers or more: then no split."""
+    unknown = sum(a.touched_marks == "cannot_tell" for a in graded)
+    if 2 * unknown >= len(graded):
+        return [f"cannot tell whether looking moved the answers: for {unknown} of {len(graded)} it is not known whether a mark of code came up"]
+    return [f"  a mark of code came up, {words}: {_counts(a.worth for a in graded if a.touched_marks == k)}" for k, words in core.TOUCHED_WORDS.items()]
 
 
 def pair_report(answers: list[core.LookedBackV1]) -> list[str]:
@@ -69,29 +79,32 @@ def report(self_dir: Path) -> list[str]:
     if not graded:
         return out + ["not enough yet"]
     grades = Counter(a.worth for a in graded)
-    top, n = grades.most_common(1)[0]
+    top, n, _ = core.one_grade_share(graded)
     alike = n / len(graded) >= SAME_GRADE_LIMIT
     out.append("answers: " + ", ".join(f"{g} {grades[g]}" for g in GRADES))
     out.append(f"most common: {top}, {n / len(graded):.0%} (at {SAME_GRADE_LIMIT:.0%} or more the question tells acts apart too little)")
     looked = {"none": lambda a: a.lookups == 0, "one or more": lambda a: bool(a.lookups), "not known": lambda a: a.lookups is None}
     out += [f"  looked up before saving, {k}: {_counts(a.worth for a in graded if f(a))}" for k, f in looked.items()]
-    out += [f"  a mark of code came up, {k.replace('_', ' ')}: {_counts(a.worth for a in graded if a.touched_marks == k)}"
-            for k in ("yes", "no", "cannot_tell")]
+    out += marks_report(graded)
     both = [a for a in graded if a.first_worth is not None]
-    out.append(f"grade changed after looking things up: {sum(a.first_worth != a.worth for a in both)} of {len(both)}"
+    out.append(f"saved grade differs from the first one, before anything could be looked up: {sum(a.first_worth != a.worth for a in both)} of {len(both)}"
                + (f" ({len(graded) - len(both)} first answers named no single grade)" if len(both) < len(graded) else ""))
     out.append(f"named nothing it changed: {sum(a.rests_on == [] for a in graded)} of {len(graded)}")
     out += pair_report(answers)
     for family in core.FAMILY_WORDS:
         c = Counter(g for f, g in said if f == family)
-        out.append(f"  {family}: {sum(c.values())}" + (" (" + ", ".join(f"{g} {c[g]}" for g in (*GRADES, "declined") if c[g]) + ")" if c else ""))
+        top, n, of = core.one_grade_share(a for a in graded if a.family == family)
+        out.append(f"  {family}: {sum(c.values())}" + (" (" + ", ".join(f"{g} {c[g]}" for g in (*GRADES, "declined") if c[g]) + ")" if c else "")
+                   + (f". May not be used by any chooser: {n} of {of} are {top}" if of >= ENOUGH_IN_A_FAMILY and n / of >= SAME_GRADE_LIMIT else ""))
     skipped = Counter()
     for d in days:
         skipped.update(d.skipped)
     if skipped:
         out.append("passed over, no facts to show: " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items())))
     out.append(f"chosen by Orion, not counted: {sum(a.chosen_by == 'orion' for a in newest)}")
-    out.append("not enough yet" if len(graded) < ENOUGH else f"STOP: {SAME_GRADE_LIMIT:.0%} or more of the grades are the same" if alike
+    out.append("not enough yet" if len(graded) < ENOUGH else f"STOP: {SAME_GRADE_LIMIT:.0%} or more of the grades are the same. The daily question has ended and covers "
+               "no mark. Now set LOOK_BACK_ENABLED=false, restart orion-durable-runs, and run the undo at the end of "
+               "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql: it gives Orion the whole tables back" if alike
                else "enough to read. These are counts, not a verdict on any act.")
     return out
 

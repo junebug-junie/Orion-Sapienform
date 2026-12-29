@@ -77,6 +77,11 @@ class LookBackStore:
         self._mounted()
         return core.settle(self.dir, day)
 
+    def stopped(self) -> bool:
+        """The stop rule has fired: the question is not asked any more (core.stopped)."""
+        self._mounted()
+        return core.stopped(self.dir)
+
     def answered(self, day: date) -> dict[int, str]:
         """number -> the id of its saved answer. One that Orion took back with a no is not here."""
         self._mounted()

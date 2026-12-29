@@ -25,6 +25,7 @@ from typing import Any, Awaitable, Callable
 
 from app import look_back_marks as marks
 from app.look_back_event import store_day
+from app.look_back_store import LookBackStore
 from app.reminiscence_poll import ZONE, window
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.look_back_run import LOOK_BACK_RUN_PREFIX, LOOK_BACK_WORKFLOW, LookBackRunBriefV1, look_back_run_id
@@ -78,7 +79,7 @@ def reader(pool: Any) -> Callable[[str, Any], Awaitable[list[dict[str, Any]]]]:
 class TickResult:
     at: str
     day: str
-    decision: str = ""   # submitted | would_submit | outside_window | nothing_due | waiting_in_flight | nothing_to_ask | unreadable | duplicate
+    decision: str = ""   # submitted | would_submit | outside_window | nothing_due | waiting_in_flight | stopped | nothing_to_ask | unreadable | duplicate
     run_id: str | None = None
     items: int = 0
     families: dict[str, int] = field(default_factory=dict)
@@ -141,6 +142,11 @@ class LookBackTicker:
             out.decision = "nothing_due" if run_id is None else "waiting_in_flight"
             return out
         try:
+            if await asyncio.to_thread(self.store.stopped):      # before a day is drawn, so no act of it is ever covered
+                out.decision = "stopped"
+                if not dry_run and not await marks.uncover_all(self.pool):
+                    out.error = "marks_not_uncovered"
+                return out
             drawn, _new = await self.store.day(self.fetch, day=day, now=now, cover_until=hi, save=not dry_run)
         except Exception as exc:  # noqa: BLE001 -- unread is said, never taken for "nothing to ask"
             out.decision, out.error = "unreadable", f"{type(exc).__name__}: {exc}"[:300]
@@ -184,3 +190,11 @@ class LookBackTicker:
 
     def health(self) -> dict[str, Any] | None:
         return self.last.as_dict() if self.last else None
+
+
+async def ticker_or_uncover(settings: Any, pool: Any, submit: Any) -> LookBackTicker | None:
+    """At the start of the service. With LOOK_BACK_ENABLED=false nobody is asked, so no mark stays covered until its time is up."""
+    if settings.look_back_enabled:
+        return LookBackTicker(settings=settings, pool=pool, submit=submit, store=LookBackStore(settings.look_back_ledger_dir))
+    await marks.uncover_all(pool)
+    return None

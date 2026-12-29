@@ -26,6 +26,7 @@ from orion.schemas.reverie_visual_run import (
     ReverieVisualStepResultV1,
 )
 from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+from orion.schemas.look_back_run import is_look_back_turn
 from orion.schemas.stance_context_prepare import (
     STANCE_CONTEXT_PREPARE_REQUEST_KIND,
     STANCE_CONTEXT_PREPARE_RESULT_PREFIX,
@@ -41,6 +42,7 @@ from orion.schemas.thought import (
     StanceReactRequestV1,
     ThoughtEventV1,
 )
+from orion.self_state.operational import LEFT_OUT, OPERATIONAL_SELF_CTX_KEY
 from orion.thought.coalition import prompt_turn_refs
 from orion.thought.stance_react import (
     apply_stance_react_pipeline,
@@ -253,6 +255,9 @@ def build_stance_react_context(
     if personality_cue:
         # Personality graph read-back: what Orion keeps coming back to (rendered, no LLM; a record).
         context["personality_cue"] = personality_cue
+    if is_look_back_turn(request.turn_workflow):
+        # "Was it worth doing?": no rate of a kind of act, here or in the capsule cortex-exec builds from this context.
+        self_track_record, context[OPERATIONAL_SELF_CTX_KEY] = None, dict(LEFT_OUT)
     if self_track_record:
         # Self-monitor step 3: what Orion is failing at or misjudging, from settled bets (no LLM).
         context["self_track_record"] = self_track_record

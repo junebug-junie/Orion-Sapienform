@@ -9,6 +9,8 @@ import logging
 from datetime import datetime
 from typing import Any, Sequence
 
+from psycopg.errors import UndefinedTable
+
 logger = logging.getLogger("orion-durable-runs.look_back_marks")
 
 #: A curiosity run has a second copy of its score, found by the run's id: the row keeps that id too. An act that is not on the ledger is
@@ -21,6 +23,7 @@ ON CONFLICT (act_id) DO UPDATE SET cover_until = EXCLUDED.cover_until, run_id = 
 """
 # Rows past their time go too, so the table never grows.
 CLOSE_SQL = "DELETE FROM public.look_back_open WHERE act_id = ANY(%(ids)s) OR cover_until <= now()"
+CLOSE_ALL_SQL = "DELETE FROM public.look_back_open"
 IS_OPEN_SQL = "SELECT 1 AS open FROM public.look_back_open WHERE act_id = %(id)s AND cover_until > now()"
 
 #: What the lookup empties on such an act: the result numbers. The same five the view empties.
@@ -50,6 +53,19 @@ async def uncover(pool: Any, act_ids: Sequence[str]) -> None:
             await conn.execute(CLOSE_SQL, {"ids": list(act_ids)})
     except Exception as exc:  # noqa: BLE001 -- cover_until ends it without this
         logger.warning("look_back_marks_not_uncovered acts=%d err=%s: %s", len(act_ids), type(exc).__name__, str(exc)[:200])
+
+
+async def uncover_all(pool: Any) -> bool:
+    """Every mark is back at once. For the switch turned off and for the stop rule. True when nothing is covered any more."""
+    try:
+        async with pool.connection() as conn:
+            await conn.execute(CLOSE_ALL_SQL)
+        return True
+    except UndefinedTable:               # never made, or taken away by the undo of its SQL file
+        return True
+    except Exception as exc:  # noqa: BLE001 -- cover_until ends it without this
+        logger.warning("look_back_marks_not_uncovered acts=all err=%s: %s", type(exc).__name__, str(exc)[:200])
+        return False
 
 
 async def is_covered(pool: Any, act_id: str) -> bool:

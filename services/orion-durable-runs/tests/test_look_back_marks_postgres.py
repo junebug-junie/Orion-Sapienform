@@ -274,3 +274,65 @@ def test_the_view_and_the_lookup_name_the_same_fields_notes_and_words():
     assert tuple(sorted(marks.COVERED)) == tuple(sorted(NUMBERS))
     assert body.count(f"'{marks.NOTE_COVERED}'") == 1 and f"THEN '{marks.SOURCE_COVERED}' ELSE a.outcome_source" in body
     assert set(re.findall(r"outcome_source IN \(([^)]*)\)", body)) == {", ".join(f"'{s}'" for s in marks.AUTOMATIC_SOURCES)}
+
+
+def catalog(db):
+    """Every view, view comment, table, table grant and column grant that is about the seven names."""
+    names = ("look_back_open", "act_downstream_use", "grammar_acts", "curiosity_run_outcomes", "substrate_action_outcomes", "temporal_self_event",
+             "attention_loop_outcome")
+    rows = db.execute("""SELECT n.nspname || '.' || c.relname AS name, c.relkind::text AS kind, c.reloptions, obj_description(c.oid) AS said,
+        CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END AS body, (SELECT array_agg(x::text ORDER BY x::text) FROM unnest(c.relacl) x) AS grants,
+        (SELECT jsonb_object_agg(a.attname, a.attacl::text) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL) AS column_grants
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relname = ANY(%s) AND n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v')""", (list(names),)).fetchall()
+    return {r.pop("name"): r for r in rows}
+
+
+def test_the_undo_gives_back_every_old_view_comment_and_grant(db):
+    db.execute("DROP VIEW orion_scope.substrate_action_outcomes, orion_scope.temporal_self_event")
+    db.execute("CREATE TABLE IF NOT EXISTS public.attention_loop_outcome (id bigint, features_at_close jsonb)")
+    loop = re.search(r"CREATE OR REPLACE VIEW orion_scope\.attention_loop.*?;\n", _COOLING, re.S).group(0)
+    cooling = _COOLING.replace(loop, "CREATE OR REPLACE VIEW orion_scope.attention_loop_outcome AS SELECT * FROM public.attention_loop_outcome;\n")
+    try:
+        db.execute(OLD), db.execute(cooling)
+        db.execute("GRANT SELECT ON orion_scope.grammar_acts, orion_scope.substrate_action_outcomes, orion_scope.temporal_self_event TO orion_hub")
+        before, rows, use_rows = catalog(db), acts(db), use(db)
+        db.execute(NEW)
+        open_(db, A_NOTE, 30)
+        assert catalog(db) != before and acts(db) != rows
+        db.execute(OLD), db.execute(cooling)
+        lines = [x.removeprefix("--undo ") for x in NEW.splitlines() if x.startswith("--undo ")]
+        assert lines[0] == "BEGIN;" and lines[-1] == "COMMIT;"
+        db.execute("\n".join(lines))
+        after = catalog(db)
+        assert after == before and "public.look_back_open" not in after
+        assert acts(db) == rows and use(db) == use_rows                  # an act that was open is covered no more
+        assert as_orion(db, "SELECT * FROM public.act_downstream_use") == use_rows          # the whole table again
+        for name in re.findall(r"scripts/sql/[\w.-]+\.sql", NEW[NEW.index("-- Undo."):]):
+            assert (ROOT / name).exists()
+    finally:
+        db.execute("DROP VIEW IF EXISTS orion_scope.attention_loop_outcome; DROP TABLE IF EXISTS public.attention_loop_outcome CASCADE")
+
+
+def test_with_the_switch_off_the_lookup_covers_nothing_and_every_view_reads_as_stored(db, monkeypatch):
+    monkeypatch.setenv("POSTGRES_URI", DSN)
+    from app import main as app_main
+
+    before = acts(db)
+    db.execute(NEW)
+    open_(db, A_MARK, 30)
+
+    async def scenario():
+        async with AsyncConnectionPool(DSN, min_size=1, max_size=2, open=False,
+                                       kwargs={"autocommit": True, "row_factory": dict_row, "options": "-c search_path=public"}) as pool:
+            monkeypatch.setattr(app_main, "_checkpointer_cm", pool)
+            monkeypatch.setattr(app_main._settings, "look_back_enabled", True)
+            assert (await app_main.act_by_id(A_MARK))["outcome_source"] == marks.SOURCE_COVERED
+            monkeypatch.setattr(app_main._settings, "look_back_enabled", False)
+            assert (await app_main.act_by_id(A_MARK))["outcome_value"] == 1.0
+            assert acts(db)[A_MARK]["outcome_source"] == marks.SOURCE_COVERED          # the view, until the service starts
+            assert await marks.uncover_all(pool)
+            assert acts(db)[A_MARK] == before[A_MARK]
+            db.execute("DROP TABLE public.look_back_open CASCADE")
+            assert await marks.uncover_all(pool)                                          # after the undo: nothing to end, no error
+    asyncio.run(scenario())

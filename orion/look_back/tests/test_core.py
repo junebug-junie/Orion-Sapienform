@@ -45,6 +45,13 @@ def test_three_acts_a_day_the_same_ones_again_and_never_one_twice(tmp_path):
         seen |= {i.act_id for i in day.items}
 
 
+def test_a_curiosity_run_is_drawn_with_its_run_id_and_nothing_else_is(tmp_path):
+    d, _ = draw(tmp_path, Life(acts(12)))
+    assert {i.family == "curiosity": bool(i.run_id) for i in d.items} | {True: True} == {True: True, False: False}
+    d, _ = draw(tmp_path / "c", Life([act(1, "curiosity")]))
+    assert d.items[0].run_id == str(act(1, "curiosity")["object_ref"]).partition(":")[2]
+
+
 def test_a_dry_draw_writes_nothing(tmp_path):
     draw(tmp_path, Life(acts()), save=False)
     assert list(tmp_path.rglob("*")) == []
@@ -112,7 +119,7 @@ def test_one_answered_act_in_ten_is_asked_again_after_14_days_on_the_same_sheet(
     assert day13.items == []
     day14, _ = draw(tmp_path, Life([]), day=DAY + timedelta(days=14))
     (item,) = day14.items
-    assert item.recheck_of == rec.answer_id and not item.counts and item.sheet == d.items[0].sheet
+    assert item.recheck_of == rec.answer_id and not item.counts and item.sheet == d.items[0].sheet and item.run_id == d.items[0].run_id
     assert draw(tmp_path, Life([]), day=DAY + timedelta(days=15))[0].items == []      # once
     # No hint: nothing Orion is shown differs from a first asking of the same act.
     asked = item.model_copy(update={"first": core.FirstAnswerV1(text="x", model="m", at="t")})

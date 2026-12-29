@@ -1183,13 +1183,11 @@ async def lifespan(app: FastAPI):
                                                   ledger=ReminiscenceLedger(_settings.reminiscence_ledger_dir,
                                                                             _settings.reminiscence_repo_dir))
                 _reminiscence_task = asyncio.create_task(reminiscence.run_forever(_stop))
-            if _settings.look_back_enabled:
-                # Was it worth doing? One look_back.daily run a Denver day, by day.
-                from app.look_back_poll import LookBackTicker
-                from app.look_back_store import LookBackStore
+            # Was it worth doing? One look_back.daily run a Denver day, by day. Switched off, it takes every cover away instead.
+            from app import look_back_poll
 
-                look_back = LookBackTicker(settings=_settings, pool=admission.pool, submit=admission.submit,
-                                           store=LookBackStore(_settings.look_back_ledger_dir))
+            look_back = await look_back_poll.ticker_or_uncover(_settings, admission.pool, admission.submit)
+            if look_back is not None:
                 _look_back_task = asyncio.create_task(look_back.run_forever(_stop))
             if _settings.body_lens_cache_enabled:
                 from app.body_voyage import BodyLensCacheTicker
@@ -2685,7 +2683,7 @@ async def act_by_id(act_id: str):
     if row is None or str(row.get("object_ref") or "").startswith(BLIND_GATE_REPLICA_PLAN_PREFIX):
         raise HTTPException(404, f"act {act_id} is not on the act ledger, or is not shown while a blind test is open")
     shown = _blind_replica_act(dict(row))
-    if await look_back_marks.is_covered(_checkpointer_cm, act_id):
+    if _settings.look_back_enabled and await look_back_marks.is_covered(_checkpointer_cm, act_id):
         shown = look_back_marks.covered_row(shown)
     return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in shown.items()}
 

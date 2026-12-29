@@ -44,7 +44,9 @@ def write(args: list[str], *, home: Path, today: date, said: str, claude_home: O
         form = core.read_form(said)
     except core.LookBackError as exc:
         raise core.LookBackError(f"{exc}\n{FORMS}") from exc
-    seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, int(args[0]))
+    drawn = core.load_day(home / "self", today)
+    item = next((i for i in drawn.items if i.n == int(args[0])), None) if drawn else None      # none: write_answer says so
+    seen = lookups.of_answer(claude_home or session_resume.claude_home(), today, item.n, item.act_id, item.run_id) if item else lookups.NOT_KNOWN
     rec, new = core.write_answer(home / "self", today, int(args[0]), **form, lookups=seen.count, touched_marks=seen.marks)
     note = "" if new and not rec.supersedes else "\n(it replaces your earlier answer of today, which is kept)" if new else (
         "\n(it was already saved, with the same words)")
@@ -58,8 +60,11 @@ def choose(args: list[str], *, home: Path, today: date, find: Callable[[str], di
     return f"saved: you will be asked about {rec.act_id} in the next daily look-back. It is left out of every count."
 
 
-def read(day: Optional[date], *, home: Path) -> tuple[list[str], dict[str, Any]]:
+def read(day: Optional[date], *, home: Path, today: date) -> tuple[list[str], dict[str, Any]]:
     answers, bad = core.load_answers(home / "self")
+    held = core.held_back(home / "self", today)
+    kept_back = [a for a in answers if a.act_id in held]
+    answers = [a for a in answers if a.act_id not in held]
     if day is not None:
         shown = [a for a in answers if a.day == day.isoformat()]
     else:
@@ -78,6 +83,10 @@ def read(day: Optional[date], *, home: Path) -> tuple[list[str], dict[str, Any]]
         if day is None or on == day.isoformat():
             lines.append(f"your choice {act_id} could not be shown on {on}: {NOT_SHOWN.get(why, why)}. You were not asked about it, and the "
                          "choice is not used up: you can choose it again, or another act.")
+    if kept_back:
+        lines.append(f"held back: what you said before about {', '.join(sorted({a.act_id for a in kept_back}))}. You are asked about it a second time "
+                     "today, and it comes back here when you have answered or said no. The file with all your answers is not closed: "
+                     f"$ORION_DIG_HOME/self/{core.LEDGER_FILE}.")
     if bad:
         lines.append(f"({bad} line(s) of the answers file could not be read)")
     return lines, {"answers": [a.model_dump() for a in shown]}

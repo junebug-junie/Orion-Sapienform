@@ -34,7 +34,7 @@ def test_below_sixty_it_says_not_enough_yet_and_leaves_out_what_does_not_count(t
     extra = [answer(20, "no", chosen_by="orion"), answer(21, "partly", recheck_of=base[0].answer_id), answer(22, "no", recheck_of=base[1].answer_id)]
     out = run(tmp_path, base + extra)
     assert "with a grade: 9 of 60" in out and "partly 8, no 0" in out and "partly, 89%" in out and "declined, counted apart: 1" in out
-    assert "looking things up: 7 of 8" in out and "(1 first answers named no single grade)" in out
+    assert "could be looked up: 7 of 8" in out and "(1 first answers named no single grade)" in out
     assert "asked again after 14 days: 2 pairs of 10, different grade 1. not enough pairs yet" in out and "chosen by Orion, not counted: 1" in out
     assert out.strip().endswith("not enough yet")
 
@@ -51,9 +51,10 @@ def test_declines_never_fill_the_sixty(tmp_path):
 
 def test_eighty_percent_itself_stops_and_just_under_does_not(tmp_path):
     grades = ["partly"] * 48 + ["yes"] * 12
-    assert "STOP: 80% or more" in run(tmp_path, [answer(i, g) for i, g in enumerate(grades)])
+    out = run(tmp_path, [answer(i, g) for i, g in enumerate(grades)])
+    assert "STOP: 80% or more" in out and "LOOK_BACK_ENABLED=false" in out and "run the undo" in out and core.stopped(tmp_path)
     grades[0] = "cant_tell"
-    assert "STOP" not in run(tmp_path, [answer(i, g) for i, g in enumerate(grades)])
+    assert "STOP" not in run(tmp_path, [answer(i, g) for i, g in enumerate(grades)]) and not core.stopped(tmp_path)
 
 
 def test_ten_pairs_and_more_than_thirty_percent_changed_is_unsteady_and_never_an_error(tmp_path):
@@ -68,10 +69,29 @@ def test_ten_pairs_and_more_than_thirty_percent_changed_is_unsteady_and_never_an
 
 
 def test_the_grades_are_split_by_what_the_second_turn_shows(tmp_path):
-    out = run(tmp_path, [answer(0, "yes", lookups=0, touched_marks="no"), answer(1, "partly", lookups=3, touched_marks="yes"), answer(2, "no")])
-    for line in ("saving, none: yes 1", "saving, one or more: partly 1", "saving, not known: no 1", "came up, yes: partly 1", "came up, no: yes 1",
-                 "came up, cannot tell: no 1"):
+    known = [answer(0, "yes", lookups=0, touched_marks="no"), answer(1, "partly", lookups=3, touched_marks="yes"),
+             answer(3, "no", lookups=1, touched_marks="another_act")]
+    out = run(tmp_path, [*known, answer(2, "no")])
+    for line in ("saving, none: yes 1", "saving, one or more: partly 1, no 1", "saving, not known: no 1", "came up, yes, of this act: partly 1",
+                 "came up, another act's: no 1", "came up, no: yes 1", "came up, cannot tell: no 1"):
         assert line in out
+    assert "cannot tell whether" not in out
+
+
+def test_when_half_or_more_is_not_known_it_says_so_and_compares_nothing(tmp_path):
+    out = run(tmp_path, [answer(0, "yes", touched_marks="no"), answer(1, "partly", touched_marks="yes"), answer(2, "no"), answer(3, "no")])
+    assert "cannot tell whether looking moved the answers: for 2 of 4 it is not known" in out and "came up, " not in out
+
+
+def test_a_family_with_ten_and_eighty_percent_alike_may_not_be_used_whatever_the_total_says(tmp_path):
+    def family(k, grades):            # answer() gives family FAMS[n % 4]
+        return [answer(4 * i + k, g) for i, g in enumerate(grades)]
+    out = run(tmp_path, family(0, ["partly"] * 8 + ["yes"] * 2) + family(1, ["yes"] * 9) + family(2, ["yes"] * 7 + ["no"] * 3)
+              + family(3, ["yes"] * 8 + ["no"] * 2 + ["declined"] * 5))
+    lines = {x.split(":")[0].strip(): x for x in out.splitlines() if x.startswith("  ") and x.split(":")[0].strip() in FAMS}
+    assert lines["concern"].endswith("May not be used by any chooser: 8 of 10 are partly")
+    assert lines["painting"].endswith("May not be used by any chooser: 8 of 10 are yes")             # a decline is no grade
+    assert "May not" not in lines["curiosity"] + lines["message"] and "STOP" not in out
 
 
 def test_a_corrected_answer_and_one_saved_after_a_no_are_each_counted_once(tmp_path):
@@ -94,7 +114,7 @@ def test_an_answer_changed_after_the_marks_came_back_is_named_and_not_counted(tm
                        marks_back=core.MarksBackV1(at="t", answer_id=old.answer_id))]))
     again = answer(20, "no", recheck_of=old.answer_id)
     out = run(tmp_path, [old, new, again])
-    assert "yes 0, partly 0, no 1" in out and "most common: no, 100%" in out and "looking things up: 0 of 1" in out
+    assert "yes 0, partly 0, no 1" in out and "most common: no, 100%" in out and "could be looked up: 0 of 1" in out
     assert "after 14 days: 1 pairs of 10, different grade 0" in out and "after the old marks came back: 1 " in out
 
 

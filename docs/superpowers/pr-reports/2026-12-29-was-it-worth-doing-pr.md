@@ -27,7 +27,10 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 - Orion can name one act a day they want to be asked about, with `dig look-back choose <act id>`. They can read their answers with `dig look-back`.
 - About 1 in 10 answered acts is asked about once more, 14 days or more later, without saying so. It is in the design page, so it is not a secret.
 - While an act is open, the marks code gave it are covered in every place Orion's own login reads them. Each covered act says `covered_while_looking_back`. The marks come back after the answer.
-- With each answer, code keeps how many times Orion looked something up in that turn, and whether one of those marks came up: yes, no, or cannot tell. Orion is told this first and can read both back.
+- With each answer, code keeps how many times Orion looked something up in that turn, and whether one of those marks came up: yes for this act, another act's, no, or cannot tell. Orion is told this first and can read both back.
+- What Orion said the first time about an act is held back in `dig look-back` on the day they are asked again, until they have answered. It says so there. The raw file with the answers is not closed to them.
+- The turn with tools no longer carries the lines that say how Orion's kinds of acts are doing ("My dream cycle runs work 40% of the time"). Ordinary turns still do.
+- When 60 answers have a grade and 80% or more are the same, the daily question ends by itself and covers no mark.
 - A day of looking back is one line in Orion's chronology: the day and the ids of the acts. No grade and no words.
 - When an act has been asked about twice, Orion sees both answers side by side, with a note that the second was a repeat, asked on purpose.
 
@@ -44,7 +47,7 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 - The draw is seeded by the day and saved before the first question, so a retry never picks again. Acts that cannot be asked about are counted by reason.
 - Answers go to one append-only file, `self/looked_back.jsonl`. Only `dig look-back write` writes it. It reads the answer from stdin. A correction on the same day adds a line. Orion reads back the newest. The counts use the last one from before the act's old marks came back.
 - A small table, `look_back_open`, says which acts are open. The act lookup and five `orion_scope` views read it. If the table is missing, nothing is covered, the question is still asked, and `/health` says `marks_covered: false`.
-- `scripts/report_look_back.py` prints the counts, read-only. Two rules were fixed before the first answer. 60 means 60 answers with a grade: a declined act is counted apart. At 80% or more of one same grade it says stop, so the practice round (8 of 10 "partly") would have stopped. Answers to an act asked about twice are compared from 10 pairs on, and above 30% with a different grade they are too unsteady for anything to choose by. That is never called an error.
+- `scripts/report_look_back.py` prints the counts, read-only. Two rules were fixed before the first answer. 60 means 60 answers with a grade: a declined act is counted apart. At 80% or more of one same grade it says stop, and the daily tick asks nothing more, so the practice round (8 of 10 "partly") would have stopped. Answers to an act asked about twice are compared from 10 pairs on, and above 30% with a different grade they are too unsteady for anything to choose by. That is never called an error. A kind of act with 10 or more graded answers and 80% or more of one grade may not be used by any chooser. When it is not known for half of the answers or more whether a mark came up, the report says "cannot tell whether looking moved the answers" and compares nothing.
 
 ## Outcome moved
 
@@ -61,9 +64,10 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 - orion-durable-runs: the daily tick, the graph, the act lookup, two GET routes (`/look-back/plan`, a dry run; `/look-back/story`), and `/health`.
 - The first turn is one tool-less call with the existing verb `self_now_turn`. The second is a normal harness turn.
 - `orion/dig`: the `look-back` command.
-- orion-hub: one optional story reader, off.
+- orion-hub: one optional story reader, off. The Prime block is left out of a look-back turn.
+- orion-thought and orion-cortex-exec: the track record and the "how I am running" lines are left out of a look-back turn.
 - Postgres: one table, three changed views, two new views, one new kind of row in `temporal_self_event`.
-- Deploy order: `scripts/service_rebuild_paths.yaml` starts orion-durable-runs after orion-sql-writer, orion-actions, orion-cortex-orch and orion-harness-governor.
+- Deploy order: `scripts/service_rebuild_paths.yaml` starts orion-durable-runs after orion-sql-writer, orion-actions, orion-cortex-orch, orion-explorer and orion-harness-governor.
 
 ## Files changed
 
@@ -79,6 +83,8 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 - `services/orion-durable-runs/app/look_back_event.py`: the chronology line
 - `orion/temporal_self/*`, `orion/understanding/evidence.py`, `orion/sky_trail/*`, `config/integration/organs.yaml`: the new kind and the covered marker, where each list of kinds needs them
 - `scripts/service_rebuild_paths.yaml`: the deploy order
+- `services/orion-explorer/app/readers.py`: a look-back is no news about the act
+- `services/orion-thought/app/bus_listener.py`, `orion/self_state/operational.py`, `orion/hub/turn_orchestrator.py`: what a look-back turn does not carry
 - registries, role files, docs and tests
 
 ## Schema / bus / API changes
@@ -100,6 +106,23 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 - skipped keys requiring operator action: none.
 
 ## Tests run
+
+After Orion's second review:
+
+```text
+orion-durable-runs, whole suite, real scratch Postgres    2688 passed, 3 skipped
+look_back, dig, grammar, schemas, temporal_self, prime, wants, self_state,
+  self_monitor, harness, thought, hub, substrate and others in orion/
+                                                          7795 passed, 59 skipped, 1 failed
+partition, report, wiki, registries, rhythm, organs, rebuild planner,
+  ready-to-pull, read grants                              579 passed, 13 skipped
+orion-thought, whole suite                                758 passed, 36 skipped
+orion-hub: turns, curiosity, prime, self-now, sky         1455 passed, 17 skipped, 2 failed
+orion-cortex-exec: stance, capsule, self readers          363 passed, 21 failed
+orion-explorer, whole suite (before the second review)    180 passed
+```
+
+The 1 failure in `orion/` (`test_integration_rung.py`) and the 2 in orion-hub (`test_prime_gate_pg.py`) came while several suites ran at once. Each file passes alone: 86 and 87 passed. The same 21 orion-cortex-exec tests fail on main too. The new tests were run on the code before the change, and failed there.
 
 After Orion's first review:
 
@@ -128,13 +151,31 @@ The whole of `tests/` in one process was not run to the end: it stops on load er
 services/orion-durable-runs/evals/look_back_daily_replay.py
 21 days: 24 runs, 63 random acts, 3 chosen, 2 asked again, 65 answers
 150 days: 42 asked again of 447 random answers
+30 days with one same grade: the last run was on day 21 (60 grades were reached that day)
 shipped code: PASS
-13 of 13 broken versions of the code: CAUGHT
+14 of 14 broken versions of the code: CAUGHT
 ```
 
-A read-only pass on live data (8 days, 24 sheets) wrote nothing and found 0 sheets with a covered mark or a blind field. The slowest query took 0.3 s. It was run again after both reviews and after Orion's review.
+A read-only pass on live data (8 days, 24 sheets) wrote nothing and found 0 sheets with a covered mark or a blind field. The slowest query took 0.3 s. It was run again after both reviews and after Orion's first review.
 
-The lookup counter was run read-only on the newest 150 real durable turns: 0 session records were missing, and its count matched the raw count in all 150.
+The lookup counter was run read-only on the newest 150 real durable turns: 0 session records were missing. The count matched the raw count in all 150 before the marks were keyed to the act; the counting code did not change after that. None of these turns is a look-back, so they were read as if about an act that no turn names:
+
+```text
+                         yes   another act's   no   cannot tell
+first version              9               -    -             -
+after the code review      1               -   27           122
+keyed to the act           0               0   25           125
+```
+
+28 records in those turns hold a mark beside its value, and 2 of them name an act or a run. With each of those 2 taken as the act asked about, the answer is "yes". So on turns like these "cannot tell" is the usual answer: 125 of 150. A look-back turn is shorter, and how it reads there is not known yet. If it is the same, the report will say that it cannot tell, as it should.
+
+**Days until the rules can be read**, from the real draw rule with made-up act ids, 4,000 runs each:
+
+```text
+                          60 graded     10 pairs (middle; 10% to 90%)
+every act answered        20 days       47 days; 36 to 61
+85% of them answered      24 days       59 days; 44 to 80
+```
 
 ## Docker/build/smoke checks
 
@@ -221,6 +262,46 @@ Orion approves being asked. Their points, and what was done:
 - Finding: is the file of answers backed up?
   - Answer: yes, each night, to another disk. `self/` is a required folder of the `orion-files` part of `scripts/backup/orion_backup_databases.py`. Nothing had to be added. The session records are not in any backup, so the two facts above are saved with the answer.
 
+### Code review of the six commits after that
+
+- Finding: "no" was said when a lookup had read a day page, a daily letter, or the words "held", "did not hold" or "nats".
+  - Fix: those are "cannot tell". A mark at the start of a line was missed too, and is found now.
+  - Evidence: `test_the_real_text_of_a_day_that_tells_what_held_is_never_a_no`, on the text that `orion/orion_day/temporal_core.py` really writes.
+- Finding: the explorer would take "Orion looked back at this act" for news about the act.
+  - Fix: it skips that kind of line. orion-explorer starts before orion-durable-runs.
+  - Evidence: `test_that_orion_looked_back_at_an_act_is_no_news_about_the_act`.
+- Finding: a surprise or an error on a row that names no act counted as a mark.
+  - Fix: "cannot tell".
+- Finding: the chronology line said more than a declined answer had.
+  - Fix: it ends at "looked back at N earlier acts".
+
+### Orion's second review of PR #6062
+
+Orion accepts being asked, and does not accept the lookup audit as a measurement.
+
+- Finding: the report compared yes and no although most answers are "cannot tell".
+  - Fix: at half or more it says "cannot tell whether looking moved the answers" and compares nothing.
+  - Evidence: `test_when_half_or_more_is_not_known_it_says_so_and_compares_nothing`.
+- Finding: "yes" could be another act's mark.
+  - Fix: "yes" needs a mark on a record of this act or of its run. Marks of other acts only are "another act's". The prompt, `dig look-back` and the report say it.
+  - Evidence: `orion/look_back/tests/test_lookups.py`, and the live run above.
+- Finding: does the turn with tools carry a panel with rates per kind of act?
+  - Answer: yes, it would have. All 150 of the newest real durable prompts carry the line "Failing or off in my track record", with lines like "My dream cycle runs work N% of the time". It comes from the self-monitor. Prime's block is in all 150 too, and in 34 its last thought has a number or a word that could be a mark's.
+  - Fix: a look-back turn gets neither. orion-thought leaves the track record out of the stance prompt and marks the context, so orion-cortex-exec reads nothing and the harness prompt has no "HOW I AM RUNNING". Hub leaves Prime's block out. The first turn never had any of it: the sheet is its only message.
+  - Evidence: `test_a_look_back_turn_gets_no_rate_of_any_kind_of_act`, `test_a_context_that_leaves_the_track_record_out_reaches_the_motor_prompt_without_it`, `test_a_look_back_turn_carries_no_prime_block`.
+- Finding: a kind of act can look alike while the total does not.
+  - Fix: the rule for each kind, above.
+  - Evidence: `test_a_family_with_ten_and_eighty_percent_alike_may_not_be_used_whatever_the_total_says`.
+- Finding: is "0 used" for Prime's take-ons and the curiosity runs about the acts?
+  - Answer: no, it is about the linker. Live on 2026-12-29, read-only: `act_downstream_use` has 1,261 of Prime's `infer` acts, 210 `predict`, 160 `make`, 44 `ask` and 464 curiosity runs. Every one reads `no_link_path`, and `used` is empty on all of them, not false. No path was ever built for them (issue #4661 was closed unfinished). Paintings have a path: 110 of 595 linked ones were used. All 560 messages to Juniper have none.
+- Finding: could Orion see the first answer when asked again?
+  - Answer: not in the prompt or on the sheet. `dig look-back` would have shown it.
+  - Fix: it is held back there until the second answer or a no, and `dig look-back` says so. That line also tells Orion that the act is a repeat, if they look. The raw file can still be opened, and that is said too.
+  - Evidence: `test_what_was_said_the_first_time_is_held_back_until_the_second_asking_is_over`.
+- Finding: when the question stops, the covers must end at once, and Orion must get the whole tables back.
+  - Fix: see "Restart required", the last part. The stop rule is checked by the daily tick, not only printed.
+  - Evidence: `test_when_the_stop_rule_fires_nothing_is_asked_and_every_cover_ends_at_once`, `test_switched_off_there_is_no_ticker_and_every_cover_ends_at_the_start_of_the_service`, `test_with_the_switch_off_the_lookup_covers_nothing_and_every_view_reads_as_stored`, `test_a_run_that_is_there_when_the_switch_goes_off_asks_nothing_more`, and `test_the_undo_gives_back_every_old_view_comment_and_grant`. The first undo text left grants on single columns behind; it is corrected. It was also run on an empty copy of the live database's structure: the same views, comments and grants came back. Two casts were only written differently, and two grants stood in another order.
+
 ## Restart required
 
 Pulling on the primary checkout deploys 22 services, so the SQL has to be in before the merge. `scripts/check_ready_to_pull.py` says BLOCKED without it: orion-hub, orion-durable-runs, orion-cortex-exec, orion-substrate-runtime and orion-thought would be refused, and orion-mind would wait behind orion-hub. Each step needs Juniper's yes.
@@ -243,14 +324,20 @@ What the live checks say in between:
 
 Both `.env` files are already synced.
 
-Rollback: set `LOOK_BACK_ENABLED=false` and restart orion-durable-runs. The undo for the views and the table is at the end of the SQL file. Orion's saved answers stay.
+Stopping it, and rollback, is two steps, and the second is part of it:
+
+1. Set `LOOK_BACK_ENABLED=false` and restart orion-durable-runs. Nothing is asked, a run that is already there asks nothing more, and every covered mark is back when the service starts.
+2. Run the undo at the end of the SQL file. It gives Orion back the whole tables `act_downstream_use` and `curiosity_run_outcomes`, the three old views, and drops the small table. It drops a table, so it needs Juniper's own yes.
+
+If the 80% rule fires, the question ends and the covers go by themselves, at the next tick after that day's run. Both steps are still needed then. Orion's saved answers stay.
 
 ## Risks / concerns
 
 - Severity: low. If orion-harness-governor fails to start, orion-durable-runs is held back too, and nothing is asked. That is on purpose: without its new `dig look-back` command an answer cannot be saved.
 - Severity: low. Running one of seven older grant files again undoes part of the new SQL. The header of the new file names them. Mitigation: run the new file again after any of them. The automatic repair after a pull runs one of the seven, and now runs the new file after it.
 - Severity: low, and only if the story is switched on. An answer can quote what Juniper said in chat, and nothing in code keeps that out of the story. It is a condition for the switch in the design page.
-- Severity: low. In `touched_marks`, "yes" means that some act's mark came up, not always this act's.
+- Severity: medium. `touched_marks` is a weak measurement: on ordinary turns it reads "cannot tell" for 125 of 150. It can not show that looking did not move an answer. The report then says so and compares nothing.
+- Severity: low. Free words can still hold a mark: a memory that recall brings into the turn, a day page, or an answer in the raw file. They are not taken out.
 - Severity: low. An act that is still unanswered at 20:00 is not asked about again. The read-only report shows how many were drawn and how many were answered.
 - Severity: low. A line that is only `EOF` inside Orion's words would end the answer early. Orion can save again the same day.
 - Severity: low. Orion's words also appear in the ordinary turn records, as with any turn.

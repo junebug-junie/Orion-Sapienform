@@ -752,7 +752,12 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   kind of the now. `scripts/service_rebuild_paths.yaml` starts orion-sql-writer, orion-actions, orion-cortex-orch, orion-explorer and
   orion-harness-governor before this service. orion-hub, orion-thought and orion-mind start after it for older reasons, so deploy outside 09:00-20:00 Denver
   time: nothing is asked or written then. An old reader drops the one line it does not know and keeps the rest.
-- **Off:** `LOOK_BACK_ENABLED=false` and restart: no tick, no runs. The answers stay.
+- **What the turn with tools does not carry.** For a source tag `look_back_<n>` orion-thought and orion-cortex-exec leave out Orion's track record and "HOW I
+  AM RUNNING", and Hub leaves out Prime's block: they tell how whole kinds of acts did (`orion/schemas/look_back_run.py` `is_look_back_turn`).
+- **The stop rule** (`orion/look_back/core.py` `stopped`): from 60 graded random acts on, 80% or more of one grade ends the question. The tick then says
+  `stopped` on `/health`, asks nothing and empties `look_back_open`.
+- **Off:** `LOOK_BACK_ENABLED=false` and restart: no tick, a run that is already there asks nothing more, and `look_back_open` is emptied at the start.
+  Then run the undo at the end of the SQL file (it needs Juniper's yes): only that gives Orion the two whole tables back. The answers stay.
 
 ### Every admitted terminal reaches `orion:durable:run:state` (2026-09-28)
 

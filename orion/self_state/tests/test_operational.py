@@ -152,6 +152,13 @@ def test_switched_off_prints_nothing_and_an_old_caller_without_the_key_too():
     assert op.operational_lines(None, now=NOW) == []
 
 
+def test_a_prompt_that_must_not_carry_it_gets_nothing_and_the_receipt_says_so():
+    ctx = {op.OPERATIONAL_SELF_CTX_KEY: dict(op.LEFT_OUT)}
+    payload = ctx[op.OPERATIONAL_SELF_CTX_KEY]
+    assert op.operational_lines(payload, now=NOW) == op.operational_faculty_lines(payload, now=NOW) == op.operational_coverage_lines(payload, now=NOW) == []
+    assert op.operational_provenance(ctx, now=NOW) == {"reason": "left_out"}
+
+
 def test_nothing_failing_is_said_only_with_how_much_cannot_be_judged():
     moves = "both counts move as tries enter and leave the 7-day window"   # so a drift does not read as a change in me
     good, blind = _record(status="reliable"), [_record(f"act.x{i}", "unknown") for i in range(2)]

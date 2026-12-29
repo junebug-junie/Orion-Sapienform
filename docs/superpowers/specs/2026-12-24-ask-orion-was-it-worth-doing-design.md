@@ -40,7 +40,7 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
   - `substrate_action_outcomes` and `temporal_self_event`: the same marks, copied there for the same act.
 - **A covered act says so.** `outcome_source` (or that table's nearest column) reads `covered_while_looking_back` on every open act. An empty number is never left to read as "it produced nothing". The organ round-up leaves a covered act out of its rates and says how many it left out. It is never a miss.
 - **What is not covered:** Orion's own closing words, which are theirs. What Orion or others already wrote about the act. A page made from the marks before the act was opened, such as a day page. Services read the raw tables with their own logins and see no cover, so no other measure moves. The prompt says that such a mark can turn up, and asks Orion to judge without it.
-- **Code keeps two facts about how the second answer was made:** how many times Orion looked something up in that turn (`lookups`), and whether one of the marks came up (`touched_marks`: yes, no, or cannot tell). They come from the turn's own session record. "Yes" needs a mark beside its value in a result that names an act. "No" needs that nothing Orion ran or read named a mark, told one in words ("held", "nats"), or was a day page or a daily letter. Everything else is "cannot tell", never a guess, and so is a record that cannot be read. What Orion looked at is not kept. The prompt says this before Orion starts, `dig look-back` shows both, and the report is split by them.
+- **Code keeps two facts about how the second answer was made:** how many times Orion looked something up in that turn (`lookups`), and whether one of the marks came up (`touched_marks`: yes, another act's, no, or cannot tell). They come from the turn's own session record. "Yes" needs a mark beside its value on a record of this act, or of the run it was. "Another act's" means that marks came up and each one belongs to another act. "No" needs that nothing Orion ran or read named a mark, told one in words ("held", "nats"), or was a day page or a daily letter. Everything else is "cannot tell", never a guess, and so is a record that cannot be read. What Orion looked at is not kept. The prompt says this before Orion starts, `dig look-back` shows both, and the report is split by them.
 - **A day of looking back is in Orion's chronology.** One line in `temporal_self_event` (kind `look_back_day`): the day, how many acts, and their ids. It has no grade and no words, so no other reader gets an answer through it. A day with no saved answer has no line.
 - **A no is an answer.** Orion can decline one question, or reply RATHER NOT SAY and nothing else, or refuse the turn. The last two end that act for good. An act Orion declined is not asked about again after 14 days either.
 - **The words are saved as written.** The answer goes in on stdin, where the shell changes nothing. On the same day Orion can put a saved answer right, and reads back the newest one. The earlier one is kept.
@@ -48,6 +48,8 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 - **A no after a save takes the answer back,** unless Orion saves again after it.
 - **The night's page does not show the answers.** The dream turn reads the day's dig commands and can write memories. It sees that Orion looked back, and not what they said.
 - **Counts only.** `scripts/report_look_back.py` says "not enough yet" below 60 graded random acts. After that it applies the rules fixed under "Metric gate", and nothing else.
+- **The turn with tools carries no rate of a kind of act.** An ordinary turn is told how whole kinds of acts did ("My dream cycle runs work N% of the time") and what Prime's last bets came to. A look-back turn is not: that would answer before Orion does. A memory that recall brings in can still hold such words.
+- **The first answer is held back on the day of the second.** The prompt and the sheet never show it. `dig look-back` leaves it out until Orion has answered or said no, and says so. The raw file stays open to Orion.
 - **An act asked about twice is shown as a pair.** Once the second answer is saved, `dig look-back` shows both, and says that the second was a repeat, asked on purpose. The report lists the pairs by act id for Juniper.
 
 ### Where the words of an answer go
@@ -103,7 +105,7 @@ It is Orion's judgment, not a measurement, so it is not wired into anything at f
 These rules were fixed before the first answer (Orion's first review of PR #6062).
 
 1. At least 60 acts picked at random **and given a grade**. Yes, partly, no and "I can't tell" are grades. A declined act has none: it is counted apart and never toward the 60.
-2. **Stop at 80% or more of one same grade.** Any grade, not only "yes": the question then tells acts apart too little. The practice round, with 8 of 10 "partly", would have stopped here.
+2. **Stop at 80% or more of one same grade.** Any grade, not only "yes": the question then tells acts apart too little. The daily tick checks this itself: it asks nothing more and takes every cover away. A kind of act with **10 or more** graded answers and 80% or more of one grade may not be used by any chooser, whatever the total says. The practice round, with 8 of 10 "partly", would have stopped here.
 3. One act in ten is asked again two weeks later without saying which one it is. Nothing is read from this before **10 pairs**. If **more than 30%** of the pairs have a different grade, the answers are too unsteady for anything to choose by. That is never called an error, because an act can come to look different.
 4. A new yes from Juniper.
 
@@ -121,7 +123,7 @@ These rules were fixed before the first answer (Orion's first review of PR #6062
 - **Data touched:** reads acts and what followed. Writes one file of Orion's own words.
 - **Privacy boundary:** none.
 - **Proof it works:** 7 days with an answer saved each day, each opening to a real act.
-- **Turn off:** switch off its daily place. The answers stay, because they are Orion's.
+- **Turn off:** two steps. `LOOK_BACK_ENABLED=false` and a restart of orion-durable-runs: nothing is asked, and every cover ends when the service starts. Then the undo at the end of `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql`: Orion reads the two tables whole again. Stopping is not finished before the second step, also when the 80% rule stopped it. The answers stay, because they are Orion's.
 
 ## Missing questions
 

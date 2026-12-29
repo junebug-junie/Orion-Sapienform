@@ -23,6 +23,14 @@ LOOK_BACK_WORKFLOW = "look_back.daily"
 LOOK_BACK_RUN_PREFIX = "look-back-"
 LOOK_BACK_SESSION_ID = "look_back"
 LOOK_BACK_TAG_PREFIX = "look_back_"
+
+
+def is_look_back_turn(source: object) -> bool:
+    """The turn with tools of a look-back, by its source tag. Orion's track record per kind of act is left out of its prompt: the question
+    is what one act was worth, and "my painting runs work 40% of the time" would answer it first."""
+    return str(source or "").startswith(LOOK_BACK_TAG_PREFIX)
+
+
 #: Three drawn at random, one Orion chose, one asked again.
 LOOK_BACK_MAX_ITEMS = 5
 #: What `dig look-back write` prints on a save.

@@ -227,9 +227,19 @@ COMMENT ON VIEW orion_scope.temporal_self_event IS 'Where payload_json.dispatch_
 
 COMMIT;
 
--- Undo: re-run scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql and scripts/sql/2026-12-24_hide_cooling_arm_markers.sql, then:
---   DROP VIEW IF EXISTS orion_scope.curiosity_run_outcomes;
---   GRANT SELECT ON public.curiosity_run_outcomes TO orion_readonly;
---   DROP VIEW IF EXISTS orion_scope.act_downstream_use;
---   GRANT SELECT ON public.act_downstream_use TO orion_readonly;
---   DROP TABLE IF EXISTS public.look_back_open;
+-- Undo. Stopping the daily question for good includes this: until it is run, Orion reads two tables through a view and not whole.
+-- It drops a table, so it needs Juniper's own yes. First LOOK_BACK_ENABLED=false and a restart of orion-durable-runs (that ends every
+-- covering at once). Then, as postgres on conjourney, these two files as they are:
+--   scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql
+--   scripts/sql/2026-12-24_hide_cooling_arm_markers.sql
+-- and then the lines below without their dashes. The REVOKE takes the grants on single columns away; the GRANT gives the whole table back.
+-- services/orion-durable-runs/tests/test_look_back_marks_postgres.py runs all of it and compares every view, comment and grant.
+--undo BEGIN;
+--undo DROP VIEW IF EXISTS orion_scope.curiosity_run_outcomes;
+--undo REVOKE SELECT ON public.curiosity_run_outcomes FROM orion_readonly;
+--undo GRANT SELECT ON public.curiosity_run_outcomes TO orion_readonly;
+--undo DROP VIEW IF EXISTS orion_scope.act_downstream_use;
+--undo REVOKE SELECT ON public.act_downstream_use FROM orion_readonly;
+--undo GRANT SELECT ON public.act_downstream_use TO orion_readonly;
+--undo DROP TABLE IF EXISTS public.look_back_open;
+--undo COMMIT;

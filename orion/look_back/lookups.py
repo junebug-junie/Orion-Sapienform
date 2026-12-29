@@ -4,7 +4,7 @@ The transcript is the one record that keeps the whole commands and results: Hub'
 PR #6062). ``dig look-back write`` runs inside that same turn, so its own running call must be in the transcript it reads. When it is
 not, this is another conversation or a record that lags, and the answer is "not known", never a guess.
 
-What is kept is a number and one of yes / no / cannot_tell. Never which commands, never a result."""
+What is kept is a number and one of yes / another_act / no / cannot_tell. Never which commands, never a result."""
 from __future__ import annotations
 
 import json
@@ -18,7 +18,8 @@ from typing import Any, Literal, Optional
 from orion.harness.session_resume import _read, _registry_path, find_transcript, session_id_for
 from orion.schemas.look_back_run import LOOK_BACK_TAG_PREFIX, look_back_run_id
 
-Touched = Literal["yes", "no", "cannot_tell"]
+#: "yes": a mark of the act Orion was asked about. "another_act": marks came up, and each one was another act's.
+Touched = Literal["yes", "another_act", "no", "cannot_tell"]
 RUN_SUFFIXES = ("", "-a2")                # the day's run, and its one retry (services/orion-durable-runs/app/look_back_poll.py)
 WAIT_S = 3.0
 MAX_GENERATIONS = 50
@@ -35,8 +36,14 @@ _NAMED = re.compile(rf"(?i)(?:{_NAMES}|{_TABLES})")
 _EMPTY = re.compile(rf"(?i)(?:{_NAMES})\\*[\"']?\s*[:=]\s*(?:null|none)\b")
 #: A mark beside its value: JSON, name=value, or the act lookup's "outcome 1.0 (resolver)".
 _VALUE = re.compile(rf"(?i)(?:{_NAMES})\\*[\"']?\s*[:=]\s*\\*[\"']?(?:-?\d|true|false)|\boutcome -?\d[\d.]* \(")
-#: An act by its id. A surprise or an error on a row without one can be a prediction's or a belief's.
-_ACT = re.compile(r"act_[0-9a-f]{24}(?![0-9a-f])")
+#: Whose a mark is. A record's own act id counts first, then its run id, then the first act it names. A surprise or an error on a record that
+#: names none can be a prediction's or a belief's.
+_ID = r"act_[0-9a-f]{24}(?![0-9a-f])"
+_OWNER = [re.compile(p) for p in (rf"(?<![a-zA-Z_])act_id\\*[\"']?\s*[:=]\s*\\*[\"']?({_ID})",
+                                  r"(?<![a-zA-Z_])run_id\\*[\"']?\s*[:=]\s*\\*[\"']?(?!null\b|none\b)([\w:.-]+)", rf"({_ID})")]
+#: The act lookup's first line. Its outcome stands on the next one, without the id (orion/refs.py).
+_LOOKUP = re.compile(rf"act ({_ID}):")
+_LOOKUP_OUTCOME = re.compile(r"\boutcome -?\d[\d.]* \(")
 #: How a page tells the same marks in words (orion/orion_day/temporal_core.py, the organ round-up), and the reads that open such a page.
 _TOLD = re.compile(r"(?i)\bheld\b|\bdid not hold\b|\bnats\b|\bgraded outcome|\bungraded\b|\buse rate|\bgoodhart")
 _PAGES = re.compile(r"(?i)orion[-_]day|day[-_]letter|dream[-_]day|temporal_self_day|\borion\.dig\b[^\n|;&]*\s(?:organs|days)\b")
@@ -74,13 +81,42 @@ def _text(content: Any) -> str:
     return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
 
 
-def _may_show_a_mark(c: _Call) -> bool:
-    """Not known to be free of marks: no result, a cut one, a helper's, or one that names a mark or tells it in words."""
-    if c.result is None or c.name in _HELPERS:
-        return True
+def _records(text: str) -> list[str]:
+    """The rows of a JSON answer, or the lines of any other text."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return re.split(r"\n|\}\s*,\s*(?=\{)", text)
+    if isinstance(data, dict):
+        rows = [k for k, v in data.items() if isinstance(v, list) and v and all(isinstance(x, dict) for x in v)]
+        key = rows[0] if rows and not {"act_id", "run_id"} & data.keys() else None       # a list inside one act's own row is part of that row
+        data = [data] if key is None else [*data[key], {k: v for k, v in data.items() if k != key}]
+    return [json.dumps(x, ensure_ascii=False) for x in data] if isinstance(data, list) else [text]
+
+
+def _marks_in(c: _Call, act_id: str, run_id: Optional[str]) -> Touched:
+    """"cannot_tell" for no result, a cut one, a helper's, and for a mark, or words that tell one, that names no act or run."""
+    if c.result is None or c.name in _HELPERS or _CUT.search(c.result):
+        return "cannot_tell"
+    mine = {act_id, run_id} - {None, ""}
     given = "\n".join(_text(v) for v in c.input.values())
-    return bool(_CUT.search(c.result) or _VALUE.search(c.result) or _NAMED.search(_EMPTY.sub("", c.result)) or _TOLD.search(c.result)
-                or _NAMED.search(given) or _PAGES.search(given))
+    unsure, another, looked_up = bool(_PAGES.search(given)), False, None
+    for rec in _records(c.result):
+        first = _LOOKUP.match(rec)
+        looked_up = first.group(1) if first else looked_up
+        if _VALUE.search(rec):
+            owner = next((m.group(1) for m in (p.search(rec) for p in _OWNER) if m), looked_up if _LOOKUP_OUTCOME.search(rec) else None)
+            if owner in mine:
+                return "yes"
+            if owner is None or any(i in rec for i in mine):
+                unsure = True
+            else:
+                another = True
+        elif _NAMED.search(_EMPTY.sub("", rec)) or _TOLD.search(rec):
+            unsure = True
+    if unsure or (_NAMED.search(given) and not another):
+        return "cannot_tell"
+    return "another_act" if another else "no"
 
 
 def read_calls(path: Path) -> dict[str, _Call]:
@@ -120,15 +156,14 @@ def step_calls(home: Path, resume_key: str) -> Optional[dict[str, _Call]]:
     return calls
 
 
-def summarize(calls: dict[str, _Call]) -> Lookups:
+def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None) -> Lookups:
     looked = [c for c in calls.values() if c.saves is None and c.name not in _NOT_A_LOOK]
-    if any(c.result is not None and _VALUE.search(c.result) and _ACT.search(c.result) for c in looked):
-        return Lookups(len(looked), "yes")
-    return Lookups(len(looked), "cannot_tell" if any(map(_may_show_a_mark, looked)) else "no")
+    seen = {_marks_in(c, act_id, run_id) for c in looked}
+    return Lookups(len(looked), next((t for t in ("yes", "cannot_tell", "another_act") if t in seen), "no"))
 
 
-def of_answer(home: Path, day: date, n: int, *, wait_s: float = WAIT_S) -> Lookups:
-    """What the turn that is saving number ``n`` right now looked up so far."""
+def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] = None, *, wait_s: float = WAIT_S) -> Lookups:
+    """What the turn that is saving number ``n`` right now looked up so far. ``act_id``, ``run_id``: the act it was asked about."""
     end = time.monotonic() + wait_s
     keys = [f"{look_back_run_id(day)}{suffix}:{LOOK_BACK_TAG_PREFIX}{n}" for suffix in RUN_SUFFIXES]
     while True:
@@ -140,7 +175,7 @@ def of_answer(home: Path, day: date, n: int, *, wait_s: float = WAIT_S) -> Looku
             return NOT_KNOWN
         calls = {k: v for part in ran for k, v in part.items()}
         if any(c.saves == n and c.result is None for c in ran[-1].values()):
-            return summarize(calls)
+            return summarize(calls, act_id, run_id)
         if time.monotonic() >= end:
             return NOT_KNOWN
         time.sleep(0.2)

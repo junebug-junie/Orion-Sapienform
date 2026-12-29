@@ -185,8 +185,14 @@ async def _cited(fetch: Fetch, events: Sequence[str]) -> list[Rec]:
              + (f" ({r['n']} times)" if r["n"] > 1 else "")) for r in rows]
 
 
+def run_of(act: Mapping[str, Any]) -> Optional[str]:
+    """The curiosity run an act was, by its id. None for every other act."""
+    ref = str(act["object_ref"] or "")
+    return ref.partition(":")[2] or None if FAMILIES.get((act["actor"], act["verb"])) == "curiosity" else None
+
+
 async def _curiosity(fetch: Fetch, act: Mapping[str, Any], now: datetime) -> tuple[str, str, list[Rec]]:
-    run = str(act["object_ref"] or "").partition(":")[2]
+    run = run_of(act)
     if not run:
         raise NoFacts("curiosity_no_run_id")
     own = f"curiosity:{run}"

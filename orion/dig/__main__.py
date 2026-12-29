@@ -3223,7 +3223,7 @@ def cmd_look_back(args: list[str], out: Out, find=None, stdin=None) -> str:
             return lb.choose(args[1:], home=home(), today=today, find=find or ledger_row)
         if len(args) > 1 or (args and not lb.is_day(args[0])):
             raise LookBackError(lb.FORMS)
-        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home())
+        lines, full = lb.read(_parse_day(args[0]) if args else None, home=home(), today=today)
     except LookBackError as exc:
         raise DigError(f"look-back: {exc}") from exc
     return capped(lines, tail=f"in full: {out.write('look-back', full)}")

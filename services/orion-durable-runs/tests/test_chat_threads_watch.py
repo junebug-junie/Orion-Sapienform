@@ -628,3 +628,18 @@ def test_her_messages_that_the_hub_took_for_somebody_elses_show_in_health():
         await six(w, chat_threads_hub="not_hers")
         assert await watch.look() is None and watch.health()["hub_said"] == {"not_hers": 6} and watch.health()["hub_offers"] is None
     world(test)
+
+
+@postgres
+def test_a_missed_row_is_a_loss_and_never_proof_that_it_works():
+    async def test(w):
+        watch = await broken(w)
+        w.at += timedelta(hours=71)
+        await w.kept("m1", "missed", attempts=0)      # the keeper gave m1 up. Nothing went right yet
+        for _ in range(2):
+            w.at += timedelta(minutes=15)
+            await watch.look()
+        [o] = await w.outages()
+        assert o.closed_at and o.detail["ended"] == "not_seen" and o.detail["never_read"] == 1
+        assert "1 message was never read, and is in no thread" in w.sent[-1].body_text
+    world(test)

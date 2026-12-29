@@ -52,8 +52,8 @@ different things, and none of them looks like another.
 - **The receipt:** the record of the turn holds `chat_thread_ids`, `chat_threads_sha256` and `chat_threads_health`, made from the finished
   prompt, and what the Hub did (`chat_threads_hub`). No receipt means Orion was not shown the threads. A resumed session claims none.
 - **The last check** of a reply reads the block as notes of its own. They can back a sentence. They never count against one, in the
-  prompt and again in code (`without_thread_objections` in `orion/harness/finalize.py`). A sentence about earlier talk in the words of a
-  shown thread is no "unsupported claim" (`orion/harness/thread_claims.py`). What code changed is on the turn's record (`judge_verdict`).
+  prompt and again in code (`without_thread_objections` in `orion/harness/finalize.py`). A sentence that repeats a whole quote of the
+  shown block is no "unsupported claim" (`orion/harness/thread_claims.py`). What code changed is on the turn's record (`judge_verdict`).
 - **What may leave the house:** the leak guard (`mesh_edge.py`) reads tellings, Orion's reasons, titles, quotes and what the keeper was not
   allowed to keep. While no thread table exists it has nothing to read and refuses nothing. A table that is there and can not be read stops
   every post that leaves the house. How often it stops an innocent one: `orion/memory/evals/thread_words_refusal_eval.py`.

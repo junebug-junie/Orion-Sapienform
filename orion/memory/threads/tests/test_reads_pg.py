@@ -183,6 +183,20 @@ def test_a_year_of_moves_is_read_in_time_and_what_was_left_out_is_counted(monkey
     _with_db(body)
 
 
+def test_a_message_that_was_given_up_is_counted_for_three_days_and_not_when_a_read_of_it_was_kept():
+    async def body(pool):
+        row = "INSERT INTO chat_thread_keep (turn_id, read_no, outcome, attempts, finished_at) VALUES ($1, $2, $3, $4, $5)"
+        async with pool.acquire() as conn:
+            await conn.execute(row, "lost", 1, "missed", 0, NOW - timedelta(hours=5))
+            await conn.execute(row, "long ago", 1, "missed", 0, NOW - timedelta(hours=80))
+            await conn.execute(row, "half", 1, "kept", 1, NOW - timedelta(hours=9))
+            await conn.execute(row, "half", 2, "missed", 0, NOW - timedelta(hours=5))
+        block = await load_block("c", NOW, pool=pool, timeout_sec=20)
+        assert block.health == "behind" and "1 older message was never read" in block.text
+
+    _with_db(body)
+
+
 @pytest.mark.parametrize("what", ["doubt", "telling"])
 def test_what_waits_for_orion_is_shown_behind_any_number_of_newer_threads(what):
     async def body(pool):

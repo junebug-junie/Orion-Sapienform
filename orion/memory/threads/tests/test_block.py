@@ -141,3 +141,10 @@ def test_a_thread_with_nothing_owed_from_yesterday_names_the_day():
     text = _block([move("opens", "x", at(days=-1), "d")]).text
     assert "Open since Sun 09:00" in text
     assert "Open since 02 Mar" in _block([move("opens", "x", at(0), "d"), move("adds", "x", at(days=9), "e")], now=NOW + timedelta(days=9)).text
+
+
+def test_a_message_that_nobody_ever_read_is_a_loss_and_not_a_quiet_day():
+    lost = _block([], kept=Kept(at(2.9), never_read=2))
+    assert lost.health == "behind" and "2 older messages were never read, and are in no thread" in lost.text
+    assert _block(LIMP, kept=Kept(at(2.9), never_read=1)).health == "behind"
+    assert _block([], kept=kept_from_rows([_row(2, "missed", 0)], NOW)).health != "behind"      # its own rows do not count it a second time as "not read yet"

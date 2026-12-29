@@ -44,7 +44,8 @@ class Receipt:
 class KeepRow:
     """The keeper's rows for one message, all reads together."""
 
-    finished_at: Optional[datetime] = None      # kept, nothing, or failed for good
+    finished_at: Optional[datetime] = None      # kept, nothing, or failed for good. Never missed: nobody read that one, so it proves nothing good
+    missed: bool = False                        # 72 hours went by and nobody read it. It is lost
     refused_at: Optional[datetime] = None       # the last time the GPU pool refused it, while it still waits
 
 
@@ -116,6 +117,11 @@ def judge(messages: Sequence[MessageProof], now: datetime, watch: Watch = Watch(
     return None
 
 
+def lost_for_good(messages: Sequence[MessageProof], since: datetime) -> int:
+    """How many messages said from ``since`` on were never read, and never will be."""
+    return sum(bool(m.keep and m.keep.missed) and m.said_at >= since for m in messages)
+
+
 def works_again(reason: OutageReason, messages: Sequence[MessageProof], since: datetime) -> bool:
     """Whether something went right after ``since``. No rule being true is not that: unsorted messages also pass 72 hours and are looked at no more."""
     if reason in ("not_kept", "too_hot"):
@@ -124,4 +130,4 @@ def works_again(reason: OutageReason, messages: Sequence[MessageProof], since: d
     return any(good(m) for m in _answered(messages, Watch(block_from=since)))
 
 
-__all__ = ["KEEP_BACK", "KEEP_WITHIN", "KeepRow", "LAST_ANSWERED", "MessageProof", "Outage", "REFUSED_LATELY", "Receipt", "WAIT_AT_MOST", "Watch", "judge", "works_again"]
+__all__ = ["KEEP_BACK", "KEEP_WITHIN", "KeepRow", "LAST_ANSWERED", "MessageProof", "Outage", "REFUSED_LATELY", "Receipt", "WAIT_AT_MOST", "Watch", "judge", "lost_for_good", "works_again"]

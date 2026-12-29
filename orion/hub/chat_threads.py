@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 
@@ -63,6 +64,11 @@ WITH RECURSIVE undone AS MATERIALIZED (
 SELECT array_agg(j.thread_id) AS ids,
        (SELECT count(*) FROM chat_thread) - (SELECT count(*) FROM (SELECT thread_id FROM joined UNION SELECT thread_id FROM gone) x) AS not_read
 FROM joined j
+"""
+# Lost for good: the keeper gave a row to a message that nobody read in 72 hours. HEALTH_SQL does not go back that far.
+MISSED_SQL = """
+SELECT count(*) AS n FROM (SELECT turn_id FROM chat_thread_keep WHERE outcome IN ('missed', 'kept', 'nothing') GROUP BY turn_id
+                           HAVING max(finished_at) FILTER (WHERE outcome = 'missed') >= $1 AND NOT bool_or(outcome IN ('kept', 'nothing'))) x
 """
 THREADS_SQL = "SELECT thread_id, title, opened_turn, created_at FROM chat_thread WHERE thread_id = ANY($1::uuid[])"
 MOVES_SQL = f"""
@@ -122,13 +128,14 @@ async def _read(pool: Any, now: datetime) -> ThreadsBlock:
         threads = await conn.fetch(THREADS_SQL, ids)
         moves = await conn.fetch(MOVES_SQL, ids)
         saved = await conn.fetch(HEALTH_SQL, now - READ_BACK, now - UNSAVED_AFTER)
+        missed = (await conn.fetch(MISSED_SQL, now - READ_BACK))[0]["n"]
 
     if len(moves) > MOST_MOVES:
         raise TooManyMoves
 
     def build() -> ThreadsBlock:
         states = fold([from_row(ThreadMoveV1, r) for r in moves], now, [from_row(ChatThreadV1, r) for r in threads])
-        return render_block(states.values(), kept_from_rows([dict(r) for r in saved], now), now, not_read=picked["not_read"])
+        return render_block(states.values(), replace(kept_from_rows([dict(r) for r in saved], now), never_read=missed), now, not_read=picked["not_read"])
 
     return await asyncio.to_thread(build)
 

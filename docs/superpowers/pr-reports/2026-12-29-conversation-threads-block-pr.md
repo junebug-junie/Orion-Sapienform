@@ -81,7 +81,7 @@ Hub (read, request), governor (prompt, receipt, last check), cortex-exec (two pr
 
 - Added, all **false**: `CHAT_THREADS_BLOCK_ENABLED` on orion-hub; `CHAT_THREADS_KEEP_ENABLED` and `CHAT_THREADS_BLOCK_ENABLED` on orion-durable-runs. `.env_example` says what must be true before each goes on.
 - `SQL_WRITER_SUBSCRIBE_CHANNELS` is **not** changed in `.env_example`. orion-sql-writer adds `orion:dig:recollect` in code (`settings.py`), and a test tries the shipped template. The list is a live key of a running service, so an unmerged branch does not change it. It may be added to both files after the deploy. Nothing depends on that.
-- Local `.env`: ENV_STATE
+- Local `.env`: the same three keys were set to false on 2026-12-29 with `--force-keys`. No running service reads them.
 
 ## Tests run
 
@@ -102,7 +102,7 @@ Hub, all    7574 passed, 3 failed, 744 skipped. One was a missing catalog entry,
 governor    178 passed, 1 failed: the sandbox may not read ~/.fcc/.env
 ```
 
-The gate that did not run is the Hub JavaScript step: it needs a folder at `/hub-jsdom`. No JavaScript was changed.
+The gate that did not run is the Hub JavaScript step: it needs a folder at `/hub-jsdom`. One badge changed in `thought-process.js`; its panel test passes.
 
 ## Evals run
 
@@ -129,11 +129,11 @@ How long does the read take? A year of invented moves on a throw-away Postgres 1
 
 | Messages a day | Moves | Before | Now, without the new indexes | Now |
 |---|---|---|---|---|
-| 10 (the rate of the last 30 days) | 12,082 | 0.97 to 1.09 s | 0.35 to 0.41 s | 0.07 to 0.12 s |
-| 30 | 36,246 | 2.26 to 2.46 s | 0.90 to 1.08 s | 0.09 to 0.12 s |
-| 100 | 120,661 | 12.86 to 13.72 s | 3.60 to 3.83 s | 0.10 to 0.13 s |
+| 10 (the rate of the last 30 days) | 12,082 | 0.97 to 1.09 s | 0.31 to 0.40 s | 0.08 to 0.11 s |
+| 30 | 36,246 | 2.26 to 2.46 s | 0.92 to 1.10 s | 0.11 to 0.15 s |
+| 100 | 120,661 | 12.86 to 13.72 s | 3.93 to 4.06 s | 0.15 to 0.18 s |
 
-The limit is 1 s, so the cap and the indexes are both needed. The machine was in use by other work during the reads.
+The limit is 1 s, so from about three times today's rate the cap and the indexes are both needed. The machine was in use by other work during the reads.
 
 ## Docker/build/smoke checks
 
@@ -158,10 +158,11 @@ No image was built. The SQL ran against throw-away Postgres 15 with the real mig
 
 - The leak guard refused every post when the thread tables did not exist. Now that stops nothing. A table that is there and can not be read still stops all, also when its schema is closed to the role. Evidence: `test_the_guard_tells_a_table_that_is_not_there_from_one_it_may_not_read`, as four roles.
 - `no_receipt` could fire behind an old or rolled back Hub. Now it needs six runs in a row in which the Hub said that it sent the block, and a Hub that no longer offers it ends the outage without saying that it works.
-- The judge could call a true sentence about earlier talk unsupported, and the repair would take it out. Now a sentence that is a quote from the shown block, said by the right person and with nothing added, is not repaired. The first version of this rule let made-up camera claims ride along. The review found that, and each such sentence is now a test.
+- The judge could call a true sentence about earlier talk unsupported, and the repair would take it out. Now a sentence that repeats a **whole** quote of the shown block, said by the right person and with nothing added, is not repaired. Two looser versions of this rule let made-up claims through. Our two reviews found that, and those sentences are now tests.
 - A verdict that code lifted looked like the judge agreeing. `judge_verdict` keeps what the judge said, `thread_notes_dropped` keeps the notes, and the Hub's turn page shows both. The judge gets the threads only when Orion was shown them.
 - The read would have passed its one second within a year. It is capped and has indexes. A doubt or a question about a telling that waits for Orion is read whatever its age.
-- Nothing closed what Orion owes after standing by a memory. Now what they say to Juniper about it does.
+- Nothing closed what Orion owes after standing by a memory. Now that debt has Juniper's doubt as its words, so the keeper lists it as waiting and closes it when Orion tells her. Orion can also say so with `recollect fix ... --answers`. Whether the live model ties the two together is UNVERIFIED.
+- A message that nobody read in 72 hours (`missed`, new in PR #6036) is a loss: the block's first line counts it for three days, it is never proof that the keeper works, and the end-of-outage notice says how many were lost.
 
 ## Before the MERGE: the tables and the read grant (plan, task 8)
 
@@ -200,9 +201,9 @@ With the switches off, the deploy changes no prompt. Proof of it: `chat_threads_
 - Severity: high until measured. Concern: the model of the last check may strike a true sentence because of a thread. Mitigation: the rule is also in code, and the eval has a stop rule.
 - Severity: medium. Concern: the leak guard may refuse an innocent post that repeats six words in a row from a thread. Measured on invented days only. Mitigation: measure again on the three real days, with a limit of 1 in 200.
 - Severity: medium. Concern: a repair that strikes a made-up claim may also drop a true sentence about earlier talk. Code does not put it back. Mitigation: `thread_sentences_lost` counts it on the turn's record, and the eval has a case for it.
-- Severity: low. Concern: the rule that backs a sentence is narrow on purpose. "It was his back left leg, you said" is judged as before. Mitigation: the dropped and the kept notes are both on the record, so the misses can be counted.
-- Severity: low. Concern: if Orion tells Juniper in other words, on a later turn, that they stand by a memory, the block goes on reminding them. Mitigation: they can settle it.
-- Severity: low. Concern: if the Hub took all of Juniper's messages for somebody else's, no outage would be raised. Mitigation: the rule is tested against the rule on the saved rows, and `chat_threads_hub` shows it.
+- Severity: low. Concern: the rule that backs a sentence is narrow on purpose. A true sentence about earlier talk in other words is judged as before, and may be struck. Mitigation: the notes are on the record, so this can be counted.
+- Severity: low. Concern: the keeper's model may miss that Orion told Juniper they stand by a memory, and the block goes on reminding them. Mitigation: Orion can mark it.
+- Severity: low. Concern: if the Hub took all of Juniper's messages for somebody else's, no outage would be raised. Mitigation: `/health` of orion-durable-runs counts it (`hub_said`), and the rule is tested against the rule on the saved rows.
 - Severity: low. Concern: a Hub that was rolled back shows no threads, and nobody is told. It looks the same as a switch that is off. Mitigation: `/health` of orion-durable-runs says `hub_offers: false`.
 - Severity: low. Concern: when Orion moves a question to another thread, Juniper answers it there, and Orion then takes the move back, the question is owed again. Mitigation: none yet. Orion can cut it.
 - Severity: low. Concern: a coding session that posts six messages in a row as Juniper, with no page behind them, would look like missing receipts. Mitigation: none. It has happened twice, never six times in a row.

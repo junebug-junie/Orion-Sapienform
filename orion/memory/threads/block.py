@@ -37,6 +37,7 @@ class Kept:
     not_read: int = 0
     waiting: int = 0                           # of those, refused by the GPU pool a moment ago
     failed_today: int = 0
+    never_read: int = 0                        # found lost in the last 72 hours: they waited 72 hours and nobody read them
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ def kept_from_rows(rows: Iterable[Mapping[str, Any]], now: datetime) -> Kept:
         lost = outcome == "failed" and (r["attempts"] or 0) >= REAL_TRIES
         if done:
             last = max(last, said_at) if last else said_at
+        elif outcome == "missed":
+            pass      # lost, and older than these rows go: ``never_read`` counts it
         elif lost:
             failed += local_day(said_at) == local_day(now)
         else:
@@ -95,6 +98,9 @@ def _first_line(kept: Kept, open_threads: int, now: datetime) -> tuple[str, Heal
         said, health = (f"{upto}, nothing waiting", "ok") if open_threads else (f"no open threads, {upto}", "quiet")
     if kept.failed_today:
         said += f"; {_some(kept.failed_today, 'message')} could not be read today"
+    if kept.never_read:      # a loss, so this is not "ok"
+        said += f"; {_some(kept.never_read, 'older message was', 'older messages were')} never read, and {'is' if kept.never_read == 1 else 'are'} in no thread"
+        health = health if health == "waiting" else "behind"
     return f"{BLOCK_HEAD} ({said})", health
 
 

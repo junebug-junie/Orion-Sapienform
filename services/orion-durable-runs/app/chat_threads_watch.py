@@ -32,7 +32,7 @@ from fastapi import APIRouter, HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from orion.memory.threads.outage import KeepRow, MessageProof, Outage, Receipt, Watch, judge, works_again
+from orion.memory.threads.outage import KeepRow, MessageProof, Outage, Receipt, Watch, judge, lost_for_good, works_again
 from orion.memory.threads.source import SOURCES_SQL, TZ, is_juniper_chat
 from orion.schemas.chat_thread import ThreadOutageV1
 from orion.schemas.notify import NotificationRequest
@@ -72,7 +72,8 @@ WHERE (chat_correlation_id = ANY(%(ids)s) OR (chat_correlation_id IS NULL AND co
   AND coalesce(run_artifact ->> 'grounding_status', '') <> 'attempt_record_missing'
 """
 KEEP_SQL = f"""
-SELECT turn_id, max(finished_at) FILTER (WHERE outcome <> 'failed' OR attempts >= {TRIES}) AS finished_at,
+SELECT turn_id, max(finished_at) FILTER (WHERE outcome IN ('kept', 'nothing') OR (outcome = 'failed' AND attempts >= {TRIES})) AS finished_at,
+       bool_or(outcome = 'missed') AND NOT bool_or(outcome IN ('kept', 'nothing')) AS missed,
        max(asked_at) FILTER (WHERE outcome = 'waiting') AS refused_at
 FROM chat_thread_keep WHERE turn_id = ANY(%(ids)s) GROUP BY turn_id
 """
@@ -133,9 +134,11 @@ def notice(outage: ThreadOutageV1, *, source: str) -> NotificationRequest:
 
 
 def over_notice(outage: ThreadOutageV1, *, source: str) -> NotificationRequest:
+    lost = int(outage.detail.get("never_read") or 0)
+    gone = f" {lost} message{' was' if lost == 1 else 's were'} never read, and {'is' if lost == 1 else 'are'} in no thread." if lost else ""
     return NotificationRequest(
         notification_id=uuid5(outage.outage_id, "over"), source_service=source, event_kind=EVENT_KIND, severity="info", title="Conversation threads: the outage is over",
-        body_text=f"{_OVER.get(str(outage.detail.get('ended')), _OVER['not_seen'])}. It began {outage.started_at.astimezone(TZ):%Y-%m-%d %H:%M} Denver time.",
+        body_text=f"{_OVER.get(str(outage.detail.get('ended')), _OVER['not_seen'])}. It began {outage.started_at.astimezone(TZ):%Y-%m-%d %H:%M} Denver time.{gone}",
         tags=["memory", "chat_threads"], channels_requested=["in_app"], dedupe_key=f"{EVENT_KIND}:{outage.outage_id}:over", dedupe_window_seconds=86400)
 
 
@@ -184,7 +187,7 @@ class ChatThreadsWatch:
             *await self._rows(conn, UNSAVED_SQL, {"since": since}), *await self._rows(conn, MESSAGES_SQL, {"since": since.astimezone(timezone.utc).replace(tzinfo=None)})]}
         hers = {i: r for i, r in rows.items() if (r["has_prompt"] or r["has_reply"]) and is_juniper_chat(r)}
         said = {i: _utc(r["created_at"]) for i, r in hers.items()}
-        keeps = {r["turn_id"]: KeepRow(r["finished_at"], r["refused_at"]) for r in await self._rows(conn, KEEP_SQL, {"ids": list(hers)})}
+        keeps = {r["turn_id"]: KeepRow(finished_at=r["finished_at"], refused_at=r["refused_at"], missed=bool(r["missed"])) for r in await self._rows(conn, KEEP_SQL, {"ids": list(hers)})}
         answered = sorted((i for i, r in hers.items() if r["has_prompt"] and r["has_reply"]), key=said.__getitem__)[-RECEIPTS_OF:]
         receipts: dict[str, list[Receipt]] = {}
         for r in await self._rows(conn, RECEIPTS_SQL, {"ids": answered}):
@@ -243,6 +246,8 @@ class ChatThreadsWatch:
                 detail["ended"] = ("switched_off" if not self.on[part] else
                                    "works_again" if works_again(outage.reason, messages, outage.started_at) else
                                    "not_offered" if part == "block" and self.hub_offers is False else "not_seen")
+        if closed_at is not None and outage.reason in ("not_kept", "too_hot"):
+            detail["never_read"] = lost_for_good(messages, datetime.fromisoformat(detail["first_said_at"]) if detail.get("first_said_at") else outage.started_at)
         await self._rows(conn, DETAIL_SQL, {"id": outage.outage_id, "detail": Jsonb(detail), "closed_at": closed_at})
         if closed_at is not None:
             logger.info("chat_threads_outage_closed id=%s reason=%s ended=%s", outage.outage_id, outage.reason, detail["ended"])

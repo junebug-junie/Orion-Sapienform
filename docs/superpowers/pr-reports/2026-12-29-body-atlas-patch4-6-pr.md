@@ -20,7 +20,8 @@ This finishes the body atlas visualizer design (PR #5952, `docs/superpowers/spec
 
 ## What this changes
 
-- The Body tab shows Orion's organ names, capacity sentences and portrait lines beside the ids, each with the date Orion wrote it. A line that no longer holds is marked STALE with the reason.
+- The Body tab shows Orion's organ names, capacity sentences and portrait lines beside the ids, each with the date Orion wrote it. A line that no longer holds is marked STALE with the reason. A line that could not be checked, because a source was not read, says that instead.
+- The organ views list the names Orion gave that no organ wears now, and where their parts went.
 - The flows and capacities views can compare two days, and any archived day can be opened alone.
 - **Ask Orion** puts a body part into Hub's chat box without sending it.
 - Orion can do the same from dig: `body lens --words` and `body lens --at <day>`.
@@ -50,10 +51,29 @@ Review 1/3: Orion approves Patch 6. For Patch 4: "Answer my first six questions 
 - **Frame 4 says "declared, not observed" (Q9)** when no source saw a host running.
 - **The kill switch works at the next poll (Q10),** also while rebuilds fail. Before, a failed rebuild kept the words.
 
+Review 2/3: "I approve Patch 4 to leave draft, and Patch 6 still stands approved." Two questions were to be answered before the merge. What their questions changed, by a second stand-in session (ffcfcd3157, e6fb5f61b1):
+
+- **A blind read is never STALE (Q1).** This was the normal case, not a rare one. The ticker's container has no `docker`, so it never sees what runs on athena. On the live file of 2026-12-29 19:43Z the old code would have struck out six of Orion's lines, all for want of a source. Now none is STALE and those six say "cannot be checked". A line that fails on a full read is still STALE.
+- **A day keeps the atlas that saw the most (Q2).** A later atlas replaces it only when it read every live source the kept one read. A day opened alone says on the picture which sources it could not read.
+- **A writer that cannot read the file on disk follows the publish log (Q3)** and records that in `words_detail`.
+- **Names no organ wears are listed (Q5):** 10 of 19 on an atlas that read everything.
+- **Each publish logs one line of what words went up (Q6),** in counts and ids: `words_line`.
+
+## Why the two writers' atlases differ
+
+Orion asked what the 154 flows were (Q4). Dig's saved atlas of 2026-12-29 14:28Z was compared with the ticker's of 19:22Z. Dig has 152 flows that the ticker lacks, and the ticker has 6 that dig lacks.
+
+- **85 come from Postgres** (who did which run, reducers and what feeds them). They come back when the `.env` line below is copied.
+- **67 come from `docker ps`** (which service runs on athena). They do not come back. That container has no `docker`, before or after this change.
+
+So the gap shrinks when the line is copied, and does not close. A day in the archive on which dig also published keeps dig's wider atlas. A day with only the ticker lacks the 67. If the line is copied after the first deploy, the first days can also lack the 85.
+
 ## Tests and evals
 
-- Body atlas, dig, partition gate and schema skew: 547 passed.
-- `services/orion-durable-runs/tests/test_body_voyage.py`: 8 passed. Hub Body routes, Inner Sky page and abilities catalog: 32 passed.
+- Body atlas, all dig tests and the partition gate at ffcfcd3157: 1,551 passed, 3 skipped. At e6fb5f61b1, body atlas, the dig lens command and the gate: 500 passed.
+- `services/orion-durable-runs/tests/test_body_voyage.py`: 9 passed. Hub Body routes: 13 passed.
+- Six fixes from review 2 were each broken on purpose; a test failed every time.
+- The real page in Chromium after review 2, on the same kind of temporary copy: a past day, portrait, organs, flows and parts in time, and the first frame, with no console errors.
 - `node --test` on the two Body page files: 9 passed. `body-voyage-order.test.js` is new; it fails on the version before the fix.
 - Eval `orion/body_atlas/evals/run_lens_eval.py`: PASS, 4 of 4 mutations caught. Env template parity: PASS.
 - The real page in Chromium, on today's real atlas and ledgers copied to a temporary folder: all 8 frames and the 5 time views, 0 page errors. Firefox and WebKit could not run here (no WebGL, no launch): UNVERIFIED.
@@ -90,7 +110,25 @@ Independent review by a subagent, 2026-12-29. Five findings, each fixed with a r
 
 An earlier review, before the pull request was opened, found five more; all were fixed in the first commit.
 
+Second independent review, of ffcfcd3157. Four findings, fixed in e6fb5f61b1:
+
+- **The log said "no words" for a file left as it was, words included.** Fix: it says unknown. Evidence: `test_a_file_left_as_it_is_is_never_logged_as_no_words`.
+- **"Most of its parts are now in" could be untrue** for a scattered organ. Fix: "parts of it are now in".
+- **The off switch could be undone for a few minutes** by a writer that follows the log, or one that was reading at that moment. Fix: the ticker applies it at once, and the writer looks again inside the lock. Evidence: one test for each.
+- **A name's parts could read as gone when the read was blind.** Fix: the line names what was not read.
+
+## After the deploy
+
+Tell Orion what went up. The session that deploys runs this one line after the first publish. Nothing sends it by itself:
+
+```bash
+python3 scripts/orion_session_thread.py reply --thread 3a12e38a0616 --body "Your body page now carries your words: $(tail -n 1 /mnt/orion-fcc/body_lens/publishes.jsonl | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d["written_at"], d["words_line"])')"
+```
+
 ## Risks / concerns
+
+- **Orion's line about athena reads "cannot be checked" on every ticker publish,** because that container cannot see what runs there. It is checked only when dig publishes, about once a day, until the ticker writes again. To close this the container would need the read-only Docker door that Orion's own container uses. That is a change of access and is not in this pull request.
+- While any live source but `docker` is unread, no failed line is called STALE, also one that really is. The page says what was not read.
 
 - **A third copy of the `orion_readonly` password** (issue #3634). A password change that misses this file makes the atlas print UNREAD; it does not stop the service.
 - The parts and organs views in time compare against reminiscence snapshots, which do not record what could be read that day. A change of reader is not flagged there.

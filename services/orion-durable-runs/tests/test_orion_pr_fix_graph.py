@@ -14,7 +14,7 @@ from app import run_acts
 from app.admitted_graph import AdmissionDeps
 from app.harness_smoke_graph import build_orion_pr_fix_graph, orion_pr_fix_finish_detail
 from orion.core.bus.async_service import RpcNoListener
-from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_WORKFLOW
+from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_LOST_ERROR, ORION_PR_FIX_WORKFLOW
 from tests.test_harness_smoke_graph import World
 
 RUN_ID = "orion-pr-fix-pr6024-session-roundup-20261229T0400"
@@ -57,7 +57,7 @@ def test_a_turn_lost_mid_reply_ends_the_run_and_is_never_sent_twice():
                  "brief": {"pr_fix": ORION_PR_FIX_WORKFLOW, "run_id": RUN_ID, "thread_id": "t1", "pr_number": 6024,
                            "branch": "feat/x", "prompt": "Fix it.", "session_id": f"orion_{RUN_ID}", "timeout_sec": 900}}
         result = await asyncio.wait_for(graph.ainvoke(state, {"configurable": {"thread_id": RUN_ID}}), 5)
-        assert result["status"] == "failed" and result["last_error"].startswith("lost_in_flight: ")
+        assert result["status"] == "failed" and result["last_error"].startswith(f"{ORION_PR_FIX_LOST_ERROR}: ")
         assert len(world.turns) == 1 and world.releases[0] == "attempt_failed"
         assert run_acts.run_could_not_run("failed", result["last_error"], result["attempt"]) is False   # it did run
     asyncio.run(go())

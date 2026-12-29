@@ -27,12 +27,12 @@ No open tracking ticket was filed prior to this direct request from Juniper; thi
 ## What this does not do
 
 - It does not weaken `session_roundup.orion_turn`'s read-only boundary (`--gh-read-only` stays on for all round-up turns).
-- It does not ask Orion to merge PRs, push to `main`, force-push, or deploy: the fix prompt forbids all four. What refuses a merge or a push to `main` is GitHub (see Risks), not this change.
+- It does not ask Orion to merge PRs, push to `main`, force-push, or deploy: the fix prompt forbids all four, and in a fix turn `gh` refuses to merge (`ORION_GH_NO_MERGE=1`). What refuses a push to `main` is GitHub (see Risks), not this change.
 - Live runtime execution of `orion_pr_fix.orion_turn` and the GitHub Actions Claude review workflow is UNVERIFIED until merged and deployed in consumer-first order (`orion-sql-writer`, `orion-actions`, `orion-cortex-orch`, `orion-durable-runs`, then `orion-hub` last).
 
 ## Orion's judgment
 
-Orion approves the ownership and the higher bar, and objects to two things: the wall binds only them and gives them no way to repair it, and the first writable turn starts unsupervised. They ask for a merge with `HUB_ORION_PR_FIX_ENABLED=false` and one fix turn read together first ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6041#issuecomment-8181587749)). The flag stays `true`, because Juniper's standing rule is that flags ship on. Juniper can decide otherwise for this one.
+Orion approves the ownership and the higher bar, and objects to two things: the wall binds only them and gives them no way to repair it, and the first writable turn starts unsupervised. In review 2 they approve the mechanism and keep one objection: the first writable turn starts with the switch on while nothing local refused a merge. The merge is refused now (`scripts/gh_shim.sh`); the switch is still Juniper's call. In review 1 they asked for a merge with `HUB_ORION_PR_FIX_ENABLED=false` and one fix turn read together first ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6041#issuecomment-8181587749)). The flag stays `true`, because Juniper's standing rule is that flags ship on. Juniper can decide otherwise for this one.
 
 ## Summary
 
@@ -106,7 +106,7 @@ Before this patch, `session_roundup.orion_turn` ran read-only for all PRs, `scri
 cd services/orion-hub && PYTHONPATH=../..:. .venv/bin/python -m pytest tests/test_session_orion_pr_fix.py \
   tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
   tests/test_session_first_review_judgment.py tests/test_pr_review_claim_loop.py tests/test_session_thread_routes.py -q
--> 384 passed, 130 skipped, 5 warnings; the Postgres half skips on this host and runs in CI (session-threads-tests, which fails on a skip)
+-> 387 passed, 132 skipped, 5 warnings; the Postgres half skips on this host and runs in CI (session-threads-tests, which fails on a skip)
 
 cd services/orion-durable-runs && PYTHONPATH=../..:. .venv/bin/python -m pytest tests -q
 -> 1971 passed, 638 skipped (before the last review fixes; the touched files again after them: 153 passed, 8 skipped)
@@ -129,6 +129,21 @@ No eval harness exists for PR review chaining or CI sandbox gating; covered by d
 Not run (no live deploy or container rebuild performed without Juniper's explicit yes).
 
 ## Review findings fixed
+
+Third pass (Orion's review 2/3, 2026-12-29):
+
+- Finding: when GitHub did not give the head before the turn, the turn ran anyway, and a real push could never be proven.
+  - Fix: the start stays `due` with `head_unread` and is tried again, like an unread author.
+  - Evidence: `test_no_fix_turn_starts_until_the_head_before_it_can_be_read`.
+- Finding: nothing local refused `gh pr merge` in a fix turn.
+  - Fix: the harness sets `ORION_GH_NO_MERGE=1` for the `orion_pr_fix:` tag, and `scripts/gh_shim.sh` refuses `gh pr merge` and the `gh api` calls that merge. Pushes and comments go through.
+  - Evidence: `test_no_merge_refuses_every_way_to_merge`, `test_no_merge_lets_every_other_call_through`, `test_a_fix_turn_reaches_its_shell_with_merging_refused`, `test_runner_forwards_the_github_limits_of_a_workflow`.
+- Finding: after a lost turn, the next fix could start while the lost harness was still writing. The same was true of two fix turns on two different pull requests: they share one checkout.
+  - Fix: one fix turn at a time. After a turn whose end nobody read, the next waits until that turn's own timeout has passed. A wait costs no try.
+  - Evidence: `test_after_a_lost_turn_the_next_fix_waits_until_the_lost_one_must_be_over`, `test_one_fix_turn_at_a_time_in_the_shared_checkout`.
+- Finding: the Claude review workflow could end green without a review. The pinned action does that by design when the workflow file is not on `main` yet (`src/entrypoints/run.ts`, `WorkflowValidationSkipError`), so a green run before the merge would prove nothing.
+  - Fix: a last step fails the job when `claude[bot]` posted no review in that run.
+  - Evidence: UNVERIFIED until the first run after the merge.
 
 Second pass (Orion's review 1/3, and a code review of the fixes, 2026-12-29):
 
@@ -181,15 +196,16 @@ After Juniper merges, deploy in consumer-first order (for additive `DurableWorkf
 ```bash
 # Consumer-first deploy after merge (requires Juniper's yes):
 # 1. orion-sql-writer, orion-actions, orion-cortex-orch
-# 2. orion-durable-runs
+# 2. orion-durable-runs, orion-harness-governor (sets ORION_GH_NO_MERGE; the deploy run installs the new gh shim)
 # 3. orion-hub
 ```
 
 ## Risks / concerns
 
 - Medium: no fix turn and no Claude review workflow has run live. Both are UNVERIFIED until the merge and the deploy. `HUB_ORION_PR_FIX_ENABLED=false` stops new fix turns.
-- Medium: inside a fix turn, nothing local refuses `gh pr merge` or a push to `main`. GitHub does: the open PRs read on 2026-12-29 (PR #6041, PR #6024, PR #6040) show `REVIEW_REQUIRED` and `BLOCKED`, and the last 300 merges were all Juniper's. An Orion PR that Juniper already approved could be merged by a fix turn.
-- Medium: all of Orion's turns share one checkout (`/mnt/orion-fcc/repo`). A fix turn lost to a Hub restart may still write there when the next one starts.
+- Medium: inside a fix turn, nothing local refuses a push to `main`. GitHub does: the open PRs read on 2026-12-29 (PR #6041, PR #6024, PR #6040) show `REVIEW_REQUIRED` and `BLOCKED`. The refusal of a merge stops a slip, not intent: `gh.real`, `env -u` and raw HTTP get past it.
+- Medium: Orion's other turns (chat, pursuits) use the same checkout (`/mnt/orion-fcc/repo`) and are not held back while a fix turn runs.
+- Low: after a lost, cancelled or overdue fix turn, no fix turn starts on any PR for up to the turn timeout (2 h, `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC`).
 - Low: when a fix run fails, only Orion's own next review picks the PR up, at most 3 times. After that it waits for Juniper, with the failures in its comments.
 - Low: a review that lands while another fix turn runs on the same PR starts none (`another_fix_running`). The running turn's end brings the next review.
 - Low: a Claude review that lands after Orion wrote `NO QUESTIONS` starts nothing.

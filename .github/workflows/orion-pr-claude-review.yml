@@ -3,6 +3,8 @@ name: Orion PR Independent Claude Review
 # Runs an automatic, read-only independent Claude code review on every PR
 # authored by Orion (orion-sapienform). Claude reviews only — Orion makes
 # their own fixes in a fresh sandboxed governor turn.
+# The action ends green without a review when this file is not on main yet (it cannot get its token), and when Claude was
+# refused the comment. So the last step looks for the comment: green means that a review was posted.
 # Auth: repo secret CLAUDE_CODE_OAUTH_TOKEN (same as .github/workflows/claude.yml).
 
 on:
@@ -30,6 +32,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+      - id: start
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -55,3 +59,15 @@ jobs:
           claude_args: |
             --allowedTools "Read,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"
             --append-system-prompt "Read-only code review only. Never edit files, commit, push, or merge. Post your review with gh pr comment. Answer in short plain words; lead with the verdict."
+      - name: The review was posted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SINCE: ${{ steps.start.outputs.at }}
+        run: |
+          posted=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?since=$SINCE&per_page=100" \
+            --jq '[.[] | select(.user.login == "claude[bot]" and (.body | startswith("### Independent Claude review of PR #")))] | length')
+          if [ "$posted" -lt 1 ]; then
+            echo "::error title=No review was posted::Claude posted no review of PR #$PR in this run. Read the step before this one."
+            exit 1
+          fi

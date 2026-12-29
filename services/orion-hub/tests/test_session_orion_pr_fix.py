@@ -4,6 +4,8 @@ again -> the next review. Driven by the live calls (``intake``, ``tick``), on th
 ``harness_steps``, and there is no ``state`` key."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from test_session_roundup_loop import BOTH, FakeDiffReader, answer, run, send_pr, srl, state
@@ -113,6 +115,71 @@ def test_a_head_nobody_could_read_is_unknown_not_pushed(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_no_fix_turn_starts_until_the_head_before_it_can_be_read(mode, monkeypatch):
+    """Orion, PR #6041 r2 Q1: started without it, a real push could never be proven."""
+    async def scenario(w):
+        w.reader.head = None
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        fix = await fix_of(w, tid)
+        assert (fix["state"], fix["reason"], fix["tries"]) == ("due", "head_unread", 1) and w.durable.fix_submits == []
+        w.reader.head = OLD
+        await w.loop.tick()
+        [req] = w.durable.fix_submits
+        w.reader.head = NEW
+        w.durable.finish(req.run_id, "Fixed.")
+        await w.loop.tick()
+        fix = await fix_of(w, tid)
+        assert (fix["head_before"], fix["head_after"], fix["pushed"]) == (OLD, NEW, True)
+
+    world(monkeypatch, mode, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_after_a_lost_turn_the_next_fix_waits_until_the_lost_one_must_be_over(mode, monkeypatch):
+    """Orion, PR #6041 r2 Q3: the lost harness may still be writing the shared checkout until its own timeout."""
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        w.durable.runs[w.durable.fix_submits[0].run_id] = {
+            "status": "failed", "error": "lost_in_flight: RpcNoListener: no listener while awaiting its reply"}
+        await w.loop.tick()
+        lost_at = w.clock.now
+        until = (lost_at + timedelta(seconds=w.loop.orion_timeout_sec)).isoformat()
+        assert (await fix_of(w, tid))["writer_until"] == until
+        await review(w, tid, "2. Still wrong?")
+        for _ in range(srl.PR_FIX_START_TRIES + 2):   # a wait costs no try
+            await w.loop.tick()
+        fix = await fix_of(w, tid)
+        assert (fix["state"], fix["reason"], fix["tries"]) == ("due", "lost_turn_may_still_write", 0)
+        assert fix["waits_until"] == until and len(w.durable.fix_submits) == 1
+        w.clock.now = lost_at + timedelta(seconds=w.loop.orion_timeout_sec + 1)
+        await w.loop.tick()
+        assert (await fix_of(w, tid))["state"] == "running" and len(w.durable.fix_submits) == 2
+
+    world(monkeypatch, mode, scenario, orion_timeout_sec=7200.0)
+
+
+def test_one_fix_turn_at_a_time_in_the_shared_checkout(monkeypatch):
+    async def scenario(w):
+        first = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, first)
+        other = (await send_pr(w, pr=3457))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        await w.loop.tick()   # its result names the running fix, not the round
+        w.durable.finish(w.durable.submits[-1]["run_id"], answer((other, "1. Why?")))
+        await w.loop.tick()
+        fix = await fix_of(w, other)
+        assert (fix["state"], fix["reason"], fix["tries"]) == ("due", "checkout_busy", 0) and len(w.durable.fix_submits) == 1
+        w.durable.finish(w.durable.fix_submits[0].run_id, "Fixed.")
+        await w.loop.tick()
+        await w.loop.tick()
+        assert (await fix_of(w, other))["state"] == "running" and len(w.durable.fix_submits) == 2
+
+    world(monkeypatch, "fake", scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_fix_turns_stop_after_the_rounds_of_questions_even_when_each_one_fails(mode, monkeypatch):
     async def scenario(w):
         tid = (await send_pr(w))["thread"]["thread_id"]
@@ -181,6 +248,8 @@ def test_a_refused_submit_is_tried_again(monkeypatch):
         w.durable.refuse_with = 0
         await w.loop.tick()
         assert len(w.durable.fix_submits) == 2 and w.durable.runs[w.durable.fix_submits[0].run_id]["status"] == "running"
+        w.durable.finish(w.durable.fix_submits[0].run_id, "Fixed.")
+        await w.loop.tick()
         # A request durable-runs will never take is not sent again: the record says why.
         tid2 = (await send_pr(w, pr=3457))["thread"]["thread_id"]
         w.clock.to_next_hour()

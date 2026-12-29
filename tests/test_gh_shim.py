@@ -660,6 +660,34 @@ def test_read_only_catches_a_gh_call_inside_a_written_script(tmp_path):
     assert "ran args=pr comment 1 --body from a script" in off.stdout   # without the switch: unchanged
 
 
+# --- No-merge turns (Orion, PR #6041 r2 Q2): ORION_GH_NO_MERGE=1 refuses a merge, and only a merge ---
+
+
+@pytest.mark.parametrize("args", [
+    ["pr", "merge", "5", "--squash"], ["-R", "o/r", "pr", "merge", "5"], ["pr", "merge", "--auto", "5"],
+    ["pr", "merge", "5", "--subject", "-h"],
+    ["api", "-X", "PUT", "repos/o/r/pulls/5/merge"], ["api", "repos/o/r/pulls/5/merge", "--method=PUT", "-f", "merge_method=squash"],
+    ["api", "repos/o/r/merges", "-f", "base=main", "-f", "head=x"],
+    ["api", "graphql", "-f", "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"],
+    ["api", "graphql", "-f", "query=mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }"],
+])
+def test_no_merge_refuses_every_way_to_merge(tmp_path, args):
+    out = _run_ro(tmp_path, args, ORION_GH_READ_ONLY="", ORION_GH_NO_MERGE="1")
+    assert out.returncode == 3 and "may not merge" in out.stderr and "ran" not in out.stdout
+    assert _run_ro(tmp_path, args, ORION_GH_READ_ONLY="").returncode == 0   # without the switch: unchanged
+
+
+@pytest.mark.parametrize("args", [
+    ["pr", "comment", "5", "--body", "ready to merge"], ["pr", "edit", "5", "--title", "x"], ["pr", "view", "5"], ["pr", "checks", "5"],
+    ["api", "repos/o/r/pulls/5/merge"],   # GET: is it merged?
+    ["api", "graphql", "-f", "query={ repository(owner: \"o\", name: \"r\") { pullRequest(number: 5) { mergeable } } }"],
+    ["pr", "merge", "--help"],
+])
+def test_no_merge_lets_every_other_call_through(tmp_path, args):
+    out = _run_ro(tmp_path, args, ORION_GH_READ_ONLY="", ORION_GH_NO_MERGE="1")
+    assert out.returncode == 0 and "ran args=" in out.stdout
+
+
 @pytest.mark.parametrize("args", [
     ["pr", "merge", "5", "--subject", "-h"],
     ["pr", "merge", "5", "--subject", "--help"],

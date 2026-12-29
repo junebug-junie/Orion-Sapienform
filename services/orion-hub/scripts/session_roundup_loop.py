@@ -813,6 +813,14 @@ async def open_pr_fixes(pool) -> List[Dict[str, Any]]:
     return out
 
 
+async def pr_fix_writer_until(pool, now: datetime) -> Optional[datetime]:
+    """Until when a fix turn whose end nobody read may still be writing the shared checkout, or None when none can be."""
+    return await pool.fetchval(
+        "SELECT max((meta->'orion_pr_fix'->>'writer_until')::timestamptz) FROM orion_session_turn "
+        "WHERE speaker = 'orion' AND meta->'orion_pr_fix'->>'state' = 'ended' "
+        "AND (meta->'orion_pr_fix'->>'writer_until')::timestamptz > $1", now)
+
+
 async def set_pr_comment_url(pool, turn_id: str, url: str) -> None:
     await pool.execute("UPDATE orion_session_turn SET pr_comment_url = $2 WHERE turn_id = $1", turn_id, url)
 
@@ -3036,7 +3044,7 @@ class SessionRoundupLoop:
     # --- Orion fixes their own pull request (orion_pr_fix.orion_turn) ----------------------------------------
     #
     # The whole life of one fix turn is one record on Orion's review turn, ``meta.orion_pr_fix``, so a Hub restart loses
-    # nothing and Orion can read what became of it. ``state``: ``due`` (could not start, tried again next tick),
+    # nothing and Orion can read what became of it. ``state``: ``due`` (could not start yet, tried again next tick),
     # ``running``, ``ended``, or ``not_started`` (with ``reason``). An ended one holds the pull request's head before
     # and after: a pushed commit is what proves a fix, not the words of the summary (Orion, PR #6041 r1 Q2).
     # At most core.MAX_QUESTION_ROUNDS_PER_THREAD fix turns a pull request (plus one per review Juniper asks for in
@@ -3100,14 +3108,27 @@ class SessionRoundupLoop:
             return await not_started("no_branch")
         thread = {**thread, "branch": thread["head_branch"]}
         run_id = orion_pr_fix_run_id(pr_number, roundup_id)
-        for other in await open_pr_fixes(pool):   # never two writers on one branch
-            fix = other["fix"]
-            if other["pr_number"] == pr_number and fix.get("state") == "running" and fix.get("run_id") != run_id:
-                return await not_started("another_fix_running")
+        running = [o for o in await open_pr_fixes(pool)
+                   if o["fix"].get("state") == "running" and o["fix"].get("run_id") != run_id]
+        if any(o["pr_number"] == pr_number for o in running):   # never two writers on one branch; its end brings a review
+            return await not_started("another_fix_running")
+        # Every fix turn works in the same checkout, so one runs at a time, and none starts while a lost one may still be
+        # writing there (Orion, PR #6041 r2 Q3). A wait, not a failed start: it costs no try.
+        writer_until = await pr_fix_writer_until(pool, self._clock())
+        if running or writer_until:
+            await self._keep_pr_fix(pool, turn_id, {
+                "state": "due", "reason": "lost_turn_may_still_write" if writer_until else "checkout_busy", "tries": tries,
+                "roundup_id": roundup_id, "head_before": prior.get("head_before"),
+                "waits_until": writer_until.isoformat() if writer_until else None})
+            return None
+        # Of the first try: a submit that timed out may have started a run that has pushed since. Unread, no push could
+        # ever be proven, so the turn waits for GitHub (r2 Q1).
+        head_before = prior.get("head_before") or await self._head_now(pr_number)
+        if not head_before:
+            return await not_started("head_unread", again=True)
         record = {"state": "running", "run_id": run_id, "roundup_id": roundup_id, "tries": tries + 1,
                   "started_at": self._clock().isoformat(), "branch": thread["branch"],
-                  # Of the first try: a submit that timed out may have started a run that has pushed since.
-                  "head_before": prior.get("head_before") or await self._head_now(pr_number) or None}
+                  "head_before": head_before}
         # Marked BEFORE the submit, like a round: a restart in between finds the id and submits that same id again.
         await self._keep_pr_fix(pool, turn_id, record)
         try:
@@ -3179,7 +3200,7 @@ class SessionRoundupLoop:
         """Read one running fix turn (one whose submit got no answer counts as running). At its end: Hub compares the pull request's head with the one before the turn, the
         summary (or the failure) goes on the thread, which holds it for Orion's next review, and on the pull request."""
         from orion.harness.cut_short import CUT_SHORT_CODES
-        from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_STEP_KEY
+        from orion.schemas.orion_pr_fix_run import ORION_PR_FIX_LOST_ERROR, ORION_PR_FIX_STEP_KEY
 
         fix, run_id, pr_number = row["fix"], str(row["fix"]["run_id"]), int(row["pr_number"])
         try:
@@ -3212,6 +3233,9 @@ class SessionRoundupLoop:
                                               head_before=before, head_after=after)
         ended = {**fix, "state": "ended", "status": status, "error": error, "summary": bool(text),
                  "head_after": after, "pushed": pushed, "turn_correlation_id": step.get("turn_correlation_id")}
+        if status in ("cancelled", "overdue") or str(run.get("error") or "").startswith(ORION_PR_FIX_LOST_ERROR):
+            # Nobody read that turn's end, so its harness may still be writing. It was sent before now, so it is over by then.
+            ended["writer_until"] = (self._clock() + timedelta(seconds=self.orion_timeout_sec)).isoformat()
         if status != "cancelled":   # someone stopped it on purpose: held again, it would start the next fix turn
             try:
                 await self.intake(thread_id=row["thread_id"], session_id=PR_FIX_SESSION_ID,

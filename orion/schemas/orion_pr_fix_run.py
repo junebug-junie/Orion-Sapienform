@@ -24,6 +24,9 @@ ORION_PR_FIX_WORKFLOW = "orion_pr_fix.orion_turn"
 ORION_PR_FIX_STEP_KEY = "turn"
 ORION_PR_FIX_TAG = "orion_pr_fix"
 ORION_PR_FIX_PROMPT_MAX_CHARS = 120000
+# How the error of a run starts when its turn was lost mid-reply (durable-runs' LOST_IN_FLIGHT). Hub then waits before it
+# starts another fix turn: the lost harness may still be writing.
+ORION_PR_FIX_LOST_ERROR = "lost_in_flight"
 
 _SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9_-]+")
 

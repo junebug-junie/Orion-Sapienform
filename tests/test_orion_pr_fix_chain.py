@@ -53,6 +53,40 @@ def test_orion_pr_fix_turn_is_writable_while_roundup_stays_read_only():
     assert is_gh_read_only_request(SimpleNamespace(workflow=ORION_PR_FIX_WORKFLOW)) is False
 
 
+def test_a_fix_turn_reaches_its_shell_with_merging_refused(monkeypatch):
+    """The real spawn, to the environment of the ``claude`` process. The runner's half is in orion/harness/tests/test_harness_runner.py,
+    the shim's in tests/test_gh_shim.py."""
+    import asyncio
+
+    from orion.harness import fcc_motor, runner
+
+    assert runner.is_gh_no_merge_request(SimpleNamespace(workflow=f"{ORION_PR_FIX_TAG}:orion-pr-fix-pr6024-r1"))
+    for other in ("session_roundup:r1", "chat", None, "orion_pr_fixture:x"):
+        assert not runner.is_gh_no_merge_request(SimpleNamespace(workflow=other))
+
+    envs = []
+
+    async def spawn(*_argv, env, **_kw):
+        envs.append(env)
+        raise FileNotFoundError("claude")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(fcc_motor, "_preflight_fcc_server", lambda *_a, **_kw: None)
+    monkeypatch.setattr(fcc_motor, "load_fcc_env", lambda *_a: {"MODEL_HAIKU": "llamacpp/local"})
+    monkeypatch.setattr(fcc_motor, "_maybe_render_mcp_config", lambda **_kw: None)
+    monkeypatch.setenv("ORION_GH_NO_MERGE", "1")   # never inherited: each turn says it for itself
+
+    async def turn(**kw):
+        async for _ in fcc_motor.run_fcc_turn(
+                prompt="p", fcc_model_label="MODEL_HAIKU", correlation_id="c", workspace="/tmp",
+                fcc_server_url="http://127.0.0.1:8082", auth_token="t", claude_bin="claude", timeout_sec=30.0, **kw):
+            pass
+
+    asyncio.run(turn(gh_no_merge=True))
+    asyncio.run(turn())
+    assert [env.get("ORION_GH_NO_MERGE") for env in envs] == ["1", None]
+
+
 def test_core_marks_orion_authored_pr_and_builds_fix_prompt():
     thread = {
         "thread_id": "abc123",

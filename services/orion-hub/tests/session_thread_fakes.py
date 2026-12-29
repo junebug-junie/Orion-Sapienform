@@ -16,7 +16,7 @@ from scripts import session_roundup_loop as srl
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
                    "requeue_judgment_missing", "accept_salvaged_review",
-                   "set_pr_comment_url", "set_post_merge_issue_url", "set_public_receipt", "set_pr_fix", "open_pr_fixes", "pending_for", "mark_delivered", "add_hub_line",
+                   "set_pr_comment_url", "set_post_merge_issue_url", "set_public_receipt", "set_pr_fix", "open_pr_fixes", "pr_fix_writer_until", "pending_for", "mark_delivered", "add_hub_line",
                    "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief",
                    "load_prior_review_reason", "fail_pending_review_brief")
 
@@ -269,6 +269,11 @@ class FakeStore:
         return [dict(turn_id=u["turn_id"], body=u["body"], roundup_id=u["roundup_id"], fix=copy.deepcopy(u["meta"]["orion_pr_fix"]),
                      **{k: self.threads[u["thread_id"]].get(k) for k in ("thread_id", "title", "branch", "pr_number")})
                 for u in self.turns if u["speaker"] == "orion" and (u["meta"].get("orion_pr_fix") or {}).get("state") in ("due", "running")]
+
+    async def pr_fix_writer_until(self, pool, now):
+        fixes = [u["meta"].get("orion_pr_fix") or {} for u in self.turns if u["speaker"] == "orion"]
+        ends = [datetime.fromisoformat(f["writer_until"]) for f in fixes if f.get("state") == "ended" and f.get("writer_until")]
+        return max((e for e in ends if e > now), default=None)
 
     async def set_pr_comment_url(self, pool, turn_id, url):
         next(u for u in self.turns if u["turn_id"] == turn_id)["pr_comment_url"] = url

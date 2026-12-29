@@ -23,7 +23,8 @@ CHECKS_SQL = ("SELECT k.clue, k.stream_id, k.said_label, k.true_label, k.verdict
 
 # How a picture joins a named group by the body: the model behind vision_crop_observation.embedding and the lines in IndividualsConfig
 # (orion-sql-writer). Whoever changes one of them gives this a new name, in the same change: the count starts again, and every quiet camera
-# gives body names again until Juniper finds them wrong. So measure the new rule first.
+# gives body names again until Juniper finds them wrong. So measure the new rule first, and let the sitting
+# pick only visits from after that day (Hub sitting_routes._JOINED): a card gets the name of the rule that runs when it is picked.
 BODY_RULE = "body-join-v1"
 # A visit that joined a named group by the body alone (source 'body_join'). Only checks of the running rule count (BODY_RULE); rows
 # from before 2026-12-29 have no version and are of the first one. Unlike the face gate it

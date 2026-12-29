@@ -1878,7 +1878,7 @@ def who_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     when = f"at {_name_moment(seen, tz_name)} {PLACES.get(row.get('stream_id'), 'at another camera')}"
     label = (f"Juniper took back who somebody was: {when}" if back
              else f"Juniper said she does not know somebody the cameras could not name: {when}" if answer == "stranger"
-             else f"Juniper answered who somebody was, and there is no name to give here: {when}" if not names
+             else f"Juniper answered about somebody the cameras could not name, and there is no name to give here: {when}" if not names
              else f"Juniper said who somebody was: {when} {where}it was {', '.join(who[:-1])}{' and ' if who[1:] else ''}{who[-1]}")
     return _event(
         kind="who_told", table="vision_who_told", ref=row["told_id"], at=at, tz_name=tz_name, subject_ref=None,

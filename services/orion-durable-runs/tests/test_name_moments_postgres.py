@@ -452,13 +452,13 @@ WHO = "Juniper said who somebody was: at 10:40 am on February 20 at the door "
 
 @pytest.mark.parametrize("answer, names, other, words", [
     ("named", ["Kit Marlow"], False, "it was Kit Marlow"),
-    ("named", [], True, "Juniper answered who somebody was, and there is no name to give here: "),
+    ("named", [], True, "Juniper answered about somebody the cameras could not name, and there is no name to give here: "),
     ("stranger", [], True, "Juniper said she does not know somebody the cameras could not name: "),
     ("mixed", ["Kit Marlow", "Bo"], False, "it was Kit Marlow and Bo"),
     ("mixed", ["Kit Marlow"], True, "it was Kit Marlow and somebody else"),
     ("mixed", ["Kit Marlow", "Bo"], True, "it was Kit Marlow, Bo and somebody else"),
     ("mixed", ["Kit Marlow"], False, "in some of the pictures it was Kit Marlow"),
-    ("mixed", [], True, "Juniper answered who somebody was, and there is no name to give here: ")])
+    ("mixed", [], True, "Juniper answered about somebody the cameras could not name, and there is no name to give here: ")])
 def test_who_she_said_it_was_is_one_moment_in_plain_words(answer, names, other, words):
     async def scenario(w):
         await w.say_who("t1", T0 + 5 * MIN, answer, names, other=other)

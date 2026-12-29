@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 from uuid import UUID, uuid5
 
 from orion.memory.threads.checks import Person, Turn, Unreadable
+from orion.memory.threads.embed import HostEmbed
 from orion.memory.threads.fold import RETURNS, ThreadState, fold, move_id_for
 from orion.memory.threads.keeper import Ask, CallFailed, Embed, Kept, NotAsked, Reply, find_older, keep_turn, prompt_again, prompt_version, sha
 from orion.memory.threads.night import LOOK_PROMPT, MAX_TOLD, Told, corrections_of, second_look, tell
@@ -333,33 +334,6 @@ class LeasedAsk:
 def _took(exc: Exception, seconds: float) -> Exception:
     exc.latency_ms = int(seconds * 1000)
     return exc
-
-
-class HostEmbed:
-    """The embedding server that recall uses, on this host. It only computes. When it does not answer the search goes by words only,
-    and ``missed`` counts how often."""
-
-    def __init__(self, url: str = "http://127.0.0.1:8320/embedding", post: Any = None):
-        import httpx
-
-        self.url, self.post, self.known, self.asked, self.missed = url, post or httpx.post, {}, 0, 0
-
-    def __call__(self, text: str) -> Optional[list[float]]:
-        if not text.strip():
-            return None
-        if text not in self.known:
-            self.asked += 1
-            try:
-                reply = self.post(self.url, json={"doc_id": "chat-threads-replay", "text": text}, timeout=20.0)
-                reply.raise_for_status()
-                self.known[text] = [float(x) for x in reply.json()["embedding"]]
-            except Exception:      # any failure at all is "by words only", never a lost run
-                self.missed += 1
-                return None
-        return self.known[text]
-
-    def report(self) -> dict[str, int]:
-        return {"asked": self.asked, "not_answered": self.missed}
 
 
 __all__ = ["GaveUp", "LeasedAsk", "NotAsked", "World", "HostEmbed", "one_chat_one_thread", "run_days", "totals"]

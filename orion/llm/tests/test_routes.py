@@ -161,9 +161,10 @@ def test_quick_embodied_is_system_only_but_cortex_may_override_with_it():
     # 2026-11-12), understanding_judge (the check of Orion's standing picture, 2026-12-23),
     # and metacog_perception (vision-council scene interpretation through cortex, 2026-12-25).
     # quick_turn is the thin turn's stance and reply (2026-12-27).
+    # memory_distill is the thread keeper's (2026-12-29): the one route that always reaches the model that passed its trial.
     # Other system routes stay refused even for cortex.
     assert CORTEX_OVERRIDE_SYSTEM_ROUTES == {
-        "quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn",
+        "quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn", "memory_distill",
     }
     assert normalize_llm_route("quick_turn") is None
     assert normalize_llm_route("metacog_perception") is None

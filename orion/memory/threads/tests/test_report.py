@@ -1,0 +1,128 @@
+"""The report script: the page keeps real words private, and the figures hold none."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import stat
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from orion.memory.threads import store
+from orion.memory.threads.checks import Turn
+from orion.memory.threads.keeper import Reply, find_older, keep_turn
+from orion.memory.threads.fold import fold
+from orion.memory.threads.page import nothing_page
+from orion.memory.threads.tests.test_migration import ADMIN_DSN, ROOT, world
+from orion.schemas.chat_thread import DroppedV1, ThreadKeepV1
+
+spec = importlib.util.spec_from_file_location("chat_threads_report", ROOT / "scripts/chat_threads_report.py")
+report = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(report)
+
+NOW = datetime.now(timezone.utc).replace(microsecond=0)
+needs_postgres = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
+TABLES = """
+CREATE TABLE chat_history_log (id varchar, correlation_id varchar, prompt text, response text, created_at timestamp);
+CREATE TABLE chat_turn_path (chat_correlation_id text, message text, claimed_at timestamptz, shown_at timestamptz);
+"""
+
+
+def test_words_on_the_page_cannot_become_markup():
+    page = nothing_page([Turn("t1", "<script>alert(1)</script>", "a & b", NOW)])
+    assert "<script" not in page and "&lt;script&gt;" in page and "a &amp; b" in page and "default-src 'none'" in page and "script-src" not in page
+
+
+def saved_in(connect_test):
+    """Run a test with the tables, some turns, and the read that the script does on the host: rows as JSON."""
+    async def test(connect):
+        conn = await connect()
+        await conn.execute(TABLES)
+
+        def fetch(sql):
+            async def go():
+                return json.loads(await other.fetchval(f"SELECT coalesce(json_agg(q), '[]'::json)::text FROM ({sql.strip()}) q"))
+
+            return asyncio.run_coroutine_threadsafe(go(), loop).result()
+
+        other, loop = await connect(), asyncio.get_running_loop()
+        await connect_test(conn, fetch)
+
+    world(test)
+
+
+async def _turn(conn, n, text, answer, reply="Which leg?"):
+    """A turn, read by the real keeper step with a scripted answer."""
+    turn = Turn(f"t{n}", text, reply, NOW - timedelta(hours=9 - n))
+    await conn.execute("INSERT INTO chat_history_log VALUES ($1, $1, $2, $3, $4)", turn.turn_id, text, reply, turn.said_at.replace(tzinfo=None))
+    rows = await conn.fetch("SELECT * FROM chat_history_log WHERE id <> $1 ORDER BY created_at", turn.turn_id)
+    recent = [report.turn_from_row(dict(r)) for r in rows]
+    moves = await store.load_moves(conn)
+    states = fold(moves, turn.said_at, await store.load_threads(conn))
+    got = keep_turn(turn, recent, states, find_older(turn, [], {}), lambda p, o: Reply(answer, "scripted", 1500), seen_through_seq=store.newest_seq(moves), now=lambda: NOW)
+    async with conn.transaction():
+        await store.save_moves(conn, got.threads, got.moves)
+        assert await store.save_keep(conn, got.keep)
+
+
+LIMP = json.dumps({"moves": [{"half": "juniper", "quote": "The dog's been limping.", "kind": "opens", "thread": "new1", "title": "The dog"},
+                             {"half": "juniper", "quote": "never said", "kind": "adds", "thread": "new1"}]})
+
+
+@needs_postgres
+def test_the_page_is_private_and_nothing_from_it_is_printed(tmp_path, monkeypatch, capsys):
+    async def test(conn, fetch):
+        assert (await asyncio.to_thread(report.page, fetch, tmp_path / "p"))["page"] is None
+        await _turn(conn, 1, "good secretword", '{"moves": []}')
+        await _turn(conn, 2, "The dog's been limping.", LIMP)
+        monkeypatch.setattr(report, "FOLDER", tmp_path / "p")
+        monkeypatch.setattr(report.page, "__defaults__", (tmp_path / "p",))
+        monkeypatch.setattr(report, "host_fetch", lambda: fetch)
+        assert await asyncio.to_thread(report.main, ["page"]) == 0
+
+    saved_in(test)
+    printed = capsys.readouterr().out
+    [made] = (tmp_path / "p").iterdir()
+    assert json.loads(printed) == {"page": str(made), "messages": 1} and stat.S_IMODE(made.stat().st_mode) == 0o600
+    assert "secretword" in made.read_text() and "limping" not in made.read_text() and "secretword" not in printed
+
+
+@needs_postgres
+def test_the_figures_hold_no_word_of_a_chat():
+    async def test(conn, fetch):
+        await _turn(conn, 1, "good secretword", '{"moves": []}')
+        await _turn(conn, 2, "The dog's been limping.", LIMP)
+        await _turn(conn, 3, "secretword again", "secretword no json")
+        await store.save_keep(conn, ThreadKeepV1(turn_id="t9", outcome="waiting", attempts=0, refused=4, last_refusal="shed:cabinet_hot", asked_at=NOW))
+        since = NOW - timedelta(days=2)
+        for n, (day, seconds) in enumerate([(-3, 100), (-1, 200), (-9, 9999), (1, 300), (1, 330)]):
+            at = since + timedelta(days=day)
+            await conn.execute("INSERT INTO chat_turn_path VALUES ($1, 'secretword', $2, $3)", f"p{n}", at, at + timedelta(seconds=seconds))
+        out = await asyncio.to_thread(report.figures, fetch, since)
+        assert out["by_outcome"] == {"nothing": 1, "kept": 1, "failed": 1, "waiting": 1} and out["calls_refused"] == 4 and out["last_refusals"] == {"shed:cabinet_hot": 1}
+        assert out["moves_refused"] == {"quote_not_found": 1, "not_json": 1} and out["seconds_a_call"] == {"median": 1.5, "slowest": 1.5}
+        assert (out["prompts_made_again"], out["prompts_that_no_longer_match"]) == (3, 0)
+        assert out["reply_seconds"]["before"] == {"replies": 2, "median": 150.0} and out["reply_seconds"]["slower_by_percent"] == 110.0
+        assert out["reply_seconds"]["full_week_after"] is False
+        assert not any(word in json.dumps(out) for word in ("secretword", "limping", "never said", "leg"))
+        # And it can see a prompt that no longer matches.
+        await conn.execute("UPDATE chat_history_log SET prompt = 'edited' WHERE id = 't1'")
+        assert (await asyncio.to_thread(report.figures, fetch))["prompts_that_no_longer_match"] == 3
+
+    saved_in(test)
+
+
+def test_when_the_read_fails_it_says_so_without_the_message(monkeypatch, capsys):
+    def broken():
+        raise RuntimeError("secretword in a row")
+
+    monkeypatch.setattr(report, "host_fetch", broken)
+    assert report.main(["figures"]) == 1
+    out = capsys.readouterr()
+    assert out.out == "" and out.err == "failed: RuntimeError\n"
+
+
+def test_a_reason_is_cut_to_its_code():
+    assert report._code(DroppedV1(reason="not_json:Expecting value").reason) == "not_json"

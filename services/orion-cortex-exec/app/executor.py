@@ -1796,7 +1796,7 @@ def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
 # turn, no topic text) to the GPU and the caller would score or store it as an
 # answer. Each verb here has a .j2 that starts with the "Unused when
 # options.caller_messages_verbatim" comment; a test keeps the two lists equal.
-VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "vision_council_interpret"})
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "vision_council_interpret", "chat_thread_keep"})
 
 
 def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
@@ -5271,6 +5271,7 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         "memory_turn_classify",
         "topic_foundry_extract",
         "vision_council_interpret",
+        "chat_thread_keep",
         # An explorer's model pick (issue #5619): a start and a list of options, from metadata.
         "explore_next_step",
         # An investigation's step and a replicant's review (issue #5159, step 7b): the whole prompt comes from metadata.

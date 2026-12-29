@@ -28,6 +28,9 @@ from it is the one that failed. save_place is there only when the place was
 confirmed in its table in time: a row without it was not confirmed, and a slow save can still land later. A frame_too_old row also holds frame_age: how
 old the frame was when the steer would have been sent.
 
+The house map (map_keeper.py) says what a look may leave behind. A look of a place Orion refused is chosen from the
+free floor alone, and its row and the picture store keep nothing of it. So does a look nobody could check.
+
 This module does no I/O of its own: the service passes in the calls (deps).
 """
 from __future__ import annotations
@@ -43,7 +46,7 @@ from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from orion.embodiment.roam import kev as kev_mod
 from orion.embodiment.roam.options import Detection, build_options, names_target
-from orion.embodiment.roam.places import Place, PlaceMemory
+from orion.embodiment.roam.places import Place
 from orion.schemas.physical_body_roam import (
     BodyRoamDecisionV1,
     BodyRoamOptionV1,
@@ -52,11 +55,14 @@ from orion.schemas.physical_body_roam import (
 )
 
 from app.clients import Frame, Look, Nav, StageError
+from app.map_keeper import MapKeeper
 
 logger = logging.getLogger("orion-body-roam.planner")
 
 SOURCE_CONTROLLER = "orion-body-roam"
 ACTIVE_PHASES = frozenset({"cruising", "avoiding", "escaping", "holding"})
+# A picture of a refused place that could not be deleted is tried again after these. Else it goes by itself in an hour.
+DROP_AGAIN_S = (2.0, 10.0)
 TARGET_QUESTION_ID = "intent_target"
 TARGET_NONE = "none_of_these"
 TARGET_INSTRUCTIONS = (
@@ -78,6 +84,9 @@ class Deps:
     ask_kev: Callable[[dict], Awaitable[Any]]
     # Called with the place a view was folded into, to store it. Its failure is logged, never a stage failure.
     save_place: Optional[Callable[[Place], Awaitable[None]]] = None
+    # Beside the step, never waited for: keep a frame for the longer time (once its row is stored), and delete one now.
+    keep_percept: Optional[Callable[[bytes], Awaitable[None]]] = None
+    drop_percept: Optional[Callable[[str], Awaitable[None]]] = None
 
 
 @dataclass
@@ -147,6 +156,9 @@ class RoamView:
 class StepResult:
     decision: BodyRoamDecisionV1
     steer: Optional[PhysicalBodyRoamRequestV1]
+    # The frame, when the map may keep it longer. The service asks for that once the row is in the database: a picture
+    # without a row is one that Orion could not find to forget it.
+    picture: Optional[bytes] = None
 
 
 def frame_age_ms(frame: Frame, nav: Nav) -> Optional[float]:
@@ -184,6 +196,15 @@ def parse_target_answer(payload: Any, vocabulary: Sequence[str]) -> Optional[str
     raise kev_mod.KevOffContract(f"target {choice!r} is not on the list")
 
 
+def with_history(options: list[BodyRoamOptionV1], keeper: MapKeeper) -> list[BodyRoamOptionV1]:
+    """Add what the map counted on each way out of here: tries and trouble, never a prediction."""
+    out = []
+    for o in options:
+        line = keeper.history(o.option_id)
+        out.append(o if line is None else o.model_copy(update={"summary": f"{o.summary}; {line}"[:400]}))
+    return out
+
+
 def mark_targets(options: list[BodyRoamOptionV1], detections: Sequence[Detection], image_width: float,
                  target_term: Optional[str]) -> list[BodyRoamOptionV1]:
     """Also mark an option as holding the target when Kev's target word was detected in it."""
@@ -202,23 +223,59 @@ def mark_targets(options: list[BodyRoamOptionV1], detections: Sequence[Detection
 
 
 class Planner:
-    def __init__(self, *, deps: Deps, config: Config, places: PlaceMemory,
+    def __init__(self, *, deps: Deps, config: Config, keeper: MapKeeper,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  mono: Callable[[], float] = time.monotonic,
-                 new_id: Callable[[], str] = lambda: uuid.uuid4().hex) -> None:
-        self.deps, self.cfg, self.places = deps, config, places
+                 new_id: Callable[[], str] = lambda: uuid.uuid4().hex,
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+        self._sleep = sleep
+        self.deps, self.cfg, self.keeper = deps, config, keeper
         self._now, self._mono, self._new_id = now, mono, new_id
         # Attempts since start, in /health. Every step tries to save its place, so a failed one is tried again.
         self.place_saves_ok = self.place_saves_failed = 0
+        # Frames kept longer, deleted because Orion refused the place, and calls for either that failed.
+        self.pictures = {"kept": 0, "dropped": 0, "failed": 0}
+        self._beside: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------ helpers
-    def _decision(self, roam: RoamView, *, intent: str, options: list[BodyRoamOptionV1], outcome: str, timings: dict[str, float],
+    def _picture(self, what: str, call: Callable[[], Awaitable[None]], again: Sequence[float] = ()) -> None:
+        async def go() -> None:
+            for wait in (*again, None):
+                try:
+                    await call()
+                    self.pictures[what] += 1
+                    return
+                except Exception as exc:  # noqa: BLE001 - the store drops every picture after an hour anyway
+                    logger.warning("roam_picture_not_%s err=%s", what, f"{type(exc).__name__}: {exc}"[:200])
+                if wait is not None:
+                    await self._sleep(wait)
+            self.pictures["failed"] += 1
+        task = asyncio.create_task(go())
+        self._beside.add(task)
+        task.add_done_callback(self._beside.discard)
+
+    def keep(self, jpeg: bytes) -> None:
+        """Ask the picture store for the longer time."""
+        if self.deps.keep_percept is not None:
+            self._picture("kept", lambda: self.deps.keep_percept(jpeg))
+
+    @property
+    def pictures_moving(self) -> bool:
+        """A picture is being kept or deleted right now."""
+        return bool(self._beside)
+
+    async def settle_pictures(self) -> None:
+        """Wait for the picture calls beside the steps."""
+        await asyncio.gather(*self._beside)
+
+    def _decision(self, roam: RoamView, *, decision_id: str, intent: str, options: list[BodyRoamOptionV1], outcome: str, timings: dict[str, float],
                   look_sha: Optional[str] = None, look_taken_at: Optional[datetime] = None,
                   caption: Optional[str] = None, place_id: Optional[str] = None,
                   place_is_new: Optional[bool] = None, choice: Optional[kev_mod.KevChoice] = None,
-                  steer: Optional[kev_mod.Steer] = None, kev_latency_ms: Optional[float] = None) -> BodyRoamDecisionV1:
+                  steer: Optional[kev_mod.Steer] = None, kev_latency_ms: Optional[float] = None,
+                  **map_fields: Any) -> BodyRoamDecisionV1:
         return BodyRoamDecisionV1(
-            decision_id=f"brd-{self._new_id()}", roam_id=roam.roam_id,
+            decision_id=decision_id, roam_id=roam.roam_id,
             correlation_id=roam.correlation_id or roam.roam_id, decided_at=self._now(), intent=intent,
             look_sha256=look_sha, look_taken_at=look_taken_at, caption=caption[:600] if caption else None,
             place_id=place_id, place_is_new=place_is_new, options=options,
@@ -227,7 +284,9 @@ class Planner:
             probabilities=dict(choice.probabilities) if choice is not None else {},
             kev_latency_ms=kev_latency_ms,
             bias=steer.bias if steer is not None else None, pace=steer.pace if steer is not None else None,
-            outcome=outcome, timings_ms={k: round(v, 1) for k, v in timings.items()})
+            outcome=outcome, timings_ms={k: round(v, 1) for k, v in timings.items()},
+            # Every row of a roam says whether the map was writing: that is how the end is told once.
+            map_state=self.keeper.row_state(roam.roam_id), **map_fields)
 
     async def _in_time(self, name: str, call: Awaitable[Any]) -> Any:
         """Wait for one outside call, never longer than a frame can still be steered from. The HTTP
@@ -270,9 +329,13 @@ class Planner:
         timings: dict[str, float] = {}
         # A new status replaces roam.status in place while the step runs. The step keeps the intent it began with.
         intent = roam.intent
+        decision_id = f"brd-{self._new_id()}"
         if not self.fresh(roam):
-            return StepResult(self._decision(roam, intent=intent, options=_hold_only(), outcome="stale_roam",
+            return StepResult(self._decision(roam, decision_id=decision_id, intent=intent, options=_hold_only(), outcome="stale_roam",
                                              timings=timings), None)
+
+        # May the map write in this roam? Asked once, at most a second, before the frame is taken.
+        await self.keeper.begin(roam.roam_id)
 
         # 1. The car's frame and free floor, side by side.
         try:
@@ -285,7 +348,7 @@ class Planner:
         except StageError as exc:
             logger.warning("roam_step_no_frame roam_id=%s err=%s", roam.roam_id, str(exc)[:200])
             timings.pop("fetch", None)
-            return StepResult(self._decision(roam, intent=intent, options=_hold_only(), outcome="no_frame",
+            return StepResult(self._decision(roam, decision_id=decision_id, intent=intent, options=_hold_only(), outcome="no_frame",
                                              timings=timings), None)
 
         nav_only = build_options(free=nav.free, detections=[], image_width=1.0, novelty=None, place_visits=None,
@@ -305,17 +368,39 @@ class Planner:
                 self._target_term(roam, intent))
         except StageError as exc:
             logger.warning("roam_step_vision_down roam_id=%s err=%s", roam.roam_id, str(exc)[:200])
-            return StepResult(self._decision(roam, intent=intent, options=nav_only, outcome="vision_down",
+            self.keeper.no_place(decision_id, frame.taken_at)
+            # Nobody compared this look with the refusals. While there is one, its row keeps no picture address.
+            sha = sha if self.keeper.unchecked_look_may_be_named else None
+            return StepResult(self._decision(roam, decision_id=decision_id, intent=intent, options=nav_only, outcome="vision_down",
                                              timings=timings, look_sha=sha, look_taken_at=frame.taken_at), None)
 
-        # 3. Place memory.
+        # 3. Place memory. Orion's refusals first: what they refused is not remembered, described or kept.
+        where = None
         try:
-            seen = self.places.observe(vector, model=model, at=self._now(), caption=caption, look_sha256=sha)
+            refused = self.keeper.refused(vector, model)
+            if refused is False:
+                seen, where = self.keeper.look(vector, decision_id=decision_id, model=model, taken_at=frame.taken_at,
+                                               caption=caption, look_sha256=sha)
         except ValueError as exc:
             logger.warning("roam_step_bad_embedding roam_id=%s err=%s", roam.roam_id, str(exc)[:200])
             timings.pop("embed", None)
-            return StepResult(self._decision(roam, intent=intent, options=nav_only, outcome="vision_down",
-                                             timings=timings, look_sha=sha, look_taken_at=frame.taken_at, caption=caption), None)
+            self.keeper.no_place(decision_id, frame.taken_at)
+            clear = self.keeper.unchecked_look_may_be_named
+            return StepResult(self._decision(roam, decision_id=decision_id, intent=intent, options=nav_only, outcome="vision_down",
+                                             timings=timings, look_sha=sha if clear else None, look_taken_at=frame.taken_at,
+                                             caption=caption if clear else None), None)
+        if refused is not False:
+            self.keeper.no_place(decision_id, frame.taken_at)
+            if refused:
+                if self.deps.drop_percept is not None:
+                    self._picture("dropped", lambda: self.deps.drop_percept(sha), DROP_AGAIN_S)
+            else:
+                logger.warning("roam_look_not_checked roam_id=%s why=%s", roam.roam_id,
+                               "refusal_of_another_model" if self.keeper.known else "refusals_unknown")
+            return await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=nav_only,
+                                      timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=None, place=None,
+                                      place_is_new=None, row=dict(look_taken_at=frame.taken_at,
+                                                                  place_refused=True if refused else None))
         if self.deps.save_place is not None:
             try:
                 save_from = self._mono()
@@ -324,22 +409,40 @@ class Planner:
                 self.place_saves_ok += 1
             except Exception as exc:  # noqa: BLE001 - the place stays in memory; the store is told again next visit
                 self.place_saves_failed += 1
-                logger.warning("roam_place_not_saved place_id=%s err=%s", seen.place.place_id,
-                               f"{type(exc).__name__}: {exc}"[:200])
+                # Never which place: Orion can forget it, and a log line stays. SQLAlchemy puts the row in its message.
+                logger.warning("roam_place_not_saved err=%s", type(getattr(exc, "orig", None) or exc).__name__)
 
         # 4. Options.
         options = build_options(free=nav.free, detections=look.detections, image_width=look.image_width,
                                 novelty=seen.novelty, place_visits=seen.place.visits, intent=intent,
                                 blocked_free=self.cfg.blocked_free)
         options = mark_targets(options, look.detections, look.image_width, target_term)
-        seen_kw = dict(intent=intent, look_sha=sha, look_taken_at=frame.taken_at, caption=caption,
-                       place_id=seen.place.place_id, place_is_new=seen.is_new)
+        row: dict[str, Any] = dict(look_sha=sha, look_taken_at=frame.taken_at, caption=caption,
+                                   place_id=seen.place.place_id, place_is_new=seen.is_new,
+                                   # Compared with every refusal. Empty: nobody could compare it, or the map is off.
+                                   place_refused=False if self.keeper.row_state(roam.roam_id) is not None else None)
+        if where is not None:
+            options = with_history(options, self.keeper)
+            # The guess is made here, before Kev is asked and before any steer.
+            row.update(look_embedding=[round(float(x), 6) for x in vector], embedding_model=model, belief=where.belief,
+                       place_sure=where.sure, route_guess=self.keeper.guess([o.option_id for o in options]) or None)
+        result = await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=options,
+                                    timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=caption, place=seen.place,
+                                    place_is_new=seen.is_new, row=row)
+        result.picture = frame.jpeg if where is not None else None
+        return result
+
+    async def _choose(self, roam: RoamView, *, current: Callable[[], Optional[RoamView]], decision_id: str, intent: str,
+                      options: list[BodyRoamOptionV1], timings: dict[str, float], age_ms: float, fetched_at: float,
+                      caption: Optional[str], place: Optional[Place], place_is_new: Optional[bool],
+                      row: dict[str, Any]) -> StepResult:
+        """Ask Kev, then steer when the roam and the frame are still good. row: what the decision says of the look."""
 
         # 5. Kev chooses.
         started = roam.status.started_at
         body = kev_mod.build_kev_request(
-            model=self.cfg.kev_model, intent=intent, options=options, caption=caption, place_is_new=seen.is_new,
-            place_visits=seen.place.visits, recent_choices=roam.recent_choices,
+            model=self.cfg.kev_model, intent=intent, options=options, caption=caption, place_is_new=place_is_new,
+            place_visits=place.visits if place is not None else None, recent_choices=roam.recent_choices,
             seconds_roaming=(self._now() - started).total_seconds() if started is not None else None)
         try:
             t0 = self._mono()
@@ -348,7 +451,7 @@ class Planner:
             timings["kev"] = (self._mono() - t0) * 1000.0
         except (StageError, kev_mod.KevOffContract) as exc:
             logger.warning("roam_step_kev_down roam_id=%s err=%s", roam.roam_id, str(exc)[:200])
-            return StepResult(self._decision(roam, options=options, outcome="kev_down", timings=timings, **seen_kw),
+            return StepResult(self._decision(roam, decision_id=decision_id, intent=intent, options=options, outcome="kev_down", timings=timings, **row),
                               None)
         latency = payload.get("latency_ms") if isinstance(payload, dict) else None
         latency = float(latency) if isinstance(latency, (int, float)) and not isinstance(latency, bool) else timings["kev"]
@@ -369,11 +472,11 @@ class Planner:
                 timings["frame_age"] = age_ms
         if too_late is not None:
             logger.warning("roam_step_no_steer roam_id=%s why=%s frame_age_ms=%.0f", roam.roam_id, too_late, age_ms)
-            return StepResult(self._decision(roam, options=options, outcome=too_late, timings=timings, **seen_kw),
+            return StepResult(self._decision(roam, decision_id=decision_id, intent=intent, options=options, outcome=too_late, timings=timings, **row),
                               None)
         steer = kev_mod.steer_for(choice.choice, options, slow_free=self.cfg.slow_free, fast_free=self.cfg.fast_free)
-        decision = self._decision(roam, options=options, outcome="chose", timings=timings, choice=choice,
-                                  steer=steer, kev_latency_ms=latency, **seen_kw)
+        decision = self._decision(roam, decision_id=decision_id, intent=intent, options=options, outcome="chose", timings=timings, choice=choice,
+                                  steer=steer, kev_latency_ms=latency, **row)
         request = PhysicalBodyRoamRequestV1(
             request_id=f"steer-{self._new_id()}", correlation_id=decision.correlation_id, op="steer",
             chooser="planner", source_controller=SOURCE_CONTROLLER, roam_id=roam.roam_id, bias=steer.bias,

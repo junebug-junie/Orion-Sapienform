@@ -12,6 +12,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 import orion.sql_migration_drift as drift
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.grammar import body_roam_acts as roam_acts
@@ -229,12 +231,96 @@ def test_decision_database_error_is_dead_lettered_and_counted_failed():
         raise RuntimeError("db down")
 
     assert handle_decision(env_of(decision()), tables, store_decision=boom) is None
-    assert "body_roam_decision write failed: db down" in tables.dead[0][3] and len(tables.failed) == 1
+    assert "body_roam_decision write failed: RuntimeError: db down" in tables.dead[0][3] and len(tables.failed) == 1
+
+
+# ------------------------------------------------------------------ the house map's columns
+LOOK = [0.123456789, -0.987654321, 0.555555555]
+MAP = dict(look_embedding=LOOK, embedding_model="siglip-test", belief={"place-1": 0.9, "place-2": 0.1}, place_sure=True,
+           route_guess={"left": {"way": "left", "next": [["place-2", 0.6]], "no_trouble": 0.8}}, map_state="writing")
+
+
+def test_the_house_maps_fields_reach_the_row_and_an_old_message_still_writes():
+    tables = FakeTables()
+    handle_decision(env_of(None, payload=decision(**MAP).message(), kind="body_roam.decision.v1"), tables)
+    assert {k: tables.decisions["d1"][k] for k in MAP} == MAP and tables.decisions["d1"]["place_refused"] is None
+    old = decision(decision_id="d-old").message()
+    assert not set(MAP) & set(old)
+    assert handle_decision(env_of(None, payload=old, kind="body_roam.decision.v1"), tables) is True
+    assert all(tables.decisions["d-old"][k] is None for k in [*MAP, "place_refused"])
+
+
+def _holds_the_look(*things) -> bool:
+    return any(str(n)[1:8] in repr(t) for t in things for n in map(abs, LOOK))
+
+
+def _database_error():
+    """What SQLAlchemy raises for a column that is not there yet: its message ends in the row."""
+    from sqlalchemy.exc import ProgrammingError
+
+    class UndefinedColumn(Exception):
+        pass
+
+    cause = UndefinedColumn(f'column "belief" does not exist\nLINE 1: ... {LOOK}\nDETAIL:  Failing row contains ({LOOK}).')
+    exc = ProgrammingError("INSERT INTO body_roam_decision ...", {"look_embedding": str(LOOK)}, cause)
+    assert _holds_the_look(str(exc))
+    return exc
+
+
+@pytest.mark.parametrize("how", ["database", "invalid", "embedding_itself_invalid", "nested", "not_an_object"])
+def test_a_looks_embedding_never_reaches_a_dead_letter_or_a_log(how, caplog):
+    tables = FakeTables()
+    payload = decision(**MAP).message()
+    if how == "invalid":
+        payload["chosen"] = "right"
+    elif how == "embedding_itself_invalid":
+        payload["look_embedding"] = [str(n) + "x" for n in LOOK]
+    elif how == "nested":
+        payload = {"decision": payload}
+
+    def boom(row):
+        raise _database_error()
+
+    env = env_of(None, payload=payload, kind="body_roam.decision.v1")
+    if how == "not_an_object":
+        env = env.model_copy(update={"payload": str(payload)})
+    with caplog.at_level("DEBUG"):
+        assert handle_decision(env, tables, store_decision=boom) is None
+    (dead,) = tables.dead
+    assert not _holds_the_look(dead, caplog.text)
+    # Nor anything else that says what was seen, or where: forgetting a place does not reach the dead letters.
+    for word in ("hallway", "doorway", "place-1", "place-2", "a" * 64, "'door'"):
+        assert word in repr(payload) and word not in repr(dead) + caplog.text, word
+    assert dead[0] == "body_roam.decision.v1" and ("rejected" in dead[3] or "write failed" in dead[3])
+    if how == "database":
+        assert 'ProgrammingError: UndefinedColumn: column "belief" does not exist' in dead[3]
+        assert dead[2]["decision_id"] == "d1" and dead[2]["look_removed"] is True
+        assert payload["look_embedding"] == LOOK, "the message itself is not changed"
+
+
+def test_a_value_the_database_quotes_in_its_first_line_is_cut_out():
+    said = brp.loggable_error(ValueError(f"invalid input syntax for type json: {LOOK}"))
+    assert said == "ValueError: invalid input syntax for type json: [numbers]"
 
 
 # ------------------------------------------------------------------ contract pins
 def _columns(block: str) -> list[str]:
     return [m.group(1) for m in re.finditer(r"^\s+([a-z0-9_]+)\s+[a-z]", block, re.M)]
+
+
+def _house_map_columns() -> list[tuple[str, str]]:
+    text = SQL.with_name("manual_migration_body_house_map_v1.sql").read_text()
+    return re.findall(r"ALTER TABLE body_roam_decision ADD COLUMN IF NOT EXISTS (\w+) (\w+);", text)
+
+
+def test_the_house_map_columns_are_the_ones_the_model_has():
+    from app.models.body_roam import BodyRoamDecisionSQL
+
+    kinds = {"jsonb": "JSONB", "text": "VARCHAR", "boolean": "BOOLEAN"}
+    cols = BodyRoamDecisionSQL.__table__.columns
+    assert len(_house_map_columns()) == 7
+    for name, kind in _house_map_columns():
+        assert str(cols[name].type) == kinds[kind] and cols[name].nullable, name
 
 
 def test_migration_is_additive_and_matches_models():
@@ -247,7 +333,8 @@ def test_migration_is_additive_and_matches_models():
     assert drift.auto_apply_refusals(text, set()) == []
     for table, model in (("embodied_roam_segment", EmbodiedRoamSegmentSQL), ("body_roam_decision", BodyRoamDecisionSQL)):
         block = text.split(f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1].split(");", 1)[0]
-        later = ["sense_trace"] if table == "embodied_roam_segment" else []   # its own migration, tested below
+        # Their own migrations, tested below.
+        later = ["sense_trace"] if table == "embodied_roam_segment" else [c for c, _ in _house_map_columns()]
         assert _columns(block) + later == [c.name for c in model.__table__.columns], table
     for table in ("body_place", "body_roam_motion_model"):
         assert f"CREATE TABLE IF NOT EXISTS {table} (" in text
@@ -279,7 +366,8 @@ def test_sensor_readings_reach_the_row_as_the_car_sent_them():
     assert old["sense_trace"] == [], "a car on older firmware"
 
 
-ROAM_TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model")
+ROAM_TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model",
+               "body_place_route", "body_place_forgotten", "body_place_refused")
 
 
 def _closed_to_orion(migrations: list[str], grants: list[str]) -> list[str]:
@@ -308,7 +396,7 @@ def test_orion_can_read_every_column_of_the_roam_tables_also_later_ones():
     assert _closed_to_orion([*migrations, later], grants) == ["body_place.note", "body_place.saved"]
     opened = "GRANT SELECT (saved, note) ON public.body_place TO orion_readonly;"
     assert _closed_to_orion([*migrations, later], [*grants, opened]) == []
-    assert len(_closed_to_orion(migrations, [])) == 60  # the reader sees all four tables
+    assert len(_closed_to_orion(migrations, [])) == 86  # the reader sees all seven tables
 
 
 def test_routes_and_subscriptions_are_wired():

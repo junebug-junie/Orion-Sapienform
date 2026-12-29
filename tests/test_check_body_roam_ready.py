@@ -38,7 +38,7 @@ def test_everything_there_is_ready():
     lines = ready.database(lambda _cmd: _facts())
     lines += ready.bus("redis://x", lambda _cmd: "\n".join(f"{c}\n2" for c in ready.LISTENERS))
     lines += ready.planner(lambda _u: {"planner_enabled": True, "place_store": "up"})
-    assert len(lines) == 9 and ready.verdict(lines) == 0
+    assert len(lines) == 10 and ready.verdict(lines) == 0
 
 
 @pytest.mark.parametrize("over,word", [
@@ -67,6 +67,36 @@ def test_the_car_may_send_its_sensors_only_when_every_reader_is_new(capsys):
         raise RuntimeError("no answer")
 
     assert ready.verdict(ready.sensors(down), "x") == 2
+
+
+def test_the_planner_starts_only_after_every_reader_of_the_map():
+    def world(old=(), down=()):
+        def run(cmd):
+            if cmd[2] in down:
+                raise RuntimeError("no such container")
+            return f"{cmd[2] not in old}\n"
+        return run
+
+    assert ready.verdict(ready.map_readers(world())) == 0
+    for name in ready.MAP_READERS:
+        assert [ok for ok, text in ready.map_readers(world(old=(name,))) if name in text] == [False]
+        assert ready.verdict(ready.map_readers(world(down=(name,)))) == 2
+
+
+def test_the_picture_key_must_be_the_same_in_both_and_is_never_printed():
+    def world(roam, store):
+        def run(cmd):
+            got = roam if cmd[2] == "orion-athena-body-roam" else store
+            if got is None:
+                raise RuntimeError("exec refused")
+            return f"{got}\n"
+        return run
+
+    assert ready.picture_key(world("aa11", "aa11"))[0] is True
+    for roam, store in (("aa11", "bb22"), ("empty", "bb22"), ("aa11", "empty"), ("empty", "empty")):
+        ok, said = ready.picture_key(world(roam, store))
+        assert ok is False and "aa11" not in said and "bb22" not in said
+    assert ready.picture_key(world("aa11", None))[0] is None
 
 
 def _stop(**over) -> str:

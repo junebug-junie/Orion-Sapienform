@@ -20,6 +20,9 @@ BODY_CAR_STREAM_ID = "body_car"
 # Every name the car's own view travels under. orion-body is the car's retina (frames of a single move, and looks).
 # orion-vision-window and the council keep orion-body on purpose, so Orion can look through the car.
 CAR_VIEW_STREAM_IDS = (BODY_CAR_STREAM_ID, "orion-body")
+# Views whose results are for the caller only: orion-vision-host answers and neither broadcasts nor files them. Orion can
+# forget or refuse a place the car saw, and a copy nobody lists would outlive that.
+NEVER_BROADCAST_STREAM_IDS = (BODY_CAR_STREAM_ID,)
 
 
 def is_url_like(value: Any) -> bool:

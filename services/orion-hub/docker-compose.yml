@@ -163,6 +163,8 @@ services:
       - PGAPPNAME=orion-hub
       # Embodiment panel: the car camera on the Pi (scripts/embodiment_panel_routes.py).
       - HUB_BODY_RETINA_URL=${HUB_BODY_RETINA_URL:-http://100.124.50.72:8733}
+      # Embodiment panel, house map: the car's planner on this host (scripts/body_map_routes.py).
+      - HUB_BODY_ROAM_URL=${HUB_BODY_ROAM_URL:-http://127.0.0.1:8134}
       # Swing B: same projects root the governor uses (orion/dig/project.py).
       - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       # Writable mount of /mnt/orion-fcc/attachments. Not the sandbox tree.

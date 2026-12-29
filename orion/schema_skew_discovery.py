@@ -159,6 +159,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "app/action_bets.py backoff() builds the per-level counts at quote/place time and stores them on "
         "prediction_action_bet; the Hub reads them back over HTTP (/action-bets/quote) as part of ActionBetQuoteV1",
     ),
+    "orion.schemas.prediction:ActionBetForgottenV1": (
+        "orion-prediction",
+        "POST /action-bets/forget (app/main.py) validates the answer of app/action_bets.py forget_car_place; the "
+        "car's planner (orion-body-roam app/clients.py forget_bets) checks the plain JSON by hand",
+    ),
     "orion.schemas.prediction:ActionBetQuoteV1": (
         "orion-prediction",
         "POST /action-bets/quote (app/main.py) validates each quote from app/action_bets.py; the Hub "

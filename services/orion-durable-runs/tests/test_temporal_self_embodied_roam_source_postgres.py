@@ -26,12 +26,13 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 
 TZ = "America/Denver"
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_body_roam_v1.sql"
+HOUSE_MAP = REPO_ROOT / "services/orion-sql-db/manual_migration_body_house_map_v1.sql"
 LO = datetime(2026, 12, 25, 0, 0, tzinfo=timezone.utc)
 HI = LO + timedelta(hours=12)
 T = LO + timedelta(hours=1)
 
 
-def with_db(fn, *, migrate: bool = True):
+def with_db(fn, *, migrate: bool = True, house_map: bool = True):
     from uuid import uuid4
 
     from psycopg import AsyncConnection
@@ -48,7 +49,8 @@ def with_db(fn, *, migrate: bool = True):
                     "options": f"-c search_path={schema}"}) as pool:
                 if migrate:
                     async with pool.connection() as conn:
-                        for stmt in re.sub(r"--[^\n]*", "", MIGRATION.read_text()).split(";"):
+                        for stmt in re.sub(
+                                r"--[^\n]*", "", MIGRATION.read_text() + (HOUSE_MAP.read_text() if house_map else "")).split(";"):
                             if stmt.strip():
                                 await conn.execute(stmt, prepare=False)
                 await fn(pool)
@@ -106,7 +108,7 @@ def test_one_event_per_ended_roam_with_every_segment_and_decision():
         assert done.payload["segment_ids"] == ["r-done-s0", "r-done-s1"]
         assert done.payload["decision_ids"] == ["brd-r-done-1", "brd-r-done-2", "brd-r-done-3"]
         assert done.payload["kev_choices"] == {"left": 2} and done.payload["reflex_only"] == {"kev_down": 1}
-        assert done.payload["places_new"] == ["p1"] and done.payload["things_seen"] == ["door"]
+        assert done.payload["places_new"] == 1 and done.payload["things_seen"] == ["door"]
         assert (done.payload["stuck_count"], done.payload["ended_reason"], done.verdict) == (1, "time_up", "time_up")
         assert done.payload["free_ahead_mean"] == 0.8  # the trace came back as a list, not as text
         assert done.correlation_id == "corr-r-done" and done.source_table == "embodied_roam_segment"
@@ -119,6 +121,38 @@ def test_one_event_per_ended_roam_with_every_segment_and_decision():
         assert {e.event_id for e in again} == set(by_id)
 
     with_db(scenario)
+
+
+def test_the_house_maps_fields_reach_the_line_and_the_embedding_never_does():
+    from app.temporal_self_sources import SourceReader
+
+    async def scenario(pool):
+        async with pool.connection() as conn:
+            await segment(conn, "r-lost", 0, last="time_up")
+            for n in range(4):
+                await decision(conn, "r-lost", n)
+            await conn.execute("UPDATE body_roam_decision SET place_sure = (decision_id = 'brd-r-lost-3'),"
+                               " map_state = 'ended', look_embedding = '[0.123456]'::jsonb")
+        _, (ev,) = await SourceReader(pool, TZ).read(LO, HI, ticks=False, kinds=("embodied_roam",))
+        assert ev.payload["lost"] == [{"looks": 3, "from_decision_id": "brd-r-lost-0",
+                                       "found_decision_id": "brd-r-lost-3"}]
+        assert "did not know where it was for 3 looks, then knew again" in ev.label and "house map" not in ev.label
+        assert "0.123456" not in ev.model_dump_json()
+
+    with_db(scenario)
+
+
+def test_without_the_house_map_migration_the_roam_reads_as_before():
+    from app.temporal_self_sources import SourceReader
+
+    async def scenario(pool):
+        async with pool.connection() as conn:
+            await segment(conn, "r-old", 0, last="time_up")
+            await decision(conn, "r-old", 1)
+        _, (ev,) = await SourceReader(pool, TZ).read(LO, HI, ticks=False, kinds=("embodied_roam",))
+        assert ev.payload["lost"] is None and "1 look" in ev.label
+
+    with_db(scenario, house_map=False)
 
 
 def test_no_tables_yet_reads_nothing_and_does_not_fail():

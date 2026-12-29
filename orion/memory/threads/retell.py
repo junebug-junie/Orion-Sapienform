@@ -6,12 +6,12 @@ offered to Orion and not used is not a move, so it can not count as coming back.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Optional, Sequence
 from uuid import UUID
 
-from orion.memory.threads.checks import CutPair, cause_words, cut_cause_in, cut_pairs, says_both
+from orion.memory.threads.checks import CutPair, Cuts, cut_cause_in, cut_pairs, cuts_for
 from orion.memory.threads.fold import RETURNS, TELLING_REF, ThreadState, counting
 from orion.memory.threads.night import MAX_TOLD, WhyNow
 from orion.schemas.chat_thread import TALK_KINDS, ThreadMoveV1, ThreadTellingV1
@@ -45,9 +45,12 @@ def tellings_of(state: ThreadState, tellings: Mapping[UUID, Sequence[ThreadTelli
     return sorted((t for i in family(state) for t in tellings.get(i, ())), key=lambda t: (t.created_at, t.version))
 
 
-def is_fix(m: ThreadMoveV1) -> bool:
-    """Something Orion did that makes an older telling wrong: taken out, taken apart, put together, or put in."""
-    return m.made_by == "orion" and (m.kind in FIXES_A_TELLING or m.kind in TALK_KINDS)
+def is_fix(m: ThreadMoveV1, by_id: Mapping[UUID, ThreadMoveV1]) -> bool:
+    """Something Orion did that makes an older telling wrong: taken out, taken apart, put together, or put in. Taking back one of these
+    is one too. Taking back a ``changed``, an ``again`` or a ``stands`` changes nothing that is told."""
+    changes = (*FIXES_A_TELLING, *TALK_KINDS)
+    target = by_id.get(m.responds_to) if m.kind == "cut" and m.responds_to else None
+    return m.made_by == "orion" and m.kind in changes and (target is None or target.kind in changes)
 
 
 def threads_of(m: ThreadMoveV1, by_id: Mapping[UUID, ThreadMoveV1]) -> set[UUID]:
@@ -59,21 +62,34 @@ def threads_of(m: ThreadMoveV1, by_id: Mapping[UUID, ThreadMoveV1]) -> set[UUID]
 def fixes_by_thread(moves: Iterable[ThreadMoveV1], by_id: Mapping[UUID, ThreadMoveV1]) -> dict[UUID, list[ThreadMoveV1]]:
     out: dict[UUID, list[ThreadMoveV1]] = {}
     for m in moves:
-        if is_fix(m):
+        if is_fix(m, by_id):
             for i in threads_of(m, by_id):
                 out.setdefault(i, []).append(m)
     return out
 
 
+def cuts_of(state: ThreadState, cuts: Iterable[CutPair], more_turns: Iterable[str] = ()) -> Cuts:
+    return cuts_for(cuts, family(state), {*(m.turn_id for m in state.moves if m.turn_id), *more_turns})
+
+
 def title_of(state: ThreadState, cuts: Sequence[CutPair]) -> str:
     """The keeper's title, unless it says a cause that Orion has cut since. A title is never edited, so whoever shows one asks here."""
-    turn_ids = {m.turn_id for m in state.moves}
-    mine = [c for c in cuts if {p.turn_id for p in c} <= turn_ids]
+    mine = cuts_of(state, cuts)
     first = next((" ".join(str(m.quote).split()[:6]) for m in state.moves if m.kind in TALK_KINDS and m.quote), "")
     for title in (state.title, first):
-        if title and not (mine and (cause_words(title) or any(says_both(title, c) for c in mine))):
+        if title and not mine.in_words(title):
             return title
     return f"A subject of {state.opened_at:%Y-%m-%d}"
+
+
+def with_titles(states: Mapping[UUID, ThreadState], moves: Iterable[ThreadMoveV1]) -> dict[UUID, ThreadState]:
+    """The same threads, under titles that may be shown. A model that sorts must not read a cut cause either: it could write it down again."""
+    cuts = cut_pairs(moves)
+    return {i: replace(s, title=title_of(s, cuts)) for i, s in states.items()} if cuts else dict(states)
+
+
+def says_a_cut_cause(t: ThreadTellingV1, state: ThreadState, cuts: Iterable[CutPair], by_id: Mapping[UUID, ThreadMoveV1]) -> bool:
+    return cut_cause_in(t.story, t.title, t.gist, cuts_of(state, cuts, (r.id for s in t.story for r in s.messages)), by_id) is not None
 
 
 @dataclass(frozen=True)
@@ -93,8 +109,7 @@ def current(state: ThreadState, tellings: Mapping[UUID, Sequence[ThreadTellingV1
     fixes = fixes if fixes is not None else fixes_by_thread(moves, by_id)
     fixed = any(m.created_at > newest.created_at for i in family(state) for m in fixes.get(i, ()))
     # A fix can be saved after a telling that was made without it, whatever the two clocks say. So the words are looked at too.
-    turn_ids = {r.id for s in newest.story for r in s.messages} | {str(m.turn_id) for m in state.moves if m.turn_id}
-    again = cut_cause_in(newest.story, (newest.title, newest.gist), cut_pairs(moves) if cuts is None else cuts, by_id, turn_ids)
+    again = says_a_cut_cause(newest, state, cut_pairs(moves) if cuts is None else cuts, by_id)
     return Current(None, revised=True, told=len(told)) if fixed or again else Current(newest, told=len(told))
 
 
@@ -126,7 +141,7 @@ def due(states: Mapping[UUID, ThreadState], moves: Sequence[ThreadMoveV1], telli
         told, mine = tellings_of(s, tellings), family(s)
         last = told[-1].created_at if told else None
         news = [m for m in [*s.moves, *(c for c in cuts if threads_of(c, by_id) & mine)] if last is None or m.created_at > last]
-        fixes = [m for m in news if is_fix(m)]
+        fixes = [m for m in news if is_fix(m, by_id)]
         asked = [m for m in news if m.kind == "again"]
         said = [m for m in news if m.kind in RETURNS and m.source_ref is None and m.said_at < day_end]
         holds = not told or current(s, tellings, moves, cuts=pairs, by_id=by_id, fixes=fixed).telling is not None
@@ -158,5 +173,5 @@ def what_changed(state: ThreadState) -> Changed:
                    any(o.about_a_telling for o in state.owed))
 
 
-__all__ = ["Changed", "Current", "Due", "MAX_TOLD", "TELLING_REF", "VIVID_DAYS", "VIVID_DAYS_MOST", "current", "due", "family", "fixes_by_thread", "is_fix", "is_vivid", "tellings_of", "threads_of", "title_of",
-           "vivid_days", "what_changed"]
+__all__ = ["Changed", "Current", "Due", "MAX_TOLD", "TELLING_REF", "VIVID_DAYS", "VIVID_DAYS_MOST", "current", "cuts_of", "due", "family", "fixes_by_thread", "is_fix", "is_vivid", "says_a_cut_cause",
+           "tellings_of", "threads_of", "title_of", "vivid_days", "what_changed", "with_titles"]

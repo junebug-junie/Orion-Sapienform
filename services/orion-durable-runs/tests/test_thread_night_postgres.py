@@ -160,7 +160,9 @@ def test_a_save_that_breaks_leaves_nothing():
 
 
 def test_the_keepers_number_of_tries_is_the_same_here():
-    assert f"\nTRIES = {store.KEEP_TRIES}\n" in (ROOT / "services/orion-memory-consolidation/app/chat_threads.py").read_text(encoding="utf-8").replace("  #", "\n")
+    keeper = (ROOT / "services/orion-memory-consolidation/app/chat_threads.py").read_text(encoding="utf-8")
+    assert f"\nTRIES = {store.KEEP_TRIES}\n" in keeper.replace("  #", "\n")
+    assert f"\nLOOK_BACK = timedelta(hours={store.READ_BACK // timedelta(hours=1)})\n" in keeper      # and how far it looks back
 
 
 # --- the clock ---------------------------------------------------------------------------------
@@ -252,6 +254,17 @@ def test_every_day_that_did_not_run_has_a_row_and_an_old_day_waits_for_the_keepe
         assert by_hand.decision == "in_flight"
         await end_run(pool, sent[0].run_id, "completed")
         assert "1 of the day's turns" in (await clock(pool, NIGHT + timedelta(days=1), []).submit_for(DAY)).why
+    with_tables(body)
+
+
+def test_a_day_does_not_wait_for_a_message_the_keeper_will_never_read():
+    """The keeper looks back 72 hours. A message that failed once and is older stays as it is, so the day is told without it."""
+    async def body(pool):
+        await seed(pool, turns=TURNS[:1])
+        await rows(pool, "INSERT INTO chat_thread_keep (turn_id, outcome, attempts, asked_at, finished_at) VALUES ('b', 'failed', 1, now(), now()) RETURNING 1")
+        said = TURNS[1].said_at
+        assert "1 of the day's turns" in (await clock(pool, said + timedelta(hours=71), []).submit_for(DAY)).why
+        assert (await clock(pool, said + timedelta(hours=73), []).submit_for(DAY)).decision == "submitted"
     with_tables(body)
 
 

@@ -21,6 +21,7 @@ from orion.memory.threads.embed import HostEmbed
 from orion.memory.threads.fold import RETURNS, ThreadState, fold, move_id_for
 from orion.memory.threads.keeper import Ask, CallFailed, Embed, Kept, NotAsked, Reply, find_older, keep_turn, prompt_again, prompt_version, sha
 from orion.memory.threads.night import LOOK_PROMPT, MAX_TOLD, Told, corrections_of, second_look, tell
+from orion.memory.threads.retell import with_titles
 from orion.memory.threads.source import day_bounds, local_day
 from orion.schemas.chat_thread import ChatThreadV1, ThreadKeepV1, ThreadMoveV1, ThreadNightV1, ThreadTellingV1
 
@@ -57,7 +58,7 @@ class World:
         return len(self.moves) - before
 
     def states(self, now: datetime) -> dict[UUID, ThreadState]:
-        return fold(self.moves, now, self.threads)
+        return with_titles(fold(self.moves, now, self.threads), self.moves)
 
     def rows(self) -> dict[str, ThreadKeepV1]:
         return {k.turn_id: k for k in self.keeps}

@@ -220,7 +220,10 @@ def prompt_again(keep: ThreadKeepV1, turns: Mapping[str, Turn], moves: Iterable[
 
     turns = {**turns, **{i: as_read(turns[i], *halves) for i, halves in keep.shown.recent_halves.items()}}
     turn = replace(as_read(turns[keep.turn_id], keep.juniper_sha256, keep.orion_sha256), said_at=keep.shown.now or turns[keep.turn_id].said_at)
-    states = fold(list(moves), turn.said_at, threads, through_seq=keep.shown.seen_through_seq)
+    from orion.memory.threads.retell import with_titles      # here, because retell reads this module
+
+    moves = [m for m in moves if m.seq is not None and m.seq <= keep.shown.seen_through_seq]
+    states = with_titles(fold(moves, turn.said_at, threads), moves)
     return build_input(turn, turns, states, keep.shown).prompt
 
 

@@ -83,11 +83,6 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "run by Bash in the governor); the governor's Claude tools broker and Hub's /api/claude-tools/grants read "
         "it from the shared /mnt/orion-fcc mount",
     ),
-    "orion.schemas.chat_thread:ChatThreadV1": (
-        "orion-memory-consolidation",
-        "the keeper opens the threads (orion/memory/threads/store.py save_moves, INSERT INTO chat_thread); orion-durable-runs' night run "
-        "reads them back, and opens one itself when the keeper missed it (app/thread_night_store.py)",
-    ),
     "orion.body_atlas.names:OrganNameV1": (
         "orion-harness-governor",
         "Orion's turns write $ORION_DIG_HOME/self/organ_names.jsonl with `dig name` (orion/dig, run by Bash in "

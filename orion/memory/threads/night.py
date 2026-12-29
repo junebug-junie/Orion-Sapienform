@@ -12,7 +12,7 @@ from typing import Any, Callable, Iterable, Literal, Mapping, Optional, Sequence
 from uuid import UUID
 
 from orion.memory.threads.checks import (
-    Checked, CutPair, Person, Turn, Unreadable, cause_words, check_moves, check_telling, message_labels, move_labels, plain, read_answer)
+    Checked, CutPair, Person, Turn, Unreadable, check_moves, check_telling, cuts_for, message_labels, move_labels, plain, read_answer)
 from orion.memory.threads.fold import TELLING_REF, ThreadState, counting, move_id_for
 from orion.memory.threads.keeper import PROMPTS, Ask, CallFailed, ask_labels, ask_view, by_need, clip, find_older, prompt_version, render, when
 from orion.schemas.chat_thread import FIX_KINDS, TALK_KINDS, ChatThreadV1, CheckedMoveV1, DroppedV1, ThreadMoveV1, ThreadTellingV1
@@ -238,7 +238,7 @@ def corrections_of(thread: ThreadState, moves: Iterable[ThreadMoveV1]) -> list[s
         return m.thread_id in mine or len(ends) == 2 and all(e is not None and e.turn_id in turns for e in ends)
 
     said = {"cut": lambda m: f"{words(m.responds_to)} does not belong to this subject.",
-            "cut_cause": lambda m: f"{words(m.responds_to)} did not cause {words(m.other_move)}. They are separate.",
+            "cut_cause": lambda m: f"{words(m.responds_to)} did not cause {words(m.other_move)}. They are separate. Never name both in one sentence, and not in the title.",
             "stands": lambda m: "Orion looked again, and remembers it this way.", "split": lambda m: f"{words(m.responds_to)} is a subject of its own."}
     return [said[m.kind](m) + (f" Orion's reason: {m.because}" if m.because else "") for m in all_moves.values()
             if m.move_id in counts and m.kind in said and is_here(m)
@@ -255,6 +255,7 @@ def tell(thread: ThreadState, turns: Sequence[Turn], corrections: Sequence[str],
     mine = {m.turn_id for m in thread.moves if m.turn_id}
     turns = [t for t in turns if t.turn_id in mine]
     messages, moves = message_labels(turns), move_labels(thread)
+    here = cuts_for(cuts, (thread.thread_id, *thread.joined), mine)
     label_of_turn = {t.turn_id: k for k, t in messages.items()}
     quotes: dict[tuple[str, str], list[str]] = {}
     for m in moves.values():
@@ -267,7 +268,7 @@ def tell(thread: ThreadState, turns: Sequence[Turn], corrections: Sequence[str],
         turns=[{"label": k, "when": when(t.said_at), "juniper": excerpt(t.juniper, quotes.get((t.turn_id, "juniper"), ()), limit),
                 "orion": excerpt(t.orion, quotes.get((t.turn_id, "orion"), ()), limit)} for k, t in messages.items()],
         moves=[{"label": k, "message": label_of_turn[m.turn_id], "half": m.side, "kind": m.kind, "quote": clip(m.quote, 300)} for k, m in moves.items() if m.turn_id in label_of_turn],
-        corrections=list(corrections), earlier=[{"when": when(e.created_at), "gist": e.gist} for e in earlier if not (cuts and cause_words(e.gist))])      # an old gist may still say the cause that was cut
+        corrections=list(corrections), earlier=[{"when": when(e.created_at), "gist": e.gist} for e in earlier if not here.in_words(e.gist)])      # an old gist may still say the cause that was cut
     out = Told()
     try:
         reply = ask(prompt, dict(TELL_OPTIONS))

@@ -438,6 +438,15 @@ def test_an_older_telling_with_a_cut_cause_is_not_printed_beside_the_new_one(tab
     assert "The dog had a limp." in opened and "because of the chain" not in opened
 
 
+def test_a_cut_cause_stays_cut_when_one_of_its_parts_is_taken_out(tables):
+    tables.threads[0] = ChatThreadV1(thread_id=DOG, title="Limping because of the back left leg", opened_turn="m1", created_at=at(0))
+    tables.told = [telling(1, 6, "The dog limps because of the left leg."), telling(2, 9, "The dog had a limp.")]
+    tables.add([note(2, 9)])
+    go(tables, "fix", short(DOG), "cut-cause", short(LIMP), short(BACK_LEFT), *GO_BY)
+    go(tables, "fix", short(DOG), "cut", short(BACK_LEFT), "--to", "none", *GO_BY)
+    assert "because of" not in read(tables, "list") + read(tables, "open", short(DOG))
+
+
 # --- what this turn was shown ------------------------------------------------------------------
 
 def test_what_was_printed_is_kept_with_the_fix(tables, tmp_path):

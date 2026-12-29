@@ -11,10 +11,10 @@ from datetime import datetime
 from typing import Mapping, Optional, Sequence
 from uuid import UUID
 
-from orion.memory.threads.checks import cut_pairs
+from orion.memory.threads.checks import Cuts, cut_pairs
 from orion.memory.threads.fold import ThreadState, fold
 from orion.memory.threads.keeper import TZ
-from orion.memory.threads.retell import current, fixes_by_thread, is_vivid, title_of
+from orion.memory.threads.retell import current, cuts_of, fixes_by_thread, is_vivid, title_of
 from orion.schemas.chat_thread import TALK_KINDS, ChatThreadV1, ThreadMoveV1, ThreadTellingV1
 
 HEADER = "[Subjects you followed with Juniper before -- your own telling of each. That one comes to mind easily does not make it more true]"
@@ -30,6 +30,7 @@ class Known:
     title: str
     telling: Optional[ThreadTellingV1]      # None: put right since it was told, so the telling no longer holds
     words: str                              # what a search reads
+    cuts: Cuts = Cuts()
 
     @property
     def turn_ids(self) -> frozenset[str]:
@@ -44,8 +45,9 @@ class Known:
         return f"chat_thread:{self.state.thread_id}" + (f":v{self.telling.version}" if self.telling else "")
 
 
-def _left(state: ThreadState) -> list[ThreadMoveV1]:
-    return [m for m in state.moves if m.kind in TALK_KINDS and m.quote]
+def _left(state: ThreadState, cuts: Cuts) -> list[ThreadMoveV1]:
+    """Also somebody's exact words are left out when they say why, after a cause was cut here. The dig still prints them."""
+    return [m for m in state.moves if m.kind in TALK_KINDS and m.quote and not cuts.says_why(m.quote)]
 
 
 def known(threads: Sequence[ChatThreadV1], moves: Sequence[ThreadMoveV1], tellings: Mapping[UUID, Sequence[ThreadTellingV1]], now: datetime) -> list[Known]:
@@ -56,11 +58,12 @@ def known(threads: Sequence[ChatThreadV1], moves: Sequence[ThreadMoveV1], tellin
         got = current(state, tellings, moves, cuts=cuts, by_id=by_id, fixes=fixes)
         if state.standing == "not_kept" or not (got.telling or got.revised):
             continue
+        mine = cuts_of(state, cuts)
         if got.telling:
             words = " ".join([got.telling.title, got.telling.gist, *(s.text for s in got.telling.story)])
         else:
-            words = " ".join([title_of(state, cuts), *(str(m.quote) for m in _left(state))])
-        out.append(Known(state, got.telling.title if got.telling else title_of(state, cuts), got.telling, words))
+            words = " ".join([title_of(state, cuts), *(str(m.quote) for m in _left(state, mine))])
+        out.append(Known(state, got.telling.title if got.telling else title_of(state, cuts), got.telling, words, mine))
     return out
 
 
@@ -107,7 +110,7 @@ def card(one: Known, now: datetime, limit: int = MAX_CHARS) -> tuple[str, str]:
         if room >= LEAST_BODY:
             break
     if one.telling is None:
-        body, form = "What is left: " + "; ".join(f'{str(m.side).capitalize()}: "{_short(str(m.quote), 110)}"' for m in _left(s)[-3:]), "left"
+        body, form = "What is left: " + "; ".join(f'{str(m.side).capitalize()}: "{_short(str(m.quote), 110)}"' for m in _left(s, one.cuts)[-3:]), "left"
     else:
         story = " ".join(x.text + (" (your reading)" if x.basis == "orion_reading" else "") for x in one.telling.story)
         body, form = (story, "story") if is_vivid(s, now) and len(story) <= room else (one.telling.gist, "gist")

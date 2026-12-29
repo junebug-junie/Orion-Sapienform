@@ -21,7 +21,7 @@ from test_admitted_graph import CFG, World
 from thread_night_world import BREAD, DAY, DOG, END, MISSED, MORNING, MOVES, NIGHT, NOTHING, TURNS, Memory, Model, graph, initial
 from app.admission_runtime import WORK_NODES, AdmissionRuntime
 from app.admitted_graph import HoldLost
-from app.thread_night_graph import finish_detail, time_is_up
+from app.thread_night_graph import finish_detail, night_row, time_is_up
 from orion.memory.threads.checks import Turn
 from orion.memory.threads.tests.helpers import move, thread, tid
 from orion.schemas.chat_thread_night import THREAD_NIGHT_WORKFLOW
@@ -190,6 +190,16 @@ def test_a_night_that_loses_its_seat_saves_what_it_has_when_its_time_is_over():
 
     saved, state, left = asyncio.run(run())
     assert (saved["night"].told, saved["night"].waiting, state["status"], left) == (1, 1, "completed", ()) and [t.thread_id for t in saved["tellings"]] == [tid("bread")]
+    assert saved["night"].outcome == "partly_read" and "the_night_ran_out_of_time" in [d.reason for d in saved["night"].refused]
+
+
+def test_a_night_that_ended_before_it_told_anything_is_not_done():
+    """A day with no chat and two threads due: the row says that the night did not get through, and why."""
+    waiting = {**initial(), "turn_ids": [], "pieces": 0, "looks": [], "chosen": True, "queue": [{"thread_id": str(tid(n))} for n in ("bread", "dog")], "told": [], "status": "running",
+               "last_error": "RuntimeError: the gateway is gone"}
+    night = night_row(waiting, NIGHT)
+    assert (night.outcome, night.told, night.waiting, [d.reason for d in night.refused]) == ("failed", 0, 2, ["RuntimeError: the gateway is gone"])
+    assert night_row({**waiting, "queue": []}, NIGHT).outcome == "done"
 
 
 def test_a_night_that_stops_early_still_counts_what_waits():

@@ -8,6 +8,7 @@ from typing import Any, Optional, Sequence
 from uuid import UUID
 
 from app.thread_night_graph import NOT_TOLD, World
+from orion.memory.threads.block import READ_BACK
 from orion.memory.threads.checks import Person, Turn
 from orion.memory.threads.fold import fold
 from orion.memory.threads.retell import family, threads_of
@@ -95,11 +96,13 @@ async def began(pool: Any) -> Optional[datetime]:
         return (await _all(conn, BEGAN_SQL))[0]["at"]
 
 
-async def not_kept_yet(pool: Any, day: date, since: datetime) -> int:
-    """How many of the day's turns the keeper has not finished with. One that failed for the last time is finished here: the second look reads it anyway."""
+async def not_kept_yet(pool: Any, day: date, since: datetime, now: datetime) -> int:
+    """How many of the day's turns the keeper may still read. One that failed for the last time is finished here, and so is one that is older
+    than the keeper looks back: it will never be read, and a day must not wait for it for ever. The second look reads both anyway."""
     start, end = _bounds(day)
+    first = max(since, now - READ_BACK).astimezone(timezone.utc).replace(tzinfo=None)
     async with pool.connection() as conn:
-        rows = await _all(conn, DAY_IDS_SQL, (max(start, since.astimezone(timezone.utc).replace(tzinfo=None)), end))
+        rows = await _all(conn, DAY_IDS_SQL, (max(start, first), end))
         ids = {r["correlation_id"] for r in rows if (r["has_prompt"] or r["has_reply"]) and is_juniper_chat(r)}
         return len(ids - {r["turn_id"] for r in await _all(conn, KEPT_SQL, (sorted(ids),))})
 

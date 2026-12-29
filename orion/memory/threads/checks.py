@@ -322,7 +322,15 @@ class Part:
         return plain(self.quote) in plain(m.quote) or plain(m.quote) in plain(self.quote)
 
 
-CutPair = tuple[Part, Part]
+@dataclass(frozen=True)
+class CutPair:
+    one: Part
+    other: Part
+    thread_id: Optional[UUID]      # where Orion cut it
+
+    @property
+    def ends(self) -> tuple[Part, Part]:
+        return self.one, self.other
 
 
 def cut_pairs(moves: Iterable[ThreadMoveV1]) -> list[CutPair]:
@@ -333,7 +341,7 @@ def cut_pairs(moves: Iterable[ThreadMoveV1]) -> list[CutPair]:
     for m in counting(moves):
         ends = [by_id.get(i) for i in (m.responds_to, m.other_move)] if m.kind == "cut_cause" else []
         if len(ends) == 2 and all(e is not None and e.turn_id and e.side and e.quote for e in ends):
-            out.append(tuple(Part(str(e.turn_id), str(e.side), str(e.quote)) for e in ends))
+            out.append(CutPair(*(Part(str(e.turn_id), str(e.side), str(e.quote)) for e in ends), m.thread_id))
     return out
 
 
@@ -341,36 +349,69 @@ def says_both(text: str, pair: CutPair) -> bool:
     """Whether the words name something of each of the two parts that Orion took apart."""
     from orion.memory.threads.keeper import _words      # here, because the keeper reads this module
 
-    here, a, b = _words(text), _words(pair[0].quote), _words(pair[1].quote)
+    text = _SAYS.sub(" ", text)      # "Juniper said" is how every story is told. It names no part, also when a part has the word "said" in it
+    here, a, b = _words(text), _words(pair.one.quote), _words(pair.other.quote)
     return bool(here & (a - b)) and bool(here & (b - a))
 
 
 def _says_a_part(text: str, pair: CutPair) -> bool:
     from orion.memory.threads.keeper import _words
 
-    return bool(_words(text) & (_words(pair[0].quote) | _words(pair[1].quote)))
+    return bool(_words(text) & (_words(pair.one.quote) | _words(pair.other.quote)))
 
 
-def cut_cause_in(story: Sequence[StorySentenceV1], prose: Sequence[str], cuts: Iterable[CutPair], by_id: Mapping[UUID, ThreadMoveV1], turn_ids: Iterable[str]
-                 ) -> Optional[str]:
-    """Why this telling still says a cause that Orion cut, or nothing. ``prose`` is the title and the gist: they name no message, so
-    in a thread with a cut cause they may say no cause at all."""
-    here = set(turn_ids)
-    cuts = [c for c in cuts if {p.turn_id for p in c} <= here]
+def sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+", text) if s]
+
+
+@dataclass(frozen=True)
+class Cuts:
+    """The cut causes that one thread has to mind. ``here``: it was cut in this thread, or both messages are in it. That stays so when
+    one of the two parts is taken out of the thread later. ``near``: only one of the messages is in it."""
+
+    here: tuple[CutPair, ...] = ()
+    near: tuple[CutPair, ...] = ()
+
+    def says_why(self, text: str) -> bool:
+        """The text says a cause, and it may be one that was cut. No text can be checked for which cause it means, so here none may."""
+        return bool(cause_words(text)) and bool(self.here or any(says_both(text, c) for c in self.near))
+
+    def in_words(self, text: str) -> bool:
+        """The same for a title or a gist, sentence by sentence. A cause needs no "because" ("the late bread came from the hot oven"), and
+        no list holds every way to say one. So two parts that Orion took apart may not share a sentence either."""
+        return any(self.says_why(s) or any(says_both(s, c) for c in self.here) for s in sentences(text))
+
+
+def cuts_for(cuts: Iterable[CutPair], thread_ids: Iterable[UUID], turn_ids: Iterable[Optional[str]]) -> Cuts:
+    ids, turns = set(thread_ids), set(turn_ids)
+    here, near = [], []
+    for c in cuts:
+        found = [p.turn_id in turns for p in c.ends]
+        if c.thread_id in ids or all(found):
+            here.append(c)
+        elif any(found):
+            near.append(c)
+    return Cuts(tuple(here), tuple(near))
+
+
+def cut_cause_in(story: Sequence[StorySentenceV1], title: str, gist: str, cuts: Cuts, by_id: Mapping[UUID, ThreadMoveV1]) -> Optional[str]:
+    """Why this telling still says a cause that Orion cut, or nothing."""
     for sentence in story:
         ends = [by_id.get(i) for i in (sentence.cause.from_move, sentence.cause.to_move)] if sentence.cause else []
         cited = {(r.id, r.side) for r in sentence.messages}
-        for a, b in cuts:
-            if ends and (a.is_in(ends[0]) and b.is_in(ends[1]) or b.is_in(ends[0]) and a.is_in(ends[1])):
+        why = bool(cause_words(sentence.text))
+        for c in cuts.here:
+            a, b = c.ends
+            if ends and (a.is_in(ends[0]) and b.is_in(ends[1]) or b.is_in(ends[0]) and a.is_in(ends[1])) or says_both(sentence.text, c):
                 return "a_cut_cause_came_back"
-            if not cause_words(sentence.text):
-                continue
-            # Another pair can be named for the same words, or only one of the two messages. So the words are read too.
+            # Another pair can be named for the same words, or only one of the two messages.
             rests_on = {(p.turn_id, p.side) for p in (a, b)} & cited
             another = all(e is not None for e in ends) and bool(ends) and sentence.cause.quote is not None
-            if says_both(sentence.text, (a, b)) or not another and (len(rests_on) == len({(p.turn_id, p.side) for p in (a, b)}) or rests_on and _says_a_part(sentence.text, (a, b))):
+            if why and not another and (len(rests_on) == len({(p.turn_id, p.side) for p in (a, b)}) or rests_on and _says_a_part(sentence.text, c)):
                 return "a_cut_cause_came_back"
-    return "a_cause_in_the_gist_after_a_cut" if cuts and any(cause_words(t) for t in prose) else None
+        if why and any(says_both(sentence.text, c) for c in cuts.near):
+            return "a_cut_cause_came_back"
+    return "a_cause_in_the_gist_after_a_cut" if cuts.in_words(gist) else "a_cause_in_the_title_after_a_cut" if cuts.in_words(title) else None
 
 
 def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: Iterable[frozenset[UUID]] = (), people: Iterable[Person] = (),
@@ -389,11 +430,12 @@ def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: It
     if not gist:
         out.refused = "no_gist"
         return out
-    parts = [s for s in re.split(r"(?<=[.!?])\s+", gist) if s]
+    parts = sentences(gist)
     if len(parts) > MAX_GIST_SENTENCES:
         out.drop("gist_too_long", gist)
         gist = " ".join(parts[:MAX_GIST_SENTENCES])
-    if text_problem(out.title, each_said, all_said, people):      # the keeper's title is still good
+    here = cuts_for(cut_words, (thread.thread_id, *thread.joined), (t.turn_id for t in turns))
+    if text_problem(out.title, each_said, all_said, people) or here.in_words(out.title):      # the keeper's title is still good
         out.drop("title_not_kept", out.title)
         out.title = thread.title[:TITLE_CHARS]
     if why := text_problem(gist, each_said, all_said, people) or text_problem(out.title, each_said, all_said, people):
@@ -421,7 +463,7 @@ def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: It
     elif any(w not in plain(all_said) for w in cause_words(gist)) and not any(s.cause and s.cause.quote for s in out.kept):
         out.refused = "gist_says_a_cause_nobody_said"      # a gist has no place to say that it is Orion's own reading
         out.drop(out.refused, gist)
-    elif why := cut_cause_in(out.kept, (out.title, out.gist), cut_words, {m.move_id: m for m in thread.moves}, [t.turn_id for t in turns]):
+    elif why := cut_cause_in(out.kept, out.title, out.gist, here, {m.move_id: m for m in thread.moves}):
         out.refused = why
         out.drop(why, raw)
     if out.refused:

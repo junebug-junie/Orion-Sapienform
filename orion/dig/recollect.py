@@ -26,9 +26,9 @@ from uuid import UUID, uuid4
 from orion.dig.look import turn_id
 from orion.dig.wants import CORR_RE, TURN_ENV, clip_words, stamp
 from orion.memory.threads import fixes
-from orion.memory.threads.checks import CutPair, cause_words, cut_cause_in, cut_pairs, says_both
+from orion.memory.threads.checks import CutPair, Cuts, cut_pairs
 from orion.memory.threads.fold import TELLING_REF, ThreadState, counting, fold, latest_doubt, move_id_for
-from orion.memory.threads.retell import current, family, tellings_of, title_of, what_changed
+from orion.memory.threads.retell import current, family, says_a_cut_cause, tellings_of, title_of, what_changed
 from orion.memory.threads.source import is_juniper_chat, turn_from_row
 from orion.memory.threads.store import SELECT_MOVES_SQL, SELECT_TELLINGS_SQL, SELECT_THREADS_SQL, from_row
 from orion.schemas.chat_thread import TALK_KINDS, ChatThreadV1, ThreadFixV1, ThreadMoveV1, ThreadTellingV1
@@ -148,7 +148,7 @@ class Records:
         if state := self.state(thread_id):
             return title_of(state, self.cuts)
         title = self.threads[thread_id].title if thread_id in self.threads else ""
-        return "(nothing left in it)" if any(says_both(title, c) for c in self.cuts) or self.cuts and cause_words(title) else title
+        return "(nothing left in it)" if Cuts(tuple(self.cuts)).in_words(title) else title
 
     def name(self, thread_id: UUID) -> str:
         return f"[{self.short(thread_id)}] {clip_words(self.title(thread_id), 80)}"
@@ -341,8 +341,7 @@ def _telling_lines(r: Records, s: ThreadState, told: Tellings) -> list[str]:
     changed = what_changed(s)
     if changed.not_written:
         before = told.all[-2] if len(told.all) > 1 else None
-        turns = {m.turn_id for m in s.moves if m.turn_id}
-        if before and not cut_cause_in(before.story, (before.title, before.gist), r.cuts, r.by_id, turns):
+        if before and not says_a_cut_cause(before, s, r.cuts, r.by_id):
             lines.append(f"before that you told it ({stamp(before.created_at)}): {before.gist}")
         lines.append(f'what changed: not written yet. It is yours to say: recollect fix {r.short(s.thread_id)} changed --because "<what is different>"')
     elif changed.text:

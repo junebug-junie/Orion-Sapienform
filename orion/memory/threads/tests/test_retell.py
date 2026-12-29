@@ -13,7 +13,7 @@ from orion.memory.threads.checks import Turn, check_telling, cut_pairs, message_
 from orion.memory.threads.fold import fold
 from orion.memory.threads.keeper import Reply
 from orion.memory.threads.night import corrections_of, look_shown, tell
-from orion.memory.threads.retell import current, due, is_vivid, tellings_of, title_of, vivid_days, what_changed
+from orion.memory.threads.retell import current, due, is_vivid, tellings_of, title_of, vivid_days, what_changed, with_titles
 from orion.memory.threads.shown import card, known
 from orion.memory.threads.tests.helpers import at, fix, move, thread, tid
 from orion.schemas.chat_thread import CauseV1, MessageRefV1, StorySentenceV1, ThreadTellingV1
@@ -30,12 +30,12 @@ FIRST, SECOND = said("a", HEAT, at(0), kind="opens"), said("b", LATE, at(1))
 CUT = fix("cut_cause", "bread", at(2), "b", responds_to=FIRST.move_id, other_move=SECOND.move_id)
 
 
-def told(version=1, when=at(1.5), name="bread", gist="The oven and the market.", story=None):
+def told(version=1, when=at(1.5), name="bread", gist="The oven.", story=None):
     story = story or [StorySentenceV1(id="s1", text="Juniper said the oven ran hot.", messages=[MessageRefV1(id="a", side="juniper")], basis="said")]
     return ThreadTellingV1(thread_id=tid(name), version=version, title="Bread", gist=gist, story=story, why_now="first" if version == 1 else "came_back", created_at=when)
 
 
-def answer(text="Juniper said the oven ran hot.", messages=("m1.juniper",), cause=None, gist="They spoke about the oven and the market.", title="Bread"):
+def answer(text="Juniper said the oven ran hot.", messages=("m1.juniper",), cause=None, gist="They spoke about the oven.", title="Bread"):
     return {"title": title, "gist": gist, "story": [{"text": text, "messages": list(messages), "cause": cause}]}
 
 
@@ -96,7 +96,7 @@ def test_a_telling_that_does_not_hold_is_told_again_also_when_the_cut_is_elsewhe
     tellings = {tid("bread"): [told(when=at(3), story=causal)], tid("shop"): [told(when=at(3), name="shop")]}
     assert names(moves, tellings) == [(tid("bread"), "corrected")]
     state = fold(moves, at(4), [thread("bread"), thread("shop")])[tid("bread")]
-    assert "They are separate." in corrections_of(state, moves)[0]
+    assert "They are separate. Never name both in one sentence" in corrections_of(state, moves)[0]
     back = fix("cut", "bread", at(4), "b", n=2, responds_to=CUT.move_id)
     assert names([FIRST, SECOND, CUT, back], {tid("bread"): [told(when=at(1.5))]}) == [(tid("bread"), "corrected")]
 
@@ -108,6 +108,83 @@ def test_the_second_look_shows_forty_threads_and_every_one_the_day_touched():
     assert len(shown) == 40 and {tid("bread"), tid("late")} <= {s.thread_id for s in shown}
     many = fold([move("opens", f"d{n}", at(0), "a", HEAT, seq=n) for n in range(50)], at(3))
     assert len(look_shown(TURNS, many)) == 50
+
+
+BAD = "Late bread because of the hot oven"
+CUT_BY_ANOTHER = fix("cut_cause", "bread", at(2), "c", responds_to=FIRST.move_id, other_move=SECOND.move_id)       # it goes by a third message
+OUT = fix("cut", "bread", at(2.5), "c", n=3, responds_to=SECOND.move_id, right_place="none")
+
+
+@pytest.mark.parametrize("away", [[OUT], [fix("split", "bread", at(2.5), "c", n=3, responds_to=SECOND.move_id, right_place="new", other_thread=tid("late"))]])
+def test_a_cut_cause_stays_cut_when_one_of_its_parts_leaves_the_thread(away):
+    moves, names_of = [FIRST, SECOND, CUT_BY_ANOTHER, *away], [thread("bread", BAD), thread("late", "The late bread")]
+    state = fold(moves, at(3), names_of)[tid("bread")]
+    assert SECOND.turn_id not in {m.turn_id for m in state.moves} and title_of(state, cut_pairs(moves)) == "the oven ran hot on Monday"
+    asked = []
+    got = tell(state, TURNS, [], [told(gist="The late loaf was caused by heat.")], lambda p, o: asked.append(p) or Reply(json.dumps(answer(title=BAD)), "m"),
+               cuts=cut_pairs(moves), now=lambda: at(3))
+    assert BAD not in asked[0] and "caused by heat" not in asked[0] and got.telling.title == "the oven ran hot on Monday"
+    old = told(2, at(4)).model_copy(update={"title": BAD})
+    for tellings in ([told()], [told(), old]):
+        [one] = [k for k in known(names_of, moves, {tid("bread"): tellings}, at(5)) if k.state.thread_id == tid("bread")]
+        assert BAD not in card(one, at(5))[0] and "because" not in one.words
+
+
+@pytest.mark.parametrize("words", ["The late bread came from the hot oven.", "The hot oven delayed the bread to the market.", "The hot oven meant late bread at the market."])
+def test_a_cut_cause_is_refused_also_when_it_is_said_without_a_word_for_it(words):
+    refs = ["m1.juniper", "m2.juniper"]
+    assert check(answer(words, refs), [FIRST, SECOND]).refused is None
+    assert check(answer(words, refs), [FIRST, SECOND, CUT]).refused == "a_cut_cause_came_back"
+    assert check(answer(gist=words), [FIRST, SECOND, CUT]).refused == "a_cause_in_the_gist_after_a_cut"
+    assert check(answer(title="Late market bread from hot oven"), [FIRST, SECOND, CUT]).title == "bread"
+    apart = check(answer(gist="The oven ran hot. The bread was late."), [FIRST, SECOND, CUT])
+    assert apart.refused is None and apart.gist == "The oven ran hot. The bread was late."
+
+
+def test_the_way_a_story_is_told_is_not_one_of_the_parts():
+    first, second = said("a", "the oven ran hot, said the baker", at(0), kind="opens"), SECOND
+    cut = fix("cut_cause", "bread", at(2), "b", responds_to=first.move_id, other_move=second.move_id)
+    turns = [Turn("a", first.quote, "Noted.", at(0)), TURNS[1]]
+    assert check(answer("Juniper said that the bread was late.", ["m2.juniper"]), [first, second, cut], turns).refused is None
+    assert check(answer("Juniper said the late bread came from the hot oven.", ["m1.juniper", "m2.juniper"]), [first, second, cut], turns).refused
+
+
+def test_a_title_that_only_looks_like_a_cause_does_not_lose_the_telling():
+    got = check(answer(title="Broken oven"), [FIRST, SECOND, CUT])
+    assert got.refused is None and got.title == "bread" and [d.reason for d in got.dropped] == ["title_not_kept"]
+
+
+def test_a_cause_that_was_cut_in_another_thread_is_not_said_where_only_one_part_is():
+    other = [said("a", HEAT, at(0), "shop", kind="opens"), said("b", LATE, at(1), "shop")]
+    cut = fix("cut_cause", "shop", at(2), "c", responds_to=other[0].move_id, other_move=other[1].move_id)
+    bad = fold([FIRST, *other, cut], at(3), [thread("bread", BAD), thread("shop")])[tid("bread")]
+    fine = fold([FIRST, *other, cut], at(3), [thread("bread", "A broken oven"), thread("shop")])[tid("bread")]
+    cuts = cut_pairs([FIRST, *other, cut])
+    assert title_of(bad, cuts) != BAD and title_of(fine, cuts) == "A broken oven"
+
+
+def test_somebodys_own_words_that_say_why_are_not_what_is_left_after_a_cut():
+    why = said("a", "the bread was late because the oven ran hot", at(0), kind="opens")
+    cut = fix("cut_cause", "bread", at(2), "b", responds_to=why.move_id, other_move=SECOND.move_id)
+    [one] = known([thread("bread")], [why, SECOND, cut], {tid("bread"): [told()]}, at(3))
+    text, form = card(one, at(3))
+    assert form == "left" and "because" not in text and "because" not in one.words and LATE in text
+
+
+def test_the_models_that_sort_do_not_read_the_cut_cause_in_a_title():
+    states = fold([FIRST, SECOND, CUT], at(3), [thread("bread", BAD)])
+    assert with_titles(states, [FIRST, SECOND])[tid("bread")].title == BAD
+    assert with_titles(states, [FIRST, SECOND, CUT])[tid("bread")].title == "the oven ran hot on Monday"
+
+
+@pytest.mark.parametrize("kind, turn", [("changed", None), ("stands", "b"), ("again", None)])
+def test_taking_back_what_changed_no_words_leaves_the_telling(kind, turn):
+    note = move("asks", "bread", at(3), None, None, None, made_by="night", owed_by="orion", source_ref="telling:2")
+    did = fix(kind, "bread", at(4), turn, n=5, **({"responds_to": note.move_id, "source_ref": "telling:2"} if kind == "changed" else {}))
+    back = fix("cut", "bread", at(5), "b", n=8, responds_to=did.move_id)
+    moves, tellings = [FIRST, SECOND, note, did, back], {tid("bread"): [told(), told(2, at(3))]}
+    state = fold(moves, at(6), [thread("bread")])[tid("bread")]
+    assert current(state, tellings, moves).telling.version == 2 and names(moves, tellings) == []
 
 
 def test_after_a_cut_the_gist_says_no_cause():

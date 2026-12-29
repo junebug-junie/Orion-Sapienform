@@ -30,7 +30,7 @@ from orion.memory.threads.checks import Person, Turn, Unreadable, cut_pairs
 from orion.memory.threads.fold import fold
 from orion.memory.threads.keeper import Reply, prompt_version
 from orion.memory.threads.night import LOOK_PROMPT, MAX_TOLD, Looked, corrections_of, look_at, pieces, tell
-from orion.memory.threads.retell import due, tellings_of
+from orion.memory.threads.retell import due, tellings_of, with_titles
 from orion.memory.threads.source import day_bounds
 from orion.schemas.chat_thread import ChatThreadV1, CheckedMoveV1, DroppedV1, ThreadMoveV1, ThreadNightV1, ThreadTellingV1
 from orion.schemas.chat_thread_night import ThreadNightBriefV1
@@ -158,10 +158,12 @@ def night_row(state: dict[str, Any], now: datetime) -> ThreadNightV1:
     if state.get("status") == "failed" or state.get("late"):
         refused.append(DroppedV1(reason=str(state.get("last_error") or "not_started_in_time")[:300]))
     asked = bool(looks or told)
-    left = max(0, len(state.get("queue") or []) - len(told))
+    left = max(0, len(state.get("queue") or []) - len(told))        # asked for, and the night ended before it came to them
+    if left and state.get("status") != "failed" and not state.get("late"):
+        refused.append(DroppedV1(reason=str(state.get("last_error") or "the_night_ran_out_of_time")[:300]))
     outcome = ("not_run" if state.get("late") or state.get("status") == "failed" and not asked
-               else "failed" if state.get("turn_ids") and not read and state.get("pieces")      # too long to read is not a call that failed
-               else "partly_read" if skipped or unseen or not_read or state.get("status") == "failed" or not state.get("chosen") else "done")
+               else "failed" if state.get("turn_ids") and not read and state.get("pieces") or left and not read and not good      # too long to read is not a call that failed
+               else "partly_read" if skipped or unseen or not_read or left or state.get("status") == "failed" or not state.get("chosen") else "done")
     _, moves = added(state)
     return ThreadNightV1(
         day=ThreadNightBriefV1.model_validate(state["brief"]).day, outcome=outcome, turns_read=read, turns_skipped=skipped + unseen,
@@ -236,7 +238,7 @@ def build_thread_night_graph(deps: ThreadNightDeps, admission: AdmissionDeps, ch
 
     async def look_op(state: dict) -> dict:
         world, part, at = await deps.world(state["seen_through_seq"]), await day_piece(state), datetime.fromisoformat(state["at"])
-        states = fold(world.moves, at, world.threads)
+        states = with_titles(fold(world.moves, at, world.threads), world.moves)
         if not part:
             return {"looks": [*state["looks"], _look_state(Looked(refused=[DroppedV1(reason="piece_not_read:messages_gone")]))]}
 

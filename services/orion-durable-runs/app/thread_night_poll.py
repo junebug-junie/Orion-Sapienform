@@ -146,7 +146,7 @@ class ThreadNightTicker:
             return [dict(r) for r in await (await conn.execute(RUNS_SQL, (prefix + "%",))).fetchall()]
 
     async def _not_ready(self, day: date, now: datetime, began: datetime, *, dream: bool = True) -> Optional[str]:
-        behind = await store.not_kept_yet(self.pool, day, began)
+        behind = await store.not_kept_yet(self.pool, day, began, now)
         if behind:
             return f"the keeper had not read {behind} of the day's turns"
         if not dream or not getattr(self.settings, "dream_day_enabled", True):
@@ -209,7 +209,7 @@ class ThreadNightTicker:
                 result.decision = "in_flight"
                 return result
             began = await store.began(self.pool)
-            if began is None or (behind := await store.not_kept_yet(self.pool, day, began)):
+            if began is None or (behind := await store.not_kept_yet(self.pool, day, began, now)):
                 result.decision, result.why = ("not_begun", None) if began is None else ("waiting", f"the keeper had not read {behind} of the day's turns")
                 return result
             await self._submit(day, [r for r in runs if r["run_id"].startswith(base_run_id(day))], now, result, start_by=None, deadline=now + FORCED_DEADLINE)

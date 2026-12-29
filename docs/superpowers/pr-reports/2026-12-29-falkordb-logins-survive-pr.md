@@ -112,7 +112,7 @@ login file deleted, restart                 starts, with FalkorDB's default
 
 ## Restart required
 
-A merge and `git pull` do it all. The pull restarts FalkorDB once. Loading the graphs took about 36 s on 2026-12-25, and every graph is unavailable during that time.
+A merge and `git pull` do it all. The pull restarts FalkorDB once, and rebuilds orion-hub because Hub's login rule changed: a chat reply under way is cut off. Loading the graphs took about 36 s on 2026-12-25, and every graph is unavailable during that time.
 
 ## Risks / concerns
 

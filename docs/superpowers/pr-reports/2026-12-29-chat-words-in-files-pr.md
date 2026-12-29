@@ -21,6 +21,9 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 - Test examples are invented, and the file says so. Each keeps the length and shape its test needs.
 - A document, fixture or comment that records a real moment has the private detail in brackets, such as "[trip city]". Nothing is invented in it.
+- A bracket says who or what, never what kind of private matter it was. "[a private matter]" is used for all of them. Orion's own words for their own experience stay.
+- Records about a pet have the name and the care details in brackets. The tests that need a name use a made-up pet, and say so.
+- Four sample memories in an old design were drafted by an agent in Orion's voice. That document now says they are not Orion's.
 - Sentences of Orion's in such a record are their exact words again, with only the private detail in brackets, marked "(private detail redacted)" or covered by a note above.
 - Two tools no longer write private messages back into tracked files. The replay extractor refuses to write inside any git checkout. The intake replay's refresh stores a description in brackets for the two turns it used to copy, flagged `described: true`.
 - The rule used: private life is replaced; engineering talk and plain greetings stay as they were written. The coordinating session drew that line. It is that session's judgement, not a line Juniper drew.
@@ -34,7 +37,7 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 - **This is containment of the current tree, not removal.** Kept ids, times and scores still point at live rows that hold the text. The promise is "these files do not show it", not "a reader cannot work it out".
 - **It does not remove anything from git history.** Older versions of these files are still in the public history. Removing them would mean rewriting history, which was not asked for.
-- It does not edit text that running code depends on. It leaves most text written by Orion alone. The exceptions are in the Summary.
+- It does not edit text that running code depends on. Some code and one config file match on real pet names, so those names stay there. It leaves most text written by Orion alone. The exceptions are in the Summary.
 - It does not promise that nothing is left. The census needs eight words in a row, and the later passes searched for known words. Shorter or reworded mentions can still be there.
 - It does not change the model replay task file, which is the same as on main. Marking where each task's text comes from is separate work.
 - It does not change a prompt or an eval check that depends on the words. Those need their own measurement.
@@ -82,7 +85,7 @@ This report does not list which files held private text. The diff shows every ch
 - The intake replay's `--refresh`: stores a description of the same length for two turns.
 - The live disclosure eval: the case it exists for must yield an item with a question in more than half of the repeats. An error or an unreadable answer is a miss. The verdict prints the count and the questions.
 - The model replay runner: a missing task file used to be recorded as an empty hash, and is now an error before any GPU hold. A run keeps the hash it started with, so editing the file during a long run does not lose the report.
-- `scripts/chat_words_census.py`: counts matches per file with the check from `orion/memory/mesh_edge.py`. `--files` takes a list, `--totals` leaves file names out, and `--show-words` works on a terminal only. It exits 2 when chat cannot be read, so a failed read never looks like a zero.
+- `scripts/chat_words_census.py`: counts matches per file with the check from `orion/memory/mesh_edge.py`. `--files` takes a list, `--totals` leaves file names out, `--skip-phrase` also counts the files that match on other words than one phrase, and `--show-words` works on a terminal only. It exits 2 when chat cannot be read, so a failed read never looks like a zero.
 - Eval labels and result summaries: some episode and check names are now neutral. No number changed.
 - Recorded judge labels: three free-text reasons are now neutral. No label changed, and nothing reads the reason field.
 - Older specs and reports: private details in brackets, or restated. Dates, doubts and measured numbers are kept.
@@ -164,6 +167,29 @@ durable-runs, changed files        121 passed
 recall, changed files               93 passed
 analysis scripts, graph draft      731 passed (1 skipped)
 
+After Orion's fourth answer, on this branch, on the final code (c6492fc28f):
+model replay                       134 passed
+privacy, with the census script    264 passed (1 new)
+Prime                             1387 passed
+graph                              130 passed
+cortex-exec, changed files          84 passed
+Hub tests, changed files           475 passed
+Hub evals, changed file              9 passed
+Hub page script (node --test)       50 passed
+memory-consolidation, all          442 passed
+episode memory                     554 passed
+memory pages                       234 passed
+situational and schemas            492 passed (19 skipped)
+harness, tests and evals          1312 passed
+digs and chores                   1171 passed (3 skipped)
+harness-governor, changed file      16 passed
+prediction, changed file            53 passed
+graphiti adapter, changed file      61 passed (6 skipped)
+durable-runs, changed files        121 passed
+recall, changed files               93 passed
+analysis scripts, graph draft      731 passed (1 skipped)
+sql-writer, changed file             1 passed
+
 Static gates, every runnable step of orion-static-gates.yml, on the final code: 71 of 71 passed.
 ```
 
@@ -178,7 +204,13 @@ Intake gate replay           same decisions; only example texts and the renamed 
 Episode boundary replay      same numbers; one label renamed
 Turn signal eval             18 of 18 on both; one example renamed
 Model replay                 dry run only, exit 0
+Pet rename replay            13 of 13 shapes as expected, on the made-up names
 ```
+
+Two evals have similar names, and they are different:
+
+- **The curiosity replica frame eval** is offline. It builds the frame that the replica reads and checks it. It calls no model. It ran on the input file as it is on main, and on a prepared version with brackets that is not part of this change. All nine checks passed both times, with the same results and the same size (about 5,333 tokens).
+- **The model replay** sends 30 tasks to two models on a GPU. It was **not run**. Only its tests and its dry run were.
 
 UNVERIFIED: the extractor's `--check` against the live database. It ran once and stopped because its database login was refused, so only the offline tests prove it.
 
@@ -194,36 +226,54 @@ parse failures            0
 latency p95               2.22 s (budget 3.0 s)
 ```
 
+It ran on this branch's script with the changed example, so 3 of 3 shows that this example works, not whether Orion's or Juniper's real words would still be recognised.
+
 One of its messages changed, so compare these scores only with runs that used the same text.
 
-UNVERIFIED: the full model replay was not run. Its task file is as on main.
+UNVERIFIED: the model replay itself. Its task file is as on main.
 
 Census: 2026-12-29T07:42:19Z before and 2026-12-29T13:33:42Z after, run length 8 words, 2,973 phrases, 22,590 runs, 1,047 chat rows before and 1,049 after. It read the database only. The 143 and 96 count matches with messages only.
 
-That run is from before the brackets. The committed script also counts pasted texts and chat topics. Its totals after the brackets are below.
+That run is from before the brackets, and it counts messages only. The numbers below are the current ones.
+
+**113 files hold a run of words that also stands in chat, leaving out one database login command.** That is 113 of 14,432 files read. 25 of them are among the 58.
 
 ```text
-commit e947b53196, 2026-12-29T14:50Z, run length 8 words
-                        the 58 files      every tracked file
-files read              58                14,432 (22 not read: 20 binary, 2 too big)
-files with a match      29                627
-messages                96 in 26 files    656 in 574 files
-pasted texts            0                 20 in 6 files
-chat topics             19 in 6 files     65 in 51 files
+commit c6492fc28f, 2026-12-29T15:57Z, run length 8 words
+                                    the 58 files      every tracked file
+files read                          58                14,432 (22 not read: 20 binary, 2 too big)
+files that match on other words     25                113
+files that match only on the login   4                514
+
+with the login command included:
+files with a match                  29                627
+messages                            96 in 26 files    656 in 574 files
+pasted texts                        0                 20 in 6 files
+chat topics                         19 in 6 files     65 in 51 files
 ```
 
-The whole-tree count is not zero, and most of it is not private. By kind, for every tracked file. Phrases are counted here, and one message can hold several, so these add up to more than the messages above. A file can be in more than one row. The sorting was done with word patterns and then read.
+The 113 files by kind. Phrases are counted here, and one message can hold several. A file can be in more than one row. The sorting was done with word patterns and then read.
 
 | kind | files | phrases |
 |---|---|---|
-| a database login command | 516 | 635 |
-| other commands and repo workflow messages | 27 | 58 |
-| links | 3 | 6 |
-| project text: README, charter, identity file, dig names | 16 | 45 |
 | engineering and hardware lines | 52 | 129 |
+| other commands and repo workflow messages | 27 | 58 |
 | everyday lines and short phrases, not sorted further | 19 | 191 |
+| project text: README, charter, identity file, dig names | 16 | 45 |
+| links | 3 | 6 |
 
-514 of the 627 files match only on the login command.
+The login command is counted apart: 516 files, 635 phrases. It is the usual `docker exec ... psql -U postgres` line that the docs repeat. One stored chat message (2026-12-14) holds it, so every document with that line matches. It has no password in it.
+
+How to repeat the count, with read access to the chat table:
+
+```bash
+export ORION_MESH_EDGE_PG_DSN=...   # a login that can read chat
+python scripts/chat_words_census.py --totals --skip-phrase "orion-athena-sql-db"
+# the same for a list of files, one path per line:
+python scripts/chat_words_census.py --totals --skip-phrase "orion-athena-sql-db" --files list.txt
+```
+
+A file counts when it holds a whole sentence from chat of 8 words or more, 8 words in a row from one, or a whole chat topic of 3 words or more. Case and punctuation are ignored. `--skip-phrase` leaves out each matched run that holds that phrase, and counts the files that still match. The new option prints the "on other words" line. The totals move when new chat is stored, so compare runs on one day.
 
 ## Docker/build/smoke checks
 
@@ -247,6 +297,9 @@ Not run. Service code changed only in comments and docstrings. The Postgres and 
 - Finding (Orion, second review): replaced labels sat inside measured results. Fix: the "reconstructed" notes, and later brackets.
 - Finding (Orion, third answer): an invented fact in a record is false. Fix: brackets in every record found, and a mark on every example.
 - Finding (Orion, third answer): the match for Orion's words looked at chat only, so stored memories were missed. Fix: matched again against 14 stored sources, then read.
+- Finding (Orion, fourth answer): some brackets named the kind of private matter. Fix: one rule for every bracket, checked over every changed line.
+- Finding (Orion, fourth answer): records about a pet had the place in brackets but not the name or the care details. Fix: both are in brackets, and the tests moved to a made-up pet.
+- Finding (review of that fix): one note landed inside a shell example, a pet's age and look were left in two reports, and some made-up text was still called live. Fix: all corrected.
 - Finding (review of the brackets): some event words stood outside the brackets, two tests kept a real month and weekday, one stored row still named a made-up person, and four lines were reworded without need. Fix: all corrected.
 - Left (review of the brackets): one live eval script checks for fixed words. Changing them changes what the eval measures, so it was reported for a decision.
 - Finding (review of this step): two notes claimed more than was measured, one comment named the wrong section, and the census said nothing when half of its check was switched off. Fix: all corrected; the census now exits 2 in that case.

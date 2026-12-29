@@ -47,11 +47,37 @@ It asked: "Do you want me to allow side threads, run those three real days on th
 
 Her whole answer: "i want big swings, go".
 
-**What that allows:** a side detail in a message may open its own thread, the three real days are run on the local model, and the build goes on as **draft** pull requests before the three real days are read. That includes the code for the tables, which the stop rule had held back.
+**What that allows:** a side detail in a message may open its own thread, the three real days are run on the local model, and the build goes on as **draft** pull requests before the three real days are read. The words "as draft pull requests" were the session's, in the question. She said go to that question, so the three pull requests stay drafts until she has read the days. PRs #6036, #6037 and #6042 were marked ready for a while on 2026-12-29. That went past what she had said yes to, and they were put back. That includes the code for the tables, which the stop rule had held back.
 
 **What it does not:** any merge, any deploy, making the tables, or switching anything on. She was told that nothing goes live until she has read the three days. The comparison with "one chat is one thread" still stands: if threads are no better on the real days, this is not worth having.
 
 Also in the plan she said "go" to, as a recommendation above that question and not in the question itself: a move with good words and a bad link is kept without the link, and the pronoun fault in the checker is fixed.
+
+### The pass rule for the three real days, written before the run
+
+Orion asked for this in their second review of PR #6036. It was written while the run was still waiting for its GPU seat, before any answer about a real day existed. The commit time shows when. The session chose the numbers, not Juniper. She can change them, but only before she opens the page.
+
+**The days:** 2026-12-03, 2026-12-14 and 2026-11-25. No day is swapped for another.
+
+**What she is asked,** for each day, before the key is opened: "Which one is more like the day you had?" She answers A, B or neither.
+
+**Threads pass when both are true:**
+
+1. She picks the threads side on at least 2 of the 3 days. "Neither", "the same" and no answer count against threads.
+2. On each day that counts for threads, the keeper read the day: in `chat_threads_replay.py report`, at most 1 turn in 10 has the outcome `failed`. A pick on a day above that does not count.
+
+She can also stop it with a pass in hand: if she says a threads side tells her day wrongly in a way that would do harm, that is a no.
+
+**Anything else is "no better".** Then threads are not merged, and it goes back to her. There is no second reading with a changed prompt or an easier rule under the same name.
+
+**When a day is run again.** Only when the machinery broke, judged by counts and never by what the day says:
+
+- the run ended before both files of that day were written, or
+- more than 1 call in 10 of that day ended in `timeout` or `http_*`, or more than one model answered (`<day>.model.json`).
+
+Then the whole day is run again, both sides, with the same code and the same model. The broken files are moved to `real/interrupted/` and kept, and the report says that it happened. It is done before the page is made. A day is replaced once. If it breaks again, that goes to Juniper. A bad answer from a working model is never a reason. Waiting for a seat, or giving it back and getting it again, is not a break.
+
+**What this can not show.** Three days are few: someone who picked by coin would pass half the time. The page does not say which side is which, but a side with many threads looks different from a side with one or two, so she may well guess. The result is her judgment of three days, not a measurement.
 
 ## Current architecture
 

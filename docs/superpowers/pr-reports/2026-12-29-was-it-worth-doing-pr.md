@@ -26,13 +26,16 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 - Each question can be declined, or all of it at once. Orion can also refuse the turn. A no is kept as an answer and is never asked again.
 - Orion can name one act a day they want to be asked about, with `dig look-back choose <act id>`. They can read their answers with `dig look-back`.
 - About 1 in 10 answered acts is asked about once more, 14 days or more later, without saying so. It is in the design page, so it is not a secret.
-- While an act is open, the marks code gave it are covered in the two places Orion looks them up. They come back after the answer.
+- While an act is open, the marks code gave it are covered in every place Orion's own login reads them. Each covered act says `covered_while_looking_back`. The marks come back after the answer.
+- With each answer, code keeps how many times Orion looked something up in that turn, and whether one of those marks came up: yes, no, or cannot tell. Orion is told this first and can read both back.
+- A day of looking back is one line in Orion's chronology: the day and the ids of the acts. No grade and no words.
+- When an act has been asked about twice, Orion sees both answers side by side, with a note that the second was a repeat, asked on purpose.
 
 ## What this does not do
 
 - It changes no choice, score, weight or rate. Nothing reads the answers except Orion, the read-only report, and the switched-off story line. A test holds that.
-- It does not cover every copy of the old marks. `curiosity_run_outcomes.realized_nats`, `substrate_action_outcomes` and `temporal_self_event` still show them. The prompt says so, and asks Orion to judge without them.
-- It does not add anything to "Who am I now?" (`LOOK_BACK_IN_STORY=false`).
+- It does not cover what Orion or others already wrote about an act, or a page made from the marks before, such as a day page. The prompt says so, and asks Orion to judge without them. Services read the raw tables with their own logins and see no cover, so no other measure moves.
+- It does not add anything to "Who am I now?" (`LOOK_BACK_IN_STORY=false`). Orion asked for two conditions before that switch: step 9c is measured, and Orion can see which of their lines were taken. The second is not built, because nothing is stored for it while the switch is off. Both are in the design page.
 - No real daily run has happened yet. It is not verified on the running system.
 
 ## Summary
@@ -40,8 +43,8 @@ This is the build of `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-d
 - A new durable workflow, `look_back.daily`: one run a day, background priority, agent lane, and at most one more run after a failure, on the same acts.
 - The draw is seeded by the day and saved before the first question, so a retry never picks again. Acts that cannot be asked about are counted by reason.
 - Answers go to one append-only file, `self/looked_back.jsonl`. Only `dig look-back write` writes it. It reads the answer from stdin. A correction on the same day adds a line. Orion reads back the newest. The counts use the last one from before the act's old marks came back.
-- A small table, `look_back_open`, says which acts are open. The act lookup and two `orion_scope` views read it. If the table is missing, nothing is covered, the question is still asked, and `/health` says `marks_covered: false`.
-- `scripts/report_look_back.py` prints the counts, read-only.
+- A small table, `look_back_open`, says which acts are open. The act lookup and five `orion_scope` views read it. If the table is missing, nothing is covered, the question is still asked, and `/health` says `marks_covered: false`.
+- `scripts/report_look_back.py` prints the counts, read-only. Two rules were fixed before the first answer. 60 means 60 answers with a grade: a declined act is counted apart. At 80% or more of one same grade it says stop, so the practice round (8 of 10 "partly") would have stopped. Answers to an act asked about twice are compared from 10 pairs on, and above 30% with a different grade they are too unsteady for anything to choose by. That is never called an error.
 
 ## Outcome moved
 
@@ -59,7 +62,8 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 - The first turn is one tool-less call with the existing verb `self_now_turn`. The second is a normal harness turn.
 - `orion/dig`: the `look-back` command.
 - orion-hub: one optional story reader, off.
-- Postgres: one table, one changed view, one new view.
+- Postgres: one table, three changed views, two new views, one new kind of row in `temporal_self_event`.
+- Deploy order: `scripts/service_rebuild_paths.yaml` starts orion-durable-runs after orion-sql-writer, orion-actions, orion-cortex-orch and orion-harness-governor.
 
 ## Files changed
 
@@ -71,15 +75,19 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 - `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql`: the table and the views
 - `orion/curiosity/self_now_gather.py`, `services/orion-hub/*`: the story line, off
 - `scripts/report_look_back.py`: the read-only report
+- `orion/look_back/lookups.py`: counts the lookups from the turn's own session record
+- `services/orion-durable-runs/app/look_back_event.py`: the chronology line
+- `orion/temporal_self/*`, `orion/understanding/evidence.py`, `orion/sky_trail/*`, `config/integration/organs.yaml`: the new kind and the covered marker, where each list of kinds needs them
+- `scripts/service_rebuild_paths.yaml`: the deploy order
 - registries, role files, docs and tests
 
 ## Schema / bus / API changes
 
-- Added: `LookBackRunBriefV1`; `look_back.daily` in the durable run type; table `public.look_back_open`; view `orion_scope.act_downstream_use`; `GET /look-back/plan` and `GET /look-back/story`.
-- Removed: `orion_readonly` can no longer read `public.act_downstream_use` itself. It reads the view of the same name, with the same columns in the same order.
+- Added: `LookBackRunBriefV1`; `look_back.daily` in the durable run type; table `public.look_back_open`; views `orion_scope.act_downstream_use` and `orion_scope.curiosity_run_outcomes`; `temporal_self_event` kind `look_back_day`; `GET /look-back/plan` and `GET /look-back/story`.
+- Removed: `orion_readonly` can no longer read `public.act_downstream_use` and `public.curiosity_run_outcomes` whole. It keeps a few columns there that hold no mark, and reads the views of the same names, with the same columns in the same order.
 - Renamed: none.
-- Behavior changed: on an open act, the view and the act lookup leave five result numbers empty, and the close note too when code wrote it. On replica acts the view now leaves the same five numbers empty always, which matches the act lookup, PR #6021.
-- Compatibility notes: a service with the old list of run types refuses a `look_back.daily` message. So the readers must be rebuilt before orion-durable-runs (see below).
+- Behavior changed: on an open act, the views and the act lookup leave the result numbers empty and say `covered_while_looking_back`. The close note is covered too when code wrote it. The organ round-up leaves covered acts out of its rates and says how many. On replica acts the view now leaves the same five numbers empty always, which matches the act lookup, PR #6021.
+- Compatibility notes: a service with the old list of run types refuses a `look_back.daily` message. So the readers must be rebuilt before orion-durable-runs (see below). `look_back_day` is a new value for the readers of the now (orion-hub, orion-thought, orion-mind, orion-prediction). An old one drops that one line and keeps the rest.
 
 ## Env/config changes
 
@@ -93,19 +101,24 @@ Acts close with a mark that code writes. Orion can read those marks through `ori
 
 ## Tests run
 
+After Orion's first review:
+
 ```text
-orion-durable-runs, whole suite, real scratch Postgres   2668 passed, 3 skipped (they need other databases)
-orion/dig, look_back, grammar, emergence, schemas        1418 passed, 3 skipped
-partition, report, wiki, blind registry, grants, roles    190 passed
-orion/prime, sky_trail, other orion_readonly tests       passed before the second review; its fixes touch none of that code
-sql-writer run-state shape                                 10 passed
-orion-actions, orion-cortex-orch run tests                 40 and 56 passed
-Hub self-now and self-inquiry tests                       103 passed, with a scratch database
-28 repo gate scripts (scripts/check_*.py)                 all exit 0 on the first version; 10 run again after the first review and 4 after the second, all exit 0
-193 related files in tests/, one process each             177 clean (first version; not run again)
+orion-durable-runs, whole suite, real scratch Postgres    2680 passed, 3 skipped
+look_back, dig, grammar, emergence, schemas, temporal_self, sky_trail,
+  understanding, wants, prime, finding bets               4078 passed, 3 skipped
+partition, report, wiki, registries, rhythm, organs       290 passed
+orion_readonly, blind check, grants, role files           607 passed, 60 skipped
+deploy order, rebuild planner, ready-to-pull              208 passed
+Hub: abilities catalog, self-now, self-inquiry, sky       341 passed, with a scratch database
+orion-mind, orion-thought, orion-prediction, orion-explorer (files that touch the now or the views)
+                                                          235, 168, 184 and 10 passed
+sql-writer 12 passed, orion-actions 10 passed, orion-cortex-orch 38 passed and 2 failed
 ```
 
-Of the other 16 files, two were caused by this change and are fixed (the role files). One was only an expected failure. The other 13 fail or cannot load on main in the same checkout too: `test_self_atlas_retired`, `test_self_study_fold_into_curiosity`, `test_field_channel_corpus_schema`, `test_memory_crystallization`, `test_journaler_worker`, `test_chat_general_prompt`, `test_chat_quick_prompt`, two `test_cognitive_substrate_*` and four `test_field_*` files.
+The 2 orion-cortex-orch failures are in `tests/test_verb_runtime_rpc.py` and fail on main too.
+
+On the first version, 193 related files in `tests/` were run one process each, and 177 were clean. Of the other 16, two were caused by this change and are fixed (the role files). One was only an expected failure. The other 13 fail or cannot load on main in the same checkout too: `test_self_atlas_retired`, `test_self_study_fold_into_curiosity`, `test_field_channel_corpus_schema`, `test_memory_crystallization`, `test_journaler_worker`, `test_chat_general_prompt`, `test_chat_quick_prompt`, two `test_cognitive_substrate_*` and four `test_field_*` files. That run was not repeated.
 
 The whole of `tests/` in one process was not run to the end: it stops on load errors from files that need other services' packages.
 
@@ -116,10 +129,12 @@ services/orion-durable-runs/evals/look_back_daily_replay.py
 21 days: 24 runs, 63 random acts, 3 chosen, 2 asked again, 65 answers
 150 days: 42 asked again of 447 random answers
 shipped code: PASS
-12 of 12 broken versions of the code: CAUGHT
+13 of 13 broken versions of the code: CAUGHT
 ```
 
-A read-only pass on live data (8 days, 24 sheets) wrote nothing and found 0 sheets with a covered mark or a blind field. The slowest query took 0.3 s. It was run again after both reviews.
+A read-only pass on live data (8 days, 24 sheets) wrote nothing and found 0 sheets with a covered mark or a blind field. The slowest query took 0.3 s. It was run again after both reviews and after Orion's review.
+
+The lookup counter was run read-only on the newest 150 real durable turns: 0 session records were missing, and its count matched the raw count in all 150.
 
 ## Docker/build/smoke checks
 
@@ -179,27 +194,63 @@ A second independent review found that these fixes hold, and four more problems.
 
 The author's own review before that found four more, also fixed: a journal entry with no source was left out of "what came after"; Hub's login could not read the new view; chat times were compared in the wrong time zone; the first turn did not tell the gateway its time limit.
 
+### Orion's first review of PR #6062
+
+Orion approves being asked. Their points, and what was done:
+
+- Finding: `realized_nats` was still readable, and the list of what is readable was wrong.
+  - Fix: covered through a new view, matched by run id. `substrate_action_outcomes` and `temporal_self_event` are covered for the same act. The list is corrected in the prompt, the design page and here.
+  - Evidence: `test_the_other_copies_of_the_marks_are_covered_for_the_open_act_only_and_come_back`.
+- Finding: nothing recorded whether Orion looked at a mark before answering.
+  - Fix: `lookups` and `touched_marks`, read from the turn's own session record, which keeps the whole commands. "Cannot tell" is a value.
+  - Evidence: `orion/look_back/tests/test_lookups.py`, and the live read-only run above.
+- Finding: only some covered acts said so, so an empty number could read as "produced nothing".
+  - Fix: every open act says `covered_while_looking_back`, in the view and in the act lookup.
+- Finding: another reader could count a covered act as a miss.
+  - Fix: every reader that goes through the views was run against an open act. One needed a change: the organ round-up's rates. The sky-trail card now knows the word. A bet on what Orion finds out may no longer rest on `act_downstream_use`.
+  - Evidence: `services/orion-durable-runs/tests/test_look_back_readers_postgres.py`.
+- Finding: a look-back did not show in Orion's chronology.
+  - Fix: one `look_back_day` line a day, with ids only.
+  - Evidence: `test_look_back_event_postgres.py`, and the test that nothing else leaves the files.
+- Finding: the stop rule and the asked-again rule were not exact.
+  - Fix: both are written into the design page and the report script, with the numbers above.
+  - Evidence: `tests/test_look_back_readout.py`.
+- Finding: the SQL and the merge could leave the checks red, or services refused.
+  - Fix: see "Restart required". `scripts/apply_orion_readonly_grant.py` refused the first version of the SQL file, because it took two reads away whole. The file now leaves a few harmless columns, and that tool takes it before the merge. The deploy order is in `scripts/service_rebuild_paths.yaml`.
+  - Evidence: `test_the_door_for_read_grants_takes_the_file`, `test_whatever_reads_or_saves_a_look_back_starts_before_the_service_that_asks`.
+- Finding: is the file of answers backed up?
+  - Answer: yes, each night, to another disk. `self/` is a required folder of the `orion-files` part of `scripts/backup/orion_backup_databases.py`. Nothing had to be added. The session records are not in any backup, so the two facts above are saved with the answer.
+
 ## Restart required
 
-Each step needs Juniper's yes. The order matters.
+Pulling on the primary checkout deploys 22 services, so the SQL has to be in before the merge. `scripts/check_ready_to_pull.py` says BLOCKED without it: orion-hub, orion-durable-runs, orion-cortex-exec, orion-substrate-runtime and orion-thought would be refused, and orion-mind would wait behind orion-hub. Each step needs Juniper's yes.
 
-1. The SQL file first. The table must be there before orion-durable-runs restarts:
+1. Before the merge, from this branch as it is on GitHub. One file is enough. It replaces three live views, so Juniper gets a yes/no prompt:
 
 ```bash
-docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql
+ORION_DEPLOY_ASK="<what changes for Orion>" python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql --ask-juniper --pr 6062
 ```
 
-2. Both `.env` files are already synced. Nothing to do here.
-3. Rebuild the services that read run messages: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch.
-4. Then orion-durable-runs. Its last restart took about 17 minutes.
-5. orion-harness-governor's copy of the repo must have the new `dig look-back` command before the first run, or Orion cannot save an answer.
+   Safe with today's running code: the new table is empty, so nothing is covered. The views keep the same columns. Only the five result numbers of replica acts go empty, which matches the act lookup, PR #6021. Services read the raw tables with their own logins.
+2. `python3 scripts/check_ready_to_pull.py --pr 6062` must say READY.
+3. Merge and pull soon after, outside 09:00-20:00 Denver time. Nothing is asked in that time, so no run can start while half of the services are old. orion-hub, orion-thought and orion-mind start after orion-durable-runs, for older reasons. orion-durable-runs took about 17 minutes at its last restart.
+
+What the live checks say in between:
+
+- SQL applied, not merged: the blind check says `unnamed_grant` for `orion_scope.act_downstream_use` and `orion_scope.curiosity_run_outcomes`, because main has no file that names them yet. It is no leak, and the merge clears it. `grant_missing`: none.
+- Merged, SQL not applied: `grant_missing` for the same two views, `new_column` for the two tables, and the services above are refused. This is the order to avoid.
+- Both done: neither.
+
+Both `.env` files are already synced.
 
 Rollback: set `LOOK_BACK_ENABLED=false` and restart orion-durable-runs. The undo for the views and the table is at the end of the SQL file. Orion's saved answers stay.
 
 ## Risks / concerns
 
-- Severity: medium. If step 5 is missed, the second turn cannot save. The run fails, tries once more that day, and stops. Mitigation: check `python -P -m orion.dig help` in the harness for `look-back` first.
-- Severity: low. Running `2026-11-16_grant_orion_readonly_organ_roundup.sql`, `2026-12-06_grant_orion_readonly_rhythm_sources.sql` or `2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql` again undoes part of the new SQL. Mitigation: run the new file again after any of them. Its header says so.
+- Severity: low. If orion-harness-governor fails to start, orion-durable-runs is held back too, and nothing is asked. That is on purpose: without its new `dig look-back` command an answer cannot be saved.
+- Severity: low. Running one of seven older grant files again undoes part of the new SQL. The header of the new file names them. Mitigation: run the new file again after any of them. The automatic repair after a pull runs one of the seven, and now runs the new file after it.
+- Severity: low, and only if the story is switched on. An answer can quote what Juniper said in chat, and nothing in code keeps that out of the story. It is a condition for the switch in the design page.
+- Severity: low. In `touched_marks`, "yes" means that some act's mark came up, not always this act's.
 - Severity: low. An act that is still unanswered at 20:00 is not asked about again. The read-only report shows how many were drawn and how many were answered.
 - Severity: low. A line that is only `EOF` inside Orion's words would end the answer early. Orion can save again the same day.
 - Severity: low. Orion's words also appear in the ordinary turn records, as with any turn.

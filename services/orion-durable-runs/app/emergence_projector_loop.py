@@ -531,12 +531,13 @@ class EmergenceProjectorLoop:
                 if client is not None:
                     try:
                         client.close()
-                    except Exception:
-                        logger.debug("emergence_projector_falkor_close_failed", exc_info=True)
+                    except Exception as exc:  # noqa: BLE001
+                        # The type only, here and below: exc_info would also print a sighting write's error behind this one.
+                        logger.debug("emergence_projector_falkor_close_failed error=%s", type(exc).__name__)
                 try:
                     await conn.execute(_UNLOCK_SQL, (EMERGENCE_ADVISORY_LOCK_KEY,))
-                except Exception:
-                    logger.warning("emergence_projector_unlock_failed", exc_info=True)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("emergence_projector_unlock_failed error=%s", type(exc).__name__)
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         interval = max(60.0, float(getattr(self.settings, "emergence_projector_interval_sec", 1800.0)))

@@ -63,6 +63,7 @@ class _FakeConn:
         *,
         locked: bool = True,
         fail_on_sighting: bool = False,
+        fail_on_unlock: bool = False,
         long_url: bool = False,
         tuple_rows: bool = False,
         no_acts: bool = False,
@@ -72,6 +73,7 @@ class _FakeConn:
         self.many_wants = many_wants
         self.locked = locked
         self.fail_on_sighting = fail_on_sighting
+        self.fail_on_unlock = fail_on_unlock
         self.long_url = long_url
         self.tuple_rows = tuple_rows
         self.executed: list[tuple[str, tuple[Any, ...], int]] = []
@@ -90,6 +92,8 @@ class _FakeConn:
             assert params == (EMERGENCE_ADVISORY_LOCK_KEY,)
             return _FakeCursor([(self.locked,)] if self.tuple_rows else [{"locked": self.locked}], ("locked",))
         if "pg_advisory_unlock" in sql:
+            if self.fail_on_unlock:
+                raise ConnectionError("connection lost")
             self.unlocked = True
             return _FakeCursor([{"unlocked": True}])
         if "INSERT INTO public.emergence_sighting" in sql:
@@ -295,12 +299,16 @@ async def test_the_log_carries_no_closed_count(caplog: pytest.LogCaptureFixture)
 
 
 @pytest.mark.asyncio
-async def test_a_failed_tick_logs_where_it_failed_but_not_the_message(caplog: pytest.LogCaptureFixture) -> None:
-    # A Postgres error can quote the sighting row it refused.
+@pytest.mark.parametrize("fail_on_unlock", [False, True])
+async def test_a_failed_tick_logs_where_it_failed_but_not_the_message(
+    caplog: pytest.LogCaptureFixture, fail_on_unlock: bool
+) -> None:
+    # A Postgres error can quote the sighting row it refused. A failed unlock after it would print it as the cause.
+    caplog.set_level(logging.DEBUG)
     settings = Settings(_env_file=None, POSTGRES_URI="postgresql://unused", FALKORDB_URI="redis://localhost:6380")
     loop = EmergenceProjectorLoop(
         settings=settings,
-        pool=_FakePool(_FakeConn(fail_on_sighting=True)),
+        pool=_FakePool(_FakeConn(fail_on_sighting=True, fail_on_unlock=fail_on_unlock)),
         falkor_client_factory=lambda uri: _FakeFalkor(),
     )
     stop = asyncio.Event()
@@ -312,6 +320,7 @@ async def test_a_failed_tick_logs_where_it_failed_but_not_the_message(caplog: py
     assert loop.health()["error"] == "RuntimeError"
     assert "emergence_projector_tick_failed error=RuntimeError" in caplog.text
     assert "in tick_once" in caplog.text
+    assert ("emergence_projector_unlock_failed error=ConnectionError" in caplog.text) is fail_on_unlock
     assert "boom_sighting" not in caplog.text
 
 

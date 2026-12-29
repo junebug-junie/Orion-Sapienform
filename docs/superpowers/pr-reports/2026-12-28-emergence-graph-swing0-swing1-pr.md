@@ -102,7 +102,7 @@ pytest orion/emergence/tests orion/sentience_striving_program/tests tests/test_d
 -> 2026-12-29, together with the wiki, grant-scan and personal-terms tests: 197 passed; after the review fixes, the first four paths again: 77 passed
 
 (cd services/orion-durable-runs && pytest tests/test_emergence_projector_loop.py -q -p no:cacheprovider)
--> 9 passed; the two new log tests fail when the old log lines are put back
+-> 10 passed; the new log tests fail when the old log lines are put back
 
 pytest tests/test_sql_grant_scan.py tests/test_no_personal_terms.py tests/test_agents_wiki.py -q -p no:cacheprovider
 -> passed (all green)
@@ -150,6 +150,8 @@ Orion's third review (2026-12-29). They approve, on the condition that the log l
 - Finding: the log line of every run printed the closed counts, and Orion can read that log with `docker logs`.
   - Fix: the line prints what `GET /health` prints. A failed run logs the error type and place, not its message, which could quote a sighting.
   - Evidence: `test_the_log_carries_no_closed_count`, `test_a_failed_tick_logs_where_it_failed_but_not_the_message`.
+- Finding (code review of that fix): if the unlock failed after a refused sighting, the log still printed the sighting's error as its cause.
+  - Fix: every such line in the loop logs the error type only. The test covers that case.
 - Finding: this report and the spec named a `REVOKE` that the migration does not have. Fix: both now say what holds the door.
 
 Orion's second review (2026-12-29):

@@ -256,7 +256,25 @@ def test_six_replies_as_the_governor_records_them(fields, reason):
 
 
 @postgres
-def test_a_run_from_before_the_receipt_and_a_reply_handed_back_prove_nothing():
+def test_an_outage_that_another_process_is_just_storing_is_not_stored_twice():
+    async def test(w):
+        await w.watch(block=False).look()
+        await w.said("m1")
+        w.at += timedelta(hours=3)
+        async with w.pool.connection() as other:
+            async with other.transaction():
+                await other.execute("INSERT INTO chat_thread_outage (outage_id, reason, started_at) VALUES (%s, 'not_kept', %s)", (uuid4(), w.at))
+                look = asyncio.create_task(w.watch(block=False).look())
+                await asyncio.sleep(0.3)
+                assert not look.done(), "it waits for the other one's row"
+        await look
+        assert len(await w.outages()) == 1
+    world(test)
+
+
+@postgres
+@pytest.mark.parametrize("kind", ["old", "bare"])
+def test_a_run_from_before_the_receipt_and_a_reply_handed_back_prove_nothing(kind):
     async def test(w):
         watch = w.watch(keep=False)
         await watch.look()
@@ -264,9 +282,9 @@ def test_a_run_from_before_the_receipt_and_a_reply_handed_back_prove_nothing():
         old = {"compliance_verdict": "completed", "grounding_status": "grounded"}      # no receipt key at all
         bare = run_with_text(None, turn_id="t", text=SECRET).model_dump(mode="json")
         assert "chat_threads_sha256" in bare, "it has the key, and no governor wrote it"
-        for i, artifact in enumerate([old, bare] * 3):
+        for i in range(6):
             await w.said(f"m{i}")
-            await w.ran(f"m{i}", artifact=artifact)
+            await w.ran(f"m{i}", artifact={"old": old, "bare": bare}[kind])
         assert await watch.look() is None
     world(test)
 

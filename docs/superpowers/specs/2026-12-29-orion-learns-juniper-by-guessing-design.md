@@ -180,7 +180,7 @@ Any filter that catches every 8-word run has this limit. The other choice is mar
 
 **A tap that was taken back.** Forget keeps one yes or no: a tap was removed. Not which one, and not whether it had counted. "Both", "neither" and a skip leave nothing. The tally and the look show the number.
 
-**The line that stands in for her words.** After Forget the memory reads "Juniper took this answer back.", still with voice `juniper_said`, because the table has no neutral voice. Its status is `retired` with the reason `forgotten`. Every reader was checked. One served it without a label, the texts behind `dig marks` and the reader of replies, and is fixed. So is one hand-run script. Someone who reads the table directly sees the status and the reason beside it.
+**The line that stands in for her words.** After Forget the memory reads "Juniper took this answer back.", still with voice `juniper_said`, because the table has no neutral voice. Its status is `retired` with the reason `forgotten`. Every reader was checked. One served it without a label, the texts behind `dig marks` and the reader of replies, and is fixed. So is one hand-run script. Two hand-run scoring scripts still read it as plain text and show it to no one. Someone who reads the table directly sees the status and the reason beside it.
 
 **A guess that stands alone.** She sees Orion's guess and "There was no second guess, so there was nothing to compare." Orion is told "There was no second guess to set it against." It is not counted, and is named in the tally.
 

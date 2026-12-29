@@ -20,7 +20,7 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 ## What this changes
 
 - Examples in tests, evaluation inputs and old documents are invented. Each keeps the length and shape its test needs.
-- Two tools can no longer put private chat back into the repo. The replay extractor refuses to write inside the checkout. The intake replay's refresh stores invented text for the two turns it used to copy.
+- Two tools no longer write private messages back into tracked files. The replay extractor refuses to write inside any git checkout. The intake replay's refresh stores invented text for the two turns it used to copy.
 - Orion sees no difference. No running code, prompt, setting or stored memory changes.
 
 ## What this does not do
@@ -38,7 +38,7 @@ This is part of keeping private life out of a public repo. PR #5871 built the ch
 
 ## Outcome moved
 
-The private details found by reading these files are replaced in the current tree.
+The private details in chat lines, examples and document quotes in these files are replaced in the current tree. Some remain in text written by Orion or by the dream model, which was left for a decision.
 
 ## Current architecture
 
@@ -54,7 +54,7 @@ This report does not list which files held private text. The diff shows every ch
 
 - Tests for memory, recall, Prime, chat and distilling: invented messages, with the matching assertions.
 - Eval fixtures: invented chat lines. Ids, scores and structure are unchanged.
-- The model replay extractor: needs `--out PATH` or `--check`. It refuses a path inside the checkout.
+- The model replay extractor: needs `--out PATH` or `--check`. It refuses a path inside any git checkout.
 - The intake replay's `--refresh`: stores a stand-in of the same length for two turns.
 - Older specs and reports: messages reworded or restated. Dates, doubts and measured numbers are kept.
 

@@ -178,6 +178,68 @@ def read_organ_acts(conn, repo: str, now: datetime) -> tuple[Optional[ll.OrganAc
         return None, [f"{ll.ORGAN_ACTS_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
 
 
+def _check_github_issues_open(issue_numbers: set[int], *, repo: str) -> tuple[dict[int, bool], list[str]]:
+    """Check linked GitHub issues via ``gh`` run inside ``repo``; distinguish missing/404 from auth/network errors."""
+    if not issue_numbers:
+        return {}, []
+    out: dict[int, bool] = {}
+    errors: list[str] = []
+    for num in sorted(issue_numbers):
+        try:
+            proc = subprocess.run(
+                ["gh", "issue", "view", str(num), "--json", "state", "--jq", ".state"],
+                cwd=repo, capture_output=True, text=True, timeout=8, check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"{ll.CHRONOLOGY_LIVENESS_KEY}:issue#{num}: {type(exc).__name__}: {exc}")
+            continue
+        if proc.returncode != 0:
+            err_text = (proc.stderr or proc.stdout or "").strip()
+            low = err_text.lower()
+            if "could not resolve to an issue" in low or "not found" in low or "404" in low:
+                out[num] = False
+            else:
+                errors.append(f"{ll.CHRONOLOGY_LIVENESS_KEY}:issue#{num}: gh exited {proc.returncode}: {err_text[:120]}")
+            continue
+        state = proc.stdout.strip().upper()
+        if state in ("OPEN", "CLOSED"):
+            out[num] = state == "OPEN"
+        else:
+            errors.append(f"{ll.CHRONOLOGY_LIVENESS_KEY}:issue#{num}: unexpected gh state {state!r}")
+    return out, errors
+
+
+def read_chronology_liveness(conn, repo: str, now: datetime) -> tuple[Optional[ll.ChronologyLivenessResult], list[str]]:
+    """Per-kind chronology liveness against temporal_self_arc and temporal_self_event (Rule 10 live half)."""
+    try:
+        import yaml
+
+        registry = yaml.safe_load((Path(repo) / "config/integration/organs.yaml").read_text(encoding="utf-8")) or {}
+        mm_path = Path(repo) / "config/mind_view/mind_map.yaml"
+        mind_map = yaml.safe_load(mm_path.read_text(encoding="utf-8")) if mm_path.is_file() else {}
+        with conn.cursor() as cur:
+            cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+            cur.execute(ll.CHRONOLOGY_ARCS_SQL, (ll.CHRONOLOGY_WINDOW_DAYS, ll.CHRONOLOGY_WINDOW_DAYS))
+            arc_rows = cur.fetchall()
+            cur.execute(ll.CHRONOLOGY_EVENTS_SQL, (ll.CHRONOLOGY_WINDOW_DAYS, ll.CHRONOLOGY_WINDOW_DAYS))
+            event_rows = cur.fetchall()
+        chron = registry.get("chronology") if isinstance(registry, dict) else {}
+        linked: set[int] = set()
+        if isinstance(chron, dict):
+            for sec in ("experience_only", "planned_promotions", "unproven_arcs"):
+                bucket = chron.get(sec)
+                if isinstance(bucket, dict):
+                    for entry in bucket.values():
+                        if isinstance(entry, dict) and isinstance(entry.get("issue"), int) and not isinstance(entry.get("issue"), bool):
+                            linked.add(entry["issue"])
+        open_issues, issue_errors = _check_github_issues_open(linked, repo=repo) if linked else ({}, [])
+        return ll.evaluate_chronology_liveness(
+            arc_rows, event_rows, registry, mind_map, now.date(), open_issues=open_issues
+        ), issue_errors
+    except Exception as exc:  # noqa: BLE001 - must not hide the rungs
+        return None, [f"{ll.CHRONOLOGY_LIVENESS_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
+
+
 def read_visit_writers(conn) -> tuple[list[ll.VisitWriterResult], list[str]]:
     """Camera visits against the rows that should follow them. A failed read is CANNOT CHECK, never green."""
     results, errors = [], []
@@ -635,6 +697,8 @@ def build_report(args) -> ll.LadderReport:
                 report.cannot_check += absence_errors
                 report.organ_acts, act_errors = read_organ_acts(conn, args.repo, now)
                 report.cannot_check += act_errors
+                report.chronology_liveness, chron_errors = read_chronology_liveness(conn, args.repo, now)
+                report.cannot_check += chron_errors
                 report.visit_writers, visit_errors = read_visit_writers(conn)
                 report.cannot_check += visit_errors
                 report.sight_unread, sight_errors = read_sight_unread(conn)
@@ -769,6 +833,10 @@ def print_human(report: ll.LadderReport, verbose: bool = False) -> None:
     if report.organ_acts is not None:
         print(f"{'RED ' if report.organ_acts.red else 'ok  '}{report.organ_acts.summary()}")
         for p in report.organ_acts.problems:
+            print(f"     {p.text}")
+    if report.chronology_liveness is not None:
+        print(f"{'RED ' if report.chronology_liveness.red else 'ok  '}{report.chronology_liveness.summary()}")
+        for p in report.chronology_liveness.problems:
             print(f"     {p.text}")
     for v in report.visit_writers:
         print(f"{'RED ' if v.red else ('ok  ' if v.green else 'note')}{v.summary()}")

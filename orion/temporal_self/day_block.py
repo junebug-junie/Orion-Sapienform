@@ -42,7 +42,10 @@ PLAY_LINE_ITEMS = 2
 IMMUNE_KIND_WORDS = {"constant": "constant", "floor_locked": "floor-locked", "replayed": "replayed",
                      "decayed_to_zero": "decayed to zero"}
 KIND_ORDER = ("attention", "conversation", "curiosity", "sleep", "imagery", "concern", "reverie", "interoception",
-              "company", "strain", "play", "street", "binding", "faculty", "pursuit")
+              "company", "strain", "play", "street", "binding", "faculty", "pursuit", "review", "carry", "roam")
+MAX_SUMMARY_CITES = 3
+WORK_LINE_ITEMS = 2
+WORK_LABEL_MAX = 56
 
 
 def _clock(at: datetime | None, day_id: str, tz: ZoneInfo) -> str:
@@ -295,6 +298,31 @@ def render_closed_day_block(
     lines.extend((3, text) for text, _ in immune_lines)
     if len(immune) > MAX_IMMUNE_LINES:
         lines.append((3, f"And {len(immune) - MAX_IMMUNE_LINES} more stuck gauges {day_ref}."))
+
+    # Compact priority 3-4 summary lines for Orion's lived work placed AFTER Track record and stuck
+    # gauges, with labels clipped so broken faculties and immune findings are never evicted first.
+    def _clip_work(text: str) -> str:
+        flat = " ".join(text.split())
+        return flat if len(flat) <= WORK_LABEL_MAX else flat[: WORK_LABEL_MAX - 1].rstrip() + "…"
+
+    def _compact_work_line(kind_name: str, heading: str, priority: int) -> None:
+        items = [a for a in arcs if a.kind == kind_name]
+        if not items:
+            return
+        newest = sorted(items, key=lambda a: (a.ended_at or a.last_seen_at, a.arc_id), reverse=True)[:WORK_LINE_ITEMS]
+        shown = sorted(newest, key=lambda a: (a.began_at, a.arc_id))
+        parts = []
+        for a in shown:
+            raw = a.subject_label.strip()
+            short = _clip_work(raw) if raw else a.subject_ref
+            parts.append(f"{clock(a, a.began_at)} {short} {ref(a, short if raw else '')}")
+        extra = f" ({len(items)} today, latest {len(shown)})" if len(items) > len(shown) else f" ({len(items)})"
+        lines.append((priority, f"{heading}{extra}: " + "; ".join(parts) + "."))
+
+    _compact_work_line("pursuit", "Pursuits", 3)
+    _compact_work_line("roam", "Car roams", 3)
+    _compact_work_line("review", "PR reviews", 3)
+    _compact_work_line("carry", "Carried work", 3)
 
     kept = list(lines)
     dropped = 0

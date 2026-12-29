@@ -509,6 +509,167 @@ def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date
                            chronology_waiting=tuple(chronology_waiting))
 
 
+# ---------------------------------------------------------------------------
+# 1d. Chronology liveness: the live half of Rule 10 (per-kind, N=14 days)
+# ---------------------------------------------------------------------------
+
+CHRONOLOGY_LIVENESS_KEY = "chronology_liveness"
+CHRONOLOGY_WINDOW_DAYS = 14
+# Arc kinds that only happen on faults, optional play/roam, or sporadic episodes: quiet 14d spells are
+# healthy unless their source events WERE written in temporal_self_event while temporal_self_arc got 0 rows.
+SPARSE_ARC_KINDS = frozenset({"faculty", "strain", "binding", "play", "street", "roam", "pursuit"})
+# Arc kinds built from non-event streams (attention broadcast ticks), not a TemporalSourceKind in chronology.arcs.
+BUILTIN_ARC_KINDS = frozenset({"attention"})
+# Folded kinds that only happen on faults/deferrals/rare dream hypotheses: quiet 14d spells are healthy.
+SPARSE_FOLDED_KINDS = frozenset({"visual_deferral", "embodied_body_event", "dream_hypothesis"})
+CHRONOLOGY_ARCS_SQL = (
+    "SELECT kind, count(*), max(began_at) FROM temporal_self_arc "
+    "WHERE day_id >= to_char((now() AT TIME ZONE 'America/Denver')::date - (%s + 1), 'YYYY-MM-DD') "
+    "AND began_at >= now() - make_interval(days => %s) GROUP BY kind"
+)
+CHRONOLOGY_EVENTS_SQL = (
+    "SELECT source_kind, count(*), max(occurred_at) FROM temporal_self_event "
+    "WHERE day_id >= to_char((now() AT TIME ZONE 'America/Denver')::date - (%s + 1), 'YYYY-MM-DD') "
+    "AND occurred_at >= now() - make_interval(days => %s) GROUP BY source_kind"
+)
+
+
+@dataclass(frozen=True)
+class ChronologyLivenessProblem:
+    kind: str  # "arc_silent" | "folded_silent" | "retired_seen" | "issue_closed"
+    subject: str
+    text: str
+
+    @property
+    def key(self) -> str:
+        return f"{CHRONOLOGY_LIVENESS_KEY}:{self.kind}:{self.subject}"
+
+
+@dataclass(frozen=True)
+class ChronologyLivenessResult:
+    """Per-kind chronology liveness over the last CHRONOLOGY_WINDOW_DAYS days (never a total)."""
+
+    problems: tuple[ChronologyLivenessProblem, ...] = ()
+    live_arcs: int = 0
+    live_folded: int = 0
+    waiting_arcs: tuple[tuple[str, str], ...] = ()
+    arrived_arcs: tuple[str, ...] = ()
+
+    @property
+    def red(self) -> bool:
+        return bool(self.problems)
+
+    def red_keys(self) -> list[str]:
+        return [p.key for p in self.problems]
+
+    def summary(self) -> str:
+        found = f"{len(self.problems)} problem(s)" if self.red else "all declared kinds live"
+        wait = f"; unproven arcs waiting: {', '.join(f'{k} (until {u})' for k, u in self.waiting_arcs)}" if self.waiting_arcs else ""
+        arr = f"; unproven arcs arrived, remove from unproven_arcs: {', '.join(self.arrived_arcs)}" if self.arrived_arcs else ""
+        return f"{CHRONOLOGY_LIVENESS_KEY}: {self.live_arcs} arc kinds, {self.live_folded} folded kinds live ({CHRONOLOGY_WINDOW_DAYS}d), {found}{wait}{arr}"
+
+
+def evaluate_chronology_liveness(
+    arc_rows: Iterable[Sequence],
+    event_rows: Iterable[Sequence],
+    registry: Mapping,
+    mind_map: Optional[Mapping],
+    today: date,
+    *,
+    window_days: int = CHRONOLOGY_WINDOW_DAYS,
+    open_issues: Optional[Mapping[int, bool]] = None,
+) -> ChronologyLivenessResult:
+    """Pure: per-kind liveness of chronology.arcs, chronology.folded, mind_map retired_kinds, and linked issues."""
+    live_arcs = {str(r[0]): (int(r[1] or 0), r[2]) for r in arc_rows if r[0] and int(r[1] or 0) > 0}
+    live_events = {str(r[0]): (int(r[1] or 0), r[2]) for r in event_rows if r[0] and int(r[1] or 0) > 0}
+    chron = registry.get("chronology") if isinstance(registry, Mapping) else None
+    chron = chron if isinstance(chron, Mapping) else {}
+    arcs_map = chron.get("arcs") if isinstance(chron.get("arcs"), Mapping) else {}
+    folded_map = chron.get("folded") if isinstance(chron.get("folded"), Mapping) else {}
+    unproven_arcs = chron.get("unproven_arcs") if isinstance(chron.get("unproven_arcs"), Mapping) else {}
+    exp_map = chron.get("experience_only") if isinstance(chron.get("experience_only"), Mapping) else {}
+    planned = chron.get("planned_promotions") if isinstance(chron.get("planned_promotions"), Mapping) else {}
+    retired = (mind_map.get("retired_kinds") if isinstance(mind_map, Mapping) else None) or {}
+    retired = retired if isinstance(retired, Mapping) else {}
+
+    sources_by_arc: dict[str, list[str]] = {}
+    for skind, akind in arcs_map.items():
+        sources_by_arc.setdefault(str(akind), []).append(str(skind))
+
+    expected_arcs = sorted({str(v) for v in arcs_map.values()} | (set(BUILTIN_ARC_KINDS) if arcs_map else set()))
+    problems: list[ChronologyLivenessProblem] = []
+    waiting_arcs: list[tuple[str, str]] = []
+
+    for akind in expected_arcs:
+        if akind in live_arcs:
+            continue
+        entry = unproven_arcs.get(akind)
+        until = _day(entry, "until")
+        if until is not None and today <= until:
+            waiting_arcs.append((akind, until.isoformat()))
+            continue
+        # Sparse / fault-only arc kinds are healthy when quiet unless their source events actually landed
+        # in temporal_self_event (proving folding failed) OR an explicit unproven_arcs deadline expired.
+        if akind in SPARSE_ARC_KINDS and until is None:
+            seen_sources = sorted(s for s in sources_by_arc.get(akind, ()) if s in live_events)
+            if not seen_sources:
+                continue
+            problems.append(ChronologyLivenessProblem(
+                "arc_silent", akind,
+                f"arc kind {akind}: source events ({', '.join(seen_sources)}) arrived in {window_days}d but produced 0 temporal_self_arc rows.",
+            ))
+            continue
+        late = f", and its unproven_arcs date {until.isoformat()} has passed" if until else ""
+        problems.append(ChronologyLivenessProblem(
+            "arc_silent", akind,
+            f"arc kind {akind}: declared in chronology.arcs but produced 0 temporal_self_arc rows in {window_days}d{late}.",
+        ))
+
+    for fkind in sorted(str(k) for k in folded_map):
+        if fkind in live_events:
+            continue
+        if fkind in SPARSE_FOLDED_KINDS:
+            continue
+        problems.append(ChronologyLivenessProblem(
+            "folded_silent", fkind,
+            f"folded kind {fkind}: declared in chronology.folded but produced 0 temporal_self_event rows in {window_days}d.",
+        ))
+
+    for rkind, entry in sorted(retired.items()):
+        if str(rkind) not in live_events:
+            continue
+        last = _day(entry, "last")
+        n, newest = live_events[str(rkind)]
+        if last is None or (newest is not None and _as_utc(newest).date() > last):
+            problems.append(ChronologyLivenessProblem(
+                "retired_seen", str(rkind),
+                f"retired kind {rkind}: retired on {last}, but {n} temporal_self_event row(s) appeared (newest {newest}).",
+            ))
+
+    if open_issues is not None:
+        for section, bucket in (("experience_only", exp_map), ("planned_promotions", planned), ("unproven_arcs", unproven_arcs)):
+            for kind, entry in sorted(bucket.items()):
+                if not isinstance(entry, Mapping):
+                    continue
+                if section == "experience_only" and str(entry.get("category") or "") != "deferred_arc":
+                    continue
+                issue_num = entry.get("issue")
+                if isinstance(issue_num, int) and not isinstance(issue_num, bool) and open_issues.get(issue_num) is False:
+                    problems.append(ChronologyLivenessProblem(
+                        "issue_closed", str(kind),
+                        f"{kind}: linked GitHub issue #{issue_num} is closed or missing while {kind} is still in chronology.{section}.",
+                    ))
+
+    arrived = sorted(str(k) for k in unproven_arcs if str(k) in live_arcs)
+    return ChronologyLivenessResult(
+        problems=tuple(problems),
+        live_arcs=sum(1 for k in expected_arcs if k in live_arcs),
+        live_folded=sum(1 for k in folded_map if str(k) in live_events),
+        waiting_arcs=tuple(waiting_arcs),
+        arrived_arcs=tuple(arrived),
+    )
+
+
 def freshness_sql(rung: Rung) -> str:
     """SQL for the newest timestamp of one rung. Parameters: lookback seconds,
     then the lane value when the rung has a lane."""
@@ -822,6 +983,8 @@ class LadderReport:
     alarm_pe_absence: Optional[AlarmPeAbsenceResult] = None
     # grammar_acts' actors vs config/integration/organs.yaml. None = the check did not run this tick.
     organ_acts: Optional[OrganActsResult] = None
+    # Per-kind chronology arc/folded/retired liveness (Rule 10 live half). None = did not run this tick.
+    chronology_liveness: Optional[ChronologyLivenessResult] = None
     # Camera visits with no row behind them. A check that could not run is absent.
     visit_writers: list[VisitWriterResult] = field(default_factory=list)
     # Camera windows no model read. None = the check did not run this tick.
@@ -838,6 +1001,10 @@ class LadderReport:
     @property
     def red_organ_acts(self) -> bool:
         return self.organ_acts is not None and self.organ_acts.red
+
+    @property
+    def red_chronology_liveness(self) -> bool:
+        return self.chronology_liveness is not None and self.chronology_liveness.red
 
     @property
     def red_alarm_pe_absence(self) -> bool:
@@ -874,6 +1041,8 @@ class LadderReport:
             keys.append(ALARM_PE_ABSENCE_KEY)
         if self.organ_acts is not None:
             keys += self.organ_acts.red_keys()
+        if self.chronology_liveness is not None:
+            keys += self.chronology_liveness.red_keys()
         keys += [v.key for v in self.red_visit_writers]
         if self.red_sight_unread:
             keys.append(SIGHT_UNREAD_KEY)
@@ -916,6 +1085,9 @@ class LadderReport:
         if self.organ_acts is not None:
             still = set(self.organ_acts.red_keys())
             keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
+        if self.chronology_liveness is not None:
+            still_c = set(self.chronology_liveness.red_keys())
+            keys += [k for k in delivered if k.startswith(f"{CHRONOLOGY_LIVENESS_KEY}:") and k not in still_c]
         keys += [v.key for v in self.visit_writers if v.green]
         if self.sight_unread is not None and self.sight_unread.green:
             keys.append(SIGHT_UNREAD_KEY)
@@ -926,7 +1098,10 @@ class LadderReport:
         only findings are a blind detector (perception degraded, nothing stopped), camera
         visits with no record, or an act filed under the wrong name (nothing stopped, the record is incomplete)."""
         keys = self.red_keys()
-        warning_only = all(k.startswith(("rung:detection_rate:", f"{ORGAN_ACTS_KEY}:", f"{VISIT_WRITER_KEY}:")) for k in keys)
+        warning_only = all(
+            k.startswith(("rung:detection_rate:", f"{ORGAN_ACTS_KEY}:", f"{CHRONOLOGY_LIVENESS_KEY}:", f"{VISIT_WRITER_KEY}:"))
+            for k in keys
+        )
         return "warning" if keys and warning_only else "critical"
 
     def alert_message(self) -> str:
@@ -956,6 +1131,10 @@ class LadderReport:
             lines.append("What Orion's organs did does not match the organ list (config/integration/organs.yaml: acts, unproven_acts, retired_acts):")
             lines += [f"- {p.text}" for p in self.organ_acts.problems]
             lines.append("Fix the list, or find out why the act is never filed. The rule: .agents/wiki/contracts.md, Integration gate.")
+        if self.red_chronology_liveness:
+            lines.append("Orion's live chronology does not match config/integration/organs.yaml (Rule 10 live half):")
+            lines += [f"- {p.text}" for p in self.chronology_liveness.problems]
+            lines.append("Check why the declared arc or folded kind went silent, or update config/integration/organs.yaml.")
         if self.red_visit_writers:
             lines.append("Somebody was on camera and Orion has no record of the visit:")
             lines += [f"- {v.summary()}" for v in self.red_visit_writers]
@@ -1008,6 +1187,14 @@ class LadderReport:
                 "waiting": [{"actor": a, "until": u} for a, u in self.organ_acts.waiting],
                 "arrived": list(self.organ_acts.arrived),
                 "owing": list(self.organ_acts.owing),
+            },
+            "chronology_liveness": None if self.chronology_liveness is None else {
+                "red": self.chronology_liveness.red,
+                "live_arcs": self.chronology_liveness.live_arcs,
+                "live_folded": self.chronology_liveness.live_folded,
+                "problems": [{"kind": p.kind, "subject": p.subject, "text": p.text} for p in self.chronology_liveness.problems],
+                "waiting_arcs": [{"kind": k, "until": u} for k, u in self.chronology_liveness.waiting_arcs],
+                "arrived_arcs": list(self.chronology_liveness.arrived_arcs),
             },
             "visit_writers": [
                 {"key": v.key, "red": v.red, "seen": v.seen, "missing": v.missing,

@@ -46,6 +46,7 @@ if __name__ == "__main__":  # run by file path: make "orion" importable
 
 from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
 
+from orion.fcc import interject  # noqa: E402
 from orion.harness.stop_reason import is_outside_stop  # noqa: E402
 
 DEFAULT_STATE_DIR = Path("/mnt/orion-fcc/state")
@@ -607,7 +608,8 @@ def decide(
     if record is None:
         return None, {**line, "skipped": "no_turn_record"}
     line["turn_kind"] = record.turn_kind
-    second_stop = bool(hook_input.get("stop_hook_active") or record.block)
+    # A stop held only for a message of Juniper's (hold_for_juniper) was no review: this is still the first one.
+    second_stop = bool(record.block or (hook_input.get("stop_hook_active") and not held_for_juniper(env, root)))
     if not second_stop and record.turn_kind not in REVIEWED_KINDS:
         return None, {**line, "skipped": "kind"}   # before the transcript read: other kinds can be large
     entries = read_transcript(hook_input.get("transcript_path"))
@@ -719,10 +721,42 @@ def decide(
     return {"decision": "block", "reason": reason}, line
 
 
+# Her late message is answered in this turn only when the turn has this long left. Otherwise it gets a turn of its own.
+MIN_SEC_FOR_A_LATE_MESSAGE = 120.0
+
+
+def held_for_juniper(env: dict, root: Path) -> bool:
+    chat_id = interject.chat_of_turn(env, root=root)
+    return bool(chat_id) and interject.was_late(chat_id, root=root)
+
+
+def hold_for_juniper(env: dict, root: Path, *, now: float) -> dict | None:
+    """She spoke since the last step: Orion reads it before the turn ends. With nothing to read the mailbox closes, so
+    what she says from here on runs as its own turn (orion/fcc/interject.py)."""
+    chat_id = interject.chat_of_turn(env, root=root)
+    if not chat_id:
+        return None
+    _budget, deadline = turn_clock(env)
+    if deadline is None or deadline - now >= MIN_SEC_FOR_A_LATE_MESSAGE:
+        messages = interject.take(chat_id, root=root, late=True)
+        if messages:
+            return {"decision": "block", "reason": interject.late_words(messages)}
+    interject.close(chat_id, root=root)
+    return None
+
+
 def main(stdin_text: str | None = None, argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     # --state-dir only for tests that run the hook by file path; live turns use DEFAULT_STATE_DIR.
     root = Path(args[args.index("--state-dir") + 1]) if "--state-dir" in args[:-1] else state_dir()
+    try:
+        held = hold_for_juniper(dict(os.environ), root, now=time.time())
+    except Exception as exc:  # noqa: BLE001 -- as below
+        sys.stderr.write(f"interject at stop: {type(exc).__name__}\n")
+        held = None
+    if held is not None:
+        sys.stdout.write(json.dumps(held))
+        return 0
     try:
         raw = sys.stdin.read() if stdin_text is None else stdin_text
         hook_input = json.loads(raw or "{}")

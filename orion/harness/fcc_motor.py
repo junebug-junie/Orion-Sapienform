@@ -1066,14 +1066,18 @@ def repeat_failure_breaker_argv(
     # Mesh-edge check (issue #3409): every Bash GitHub write is checked for verbatim core-page /
     # lived-memory sentences. Always on: GitHub is public and Orion's gh is authenticated.
     pre_tool_use.append(mesh_edge_hook_entry(sys.executable, gh_read_only=gh_read_only))
-    hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use}
+    # What Juniper says while the turn runs reaches it after its next step, also after a failed one (orion/fcc/interject.py).
+    from orion.fcc.interject import hook_entry as interject_entry
+
+    heard = [interject_entry(sys.executable)]
+    hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use, "PostToolUse": heard, "PostToolUseFailure": heard}
     # Turn-end review (issue #4769): one push back when a Juniper chat turn tries to end. The hook skips
     # every other kind itself (from the governor's per-turn record), so it is the same on every turn and
-    # a warm slot can carry it from spawn. ORION_TURN_END_REVIEW=off removes it.
-    from orion.fcc.turn_end_review_hook import hook_entry as turn_end_review_entry, review_mode
+    # a warm slot can carry it from spawn. The same hook reads what Juniper said last, so it is there also with
+    # ORION_TURN_END_REVIEW=off, which it then says itself.
+    from orion.fcc.turn_end_review_hook import hook_entry as turn_end_review_entry
 
-    if review_mode() != "off":
-        hooks["Stop"] = [turn_end_review_entry(sys.executable)]
+    hooks["Stop"] = [turn_end_review_entry(sys.executable)]
     # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
     return ["--settings", json.dumps({"hooks": hooks, **ATTRIBUTION_BLANK})]
 
@@ -2172,7 +2176,13 @@ async def _drive_fcc_turn(
     # Turn-end review (orion/fcc/turn_end_review_hook.py): the answer written before the hook's push.
     # The CLI's result holds only the last assistant message, so without this the push's reply
     # ("KEEP_ANSWER", a review summary) would replace Orion's answer to Juniper.
-    from orion.fcc import turn_end_review_hook as turn_end_review
+    from orion.fcc import interject, turn_end_review_hook as turn_end_review
+
+    # What Orion had answered when a late message of Juniper's held the turn (orion/fcc/interject.py).
+    said_before = ""
+
+    def all_said() -> str:
+        return interject.join_answers(said_before, accumulated) if said_before else accumulated
 
     pre_block_answer: Optional[str] = None
     # Set when the review push is seen. The next loop cuts the turn if the review
@@ -2270,7 +2280,7 @@ async def _drive_fcc_turn(
                     "error": error_msg,
                     "error_code": error_code,
                     "steps_seen": steps_seen,
-                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, all_said(), pre_block_answer, saw_result)) or None,
                     # Carry forward any served_model already discovered from an
                     # earlier assistant event this turn -- a stall/timeout after
                     # partial progress shouldn't lose identity that was already
@@ -2288,7 +2298,7 @@ async def _drive_fcc_turn(
                     "type": "error",
                     "error": f"fcc stream line exceeded read limit: {exc}",
                     "error_code": "fcc_stream_line_limit",
-                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, all_said(), pre_block_answer, saw_result)) or None,
                     "metadata": _stamp_continuation(
                         {"fcc_served_model": served_model, "fcc_result_seen": saw_result}
                     ),
@@ -2403,7 +2413,7 @@ async def _drive_fcc_turn(
                     ),
                     "error_code": FCC_CONTEXT_CEILING_ERROR_CODE,
                     "steps_seen": steps_seen,
-                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, all_said(), pre_block_answer, saw_result)) or None,
                     "metadata": _stamp_continuation({
                         "fcc_served_model": served_model,
                         "fcc_compactions": compactions,
@@ -2412,7 +2422,12 @@ async def _drive_fcc_turn(
                 }
                 return
 
+            if ptype == "user" and interject.is_late_feedback(parsed):
+                # Orion had an answer when her late message came in. It stays, and theirs to that message goes under it.
+                said_before, accumulated = interject.join_answers(said_before, accumulated), ""
+                logger.info("interject_late_seen corr=%s answer_chars=%s", correlation_id, len(said_before))
             if ptype == "user" and turn_end_review.is_review_feedback(parsed):
+                said_before, accumulated = "", interject.join_answers(said_before, accumulated)
                 pre_block_answer = accumulated
                 if review_deadline is None:
                     review_deadline = (
@@ -2542,6 +2557,7 @@ async def _drive_fcc_turn(
         "fcc_first_event_ms": first_event_ms,
     })
 
+    accumulated = all_said()
     if pre_block_answer is not None:
         resolved = turn_end_review.keep_answer(
             accumulated, pre_block_answer, completed=(exit_code == 0 or saw_result)

@@ -28,7 +28,7 @@ Orion should recognize anybody Juniper has labelled, and learn from her correcti
 
 - It does not make a camera pass sooner by lowering the bar. That is still 60 checks, 8 people, 20 at that camera and at most 1 wrong.
 - It does not change names the walkway gave before. Old visits keep them until she corrects them.
-- A quiet camera does not start again by itself: it makes no body names, so there is nothing left to check.
+- A quiet camera does not start again by itself, also not after a new body model. That is on purpose: a new model has not shown it is better. Whoever changes the body matcher must measure it and change `BODY_CHECKS_SQL` to count from that day. There is no button for it.
 - It does not touch Orion's memories. Orion reads the corrections and decides.
 - It deploys nothing. UNVERIFIED on the running system.
 
@@ -45,13 +45,14 @@ Measured on live data, read only, before any deploy:
 
 | | Today | With this change |
 |---|---|---|
-| Walkway visits joined to a name by the body, 15 days replayed | 134 | 1 |
+| Walkway visits that get a name by the body, 15 days replayed | 133 | 0 |
+| Walkway visits that get a name by a face, same days | 1 | 1 |
 | New unnamed walkway groups, 15 days | 113 | 139 (about 2 more a day) |
 | Usable album pictures | 1,354 | 1,327 (27 late guesses left out) |
 | People with a usable album | 9 | 8 (one album was guesses only) |
 | Past visits whose answer changes, 78 in 14 days | | 0 |
 
-No extra "who is this?" questions are expected: both daily caps were already full on every day of the last two weeks.
+No extra "who is this?" questions in Hub's normal asks are expected: both daily caps were already full on every day of the last two weeks. The new "Who is this?" cards are something else. They have no daily cap: they come only inside a sitting Juniper starts, at most 10 each time. On 2026-12-29 at most 20 live visits fit them.
 
 ## Current architecture
 
@@ -65,7 +66,7 @@ A new visit that looked 0.90 alike by the body joined a named group and took its
 
 - **What capability changes:** which names Orion hears from a camera, and what the face albums learn from.
 - **Data touched:** writes `vision_who_card`, `vision_picture_answer`, `vision_belief_check`, `vision_name_correction`, `person` (typed names, as today) and `person_fact` (moved or taken back, words unchanged).
-- **Privacy boundary:** `true_label` in both new tables can hold a name Orion may not read. Orion has no grant on them. The albums take such a name only when the check for public writes knows all of it.
+- **Privacy boundary:** `true_label` in both new tables can hold a name Orion may not read. The logins Orion reads the database with (`orion_readonly`, `orion_durable_runs`, `orion_cortex_exec`) have no right on them. Two services do: `orion_hub` writes them, and `orion_sql_writer` reads them to build the albums. It puts a name in an album only when the check for public writes knows all of it (`wholly_known`).
 - **Proving trace:** the writer's tick summary shows `body_quiet` with the walkway and `body_names_refused` above 0. A new walkway visit then has no name unless a face gave it one.
 - **Dangerous failure:** Orion is told a wrong name, or that a right one was wrong. Tests cover both.
 - **How to turn it off:** revert and deploy. The new tables can stay.
@@ -91,10 +92,10 @@ gate, blind registry, private names, role files, ladder watch: 153 passed; check
 Run by the builder of the page, after its last change:
 test_sitting_browser_smoke.py in Firefox and WebKit: 22 passed
 Run by the reviewer: the real Hub routes write, the real writer code reads, every kind of answer: the right yes and no each time
-The builders broke the code on purpose in 35 or more places; a test failed each time. One Hub case failed on a type error and proves little.
+The builders broke the code on purpose in 35 or more places; a test failed each time. One Hub case first failed on a type error only; broken again properly, it fails on the assertion.
 ```
 
-No CI job ran `test_sitting_routes.py` before. `orion-memory-episode-tests.yml` runs it now.
+No CI job ran `test_sitting_routes.py` or `test_sitting_browser_smoke.py` before. `orion-memory-episode-tests.yml` runs the first now, and `schedule-browser-smoke.yml` the second, in Firefox and WebKit.
 
 Not run: the whole suites of Hub and orion-sql-writer. CI runs its own lists.
 
@@ -137,7 +138,9 @@ After the deploy:
 - Severity: low. In a long visit, pictures she was not shown keep the group's name when she answers picture by picture.
 - Severity: low. The album is read on every pass (about 0.5 s). Passes average 11 s.
 - Severity: low. The ordinary "Undo my last answer" still works after the results are shown, as before this change, so that one card can be changed and counts.
-- Severity: low. The walkway replay was not run again after the last matching fix. New unnamed groups may be slightly above 139.
+- Severity: medium. On the walkway a face names almost nobody: 1 of the 598 pictures in the replay had the face vector the matcher uses. So the walkway will be nearly without names, not only without wrong ones.
+- Severity: low. A "Who is this?" answer teaches faces, but Orion gets no moment of being told. Orion asked for one in the review. It changes Orion's own record, so it waits for Juniper's word.
+- Severity: low. A visit on an unanswered card is not decided again. Sittings do not expire: the page always goes on with the open one.
 - Not checked: a real iPhone, and the services' own database logins.
 
 ## PR link

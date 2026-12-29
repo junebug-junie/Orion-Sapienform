@@ -70,9 +70,9 @@ def test_no_guard_at_all_when_the_cards_cannot_be_read(monkeypatch):
 def test_the_load_log_counts_the_card_words_and_holds_none(monkeypatch, caplog):
     caplog.set_level("INFO", logger=mesh_edge.logger.name)
     assert _fake(monkeypatch, [{"source": "juniper_card:c1:answer", "text": ANSWER}]).card_words == 1
-    assert " card_words=1 " in caplog.text and "kettle" not in caplog.text
+    assert " card_words=1\n" in caplog.text and "kettle" not in caplog.text
     _fake(monkeypatch, [])       # a view that hides its rows is seen here, not refused: she may have answered nothing yet
-    assert " card_words=0 " in caplog.text
+    assert " card_words=0\n" in caplog.text
 
 
 @pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")

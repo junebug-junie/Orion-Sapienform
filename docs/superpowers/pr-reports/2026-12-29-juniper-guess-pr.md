@@ -98,8 +98,8 @@ On a throwaway Postgres 15 and with `/mnt/scripts/Orion-Sapienform/.venv/bin/pyt
 Hub, full suite: 2 failed, 7826 passed, 532 skipped (both failures are on origin/main too)
 orion-durable-runs, full suite: 1963 passed, 637 skipped
 orion-cortex-exec, file by file: 1534 passed, 30 failed (the same 30 fail on origin/main)
-orion/curiosity orion/memory orion/dig orion/temporal_self orion/sky_trail orion/privacy: 6646 passed, 10 skipped, 1 failed. Fixed.
-  Run again after the fix (orion/curiosity, orion/memory/tests, orion/memory/episode, orion/privacy, test_memories.py): 4333 passed
+orion/curiosity orion/memory orion/dig orion/privacy orion/sky_trail orion/fcc orion/temporal_self, blind registry, grant and ready-to-pull tests:
+  7406 passed, 10 skipped, 1 failed (the wording of a log line). Fixed, and orion/memory/tests, orion/privacy and orion/fcc run again: 3673 passed
 Hub home, card and page in Chromium, Firefox and WebKit (Playwright container): 30 passed
 orion-static-gates, every step run locally: 70 of 70 passed, every static/js/*.test.js included
 ```

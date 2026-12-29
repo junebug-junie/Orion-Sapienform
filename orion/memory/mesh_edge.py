@@ -643,9 +643,9 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
         raise MeshEdgeUnavailable(f"mesh-edge guard load failed: {type(exc).__name__}") from exc
     # card_words=0 after she has answered a card means the view hides rows: its words are then not guarded.
     # Size and cost of every (re)load, so growth of the guarded set is visible (thread cf5d4218097a).
-    logger.info("mesh_edge_guard_loaded rows=%d card_words=%d sentences=%d phrases=%d shingles=%d load_ms=%d",
-                guard.source_rows, guard.card_words, guard.source_sentences, len(guard.phrases), len(guard.shingles),
-                (time.monotonic() - started) * 1000)
+    logger.info("mesh_edge_guard_loaded rows=%d sentences=%d phrases=%d shingles=%d load_ms=%d card_words=%d",
+                guard.source_rows, guard.source_sentences, len(guard.phrases), len(guard.shingles),
+                (time.monotonic() - started) * 1000, guard.card_words)
     if not guard.chat_unread:   # kept, one short database error would hold every GitHub post for the whole ttl
         with _cache_lock:
             _cache[dsn] = guard

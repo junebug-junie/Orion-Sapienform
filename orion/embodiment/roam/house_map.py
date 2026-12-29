@@ -18,6 +18,7 @@ Nothing here does I/O, steers, or reaches Kev as a prediction. Kev reads plain h
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -81,16 +82,29 @@ class Drive:
     samples: list[tuple[float, float, int, int]] = field(default_factory=list)  # at, seconds, left, right
     trouble: list[float] = field(default_factory=list)
     until: float = -math.inf
+    _longest: float = 0.0
+    _sorted: bool = True
 
     def add(self, segment: Mapping[str, Any]) -> None:
         start, end = _seconds(segment.get("started_at")), _seconds(segment.get("ended_at"))
         if start is None or end is None:
             return
-        self.samples += [(start + s.t_ms / 1000.0, s.dt_s, s.left, s.right) for s in segment_samples(segment)]
+        new = [(start + s.t_ms / 1000.0, s.dt_s, s.left, s.right) for s in segment_samples(segment)]
+        self.samples += new
+        self._longest, self._sorted = max([self._longest, *(s[1] for s in new)]), False
         self.trouble += [start + e[0] / 1000.0 for e in segment.get("events") or []
                          if isinstance(e, (list, tuple)) and len(e) == 3 and e[1] in TROUBLE_EVENTS
                          and isinstance(e[0], (int, float))]
         self.until = max(self.until, end)
+
+    def way(self, start: float, end: float) -> Optional[str]:
+        """way_driven over this stretch. It searches: an hour's roam has 14,000 samples and 1,200 steps."""
+        if not self._sorted:
+            self.samples.sort(key=lambda s: s[0])
+            self._sorted = True
+        first = bisect_left(self.samples, start - self._longest, key=lambda s: s[0])
+        last = bisect_left(self.samples, end, lo=first, key=lambda s: s[0])
+        return way_driven(self.samples[first:last], start, end)
 
 
 def _seconds(v: Any) -> Optional[float]:
@@ -130,7 +144,7 @@ def step_between(a: LookAt, b: LookAt, drive: Drive) -> Optional[Step]:
     """The step from look a to look b, or None when it cannot be placed in time or space."""
     if a.at is None or b.at is None or b.at <= a.at or not a.place_id or not b.place_id:
         return None
-    did = way_driven(drive.samples, a.at, b.at)
+    did = drive.way(a.at, b.at)
     return Step(decision_id=a.decision_id, roam_id=a.roam_id, from_place=a.place_id, to_place=b.place_id, did=did,
                 trouble=any(a.at < t <= b.at for t in drive.trouble), seconds=b.at - a.at,
                 learn=a.sure and b.sure and did in WAYS)

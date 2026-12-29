@@ -108,7 +108,7 @@ def test_one_event_per_ended_roam_with_every_segment_and_decision():
         assert done.payload["segment_ids"] == ["r-done-s0", "r-done-s1"]
         assert done.payload["decision_ids"] == ["brd-r-done-1", "brd-r-done-2", "brd-r-done-3"]
         assert done.payload["kev_choices"] == {"left": 2} and done.payload["reflex_only"] == {"kev_down": 1}
-        assert done.payload["places_new"] == ["p1"] and done.payload["things_seen"] == ["door"]
+        assert done.payload["places_new"] == 1 and done.payload["things_seen"] == ["door"]
         assert (done.payload["stuck_count"], done.payload["ended_reason"], done.verdict) == (1, "time_up", "time_up")
         assert done.payload["free_ahead_mean"] == 0.8  # the trace came back as a list, not as text
         assert done.correlation_id == "corr-r-done" and done.source_table == "embodied_roam_segment"

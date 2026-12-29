@@ -179,3 +179,19 @@ def test_kev_reads_counts_and_never_a_chance():
     assert h.finder.history("right") == "driven this way from here 4 times, trouble 0"
     assert h.finder.history("left") == "never driven this way from here"
     assert h.finder.history("hold") is None
+
+
+def test_the_search_finds_what_a_full_scan_finds_also_when_stretches_come_out_of_order():
+    import random
+
+    rng, d, t = random.Random(3), hm.Drive(), T0.timestamp()
+    segs = [dict(started_at=T0 + timedelta(seconds=30 * n), ended_at=T0 + timedelta(seconds=30 * n + 30), events=[],
+                 trace=[[j * 250, rng.choice([0, 60, 160]), rng.choice([0, 60, 160]), 80, 10, 0] for j in range(121)])
+            for n in range(8)]
+    rng.shuffle(segs)
+    for s in segs:
+        d.add(s)
+    for _ in range(300):
+        start = t + rng.uniform(-5, 240)
+        end = start + rng.uniform(0.1, 8)
+        assert d.way(start, end) == hm.way_driven(d.samples, start, end)

@@ -175,8 +175,9 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
         "kev_choices": dict(chosen),
         "reflex_only": dict(reflex),
         "steers_refused": steers_refused,
-        "places_new": new_places,
-        "places_known": known_places,
+        # Counts, never ids: this summary is kept on Orion's timeline, and a place can be forgotten.
+        "places_new": len(new_places),
+        "places_known": len(known_places),
         "places_unsaved": places_unsaved,
         "things_seen": [t for t, _ in things.most_common(THINGS_KEPT)],
         "looks_in_refused_places": sum(1 for d in decs if d.get("place_refused") is True),
@@ -235,7 +236,7 @@ def roam_label(summary: Mapping[str, Any]) -> str:
         if summary.get("steers_refused"):
             parts.append(f"the car refused {_count(int(summary['steers_refused']), 'steer', 'steers')}")
         refused = int(summary.get("looks_in_refused_places") or 0)
-        new, known = len(summary.get("places_new") or []), len(summary.get("places_known") or [])
+        new, known = int(summary.get("places_new") or 0), int(summary.get("places_known") or 0)
         if new or known:
             parts.append(f"{_count(new, 'new place', 'new places')}, {known} known")
             if summary.get("places_unsaved"):

@@ -47,7 +47,7 @@ def test_summary_of_three_segments_and_four_decisions():
     assert s["free_ahead_mean"] == 0.6
     assert s["ended_reason"] == "stuck"
     assert s["kev_choices"] == {"left": 2, "ahead": 1} and s["reflex_only"] == {"kev_down": 1}
-    assert s["places_new"] == ["p1", "p2"] and s["places_known"] == []
+    assert s["places_new"] == 2 and s["places_known"] == 0 and "p1" not in str(s)
     assert s["things_seen"] == ["door", "chair", "plant"]
     label = roam_label(s)
     assert label == ("I chose to roam for 50 s (find the door); ended: stuck; motors on 60% of the time, camera shift 30.5 px; "
@@ -65,12 +65,12 @@ def test_the_free_floor_mean_leaves_out_samples_with_no_fresh_frame():
 
 def test_a_place_seen_before_is_known_not_new():
     s = roam_summary([seg(0, ended="time_up")], [dec(1, place="p9", new=False), dec(2, place="p9", new=False)])
-    assert s["places_new"] == [] and s["places_known"] == ["p9"]
+    assert s["places_new"] == 0 and s["places_known"] == 1
 
 
 def test_a_roam_with_no_decisions_says_so_and_invents_nothing():
     s = roam_summary([seg(0, ended="rc_takeover", started_by="juniper", why=None)], [])
-    assert s["decision_ids"] == [] and s["kev_choices"] == {} and s["things_seen"] == [] and s["places_new"] == []
+    assert s["decision_ids"] == [] and s["kev_choices"] == {} and s["things_seen"] == [] and s["places_new"] == 0
     label = roam_label(s)
     assert label.startswith("Juniper started a roam of my car for 20 s (find the door)")
     assert "the planner stored no looks" in label and "; ended: rc takeover; motors" in label

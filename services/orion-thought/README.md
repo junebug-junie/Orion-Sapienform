@@ -228,8 +228,8 @@ one read of at most `INTENT_HEAD_START_TIMEOUT_SEC` (1.0). It runs Mind as befor
 than `INTENT_HEAD_START_MAX_AGE_SEC` (86400), missing, unreadable or late, when Prime's block is not fresh, when
 orion-mind did not take the mark below (`turn_not_marked`), or while an attention winner's test is open (the last one closed on 2026-12-24). orion-mind is told while such a turn has the card (`POST /turns/live`: a first mark of 90 s before
 the head start is used, sent again every 30 s for as long as the stance runs, so a restart of orion-mind loses at most 30 s of it), so Prime still
-yields to her. Before it goes on, a blind comparison of answers must be read, the migration must be applied, and orion-durable-runs, orion-mind and orion-cortex-exec must run this version too: the stance prompt is in its image, and an older
-one would ignore the picture while Mind is skipped. Nobody else's turns change, and Mind's work between turns does not change. A turn that
+yields to her. Before it goes on, a blind comparison of answers must be read, the migration must be applied, and orion-durable-runs and orion-mind must run this version too. The stance prompt is read from
+orion-thought's own image and travels in the request, so orion-cortex-exec needs no rebuild for it. Nobody else's turns change, and Mind's work between turns does not change. A turn that
 used it has no `mind_runs` artifact and no `mind_work_shape`. Each such turn is one `intent_head_start` row;
 `scripts/analysis/intent_head_start_timing.py` reports how long she waited.
 

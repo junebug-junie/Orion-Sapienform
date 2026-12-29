@@ -15,6 +15,7 @@ import app.bus_listener as listener
 import app.intent_head_start as hs
 from app.bus_listener import build_stance_react_context, run_stance_react
 from app.settings import ThoughtSettings, settings
+from orion.cognition.prompt_render import prompt_environment
 from orion.prime.block import PrimeBlockV1
 from orion.schemas.thought import HubAssociationBundleV1, StanceReactRequestV1
 
@@ -288,4 +289,6 @@ async def test_the_head_start_reaches_the_request_that_cortex_exec_gets(monkeypa
     await listener.execute_stance_react(req, client=Client())
     assert sent[0].context["intent_head_start"] == PICTURE
     assert "intent_head_start" not in sent[1].context
-    assert PICTURE in Environment().from_string(PROMPT.read_text()).render(**{**BASE, **sent[0].context})
+    # cortex-exec renders the template that travels in the request, not a copy of its own.
+    render = lambda r: prompt_environment().from_string(r.plan.steps[0].prompt_template).render(**{**BASE, **r.context})  # noqa: E731
+    assert PICTURE in render(sent[0]) and PICTURE not in render(sent[1])

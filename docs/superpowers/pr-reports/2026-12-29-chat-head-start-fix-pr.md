@@ -23,7 +23,7 @@ Nothing on the running system while the switch is off. Once it is on, Juniper's 
 
 ## What this does not do
 
-- It does not make chat fast. It can save at most the wait before the writer, about a minute. The middle time to a finished reply is 7 minutes.
+- It does not make chat fast. The likely saving is about half a minute at the median: Mind takes 47 s, but 12 s of other preparation runs beside it and stays. That is an estimate from 60 turns of all callers on 2026-12-29, not from Juniper's own turns. The middle time to a finished reply is 7 minutes.
 - It does not touch Fluid's short turns, other people's turns, or Mind's work between turns.
 - **It does not turn the switch on.** The order matters: this fix has to be live first, because the running code still drops the picture.
 - It does not show that answers stay as good. That blind comparison is not built or run yet, and it comes before the switch goes on.
@@ -31,7 +31,7 @@ Nothing on the running system while the switch is off. Once it is on, Juniper's 
 ## Summary
 
 - `build_stance_react_plan_request` in orion-thought now passes `head_start` on.
-- A new test runs the real builder and the real prompt template, with only the client faked.
+- A new test runs the real builder and renders the template that travels in the request, with only the client faked.
 - `INTENT_HEAD_START_ENABLED` stays `false`. README and `.env_example` now name the comparison as a condition.
 
 ## Outcome moved
@@ -58,7 +58,7 @@ None.
 
 ## Env/config changes
 
-No key or value changes. One comment in `.env_example` changed.
+No key or value changes. The comment above the switch in `.env_example` changed.
 
 ## Tests run
 
@@ -82,12 +82,22 @@ picture        median 40 ms, max 379 ms, all usable, about 2.7 h old
 Prime's block  median 5 ms,  max 11 ms,  all ok
 limit          1000 ms
 Live code before this fix: forwards head_start = False
-The stance prompt with the head-start part is in cortex-exec and cortex-exec-chat; POST /turns/live is in orion-mind.
+The stance prompt with the head-start part is in the running orion-thought, which sends it in the request; POST /turns/live is in orion-mind.
 ```
 
 ## Review findings fixed
 
-The code review has not run yet. It is owed before this is marked ready.
+The code review ran in a subagent on 2026-12-29. It found no code bug and no other place that drops the head start.
+
+- Finding: `.env_example`, the README and this report said that the stance prompt is in orion-cortex-exec's image. orion-thought reads it from its own image and sends it in the request.
+  - Fix: corrected in all three. orion-cortex-exec needs no rebuild for it.
+  - Evidence: `orion/cognition/plan_loader.py` `build_plan_for_verb`; `services/orion-cortex-exec/app/executor.py` renders `step.prompt_template`.
+- Finding: the new test rendered the repo's file, not the template in the request.
+  - Fix: it renders the request's own template, with the environment production uses.
+  - Evidence: `tests/test_intent_head_start.py`, 32 passed.
+- Finding: "about a minute" was too much for the time saved.
+  - Fix: about half a minute, with how that was estimated.
+  - Evidence: `stance_prepare_overlap` log lines, n=60: Mind 47.0 s, preparation 11.6 s, difference 31.1 s (medians).
 
 ## Restart required
 

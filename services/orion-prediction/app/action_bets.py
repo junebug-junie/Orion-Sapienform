@@ -373,8 +373,10 @@ class ActionBets:
         if stored is None:                      # lost a race with the same bet_id
             stored = self.store.get_action_bet(bet["bet_id"])
         if created:
+            # A car bet's place is not logged: Orion can forget it, and a log line stays.
             logger.info("action_bet_placed bet_id=%s domain=%s skill=%s place=%s model=%s p=%.3f p_baseline=%.3f "
-                        "level=%s chosen_rank=%s", row["bet_id"], row["domain"], row["skill"], row["place"],
+                        "level=%s chosen_rank=%s", row["bet_id"], row["domain"], row["skill"],
+                        "-" if row["body"] == CAR_BODY else row["place"],
                         row["model"], row["p"], row["p_baseline"], row["level"], row["chosen_rank"])
         return stored, created
 

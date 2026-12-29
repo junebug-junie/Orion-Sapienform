@@ -288,10 +288,13 @@ def test_a_looks_embedding_never_reaches_a_dead_letter_or_a_log(how, caplog):
         assert handle_decision(env, tables, store_decision=boom) is None
     (dead,) = tables.dead
     assert not _holds_the_look(dead, caplog.text)
+    # Nor anything else that says what was seen, or where: forgetting a place does not reach the dead letters.
+    for word in ("hallway", "doorway", "place-1", "place-2", "a" * 64, "'door'"):
+        assert word in repr(payload) and word not in repr(dead) + caplog.text, word
     assert dead[0] == "body_roam.decision.v1" and ("rejected" in dead[3] or "write failed" in dead[3])
     if how == "database":
         assert 'ProgrammingError: UndefinedColumn: column "belief" does not exist' in dead[3]
-        assert dead[2]["decision_id"] == "d1" and dead[2]["look_embedding_removed"] is True
+        assert dead[2]["decision_id"] == "d1" and dead[2]["look_removed"] is True
         assert payload["look_embedding"] == LOOK, "the message itself is not changed"
 
 

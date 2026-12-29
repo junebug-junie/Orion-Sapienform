@@ -199,6 +199,20 @@ def test_a_decision_the_hub_refuses_is_logged_without_its_embedding(rig, caplog)
     assert "0.123456" not in caplog.text
 
 
+@pytest.mark.parametrize("reply, left", [
+    ({"op": "forget", "ok": True, "done": True}, 0), ({"op": "refuse", "ok": True, "done": True}, 0),
+    ({"op": "forget", "ok": True, "code": "abc123"}, 1), ({"op": "forget", "ok": False, "reason": "not_finished"}, 1),
+    ({"op": "unrefuse", "ok": True, "done": True}, 1)])
+def test_the_live_looks_go_when_orion_forgets_a_place(rig, reply, left):
+    from types import SimpleNamespace as NS
+
+    rig.cache.ingest_decision(live_decision("d1"))
+    env = NS(kind="body_place.reply.v1", payload={"request_id": "q", "target_id": "a", **reply})
+    rig.cache._bus = NS(codec=NS(decode=lambda _: NS(ok=True, envelope=env)))
+    rig.cache._handle_message({"channel": b"orion:body_place:reply", "data": b""})
+    assert len(rig.cache.decisions()) == left and rig.cache.invalid_count == 0
+
+
 def test_the_hub_serves_the_route_and_loads_the_script_before_the_panel():
     hub = panel_mod.__file__.rsplit("/scripts/", 1)[0]
     main = open(f"{hub}/scripts/main.py", encoding="utf-8").read()

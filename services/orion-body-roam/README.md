@@ -74,6 +74,12 @@ for 30 s after it. `not_finished` means that a part failed: the same code finish
 
 Until the refusals were read from the database, no look is remembered or described. The car still drives.
 
+- A forgotten or refused place leaves one row in `body_place_forgotten`: when, and how much. Never what it was.
+- Taking a refusal back leaves no row. The refusal is deleted, and only the service log says that an `unrefuse` was done.
+- No log line of this service or of orion-prediction names a car place. A look that sql-writer could not store is
+  dead-lettered without what it saw or where. The Hub drops its live looks when a place was forgotten.
+- What stays is listed in part 8 of the design: the motor and sensor traces, Orion's timeline line, database backups.
+
 ## What it keeps
 
 - `body_place`: one row per place (mean embedding, visits, first and last seen, one caption, one sample frame).
@@ -141,4 +147,10 @@ cd services/orion-body-roam && PYTHONPATH=../..:. python -m pytest tests -q -p n
 ```
 
 The planner loop runs against a fake Pi, fake vision and a fake Kev. `tests/test_place_store_postgres.py` needs
-`BODY_ROAM_TEST_ADMIN_DSN` (a disposable database); it logs in as the role with the grants of the real role file.
+`BODY_ROAM_TEST_ADMIN_DSN` (a disposable database); it logs in as the role with the grants of the real role file, and
+forgets a place with the real SQL.
+
+The house map: `test_map_planner.py` (what a look leaves behind, routes, bets, refusals, the end), `test_forgetting.py`
+(the two steps), `test_main_wiring.py` (what a start and a roam's end read and save), `test_house_map_replay.py` and
+`test_house_map_start.py` (the two offline checks in `evals/`). The counting itself is tested in
+`orion/embodiment/roam/tests/test_house_map.py`.

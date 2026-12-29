@@ -119,6 +119,20 @@ def test_the_bet_is_settled_by_what_the_motors_were_told(motors, trouble, want):
     assert [s[:3] for s in rig.settled] == [(f"car-{d.decision_id}", *want)]
 
 
+def test_a_bet_waits_until_the_stored_motors_cover_its_whole_step():
+    async def go():
+        rig = MapRig()
+        first = await rig.look(A)
+        await rig.look(C)
+        await rig.look(A)
+        await rig.drive(60, 160)
+        await rig.done()
+        return rig, first
+
+    rig, first = run(go())
+    assert [s[0] for s in rig.settled] == [f"car-{first.decision_id}"] and len(rig.bets) == 3
+
+
 def test_a_roam_that_ends_voids_the_open_bet_and_a_late_look_places_none():
     async def go():
         rig = MapRig()
@@ -229,6 +243,16 @@ def test_a_new_roam_starts_without_a_belief_and_joins_nothing():
         return rig
 
     assert run(go()).keeper.routes.rows == {}
+
+    async def carried():
+        rig = MapRig()
+        await rig.look(A)
+        before = dict(rig.keeper.finder.belief)
+        await rig.keeper.begin("roam-2")
+        return before, rig.keeper.finder.belief
+
+    before, after = run(carried())
+    assert before and after == {}
 
 
 def test_a_restart_in_a_roam_says_that_it_does_not_hold_the_stuck_choice(caplog):

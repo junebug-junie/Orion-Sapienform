@@ -195,6 +195,7 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
         assert not [t for t, body in everything.items() if word in body], word
     assert [t for t, body in everything.items() if "0.25" in body] == ["body_place_refused"]
     assert [o["things"] for o in gone[0]] == [[], []] and [o["option_id"] for o in gone[0]] == ["left", "hold"]
+    assert {o["summary"] for o in gone[0]} == {"forgotten"}
     assert gone[0][0]["free"] == 0.5 and gone[1] == "m" and gone[2] is None
     # The driving time still counts, and nothing brings the place back.
     assert maps.use().minutes == use.minutes

@@ -624,7 +624,9 @@ def test_the_planners_bets_and_outcomes_pass_over_http(client, result, outcome):
 
 def test_forgetting_a_place_takes_its_car_bets_and_no_others(client, caplog):
     c, svc, _ = client
-    c.post("/action-bets", json=car_bet(1, "place_a", "left"))
+    with caplog.at_level("INFO"):
+        c.post("/action-bets", json=car_bet(1, "place_a", "left"))
+    assert "action_bet_placed bet_id=car-brd-1" in caplog.text and "place_a" not in caplog.text
     c.post("/action-bets", json=car_bet(2, "place_a", "right"))
     c.post("/action-bets/car-brd-1/settle", json={"result": "success", "outcome": "no_trouble"})
     c.post("/action-bets", json=car_bet(3, "place_ab", "left"))                     # a longer id

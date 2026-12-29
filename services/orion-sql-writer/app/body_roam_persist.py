@@ -12,8 +12,8 @@ Two routes, both idempotent (insert, on conflict do nothing):
 A segment that does not validate is dead-lettered (bus_fallback_log) and acked as rejected {event_id: reason}
 when an id can be read, so the Pi stops retrying and the reject stays visible. A database error is dead-lettered
 and NOT acked: the Pi republishes it later. A decision that does not validate is dead-lettered.
-A decision's look_embedding never reaches a dead letter or a log: Orion can forget a place, and nothing would clear
-those copies. So a failed decision is logged by its cause alone, never with the row (loggable_error).
+What a look was of (NEVER_DEAD_LETTERED) never reaches a dead letter or a log: Orion can forget a place, and nothing would
+clear those copies. So a failed decision is logged by its cause alone, never with the row (loggable_error).
 
 Acts (orion/grammar/body_roam_acts.py). In the SAME transaction that stores a segment:
 - a segment of a roam Orion started opens the roam act if it has no row yet;
@@ -65,8 +65,9 @@ _DECISION_COLUMNS = (
     "outcome", "timings_ms", "look_embedding", "embedding_model", "belief", "place_sure", "route_guess",
     "place_refused", "map_state",
 )
-# Taken out of a decision before it is dead-lettered.
-NEVER_DEAD_LETTERED = "look_embedding"
+# What a look was of, and where. Taken out of a decision before it is dead-lettered, wherever it stands in the message.
+NEVER_DEAD_LETTERED = frozenset({"look_embedding", "look_sha256", "caption", "place_id", "place_is_new", "belief", "route_guess",
+                                 "things", "summary", "novelty", "holds_target"})
 
 
 def segment_event_id(segment_id: Any) -> Optional[str]:
@@ -225,19 +226,16 @@ def _first_error(exc: ValidationError) -> str:
 
 
 def dead_letter_payload(payload: Any) -> Any:
-    """The decision message as a dead letter keeps it: without the look's embedding, wherever a bad message put it.
+    """The decision message as a dead letter keeps it: without what the look was of, wherever a bad message put it.
     A message that is not an object is not kept at all, because nothing can be taken out of it."""
     def strip(v: Any) -> Any:
         if isinstance(v, dict):
-            return {k: strip(x) for k, x in v.items() if k != NEVER_DEAD_LETTERED}
+            return {k: strip(x) for k, x in v.items() if k not in NEVER_DEAD_LETTERED}
         return [strip(x) for x in v] if isinstance(v, (list, tuple)) else v
 
     if not isinstance(payload, dict):
         return {"not_kept": type(payload).__name__}
-    out = strip(payload)
-    if NEVER_DEAD_LETTERED in payload:
-        out["look_embedding_removed"] = True
-    return out
+    return {**strip(payload), "look_removed": True}
 
 
 def loggable_error(exc: BaseException) -> str:

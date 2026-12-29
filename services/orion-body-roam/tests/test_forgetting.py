@@ -148,6 +148,23 @@ def test_a_failure_half_way_is_said_and_the_same_code_finishes_it():
     asyncio.run(go())
 
 
+def test_while_a_place_is_being_forgotten_no_look_is_remembered():
+    async def go():
+        c, seen = Case(), []
+        code = (await c.ask("forget")).code
+        drop = c.f._drop_picture
+
+        async def slow(sha):
+            seen.append((c.keeper.known, c.keeper.writing, c.keeper.refused([1.0, 0.0], "m")))
+            await drop(sha)
+
+        c.f._drop_picture = slow
+        assert (await c.ask("forget", code=code)).done
+        return seen, c.keeper.known
+
+    assert asyncio.run(go()) == ([(False, False, None)], True)
+
+
 def test_nothing_to_forget_is_said():
     async def go():
         c = Case()
@@ -168,7 +185,9 @@ def test_the_answer_goes_out_on_the_reply_channel_and_a_running_roam_refuses():
         rig.clock.t += 31
         await rig.svc.on_envelope(env(ask))
         await rig.svc.settle_tasks()
+        assert c.f._offers
         await rig.svc.on_envelope(env(status()))
+        assert not c.f._offers, "a new roam cancels the code"
         await rig.svc.on_envelope(env(ask))
         await rig.svc.settle_tasks()
         return [BodyPlaceReplyV1.model_validate(m.payload) for ch, m in rig.sent if ch == PLACE_REPLY_CHANNEL]

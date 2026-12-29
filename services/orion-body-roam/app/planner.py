@@ -390,8 +390,8 @@ class Planner:
                 self.place_saves_ok += 1
             except Exception as exc:  # noqa: BLE001 - the place stays in memory; the store is told again next visit
                 self.place_saves_failed += 1
-                logger.warning("roam_place_not_saved place_id=%s err=%s", seen.place.place_id,
-                               f"{type(exc).__name__}: {exc}"[:200])
+                # Never which place: Orion can forget it, and a log line stays. SQLAlchemy puts the row in its message.
+                logger.warning("roam_place_not_saved err=%s", type(getattr(exc, "orig", None) or exc).__name__)
 
         # 4. Options.
         options = build_options(free=nav.free, detections=look.detections, image_width=look.image_width,

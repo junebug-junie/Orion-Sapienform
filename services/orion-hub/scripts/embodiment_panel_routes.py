@@ -45,6 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.resilience import run_subscription
 from orion.schemas.physical_body_roam import (
+    BODY_PLACE_REPLY_KIND,
     BODY_ROAM_DECISION_KIND,
     PHYSICAL_BODY_OPERATOR_REPLY_KIND,
     PHYSICAL_BODY_OPERATOR_REQUEST_KIND,
@@ -54,6 +55,7 @@ from orion.schemas.physical_body_roam import (
     ROAM_SPEED_HARD_MAX,
     ROAM_WINDOW_LEASE_PREFIX,
     ROAM_WINDOW_MAX_MIN,
+    BodyPlaceReplyV1,
     BodyRoamDecisionV1,
     OperatorOp,
     PhysicalBodyOperatorReplyV1,
@@ -75,6 +77,7 @@ OPERATOR_REPLY_CHANNEL = "orion:physical_body:operator_reply"
 ROAM_REQUEST_CHANNEL = "orion:physical_body:roam:request"
 ROAM_STATUS_CHANNEL = "orion:physical_body:roam:status"
 DECISION_CHANNEL = "orion:body_roam:decision"
+PLACE_REPLY_CHANNEL = "orion:body_place:reply"
 # The house map's numbers for one look. Kept in the database until Orion forgets the place, never shown or logged.
 NEVER_SENT = {"look_embedding", "embedding_model"}
 
@@ -122,7 +125,7 @@ def _age_s(at: Optional[datetime], now: datetime) -> Optional[float]:
 
 
 class RoamPanelCache:
-    """What the Hub last heard on the three roam channels. In memory, thread-safe.
+    """What the Hub last heard on the roam channels. In memory, thread-safe.
 
     It also holds the waiters: a route that sent a request waits here for the message that
     carries the same request_id.
@@ -214,6 +217,18 @@ class RoamPanelCache:
             if all(d.decision_id != decision.decision_id for d in self._decisions):
                 self._decisions.append(decision)
                 self._decision_received_at = self._clock()
+        return True
+
+    def ingest_place_reply(self, payload: Any) -> bool:
+        """Orion forgot or refused a place: the live looks go. They hold captions, and nothing else would clear them
+        here. All of them go, because a look can name the place in its belief too. The stored rows are still read."""
+        reply = self._valid(BodyPlaceReplyV1, payload, "place_reply")
+        if reply is None:
+            return False
+        if reply.ok and reply.done and reply.op != "unrefuse":
+            with self._lock:
+                self._decisions.clear()
+                self._decision_received_at = None
         return True
 
     def _valid(self, model: Any, payload: Any, what: str) -> Any:
@@ -388,9 +403,10 @@ class RoamPanelCache:
     async def _run(self) -> None:
         if not self._bus:
             return
-        logger.info("Subscribing to roam channels: %s %s %s", ROAM_STATUS_CHANNEL, OPERATOR_REPLY_CHANNEL, DECISION_CHANNEL)
+        channels = [ROAM_STATUS_CHANNEL, OPERATOR_REPLY_CHANNEL, DECISION_CHANNEL, PLACE_REPLY_CHANNEL]
+        logger.info("Subscribing to roam channels: %s", " ".join(channels))
         await run_subscription(
-            self._bus, [ROAM_STATUS_CHANNEL, OPERATOR_REPLY_CHANNEL, DECISION_CHANNEL], self._handle_message,
+            self._bus, channels, self._handle_message,
             stop_event=None, name="hub.embodiment_panel",
         )
 
@@ -414,6 +430,8 @@ class RoamPanelCache:
                 self.ingest_reply(env.payload)
             elif channel == DECISION_CHANNEL or kind == BODY_ROAM_DECISION_KIND:
                 self.ingest_decision(env.payload)
+            elif channel == PLACE_REPLY_CHANNEL or kind == BODY_PLACE_REPLY_KIND:
+                self.ingest_place_reply(env.payload)
         except Exception:  # noqa: BLE001 - a bad message must never take the Hub down
             logger.warning("embodiment_panel_handle_failed", exc_info=True)
 

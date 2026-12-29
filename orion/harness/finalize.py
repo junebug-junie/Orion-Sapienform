@@ -542,7 +542,7 @@ FINALIZE_REFLECT_MODEL_FIELDS: tuple[str, ...] = (
     # (finalize_reflect_model_fields). Gated by orion.harness.promise_gate.
     *PROMISE_FIELDS,
 )
-# Asked only of the deeper reply behind a short one (HarnessRunRequestV1.first_reply).
+# Asked only when Orion already said something to this message (HarnessRunRequestV1.first_reply).
 FIRST_REPLY_FIELD = "revises_first_reply"
 FINALIZE_REFLECT_HARNESS_FIELDS: dict[str, Any] = {
     "schema_version": "finalize.reflection.v1",

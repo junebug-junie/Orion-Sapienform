@@ -1323,7 +1323,6 @@
       drawPlan();
       syncChat();
       syncSpeak();
-      syncFluid();
       stripScroll.scrollLeft = stripScroll.scrollWidth;
       cameraTick();
       return Promise.all([refresh(), loadHistory(), loadMap()]);

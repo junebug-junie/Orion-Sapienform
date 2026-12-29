@@ -84,15 +84,6 @@ def test_a_running_turn_opens_one_through_cortex(hub, origin, chat, mark):
     assert "leak" not in sent.prompt and not hub.runs.sent
 
 
-def test_the_deeper_turn_behind_a_short_reply_has_the_pursuit_rights_of_her_chat(hub):
-    with turn("juniper", False, deeper_turn=True):
-        assert hub.orion.post("/api/orion/pursuits/acts", json=OPEN).json()["status"] == "stored"
-        assert hub.orion.post("/api/orion/pursuits/steps", json=STEP).json()["status"] == "stored"
-        hub.runs.answer = httpx.Response(200, json=EMPTY)
-        assert hub.orion.get("/api/orion/pursuits?turn_id=turn-1").status_code == 200
-    assert hub.cortex.sent[0].metadata["utterance_origin"] == "juniper"
-
-
 def test_a_40_minute_old_turn_of_orions_may_still_say_what_is_next(hub, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(live_turns.lookup, "__kwdefaults__", {**live_turns.lookup.__kwdefaults__, "mono": lambda: clock[0]})

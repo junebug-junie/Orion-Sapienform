@@ -160,12 +160,10 @@ def test_quick_embodied_is_system_only_but_cortex_may_override_with_it():
     # The exceptions are named: quick_embodied, judge (harness finalize's 5b judge off a hold,
     # 2026-11-12), understanding_judge (the check of Orion's standing picture, 2026-12-23),
     # and metacog_perception (vision-council scene interpretation through cortex, 2026-12-25).
-    # thin_turn is the thin turn's stance and reply (2026-12-29).
     # Other system routes stay refused even for cortex.
     assert CORTEX_OVERRIDE_SYSTEM_ROUTES == {
-        "quick_embodied", "judge", "understanding_judge", "metacog_perception", "thin_turn",
+        "quick_embodied", "judge", "understanding_judge", "metacog_perception",
     }
-    assert normalize_llm_route("thin_turn") is None
     assert normalize_llm_route("metacog_perception") is None
     assert normalize_llm_route("metacog_perception", allow_system=CORTEX_OVERRIDE_SYSTEM_ROUTES) == "metacog_perception"
     for route in SYSTEM_LLM_ROUTES - CORTEX_OVERRIDE_SYSTEM_ROUTES:

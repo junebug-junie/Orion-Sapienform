@@ -446,20 +446,6 @@ class ConceptInductionTests(unittest.TestCase):
             self.assertIn("triggered", decisions)
             self.assertIn("coalesced", decisions)
 
-    def test_the_run_record_of_a_thin_turn_is_no_event_of_orions(self):
-        for thin in (True, False):
-            with self.subTest(thin=thin), tempfile.TemporaryDirectory() as td:
-                worker = ConceptWorker(ConceptSettings(
-                    orion_bus_enabled=False, use_cortex_orch=False, store_path=str(Path(td) / "state.json")))
-                worker.bus = FakeBus()
-                env = BaseEnvelope(
-                    kind="cognition.trace", source=ServiceRef(name="test", version="0.0.0"), correlation_id=uuid4(),
-                    payload={"verb": "stance_react", "mode": "brain", "final_text": "x", "steps": [],
-                             "metadata": {"thin_turn": True} if thin else {}})
-                asyncio.run(worker.handle_envelope(env, "orion:cognition:trace"))
-                kinds = {published.kind for _, published in worker.bus.published}
-                self.assertEqual("memory.identity.snapshot.v1" in kinds, not thin)
-
     def test_trigger_invokes_existing_run_for_subject(self):
         with tempfile.TemporaryDirectory() as td:
             worker = ConceptWorker(

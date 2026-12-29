@@ -1,7 +1,4 @@
-"""The deeper reply behind a short one: the motor reads what was already said, and the judge says if it still stands.
-
-Design: docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md.
-"""
+"""What Orion already said to a message before the full turn: the motor reads it, and the judge says if it still stands."""
 from __future__ import annotations
 
 import json

@@ -11,8 +11,7 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
   4. She presses the mic again: an unplayed continuer stays silent.
   5. Read aloud off, and a page that may not make sound yet: silent, and the page says why.
   6. The Embodiment panel's own mic and box mark their messages hub_embodiment, and the panel says that Hub got her words.
-  7. A spoken Fluid message from that panel: the short reply cuts the continuer, and a continuer that comes late cuts
-     neither the short reply nor the deeper one behind it.
+  7. A spoken message from that panel: the reply cuts the continuer, and a continuer that comes late does not cut the reply.
   8. A second continuer replaces one that still sounds.
   10. A reply's clip stalls and ends only after the next one started: the one after that still waits.
   9. An older Hub, which does not say that it knows the panel, gets hub_desktop.
@@ -122,7 +121,7 @@ def run(p, engine: str) -> list:
                 sent.append(data)
         ws.on_message(on_message)
         ws.send(json.dumps({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True,
-                            "turns_resumed_frames": True, "fluid_enabled": True,
+                            "turns_resumed_frames": True,
                             "surfaces": ["hub_desktop", "hub_embodiment"]}))
 
     def frame(obj: dict) -> None:
@@ -308,7 +307,7 @@ def run(p, engine: str) -> list:
           f"a Hub that does not name the panel gets the place it knows {old.get('surface_context')}")
     close(old, "corr-old")
     frame({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True, "turns_resumed_frames": True,
-           "fluid_enabled": True, "surfaces": ["hub_desktop", "hub_embodiment"]})
+           "surfaces": ["hub_desktop", "hub_embodiment"]})
 
     # 10
     page.evaluate("() => { window.__stall = true; }")
@@ -323,35 +322,22 @@ def run(p, engine: str) -> list:
     check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"a stalled clip that ends late lets no two sound at once {pair}")
 
     # 7
-    page.check('[data-emb="fluid"]')
-    fluid = speak('[data-emb="mic"]')
-    check((fluid.get("mode"), fluid.get("surface_context")) == ("fluid", {"surface": "hub_embodiment", "input_modality": "spoken"}),
-          f"the panel's mic sends Fluid, marked as the panel's {fluid.get('mode')} {fluid.get('surface_context')}")
-    written(fluid, "Fluid one")
+    seven = speak('[data-emb="mic"]')
+    written(seven, "Panel one")
     before = len(voice())
-    heard("continuer-8", fluid, seconds=2.5, surface="hub_embodiment")
+    heard("continuer-8", seven, seconds=2.5, surface="hub_embodiment")
     until(lambda: len(voice()) == before + 1)
-    frame({"type": "final", "correlation_id": "corr-continuer-8", "llm_response": "Short.", "mode": "fluid",
-           "turn_depth": "thin_then_deep"})
+    frame({"type": "final", "correlation_id": "corr-continuer-8", "llm_response": "Yes.", "mode": "orion"})
     reply("corr-continuer-8", 1.0)
     until(lambda: len(voice()) == before + 2, 6)
-    heard("continuer-9", fluid, surface="hub_embodiment")
-    pair = voice()[before:]
-    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"the short reply cuts it {pair}")
-    close(fluid, "corr-continuer-8")
-    frame({"kind": "turn_started", "correlation_id": "corr-deep", "mode": "orion", "parent_correlation_id": "corr-continuer-8"})
-    until(lambda: voice()[-1]["end"] is not None)
-    frame({"type": "final", "correlation_id": "corr-deep", "llm_response": "Deep.", "mode": "orion",
-           "parent_correlation_id": "corr-continuer-8", "revises_parent": False})
-    reply("corr-deep", 1.5)
-    until(lambda: len(voice()) == before + 3, 6)
-    heard("continuer-10", fluid, surface="hub_embodiment")
+    heard("continuer-9", seven, surface="hub_embodiment")
     until(lambda: voice()[-1]["end"] is not None, 4)
     page.wait_for_timeout(300)
-    three = voice()[before:]
-    check([v["len"] for v in three] == [2.5, 1.0, 1.5] and three[2]["end"] - three[2]["at"] > 1300 and three[1]["end"] - three[1]["at"] > 850,
-          f"a late continuer cuts neither reply {three}")
-    check({("continuer-9", "skipped", "voice_busy"), ("continuer-10", "skipped", "voice_busy")} <= set(reports), f"and says why {reports[-2:]}")
+    pair = voice()[before:]
+    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"the reply cuts it {pair}")
+    check([v["len"] for v in pair] == [2.5, 1.0] and pair[1]["end"] - pair[1]["at"] > 850, f"a late continuer does not cut the reply {pair}")
+    check(("continuer-9", "skipped", "voice_busy") in reports, f"and says why {reports[-1:]}")
+    close(seven, "corr-continuer-8")
     check(not errors, f"no page errors {errors}")
     browser.close()
     return failures

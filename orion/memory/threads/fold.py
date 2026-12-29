@@ -109,13 +109,22 @@ def counting(moves: Iterable[ThreadMoveV1]) -> list[ThreadMoveV1]:
             again = target.kind not in FIX_KINDS and m.right_place != "unsure"
             for x in [x for x in ordered if target.fix_id and x.fix_id == target.fix_id and not again] or [target]:
                 cuts_on.setdefault(x.move_id, []).append(m)
+    # Words placed a second time stand on the fix that placed them first. When that fix is taken back, they go back with it, and are not in both places.
+    taken_back: dict[UUID, list[ThreadMoveV1]] = {}
+    for m in ordered:
+        first = by_id.get(m.responds_to) if m.kind == "cut" and m.fix_id else None
+        if first is None or not first.fix_id or first.kind in FIX_KINDS or m.right_place == "unsure":
+            continue
+        for x in ordered:
+            if x.fix_id == m.fix_id and x.kind not in FIX_KINDS and (x.turn_id, x.side, x.quote) == (first.turn_id, first.side, first.quote):
+                taken_back[x.move_id] = [c for c in cuts_on[first.move_id] if c.fix_id != m.fix_id and (c.right_place == "unsure" or c.responds_to != first.move_id)]
     known: dict[UUID, bool] = {}
 
     def counts(m: ThreadMoveV1, seen: frozenset[UUID]) -> bool:
         if m.move_id in seen:      # a circle of cuts takes nothing out
             return False
         if m.move_id not in known:
-            known[m.move_id] = not any(counts(c, seen | {m.move_id}) for c in cuts_on.get(m.move_id, []))
+            known[m.move_id] = not any(counts(c, seen | {m.move_id}) for c in [*cuts_on.get(m.move_id, []), *taken_back.get(m.move_id, [])])
         return known[m.move_id]
 
     return [m for m in ordered if counts(m, frozenset())]

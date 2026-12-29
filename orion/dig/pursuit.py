@@ -27,7 +27,7 @@ from pydantic import ValidationError
 from orion.dig import wiki
 from orion.dig.body_move import hub_url
 from orion.dig.look import turn_id
-from orion.pursuit.trail import MARKED_TRAIL, choice_words, quote, stamp
+from orion.pursuit.trail import MARKED_TRAIL, SECOND_HAND_TRAIL, choice_words, quote, stamp
 from orion.schemas.orion_pursuit import (
     MAX_OPEN, PURSUIT_ID_RE, WAIT_RECORD_PREFIX, OrionPursuitV1, PursuitActRequestV1, PursuitAbout, PursuitAnswerV1, PursuitStepKind,
     PursuitStepRequestV1,
@@ -302,7 +302,11 @@ def _show(call: Call, base: str, tid: Optional[str], pursuit_id: str, whole: boo
         words = {"there": "still there", "gone": "gone since", "could_not_check": "could not check"}
         lines[1:1] = ["Looked for in this sandbox just now: " + "; ".join(f"{r} ({words[look_in_sandbox(r)[1]]})" for r in mine)]
     # First in the saved file, so a later turn that reads the file is marked like one that ran this command.
-    return lines, ({"mark": MARKED_TRAIL.format(pursuit_id), **got} if got.get("marked_turns") else got)
+    if got.get("marked_turns"):
+        return lines, {"mark": MARKED_TRAIL.format(pursuit_id), **got}
+    if got.get("second_hand_turns"):
+        return lines, {"mark": SECOND_HAND_TRAIL.format(pursuit_id), **got}
+    return lines, got
 
 
 # --- the command ----------------------------------------------------------------------------------------------------------------
@@ -340,7 +344,7 @@ def pursue(args: list[str], *, call: Optional[Call] = None, environ: Optional[di
         answer = _write(call, acts, _built(PursuitActRequestV1, op="open", turn_id=tid, words=head, about=_one(flags, "--about"),
                                            because=_one(flags, "--because"), about_ref=_one(flags, "--ref"), want_id=_one(flags, "--want")))
     elif what == "note":
-        head, flags = _split(rest, dict.fromkeys(("--because", "--kind", "--expected", "--result", "--ref", "--act", "--closes", "--as", "--pursuit"), True))
+        head, flags = _split(rest, dict.fromkeys(("--because", "--kind", "--expected", "--result", "--way", "--outcome", "--ref", "--act", "--closes", "--as", "--pursuit"), True))
         if not head or "--because" not in flags:
             raise PursuitError(f"a step has words and a --because\n{USAGE}")
         kind = (_one(flags, "--kind") or "note").replace("_", "-")
@@ -349,21 +353,28 @@ def pursue(args: list[str], *, call: Optional[Call] = None, environ: Optional[di
         refs = [_left([r])[0][0] if r.startswith("page:") else r for r in flags.get("--ref", [])]      # only this command can see a page
         if kind == "skill" and (plain := [r for r in refs if r.startswith("page:") and not wiki.names_skill(r)]):
             raise PursuitError(f"{plain[0]} is not a skill page, so it cannot be the skill you used. Nothing was sent.")
+        way_slug = _one(flags, "--way")
+        way_ref = f"way:{way_slug}" if way_slug else None
+        raw_outcome = _one(flags, "--outcome")
+        outcome = raw_outcome.replace("-", "_") if raw_outcome else None
         answer = _write(call, steps, _built(
             PursuitStepRequestV1, turn_id=tid, pursuit_id=_pursuit_id(_one(flags, "--pursuit")) if "--pursuit" in flags else None,
             kind=kind.replace("-", "_"), words=head, because=_one(flags, "--because"), expected=_one(flags, "--expected"), result=_one(flags, "--result"),
+            way_ref=way_ref, outcome=outcome,
             refs=refs, act_id=_one(flags, "--act"), closes_step_id=_one(flags, "--closes"), closed_as=_one(flags, "--as")))
+        if way_ref and answer.way_ref != way_ref:
+            raise PursuitError(f"server did not echo stored way_ref {way_ref}; upgrade orion-durable-runs before using --way")
     elif what == "pick-up":
         head, flags = _split(rest, {"--because": True})
         if "--because" not in flags:
             raise PursuitError(f"say why with --because\n{USAGE}")
         answer = _write(call, acts, _built(PursuitActRequestV1, op="pick_up", turn_id=tid, pursuit_id=_pursuit_id(head), because=_one(flags, "--because")))
     else:
-        return _next(rest, call, acts, tid)
+        return _next(rest, call, acts, tid, environ=environ)
     return f"pursue-{what}", _said(answer), answer.model_dump(mode="json")
 
 
-def _next(rest: list[str], call: Call, acts: str, tid: str) -> tuple[str, list[str], dict[str, Any]]:
+def _next(rest: list[str], call: Call, acts: str, tid: str, *, environ: Optional[dict] = None) -> tuple[str, list[str], dict[str, Any]]:
     head, flags = _split(rest, {"--now": False, "--finish": False, **dict.fromkeys(("--at", "--wait", "--let-go", "--because", "--left", "--pursuit"), True)})
     chosen = [f for f in ("--now", "--at", "--wait", "--finish", "--let-go") if f in flags]
     if head or len(chosen) != 1 or "--because" not in flags:
@@ -392,6 +403,9 @@ def _next(rest: list[str], call: Call, acts: str, tid: str) -> tuple[str, list[s
             lines.append(f"{ask.pursuit_id}: {exc}" if ask.pursuit_id else str(exc))
     if failed:          # one that was not stored is never hidden behind the ones that were
         raise PursuitError("\n".join(lines))
+    from orion.ways.record import ways_enabled
+    if ways_enabled(environ) and chosen[0] in ("--at", "--wait", "--finish", "--let-go"):
+        lines.append("Does this change your map? (`wiki map`, `wiki way`, or `wiki about`)")
     return "pursue-next", lines, {"answers": answers}
 
 

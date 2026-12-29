@@ -123,6 +123,37 @@ async def reconcile_once(pool: Any, submit: Callable[[Any], Awaitable[Any]], set
     return submitted
 
 
+EPISODE_SQL = CANDIDATES_SQL.split("WHERE", 1)[0] + "WHERE e.episode_id::text = %s"
+HAS_RUN_SQL = "SELECT 1 FROM episode_distill_run WHERE episode_id::text = %s"
+
+
+async def distill_again(pool: Any, submit: Callable[[Any], Awaitable[Any]], settings: Any, episode_id: str, *,
+                        now: datetime | None = None) -> str:
+    """One closed conversation that never became memories, submitted again by hand: past the reconciler's attempt
+    limit and lookback, which it does not change. Returns the new run id. LookupError when there is no such
+    conversation; ValueError when it already has memories, is being distilled now, or is not one to distill."""
+    now = now or datetime.now(timezone.utc)
+    base = base_run_id(episode_id)
+    async with pool.connection() as conn:
+        row = await (await conn.execute(EPISODE_SQL, (episode_id,))).fetchone()
+        if row is None:
+            raise LookupError(f"no conversation {episode_id}")
+        if await (await conn.execute(HAS_RUN_SQL, (episode_id,))).fetchone():
+            raise ValueError("this conversation was already distilled")
+        attempts = [dict(a) for a in await (await conn.execute(ATTEMPTS_SQL, (base, f"{base}-a%"))).fetchall()]
+    run_id = next_attempt_run_id(episode_id, attempts, now=now, max_attempts=len(attempts) + 1, retry_after_sec=0)
+    if run_id is None:
+        raise ValueError("a run for this conversation is still going, or completed")
+    row = dict(row)
+    request = request_from_closed_event(closed_event_from_row(row), settings=settings, now=now, run_id=run_id) \
+        if row.get("closed_at") else None
+    if request is None:
+        raise ValueError("this conversation is still open, was skipped, or is not a direct one")
+    await submit(request)
+    logger.info("memory_episode_distill_again run=%s episode=%s", run_id, episode_id)
+    return run_id
+
+
 async def run_reconcile_loop(pool: Any, submit: Callable[[Any], Awaitable[Any]], settings: Any,
                              stop: asyncio.Event) -> None:
     interval = max(60.0, float(settings.memory_episode_reconcile_interval_sec))

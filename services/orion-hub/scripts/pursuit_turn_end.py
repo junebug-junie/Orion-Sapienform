@@ -26,7 +26,8 @@ RETRY_AFTER_SEC = (2.0, 15.0, 60.0, 300.0, 600.0, 900.0)      # half an hour: a 
 
 def end_of(turn: LiveTurn) -> PursuitTurnEndV1:
     note = "it was stopped" if turn.stopped else None if turn.ran is not None else "Hub got no answer about how it went"
-    return PursuitTurnEndV1(turn_id=turn.correlation_id, outside_sources=turn.outside_content, ran=turn.ran, note=note)
+    sh = list(turn.second_hand) if turn.second_hand else None
+    return PursuitTurnEndV1(turn_id=turn.correlation_id, outside_sources=turn.outside_content, second_hand=sh, ran=turn.ran, note=note)
 
 
 async def _post(url: str, body: dict[str, Any]) -> int:
@@ -90,7 +91,10 @@ class TurnEndReporter:
         return []
 
     async def tell(self, end: PursuitTurnEndV1) -> bool:
+        # Omit second_hand when empty/None so an older durable-runs (extra="forbid") never rejects a clean turn.
         body = end.model_dump(mode="json")
+        if body.get("second_hand") is None:
+            body.pop("second_hand", None)
         for wait in (*RETRY_AFTER_SEC, None):
             try:
                 status = await self._post(self.url, body)

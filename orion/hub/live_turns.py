@@ -58,6 +58,7 @@ class LiveTurn:
     # Set by saw_run() when the governor answered: did the motor run, and what outside content it took in ([] none, None unknown).
     ran: Optional[bool] = None
     outside_content: Optional[list[str]] = None
+    second_hand: Optional[list[str]] = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
@@ -86,6 +87,8 @@ def saw_run(correlation_id: Optional[str], run: object) -> None:
         turn.ran = bool(getattr(run, "step_count", 0))
         seen = getattr(run, "outside_content", None)
         turn.outside_content = None if seen is None else list(seen)
+        sh = getattr(run, "second_hand", None)
+        turn.second_hand = None if sh is None else list(sh)
 
 
 @contextlib.contextmanager

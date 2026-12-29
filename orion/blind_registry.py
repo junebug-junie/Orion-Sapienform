@@ -307,6 +307,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     ),
     "A random sample of past camera visits for Juniper to check. She is the one kept blind to the kind of card, not Orion.": (
         "services/orion-hub/scripts/sitting_routes.py:_pick",
+        "services/orion-hub/scripts/sitting_routes.py:_pick_who",
     ),
     "Builds the wrong pairs of a grading sheet. It tests a grader, not Orion.": (
         "orion/understanding/grader.py:make_sheet",

@@ -119,6 +119,8 @@ Only orion-explorer, by the normal pull. Juniper's yes is needed for it.
 ## Risks / concerns
 
 - Severity: low. A start that the agenda rules out is written off when the failure is 21 days old, also when the answer is newer than that. A write-off ends only the repair: the ordinary rules can still draw the start.
+- Severity: low. `mind-now` counts only the starts that were written off, not the starts that still owe a look. That number is `owing` in `/health` `graph_debt` (Orion's review 2/3, question 4).
+- Severity: low. A receipt says that an answer on the agenda rules the start out. It does not name which answer. After the third failed look, the receipt waits up to 24 h.
 - Severity: low. While the login is gone the debt waits. PR #6022 has to be deployed for the debt to end.
 
 ## PR link

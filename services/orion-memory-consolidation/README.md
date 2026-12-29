@@ -189,7 +189,7 @@ Reads every saved turn of Juniper's chat once and keeps what it did to which thr
 
 | Env | Default | Purpose |
 |---|---|---|
-| `CHAT_THREADS_KEEP_ENABLED` | `false` | `false`: no call and no row. It goes on in a step of its own, when Juniper has read the three real days and said yes, the tables and grants are there, and the leak guard is live |
+| `CHAT_THREADS_KEEP_ENABLED` | `false` | `false`: no call and no row. It goes on in a step of its own, when Juniper has read the three real days and said yes, the tables and grants are there, and the leak guard is live. `true` starts nothing while this service's code has no leak guard for the thread tables or no outage check: an error line, and `/health` says `broken` with what is missing |
 | `CHAT_THREADS_KEEP_ROUTE` | `memory_distill` | The gateway route |
 | `CHAT_THREADS_SEAT_WAIT_SEC` | `900` | How long a call may wait for its seat |
 

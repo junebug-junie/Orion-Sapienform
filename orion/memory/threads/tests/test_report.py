@@ -26,7 +26,8 @@ spec.loader.exec_module(report)
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 needs_postgres = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 TABLES = """
-CREATE TABLE chat_history_log (id varchar, correlation_id varchar, prompt text, response text, created_at timestamp);
+CREATE TABLE chat_history_log (id varchar, correlation_id varchar, prompt text, response text, created_at timestamp, source varchar DEFAULT 'hub_orion',
+  session_id varchar, turn_origin text, client_meta jsonb);
 CREATE TABLE chat_turn_path (chat_correlation_id text, message text, claimed_at timestamptz, shown_at timestamptz);
 """
 
@@ -120,6 +121,28 @@ def test_the_figures_hold_no_word_of_a_chat():
         # And it can see a prompt that no longer matches.
         await conn.execute("UPDATE chat_history_log SET prompt = 'edited' WHERE id = 't1'")
         assert (await asyncio.to_thread(report.figures, fetch))["prompts_that_no_longer_match"] == 3
+
+    saved_in(test)
+
+
+@needs_postgres
+def test_nothing_to_keep_is_not_the_same_as_a_keeper_that_did_not_run():
+    async def test(conn, fetch):
+        async def said(turn_id, hours, source="hub_orion"):
+            await conn.execute("INSERT INTO chat_history_log VALUES ($1, $1, 'secretword', 'yes', $2, $3)", turn_id, (NOW - timedelta(hours=hours)).replace(tzinfo=None), source)
+
+        async def counted():
+            out = (await asyncio.to_thread(report.figures, fetch))["saved_turns"]
+            return out["turns"], out["with_no_row"], out["newest_row"] is not None
+
+        await said("old", 24 * 10)
+        assert await counted() == (1, 1, False)      # it never ran
+        await _turn(conn, 1, "good secretword", '{"moves": []}')
+        assert await counted() == (1, 0, True)       # it read one and found nothing. What was said long before its first look is not its
+        await said("skipped", 5)
+        await said("guest", 5, "retro_guest")        # not her chat
+        await said("fresh", 0)                       # not due yet
+        assert await counted() == (2, 1, True)
 
     saved_in(test)
 

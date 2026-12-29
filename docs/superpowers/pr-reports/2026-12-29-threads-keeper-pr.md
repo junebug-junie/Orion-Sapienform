@@ -26,6 +26,7 @@ Once it is live, each saved turn of Juniper's chat gets a row that says what cam
 ## What this does not do
 
 - It does not start by itself. `CHAT_THREADS_KEEP_ENABLED` is off everywhere, and switching it on is a step of its own that Juniper says yes to.
+- It can not be started from this pull request alone. With the switch on, the keeper still refuses until the leak guard names the thread tables and the outage check is in its code. Both come with PR #6037. It logs an error and `/health` says `broken`.
 - Nothing is live. No table was made, no grant applied, no service touched, and no real chat was read.
 - Orion does not see threads and can not correct them yet. The record and the folding for corrections are here, the command is not.
 - Nobody is told when the keeper stops. That check comes with the second pull request. Until then it shows in the log and on the service's `/health`.
@@ -35,7 +36,9 @@ Once it is live, each saved turn of Juniper's chat gets a row that says what cam
 
 Juniper, 2026-12-29. The main session told her that the trial passed 7 of 8 and the stop rule sent it back to her, why it failed (the extra "Vet appointment" thread), that a rule changed after seeing the score makes the real days the real test, and that the second invented day was weaker. It asked: "Do you want me to allow side threads, run those three real days on the local model, and build the live threads and night stories as draft pull requests?" Her whole answer: "i want big swings, go".
 
-So she allowed side threads, and the build as **drafts** before the real days. She has approved no merge, no deploy and no switch-on. It is written in the design under "Decisions, 2026-12-29".
+So she allowed side threads, and the build before the real days. "As draft pull requests" were the session's words, in the question she said go to. All three pull requests were marked ready for a while on 2026-12-29, which went past that. They are drafts again and stay so until she has read the days. She has approved no merge, no deploy and no switch-on. It is written in the design under "Decisions, 2026-12-29".
+
+**What makes threads "no better" is written down before the run** (design, "The pass rule for the three real days", commit `14aec0608e`, 10:57Z, with the run still in the queue): she picks the threads side on at least 2 of 3 days, and the keeper read those days. The same section says when a broken day may be run again. The session chose those numbers, not Juniper.
 
 ## Summary
 
@@ -49,7 +52,20 @@ So she allowed side threads, and the build as **drafts** before the real days. S
 
 Verb `chat_thread_keep`, route `memory_distill`, lane `agent`. That route only reaches circe gpu1, where the model that did best in the trial (Qwen3.8-Flash-Next) runs. It never takes chat's card. Route `agent` was not used because it can land on other models. The background lane was not used because the gateway sends all of it to the smaller model that failed.
 
-The trial waited 5.4 hours because it asked as background work, which has to wait until a long run gives the card up. `memory_distill` asks at system priority, so one short call goes between the calls of a long background run. Grants on that route in the 7 days to 2026-12-29, from `gpu_pool_events`: 226, half within 0.2 s, nine of ten within 168 s, 99 of 100 within 18 minutes, the longest 25 minutes. Those were mostly the memory distiller's own calls, so it is a guide and not a promise. **What that means: normally current within minutes. On a busy day some turns wait a quarter of an hour or more, and on a hot day all of them wait until it cools.** They show as `waiting` for up to 72 hours. A turn nobody read by then gets a row `missed`, and is counted.
+The trial waited 5.4 hours because it asked as background work, which has to wait until a long run gives the card up. `memory_distill` asks at system priority, so one short call goes between the calls of a long background run. Measured again on 2026-12-29 at 11:00Z, 7 days of `gpu_pool_events`, after Orion counted other numbers than this report had. Their count is right: 282 grants, 33 over a minute, those 12.8 minutes on average, the longest 61.6. But two kinds of request are in there, and the keeper is only one of them:
+
+| Asked for | Grants | Half within | Nine of ten within | Longest | Over a minute |
+|---|---|---|---|---|---|
+| The card for a whole run (a night's distilling, a dream). Not what the keeper does | 32 | - | - | 61.6 min | 28 |
+| One call, while such a run already held the card for it | 225 | 0.3 s | - | under 1 min | 0 |
+| One call with no run behind it. **This is the keeper's kind** | 23 | 13 s | - | 4.9 min | 5 |
+| For comparison, the judge's single calls through cortex-exec, same priority, same card or chat's when lent | 315 | 6 s | 2.4 min | 5.0 min, where it gives up | - |
+
+**Expected from a saved message to its thread: usually under half a minute, for about one in ten several minutes.** After 15 minutes without a seat a call gives up and is asked again. When the cabinet is hot all of them wait until it cools. 23 calls are few and the keeper has never run live, so this is UNVERIFIED until `figures` has a week of rows. A turn that waits shows as `waiting` for up to 72 hours. One that nobody read by then gets a row `missed`, and is counted.
+
+What the block of the second pull request can mean at that lag: a thread from hours or days ago, yes. The last few minutes, no, and Orion has the recent turns in the prompt for those.
+
+Load: 12 to 24 turns a day in the last 7 days, 18 on average, and 36 on the busiest day of the last 30. The route has about 40 grants a day now, so this adds nearly half as many again, not twice as many.
 
 It shares that card with the memory distiller, curiosity and reading runs, the finalize and understanding judges, wonder sittings and agent work. At system priority it goes before background work there, so each turn can delay a judge call by one call, about 7 seconds.
 
@@ -136,7 +152,18 @@ Orion asked eight questions. The switch is off by default, a lost turn gets a ro
   - Fix: it is shown as `broken` and the reading goes on.
   - Evidence: `test_when_the_count_fails_the_reading_goes_on_and_it_shows`.
 
-Also fixed: taking back the first of two moves left the words in two threads, folding ran on the event loop, and a call could go out after the stop.
+### After Orion's second review
+
+- Finding: only a comment kept the keeper from being switched on before the leak guard and the outage check.
+  - Fix: `start_keeper` refuses, and says what is missing.
+  - Evidence: `test_the_switch_starts_nothing_before_the_guard_and_the_outage_check_are_there`.
+- Finding: `figures` could not tell "nothing to keep" from "the keeper did not run".
+  - Fix: `saved_turns` counts her saved turns that have no row, from the saved chat and not from the keeper's rows.
+  - Evidence: `test_nothing_to_keep_is_not_the_same_as_a_keeper_that_did_not_run`.
+- Finding: the waits in this report were out of date and mixed two kinds of request.
+  - Fix: measured again, above.
+
+Also fixed after the first review: taking back the first of two moves left the words in two threads, folding ran on the event loop, and a call could go out after the stop.
 
 Left as it is: reading the saved moves still runs on the event loop. The reviewer measured reading and folding together at 0.06 s for 2,000 moves and 0.85 s for 30,000. A reply that a later attempt replaces is not read again.
 
@@ -148,7 +175,7 @@ Each step that touches something live needs Juniper's yes.
 1. Live `.env`: the three keys are in, and the switch is `false`. Leave it.
 2. The pull applies `manual_migration_chat_threads_v1.sql`, then the services' own grants from the registry.
 3. Deploy `orion-llm-gateway`, `orion-cortex-exec`, `orion-cortex-orch`, then `orion-memory-consolidation`.
-4. `scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql`, after this is on main and before the pull request with the leak guard is merged. The guard reads these tables as Orion's role, and refuses every outward post when it can not.
+4. `scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql`, after this is on main and before the pull request with the leak guard is merged. The guard reads these tables as Orion's role, and refuses every outward post when it can not. Nothing has to refuse the grant here: the tables are empty, and the keeper can not start until the guard is in its code.
 5. **The switch-on, a step of its own.** The tables and both kinds of grants applied, the guard live, a dry run that refuses an invented quote, and Juniper's yes to this step. Then `CHAT_THREADS_KEEP_ENABLED=true` and a restart of `orion-memory-consolidation`.
 6. Seven days later: `scripts/chat_threads_report.py figures --since <that time>`. More than 5% slower replies: off, and to Juniper.
 7. A month later, whether it sorts right: `figures` again (how many of its moves Orion took out or stood by), the page of messages where nothing was kept, and the same scorer on both invented days with the model that runs then (`scripts/chat_threads_replay.py`).
@@ -159,7 +186,9 @@ Each step that touches something live needs Juniper's yes.
 - Severity: medium. No live figure says whether the sorting is right. Orion's corrections show only the mistakes somebody noticed, and the invented days are not their chat.
 - Severity: medium. Not from this branch: durable-runs' living memory asks for `memory_distill` and is given the smaller model instead (table above). Left as it is, because moving it would change its measurement halfway.
 - Severity: low. After more than 14 days off or broken, turns lost before that are not counted.
-- Severity: medium. The words of a thread can be read by Orion's role between step 4 and step 5, before a guard stops them from being posted. With the keeper off the tables are empty then. Mitigation: keep the order.
+- Severity: low. The keeper checks its own copy of the code for the guard, not the Hub's. A Hub that was built before PR #6037 would post without it. Mitigation: the dry run in step 5, on the running Hub.
+- Severity: low. `chat_thread_night` and `chat_thread_outage` are made here and filled by the next two pull requests. `chat_thread_telling` is read here and filled by the third. They stay together because the tables, the grant and the guard are then one set: made in three steps, each deploy would have a moment where the guard and the tables do not match, and the guard refuses every post then. If the later pull requests are never merged, the empty tables have to be dropped.
+- Severity: low. cortex-exec checks which verb asks for `memory_distill`, not who sent it. The Hub and orion-actions refuse the route, so nobody reaches it from outside. A service on the bus that names this verb would get the route, and it could as well ask the gateway for it directly, as durable-runs does. Names on the bus are what the sender says they are, so a list of allowed senders would stop a mistake and not an intruder. What bounds it is the pool: one call at a time on that card, behind Juniper's turns.
 - Severity: low. If the words of a turn are replaced after it was read, a prompt that held them can not be made again. `figures` counts them.
 - Severity: low. An answer that was not JSON is not in the row and not in the log, only that it was so. A turn that our own code falls over on shows as `broken`, and is `missed` after 72 hours.
 - Severity: low. `chat_thread_night.refused`, `chat_thread_keep.raw_answer` and `dropped` hold chat words. The leak guard has to cover them too.

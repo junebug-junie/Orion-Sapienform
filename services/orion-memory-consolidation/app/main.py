@@ -17,7 +17,7 @@ from app.concept_relation_readiness import READINESS_STATUS, check_concept_relat
 from app.confirmation_loop import LOOP_OUTCOME_KIND, handle_loop_outcome, run_confirmation_loop
 from app.episode_shadow import EpisodeShadowStore
 from app.chat_threads import STATUS as CHAT_THREADS_STATUS
-from app.chat_threads import ChatThreadKeeper, build_keeper
+from app.chat_threads import ChatThreadKeeper, start_keeper
 from app.window_state import WindowStore
 from app.worker import ConsolidationSuggestRunner, handle_memory_turn_persisted
 
@@ -121,8 +121,7 @@ async def lifespan(app: FastAPI):
             episode_store=episode_store,
         )
 
-    if settings.CHAT_THREADS_KEEP_ENABLED:
-        _thread_keeper = build_keeper(dsn=dsn, bus=bus_client, settings=settings)
+    _thread_keeper = start_keeper(dsn=dsn, bus=bus_client, settings=settings)
 
     if settings.ORION_BUS_ENABLED:
         bus_hunter = Hunter(

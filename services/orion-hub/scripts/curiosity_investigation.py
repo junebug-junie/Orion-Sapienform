@@ -4599,9 +4599,10 @@ class CuriosityInvestigation:
                         ids.add(rid)
         return tuple(sorted(ids)), True
 
-    async def _recorded_body_run_ids(self) -> tuple[str, ...]:
+    async def _recorded_body_run_ids(self) -> Optional[tuple[str, ...]]:
         """Sittings recorded as asking the body question, so an answer whose node left the question id
-        out is still found. On a failed read only the labelled answers are found, and the log says so."""
+        out is still found. None when they could not be read: then only labelled answers are found, and
+        how many answers there are is not known."""
         pool = self._pool_provider()
         if pool is None:
             return ()
@@ -4610,7 +4611,7 @@ class CuriosityInvestigation:
                 rows = await conn.fetch(BODY_RUN_IDS_SQL, BODY_QUESTION_ID)
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_body_run_ids_read_failed err=%s", exc)
-            return ()
+            return None
         return tuple(str(r.get("run_id") or "") for r in rows or ())
 
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:
@@ -4636,8 +4637,8 @@ class CuriosityInvestigation:
         def _read() -> tuple[Optional[SelfDefinition], Optional[int]]:
             return (
                 read_latest_body_self_definition(
-                    reader, exclude_run_ids=exclude_run_ids, body_run_ids=body_run_ids),
-                read_body_self_definition_count(
+                    reader, exclude_run_ids=exclude_run_ids, body_run_ids=body_run_ids or ()),
+                None if body_run_ids is None else read_body_self_definition_count(
                     reader, exclude_run_ids=exclude_run_ids, body_run_ids=body_run_ids),
             )
 

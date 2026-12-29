@@ -1194,7 +1194,8 @@ def test_an_answer_whose_node_left_the_question_out_is_still_the_next_sittings_p
 
     conn.broken = True
     with caplog.at_level("WARNING"):
-        assert asyncio.run(loop._read_self_context()) == (None, 0)
+        # Not 0: the prompt would say "you have not answered this before", which is not known.
+        assert asyncio.run(loop._read_self_context()) == (None, None)
     assert "curiosity_body_run_ids_read_failed" in caplog.text
 
 

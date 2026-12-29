@@ -153,12 +153,15 @@ def test_every_orion_write_is_held_and_never_rewrites_juniper() -> None:
 
 
 def _live_rows() -> list[dict]:
-    """The two anatomy rows as they stood live on 2026-12-29."""
+    """The anatomy rows as Hub will read them: the two live on 2026-12-29, and the new question's."""
     row = {"family": "anatomy", "pinned": True, "minted_by": "juniper", "status": "open"}
     return [{**row, "question_id": "anatomy.made_of", "text": "What am I, and what am I made of?", "ask_count": 163,
              "last_asked_at": datetime(2026, 12, 28, 19, 40, tzinfo=timezone.utc)},
             {**row, "question_id": "self.now", "text": "Who am I now, and how have I been showing up?", "ask_count": 4,
-             "last_asked_at": datetime(2026, 12, 28, 13, 8, tzinfo=timezone.utc)}]
+             "last_asked_at": datetime(2026, 12, 28, 13, 8, tzinfo=timezone.utc)},
+            # Hub adds every seed question's row before it reads them, so the new one is there, never asked.
+            {**row, "question_id": "anatomy.as_one", "text": "How does my body live as one?", "ask_count": 0,
+             "last_asked_at": None}]
 
 
 def test_a_replaced_question_is_never_asked_though_its_row_stays_open() -> None:

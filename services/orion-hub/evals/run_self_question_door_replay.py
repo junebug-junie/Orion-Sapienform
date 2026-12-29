@@ -58,28 +58,30 @@ def _q(qid: str, *, minted_by: str, door, family: str = "lived", pinned: bool = 
 
 
 def queue_draws(*, renamed: bool, draws: int = 2000) -> list[str]:
-    """The real seed over the two anatomy rows as they stood live on 2026-12-29, one draw an hour, with
-    "Who am I now?" let in as Hub does. ``renamed`` = False is the queue as it was before the question
-    changed: the old question under an id that is not retired."""
+    """The anatomy rows as they stood live on 2026-12-29, one draw an hour. As in Hub: every seed question
+    gets a row first, the pool is merged from the rows before each draw, each ask is written to its row, and
+    "Who am I now?" is let in by its own rule. ``renamed`` = False is the queue before the question changed:
+    one body question, under an id that is not retired, with the old one's row."""
     start = datetime(2026, 12, 29, 15, tzinfo=timezone.utc)
-    row = {"family": "anatomy", "pinned": True, "minted_by": "juniper", "status": "open"}
-    asked_old = datetime(2026, 12, 28, 19, 40, tzinfo=timezone.utc)
-    rows = [{**row, "question_id": "anatomy.made_of", "ask_count": 163, "last_asked_at": asked_old},
-            {**row, "question_id": "self.now", "ask_count": 4,
-             "last_asked_at": datetime(2026, 12, 28, 13, 8, tzinfo=timezone.utc)}]
-    pool = merge_seed_with_rows(load_seed_questions(), rows)
+    seed = load_seed_questions()
+    old_id = "anatomy.made_of"
     if not renamed:
-        pool = [replace(q, question_id="anatomy.before", last_asked_at=asked_old) if q.question_id == "anatomy.as_one"
-                else q for q in pool if q.question_id != "anatomy.made_of"]
+        old_id = "anatomy.before"
+        seed = [_q(old_id, minted_by="juniper", door=None, family="anatomy", pinned=True),
+                *(q for q in seed if q.question_id != "anatomy.as_one")]
+    rows = {q.question_id: {**vars(q)} for q in seed}
+    rows[old_id] = {**vars(_q(old_id, minted_by="juniper", door=None, family="anatomy", pinned=True)),
+                    "ask_count": 163, "last_asked_at": datetime(2026, 12, 28, 19, 40, tzinfo=timezone.utc)}
+    rows["self.now"].update(ask_count=4, last_asked_at=datetime(2026, 12, 28, 13, 8, tzinfo=timezone.utc))
     rng, picked, recent = random.Random(7), [], []
     for i in range(draws):
         now = start + timedelta(hours=i)
-        open_now = [q for q in pool if q.question_id != "self.now"
-                    or self_now_eligible(q, now=now, last_version_at=q.last_asked_at, newest_material_at=now)]
-        q = pick_question(pool=open_now, recent_families=recent, now=now, rng=rng)
+        pool = [q for q in merge_seed_with_rows(seed, list(rows.values())) if q.question_id != "self.now"
+                or self_now_eligible(q, now=now, last_version_at=q.last_asked_at, newest_material_at=now)]
+        q = pick_question(pool=pool, recent_families=recent, now=now, rng=rng)
         picked.append(q.question_id)
         recent.append(q.family)
-        pool = [with_ask_recorded(p, now=now) if p.question_id == q.question_id else p for p in pool]
+        rows[q.question_id].update(ask_count=q.ask_count + 1, last_asked_at=now)
     return picked
 
 
@@ -125,7 +127,7 @@ def fixture() -> dict:
     gates = {
         "retired_question_never_picked": "anatomy.made_of" not in after,
         # Draw for draw the same queue, with the new question where the old one was.
-        "who_am_i_now_keeps_every_turn": "self.now" in after
+        "who_am_i_now_keeps_every_turn": {"self.now", "anatomy.as_one"} <= set(after)
         and after == [q.replace("anatomy.before", "anatomy.as_one") for q in before],
         "no_blocked_question_picked": not blocked,
         "juniper_questions_picked": juniper_picked > 0,

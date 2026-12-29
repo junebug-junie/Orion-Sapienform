@@ -40,9 +40,10 @@ The wording is about you, so it needs your eye. Does the question leave room for
 
 - New question id `anatomy.as_one`. The old `anatomy.made_of` row stays in Postgres and is never asked (`RETIRED_QUESTION_IDS`). No database write by hand: Hub adds the new row at start, as it does for every seed question.
 - The new question takes over the old one's place in the queue (`merge_seed_with_rows`).
-- The answer to revise is read only from nodes with the new id.
+- The answer to revise is read from nodes with the new id, or from sittings Hub recorded as asking the question. So an answer whose node left the id out is still found.
 - Another anatomy question gets neutral wording, and is not shown the body answer.
 - Answers still go to `self:body`.
+- `scripts/report_dig_kit_usage.py` now says, per question, how many sittings looked things up and with which commands.
 
 ## Outcome moved
 
@@ -56,19 +57,22 @@ None. One comment in `.env_example` names the new id.
 
 ```text
 pytest orion/curiosity orion/memory/pages orion/self_state orion/harness/tests/test_harness_prefix.py \
-       scripts/analysis/tests/test_score_curiosity_findings.py tests/test_agents_wiki.py  -> 1029 passed, 40 skipped
-services/orion-hub: pytest tests -k "curiosity or self_now or self_question"               -> 944 passed, 66 skipped, 7309 deselected
+       scripts/analysis/tests/test_score_curiosity_findings.py tests/test_agents_wiki.py tests/test_report_dig_kit_usage.py  -> 1039 passed, 40 skipped
+services/orion-hub: pytest tests -k "curiosity or self_now or self_question"               -> 945 passed, 66 skipped, 7309 deselected
 ```
 
 The Postgres tests are among the skipped ones. The two queue tests fail when the retirement or the inherited place is taken out.
 
 ## Evals run
 
-None covers what Orion answers. The first five answers are the check.
+- `run_self_question_door_replay.py` (CI runs it): 2,000 draws over the live rows, before and after the change. "Who am I now?" is asked 77 times in both, in the same places; the body question 451 times; the retired one never. It fails when the retirement, the inherited place or the new seed entry is broken (four mutations tried).
+- `score_curiosity_findings.py`, before and after, on all 1,143 live runs: no answer changed. Two runs changed label, from the parts question to "Who am I now?", which is what they were.
+- Look-ups for the old question, last 14 days: 24 of 27 sittings used the dig kit, mostly `body`. That is the baseline.
+- None covers what Orion answers. The first five answers are the check.
 
 ## Review findings fixed
 
-One review in a subagent, on the first commit. The fixes have tests and no second review.
+Two reviews in subagents: the first commit, then the fixes to it and to Orion's first round. The fixes to the second review have tests and mutation checks, and no third review.
 
 - Finding: the new question counted as never asked, so it would have taken the next turn of "Who am I now?" during its trial.
   - Fix: it inherits the old question's last-asked time.
@@ -84,6 +88,10 @@ One review in a subagent, on the first commit. The fixes have tests and no secon
   - Evidence: the label in `test_self_state_reader.py`. The list has no test of its own.
 - Finding: the retirement test passed without the retirement.
   - Fix: rewritten with the live rows.
+- Finding (second review): the queue check passed while the queue was broken, because it merged once and left out the new question's own row.
+  - Fix: it merges from the rows before each draw, as Hub does.
+- Finding (second review): a failed read could tell Orion "you have not answered this before".
+  - Fix: the count is then "not known".
 - Found by reading the whole prompt: a template hole printed as `{words}`. Fixed, and tested.
 
 ## Restart required
@@ -95,3 +103,12 @@ One review in a subagent, on the first commit. The fixes have tests and no secon
 - Severity: Low
   - Concern: the new wording could still bring counts, or a pretty answer with no case in it.
   - Mitigation: the first five answers are read against the check above.
+- Severity: Low
+  - Concern: nothing checks that a cited look-up really happened.
+  - Mitigation: for the first five, the citations are compared by hand with the look-ups in the sitting's transcript.
+- Severity: Low
+  - Concern: after a rollback, the old Hub asks both questions, and shows a "lives as one" answer as the last answer to the parts question.
+  - Mitigation: a rollback also parks the `anatomy.as_one` row. That is a database write, with Juniper's yes. The old Hub's filter cannot be changed from here.
+- Severity: Low
+  - Concern: a future anatomy question other than these would also write to `self:body`, but the next body sitting would not be shown its answer. There is none today.
+  - Mitigation: whoever adds one gives it its own page.

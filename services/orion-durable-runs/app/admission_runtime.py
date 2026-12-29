@@ -88,6 +88,7 @@ from app.dream_carry_graph import (
     DEFAULT_FINISH_GRACE_SEC as DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC, DreamCarryDeps, build_dream_carry_graph,
     finish_detail as dream_carry_finish_detail, terminal_detail as dream_carry_terminal_detail,
 )
+from orion.durable_runs.turn_identity import WONDER_MAX_TURNS, wonder_turn_correlation_id
 from orion.schemas.dream_carry import DREAM_CARRY_WORKFLOW, dream_hop_dispatch_id
 from orion.schemas.curiosity_compaction import CURIOSITY_COMPACTION_WORKFLOW
 from orion.curiosity.compaction_store import Store as CuriosityCompactionStore
@@ -1718,6 +1719,9 @@ class AdmissionRuntime:
         ids: list[str] = []
         try:
             ids.append(turn_correlation_id(state))
+            if (state.get("brief") or {}).get("line") == "wonder":
+                # One sitting is several harness turns: whichever is running is the one to stop.
+                ids.extend(wonder_turn_correlation_id(ids[0], n) for n in range(1, WONDER_MAX_TURNS + 1))
         except Exception:  # noqa: BLE001 -- state may lack lease/run_id
             pass
         meta = state.get("harness_turn_meta") if isinstance(state.get("harness_turn_meta"), dict) else {}

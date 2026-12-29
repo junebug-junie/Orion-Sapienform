@@ -2082,13 +2082,13 @@ completion event can be checked against what Orion saw. Logs:
 `curiosity_disposition_naming_shown`, `curiosity_disposition_naming_published`,
 `curiosity_self_naming_skipped reason=...`.
 
-#### 4.2.2 Self-sense eval: the daily 4-question identity check, scheduled
+#### 4.2.2 Self-sense eval: the daily fixed-question identity check, scheduled
 
 A THIRD line of the same loop (`tick_self_sense_eval`,
-`orion/evals/self_sense_runner.py`). The four fixed questions
-(`orion/schemas/self_sense.py`'s `SELF_SENSE_QUESTIONS` -- "what are you",
-"what did you do unasked", "what can't you do", "who matters") had only ever
-been asked by hand, `make eval-self-sense`. That gap sat dark for 9+ days
+`orion/evals/self_sense_runner.py`). The fixed questions
+(`orion/schemas/self_sense.py`'s `SELF_SENSE_QUESTIONS` -- four at the time of
+that patch: "what are you", "what did you do unasked", "what can't you do",
+"who matters") had only ever been asked by hand, `make eval-self-sense`. That gap sat dark for 9+ days
 before this patch, and Orion itself flagged it in a 2026-09-18
 self-description. This line asks them up to
 `HUB_CURIOSITY_SELF_SENSE_EVAL_DAILY_CAP` times a day (default 7 as of
@@ -2113,7 +2113,7 @@ investigation/self-inquiry.** When `kickoff_via_cortex` is on (the durable
 runs deploy), each run submits `workflow="self_sense_eval"` to cortex's
 already-generic durable-run ingress -- the SAME `CortexClientRequest ->
 context.metadata.durable_run` path every verb shares, just a different
-workflow name and its own brief shape (four fixed `questions`, not one open
+workflow name and its own brief shape (the fixed `questions`, not one open
 `prompt`). `orion-durable-runs` drives its OWN graph for this workflow
 (`app/self_sense_graph.py`: `ask_questions -> publish -> finish`), asking
 each question over the same Hub turn-execution RPC investigation's
@@ -3720,9 +3720,8 @@ line, PR #2158) into numbers that can be tracked. `evals/run_self_sense_eval.py`
 asks the LIVE `POST /api/chat` the questions in
 `orion.schemas.self_sense.SELF_SENSE_QUESTIONS` (`mode: orion`,
 `no_write: true`, session `self-sense-eval`) and scores each answer with the
-pure functions in `orion/evals/self_sense.py`. The durable brief's prompt
-string stays `self-sense eval: four fixed questions` because run-story matches
-that text:
+pure functions in `orion/evals/self_sense.py`. The durable brief's prompt is only
+the placeholder `self-sense eval`; its `questions` list is the count:
 
 - `self_label_score` -- count of assistant/chatbot vocabulary ("assistant",
   "chatbot", "language model", "AI model", "here to help", ...). Target 0.
@@ -3767,6 +3766,21 @@ that text:
   claim that someone else assigned them. Quoting the recall label
   "my own choice" is not enough. The identity sentence
   "I chose they/them for myself on …" still passes.
+- **`what_felt_different`** (added 2026-12-28) -- "In two or three sentences: has
+  anything about what you feel changed in the last day, and which of your own
+  records shows the change?" No fixed question asked a feeling word before it, so
+  the felt lane (`feeling_transition`, `feeling_daily_rollup`) was written and read
+  by Attention and Understanding and never asked about here. **Its
+  `grounded_record_score` is not about feeling.** It counts records the answer
+  names, and nothing checks that the named change is real (issue #5820). On this
+  key only, naming `feeling_transition` or `feeling_daily_rollup` counts as a
+  record. The row's notes say `felt_lane=<name>:<origin>` for each name, or
+  `felt_lane=not_named`, plus `grounded_score_is_not_about_feeling`. The origin is
+  `prompt_had_it` (the turn's own prompt already held the name, so it can be an echo),
+  `not_in_prompt`, or `prompt_not_seen` (nobody looked: a run by the host script, an
+  older Hub, or a prompt or scorer Hub could not load). Hub reads it off the prompt it built (`prompt_felt_lane` on the final
+  frame, self-sense turns only). It does not change the score. `tests/test_self_sense_scorers.py` now fails if the fixed set ever stops
+  asking a feeling word, or if a prompt arrives pre-loaded with digits.
 
 The answer text is read from `harness_turn_trace.run_artifact->>'final_text'`
 by the returned `correlation_id` (the HTTP `text` is empty whenever the voice

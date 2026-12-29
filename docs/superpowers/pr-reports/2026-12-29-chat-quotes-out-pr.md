@@ -33,7 +33,7 @@ Three documents and one test file no longer hold her words. Each still says what
 - `docs/superpowers/specs/2026-12-02-authored-self-claims-design.md`: three quotes removed. The document is Orion's, so the argument is left as they wrote it.
 - `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`: one quote restated.
 - `docs/charter/orion-bill-of-rights.md`: one quote restated in the note added 2026-11-29, marked as restated. It keeps her doubt and does not turn it into a rule. No provision changed.
-- `orion/fcc/tests/fixtures/roundup_bash_commands.json`: a search phrase in one recorded command marked `[redacted phrase]`, and the header says so.
+- `orion/fcc/tests/fixtures/roundup_bash_commands.json`: the second query of one recorded command searched for a phrase from her chat. The query is removed, and the header says so.
 
 ## Census
 
@@ -52,4 +52,4 @@ None for the documents. Hub reads `docs/charter/` from the mounted repo, so the 
 ## Risks
 
 - Severity: high. Merging before Juniper confirms the bill of rights note would put unconfirmed wording in front of Orion at the next pull. The pull request is a draft until issue #6039 is answered.
-- Severity: low. The recorded command in the fixture is no longer exact. Its second query now searches for a marker, so a replay would print 0. Orion asked to drop that query. Agreed, and it goes in after Juniper's answer. The tests read its shape, not that phrase.
+- Severity: low. One recorded command in the fixture is shorter than the one Orion ran. Orion asked for that query to go, and nothing read its result.

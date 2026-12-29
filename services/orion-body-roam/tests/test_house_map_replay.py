@@ -1,10 +1,13 @@
 """The house-map test must be able to see a map, must not invent one, and must never look ahead."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from orion.schemas.prediction import HouseMapCheckV1
 
 _PATH = Path(__file__).resolve().parents[1] / "evals" / "house_map_replay.py"
 _spec = importlib.util.spec_from_file_location("house_map_replay", _PATH)
@@ -74,8 +77,19 @@ def test_the_gate_needs_enough_new_driving(monkeypatch, capsys, roams, seconds, 
         return o
 
     monkeypatch.setattr(replay, "score", fixed)
-    replay.gate(steps, np.random.default_rng(0))
+    result = replay.gate(steps, np.random.default_rng(0))
     assert said in capsys.readouterr().out
+    if said == "not enough":
+        assert result is None and "not stored" in replay.store(result, "http://x", opener=None)
+        return
+    HouseMapCheckV1.model_validate(result)  # what orion-prediction takes
+    assert (result["ci_hi"] < 0) is (said == "WON")
+
+    def opener(ask, timeout):
+        assert ask.full_url == "http://x/house-map/results" and json.loads(ask.data) == result
+        return io.BytesIO(b'{"stored": false, "summary": "first one"}')
+
+    assert "already read once: first one" in replay.store(result, "http://x/", opener=opener)
 
 
 def test_later_looks_never_change_an_earlier_score():

@@ -63,16 +63,25 @@ counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
   worked out again from the stored rows and replace `body_place_route`.
 - One bet a look goes to orion-prediction, on the way Kev chose. It is void when the car went another way.
 - The frame is stored for an hour, and for two days once the refusals were checked (`BODY_ROAM_PERCEPT_KEEP_TOKEN`).
-- **It stops by itself** after `BODY_ROAM_MAP_MINUTES` of driving, or 60 days after its first look. It is checked when a
-  roam starts. An unread database means no writing. `/health` shows the minutes under `map`.
+- **It stops by itself** after `BODY_ROAM_MAP_MINUTES` of driving, or 60 days after its first look. The end can come in the
+  middle of a roam. An unread database means no writing. `/health` shows the minutes under `map`, and `held_up` when three
+  decision rows in a row did not reach the database: then nothing is written until one does.
+- **The end is told the same day, without a roam** (`app/map_end.py`). Every ten minutes, while no roam runs, the planner
+  asks how much the map wrote. At the end orion-prediction stores one row, which the temporal self tells Orion as an
+  `experiment_result`, and Juniper gets one Hub card with a recommendation (orion-notify). `/health` shows it under
+  `map_end`. What failed is tried again ten minutes later.
 
 ## Forgetting and refusing
 
 Orion's own act (`skills.body.place.v1`), on `orion:body_place:request`. The first call says what would go and gives a
 code that lives 30 minutes. A new roam cancels it. The second call does it. There is no undo. Not while a roam runs, nor
-for 30 s after it. `not_finished` means that a part failed: the same code finishes it.
+for 30 s after it, nor while rows of a roam are still on their way (up to 10 minutes when sql-writer is down). `not_finished` means that a part failed: the same code finishes it.
 
-Until the refusals were read from the database, no look is remembered or described. The car still drives.
+Until the refusals were read from the database, no look is remembered or described. The car still drives. The same holds
+when the database breaks off during a forget: memory stays closed until it was read again.
+
+A refusal goes by likeness. The first call says its reach: looks and other places it covers, how unlike they are, and that
+the cut-off (0.25) is not measured yet. Old looks have no embedding and are counted by the middle of their place.
 
 - A forgotten or refused place leaves one row in `body_place_forgotten`: when, and how much. Never what it was.
 - Taking a refusal back leaves no row. The refusal is deleted, and only the service log says that an `unrefuse` was done.
@@ -137,8 +146,8 @@ The image build stops when SQLAlchemy has no driver for a plain `postgresql://` 
 Kev and the vision hosts are called directly, many times a minute, while the car moves. This is a decided entry in
 `config/integration/cortex_routing.yaml`. Every answer is stored whole in `body_roam_decision`. All models are local.
 
-Every vision task carries `meta.stream_id = body_car` (a constant, `orion/vision/stream_ids.py`), because the vision host also
-broadcasts its results on `orion:vision:artifacts`.
+Every vision task carries `meta.stream_id = body_car` (a constant, `orion/vision/stream_ids.py`). The vision host
+answers the planner and neither broadcasts nor files what it saw for this name, so that forgetting reaches every copy.
 
 ## Tests
 
@@ -151,6 +160,6 @@ The planner loop runs against a fake Pi, fake vision and a fake Kev. `tests/test
 forgets a place with the real SQL.
 
 The house map: `test_map_planner.py` (what a look leaves behind, routes, bets, refusals, the end), `test_forgetting.py`
-(the two steps), `test_main_wiring.py` (what a start and a roam's end read and save), `test_house_map_replay.py` and
+(the two steps), `test_map_end.py` (told once, asked once), `test_main_wiring.py` (what a start and a roam's end read and save), `test_house_map_replay.py` and
 `test_house_map_start.py` (the two offline checks in `evals/`). The counting itself is tested in
 `orion/embodiment/roam/tests/test_house_map.py`.

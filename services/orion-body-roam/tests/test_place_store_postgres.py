@@ -154,7 +154,7 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
     maps = MapStore(store)
     assert maps.open() is not None, store.why_down
     use = maps.use()
-    assert (use.minutes, use.first_look_at, use.last_state) == (0.0, None, None)
+    assert (use.minutes, use.first_look_at) == (0.0, None)
     a, b = [1.0, 0.0, 0.25], [0.0, 1.0, 0.0]
     for pid, vec in (("place-a", a), ("place-b", b)):
         store.save_place(Place(pid, T0, T0, 2, f"{pid} caption", "ee" * 32, tuple(vec), "m"))
@@ -169,7 +169,7 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
             " 'look around', :a, :b, 180, CAST(:t AS jsonb), '[]'::jsonb, 1.0, 24.0)"),
             {"a": T0, "b": T0 + timedelta(seconds=12), "t": json.dumps([[t * 1000, 60, 160, 80, 30, 0] for t in range(13)])})
     use = maps.use()
-    assert (round(use.minutes, 2), use.first_look_at, use.last_state, use.last_state_roam) == (0.2, T0, "writing", "r1")
+    assert (round(use.minutes, 2), use.first_look_at) == (0.2, T0)
 
     keeper = MapKeeper(places=PlaceMemory(), known=False)
     keeper.load(maps.open())
@@ -183,7 +183,10 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
     assert (holds.looks, holds.routes, holds.since) == (2, 2, T0) and "ee" * 32 in holds.pictures
     assert maps.holds("place-x") is None
     assert maps.decisions_stored(["d0", "d3", "never"]) == {"d0", "d3"}
-    assert maps.would_catch("place-a", holds.embedding, "m", 0.25) == (2, 4)
+    reach = maps.reach("place-a", holds.embedding, "m", 0.25)
+    assert (reach.looks_caught, reach.looks_total, reach.caught_by_middle, reach.looks_not_compared) == (2, 4, 0, 0)
+    assert (reach.places_inside, reach.places_total, reach.places_inside_looks) == (0, 1, 0)
+    assert reach.unlike_max < 1e-6 and reach.cut_off == 0.25 and reach.cut_off_measured is False
     looks, routes, refusal = maps.forget("place-a", pictures=1, refuse=(holds.embedding, holds.embedding_model),
                                          refusal_id="refusal-asked-for")
     assert refusal == "refusal-asked-for" and (looks, routes) == (2, 2) and maps.has_refusal(refusal)
@@ -207,6 +210,42 @@ def test_the_map_is_read_written_and_a_place_is_forgotten_and_refused(role_dsn):
     again.load(stored)
     assert again.routes.rows == {} and again.refused(a, "m") is True and again.refused(b, "m") is False
     assert maps.unrefuse(refusal) is True and maps.unrefuse(refusal) is False
+    store.close()
+
+
+def test_a_refusal_names_its_whole_reach_with_old_looks_too(role_dsn):
+    """Looks from before the map kept no embedding. Each is counted by the middle of its place, or as not known."""
+    from sqlalchemy import text
+
+    from app.map_store import MapStore
+    from app.place_store import PlaceStore
+    from orion.embodiment.roam.places import Place
+
+    def at(unlike):
+        near = 1.0 - unlike
+        return [near, (1.0 - near ** 2) ** 0.5, 0.0]
+
+    dsn, admin = role_dsn
+    with admin.begin() as conn:
+        conn.execute(text("DELETE FROM body_roam_decision"))
+        conn.execute(text("DELETE FROM body_place"))
+    store = PlaceStore(dsn)
+    maps = MapStore(store)
+    assert maps.open() is not None, store.why_down
+    for pid, unlike, model in (("big", 0.0, "m"), ("inside", 0.24, "m"), ("outside", 0.26, "m"), ("other", 0.0, "old-model")):
+        store.save_place(Place(pid, T0, T0, 2, None, None, tuple(at(unlike)), model))
+    with admin.begin() as conn:
+        rows = [("big", None), ("big", None), ("inside", None), ("outside", None), ("other", None), ("gone", None),
+                ("big", 0.0), ("big", 0.1), ("inside", 0.2), ("inside", 0.3)]
+        for n, (pid, unlike) in enumerate(rows):
+            _decision(conn, 100 + n, pid, vec=at(unlike or 0.0), roam="r-reach")
+            if unlike is None:
+                conn.execute(text("UPDATE body_roam_decision SET look_embedding = NULL, embedding_model = NULL "
+                                  "WHERE decision_id = :i"), {"i": f"d{100 + n}"})
+    reach = maps.reach("big", at(0.0), "m", 0.25)
+    assert (reach.looks_total, reach.looks_caught, reach.caught_by_middle, reach.looks_not_compared) == (10, 6, 3, 2)
+    assert (reach.places_total, reach.places_inside, reach.places_inside_looks) == (3, 1, 3)
+    assert (round(reach.unlike_median, 3), round(reach.unlike_max, 3)) == (0.1, 0.2)
     store.close()
 
 

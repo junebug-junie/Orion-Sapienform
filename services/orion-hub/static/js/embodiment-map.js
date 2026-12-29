@@ -101,12 +101,12 @@
     return what + ' missing: the database could not be read' + (part.reason ? ' (' + part.reason + ')' : '') + '.';
   }
 
-  function endedNoVerdict(map) {
+  function mapEnded(map) {
     const m = map && map.minutes;
     if (m && m.state === 'ended') return true;
     if (m && m.state === 'writing') return false;
     const said = map && map.where && map.where.map_state;
-    return said === 'ended' || said === 'ended_now';
+    return said === 'ended';
   }
 
   // How much driving the map may still write for.
@@ -114,8 +114,8 @@
     const m = (map && map.minutes) || {state: 'unknown'};
     const one = (v) => String(Math.round(v * 10) / 10);
     const used = num(m.used) ? one(m.used) + (num(m.allowed) ? ' of ' + one(m.allowed) : '') + ' minutes of driving used' : null;
-    if (endedNoVerdict(map)) {
-      return {tone: 'warn', text: 'The map ended with no verdict' + (used ? ': ' + used : '') + '. It writes nothing more. What is stored is still shown, and Orion can still forget or refuse a place.'};
+    if (mapEnded(map)) {
+      return {tone: 'warn', text: 'The map stopped learning' + (used ? ': ' + used : '') + '. It writes nothing more. What is stored is still shown, and Orion can still forget or refuse a place.'};
     }
     if (m.state !== 'writing') return {tone: 'off', text: 'Minutes of map driving: not known' + (m.reason ? ' (' + m.reason + ')' : '') + '.'};
     const end = Date.parse(m.ends_at);
@@ -312,7 +312,7 @@
     return {node: box, show: (map, nowMs) => { last = map; lastNow = nowMs; draw(); }};
   }
 
-  const api = {create, layout, linesOf, lineWidth, dotSize, numberPlaces, seedOf, missingWords, minutesWords, whereWords, placeWords, endedNoVerdict, WIDTH, HEIGHT};
+  const api = {create, layout, linesOf, lineWidth, dotSize, numberPlaces, seedOf, missingWords, minutesWords, whereWords, placeWords, mapEnded, WIDTH, HEIGHT};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.OrionHouseMap = api;
 })(typeof window === 'undefined' ? globalThis : window);

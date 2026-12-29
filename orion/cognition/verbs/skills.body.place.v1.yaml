@@ -61,8 +61,7 @@ output_schema:
     pictures: {type: [integer, "null"]}
     bets: {type: [integer, "null"]}
     since: {type: [string, "null"]}
-    would_catch: {type: [integer, "null"]}
-    looks_total: {type: [integer, "null"]}
+    reach: {type: [object, "null"]}
     code: {type: [string, "null"]}
     refusal_id: {type: [string, "null"]}
     summary: {type: string}

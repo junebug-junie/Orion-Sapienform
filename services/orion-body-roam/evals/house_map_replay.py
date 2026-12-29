@@ -12,16 +12,24 @@ Export the rows first (one JSON object a line), then run it on that folder with 
              from embodied_roam_segment order by started_at) t
   python services/orion-body-roam/evals/house_map_replay.py <folder> [runs] [--since 2026-12-30T00:00:00+00:00]
 --since takes only roams that began after that moment: the gate reads new roams only.
+--store http://localhost:8132 gives the gate's result to orion-prediction, which keeps the first reading at 25, 90 and
+180 minutes and tells Orion. Only with --since, and only when there is enough driving to read the gate.
 Keep the export out of the repo: "options" names things seen in a private home. Nothing here prints them.
 """
 import argparse
 import json
 import math
+import sys
+import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from orion.embodiment.roam.house_map_result import GATE_MINUTES, GATE_RANGE, GATE_ROAMS, gate_step  # noqa: E402
 
 # How slowly the map is trusted: a route's own counts weigh as much as counting after K tries.
 # Fixed on 2026-12-29 for roams driven after that day: in the made-up drives below it finds the most real maps and
@@ -29,10 +37,9 @@ import numpy as np
 # picked, so they cannot count as its proof.
 K_FIXED = 64
 K_ALL = (4, 16, 64)
-# The gate, fixed on 2026-12-29 before any new roam. The gated model is "place + what the car did", because routes
-# are stored by both. It wins when its whole 97 percent range is below zero, on 12 or more new roams. It is read at
-# most three times: after 25, 90 and 180 minutes of new driving.
-GATE_MODEL, GATE_RANGE, GATE_ROAMS, GATE_MINUTES = 2, 97, 12, (25, 90, 180)
+# The gate's numbers are in orion/embodiment/roam/house_map_result.py. The gated model is "place + what the car did",
+# because routes are stored by both.
+GATE_MODEL = 2
 NEW = "NEW"  # "a place not seen before": both sides may predict it, and both learn how often it happens
 # Counting = with some chance nothing changed, else any place in proportion to how often it is seen. It learns
 # that chance. A big place is seen twice in a row more often, and that alone must not look like a map.
@@ -165,15 +172,28 @@ def next_place(steps, rng):
 
 
 def gate(steps, rng):
-    """The one number that may open the map's predictions to Kev."""
+    """The one number that may open the map's predictions to Kev. Returns it when there is enough driving to read it."""
     moves = [(s["roam"], s["place"], s["did"], s["next"]) for s in steps if s["next"]]
     roam, minutes = [m[0] for m in moves], sum(s["seconds"] for s in steps) / 60
     o = score(moves, K_FIXED)
     d, lo, hi = spread(o[:, 3 * GATE_MODEL] - o[:, 0], roam, rng, 20000, GATE_RANGE)
-    enough = len(set(roam)) >= GATE_ROAMS and minutes >= GATE_MINUTES[0]
+    enough = gate_step(len(set(roam)), minutes) is not None
     print(f"== the gate: place + what the car did, K={K_FIXED}: {d:+.4f} ({GATE_RANGE}% {lo:+.4f} to {hi:+.4f}), "
           f"{len(set(roam))} roams, {minutes:.1f} min: "
           + ("not enough driving to read it" if not enough else "WON" if hi < 0 else "not won"))
+    return dict(what="check", roams=len(set(roam)), minutes=float(minutes), effect=float(d), ci_lo=float(lo),
+                ci_hi=float(hi)) if enough else None
+
+
+def store(result, url, opener=urllib.request.urlopen):
+    """Give the gate's result to orion-prediction. It keeps the first one of each check."""
+    if result is None:
+        return "not stored: not enough driving to read the gate"
+    ask = urllib.request.Request(f"{url.rstrip('/')}/house-map/results", json.dumps(result).encode(),
+                                 {"Content-Type": "application/json"})
+    with opener(ask, timeout=10) as answer:
+        got = json.load(answer)
+    return f"{'stored' if got['stored'] else 'NOT stored, this check was already read once'}: {got['summary']}"
 
 
 def turn_sweep(steps, rng):
@@ -295,7 +315,10 @@ def main():
     p.add_argument("folder")
     p.add_argument("runs", nargs="?", type=int, default=100)
     p.add_argument("--since")
+    p.add_argument("--store", metavar="URL")
     a = p.parse_args()
+    if a.store and not a.since:
+        p.error("--store needs --since: only new roams count")
     steps = load(a.folder, a.since)
     roams = read_looks(a.folder, a.since)
     unscored = len(roams) - len({s["roam"] for s in steps if s["next"]})
@@ -307,7 +330,9 @@ def main():
     print(f"{len(steps)} steps, {len(set(s['roam'] for s in steps))} roams, {len(sizes)} places, biggest {sizes[0][1]}, "
           f"{sum(s['seconds'] for s in steps) / 60:.1f} min")
     moves = next_place(steps, rng)
-    gate(steps, rng)
+    result = gate(steps, rng)
+    if a.store:
+        print(store(result, a.store))
     turn_sweep(steps, rng)
     trouble(steps, rng)
     routes = Counter((m[1], m[3]) for m in moves if m[1] != m[3])

@@ -132,11 +132,11 @@ def test_the_house_maps_fields_reach_the_line_and_the_embedding_never_does():
             for n in range(4):
                 await decision(conn, "r-lost", n)
             await conn.execute("UPDATE body_roam_decision SET place_sure = (decision_id = 'brd-r-lost-3'),"
-                               " map_state = 'ended_now', look_embedding = '[0.123456]'::jsonb")
+                               " map_state = 'ended', look_embedding = '[0.123456]'::jsonb")
         _, (ev,) = await SourceReader(pool, TZ).read(LO, HI, ticks=False, kinds=("embodied_roam",))
         assert ev.payload["lost"] == [{"looks": 3, "from_decision_id": "brd-r-lost-0",
                                        "found_decision_id": "brd-r-lost-3"}]
-        assert "did not know where it was for 3 looks, then knew again" in ev.label and "map stopped" in ev.label
+        assert "did not know where it was for 3 looks, then knew again" in ev.label and "house map" not in ev.label
         assert "0.123456" not in ev.model_dump_json()
 
     with_db(scenario)
@@ -150,7 +150,7 @@ def test_without_the_house_map_migration_the_roam_reads_as_before():
             await segment(conn, "r-old", 0, last="time_up")
             await decision(conn, "r-old", 1)
         _, (ev,) = await SourceReader(pool, TZ).read(LO, HI, ticks=False, kinds=("embodied_roam",))
-        assert ev.payload["lost"] is None and ev.payload["map_ended_no_verdict"] is False and "1 look" in ev.label
+        assert ev.payload["lost"] is None and "1 look" in ev.label
 
     with_db(scenario, house_map=False)
 

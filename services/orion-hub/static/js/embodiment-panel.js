@@ -1038,7 +1038,7 @@
             ? 'Time taken: ' + Object.keys(d.timings_ms).map((k) => k + ' ' + Math.round(d.timings_ms[k]) + ' ms').join(', ') : 'Time taken: not recorded';
           decisionList.append(h('div', {class: 'emb-decision', data: {decision: d.decision_id}}, [
             h('div', {class: 'emb-fact', data: {tone: words.tone}}, [h('span', {class: 'emb-dot'}), h('span', {text: words.head})]),
-            h('div', {text: d.caption ? 'Saw: ' + d.caption : 'Saw: no caption'}),
+            h('div', {text: d.place_refused === true ? 'Orion refused this place. Nothing of the look is kept.' : d.caption ? 'Saw: ' + d.caption : 'Saw: no caption'}),
             h('div', {class: 'emb-muted', text: 'Roam for: ' + d.intent + (d.place_is_new === true ? ' · a new place' : d.place_is_new === false ? ' · a place seen before' : '') + (d.look_sha256 ? ' · frame ' + String(d.look_sha256).slice(0, 8) : ' · no frame kept')}),
             h('ul', {}, (d.options || []).map((o) => h('li', {text: optionWords(o, d)}))),
             h('div', {class: 'emb-muted', text: timings}),

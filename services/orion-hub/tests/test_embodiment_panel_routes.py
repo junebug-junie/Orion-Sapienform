@@ -181,7 +181,8 @@ def test_with_nothing_heard_every_part_says_it_is_missing_and_none_is_zero(panel
     assert out["last_move"] == {"parts": {"single_moves": {"state": "not_there_yet", "reason": "the table embodied_action does not exist yet"},
                                           "roam_segments": {"state": "not_there_yet", "reason": "the table embodied_roam_segment does not exist yet"}},
                                 "move": None, "age_s": None}
-    assert out["counts"]["decisions"] == {"state": "not_there_yet", "reason": "the table body_roam_decision does not exist yet", "n": None}
+    assert out["counts"]["decisions"] == {"state": "not_there_yet", "reason": "the table body_roam_decision does not exist yet", "n": None,
+                                          "refused": None}
     assert out["last_roam_end"]["state"] == "not_known" and out["orion_stopped_last_roam"] is False
     assert out["rooms"]["office"] == {"state": "unreachable", "reason": "could not read it (ConnectionError)", "reading": None}
 
@@ -431,6 +432,31 @@ def test_a_table_created_later_is_seen_without_a_restart(panel):
     assert [d["decision_id"] for d in decisions] == ["d-live", "d-stored"]
     assert all(d["decided_at"].endswith("+00:00") for d in decisions), "stored and live times have one form"
     assert decisions[1]["chosen_by"] == "reflex_only" and decisions[1]["options"][0]["option_id"] == "hold"
+
+
+def test_a_look_at_a_refused_place_says_so_and_a_database_without_the_column_still_reads(panel):
+    make_tables(panel.engine)
+    t = datetime.now(timezone.utc)
+
+    def look(name, **over):
+        with panel.engine.begin() as conn:
+            conn.execute(text(f"INSERT INTO body_roam_decision (decision_id, roam_id, decided_at, intent, options, chosen_by,"
+                              f" outcome, timings_ms{''.join(', ' + k for k in over)}) VALUES (:id, 'roam-1', :t, 'explore',"
+                              f" '[]', 'kev', 'chose', '{{}}'{''.join(', :' + k for k in over)})"),
+                         {"id": name, "t": t - timedelta(minutes=2), **over})
+
+    look("old")
+    assert panel.client.get("/api/embodiment/decisions").json()["decisions"][0]["place_refused"] is None
+    counted = panel.client.get("/api/embodiment/overview").json()["counts"]["decisions"]
+    assert (counted["state"], counted["n"], counted["refused"]) == ("ok", 1, None), "no column is not 'none refused'"
+    with panel.engine.begin() as conn:
+        conn.execute(text("ALTER TABLE body_roam_decision ADD COLUMN place_refused boolean"))
+    look("refused", place_refused=True)
+    mod._db_parts.update(at=0.0, value=None)
+    rows = {d["decision_id"]: d["place_refused"] for d in panel.client.get("/api/embodiment/decisions").json()["decisions"]}
+    assert bool(rows["refused"]) is True and rows["old"] is None
+    counted = panel.client.get("/api/embodiment/overview").json()["counts"]["decisions"]
+    assert (counted["n"], counted["refused"]) == (2, 1)
 
 
 def test_a_database_that_cannot_be_read_is_shown_not_raised(panel, monkeypatch):

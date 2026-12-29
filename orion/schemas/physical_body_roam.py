@@ -466,8 +466,8 @@ class BodyRoamDecisionV1(BaseModel):
     route_guess: Optional[dict[str, Any]] = None
     # True: Orion refused this place. The row then holds no picture address, caption, things, place or embedding.
     place_refused: Optional[bool] = None
-    # "ended_now": the first roam after the map used up its driving time with no verdict. "ended": a later one.
-    map_state: Optional[Literal["writing", "ended_now", "ended"]] = None
+    # "ended": the map used up its driving time or its days, in this roam or before it.
+    map_state: Optional[Literal["writing", "ended"]] = None
 
     @model_validator(mode="after")
     def _choice_matches(self) -> BodyRoamDecisionV1:
@@ -524,6 +524,29 @@ class BodyPlaceRequestV1(BaseModel):
     requested_at: datetime = Field(default_factory=_utcnow)
 
 
+class BodyPlaceReachV1(BaseModel):
+    """How far a refusal reaches. It goes by likeness, so it can cover more than the one place. Numbers only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Stored looks that name a place, and how many of them the refusal would catch.
+    looks_total: int = Field(ge=0)
+    looks_caught: int = Field(ge=0)
+    # Of the caught: old looks without an embedding, counted by the middle of their place.
+    caught_by_middle: int = Field(default=0, ge=0)
+    # Neither the look nor its place can be compared with the refusal, so nobody knows.
+    looks_not_compared: int = Field(default=0, ge=0)
+    # Other known places, how many have their middle inside, and the looks those hold.
+    places_total: int = Field(ge=0)
+    places_inside: int = Field(ge=0)
+    places_inside_looks: int = Field(ge=0)
+    # How unlike the refused place the caught looks are, from their own embeddings: 0 is the same. Empty: none had one.
+    unlike_median: Optional[float] = Field(default=None, ge=0)
+    unlike_max: Optional[float] = Field(default=None, ge=0)
+    cut_off: float = Field(gt=0)
+    cut_off_measured: bool = False
+
+
 class BodyPlaceReplyV1(BaseModel):
     """The planner's answer. done=False with ok=True is the preview. It never says what the place looked like."""
 
@@ -545,9 +568,8 @@ class BodyPlaceReplyV1(BaseModel):
     pictures: Optional[int] = Field(default=None, ge=0)
     bets: Optional[int] = Field(default=None, ge=0)
     since: Optional[datetime] = None
-    # refuse, preview: how many stored looks a refusal would catch, of how many.
-    would_catch: Optional[int] = Field(default=None, ge=0)
-    looks_total: Optional[int] = Field(default=None, ge=0)
+    # refuse, preview: what else the refusal would cover.
+    reach: Optional[BodyPlaceReachV1] = None
     # preview: say this back to do it.
     code: Optional[str] = None
     # refuse, done: the id that takes it back.

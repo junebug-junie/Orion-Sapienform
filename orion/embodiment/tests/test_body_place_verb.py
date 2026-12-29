@@ -115,8 +115,18 @@ def test_the_first_step_says_what_would_go_what_stays_and_gives_the_code(origin)
 
 
 def test_refuse_says_how_much_it_would_catch_and_that_one_embedding_stays():
-    said = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", would_catch=82, looks_total=157, **COUNTS)])))
-    assert "would catch 82 of all 157 stored looks" in said and "One embedding of the place stays" in said
+    # The numbers of 2026-12-29: the biggest place holds 82 looks, and seven more places are inside with 54.
+    old = dict(looks_total=157, looks_caught=136, caught_by_middle=136, places_total=16, places_inside=7,
+               places_inside_looks=54, cut_off=0.25)
+    said = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", reach=old, **COUNTS)])))
+    for words in ("would catch 136 of all 157 stored looks", "One embedding of the place stays",
+                  "Of the 16 other places the car knows, 7 would be inside the refusal. They hold 54 looks",
+                  "136 caught looks are old", "caught looks are is not known", "up to 0.25 is caught", "That cut-off is a guess"):
+        assert words in said, words
+    new = dict(old, caught_by_middle=1, looks_not_compared=2, unlike_median=0.1234, unlike_max=0.2, cut_off_measured=True)
+    said = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", reach=new, **COUNTS)])))
+    assert "0.12 in the middle, 0.20 at most" in said and "2 looks could not be compared" in said and "guess." not in said
+    assert "1 caught look is old" in said
     unknown = text(run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, code="c1", **COUNTS)])))
     assert "could not be counted" in unknown and "None" not in unknown
 

@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     prediction_url: str = Field("http://orion-athena-prediction:8132", alias="BODY_ROAM_PREDICTION_URL")
     prediction_timeout_s: float = Field(3.0, gt=0, alias="BODY_ROAM_PREDICTION_TIMEOUT_S")
 
+    # orion-notify: one Hub card for Juniper when the map's time is up.
+    notify_base_url: str = Field("http://orion-athena-notify:7140", alias="NOTIFY_BASE_URL")
+    notify_api_token: str = Field("", alias="NOTIFY_API_TOKEN")
+
     # --- thresholds. All UNVERIFIED until real frames and /nav readings exist (see the README). ---
     place_distance_threshold: float = Field(PLACE_DISTANCE_THRESHOLD_DEFAULT, gt=0, lt=2,
                                             alias="BODY_ROAM_PLACE_DISTANCE_THRESHOLD")

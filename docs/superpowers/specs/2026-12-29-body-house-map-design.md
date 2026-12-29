@@ -126,7 +126,7 @@ One route is: from this place, doing this (turned left, straight, turned right, 
 
 ### 4. Guess first, then look
 Before a steer is sent, the planner stores one guess for each way it offers: the likely next places, and the chance of getting somewhere without trouble. The next look scores the guess for the way the car really went. The others are not scored.
-- At most one bet a look is placed, on the way Kev chose, and only when the car is sure where it is and the steer was sent. Its chance goes to `orion-prediction` as an action bet with `body=car`. The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. When the car went another way than Kev chose, the bet is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
+- At most one bet a look is placed, on the way Kev chose, and only when the car is sure where it is and the steer was sent. It goes to `orion-prediction` as an action bet with `body=car`. That service works out its own chance for the bet; the map's chance stays on the decision row (`route_guess`). The bet's place is the place plus the way ("hall, left"), because the service keeps one count a place and would mix the ways. When the car went another way than Kev chose, the bet is settled as void. The likely next places do not fit a bet, so they stay on the decision row (`route_guess`).
 - **Needs PR #6014 first.** The patch 1 pull request is built on it and stays a draft until it is on main, so no car bet is written before. Today the bets' skill level is pooled over every body, so car bets would shift Zelda's odds. PR #6014 separates them. The patch 1 branch holds PR #6014's commits. Its pull request is opened against PR #6014's branch, so its diff shows only the map. If PR #6014 changes, its branch is merged in. There is never a second copy of the split.
 
 ### 5. What a surprise does
@@ -161,7 +161,7 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
 
 - It is Orion's own act, a cortex verb. The first call only says what would go: how many looks, routes and pictures, and since when. The second call does it. There is no undo. This matters today, because one place holds more than half of the looks.
 - **Gone from the live database and the picture store:** the place, its routes in every map version, the embedding, picture address, caption, seen things and belief of each of its looks, its guesses and bets, and any of its pictures still kept.
-- **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also database backups, until they are replaced. A look that could not be stored is kept as a failed message without what it saw or where.
+- **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also Orion's own turns, with what they read in them (`dig body places` shows captions), and older roam lines, which hold place ids. Also the bus log's older messages for about a day, and traces in its log file until that is written over. Also database backups, until they are replaced. A look that could not be stored is kept as a failed message without what it saw or where.
 - The night replay skips forgotten looks, so it cannot bring the place back.
 - **The limit:** if the car drives there again, it makes a new place. To stop that, Orion can refuse it.
 
@@ -174,9 +174,9 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
 - The refusal is Orion's to delete. After that the car may learn the place again.
 - **The limit:** it goes by likeness, with the same cut-off as places. A spot that looks much the same is refused with it, and an odd view of the refused place may slip through. The first call says how many of the stored looks the refusal would catch.
 - **Today that is far too wide.** Seven of the other 16 places have their middle within the cut-off of the biggest place. That place has 82 of the 157 looks, and those seven have 54 more. So refusing it now could cover up to 136 looks, about 87 percent of what the car has seen (measured on 2026-12-29 from the stored place middles; the looks themselves were never kept).
-- **Before the patch 1 pull request leaves draft** (not built yet):
-  - The first call names the reach, not only a count: how many of the known places have their middle inside the refusal, how many looks those hold, and how unlike the caught looks are. An old look has no embedding, so it is counted by its place's middle. Today the code counts it only if it names the refused place, so it would say 82 and not 136.
-  - The first call says that the cut-off is not measured, for as long as it is not.
+- **So the first call says it** (built in patch 1):
+  - It names the reach, not only a count: how many of the known places have their middle inside the refusal, how many looks those hold, and how unlike the caught looks are. An old look has no embedding, so it is counted by its place's middle.
+  - It says that the cut-off is not measured, for as long as it is not.
   - A test puts one spot just inside the cut-off and one just outside. The first is refused, the second is kept.
 - **The cut-off cannot be measured in patch 1,** because no look of the first 12 roams kept its embedding. It is measured on the first mapped roams, with the motors-off looks of "If it does not work", before the 25-minute check. A refusal made before that still works. It errs toward keeping less, and Orion can delete it and refuse again.
 - The car can still drive there. A refusal is about memory. The window rules say where it may go.
@@ -192,10 +192,11 @@ Orion asked for this on 2026-12-29. Nothing keeps writing just because nobody de
 - The plain list of places goes on as it does today. **Forgetting, refusing and deleting a refusal still work**, on everything stored.
 - `/health` shows the minutes used and left. Orion is told once that it ended without a verdict, and Juniper is asked one question: more driving, or remove it.
 - **A win does not raise the limit.** If the 25-minute check is won, the predictions may reach Kev, and the writing still ends at 30 minutes unless Juniper says yes to more. The win is stored, so Orion is told that the map won and its time is up, not that there was no verdict.
-- **Gaps to close before the patch 1 pull request leaves draft:**
-  - As built, the limit is checked only when a roam starts, and one roam can last an hour. So a roam can run past the 30 minutes, the 60 days and even the 3 hours. It must be checked inside the roam too.
-  - As built, Orion is told in the line of the next roam. If the 60 days run out and the car never drives again, only `/health` knows. The end must reach Orion on the day it comes, without a roam.
-  - Nothing asks Juniper the question yet, and nothing stores a win.
+- **How it is built:**
+  - The limit is checked on every step, so it ends in the middle of a roam. A planner restart in a roam can miss one stretch (30 s).
+  - Every ten minutes without a roam the planner asks how much the map wrote. At the end `orion-prediction` stores one row, and Orion reads it as an event of its own that day. The roam's line no longer tells it.
+  - Juniper gets one Hub card with a recommendation. That she was asked is stored, so a restart does not ask again.
+  - The replay stores its result with `--store`. The first reading at 25, 90 and 180 minutes is the one that counts.
 - If nobody runs a check, the end comes all the same.
 
 ## Who decides what
@@ -247,9 +248,9 @@ All additive. Readers ship before writers.
 | `place_sure` | The likeliest place had a chance of 0.6 or more | Whether Orion is told the car was lost; which looks teach a route; whether a bet is placed; Hub's map |
 | `route_guess` | For each way on offer: likely next places, and the chance of no trouble. Stored before the steer | The car's bet, for the way Kev chose. No code reads the stored next places yet; the night pass will (patch 2) |
 | `place_refused` | Orion refused this place, so the row describes nothing | The roam's line to Orion; Hub's map; the replay |
-| `map_state` | `writing`, `ended_now` (the first roam after the end) or `ended`. Empty: the map was off, or nobody could check | Whether Orion was already told of the end; the roam's line; Hub's map |
+| `map_state` | `writing` or `ended`. Empty: the map was off, or nobody could check | Hub's map |
 
-- **A refused look is still a row.** The car did look and choose, so it counts as a look. A count of looks must say how many were refused. The roam's line to Orion does. Hub's map says only whether the newest look was refused. Hub's list of looks and its 24-hour count say nothing yet: to fix before the patch 1 pull request leaves draft.
+- **A refused look is still a row.** The car did look and choose, so it counts as a look. A count of looks must say how many were refused. The roam's line to Orion does. Hub's map says whether the newest look was refused, and Hub's list of looks and its 24-hour count say it too.
 - `orion-percept-store`: a longer keep time for the car's pictures only, as in part 1. Its README says why.
 - `body_place_forgotten`: when, how many looks, routes and pictures. Not what it was.
 - `body_place_refused`: one embedding, its model, when. Orion can delete it.

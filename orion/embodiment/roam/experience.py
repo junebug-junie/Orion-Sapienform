@@ -182,7 +182,6 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
         "things_seen": [t for t, _ in things.most_common(THINGS_KEPT)],
         "looks_in_refused_places": sum(1 for d in decs if d.get("place_refused") is True),
         "lost": _lost_spells(decs),
-        "map_ended_no_verdict": any(d.get("map_state") == "ended_now" for d in decs),
     }
 
 
@@ -213,8 +212,6 @@ def roam_label(summary: Mapping[str, Any]) -> str:
         parts.append(f"ended: {str(reason).replace('_', ' ')}" if reason else "no end recorded")
     if summary.get("segments_missing"):
         parts.append(f"{_count(int(summary['segments_missing']), 'stretch', 'stretches')} of it not stored when this was written")
-    if summary.get("map_ended_no_verdict"):
-        parts.append("my house map stopped: its time ran out and no verdict was made")
     lost = summary.get("lost") or []
     if lost:
         looks = sum(int(s["looks"]) for s in lost)

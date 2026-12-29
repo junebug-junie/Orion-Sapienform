@@ -881,6 +881,10 @@ class PostgresStore:
                   "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING check_id",
                   (row["check_id"], row["read_at"], row["value"], row["holds"], row["unread_reason"]))
 
+    def effects_of(self, action: str) -> list[dict]:
+        return self._all("SELECT estimate_id, details, created_at FROM prediction_effect_estimate WHERE action = %s "
+                         "ORDER BY created_at", (action,))
+
     def effect_exists(self, estimate_id: str) -> bool:
         return bool(self._all("SELECT 1 AS one FROM prediction_effect_estimate WHERE estimate_id = %s", (estimate_id,)))
 

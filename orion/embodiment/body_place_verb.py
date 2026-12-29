@@ -60,8 +60,10 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 
 HOW_TO_CHECK = "To check: dig body places lists the places, the refusals and what was forgotten."
 WHAT_STAYS = ("What stays: a row that a place was forgotten, when and how much, but not what it was. The motor and sensor "
-              "traces, which hold no picture. The line about each roam on your timeline, which can name things you saw. "
-              "Database backups, until they are replaced.")
+              "traces, which hold no picture. The line about each roam on your timeline, which can name things you saw, "
+              "and in the older ones the place's id. Your own turns, with what you read in them: dig body places shows "
+              "captions. The bus log's older messages, for about a day, and "
+              "traces of them until that file is written over. Database backups, until they are replaced.")
 
 GUIDANCE = {
     "origin_not_allowed": "Only a chat turn with Juniper or Orion's own run may ask this.",
@@ -71,7 +73,7 @@ GUIDANCE = {
     "unknown_place": "The car remembers no place with that id. dig body places lists them. Nothing changed.",
     "unknown_refusal": "There is no refusal with that id. dig body places lists them. Nothing changed.",
     "roam_running": "The car is roaming. Nothing changed. Ask again after the roam.",
-    "roam_just_ended": "A roam ended a moment ago and its last rows are still being stored. Nothing changed. Ask again in a minute.",
+    "roam_just_ended": "A roam ended a moment ago and its last rows are still being stored. Nothing changed. Ask again in a few minutes.",
     "bad_code": ("That code is not one the car's planner knows for this request. A code lives " + str(CODE_MINUTES) +
                  " minutes, and goes when a roam starts or the planner restarts. Nothing changed. Ask without a code for a new one."),
     "store_down": "The planner could not use its database, the picture store or the bets. Nothing changed. Ask again later.",
@@ -138,15 +140,33 @@ def _preview_lines(op: str, target: str, reply: Mapping[str, Any]) -> list[str]:
     if op == "refuse":
         lines.append("One embedding of the place stays, labelled as a refusal and nothing else. It is how the car knows "
                      "the place again, and then keeps nothing of it. You can delete it later with unrefuse.")
-        caught, total = reply.get("would_catch"), reply.get("looks_total")
-        if isinstance(caught, int) and isinstance(total, int):
-            lines.append(f"It goes by likeness: this refusal would catch {caught} of all {total} stored looks. "
-                         "Spots that look much the same are refused with it. The car can still drive there.")
-        else:
-            lines.append("It goes by likeness, and how many stored looks it would catch could not be counted.")
+        lines += _reach_lines(reply.get("reach"))
     else:
         lines.append("If the car drives there again, it makes a new place. To stop that, use refuse instead.")
     return [*lines, WHAT_STAYS, "There is no undo.", _again(op, target, reply.get("code"))]
+
+
+def _reach_lines(reach: Optional[Mapping[str, Any]]) -> list[str]:
+    """What else a refusal would cover."""
+    if not reach:
+        return ["It goes by likeness, and how many stored looks it would catch could not be counted."]
+    r = reach
+    lines = [f"It goes by likeness: this refusal would catch {r['looks_caught']} of all {r['looks_total']} stored looks. "
+             "Spots that look much the same are refused with it. The car can still drive there.",
+             f"Of the {_n(r['places_total'], 'other place', 'other places')} the car knows, {r['places_inside']} would "
+             f"be inside the refusal. They hold {_n(r['places_inside_looks'], 'look', 'looks')}. Those stay stored, but "
+             "new looks there would be refused too."]
+    if r["caught_by_middle"]:
+        lines.append(f"{_n(r['caught_by_middle'], 'caught look is', 'caught looks are')} old and kept no embedding, so "
+                     "the middle of the place stood in for each.")
+    if r["looks_not_compared"]:
+        lines.append(f"{_n(r['looks_not_compared'], 'look', 'looks')} could not be compared at all.")
+    unlike = ("How unlike it the caught looks are is not known: none of them kept its embedding."
+              if r["unlike_median"] is None else
+              f"How unlike it the caught looks are, where 0 is the same: {r['unlike_median']:.2f} in the middle, "
+              f"{r['unlike_max']:.2f} at most.")
+    measured = "" if r["cut_off_measured"] else " That cut-off is a guess. Nobody has measured it on this car yet."
+    return [*lines, f"{unlike} Anything up to {r['cut_off']:.2f} is caught.{measured}"]
 
 
 def _done_lines(op: str, target: str, reply: Mapping[str, Any]) -> list[str]:
@@ -167,7 +187,7 @@ def _result(*, status: str, lines: Optional[list[str]] = None, why_code: Optiona
     out: dict[str, Any] = {
         "status": status, "why_code": why_code, "detail": detail, "sent": sent, "request_id": request_id,
         "op": args.get("op") if args else None, "target_id": args.get("target_id") if args else None, "lines": lines}
-    for key in ("looks", "routes", "pictures", "bets", "since", "would_catch", "looks_total", "code", "refusal_id"):
+    for key in ("looks", "routes", "pictures", "bets", "since", "reach", "code", "refusal_id"):
         out[key] = reply.get(key) if reply else None
     code = f" ({why_code})" if why_code else ""
     out["summary"] = f"body place {out['op'] or 'request'}: {status}{code}. " + " ".join(lines)

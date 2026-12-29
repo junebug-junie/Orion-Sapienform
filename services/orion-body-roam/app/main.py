@@ -22,6 +22,7 @@ from orion.embodiment.roam.places import PlaceMemory
 
 from app.clients import Clients
 from app.forgetting import Forgetting
+from app.map_end import MapEnd
 from app.map_keeper import MapKeeper, Stored, route_rows
 from app.map_store import MapStore
 from app.place_store import PlaceStore, keep_opening
@@ -36,6 +37,7 @@ logger = logging.getLogger("orion-body-roam.main")
 service: RoamService | None = None
 _store: PlaceStore | None = None
 _places: PlaceMemory | None = None
+_map_end: MapEnd | None = None
 _stop = asyncio.Event()
 
 
@@ -52,7 +54,7 @@ def _chassis_config() -> ChassisConfig:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global service, _store, _places
+    global service, _store, _places, _map_end
     chassis: list[Any] = []
 
     _store = PlaceStore(_settings.postgres_uri)
@@ -151,6 +153,9 @@ async def lifespan(app: FastAPI):
     chassis.append(hunter)
     _stop.clear()
     loop_task = asyncio.create_task(service.run(_stop))
+    _map_end = MapEnd(keeper=keeper, roaming=lambda: service.since_roam_s() is None, store=clients.store_map_result,
+                      ask=clients.ask_juniper, source=_settings.service_name)
+    end_task = asyncio.create_task(_map_end.run())
     logger.info("body_roam_ready planner_enabled=%s period_s=%s places=%s place_store=%s", _settings.planner_enabled,
                 _settings.plan_period_s, len(_places), "up" if _store.available else f"down ({_store.why_down})")
     try:
@@ -158,10 +163,11 @@ async def lifespan(app: FastAPI):
     finally:
         _stop.set()
         loop_task.cancel()
+        end_task.cancel()
         service.forgetting.stop()
         if store_task is not None:
             store_task.cancel()
-        await asyncio.gather(loop_task, *([store_task] if store_task is not None else []), return_exceptions=True)
+        await asyncio.gather(loop_task, end_task, *([store_task] if store_task is not None else []), return_exceptions=True)
         for c in chassis:
             try:
                 await c.stop()
@@ -191,6 +197,7 @@ async def health() -> dict[str, Any]:
         "place_saves": None if service is None or _store is None else {
             "ok": service.planner.place_saves_ok, "failed": service.planner.place_saves_failed},
         "map": None if service is None else service.planner.keeper.health(),
+        "map_end": None if _map_end is None else dict(_map_end.said),
         "map_calls": None if service is None else {**service.beside, "pictures": dict(service.planner.pictures)},
         "decisions_by_outcome": dict(service.counts) if service is not None else {},
         "last_decision": service.last_decision if service is not None else None,

@@ -24,7 +24,7 @@ MODEL = "siglip-test"
 class MapRig(Rig):
     """A rig whose map may write. looks are 3 s apart; drive() stores the motors for the time between them."""
 
-    def __init__(self, use=MapUse(0.0, None, None, None), minutes=30.0, known=True):
+    def __init__(self, use=MapUse(0.0, None), minutes=30.0, known=True):
         super().__init__()
         self.use, self.kept, self.dropped, self.saved, self.bets, self.settled = use, [], [], [], [], []
 
@@ -193,6 +193,23 @@ def test_a_refused_place_leaves_nothing_and_its_picture_goes_at_once():
     assert "hallway" not in str(asked) and "chair" not in str(asked)
 
 
+@pytest.mark.parametrize("unlike, refused", [(0.24, True), (0.26, False)])
+def test_the_cut_off_refuses_just_inside_and_keeps_just_outside(unlike, refused):
+    """0.25 for a refusal, as for places. A spot just inside leaves nothing. One just outside is kept whole."""
+    async def go():
+        rig = MapRig()
+        rig.keeper.refusals = {"refusal-1": Refusal("refusal-1", tuple(A), MODEL)}
+        near = 1.0 - unlike
+        d = await rig.look([near, (1.0 - near ** 2) ** 0.5, 0.0])
+        await rig.done()
+        return rig, d
+
+    rig, d = run(go())
+    assert bool(d.place_refused) is refused and len(rig.places) == (0 if refused else 1)
+    assert (d.place_id is None, d.look_embedding is None, d.caption is None, d.look_sha256 is None) == (refused,) * 4
+    assert (len(rig.dropped), len(rig.kept)) == ((1, 0) if refused else (0, 1))
+
+
 def test_while_the_refusals_are_not_known_nothing_is_remembered():
     async def go():
         rig = MapRig(known=False)
@@ -222,12 +239,10 @@ FIRST = T0 - timedelta(days=2)
 
 
 @pytest.mark.parametrize("use, minutes, want", [
-    (MapUse(0, None, None, None), 30, "writing"), (MapUse(0, None, None, None), 0, None),
-    (MapUse(29.9, FIRST, "writing", "r0"), 30, "writing"), (MapUse(30, FIRST, "writing", "r0"), 30, "ended_now"),
-    (MapUse(30, FIRST, "ended_now", "roam-1"), 30, "ended_now"), (MapUse(30, FIRST, "ended_now", "r0"), 30, "ended"),
-    (MapUse(31, FIRST, "ended", "r0"), 30, "ended"), (MapUse(31, FIRST, "ended", "r0"), 60, "writing"),
-    (MapUse(1, T0 - timedelta(days=61), "writing", "r0"), 30, "ended_now"),
-    (MapUse(MAP_MINUTES_CAP, FIRST, "writing", "r0"), 9999, "ended_now"), (RuntimeError("down"), 30, None)])
+    (MapUse(0, None), 30, "writing"), (MapUse(0, None), 0, None),
+    (MapUse(29.9, FIRST), 30, "writing"), (MapUse(30, FIRST), 30, "ended"), (MapUse(31, FIRST), 60, "writing"),
+    (MapUse(1, T0 - timedelta(days=61)), 30, "ended"),
+    (MapUse(MAP_MINUTES_CAP, FIRST), 9999, "ended"), (RuntimeError("down"), 30, None)])
 def test_the_map_stops_by_itself(use, minutes, want):
     async def go():
         rig = MapRig(use=use, minutes=minutes)
@@ -280,10 +295,10 @@ def test_loading_keeps_the_newer_copy_in_memory():
 
 # ------------------------------------------------------------------ the end inside a roam
 @pytest.mark.parametrize("use, minutes, steps", [
-    (MapUse(29.0, FIRST, "writing", "roam-0"), 30, 20),   # one minute left
-    (MapUse(0.0, None, None, None), 2, 40),               # the first roam ever
-    (MapUse(MAP_MINUTES_CAP - 1.0, FIRST, "writing", "roam-0"), 9999, 20),
-    (MapUse(1.0, T0 - timedelta(days=60) + timedelta(minutes=1), "writing", "roam-0"), 30, 20)])  # the 60 days
+    (MapUse(29.0, FIRST), 30, 20),   # one minute left
+    (MapUse(0.0, None), 2, 40),               # the first roam ever
+    (MapUse(MAP_MINUTES_CAP - 1.0, FIRST), 9999, 20),
+    (MapUse(1.0, T0 - timedelta(days=60) + timedelta(minutes=1)), 30, 20)])  # the 60 days
 def test_the_end_comes_in_the_middle_of_a_roam(use, minutes, steps):
     async def go():
         rig = MapRig(use=use, minutes=minutes)
@@ -297,8 +312,8 @@ def test_the_end_comes_in_the_middle_of_a_roam(use, minutes, steps):
 
     rig, rows = run(go())
     states = [d.map_state for d in rows]
-    n = states.index("ended_now")
-    assert steps - 1 <= n <= steps + 1 and set(states[:n]) == {"writing"} and set(states[n:]) == {"ended_now"}
+    n = states.index("ended")
+    assert steps - 1 <= n <= steps + 1 and set(states[:n]) == {"writing"} and set(states[n:]) == {"ended"}
     assert all(d.look_embedding is None and d.route_guess is None and d.place_id for d in rows[n:])
     assert len(rig.kept) == n and len(rig.bets) <= n and rig.keeper.health()["state"] == "ended"
 
@@ -313,7 +328,7 @@ def test_rows_that_never_reach_the_database_still_use_up_the_minutes():
                 rig.clock.t = start + 3.0
         return d  # the database still says: nothing was ever written
 
-    assert run(go()).map_state in ("ended", "ended_now")
+    assert run(go()).map_state == "ended"
 
 
 # ------------------------------------------------------------------ rows on their way

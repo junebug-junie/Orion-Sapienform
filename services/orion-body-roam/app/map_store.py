@@ -13,10 +13,12 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from statistics import median
 from typing import Any, Optional, Sequence
 
 from orion.embodiment.roam.house_map import rebuild
-from orion.embodiment.roam.places import cosine_distance
+from orion.embodiment.roam.places import PLACE_DISTANCE_THRESHOLD_MEASURED, cosine_distance
+from orion.schemas.physical_body_roam import BodyPlaceReachV1
 
 from app.map_keeper import LIVE, MapUse, Refusal, Stored
 from app.place_store import PlaceStore
@@ -40,10 +42,7 @@ SEGMENTS_SQL = ("SELECT roam_id, started_at, ended_at, trace, events FROM embodi
 USE_SQL = (
     "SELECT (SELECT coalesce(sum(extract(epoch FROM ended_at - started_at)), 0) / 60.0 FROM embodied_roam_segment "
     "WHERE roam_id IN (SELECT DISTINCT roam_id FROM body_roam_decision WHERE embedding_model IS NOT NULL)) AS minutes, "
-    "(SELECT min(decided_at) FROM body_roam_decision WHERE embedding_model IS NOT NULL) AS first_look_at, "
-    "s.map_state AS last_state, s.roam_id AS last_state_roam FROM (SELECT 1) one LEFT JOIN "
-    "(SELECT map_state, roam_id FROM body_roam_decision WHERE map_state IS NOT NULL ORDER BY decided_at DESC LIMIT 1) s "
-    "ON true")
+    "(SELECT min(decided_at) FROM body_roam_decision WHERE embedding_model IS NOT NULL) AS first_look_at")
 UPSERT_ROUTE_SQL = (
     "INSERT INTO body_place_route (map_version, from_place, did, did_from, to_place, tries, troubles, seconds_p50, last_at) "
     "VALUES (:map_version, :from_place, :did, :did_from, :to_place, :tries, :troubles, :seconds_p50, :last_at) "
@@ -137,8 +136,7 @@ class MapStore:
         with self._engine().begin() as conn:
             self._read(conn)
             r = conn.execute(text(USE_SQL)).mappings().one()
-        return MapUse(minutes=float(r["minutes"]), first_look_at=r["first_look_at"], last_state=r["last_state"],
-                      last_state_roam=r["last_state_roam"])
+        return MapUse(minutes=float(r["minutes"]), first_look_at=r["first_look_at"])
 
     # ------------------------------------------------------------ routes
     def save_routes(self, rows: Sequence[dict[str, Any]], *, replace: bool = False) -> None:
@@ -178,22 +176,37 @@ class MapStore:
                           embedding=tuple(float(x) for x in _json(place["embedding"])) if place is not None else None,
                           embedding_model=place["embedding_model"] if place is not None else None)
 
-    def would_catch(self, place_id: str, embedding: Sequence[float], model: str, threshold: float) -> tuple[int, int]:
-        """(looks a refusal of this embedding would catch, all looks that name a place). An old look has no embedding:
-        it counts when it names this place."""
+    def reach(self, place_id: str, embedding: Sequence[float], model: str, threshold: float) -> BodyPlaceReachV1:
+        """What a refusal of this embedding would cover. An old look has no embedding of its own: the middle of its
+        place stands in for it."""
         from sqlalchemy import text
 
-        caught = total = 0
+        def unlike(vec: Any, made_by: Optional[str]) -> Optional[float]:
+            vec = _json(vec)
+            return cosine_distance(vec, embedding) if vec and made_by == model and len(vec) == len(embedding) else None
+
+        total = by_middle = unknown = inside_looks = 0
+        own: list[float] = []
         with self._engine().connect().execution_options(stream_results=True, yield_per=200) as conn:
+            middles = {r["place_id"]: unlike(r["embedding"], r["embedding_model"]) for r in conn.execute(
+                text("SELECT place_id, embedding, embedding_model FROM body_place")).mappings()}
+            inside = {p for p, d in middles.items() if p != place_id and d is not None and d <= threshold}
             for r in conn.execute(text("SELECT place_id, look_embedding, embedding_model FROM body_roam_decision "
                                        "WHERE place_id IS NOT NULL")).mappings():
                 total += 1
-                vec = _json(r["look_embedding"])
-                if vec is None:
-                    caught += r["place_id"] == place_id
-                elif r["embedding_model"] == model and len(vec) == len(embedding):
-                    caught += cosine_distance(vec, embedding) <= threshold
-        return caught, total
+                inside_looks += r["place_id"] in inside
+                d = unlike(r["look_embedding"], r["embedding_model"])
+                if d is not None:
+                    own += [d] if d <= threshold else []
+                    continue
+                d = middles.get(r["place_id"])
+                unknown += d is None
+                by_middle += d is not None and d <= threshold
+        return BodyPlaceReachV1(
+            looks_total=total, looks_caught=len(own) + by_middle, caught_by_middle=by_middle, looks_not_compared=unknown,
+            places_total=len(middles.keys() - {place_id}), places_inside=len(inside), places_inside_looks=inside_looks,
+            unlike_median=max(0.0, median(own)) if own else None, unlike_max=max(0.0, *own) if own else None,
+            cut_off=threshold, cut_off_measured=PLACE_DISTANCE_THRESHOLD_MEASURED)
 
     def forget(self, place_id: str, *, pictures: int, refuse: Optional[tuple[Sequence[float], str]] = None,
                refusal_id: Optional[str] = None) -> tuple[int, int, Optional[str]]:

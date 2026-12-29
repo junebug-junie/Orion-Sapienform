@@ -38,6 +38,7 @@ from orion.embodiment.roam.house_map import (
 )
 from orion.embodiment.roam.places import Place, PlaceMemory, PlaceObservation, as_vector, cosine_distance
 from orion.schemas.physical_body_roam import BodyRoamDecisionV1
+from orion.schemas.prediction import HouseMapEndV1
 
 logger = logging.getLogger("orion-body-roam.map")
 
@@ -67,8 +68,6 @@ class MapUse:
     """What the stored rows say about how much the map has written."""
     minutes: float                     # driving time of the roams that have a look with an embedding
     first_look_at: Optional[datetime]  # None: it never wrote
-    last_state: Optional[str]          # the newest map_state of any row, and the roam of that row
-    last_state_roam: Optional[str]
 
 
 @dataclass
@@ -96,7 +95,7 @@ class Settled:
 class Trip:
     """One roam, as far as the map follows it."""
     roam_id: str
-    state: Optional[str] = None        # writing, ended_now, ended. None: not known, or the map is switched off
+    state: Optional[str] = None        # writing or ended. None: not known, or the map is switched off
     decided: bool = False
     tried_mono: Optional[float] = None
     looks: list[LookAt] = field(default_factory=list)
@@ -169,15 +168,11 @@ class MapKeeper:
         self.take_routes(stored.all_routes())
 
     # ------------------------------------------------------------ may the map write
-    def state_for(self, use: MapUse, roam_id: str) -> Optional[str]:
-        """writing, ended_now, ended, or None when the map was never on."""
+    def state_for(self, use: MapUse) -> Optional[str]:
+        """writing, ended, or None when the map was never on."""
         if use.first_look_at is None and self.minutes <= 0:
             return None
-        if not self._over():
-            return "writing"
-        # Told once: in the first roam after the end.
-        told = use.last_state == "ended" or (use.last_state == "ended_now" and use.last_state_roam != roam_id)
-        return "ended" if told else "ended_now"
+        return "ended" if self._over() else "writing"
 
     @property
     def minutes_used(self) -> Optional[float]:
@@ -205,7 +200,7 @@ class MapKeeper:
         self._since_use += (now - before) / 60.0
         self._own += (now - before) / 60.0
         if self._over():
-            trip.state = "ended_now"
+            trip.state = "ended"
             logger.info("house_map_ended roam_id=%s minutes_used=%.1f of=%g", trip.roam_id, self.minutes_used, self.minutes)
 
     async def begin(self, roam_id: str) -> None:
@@ -226,7 +221,7 @@ class MapKeeper:
         trip.tried_mono = self._mono()
         if not await self.refresh_use():
             return
-        trip.state, trip.decided = self.state_for(self.use, roam_id), True
+        trip.state, trip.decided = self.state_for(self.use), True
         logger.info("house_map_roam roam_id=%s state=%s minutes_used=%.1f of=%g", roam_id, trip.state, self.minutes_used,
                     self.minutes)
 
@@ -243,6 +238,15 @@ class MapKeeper:
             self.use, self.why_unknown = None, f"{type(exc).__name__}: {exc}"[:200]
             logger.warning("house_map_use_unknown err=%s", self.why_unknown)
             return False
+
+    def end(self) -> Optional[HouseMapEndV1]:
+        """The end of the writing, for orion-prediction, or None: it has not come, the map never wrote or is switched
+        off, or the stored rows were not read."""
+        if self.use is None or self.use.first_look_at is None or self.minutes <= 0 or not self._over():
+            return None
+        used = self.minutes_used
+        return HouseMapEndV1(why="minutes" if used >= self.minutes else "days", first_look_at=self.use.first_look_at,
+                             minutes_used=used, minutes_allowed=self.minutes, days=MAP_DAYS)
 
     @property
     def state(self) -> Optional[str]:

@@ -143,8 +143,8 @@ class Forgetting:
         said: dict[str, Any] = {"ok": True, "looks": holds.looks, "routes": holds.routes, "pictures": len(kept),
                                 "since": holds.since, "bets": await self._bets(req.target_id, True)}
         if req.op == "refuse":
-            said["would_catch"], said["looks_total"] = await asyncio.to_thread(
-                self.store.would_catch, req.target_id, holds.embedding, holds.embedding_model,
+            said["reach"] = await asyncio.to_thread(
+                self.store.reach, req.target_id, holds.embedding, holds.embedding_model,
                 self.keeper.places.threshold)
         return said
 

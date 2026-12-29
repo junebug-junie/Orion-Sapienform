@@ -450,6 +450,15 @@ usual. This service says what can be asked, keeps the guesses, and checks them. 
 No switch here: `UNDERSTANDING_EXPECTING_ENABLED` in orion-durable-runs starts and stops new guesses, and what is placed is still settled.
 Needs `manual_migration_mind_expectation_v1.sql`. Without its tables only this part stops, and both routes answer 503.
 
+## The car's house map (`app/house_map.py`)
+
+`POST /house-map/results` stores three things, each once, as `prediction_effect_estimate` rows (`action` `body_car.house_map`):
+a `check` (from `services/orion-body-roam/evals/house_map_replay.py --store`; 409 under 12 roams or 25 minutes, and only the
+first reading at 25, 90 and 180 minutes counts), the `end` of the map's time (from orion-body-roam), and `asked`, a mark that
+Juniper was asked. A check and an end each become one `experiment_result` event. An end after a won check says
+`won_and_time_up`, else `no_verdict`. The same id again answers `stored: false` with the first row. Rules and words:
+`orion/embodiment/roam/house_map_result.py`.
+
 ## Lost bets that came back (`app/returned_bets.py`)
 
 Hub shows a lost curiosity bet beside the belief it tested. This counts whether that leads to another test. When the

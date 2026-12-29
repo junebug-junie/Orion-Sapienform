@@ -82,7 +82,7 @@ class World:
         return self.stored
 
     def use(self):
-        return MapUse(3.0, T0, "writing", "roam-1")
+        return MapUse(3.0, T0)
 
     def save_routes(self, rows, *, replace=False):
         self.saved.append(({(r["from_place"], r["did"], r["to_place"]): r["tries"] for r in rows}, replace))

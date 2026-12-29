@@ -6,7 +6,7 @@
 --   belief: the likeliest places and their chances. place_sure: the likeliest one had a chance of 0.6 or more.
 --   route_guess: per way on offer, the likely next places and the chance of no trouble, made before the steer.
 --   place_refused: Orion refused this place, so the row does not describe it.
---   map_state: writing, ended_now (first roam after the driving time ran out with no verdict) or ended.
+--   map_state: writing or ended (its driving time or its days ran out, in this roam or before it).
 --   A forgotten look keeps embedding_model and loses the rest: that is how it can be told from an old row.
 --   Writer: orion-sql-writer. orion-body-roam blanks the columns of a forgotten look.
 -- body_place_route: from this place, driving this way, the car got to that place. A read copy: orion-body-roam works

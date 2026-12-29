@@ -39,14 +39,14 @@ test('there and back are two lines, motor and gyro labels are never added up, an
   assert.ok(M.dotSize(1, 80) < M.dotSize(80, 80));
 });
 
-test('minutes are said, an end with no verdict is said, and unknown is not zero', () => {
+test('minutes are said, the end is said, and unknown is not zero', () => {
   assert.equal(M.minutesWords(good()).text, 'Map driving: 12.5 of 30 minutes of driving used, 17.5 left.');
   const ended = good({minutes: {state: 'ended', used: 30.2, allowed: 30, left: 0}});
-  assert.match(M.minutesWords(ended).text, /^The map ended with no verdict: 30\.2 of 30 minutes/);
+  assert.match(M.minutesWords(ended).text, /^The map stopped learning: 30\.2 of 30 minutes/);
   const unknown = M.minutesWords(good({minutes: {state: 'unknown', used: null, left: null, reason: 'the planner did not answer'}}));
   assert.equal(unknown.text, 'Minutes of map driving: not known (the planner did not answer).');
-  const where = Object.assign(good().where, {map_state: 'ended_now'});
-  assert.match(M.minutesWords(good({where, minutes: {state: 'unknown'}})).text, /ended with no verdict/);
+  const where = Object.assign(good().where, {map_state: 'ended'});
+  assert.match(M.minutesWords(good({where, minutes: {state: 'unknown'}})).text, /stopped learning/);
   assert.doesNotMatch(M.minutesWords(good({where})).text, /ended/, 'the planner says it writes again: an old row does not win');
 });
 

@@ -69,6 +69,20 @@ def test_the_car_may_send_its_sensors_only_when_every_reader_is_new(capsys):
     assert ready.verdict(ready.sensors(down), "x") == 2
 
 
+def test_the_planner_starts_only_after_every_reader_of_the_map():
+    def world(old=(), down=()):
+        def run(cmd):
+            if cmd[2] in down:
+                raise RuntimeError("no such container")
+            return f"{cmd[2] not in old}\n"
+        return run
+
+    assert ready.verdict(ready.map_readers(world())) == 0
+    for name in ready.MAP_READERS:
+        assert [ok for ok, text in ready.map_readers(world(old=(name,))) if name in text] == [False]
+        assert ready.verdict(ready.map_readers(world(down=(name,)))) == 2
+
+
 def _stop(**over) -> str:
     return json.dumps([{"asked_at": "2026-12-27T04:34:53+00:00", "taken_at": "2026-12-27T04:34:53+00:00",
                         "state": "answered", "taken": True, "ms": 116, "days": 0.1, **over}])

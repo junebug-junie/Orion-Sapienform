@@ -549,6 +549,17 @@ def _has_table(engine: Any, name: str) -> bool:
     return False
 
 
+def _has_refusals(engine: Any) -> bool:
+    """True once a look's row can say that Orion refused the place (manual_migration_body_house_map_v1.sql)."""
+    key = "body_roam_decision.place_refused"
+    if key not in _tables_seen:
+        from sqlalchemy import inspect
+
+        if any(c["name"] == "place_refused" for c in inspect(engine).get_columns("body_roam_decision")):
+            _tables_seen.add(key)
+    return key in _tables_seen
+
+
 def _json(value: Any) -> Any:
     if isinstance(value, (str, bytes)):
         try:
@@ -575,7 +586,8 @@ def _iso(value: Any) -> Optional[str]:
 
 
 def _read(table: str, sql: str, params: Dict[str, Any]) -> Dict[str, Any]:
-    """Run one read. The answer always names its state: ok, not_there_yet, no_database or unreadable."""
+    """Run one read. The answer always names its state: ok, not_there_yet, no_database or unreadable.
+    {refused} in the SQL is the column that says a look was refused, or NULL while the database has no such column."""
     try:
         engine = _engine()
         if engine is None:
@@ -584,6 +596,8 @@ def _read(table: str, sql: str, params: Dict[str, Any]) -> Dict[str, Any]:
             return {"state": "not_there_yet", "reason": f"the table {table} does not exist yet", "rows": []}
         from sqlalchemy import text
 
+        if "{refused}" in sql:
+            sql = sql.replace("{refused}", "place_refused" if _has_refusals(engine) else "CAST(NULL AS boolean)")
         with engine.connect() as conn:
             if engine.dialect.name == "postgresql":
                 conn.execute(text("SET LOCAL statement_timeout = '5s'"))
@@ -614,7 +628,8 @@ LIMIT :limit
 
 DECISION_SQL = """
 SELECT decision_id, roam_id, decided_at, intent, look_sha256, look_taken_at, caption, place_id, place_is_new,
-       options, chosen_by, chosen, probabilities, kev_latency_ms, bias, pace, outcome, timings_ms
+       options, chosen_by, chosen, probabilities, kev_latency_ms, bias, pace, outcome, timings_ms,
+       {refused} AS place_refused
 FROM body_roam_decision
 ORDER BY decided_at DESC
 LIMIT :limit
@@ -752,6 +767,17 @@ def _count(table: str, column: str, since: datetime) -> Dict[str, Any]:
     return {**_part(read), "n": int(read["rows"][0]["n"]) if read["state"] == "ok" and read["rows"] else None}
 
 
+def _count_looks(since: datetime) -> Dict[str, Any]:
+    """The looks of a day, and how many of them were at a place Orion refused: those describe nothing. refused is None
+    while the database cannot say."""
+    read = _read("body_roam_decision", "SELECT count(*) AS n, "
+                 "sum(CASE WHEN {refused} THEN 1 ELSE 0 END) AS refused FROM body_roam_decision WHERE decided_at >= :since",
+                 {"since": since})
+    row = read["rows"][0] if read["state"] == "ok" and read["rows"] else None
+    known = row is not None and "body_roam_decision.place_refused" in _tables_seen
+    return {**_part(read), "n": int(row["n"]) if row else None, "refused": int(row["refused"] or 0) if known else None}
+
+
 _db_parts: Dict[str, Any] = {"at": 0.0, "value": None}
 _db_parts_lock = threading.Lock()
 
@@ -786,7 +812,7 @@ def _read_db_parts_now(*, now: datetime, mono: Callable[[], float]) -> Dict[str,
             "window_hours": 24,
             "single_moves": _count("embodied_action", "stored_at", since),
             "roam_segments": _count("embodied_roam_segment", "ended_at", since),
-            "decisions": _count("body_roam_decision", "decided_at", since),
+            "decisions": _count_looks(since),
             "places": {**_part(places), "n": int(places["rows"][0]["n"]) if places["state"] == "ok" and places["rows"] else None},
         },
     }

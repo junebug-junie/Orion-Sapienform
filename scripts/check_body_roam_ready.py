@@ -49,7 +49,7 @@ NEEDS = {
 SERVICES = ("orion-thought", "orion-hub", "orion-mind", "orion-prediction", "orion-sql-writer", "orion-cortex-exec",
             "orion-cortex-orch", "orion-body-roam",
             "orion-durable-runs", "orion-substrate-runtime", "orion-vision-window", "orion-vision-council",
-            "orion-signal-gateway", "orion-field-digester")
+            "orion-signal-gateway", "orion-field-digester", "orion-vision-host", "orion-bus-mirror", "orion-percept-store")
 # channel -> how many must listen: orion-sql-writer and the planner on segments, one of them on each other channel.
 LISTENERS = {"orion:physical_body:roam:segment": 2, "orion:body_roam:decision": 1, "orion:physical_body:roam:status": 1,
              "orion:body_place:request": 1}
@@ -102,6 +102,25 @@ def database(run: Callable[[list[str]], str] = _run) -> list[Line]:
 
 # container -> what reads the car's messages in it. The process in it started from the image this looks into.
 SENSOR_READERS = ("orion-athena-sql-writer", "orion-athena-body-roam", "orion-athena-hub")
+
+
+# Containers that must run the house map's code before the planner does. An older one copies what the car saw to a place
+# no "forget" reaches, writes a refused message to its log, or refuses the planner's answer.
+MAP_READERS = ("orion-athena-hub", "orion-athena-sql-writer", "orion-athena-vision-host", "orion-athena-substrate-runtime",
+               "orion-athena-bus-mirror", "orion-athena-cortex-exec", "orion-athena-prediction", "orion-athena-durable-runs",
+               "orion-athena-body-roam")
+
+
+def map_readers(run: Callable[[list[str]], str] = _run) -> list[Line]:
+    ask = "import orion.vision.stream_ids as m; print(hasattr(m, 'NEVER_BROADCAST_STREAM_IDS'))"  # new with the map
+    lines: list[Line] = []
+    for name in MAP_READERS:
+        try:
+            new = run(["docker", "exec", name, "python3", "-c", ask]).split()[-1:] == ["True"]
+            lines.append((new, f"{name} runs the house map's code" + ("" if new else ": no, rebuild it before orion-body-roam")))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            lines.append((None, f"{name} not read: {exc}"))
+    return lines
 
 
 def sensors(run: Callable[[list[str]], str] = _run) -> list[Line]:
@@ -206,4 +225,4 @@ def verdict(lines: list[Line], what: str = "mind side") -> int:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--sensors"]:
         raise SystemExit(verdict(sensors(), "the car may send its sensors"))
-    raise SystemExit(verdict([*database(), stop(), readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))
+    raise SystemExit(verdict([*database(), stop(), readers(), *map_readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))

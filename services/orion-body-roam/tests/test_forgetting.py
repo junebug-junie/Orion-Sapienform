@@ -12,10 +12,13 @@ from app.map_keeper import MapKeeper, Refusal, Stored
 from app.map_store import PlaceHolds
 from app.service import PLACE_REPLY_CHANNEL
 from orion.embodiment.roam.places import PlaceMemory
-from orion.schemas.physical_body_roam import BodyPlaceReplyV1, BodyPlaceRequestV1
+from orion.schemas.physical_body_roam import BodyPlaceReachV1, BodyPlaceReplyV1, BodyPlaceRequestV1
 from test_planner_loop import Rig, env, status
 
 T0 = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+
+
+REACH = BodyPlaceReachV1(looks_total=10, looks_caught=6, places_total=4, places_inside=2, places_inside_looks=3, cut_off=0.25)
 
 
 class Store:
@@ -29,8 +32,8 @@ class Store:
     def holds(self, pid):
         return PlaceHolds(5, 3, T0, ("aa" * 32, "bb" * 32), (1.0, 0.0), "m") if pid == self.place_id else None
 
-    def would_catch(self, *_):
-        return 6, 10
+    def reach(self, *_):
+        return REACH
 
     def forget(self, pid, *, pictures, refuse=None, refusal_id=None):
         if self.fail:
@@ -100,7 +103,7 @@ def test_the_first_call_changes_nothing_and_the_second_does_it():
         c = Case()
         said = await c.ask("refuse")
         assert (said.ok, said.done, said.looks, said.routes, said.pictures, said.bets) == (True, False, 5, 3, 1, 4)
-        assert (said.would_catch, said.looks_total, said.since) == (6, 10, T0) and said.code
+        assert (said.reach, said.since) == (REACH, T0) and said.code
         assert c.there and c.bets == 4 and c.store.log == [] and len(c.places) == 1
         done = await c.ask("refuse", code=said.code)
         assert done.done and done.refusal_id in c.store.refusals and done.code is None

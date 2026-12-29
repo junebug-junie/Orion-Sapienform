@@ -2,9 +2,9 @@
 
 **Goal:** each night Orion looks back over the day's chat and tells each touched thread again from the original messages. A thread that comes back is told again and stays vivid longer. Recall can then find a whole thread, not only one claim.
 
-**Architecture:** pure code in `orion/memory/threads/` decides everything. A durable workflow in `orion-durable-runs` (`memory.thread_night`) runs it, one model call for each step, and saves the whole night in one transaction. `orion-recall` reads the tellings into its own small index and adds at most two threads to a turn.
+**Architecture:** pure code in `orion/memory/threads/` decides everything. A durable workflow in `orion-durable-runs` (`memory.thread_night`) runs it, one model call for each step, and saves the whole night in one transaction. `orion-recall` keeps the tellings in memory and adds at most two threads to a turn.
 
-**Tech stack:** Python, Pydantic, LangGraph, psycopg (durable-runs), asyncpg (recall), Chroma, Postgres.
+**Tech stack:** Python, Pydantic, LangGraph, psycopg (durable-runs), asyncpg (recall), Postgres.
 
 **Spec:** `docs/superpowers/specs/2026-12-24-conversation-threads-design.md`, sections 5 to 8 and 10, "Patch 3".
 
@@ -49,7 +49,10 @@
 1. **Route.** The trial's model is asked through `memory_distill`, not `agent`. It is the same model and the only class that cannot land elsewhere. The call goes from durable-runs to the gateway under the run's own hold, as the episode memories do. No cortex verb is added: cortex drops this route to `quick`.
 2. **Reading the now.** The design has the night read `/temporal-self/now` before it starts. It is not done. The telling must rest on the messages alone, so no step could use what it read, and a read with nothing used would count as shown to Orion. The memory organ already reads the now in the reminiscence. The night does write one experience.
 3. **The whole night is saved once, at the end.** Each model answer is checkpointed as it comes, so a restart asks nothing twice. A day has either its night or none of it.
-4. **A thread touched on a day that was missed** is found from its own moves, not from a list. A thread is due when something happened to it after its last telling.
+4. **Recall keeps no index in Chroma.** The vectors of the tellings live in recall's own memory. There are few of them, and a second stored copy could hold a cause that Orion has cut.
+5. **A thread touched in the last 3 hours is not given by recall.** The conversation still holds it, and PR 2's block shows the open ones.
+6. **A thread put right since its last telling** is given as the messages that are left, and it says that it is not told again yet.
+7. **A thread touched on a day that was missed** is found from its own moves, not from a list. A thread is due when something happened to it after its last telling.
 
 ## The rules, exactly
 
@@ -58,7 +61,7 @@
 - **Why now:** `first`, else `corrected` when Orion fixed it since, else `orion_asked` when there is an `again` since, else `came_back`.
 - **Vivid:** 7 days after it was last touched, doubled for each return, at most 365.
 - **Current:** the newest telling is not current after a later fix, or when it holds a cause that is now cut. Recall then gives the moves that are left.
-- **Changed while it was told:** a thread with a new move between the read and the save is not saved. It waits.
+- **Changed while it was told:** a thread with a new move between the read and the save is not saved. It waits. What the second look found is saved all the same: it is dated from what was read, so a later fix of Orion's holds over it.
 
 ## Pull request
 
@@ -72,8 +75,8 @@ PR 3, branch `feat/threads-night`, stacked on `feat/threads-keeper`. It is deplo
 
 **Interfaces:** `due(states, moves, tellings, before)`, `vivid_days(came_back)`, `is_vivid(state, now)`, `current(state, tellings, moves)`, `cut_pairs(moves)`, `holds_a_cut_cause(story, gist, pairs, ...)`.
 
-- [ ] Failing tests: the same words under a new id are still refused; a cause in the gist after a cut is refused; a sentence that names no pair and rests on both messages is refused; an undone cut lets it back; doubts and `changed` make nothing due; 7, 14, 28 and at most 365 days; a return changes no doubt.
-- [ ] Write it, and run the threads tests.
+- [x] Failing tests: the same words under a new id are still refused; a cause in the gist after a cut is refused; a sentence that names no pair and rests on both messages is refused; an undone cut lets it back; doubts and `changed` make nothing due; 7, 14, 28 and at most 365 days; a return changes no doubt.
+- [x] Write it, and run the threads tests.
 
 ### Task 2: the three fixes the dig calls
 
@@ -81,50 +84,50 @@ PR 3, branch `feat/threads-night`, stacked on `feat/threads-keeper`. It is deplo
 
 **Interfaces:** `cut_cause(...)`, `again(...)`, `changed(...)` give a `ThreadFixV1` or raise `FixRefused` with a plain reason. `what_changed(...)` gives the newest note and how many more there are.
 
-- [ ] Failing tests: both moves must be in that thread; a reason is needed; `changed` with nothing owed is refused; a second `changed` does not overwrite the first; `again` on a thread Orion let go is refused.
-- [ ] Write it. The module's first lines are the note for the dig.
+- [x] Failing tests: both moves must be in that thread; a reason is needed; `changed` with nothing owed is refused; a second `changed` does not overwrite the first; `again` on a thread Orion let go is refused.
+- [x] Write it. The module's first lines are the note for the dig.
 
 ### Task 3: the workflow's contract
 
 **Files:** create `orion/schemas/chat_thread_night.py`; change `orion/schemas/durable_run.py`, `orion/schemas/registry.py`.
 
-- [ ] Failing test: the brief is not taken for another workflow's, and the run needs admission.
+- [x] Failing test: the brief is not taken for another workflow's, and the run needs admission.
 
 ### Task 4: the night on Postgres
 
 **Files:** create `services/orion-durable-runs/app/thread_night_store.py`; test `tests/test_thread_night_postgres.py`.
 
-- [ ] Failing tests on a throw-away Postgres: one transaction; the same day twice adds nothing; a fix made during the night drops that telling only; a `not_run` row is replaced and a `done` row is not.
+- [x] Failing tests on a throw-away Postgres: one transaction; the same day twice adds nothing; a fix made during the night drops that telling only; a `not_run` row is replaced and a `done` row is not.
 
 ### Task 5: the graph
 
 **Files:** create `services/orion-durable-runs/app/thread_night_graph.py`; change `admission_runtime.py`; test `tests/test_thread_night_graph.py`.
 
-- [ ] Failing tests with a scripted model: a returning thread has a second telling and the first is still there; a failed call is tried again and then counted; an answer nobody can read is `partly_read`; a restart in the middle asks nothing twice; no turns and nothing due asks for no GPU and still leaves a row.
+- [x] Failing tests with a scripted model: a returning thread has a second telling and the first is still there; a failed call is tried again and then counted; an answer nobody can read is `partly_read`; a restart in the middle asks nothing twice; no turns and nothing due asks for no GPU and still leaves a row.
 
 ### Task 6: the clock
 
 **Files:** create `services/orion-durable-runs/app/thread_night_poll.py`; change `main.py`, `settings.py`, `.env_example`, `docker-compose.yml`, `README.md`.
 
-- [ ] Failing tests: waits for the day dream; waits for the keeper; at 05:00 writes `not_run` with the reason; the next night takes the missed day first; a database that cannot be read is said in `/health`.
+- [x] Failing tests: waits for the day dream; waits for the keeper; at 05:00 writes `not_run` with the reason; the next night takes the missed day first; a database that cannot be read is said in `/health`.
 
 ### Task 7: one experience a night
 
 **Files:** `orion/schemas/temporal_self.py`, `orion/temporal_self/{sources,now,catchup}.py`, `temporal_self_sources.py`, `orion/sky_trail/hops.py`, `organs.yaml`, `families.yaml`, `clocks.yaml`, `mind_map.yaml`, `postgres_table_writers.yaml`.
 
-- [ ] The label holds a date and counts, and never a title.
+- [x] The label holds a date and counts, and never a title.
 
 ### Task 8: recall by thread
 
 **Files:** create `orion/memory/threads/shown.py`, `services/orion-recall/app/lived_threads.py`; change `lived_memory.py`, `worker.py`, `main.py`, `settings.py`, `.env_example`, `docker-compose.yml`; test `tests/test_lived_threads.py`.
 
-Its own index (`orion_chat_threads`), so the memory search is not touched. It runs after the memories are chosen, in the time that is left. The newest move number is read at each turn, so a fix made a second ago holds.
+The memory search is not touched. It runs after the memories are chosen, in the time that is left. The newest move number is read at each turn, so a fix made a second ago holds.
 
-- [ ] Failing tests: at most 2 and 900 characters; story while vivid, gist after; the doubt is shown; a cut cause is not served from the copy; a memory of a found thread is shown under it, once; with threads on, the memories found are the same as before; a database that fails gives a line that says so.
+- [x] Failing tests: at most 2 and 900 characters; story while vivid, gist after; the doubt is shown; a cut cause is not served from the copy; a memory of a found thread is shown under it, once; with threads on, the memories found are the same as before; a database that fails gives a line that says so.
 
 ### Task 9: checks, review, report
 
-- [ ] Tests for all that was touched, the static gates in `.github/workflows`, a trial merge with PR #6019, code review in a subagent, the report file.
+- [x] Tests for all that was touched, the static gates in `.github/workflows`, a trial merge with PR #6019, code review in a subagent, the report file.
 
 ## Which task proves which check
 
@@ -143,9 +146,9 @@ Its own index (`orion_chat_threads`), so the memory search is not touched. It ru
 1. PR 1 is live: its migration, its grants, the keeper.
 2. PR 2 is live: the leak guard first.
 3. Apply the read grant for `orion_recall`.
-4. Readers of the new event kind: `orion-thought`, `orion-hub`, `orion-dream`, `orion-mind`, `orion-prediction`, `orion-sql-writer`.
+4. Readers of the new event kind: `orion-thought`, `orion-hub`, `orion-dream`, `orion-mind`, `orion-prediction`, `orion-explorer`, `orion-actions`, `orion-cortex-orch`, `orion-sql-writer`.
 5. `orion-recall`.
-6. `orion-durable-runs` last, outside 07:00 to 08:30 UTC.
+6. `orion-durable-runs` last, outside 07:00 to 08:30 UTC and outside 01:00 to 05:00 Denver, when the night runs.
 
 Back out: `CHAT_THREADS_NIGHT_ENABLED=false` stops the night, `RECALL_CHAT_THREADS_ENABLED=false` stops recall by thread. The rows stay.
 

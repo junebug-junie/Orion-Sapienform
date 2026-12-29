@@ -49,7 +49,7 @@ from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequ
 logger = logging.getLogger("orion-memory-consolidation.chat_threads")
 
 VERB = "chat_thread_keep"
-# The routes on lane agent that only ever reach a card with the model that passed the trial. On lane background the gateway would send
+# The routes on lane agent that only ever reach a card with the model that did best in the trial. On lane background the gateway would send
 # the call to the smaller model, which failed it.
 ROUTES = frozenset({"memory_distill"})
 CATCH_UP_SEC = 900.0
@@ -65,7 +65,7 @@ NO_SEAT = ("shed", "deadline", "backlog")
 RPC_MARGIN_SEC = 75.0                        # cortex waits 15 s longer than the call at each of three hops
 KEEPER_LOCK = 7_203_118_400_517_301          # one keeper at a time. Not the lock on moves (store.MOVES_LOCK_KEY)
 
-STATUS: dict[str, Any] = {"enabled": False, "state": "off", "last_look": None, "due": None, "last_problem": None, "last_problem_at": None, "counts": {}}
+STATUS: dict[str, Any] = {"enabled": False, "state": "off", "last_look": None, "due": None, "last_problem": None, "last_problem_at": None, "count_problem": None, "counts": {}}
 
 _CHATS = """
 SELECT correlation_id, source, session_id, turn_origin, created_at, coalesce(prompt, '') AS prompt, coalesce(response, '') AS response,
@@ -290,9 +290,11 @@ class ChatThreadKeeper:
                 return CATCH_UP_SEC
             try:
                 await self.count_missed(conn, self.clock())      # first, so that it also happens when no model can be reached
+                STATUS.update(count_problem=None)
             except Exception as exc:      # and it never stops the reading
                 counted = False
-                self._problem(f"missed_not_counted ({type(exc).__name__}{_sqlstate(exc)})")
+                STATUS.update(count_problem=f"{type(exc).__name__}{_sqlstate(exc)}")      # a hot GPU does not write over this one
+                self._problem(f"missed_not_counted ({STATUS['count_problem']})")
             while due := [d for d in await self.next_turns(conn, self.clock()) if d.key not in missed]:
                 STATUS.update(due=len(due) + len(missed), last_look=self.clock().isoformat())
                 # Until something is answered, a turn that reached no model the last time goes last: it may be the turn, and then it would

@@ -367,6 +367,15 @@ def test_when_the_count_fails_the_reading_goes_on_and_it_shows(monkeypatch):
         await keeper.look()
         assert [(r.turn_id, r.outcome) for r in await w.rows()] == [("new", "nothing")]
         assert ct.STATUS["state"] == "broken" and ct.STATUS["last_problem"] == "missed_not_counted (CheckViolationError:23514)"
+        await w.say("hot", "a", "b", minutes=60 * 73 + 1)
+        w.now += timedelta(minutes=10)
+        await w.keeper(Model(NotAsked("shed:cabinet_hot"))).look()      # another process: its own first look is too late for "old"
+        await keeper.look()
+        assert ct.STATUS["count_problem"] == "CheckViolationError:23514"
+        await w.db.execute("DELETE FROM chat_history_log WHERE id = 'old'")
+        w.now += timedelta(minutes=30)
+        await keeper.look()
+        assert ct.STATUS["count_problem"] is None and ct.STATUS["state"] == "working"
 
     world(test)
 

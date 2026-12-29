@@ -188,6 +188,9 @@ def build_cognition_trace_metadata(
     return meta
 
 
+THREADS_VERB = "chat_thread_keep"
+
+
 async def _publish_cognition_trace_for_plan_result(
     *,
     corr_id: str,
@@ -207,7 +210,7 @@ async def _publish_cognition_trace_for_plan_result(
     redact_wonder = res.verb_name == "wonder_move"
     # An answer made of chat words. orion-memory-consolidation keeps it, in a table that the leak guard reads. A copy in the trace tables or the
     # vector store would be outside that guard.
-    redact_threads = res.verb_name == "chat_thread_keep"
+    redact_threads = res.verb_name == THREADS_VERB
     trace_payload = CognitionTracePayload(
         correlation_id=corr_id,
         mode=res.mode or "brain",
@@ -893,6 +896,11 @@ async def handle_world_context_capsule(env: BaseEnvelope) -> None:
         logger.warning("Failed to cache world context capsule: %s", e)
 
 
+def _is_threads_call(req: VerbRequestV1) -> bool:
+    plan = (req.payload or {}).get("plan")
+    return isinstance(plan, dict) and plan.get("verb_name") == THREADS_VERB
+
+
 async def handle_verb_request(env: BaseEnvelope) -> None:
     """orion:verb:request is a Hunter (no chassis reply), so this handler opens its own
     degraded-reply collector and stamps the verb.result it publishes."""
@@ -962,7 +970,7 @@ async def _handle_verb_request(env: BaseEnvelope) -> None:
         result.request_id,
         result.ok,
     )
-    if reply_channel != "orion:verb:result":
+    if reply_channel != "orion:verb:result" and not _is_threads_call(req):
         await svc.bus.publish("orion:verb:result", result_env)
         logger.info(
             "verb_runtime_result_legacy_mirror corr=%s reply=%s legacy_channel=orion:verb:result request_id=%s",

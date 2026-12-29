@@ -86,13 +86,13 @@ It shares that card with the memory distiller, curiosity and reading runs, the f
 
 On the last commit that changes code, with a throw-away Postgres and a scripted model:
 
-- `services/orion-memory-consolidation/tests orion/memory/threads/tests`: 752 passed, 3 skipped. The three need a FalkorDB, which CI has.
-- `services/orion-llm-gateway/tests`: 834 passed. `orion-cortex-orch` lane and seat wait tests: 20 passed.
-- `orion/schemas/tests orion/llm/tests orion/physiology/tests` and the route view: 611 passed.
+- `services/orion-memory-consolidation/tests orion/memory/threads/tests`: 759 passed, 3 skipped. The three need a FalkorDB, which CI has.
+- `services/orion-llm-gateway/tests`: 846 passed. `orion-cortex-orch` lane and seat wait tests: 23 passed.
+- `orion/schemas/tests orion/llm/tests orion/physiology/tests` : 583 passed. The route view: passed before the merge of main.
 - Role, grant and blind list tests: 147 passed, before the review fixes, which do not touch SQL.
-- `orion-cortex-exec/tests`, one file at a time: 30 tests fail, and the same 30 fail on the base branch.
+- `orion-cortex-exec/tests`, one file at a time, before the review fixes: 30 tests fail, and the same 30 fail on the base branch. After them, the files about routes, traces and the verb reply: all pass.
 - Every step of `orion-static-gates.yml` but the ones that need Node: 68 of 68 pass.
-- Seven faults put in on purpose, five of them ones the reviewer found the tests did not see: each makes a test fail.
+- 23 faults put in on purpose over the reviews: each makes a test fail.
 
 Not run: any live model, service or database.
 
@@ -124,8 +124,8 @@ The review found one blocker and five things to fix. All six are fixed, with a t
 Orion asked eight questions. The switch is off by default, a lost turn gets a row, and only the keeper's verb may use the route (all above). A second reviewer read those fixes and found four more things to fix:
 
 - Finding: every answer of the keeper would have been copied into the trace tables, one of them as Orion's own reasoning, and into the vector store. The leak guard reads none of those.
-  - Fix: cortex-exec publishes no words of this verb, and the gateway sends none of it to be embedded.
-  - Evidence: `test_no_chat_word_is_published_beside_the_reply`, `test_a_private_answer_goes_only_to_who_asked`.
+  - Fix: cortex-exec sends the words of this verb only to the one who asked, and the gateway sends none of them to be embedded.
+  - Evidence: `test_no_chat_word_is_published_beside_the_reply`, `test_the_result_goes_to_the_one_who_asked_and_not_to_the_shared_channel`, `test_a_private_answer_goes_only_to_who_asked`.
 - Finding: words could still reach the log through a parser's message, the names of repaired keys, a server's error text, and prints of what the model thought first.
   - Fix: none of them for this purpose. What it thought first is dropped in the gateway.
   - Evidence: the same gateway test, and `test_no_word_of_a_threads_call_is_logged_from_the_keeper_to_the_gateway`, which starts from the request the keeper really makes.
@@ -155,6 +155,7 @@ Each step that touches something live needs Juniper's yes.
 
 ## Risks and concerns
 
+- Severity: low. `orion-bus-mirror` keeps every bus message for 24 hours by its template, so the keeper's request and answer too, as it already does with the chat itself.
 - Severity: medium. No live figure says whether the sorting is right. Orion's corrections show only the mistakes somebody noticed, and the invented days are not their chat.
 - Severity: medium. Not from this branch: durable-runs' living memory asks for `memory_distill` and is given the smaller model instead (table above). Left as it is, because moving it would change its measurement halfway.
 - Severity: low. After more than 14 days off or broken, turns lost before that are not counted.

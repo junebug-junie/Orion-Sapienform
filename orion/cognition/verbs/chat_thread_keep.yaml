@@ -4,7 +4,7 @@ description: >
   One call for each saved turn of Juniper's chat: which threads it touched, and what it did to each. The whole prompt is
   the caller's user message (options.caller_messages_verbatim, built by orion/memory/threads/keeper.py). No recall and no
   identity block. The caller names route memory_distill on lane agent, because that seat always holds the model that
-  passed the trial. The background lane would send the call to a smaller model that failed it.
+  did best in the trial. The background lane would send the call to a smaller model that failed it.
   Called only by services/orion-memory-consolidation/app/chat_threads.py.
 
 category: ExecutiveControl

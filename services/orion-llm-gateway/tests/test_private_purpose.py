@@ -15,6 +15,8 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMess
 
 ANSWER = {"model": "m", "choices": [{"finish_reason": "stop", "reasoning": "SECRET why", "message": {
     "content": "<think>SECRET thought</think>{\"moves\": \"SECRET\"}", "reasoning_content": "SECRET reasons"}}]}
+ODD = {"model": "m", "choices": [{"finish_reason": "stop", "message": {"content": None, "thinking": "SECRET"}}]}
+PARTS = {"model": "m", "choices": [{"finish_reason": "stop", "message": {"content": [{"type": "thinking", "text": "SECRET part"}, {"type": "text", "text": "{}"}]}}]}
 BROKEN = {"error": {"message": "can not read 'SECRET'"}}
 
 
@@ -37,7 +39,8 @@ async def _call(monkeypatch, purpose, status, body, debug):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("debug", ["false", "true"])
-@pytest.mark.parametrize("purpose, status, body", [("chat_threads", 200, ANSWER), ("chat_threads", 502, BROKEN), ("chat_threads", 200, BROKEN), ("other", 200, ANSWER)])
+@pytest.mark.parametrize("purpose, status, body", [("chat_threads", 200, ANSWER), ("chat_threads", 502, BROKEN), ("chat_threads", 200, BROKEN), ("chat_threads", 200, ODD),
+                                                   ("chat_threads", 200, PARTS), ("other", 200, ANSWER)])
 async def test_a_private_answer_goes_only_to_who_asked(fake_pool, monkeypatch, caplog, capsys, purpose, status, body, debug):
     with caplog.at_level(logging.INFO):
         reply, published = await _call(monkeypatch, purpose, status, body, debug)
@@ -49,5 +52,5 @@ async def test_a_private_answer_goes_only_to_who_asked(fake_pool, monkeypatch, c
     if body is ANSWER:
         assert reply.content == '{"moves": "SECRET"}' and not reply.reasoning_content and not reply.reasoning_trace and not reply.inline_think_content
         assert "reasons" not in str(reply.raw) and "why" not in str(reply.raw)
-    else:
+    elif body is BROKEN:
         assert reply.raw["error"] == ("upstream_http_5xx" if status == 502 else "upstream_error") and "SECRET" not in str(reply.raw)

@@ -176,7 +176,7 @@ Reads every saved turn of Juniper's chat once and keeps what it did to which thr
 - **A reply that comes later.** A message a durable run took and that has no saved row is read from `chat_turn_path.message`. When its reply is saved, the
   turn is read once more (`read_no` 2) and only Orion's half is added.
 - **The model.** Verb `chat_thread_keep` through cortex, route `memory_distill` on lane `agent`: circe gpu1 only, never chat's card. That is where the model that
-  passed the trial runs. The background routes reach a smaller model that failed it, so another route is refused with a warning.
+  did best in the trial runs. The background routes reach a smaller model that failed it, so another route is refused with a warning.
 
 | What came of a call | Row in `chat_thread_keep` | A try? |
 |---|---|---|

@@ -443,7 +443,7 @@ def _common_http_client(body: Optional[ChatBody] = None) -> httpx.Client:
 # 2. Helpers (Text Extraction, Profiles)
 # ─────────────────────────────────────────────
 
-def _extract_text_from_openai_response(data: Dict[str, Any]) -> str:
+def _extract_text_from_openai_response(data: Dict[str, Any], *, private: bool = False) -> str:
     """
     Generic extractor for OpenAI-compatible responses (vLLM & llama.cpp).
     """
@@ -466,7 +466,7 @@ def _extract_text_from_openai_response(data: Dict[str, Any]) -> str:
     except Exception:
         pass
 
-    logger.warning(f"[LLM-GW] Response format not understood: {str(data)[:200]}...")
+    logger.warning(f"[LLM-GW] Response format not understood: {'(private)' if private else str(data)[:200]}...")
     return ""
 
 
@@ -1487,14 +1487,14 @@ def _execute_openai_chat(
                     _debug_len((raw_msg or {}).get("content") if isinstance(raw_msg, dict) else None),
                     _debug_snippet((raw_msg or {}).get("content") if isinstance(raw_msg, dict) else None),
                 )
-            text = _extract_text_from_openai_response(raw_data)
+            text = _extract_text_from_openai_response(raw_data, private=private)
             llm_uncertainty = None
             if return_logprobs and logprob_summary_enabled:
                 source_label = f"{backend_name}_openai_chat"
                 llm_uncertainty = extract_llm_uncertainty_from_openai_response(
                     raw_data, source=source_label
                 )
-            reasoning_content = _extract_reasoning_from_openai_response(raw_data)
+            reasoning_content = None if private else _extract_reasoning_from_openai_response(raw_data)
             raw_usage = raw_data.get("usage") if isinstance(raw_data.get("usage"), dict) else {}
             raw_choices = raw_data.get("choices") if isinstance(raw_data.get("choices"), list) else []
             first_choice = raw_choices[0] if raw_choices and isinstance(raw_choices[0], dict) else {}

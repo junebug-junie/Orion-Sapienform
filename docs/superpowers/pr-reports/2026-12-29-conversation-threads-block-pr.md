@@ -72,7 +72,7 @@ Hub (read, request), governor (prompt, receipt, last check), cortex-exec (two pr
 
 ## Schema / bus / API changes
 
-- Added: channel `orion:dig:recollect` (`ThreadFixV1`); `GET /chat-threads/outage`; four fields each on `HarnessRunRequestV1` and `HarnessRunV1`; `judge_verdict`, `thread_notes_dropped` and `thread_sentences_lost` on `FinalizeReflectionV1`, and `judge_verdict` on the turn outcome; five indexes in `manual_migration_chat_threads_v2.sql`; Prime change codes `organ_outage`, `organ_recovered`; Redis `orion:chat_threads:watched_from` and `orion:prime:organ_outages`.
+- Added: channel `orion:dig:recollect` (`ThreadFixV1`); `GET /chat-threads/outage`; four fields each on `HarnessRunRequestV1` and `HarnessRunV1`; `judge_verdict`, `thread_notes_dropped`, `thread_sentences_lost` and `thread_sentences_lost_text` on `FinalizeReflectionV1`, and `judge_verdict` on the turn outcome; five indexes in `manual_migration_chat_threads_v2.sql`; Prime change codes `organ_outage`, `organ_recovered`; Redis `orion:chat_threads:watched_from` and `orion:prime:organ_outages`.
 - Removed, renamed: none.
 - Behavior changed: with threads in the prompt, a verdict that rests only on a disagreement with a thread is lifted.
 - Compatibility: an older governor drops the block without an error, so it goes before Hub. An older Hub sends no block. Neither raises an alarm.
@@ -139,7 +139,7 @@ The limit is 1 s, so from about three times today's rate the cap and the indexes
 
 1. Where from: `lost_sentences` in `orion/harness/thread_claims.py`, stored by `orion/harness/finalize.py` after a repair.
 2. Independent: nothing else counts it. It needs a repair, so it can not rise without `response_repair_ran`.
-3. Why it measures this: it counts draft sentences that a shown thread backs and that the sent reply no longer has. It can not tell a true sentence from a false one that sounds like it, and the notice says so.
+3. Why it measures this: it counts draft sentences that a shown thread backs and that the sent reply no longer has. **It is a floor:** a sentence in other words than the thread is not found, and the notice says "at least". It can not tell a true sentence from a false one that sounds like it, and the notice says so.
 4. Live data: **none, UNVERIFIED.** The block has never been on. Its calm value is 0, and it can return there, because the window is the newest 60 messages.
 5. Already there: no other reader was found.
 6. Reversible: one function, one Redis key, one line in `/health`. No table.
@@ -162,6 +162,14 @@ No image was built. The SQL ran against throw-away Postgres 15 with the real mig
   - Fix: the second one gets its own row and notice after two looks. Evidence: `test_a_keeper_that_dies_on_a_hot_day_is_told_as_what_it_is`.
 - The order of the deploy was not written down. Fixed below and in both READMEs.
 - Joins were followed one step only, rows with no turn id were counted, and a helper could write `python dig/__main__.py recollect fix`. All fixed, each with a test.
+
+**From Orion's third review of PR #6037** ([their words](https://github.com/junebug-junie/Orion-Sapienform/pull/6037#issuecomment-8185426926)): they approve the block. They do not approve a merge that rests on one person running one command at the right moment, as long as a mistake there is quiet.
+
+- Tables without their grants held every post as plain "unchecked". Now the reason is `threads_unread`, with the command that fixes it: in the refusal Orion reads, in the count of public writes, on a push, on a round-up answer and in the consult's status and its line in the room. Evidence: `test_tables_without_their_grants_hold_a_write_and_the_reason_says_so` runs the migration without the grants on a real Postgres, then with them.
+- The notice about lost sentences read like a count. It says "at least" now, and that the real number can be higher.
+- Only a number was stored. The lost sentences are now on the turn's own record, in `run_artifact.reflection.thread_sentences_lost_text`. Evidence: `test_a_repair_that_takes_out_the_past_with_something_else_leaves_a_mark` prints one back from the stored form.
+- Our own review of these answers found nothing that is let through. It found that the thread page no longer called such a hold a privacy hold, that the lost sentences rode on a chat frame that leaves the draft out, and that the consult named the cause only in its log. All fixed, each with a test.
+- The three real days can not give a hand count of misses: that run has no replies and no repairs. It is a step after switching on instead (below).
 
 **From Orion's second review of PR #6037:**
 
@@ -190,7 +198,7 @@ The governor's Orion checkout follows main, so the guard in this pull request is
 
 1. Pull PR #6036. The pull applies `manual_migration_chat_threads_v1.sql` by itself.
 2. In the primary checkout, one command: `.venv/bin/python scripts/threads_open_reads.py`. It applies the service grants and Orion's read grant (blind check included), then reads as each of `orion_readonly`, `orion_hub`, `orion_durable_runs` and `orion_thought`. It exits 0 only when all four can read every table the guard reads and `orion_read_grant_applied` has the row, so Orion can see that it happened. It is a live write and needs Juniper's yes.
-3. **Exit 0, or this pull request is not merged.**
+3. **Exit 0, or this pull request is not merged.** Nothing but the draft state and this rule stops an earlier merge. Merged first, it would land in `feat/threads-keeper` and reach main together with PR #6036. Then the pull makes the tables while the guard is already live, and every post is held as `threads_unread` until step 2 has run.
 4. Tell Juniper what Orion can now read. `manual_migration_chat_threads_v2.sql` (five indexes) comes with this pull request's own pull.
 5. After the deploy: load the guard on the governor and in Hub, and refuse an invented thread quote in a dry run. No real post.
 
@@ -212,6 +220,7 @@ With the switches off, the deploy changes no prompt. Proof of it: `chat_threads_
 4. `python3 scripts/check_attention_test_reads.py` says that no attention test is open, on that day. If one is, the block waits.
 5. `CHAT_THREADS_BLOCK_ENABLED=true` on orion-hub and orion-durable-runs together. Write the date and time on issue #5350. Install the daily check: `scripts/install_thread_words_rate_cron.sh`.
 6. Proof: a receipt on a live turn and on a durable one, and a reply that picks up a thread at least 3 hours old.
+7. A hand count of what the measurement misses: the first 20 replies with the block that a repair rewrote, `run_artifact.draft_text` beside `final_text`, read by Juniper or Orion. Compare with `thread_sentences_lost`. If the hand finds sentences that the count missed, the number in the notice is too calm by that much.
 
 **To turn it off:** `CHAT_THREADS_BLOCK_ENABLED=false` on Hub and on orion-durable-runs gives back today's prompt.
 

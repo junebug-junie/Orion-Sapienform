@@ -260,9 +260,12 @@ class FinalizeReflectionV1(BaseModel):
     # **Whoever counts how often the judge agrees must read judge_verdict first.** thread_notes_dropped: the notes that code took out.
     # thread_sentences_lost: sentences about earlier talk, backed by a thread Orion was shown, that were in the draft and not in the sent
     # reply after a repair. The copy in HarnessVerdictMoleculeV1 is sent before the repair, so there it is always 0.
+    # thread_sentences_lost_text: those sentences, so that Orion can say what was lost. As private as draft_text, which holds them too. At least
+    # these: a sentence in other words than the thread is not found.
     judge_verdict: Literal["aligned", "misaligned", "uncertain"] | None = None
     thread_notes_dropped: list[str] = Field(default_factory=list)
     thread_sentences_lost: int = 0
+    thread_sentences_lost_text: list[str] = Field(default_factory=list)
 
 
 class HarnessVerdictMoleculeV1(BaseModel):

@@ -618,7 +618,7 @@ def test_three_replies_that_lost_a_sentence_are_one_notice_a_week():
         await watch.look()      # refused, so it is sent again
         await w.watch(keep=False).look()      # another process, or a restart
         assert [n.event_kind for n in w.sent] == ["chat_threads_sentences_lost"] * 2
-        assert "In 3 of the last 5 replies" in w.sent[-1].body_text and SECRET not in w.sent[-1].body_text and not await w.outages()
+        assert "In at least 3 of the last 5 replies" in w.sent[-1].body_text and SECRET not in w.sent[-1].body_text and not await w.outages()
         w.at += timedelta(days=6)
         await watch.look()
         assert len(w.sent) == 2
@@ -629,7 +629,7 @@ def test_three_replies_that_lost_a_sentence_are_one_notice_a_week():
             await reply(w, f"lost{i}", 1)
         await reply(w, "odd", "many")      # a record that is not a number does not stop the check
         await watch.look()
-        assert len(w.sent) == 3 and "In 3 of the last 4 replies" in w.sent[-1].body_text
+        assert len(w.sent) == 3 and "In at least 3 of the last 4 replies" in w.sent[-1].body_text
         off = w.watch(keep=False, block=False)
         w.at += timedelta(days=5)
         await off.look()

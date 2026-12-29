@@ -550,7 +550,7 @@ FINALIZE_REFLECT_HARNESS_FIELDS: dict[str, Any] = {
     "reflection_source": "substrate_informed_pass",
     "quick_lane_skipped_llm": False,
     "finalize_changed": False,
-    "judge_verdict": None, "thread_notes_dropped": [], "thread_sentences_lost": 0,      # what code did to a verdict, never the judge's to say
+    "judge_verdict": None, "thread_notes_dropped": [], "thread_sentences_lost": 0, "thread_sentences_lost_text": [],      # what code did to a verdict, never the judge's to say
 }
 FINALIZE_REFLECT_CHAT_TEMPLATE_KWARGS: dict[str, Any] = {"enable_thinking": False}
 # Hecate's judge only: these are the settings the replay measured (see DEEP THINKER above).
@@ -2398,8 +2398,8 @@ async def run_harness_finalize_chain(
     if thread_notes and voice_meta.get("response_repair_ran"):
         # A repair may take out a true sentence about the shared past. It is not put back by code, and it does not go unseen.
         lost = lost_sentences(draft_text, final_text, thread_notes)
-        logger.log(logging.WARNING if lost else logging.INFO, "repair_thread_sentences corr=%s lost=%d", correlation_id, lost)
-        reflection = reflection.model_copy(update={"thread_sentences_lost": lost})
+        logger.log(logging.WARNING if lost else logging.INFO, "repair_thread_sentences corr=%s lost=%d", correlation_id, len(lost))
+        reflection = reflection.model_copy(update={"thread_sentences_lost": len(lost), "thread_sentences_lost_text": lost})
     # Intention ledger D0: a promise counts only if Juniper saw it. Response repair can
     # rewrite the draft, so the quotes are checked again against the final text.
     # Offers and kept ids were already checked against what the judge was shown.

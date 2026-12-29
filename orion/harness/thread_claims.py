@@ -1,4 +1,4 @@
-"""Which sentences about earlier talk did a repair take out? Pure, and only a count: nothing here changes a verdict.
+"""Which sentences about earlier talk did a repair take out? Pure, and only for the record: nothing here changes a verdict.
 
 The last check has no tool that shows earlier talk, so it can call a true sentence about it an "unsupported claim", and the repair then takes it
 out. The prompt tells the judge not to (THREAD NOTES in harness_finalize_reflect.j2), and orion/harness/evals/thread_notes_eval.py measures that.
@@ -31,14 +31,17 @@ def _shared(words: list[str], quotes: list[list[str]]) -> bool:
     return any(f" {' '.join(q[i:i + n])} " in text for q in quotes for n in [min(RUN_WORDS, len(q))] for i in range(len(q) - n + 1))
 
 
-def lost_sentences(draft_text: str, final_text: str, block: Optional[str]) -> int:
-    """How many sentences of the draft that say what was said earlier, in words of a shown thread, are not in the reply that was sent."""
+def lost_sentences(draft_text: str, final_text: str, block: Optional[str]) -> list[str]:
+    """The sentences of the draft that say what was said earlier, in words of a shown thread, and are not in the reply that was sent.
+
+    At least these: one that says it in other words than the thread is not found."""
     quotes = [q for q in (_words(x) for x in _QUOTE.findall(block or "")) if len(q) >= 3]
-    kept, lost = _words(final_text), 0
+    kept, lost = _words(final_text), []
     for s in sentences(draft_text):
         words = _words(s)
         mine = [q for q in quotes if _shared(words, [q])]
-        lost += bool(mine and _SAID.search(" ".join(words)) and not _shared(kept, mine))
+        if mine and _SAID.search(" ".join(words)) and not _shared(kept, mine):
+            lost.append(s)
     return lost
 
 

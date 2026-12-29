@@ -145,8 +145,9 @@ def lost_notice(lost: int, shown: int, now: datetime, *, source: str) -> Notific
     return NotificationRequest(
         notification_id=uuid5(NAMESPACE_URL, f"{LOST_KIND}:{now.date()}"), source_service=source, event_kind=LOST_KIND, severity="warning",
         title="Conversation threads: replies lose sentences about earlier talk",
-        body_text=(f"In {lost} of the last {shown} replies where Orion saw their list of threads, the last check took out a sentence about earlier talk that a "
-                   "thread backs. The count can not tell a true sentence from a false one that sounds like it. Recommendation: set CHAT_THREADS_BLOCK_ENABLED "
+        body_text=(f"In at least {lost} of the last {shown} replies where Orion saw their list of threads, the last check took out a sentence about earlier talk "
+                   "that a thread backs. The real number can be higher: a sentence in other words than the thread is not counted. The count can also not tell a "
+                   "true sentence from a false one that sounds like it. Orion can say which sentences they were: they are on the record of each turn. Recommendation: set CHAT_THREADS_BLOCK_ENABLED "
                    "to false on orion-hub and orion-durable-runs until the wording of that check is fixed. Nothing was switched off."),
         tags=["memory", "chat_threads"], channels_requested=["in_app", "email"], dedupe_key=LOST_KIND, dedupe_window_seconds=86400)
 

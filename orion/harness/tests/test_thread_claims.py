@@ -1,4 +1,4 @@
-"""The count of true sentences about earlier talk that a repair took out. Invented text."""
+"""The sentences about earlier talk that a repair took out. Invented text."""
 
 from orion.harness.thread_claims import lost_sentences
 from orion.memory.threads.block import Kept, render_block
@@ -15,11 +15,11 @@ def shown(title: str) -> str:
 
 def test_a_lost_sentence_is_counted_and_a_reworded_one_is_not():
     block, draft = shown("The limp"), "You told me it's his back left leg. The camera saw him run."
-    assert lost_sentences(draft, "Is he resting?", block) == 1
-    assert lost_sentences(draft, "It was his back left leg, you said.", block) == 0
-    assert lost_sentences("The camera saw him run.", "Is he resting?", block) == 0 and lost_sentences(draft, "", None) == 0
+    assert len(lost_sentences(draft, "Is he resting?", block)) == 1 and "back left leg" in lost_sentences(draft, "Is he resting?", block)[0]
+    assert lost_sentences(draft, "It was his back left leg, you said.", block) == []
+    assert lost_sentences("The camera saw him run.", "Is he resting?", block) == [] and lost_sentences(draft, "", None) == []
 
 
 def test_a_title_can_not_look_like_a_quote():
     block = shown('Juniper said "the walkway camera saw him at noon"')
-    assert block.count('"') == 2 and lost_sentences("You said the walkway camera saw him at noon.", "Hm.", block) == 0
+    assert block.count('"') == 2 and lost_sentences("You said the walkway camera saw him at noon.", "Hm.", block) == []

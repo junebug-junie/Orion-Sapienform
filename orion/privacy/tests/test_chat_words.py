@@ -110,6 +110,25 @@ def test_the_message_orion_is_answering_counts_before_the_chat_log_has_it(turn):
     assert hook.decide(_bash("gh pr comment 5 --body 'The cap is right.'"), guard_loader=guard) is None
 
 
+def test_a_write_or_push_held_by_unread_threads_is_counted_as_that(turn, tmp_path, monkeypatch, capsys):
+    from io import StringIO
+
+    from orion.privacy import pre_push
+
+    turn("hello there")
+
+    def down():
+        raise mesh_edge.ThreadsUnread(PermissionError("a row could be quoted here"))
+
+    said = hook.decide(_bash("gh pr comment 5 --body fine"), guard_loader=down)
+    ref = StringIO("refs/heads/x 1 refs/heads/x 2\n")
+    assert pre_push.main(["origin", "https://github.com/o/r"], stdin=ref, guard_loader=down) == 1
+    pushed = capsys.readouterr().err
+    assert all("threads_unread" in t and "a row could" not in t for t in (said, pushed))
+    lines = [json.loads(x) for x in (tmp_path / "state" / mesh_edge.WRITES_FILE).read_text().splitlines()]
+    assert [(x["surface"], x["why"]) for x in lines] == [("gh", "threads_unread"), ("push", "threads_unread")]
+
+
 def test_each_write_in_a_turn_is_counted_without_its_words(turn, tmp_path, monkeypatch):
     turn("hello there")
     for body in ("The cap is right.", "about the drive to Quillville"):

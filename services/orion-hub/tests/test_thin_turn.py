@@ -410,6 +410,15 @@ async def test_an_older_orion_thought_has_stored_the_stance_already_so_the_unifi
     assert out.escalates and out.depth.reason == "stance_worker_too_old" and door.shown == [] and bus.published == []
 
 
+def test_workers_hold_a_stance_longer_than_any_short_turn_can_take():
+    from orion.cognition.thin_turn_hold import HOLD_SEC
+    from orion.cognition.plan_loader import build_plan_for_verb
+
+    assert HOLD_SEC >= 2 * (thin.THIN_STANCE_WAIT_SEC + thin.THIN_REPLY_WAIT_SEC)
+    [step] = build_plan_for_verb(thin.THIN_REPLY_VERB, mode="quick").steps
+    assert step.timeout_ms >= thin.THIN_REPLY_WAIT_SEC * 1000    # else cortex-exec gives up before Hub does
+
+
 @pytest.fixture
 def mind(monkeypatch):
     """orion-mind's POST /turns/live: every mark it got, as (id, seconds)."""

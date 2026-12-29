@@ -29,7 +29,7 @@ logger = logging.getLogger("orion.cognition.thin_turn_hold")
 
 THIN_TURN_KEPT_CHANNEL = "orion:thin_turn:kept"
 THIN_TURN_KEPT_KIND = "thin.turn.kept.v1"
-# Well past the longest thin turn (20 s for the stance, 8 s for the reply, and the deeper turn's start).
+# Well past the longest thin turn: both waits in orion/hub/thin_turn.py and the deeper turn's start. A test holds the two apart.
 HOLD_SEC = 180.0
 MAX_TURNS = 256
 

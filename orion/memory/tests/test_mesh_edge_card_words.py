@@ -83,6 +83,7 @@ def test_every_mark_is_six_to_eight_words_and_a_sentence_cut_up_by_a_link_still_
     monkeypatch.setenv(mesh_edge.SHINGLE_WORDS_ENV_KEY, "5")      # what is stored does not follow the setting of the day
     link = "https://example.org/kettle/one/two/three/four"
     for said in (ANSWER, "The tin one always stays shut.", "The tin one always stays shut now.", "The tin one always stays shut for now.",
+                 f"He said {link} was cruel {link} to me {link} and lied.", f"Read {link} privately then {link} sadly.",
                  f"I loved that small pot {link} and nobody else did.", f"She kept it near {link} for me."):
         assert _finds(said, f"Fix the cap. {said} Then the tests.") and not _finds(said, "Fix the cap of the kettle page, then run all of the tests.")
     # A mark of a link alone would hold every write that names it.

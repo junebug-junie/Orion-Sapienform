@@ -24,6 +24,7 @@ LONG = "You'll say you keep the red kettle because it whistles like your old tra
     ("You'll say the blue one.", "I think Juniper will pick the blue one."),
     ("You'll say the blue one.", "I bet she picks the blue one."),
     ("You'll say the blue one.", "My prediction is the blue one."),
+    ("You'll say the blue one.", "My guess is that you will say the blue [person_fact:12] one."),
 ])
 def test_copied_words_are_found(guess, text):
     assert guess_was_shown(guess, CARD, ["Nothing here.", text]) is True

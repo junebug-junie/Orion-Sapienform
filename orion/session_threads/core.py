@@ -1456,10 +1456,11 @@ def unposted_review_line(review_number: int, receipt: Optional[Mapping[str, Any]
     """One line on the next posted comment when an earlier review was not posted."""
     label = review_label(review_number)
     receipt = receipt or {}
+    # Only the short name of the reason: this line is public, and what follows the colon can say what Juniper did.
     if receipt.get("maybe_posted"):
-        reason = str(receipt.get("maybe_posted") or "not recorded")
+        reason = str(receipt.get("maybe_posted") or "not recorded").partition(": ")[0]
         return f"Review {label} may not have been posted here ({reason}). It is on the session thread."
-    reason = str(receipt.get("not_posted") or "not recorded")
+    reason = str(receipt.get("not_posted") or "not recorded").partition(": ")[0]
     return f"Review {label} was not posted here ({reason}). It is on the session thread."
 
 

@@ -144,12 +144,21 @@ SPAN_SQL = {
     "pages": f"SELECT content AS a, change_note AS b FROM self_concept_history WHERE created_at {_ZONED} LIMIT $3",
     "sessions": "SELECT body AS a FROM orion_session_turn WHERE speaker = 'orion' "        # most of it goes to GitHub as well
                 f"AND created_at {_ZONED} LIMIT $3",
-    "consults": f"SELECT text AS a FROM orion_consult_turn WHERE speaker = 'orion' AND created_at {_ZONED} LIMIT $3",
+    "consults": f"SELECT text AS a FROM orion_consult_turn WHERE speaker = 'Orion' AND created_at {_ZONED} LIMIT $3",
     "dreams": f"SELECT day_text AS a, note AS b FROM dream_day WHERE created_at {_ZONED} "
               f"UNION ALL SELECT tldr, narrative FROM dreams WHERE created_at {_NAIVE} LIMIT $3",
-    "daydreams": f"SELECT interpretation AS a FROM substrate_reverie_thought WHERE created_at {_ZONED} LIMIT $3",
+    "daydreams": f"SELECT question AS a, why AS b FROM reverie_question WHERE created_at {_ZONED} LIMIT $3",
     "wonder_pages": f"SELECT words AS a FROM wonder_page WHERE created_at {_ZONED} LIMIT $3",
 }
+# Orion's other question cards, and what the page of past questions shows of them: their line, and why they guessed. Not this card:
+# its own words are known to both sides, and its lines wait for her tap.
+_IN_SPAN = _ZONED.replace("$2", "$3").replace("$1", "$2")
+OTHER_CARDS_SQL = (
+    f"SELECT CASE WHEN a.created_at {_IN_SPAN} THEN concat_ws(' ', a.question, a.answer_detail ->> 'why', a.answer_detail ->> 'found') END AS a, "
+    f"CASE WHEN g.took_at {_IN_SPAN} THEN g.took END AS b, CASE WHEN g.picked_at {_IN_SPAN} THEN g.because END AS c "
+    "FROM orion_ask a LEFT JOIN juniper_guess g USING (ask_id) WHERE a.ask_id <> $1 AND a.source_kind = ANY($4::text[]) "
+    f"AND (a.created_at {_IN_SPAN} OR g.took_at {_IN_SPAN} OR g.picked_at {_IN_SPAN}) LIMIT {SEEN_MAX_ROWS}"
+)
 STORE_SEEN_SQL = (
     "UPDATE juniper_guess SET seen_before_tap = $2, seen_sources = $3::jsonb, seen_tried_at = NULL "
     "WHERE ask_id = $1 AND picked_at IS NOT NULL AND forgotten_at IS NULL"
@@ -463,6 +472,7 @@ async def _what_she_could_read(pool: Any, reader: Any, row: Any, ask_id: str) ->
         if len(rows) >= SEEN_MAX_ROWS:
             raise LookupError(f"too many {name} to read")
         found[name] = [_words(r) for r in rows]
+    found["other_cards"] = [_words(r) for r in await pool.fetch(OTHER_CARDS_SQL, ask_id, *span, list(CARD_KINDS))]
     if reader is None:
         raise LookupError("no graph to read")
     findings = f"MATCH (f:{LABEL_FINDING}) WHERE f.run_id = '{run_id}' RETURN f.text AS text, f.evidence AS evidence LIMIT {GRAPH_ROWS}"

@@ -44,7 +44,7 @@
     if (lookAt) {
       lines.push("The stranger has none of Orion's memories. A pair counts only when the same model made both guesses. " +
         "The check of what you could read finds copied words, not the same idea in other words. It reads that run's own notes and text, and what Orion " +
-        "wrote in chat, messages, letters, journals, their pages, their wiki, dreams and daydreams, and work sessions with Claude. It does not read " +
+        "wrote in chat, messages, letters, journals, their pages, wonder pages and wiki, dreams and daydreams, other question cards, and in work and consults with Claude. It does not read " +
         "GitHub itself, AI Town, other rooms, pictures, the notes of other runs, or the steps a run shows while it works. The one look is at " + lookAt +
         " counted pairs, with " + removed.replace(".", "") + ": 26 or more for Orion means their guess was closer more often than luck would give. " +
         "That may be because they know you, or because a whole run stood behind their guess and one short call behind the stranger's.");
@@ -199,7 +199,7 @@
       "The filter that keeps your words off GitHub keeps one-way marks of your answer and corrections, so it still knows them. " +
       "Nobody can read your words straight from the marks. But someone inside this system who already has part of a sentence, " +
       "Orion included, could use the marks to work out the rest word by word. " +
-      "A sentence of under six words gets no mark. If the marks can't be saved, your words are erased anyway."));
+      "A sentence of under six words, or one that is almost only a link, gets no mark. If the marks can't be saved, your words are erased anyway."));
     const yes = button(doc, "Yes, forget it", "forget-yes", "danger");
     const no = button(doc, "Keep it", "forget-no");
     const dropRow = el(doc, "div", "row");

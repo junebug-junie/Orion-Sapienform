@@ -166,6 +166,16 @@ def test_the_note_about_an_unposted_first_review_names_the_cause_and_prints_both
     assert "again" not in core.unposted_first_review_note([bare])
 
 
+@pytest.mark.parametrize("key", ["not_posted", "maybe_posted"])
+def test_the_public_line_about_an_unposted_review_gives_only_the_short_reason(key):
+    """The rest can say that Juniper took something back, or name a view. Orion's own prompt keeps it."""
+    receipt = {key: "mesh_edge_unavailable: the marks of what she took back have no key"}
+    body = core.pr_comment_body(thread_id="abc", questions="1. Why 8?", review_number=2, gap_lines=[core.unposted_review_line(1, receipt)])
+    assert "(mesh_edge_unavailable). It is on the session thread." in body and "took back" not in body and "key" not in body
+    first = {"speaker": "orion", "pr_comment_url": None, "meta": {"review_number": 1, "public_receipt": receipt}}
+    assert "have no key" in core.unposted_first_review_note([first])
+
+
 def test_no_questions_plus_a_closing_sentence_is_posted():
     body = core.pr_no_questions_comment_body(thread_id="abc", judgment="NO QUESTIONS\nThe spec is clear.")
     assert "The spec is clear." in body

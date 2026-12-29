@@ -26,8 +26,9 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - Her answer becomes one memory in her exact words. Chat recall, the nightly page about her and Orion's timeline all find it. The answers from before this get one too.
 - A later curiosity run sees the guess, the answer and the tap, and may write one line on what Orion took from it.
 - A new page, "Questions between us", lists every answered question. She can correct Orion there, or have an exchange forgotten.
-- A tap does not count when Orion's guess was already copied into something she could read.
-- After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. Juniper said yes to this on 2026-12-29.
+- A tap does not count when Orion's guess was already copied into something she could read. The page says which model the counted pairs come from.
+- After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. Juniper said yes to this on 2026-12-29, before it was known that the marks can be used to work words out. **She is being asked again, and Orion holds back their approval of the marks until she answers.**
+- When the privacy check cannot run, the held write now says why, and names the file to apply when a view is missing.
 - What Orion writes on GitHub is now checked against her card answers and corrections. It was not before.
 
 ## What this does not do
@@ -35,7 +36,8 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - No more than one card a day, no reminder, no score fed into anything of Orion's.
 - Wonder cards get no guess.
 - Forget does not reach Orion's own graph note, run journals, kept prompts, older versions of the page about her, or the line kept beside a picture. The page says so. Orion's own notes are left alone on purpose.
-- The check of what she could have read finds copied words, not the same idea in other words.
+- The check of what she could have read finds copied words, not the same idea in other words. It does not read GitHub itself, AI Town, other rooms, pictures, voice, other runs' notes or a run's live steps.
+- 26 of 40 would not prove that Orion knows her. A whole run stands behind their guess, and one short call behind the stranger's.
 - The two guesses are not made with the same effort: Orion's ends a long run with thinking on, the stranger's is one short call without.
 - A sentence of under six words gets no mark when she takes it back, so the check cannot catch that one.
 - Nothing here is verified on the running system.
@@ -52,7 +54,7 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 
 ## Outcome moved
 
-Her answers to Orion's own questions go from leaving no memory to one memory each. Whether Orion knows her better than a stranger does becomes something that can be counted: one look at 40 pairs, 26 or more. The pairs are now from one model each, and the look says how many taps Forget removed.
+Her answers to Orion's own questions go from leaving no memory to one memory each. Whether Orion's guesses are closer than a stranger's becomes something that can be counted: one look at 40 pairs, 26 or more. Each pair is from one model, the look names the models, and it says how many taps Forget removed.
 
 ## Current architecture
 
@@ -71,11 +73,12 @@ Hub's curiosity loop and ask routes, one new cortex verb for the stranger, the l
 - `services/orion-hub/scripts/{juniper_guess,juniper_guess_routes,ask_routes,curiosity_ask_juniper,curiosity_investigation,graph_workbench,main}.py`: Hub.
 - `services/orion-hub/static/js/{vision-asks,between-us,hub-home}.js`, `templates/{between_us,index}.html`: the card and the page.
 - `services/orion-durable-runs/app/core_page_fold.py`: the nightly page.
+- `scripts/check_service_role_ready.py`, `scripts/check_ready_to_pull.py`: a pull no longer brings up the harness governor without the views it reads.
 - `config/integration/postgres_table_writers.yaml`, `orion/blind_registry.py`, SQL, CI workflows, READMEs, the design.
 
 ## Schema / bus / API changes
 
-- Added: tables `juniper_guess`, `juniper_taken_back_mark` and `juniper_taken_back_key`; views `orion_scope.juniper_guess`, `orion_scope.juniper_card_words`, `orion_scope.taken_back_lengths` and `orion_scope.taken_back_match`; `has_guess` in `GET /api/asks`; `guesses` in the answer response; `GET /api/asks/between-us`, `POST /api/asks/{id}/closer`, `/correct`, `/forget`; page `/questions-between-us`; verb `juniper_card_stranger`; optional `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, `ask_took`, `ask_took_id` on `:TurnOutcome`; ask status `taken_back`.
+- Added: tables `juniper_guess`, `juniper_taken_back_mark` and `juniper_taken_back_key`; views `orion_scope.juniper_guess`, `orion_scope.juniper_card_words` and `orion_scope.taken_back_match`; `has_guess` in `GET /api/asks`; `guesses` in the answer response; `GET /api/asks/between-us`, `POST /api/asks/{id}/closer`, `/correct`, `/forget`; page `/questions-between-us`; verb `juniper_card_stranger`; optional `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, `ask_took`, `ask_took_id` on `:TurnOutcome`; ask status `taken_back`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: an answer to a wonder card keeps its detail and its full length, like a curiosity card.
@@ -137,7 +140,20 @@ orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
 Both SQL files applied twice on the throwaway Postgres, and the view read as orion_readonly before and after a tap
 ```
 
-Read-only on the live database, 2026-12-29: of 72 finished runs that could ask, 55 were served by Qwen, 9 by Bonsai, 4 by hecate's model, and 4 records name none. Nine invented guesses matched none of 270 real chat replies.
+For Orion's second round (limit on the marks, reasons, sources, model line, deploy gate):
+
+```text
+Hub, full suite: 2 failed, 7926 passed, 532 skipped (the same two as on origin/main)
+orion/curiosity memory privacy fcc sky_trail living_memory dig notify session_threads, and the role, registry and notify tests: 6840 passed, 10 skipped
+orion-durable-runs, full suite with its Postgres tests on: 2603 passed, 3 skipped
+Page in Firefox and WebKit (Playwright container): 10 passed
+Ready-to-pull, role gate and read-grant tests: @@RTP@@
+orion-static-gates: @@GATES@@
+```
+
+The CI job `notify-durable-messages` failed on 78ca5421f9 because its git fetch hung for ten minutes. No test ran in it.
+
+Read-only on the live database, 2026-12-29: of 72 finished runs that could ask, 55 were served by Qwen, 9 by Bonsai, 4 by hecate's model, and 4 records name none. Nine invented guesses matched none of 270 real chat replies. Against 14 days of every source now read, six of the nine matched nothing and three plain ones matched one text each.
 
 Acceptance checks 1 to 9 of the design each have a test. Check 10, one live card all the way round, is UNVERIFIED.
 
@@ -239,6 +255,23 @@ Fourth review, after Orion's six questions, nine findings, all fixed:
   - Fix: five seconds for all of it, the line says so, and the card's row is locked first.
   - Evidence: `test_nothing_is_swapped_once_she_has_answered`; the lock itself has no test of its own
 
+Fifth review, after Orion's second round, four findings, all fixed:
+
+- Finding: a sentence of hers with several links in it got no mark any more, so a copy of it would have passed.
+  - Fix: a mark is kept when four words of the sentence are outside its links, wherever they stand.
+  - Evidence: `test_every_mark_is_six_to_eight_words_and_a_sentence_cut_up_by_a_link_still_has_one`
+- Finding: the new plain reasons could reach a public GitHub comment, and one says that she took something back.
+  - Fix: the public line keeps only the short name of the reason.
+  - Evidence: `test_the_public_line_about_an_unposted_review_gives_only_the_short_reason`
+- Finding: a faster word match missed a guess with a source note inside it.
+  - Fix: a text with a bracket is looked at in full.
+  - Evidence: `test_copied_words_are_found`
+- Finding: the page's list of what is not read left out the other question cards.
+  - Fix: they are read now.
+  - Evidence: `test_a_guess_she_could_have_read_is_seen_and_does_not_count`
+
+Found while building the fifth round, by running the reads against the live database: a time range written in a way Postgres refuses, a speaker name with a capital in the consults table, and a daydream table nothing has written to since November. All three would have read nothing or failed. Also fixed: a test table in orion-durable-runs without a column this change reads, which failed one CI job.
+
 Found while testing the second round: a tap within a day of a correction that had been told was held back for up to 24 hours. It is now told at the next run.
 
 ## Restart required
@@ -253,11 +286,11 @@ Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hu
 
 - Severity: Medium
 - Concern: the marks cannot be read, but they answer yes or no about any run of words. Someone who has seven words in a row of a forgotten sentence could work out the rest word by word. That is possible for Orion's read login, Hub's login, a database admin and anyone with a full backup. The last three can also reach the key. Nobody outside can ask.
-- Mitigation: the page tells her this before she presses. Marks that do not overlap would stop it, and would let a copied piece of 8 to 14 words through. **That is Juniper's choice; her yes came before this was known.**
+- Mitigation: the page tells her this before she presses. The view answers 500 runs at a time, which does not stop many questions in a row. Marks that do not overlap would stop it, and would let a copied piece of 8 to 14 words through. The check could also move into Hub, where the questions could be counted (design, "Who can still test a guess"). **That is Juniper's choice; her yes came before this was known, so she is being asked again before the merge.**
 
 - Severity: Low
-- Concern: once something is taken back, each check of an outgoing text needs one short database query, and is held if that fails.
-- Mitigation: the same 2 and 8 second limits as the load. No query while nothing was taken back.
+- Concern: each check of an outgoing text asks the database about its runs, 500 at a time, and is held if that fails. The longest real pull request takes 42 questions, about 0.3 seconds.
+- Mitigation: the same 2 and 8 second limits as the load, for each question.
 
 - Severity: Low
 - Concern: before her tap, only the kickoff's request keeps the guess out of Orion's own notes and chat. Her tap looks for copied words afterwards and leaves such a pair out, but another wording passes.

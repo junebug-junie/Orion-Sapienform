@@ -117,7 +117,7 @@ MARK_WORDS = (6, 7, 8)      # every mark is a run of this many words (``runs_to_
 # has 1,700 runs and the longest pull request 21,000, which is 42 questions and 0.3 seconds. Fewer at once costs time (100: 1.2 seconds).
 ASK_AT_ONCE = 500
 LIST_TOO_LONG, MARKS_WITHOUT_KEY = 0, -1    # what the view gives instead of a place
-TOLD_PROSE_WORDS = 3
+PROSE_WORDS_TO_MARK = 4      # a sentence with fewer words outside its links gets no mark: that mark would hold every write naming the link
 # Which file makes a view this check needs, for the reason a held write is given.
 VIEWS_SQL_FILE = "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
 OWN_VIEWS = {"orion_scope.juniper_card_words": "the card-words view", "orion_scope.taken_back_match": "the view of what Juniper took back"}
@@ -290,17 +290,19 @@ def run_digest(words: Sequence[str]) -> str:
 
 def _best_run(sentence: str) -> Optional[str]:
     """For a long sentence that links cut up: its one run of SHINGLE_WORDS words with the most words outside a link, the first of
-    those. None when hardly any word is outside one: a mark of the link alone would hold every write that names the link."""
+    those. None when the sentence has almost no word outside one (``PROSE_WORDS_TO_MARK``)."""
     words: List[str] = []
     prose: List[bool] = []
     for tok in _TOKEN.findall(sentence):
         new = fold_words(normalize(tok))
         words += new
         prose += [not _POINTER_TOKEN.search(tok)] * len(new)
+    if sum(prose) < PROSE_WORDS_TO_MARK:
+        return None
     whole, n = f" {' '.join(fold_words(normalize(sentence)))} ", SHINGLE_WORDS
     runs = [(sum(prose[i:i + n]), -i) for i in range(len(words) - n + 1) if f" {' '.join(words[i:i + n])} " in whole]
     count, at = max(runs, default=(0, 0))
-    return " ".join(words[-at:n - at]) if count >= TOLD_PROSE_WORDS else None
+    return " ".join(words[-at:n - at]) if count else None
 
 
 def runs_to_mark(texts: Iterable[str]) -> List[str]:

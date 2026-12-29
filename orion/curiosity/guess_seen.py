@@ -67,9 +67,12 @@ def guess_was_shown(guess: str, card: str, texts: Iterable[str]) -> bool:
         folded = normalize(text)
         if any(_has(r, f" {folded} ") for r in plain):
             return True
-        if not any(_has(r, f" {folded} ") for r in cued):    # most texts end here: the search for a cue is the slow part
+        # Most texts end here: the search for a cue is the slow part. A source note like [person_fact:12] is left out of a
+        # sentence and stays in the text as a whole, so a text with a bracket is looked at in full.
+        if "[" not in text and not any(_has(r, f" {folded} ") for r in cued):
             continue
-        if _after_a_cue(folded, cued, NEXT_GAP) or any(_after_a_cue(normalize(x), cued, CUE_GAP) for x in sentences(text)):
+        said = [normalize(x) for x in sentences(text)]
+        if _after_a_cue(folded, cued, NEXT_GAP) or any(_after_a_cue(x, cued, CUE_GAP) for x in said):
             return True
     return False
 

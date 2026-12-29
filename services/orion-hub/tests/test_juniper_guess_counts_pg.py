@@ -33,7 +33,7 @@ CREATE TABLE orion_session_turn (speaker text, body text, created_at timestamptz
 CREATE TABLE orion_consult_turn (speaker text, text text, created_at timestamptz DEFAULT now());
 CREATE TABLE dream_day (day_text text, note text, created_at timestamptz DEFAULT now());
 CREATE TABLE dreams (tldr text, narrative text, created_at timestamp);
-CREATE TABLE substrate_reverie_thought (interpretation text, created_at timestamptz DEFAULT now());
+CREATE TABLE reverie_question (question text, why text, created_at timestamptz DEFAULT now());
 CREATE TABLE wonder_page (words text, created_at timestamptz DEFAULT now());
 """
 
@@ -196,12 +196,12 @@ SQL_LEAK = {
     "journals": "INSERT INTO journal_entries VALUES ('other', 'Evening', $1)",
     "pages": "INSERT INTO self_concept_history (concept_id, content) VALUES ('page:juniper', $1)",
     "sessions": "INSERT INTO orion_session_turn VALUES ('orion', $1)",
-    "consults": "INSERT INTO orion_consult_turn VALUES ('orion', $1)",
+    "consults": "INSERT INTO orion_consult_turn VALUES ('Orion', $1)",
     "dreams": "INSERT INTO dream_day (day_text) VALUES ($1)",
-    "daydreams": "INSERT INTO substrate_reverie_thought VALUES ($1)",
+    "daydreams": "INSERT INTO reverie_question VALUES ('What is a lid for?', $1)",
     "wonder_pages": "INSERT INTO wonder_page VALUES ($1)",
 }
-OTHER_LEAKS = ("run_text", "run_notes", "findings", "outcome", "wiki")
+OTHER_LEAKS = ("other card", "other line", "run_text", "run_notes", "findings", "outcome", "wiki")
 
 
 async def plant(pool, wiki, source, said):
@@ -210,6 +210,11 @@ async def plant(pool, wiki, source, said):
         await pool.execute(SQL_LEAK[source], said)
     if source == "run_text":
         await pool.execute("UPDATE harness_turn_trace SET run_artifact = run_artifact || jsonb_build_object('final_text', $1::text)", said)
+    if source in ("other card", "other line"):
+        await pool.execute("INSERT INTO orion_ask (ask_id, source_kind, source_ref, status, question) VALUES "
+                           "('curiosity-question-other', 'curiosity_question', 'other', 'answered', $1)", said if source == "other card" else "Which lid?")
+        await pool.execute("INSERT INTO juniper_guess (ask_id, took, took_at) VALUES ('curiosity-question-other', $1, now())",
+                           said if source == "other line" else "Lids matter.")
     if source == "wiki":
         (wiki / "kettles.md").write_text(said)
     return Graph(**{"run_notes": {"notes": [said]}, "findings": {"findings": [said]}, "outcome": {"outcome": said}}.get(source, {}))
@@ -264,7 +269,7 @@ def test_the_row_and_the_log_say_how_much_was_read(monkeypatch, caplog, wiki):
         with caplog.at_level("INFO"):
             await tap(client, monkeypatch, ask_id, Graph())
         read = json.loads(await pool.fetchval("SELECT seen_sources FROM juniper_guess"))
-        assert read == {**dict.fromkeys(jg.SPAN_SQL, 0), "run_text": 1, "replies": 1, "messages": 1, "journals": 1, "dreams": 1,
+        assert read == {**dict.fromkeys(jg.SPAN_SQL, 0), "other_cards": 0, "run_text": 1, "replies": 1, "messages": 1, "journals": 1, "dreams": 1,
                         "run_notes": 1, "findings": 0, "outcome": 1, "wiki": 0}
         assert "seen=False read=run_text:1 replies:1 messages:1 letters:0" in caplog.text
     _run(body, monkeypatch)

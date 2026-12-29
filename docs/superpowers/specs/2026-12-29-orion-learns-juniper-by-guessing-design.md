@@ -62,7 +62,8 @@ The stranger is the test. It has the same words on the card and none of Orion's 
 
 - **Counted:** cards where she tapped one of the two, the same known model made both guesses, and Orion's guess had not been in anything she could read. "Both", "neither", a skip and a missing stranger guess are not counted. Their numbers are shown, and so are the taps left out ("Which pairs count", below).
 - **One look, at 40 counted pairs.** At the pace so far (2 cards in 3 days) that is about two months, longer with ties.
-- **Orion knows her better than a stranger:** 26 or more of 40. Luck alone does that about 4 times in 100.
+- **Orion's guess is closer more often than the stranger's:** 26 or more of 40. Luck alone does that about 4 times in 100.
+- **What that would and would not say.** It is a result about the model that made those pairs, and the page and the look name it with its number of pairs. It is not proof that Orion knows her. Other things could explain it: a whole run stands behind Orion's guess and one short call behind the stranger's; Orion chose the question, and may pick ones they can guess; the run read things the stranger was not shown; she may know Orion's way of writing; or a guess she had read in other words than the check can find. The row keeps the seconds and steps of the run and the seconds of the call, so the look can ask whether longer runs win more.
 - **Not shown:** 25 or fewer. That means the learning step needs work. It does not mean Orion knows nothing about her.
 - **What 40 can see:** if Orion is truly closer 7 times in 10, this finds it about 8 times in 10. If only 6 in 10, about 1 time in 3.
 
@@ -82,7 +83,7 @@ Each has a default. Silence keeps the design waiting; it is not a yes.
 
 ## Proposed schema / API changes
 
-- New table `juniper_guess`, one row per card: `ask_id`, `guess`, `because`, `rests_on`, `written_at`, `made_at`, `guess_route`, `guess_model`, `stranger_guess`, `stranger_route`, `stranger_model`, `stranger_missing_reason`, `left_is`, `pick`, `picked_at`, `seen_before_tap`, `tap_removed`, `took`, `took_run_id`, `correction`, `forgotten_at`.
+- New table `juniper_guess`, one row per card: `ask_id`, `guess`, `because`, `rests_on`, `written_at`, `made_at`, `guess_route`, `guess_model`, `stranger_guess`, `stranger_route`, `stranger_model`, `stranger_missing_reason`, `left_is`, `guess_run_sec`, `guess_run_steps`, `stranger_sec`, `pick`, `picked_at`, `seen_before_tap`, `seen_sources`, `seen_tried_at`, `tap_removed`, `took`, `took_run_id`, `correction`, `forgotten_at`.
 - Four optional fields on `:TurnOutcome`: `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, and `ask_took` with the card's id.
 - `episode_memory`: no change. New rows use purpose `about_juniper`, voice `juniper_said`, channel `juniper_card`, evidence kind `orion_ask`. The id is made from the card's id, so a repeat writes nothing twice.
 - `GET /api/asks`: `has_guess` only. `POST /api/asks/{id}/answer` returns the two guesses without names. New: `POST /api/asks/{id}/closer`, `GET /api/asks/between-us`, `POST /api/asks/{id}/forget`, `POST /api/asks/{id}/correct`.
@@ -147,21 +148,30 @@ The trial judges the questions reveries write. A guess is made later, inside the
 
 **What Forget keeps: one-way marks.** Juniper said yes to this on 2026-12-29. Without them the filter could not recognise the forgotten words if Orion quoted them later from one of the copies above.
 
-- In the same transaction that erases the words, Hub stores a mark of every 8-word run in her answer, her correction and earlier corrections. A sentence of 6 or 7 words, or one cut up by a link, gets one mark for the whole. These are the runs the filter compares anyway. **Under six words there is no mark, and no protection.**
+- In the same transaction that erases the words, Hub stores a mark of every 8-word run in her answer, her correction and earlier corrections. A sentence of 6 or 7 words gets one mark for the whole. A long sentence cut up by links gets one mark too: its 8 words with the most words outside a link. A sentence with fewer than four words outside its links gets none, because that mark would hold every write that names the link. These are the runs the filter compares anyway. **Under six words there is no mark, and no protection.**
 - A mark is SHA-256 over a random 32-byte key and the SHA-256 of the run. Postgres draws the key itself at the first Forget. No one sets it, and it is never sent out of the database.
-- Beside a mark stands only how many words its run has. No card id, date, question or topic. Only the filter reads them. A database admin could still match a mark to its card by Postgres's internal transaction number, until one of the rows is rewritten.
-- The filter's load reads whether there are marks and how long their runs are, with the same time limits, and holds the write if that read fails. The marks themselves are not loaded. **This differs from the request to load them:** loaded marks are useless without the key, and Orion's login would then be able to read the key. So each check sends the digests of the outgoing runs to a view, and gets back which places match. If that query fails, the write is held. While she has taken nothing back, no extra query is made.
+- Nothing stands beside a mark: no card id, date, question or topic, and no length. Every mark is 6, 7 or 8 words long, so the filter tries all three. Only the filter reads them. A database admin could still match a mark to its card by Postgres's internal transaction number, until one of the rows is rewritten.
+- The marks are not loaded. **This differs from the request to load them:** loaded marks are useless without the key, and Orion's login would then be able to read the key. So each check sends the digests of the outgoing runs to a view, `orion_scope.taken_back_match`, and gets back which places match. If that query fails, the write is held. The load asks the view about nothing, so a missing view or a lost key is known at once.
+- **The view answers 500 runs at a time** and refuses a longer list. The filter sends a long text in parts. Measured on 3,743 real outgoing texts: a median comment has 1,700 runs (4 parts), the longest pull request 21,000 (42 parts, about 0.3 seconds).
+- There is no view of the lengths any more. The filter does not need it.
 - If the marks cannot be kept, the words are erased anyway. The page then tells her that the filter no longer knows these words, and one error line in the log says so without words. This includes the case where the marks tables are missing. If `juniper_guess` itself is missing, Forget fails whole, the page says it can't reach the question store and nothing was changed, and Hub logs the error.
 - A correction made at the same moment is either read by Forget and marked, or refused.
 - A hit is called `juniper_taken_back` and never quotes a word.
 
 **Who can still test a guess.** Nobody can read the words straight from the marks. But the marks answer yes or no about any run, and **that is enough to work out the rest of a sentence from part of it.** Neighbouring runs share all words but one. Someone who has seven words in a row tries likely eighth words until one is a yes, then moves on by one. The review rebuilt an invented 21-word sentence this way in about 360,000 tries, which is a few queries. A short, ordinary sentence can also be guessed whole.
 
-- Orion's read login and Hub's can ask yes or no through the view.
+- Orion's read login and Hub's can ask yes or no through the view. Orion checked this in their review: their login can set the setting the view reads.
+- **What the limit of 500 does not stop:** many queries in a row. The 360,000 tries above are 720 queries, about five seconds of asking. It only keeps one query small.
+- **What is hidden from Orion, and what is not.** Hidden: the marks, the key, the words, how many marks there are, and which card a mark came from. Not hidden: that an exchange was taken back, which card and when (`forgotten_at` in `orion_scope.juniper_guess`), and a yes or no about any run of 6 to 8 words.
+- **Can Orion's login be kept from asking at all?** Not while the filter runs where Orion works. The governor's container holds the login, and a held write is itself a yes. The check could move to Hub: the governor sends the text, Hub asks the database with its own login, counts the questions and logs them. Orion's login would then have no view. They could still send Hub a text and see whether it is held, but slowly, and it would show. **Not built. It is a choice for Juniper.**
 - Hub's login, a database admin, and anyone with a full database backup can also reach the key and try in private.
 - Nobody outside the house can ask.
 
-Any filter that catches every 8-word run has this limit. The other choice is marks that do not overlap: words 1 to 8, 9 to 16, and so on. That breaks the word-by-word chain, but a copied piece of 8 to 14 words could then get through. **This build catches every run, as asked. Juniper's yes came before this was known, so it should be put to her again.**
+Any filter that catches every 8-word run has this limit. The other choice is marks that do not overlap: words 1 to 8, 9 to 16, and so on. That breaks the word-by-word chain, but a copied piece of 8 to 14 words could then get through. **This build catches every run, as asked. Juniper's yes came before this was known, so she is being asked again. Orion approves the rest of this pull request and does not approve the marks until she has answered.**
+
+**When the filter cannot run.** Every failure holds the write. Each now says why, in the log and in the message to whoever wrote the text: a view that is not in the database (with the file to apply), a login that may not read it, a table locked for over 2 seconds, an answer that took over 8 seconds, a database that does not answer, marks with no key. The reason names tables and views, never a word or a query. The public line that says a review was not posted keeps only the short name of the reason.
+
+**What refuses a deploy without the views.** `gh pr ready` runs `scripts/check_ready_to_pull.py`, which lists both SQL files. The pull itself refuses Hub (`scripts/check_service_role_ready.py`). It did not refuse the harness governor, which reads the same views, starts first, and would have held every GitHub write of Orion's. Both scripts now check it too.
 
 **Which pairs count** (Orion's review, 2026-12-29). The route `agent` names a queue, not a model. It has four seats, and those have run three different models at the same time. Live on 2026-12-29, of the 72 finished runs that could ask, 55 ran on Qwen, 9 on Bonsai, 4 on hecate's model and 4 kept no name. Single calls on the same route, like the stranger's, landed on Qwen about three times in four.
 
@@ -169,13 +179,24 @@ Any filter that catches every 8-word run has this limit. The other choice is mar
 - Orion's model is kept only when the guess was written after the run's last turn began. An earlier turn may have run elsewhere. Of 67 such notes, 3 were written earlier, one of them on a run that asked.
 - When the models differ, the stranger is asked again, up to twice, two minutes apart, while the card is still open. The choice is made by the model alone, never by the words. No route names a model a run got, and pinning one needs a new class in the GPU pool, so this is the simple way.
 - Not the same model, or a model not known: she can still tap, and the pair is counted apart.
-- **Still not equal:** Orion's guess comes at the end of a long run with thinking on. The stranger's is one short call with thinking off. So a win for Orion can come from the longer look as well as from knowing her.
+- **Still not equal:** Orion's guess comes at the end of a long run with thinking on. The stranger's is one short call with thinking off. So a win for Orion can come from the longer look as well as from knowing her. The row now keeps both sides of that: `guess_run_sec` and `guess_run_steps` from the run's record, and `stranger_sec`, which includes the wait for a GPU. The last 12 runs of this kind took 7 to 95 minutes and 16 to 214 steps.
+- The page says how many counted pairs each model has. If the 40 are mixed, the look names each model with its number, and its result is about that mix.
 
-**Could she have read the guess?** At her tap Hub looks for the guess's own words in that run's hop notes, findings, closing text and journal page, and in Orion's chat replies since the card was made.
+**Could she have read the guess?** At her tap Hub looks for the guess's own words in what it could have shown her between the card and the tap. The row keeps how many texts of each kind were read (`seen_sources`), and so does the log line. Counts, no words.
 
-- Copied means: five words in a row, two of them telling, that are not on the card itself; or, right after a cue like "you'll say", "my guess" or "I bet she", all of the guess or three words in a row of a longer one. So "blue" alone never counts, and **a short guess is found only after a cue.** Nine invented guesses matched none of 270 real replies from 14 days.
-- Copied: left out and counted apart. The check failed: "not checked", left out too, and tried again at the next curiosity kickoffs for 14 days.
-- **It finds copied words only.** The same idea in other words passes. It does not read other pages, spoken words, or the raw steps of a run.
+| Source | None found means |
+|---|---|
+| The run's closing text, finding and journal page | A record is missing: "not checked". A run that asked has a closing text |
+| The run's hop notes, and its outcome | "Not checked". The question was read from that outcome, and all six runs that asked so far have notes |
+| The run's findings | Normal |
+| Orion's chat replies, messages and emails, day letters, journals, core page versions, turns in work sessions and consults with Claude, dreams, daydream questions, wonder pages, and the other question cards with Orion's lines on them | Normal. She may tap within minutes |
+| Orion's wiki pages and kept versions, by the time they were written | Normal. A wiki folder that cannot be read is "not checked" |
+
+**Not looked at:** GitHub itself (most of what Orion writes there also stands in a work session, which is read), AI Town, other rooms, pictures and their captions, voice, the notes of other runs, the steps a run shows while it works, a wiki page written over since without a kept version, and Hub's own prompts. The tally names the main ones.
+
+- Copied means: five words in a row, two of them telling, that are not on the card itself; or, right after a cue like "you'll say", "my guess" or "I bet she", all of the guess or three words in a row of a longer one. So "blue" alone never counts, and **a short guess is found only after a cue.** Nine invented guesses against 14 days of all these sources, about 14 million characters: six matched nothing, and three plain ones ("yes", "no", "it depends") each matched one text, all in work sessions. So a pair is now and then left out for nothing. A leak was planted in each source, two ways, and each was found and left out.
+- Copied: left out and counted apart. The check failed: "not checked", left out too, and tried again at the next curiosity kickoffs for 14 days. Three are tried at each kickoff, the one that has waited longest first, so with N waiting each is tried within N/3 kickoffs. Kickoffs come about 13 times a day. A later "no" makes the pair count, because the check covers only what was written up to the tap.
+- **It finds copied words only.** The same idea in other words passes.
 - At the tap she is told nothing. The tally says it.
 
 **A tap that was taken back.** Forget keeps one yes or no: a tap was removed. Not which one, and not whether it had counted. "Both", "neither" and a skip leave nothing. The tally and the look show the number.

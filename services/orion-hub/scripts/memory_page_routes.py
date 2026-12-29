@@ -34,7 +34,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from orion.dig import wiki as scratch_wiki
-from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans
+from orion.memory.pages.fold import (
+    PRODUCED_BY, WIKI_CORE_PAGE_SLUGS, _norm, extract_wiki_links, quoted_spans, render_text,
+)
 from orion.memory.pages.guard import PIN_MIN_WORDS, Veto, page_sentences, veto_check
 from orion.memory.pages.page_view import MAX_VERSIONS, PAGE_SLUGS, REVIEWABLE, page_view
 
@@ -202,7 +204,12 @@ async def get_page(slug: str, request: Request) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("memory_pages_read_failed page=%s error=%s", cid, exc)
         raise HTTPException(status_code=503, detail="memory_pages_unavailable") from exc
-    scratch_slugs = _read_scratch_slugs(notes)
+    needs_scratch = any(
+        link not in WIKI_CORE_PAGE_SLUGS
+        for r in rows
+        for link in extract_wiki_links(render_text(str(r.get("content") or "")))
+    )
+    scratch_slugs = _read_scratch_slugs(notes) if needs_scratch else None
     view = page_view(key, rows, guard_rows=guards, reviews=reviews, anchor_rows=anchor_rows,
                      # A reviewable page anchors only on fold versions, even when it has none yet (every
                      # button then refuses, as the POST does); page:anchor lists all of its versions.

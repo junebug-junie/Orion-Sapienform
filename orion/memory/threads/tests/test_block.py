@@ -166,8 +166,8 @@ def test_a_message_that_nobody_ever_read_is_a_loss_and_not_a_quiet_day():
 def test_a_question_or_a_doubt_that_says_a_cut_cause_is_shown_without_its_words():
     hot, late = move("opens", "bread", at(0), "a", "The oven ran hot.", seq=1), move("adds", "bread", at(0.1), "b", "The bread was late.", seq=2)
     asks = move("asks", "bread", at(0.2), "c", "Was the bread late because the oven ran hot?", owed_by="orion", seq=3)
-    doubt = move("doubts", "bread", at(0.3), "d", "I doubt the bread was late because the oven ran hot.", responds_to=hot.move_id, seq=4)
+    doubt = move("doubts", "bread", at(0.3), "d", "I doubt the bread was late because the oven ran hot.", responds_to=hot.move_id, seq=5)
     before = _block([hot, late, asks, doubt]).text
     assert before.count("because the oven") == 2
-    after = _block([hot, late, asks, doubt, fix("cut_cause", "bread", at(0.4), "d", responds_to=hot.move_id, other_move=late.move_id, seq=5)]).text
+    after = _block([hot, late, asks, fix("cut_cause", "bread", at(0.25), "c", responds_to=hot.move_id, other_move=late.move_id, seq=4), doubt]).text
     assert "because the oven" not in after and "You owe Juniper an answer" in after and after.count("in words that say a cause you cut") == 2

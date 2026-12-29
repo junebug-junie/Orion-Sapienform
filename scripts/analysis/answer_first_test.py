@@ -551,10 +551,16 @@ def report(d: Path) -> None:
     own = {r["t"]: (usage.get(r["call"], {}).get("w") or 0) / 1000 for r in good}
     q = lambda v: f"{stored.quantile(v, .5):6.1f}{stored.quantile(v, .9):7.1f}  n={len(v)}"  # noqa: E731
     check = [(r["appraisal_ms"] or 0) / 1000 for r in good]
+    # The memory search the stance reads runs between the context build and the stance call. Each turn has its own record.
+    # The second one (belief) runs after the stance, so a first reply would not wait for it.
+    took = {r["t"]: r["l"] / 1000 for r in stored.read(
+        "select corr_id t, max(latency_ms) l from recall_telemetry where verb = 'stance_react' and profile = 'chat.continuity.v1' and corr_id in ("
+        + ",".join(f"'{t}'" for t in ctx) + ") group by 1")}
+    search = [took[r["t"]] for r in good]
     builds, rest = [b for b, _ in parts["builds"]], [max(0.0, b - g) for b, g in parts["builds"]]
     print("\npart                          median   p90")
     for name, v in (("pre-turn check", check), ("context build", builds), ("  of it the graph read", [g for _, g in parts["builds"]]),
-                    ("  the rest", rest), ("wait for the card, 14 days", waits), ("  since 2026-12-26", late),
+                    ("  the rest", rest), ("memory search", search), ("wait for the card, 14 days", waits), ("  since 2026-12-26", late),
                     ("model: first sentence", [r["marks"]["first_sentence"] - own[r["t"]] for r in good]),
                     ("model: whole reply", [r["seconds"] - own[r["t"]] for r in good])):
         print(f"{name:28}{q(v)}")
@@ -563,9 +569,9 @@ def report(d: Path) -> None:
             ("graph read ahead, waits since 12-26", rest, False, late), ("and the check beside the build", rest, True, late)):
         for mark in ("first_sentence", "whole reply"):
             v = []
-            for r, c in zip(good, check):
+            for r, c, s in zip(good, check, search):
                 model = (r["seconds"] if mark == "whole reply" else r["marks"][mark]) - own[r["t"]]
-                v += [(max(c, b) if together else c + b) + w + model for b in build for w in queue]
+                v += [(max(c, b + s) if together else c + b + s) + w + model for b in build for w in queue]
             print(f"TOTAL {label}, {mark}: median {stored.quantile(v, .5):.1f}  p90 {stored.quantile(v, .9):.1f}")
     ratio = sum(r["usage"]["prompt"] for r in good) / sum(len(render(ctx[r["t"]])) for r in good)
     live = {r["t"]: r["p"] for r in stored.read("select correlation_id t, max(prompt_tokens) p from llm_call_usage where verb = 'stance_react' and "

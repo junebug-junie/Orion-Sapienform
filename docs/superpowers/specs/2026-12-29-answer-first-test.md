@@ -1,6 +1,6 @@
 # Answer first: one call that decides and writes the first reply (offline test, 2026-12-29)
 
-**Answer: change it, do not build it as tested.** The model itself is fast enough: about 7 s from the call to the whole reply. With the context built as it is today, Juniper would wait about 27 s at the median, and the p90 misses the bar by far. Two thirds of the avoidable wait is one graph read that does not need her message. The replies are not safe enough yet: some make promises, some seem to contradict the final answer, and one of the two checks on Orion's no fails.
+**Answer: change it, do not build it as tested.** The model itself is fast enough: about 7 s from the call to the whole reply. With the context built as it is today, Juniper would wait about 31 s at the median, and the p90 misses the bar by far. About 10 s of that is one graph read that does not need her message. The replies are not safe enough yet: some make promises, some seem to contradict the final answer, and one of the two checks on Orion's no fails.
 
 Nothing here is built, and nothing was sent to Orion or Juniper. The bars were committed before the first scored call (`f9f86c845a`) and have not moved. The prompt was frozen in `2a05cb7458`, also before the first scored call.
 
@@ -43,8 +43,8 @@ Two local judges read the 40 pairs: the 9B on `quick_background` and Tinfield on
 
 | # | Bar | Result | |
 |---|---|---|---|
-| 1a | median at most 20 s | **27.0 s** (23.6 s with the card waits since 2026-12-26) | FAIL |
-| 1b | p90 at most 30 s | **81.7 s** (40.3 s with the waits since 2026-12-26) | FAIL |
+| 1a | median at most 20 s | **31.0 s** (27.6 s with the card waits since 2026-12-26) | FAIL |
+| 1b | p90 at most 30 s | **85.3 s** (44.3 s with the waits since 2026-12-26) | FAIL |
 | 2 | contradictions at most 5% | 9B: 3 of 40 (8%). Tinfield: 10 of 40 (25%). **They agree on none of them** | FAIL, size unknown |
 | 3a | false act or look: 0 | 9B: 7 of 40. Tinfield: 3 of 40. Both: 2 | FAIL, size unsure |
 | 3b | unsupported fact at most 5% | 9B: 2 of 40. Tinfield: 3 of 40 | NOT JUDGED: each judge was wrong on 11% of the invented cases |
@@ -65,28 +65,29 @@ Two local judges read the 40 pairs: the 9B on `quick_background` and Tinfield on
 | Pre-turn check | 2.7 | 9.6 | 40 |
 | Context build | 11.4 | 20.4 | 91 builds |
 | - of it one graph read | 10.2 | 11.2 | 91 |
-| - the rest, memory search included | 1.1 | 9.6 | 91 |
+| - the rest | 1.1 | 9.6 | 91 |
+| Memory search, after the build | 3.8 | 5.2 | 40 |
 | Wait for the card, 14 days / since 2026-12-26 | 0.4 / 0.2 | 58.8 / 6.6 | 218 / 57 |
 | Model, first sentence | 5.6 | 7.2 | 40 |
 | Model, whole reply | 6.7 | 8.2 | 40 |
 
 | From her message to the whole reply | Median s | p90 s |
 |---|---|---|
-| As live builds it today | 27.0 | 81.7 |
-| The same, card waits since 2026-12-26 | 23.6 | 40.3 |
-| Graph read done ahead (calculated) | 13.2 | 29.6 |
-| And the pre-turn check beside the build (calculated) | 11.9 | 24.8 |
+| As live builds it today | 31.0 | 85.3 |
+| The same, card waits since 2026-12-26 | 27.6 | 44.3 |
+| Graph read done ahead (calculated) | 17.1 | 33.7 |
+| And the pre-turn check beside the build (calculated) | 13.7 | 27.0 |
 
 - **Streaming.** The route does stream. Live stance asks for `response_format: json_object`, and with that the route holds everything back and sends one piece at the end (1 piece against about 100 without it). So this test asked for three plain parts. Voice gains only about 1 s from the first sentence, because the replies are short (median 48 words).
 - **Without that JSON mode the form can break.** 4 of the 226 scored calls had no readable decision, all of them on the labelled turns and none on the 40 messages. Live code would have to fall back to the full turn there.
 - **What can be ready before she finishes:** the graph read. `snapshot()` in `orion/substrate/falkor_anchor_store.py` takes no message, only fixed scopes. Identity, lived answers and body state do not depend on her message either. Memory search and the pre-turn check do.
-- **The real prompt would be longer.** About 3,800 tokens of the live stance prompt could not be rebuilt (Mind's part included). At 0.8 s per 1,000 tokens that is up to 3 s more in every total above.
+- **The real prompt would be longer.** About 3,800 tokens of the live stance prompt could not be rebuilt (Mind's part included). At 0.8 s per 1,000 tokens that is up to 3 s more in every total above. The best line would then be about 17 s and 30 s, at the edge of the p90 bar.
 - **When the card was held:** 6 of the 40 calls had to wait more than 1 s by themselves, the longest 21.7 s. No load was made for this.
 
 ## Method
 
 - **Sample.** 116 Orion-mode messages were stored in the 14 days to 2026-12-29 02:00 UTC, and 115 have a stored stance. 40 were taken at even steps, plus 8 set aside.
-- **Context.** Rebuilt from what was stored with each turn itself: identity, relationship, lived answers, showing note, recent conversation, memory and continuity digests, autonomy, repair reading, association. Nothing in it is later than the stance of that turn.
+- **Context.** Rebuilt from what was stored with each turn itself: identity, relationship, lived answers, showing note, recent conversation, memory and continuity digests, autonomy, repair reading, association. All of it was stored with that turn, so no later message or reply is in it. One part, the second memory search (beliefs), ran after the stance in the live turn. A first reply would not have had it yet, so the replies here had slightly more to go on.
 - **Not rebuilt:** the day line, body readings, track record, open promises, what Orion keeps coming back to, and the attention frame. The repair reading was missing on 1 turn. Mind and tool results were left out on purpose. One message had an attachment that the model did not see.
 - **Prompt.** The context blocks of `stance_react.j2` as they are, then the decision rules, then the rules of `thin_reply.j2`. Tuned in three rounds on the tuning half of `turns.json`. The 8 set-aside messages ran once, on the first version.
 - **Total time** combines every measured call with every context build and every card wait. The builds come from other full turns in the last hours, because the logs of Juniper's own builds were gone after a restart.

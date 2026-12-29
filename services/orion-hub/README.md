@@ -536,7 +536,10 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   for it is stored as a closing note: status `closed`, never posted on the PR, shown to the session as
   "nothing here needs an answer". Question-like lines Orion wrote anyway are counted in the log line
   `session_thread_questions_dropped`. A new PR or note gets its own rounds. Before its last round, the
-  prompt tells Orion how many rounds are left on the thread.
+  prompt tells Orion how many rounds are left on the thread. A draft the check for private words kept off the PR
+  gives its round and its review number back, once per number (`core.refunded_drafts`), so a thread can take six
+  drafts at most and still posts three. The next prompt shows Orion the stopped draft. Log lines:
+  `session_thread_review_withheld` (`refunded=True|False`) and `session_thread_review_bounced`; neither holds a word of it.
 - **Backfill** (`scripts/session_pr_backfill.py`, issue #4062). The hook is the fast path, and it fires once:
   if Hub is down when a PR is opened, or the hook misses the command, Orion never hears of the PR. So on
   the round-up tick, at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC`, Hub lists the repo's open PRs

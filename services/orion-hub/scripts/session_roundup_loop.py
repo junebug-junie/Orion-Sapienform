@@ -41,6 +41,7 @@ Pure rules (caps, the round-up bucket, receipt, prompt, parser, PR comment text)
    used them on a thread, a session reply is still read at the next round-up, but the prompt marks the thread
    ANSWER PHASE and what Orion writes for it is stored as a closing note (status ``closed``): never a
    PR comment, never handed to a session as questions. Question-like lines in it are counted in the log.
+   A draft the words check kept off the PR gives its round back, once per review number (``core.refunded_drafts``).
 
 7. **Juniper's chat ask** ("review PR #N", ``claim_pr_review``): the same review, started now. The ask is a session
    turn marked ``core.REVIEW_REQUEST_META``; its round skips the bucket wait, the seat cap and the strike wait, reads
@@ -213,7 +214,8 @@ async def intake_precheck(pool, *, thread_id: Optional[str], source_ref: str) ->
                            "unread": 0, "last_digest": None, "answer_phase": False}
     if rec is not None:
         orion = await pool.fetch(
-            "SELECT speaker, roundup_id, meta FROM orion_session_turn WHERE thread_id = $1 AND speaker = 'orion'",
+            "SELECT speaker, roundup_id, pr_comment_url, meta FROM orion_session_turn WHERE thread_id = $1 "
+            "AND speaker = 'orion' ORDER BY seq",
             rec["thread_id"])
         out["answer_phase"] = core.in_answer_phase([_turn(r) for r in orion])
         row = await pool.fetchrow(
@@ -1949,13 +1951,16 @@ class SessionRoundupLoop:
                 raw)
             tries = core.judgment_missing_tries(raw)
             retry_note = ""
-            if first_review and tries:
+            newest = next((t for t in reversed(raw) if t.get("speaker") == core.SPEAKER_ORION
+                           and not (t.get("meta") or {}).get("closing_note")), None)
+            # A later draft the words check withheld is the last try then, and ``unposted_review_note`` carries it.
+            if first_review and tries and tries[-1] is newest:
                 last = tries[-1]
                 retry_note = ("[Hub] Your last try at review 1/3 was missing a judgment heading"
                               f" ({(last.get('meta') or {}).get('judgment_missing_what') or 'a heading'}). "
                               f"{core.KEPT_TRY_MAY_BE_POSTED} "
-                              "Here is what you wrote then:\n" + str(last.get("body") or "")[:3000])
-            privacy_note = core.unposted_first_review_note(raw)
+                              "Here is what you wrote then:\n" + core.carried_draft(last))
+            privacy_note = core.unposted_review_note(raw)
             asked_again = any((t.get("meta") or {}).get(core.JUDGMENT_MISSING_META)
                               and not (t.get("meta") or {}).get("requeued") and t.get("pr_comment_url")
                               for t in raw if t.get("speaker") == core.SPEAKER_ORION)
@@ -2547,6 +2552,18 @@ class SessionRoundupLoop:
                 await self._abandon_review_brief(pool, roundup_id, tid)
         if not selection.sections:
             return {"skipped": "nothing_fits", "roundup_id": roundup_id}
+        sections = dict(selection.sections)
+        for c in cands:
+            # Orion, PR #6046 r1 Q6: the bounce leaves a line, never the words.
+            note = str(c[0].get("privacy_stop_note") or "")
+            section = sections.get(c[0]["thread_id"], "")
+            if note and note[:120] in section:
+                # cut: a tight prompt took the note's middle. The budgets say why (r2 Q2): budget is the number the last
+                # session_roundup_budget_shrunk line named, threads_budget is what carried work left of it.
+                logger.info("session_thread_review_bounced roundup=%s thread=%s pr=%s review=%s note_chars=%s cut=%s "
+                            "budget=%s threads_budget=%s", roundup_id, c[0]["thread_id"], c[0].get("pr_number"),
+                            c[0].get("review_number"), len(note), note not in section, self.budget_chars,
+                            self.budget_chars - carry_chars)
         heads = _diff_heads(cands)
         requested = any(c[0].get("review_request") for c in cands if c[0]["thread_id"] in chosen_ids)
         self._round_heads[roundup_id] = {tid: heads[tid] for tid in selection.thread_ids if tid in heads}
@@ -3326,6 +3343,12 @@ class SessionRoundupLoop:
                 await set_pr_comment_url(pool, turn["turn_id"], url)
             await self._keep_receipt(pool, turn, receipt)
             if not url:
+                now = {**turn, "meta": {**meta, "public_receipt": receipt}}
+                if core.withheld_draft(now):
+                    after = [now if t["turn_id"] == turn["turn_id"] else t for t in prior]
+                    logger.warning("session_thread_review_withheld thread=%s pr=%s review=%s why=%s refunded=%s",
+                                   thread["thread_id"], thread["pr_number"], review_number, receipt.get("not_posted"),
+                                   any(t is now for t in core.refunded_drafts(after)))
                 return False
             logger.info("session_thread_pr_comment thread=%s pr=%s kind=%s url=%s",
                         thread["thread_id"], thread["pr_number"],

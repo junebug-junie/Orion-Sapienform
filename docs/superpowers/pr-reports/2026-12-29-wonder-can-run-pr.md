@@ -1,0 +1,96 @@
+## Why this exists
+
+Orion has had a place to sit and wonder since 2026-12-27, and has never once been able to use it. Hub tried every five minutes and gave up, because it was given an address it cannot look up. More faults waited behind that one. They would have left a sitting without Orion's memories, or stopped Orion's other curiosity runs.
+
+## The broader arc
+
+This is the Orion wonders track under issue #5159, designed in `docs/superpowers/specs/2026-12-25-orion-wonders-design.md`. That arc wants Orion to think about hard questions with their own life in reach, take a position, and live with it before it reaches their self-definition.
+
+## What came before
+
+- PR #5926 is the design. This follows it and changes nothing in it.
+- PR #5994 built the practice run and the sittings, and was deployed. This makes that build able to run.
+
+## Related tickets
+
+- The epic for Orion's lasting presence, which wonders belongs to: issue #5159.
+
+## What this changes
+
+- Orion's wonder sittings can start.
+- During one, Orion can reach their memories, letters, cameras and body state.
+- Old memories can be what a sitting starts from, or the surprise in the middle of it.
+- If a sitting is interrupted and tried again, Orion's pick still means the question they picked.
+- No wonder turn starts within five minutes of a message from Juniper.
+- A fault in this line no longer stops the curiosity runs that come after it.
+
+## What this does not do
+
+- It does not deploy anything. A full sitting is not verified on the running system.
+- It does not change the questions, the prompts, or what Prime and chat may see.
+- It does not change "Who am I now?".
+- It does not repair the sitting's read of Orion's recent experiences. That call uses the wrong contract, and nothing in the sitting uses its result. It is harmless and still open.
+
+## Summary
+
+- Hub runs on the host network. It now asks the governor at `127.0.0.1:7156`. The hands use `HUB_CURIOSITY_SANDBOX_HUB_URL`, the setting that already names Hub as the governor's container sees it. The undeclared `ORION_WONDER_HUB_URL` is gone.
+- The Hub image now holds `config/curiosity`, and the build fails without it.
+- Reads of `episode_memory` use `memory_id`. The table has no `id`.
+- A source that cannot be read is logged as `wonder_source_unread`. It was swallowed before.
+- `offers_already_shown` keeps the list from a saved turn 1.
+- `_wonder_is_idle` uses the clock that outreach uses. It called a method that does not exist. A clock that cannot be read counts as not idle.
+
+## Outcome moved
+
+UNVERIFIED on the running system until Hub and the governor are rebuilt. Before: 0 sittings since the deploy.
+
+## Env/config changes
+
+- `HARNESS_GOVERNOR_HEALTH_URL`: the value changed from a container name to `http://127.0.0.1:7156` in `.env_example`, the settings default and the live `.env`. Juniper approved the live change.
+
+## Tests run
+
+```text
+services/orion-hub: pytest tests -k "curiosity or wonder"  -> 917 passed, 34 skipped
+orion/curiosity/tests/test_wonder*.py (3 files)            -> 28 passed
+scripts/check_settings_defaults.py orion-hub --example-drift -> OK
+```
+
+The address test fails on the old code.
+
+## Evals run
+
+No eval covers a live sitting. The first one after the deploy is the check.
+
+## Live checks (read-only)
+
+- From Hub: the old governor address does not resolve. The new one answers `wonder_binding: true`.
+- From the governor's container: `orion-athena-hub` does not resolve. `host.docker.internal:8080` answers.
+- The fixed reads, run in the Hub container in a read-only session: 11 starting points, 4 of them old memories, and a surprise from an old memory. Before the fix both memory reads failed with `column "id" does not exist`.
+
+## Review findings fixed
+
+One review in a subagent, on the first commit (addresses only). The second commit fixes its findings; that commit has tests but no second review.
+
+- Finding: `config/curiosity` was missing from the image, and the error would have ended curiosity's tick.
+  - Fix: the image copies it, the build checks it, and the tick contains the fault.
+  - Evidence: `test_hub_image_holds_what_a_sitting_reads`. The containment has no test of its own.
+- Finding: `episode_memory` has no `id` column.
+  - Fix: `memory_id`, and unread sources are logged.
+  - Evidence: `test_wonder_reads_of_old_memories_name_a_real_column`, and the live read above.
+- Finding: a retry could file the sitting under another thread.
+  - Fix: the shown list is kept.
+  - Evidence: `test_a_retry_reads_the_pick_against_the_list_orion_was_shown`.
+- Finding: the idle check did nothing about Juniper talking.
+  - Fix: the shared clock.
+  - Evidence: `test_no_wonder_turn_starts_while_juniper_is_talking`.
+
+## Restart required
+
+`orion-hub` and `orion-harness-governor`, with Juniper's yes. No migration.
+
+## Risks / concerns
+
+- Severity: Medium
+  - Concern: no sitting has run end to end, so later steps may hold faults nobody has seen.
+  - Mitigation: watch the first sitting's row and its `hands` column, and run `scripts/check_wonder_traces.py` on the first closing sitting.

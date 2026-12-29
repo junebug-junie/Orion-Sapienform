@@ -14,7 +14,7 @@ import logging
 from contextlib import asynccontextmanager
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Query
@@ -32,6 +32,7 @@ from app.turn_self_bets import TurnSelfBets
 from app.answer_checks import AnswerChecks
 from app.mind_expectations import TABLES as MIND_EXPECTATION_TABLES, TICK_SEC as MIND_EXPECTATION_TICK_SEC, MindExpectations, parse_state
 from app.finding_bets import FindingBets
+from app import house_map
 from app.reachable import Reachable
 from app.scouts.schedule import Scouts
 from app.street_rhythm import StreetRhythmLive
@@ -55,7 +56,9 @@ from app.store import PostgresStore
 from orion.energy.tariff import load_tariff
 from orion.rest_mode.state import RESTABLE_HOSTS
 from orion.schemas.expecting import MindExpectationV1
-from orion.schemas.prediction import ActionBetPlaceV1, ActionBetQuoteRequestV1, ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1
+from orion.schemas.prediction import (ActionBetForgetV1, ActionBetForgottenV1, ActionBetPlaceV1, ActionBetQuoteRequestV1,
+                                      ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1, HouseMapAskedV1, HouseMapCheckV1,
+                                      HouseMapEndV1)
 
 _settings = get_settings()
 logging.basicConfig(level=getattr(logging, _settings.log_level.upper(), logging.INFO))
@@ -1286,6 +1289,32 @@ async def post_action_bet_settle(bet_id: str, body: ActionBetSettleV1) -> dict[s
     if row is None:
         raise HTTPException(404, "unknown bet")
     return _bet_out(row)
+
+
+@app.post("/action-bets/forget")
+async def post_action_bets_forget(body: ActionBetForgetV1) -> dict[str, Any]:
+    """Orion forgot a place of the car's house map: count (dry_run) or delete the car's bets on it. No undo."""
+    out = await _bets_call(_bets().forget_car_place, body.domain, body.place_id, dry_run=body.dry_run)
+    return ActionBetForgottenV1.model_validate(out).model_dump(mode="json")
+
+
+@app.post("/house-map/results")
+async def post_house_map_result(body: Annotated[HouseMapCheckV1 | HouseMapEndV1 | HouseMapAskedV1, Field(discriminator="what")]
+                                ) -> dict[str, Any]:
+    """A check or the end of the car's house map, or that Juniper was asked about the end. Stored once; the same again
+    answers with the first row and stored=false."""
+    if _store is None:
+        raise HTTPException(503, "starting")
+    try:
+        got = await asyncio.to_thread(house_map.record, _store, body, datetime.now(timezone.utc))
+    except house_map.NotEnoughDriving as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, "no such end") from exc
+    except psycopg.Error as exc:
+        logger.warning("house_map_store_error %s", type(exc).__name__)
+        raise HTTPException(503, "house map store unavailable") from exc
+    return got.model_dump(mode="json")
 
 
 @app.get("/action-bets/live")

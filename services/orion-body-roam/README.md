@@ -15,8 +15,10 @@ Juniper from the Hub.
 2. Fetch `GET /frame.jpg` and `GET /nav` from the Pi (orion-body-retina, `BODY_ROAM_PI_URL`). `/nav` holds the free
    floor in 9 sectors.
 3. Store the frame in the percept store. Ask the vision hosts for a caption, the things in view, and an embedding.
-4. Find the place: the nearest stored embedding by cosine distance. Under `BODY_ROAM_PLACE_DISTANCE_THRESHOLD` it is
-   a place seen before. Else it is a new place.
+4. Compare the embedding with the places Orion refused. A match keeps nothing: see "Forgetting and refusing".
+   Else find the place. While the house map may write, the car holds a chance for every place, moved by what the motors
+   were told and by how alike the views are. With no map it is the nearest stored embedding by cosine distance. Under
+   `BODY_ROAM_PLACE_DISTANCE_THRESHOLD` a view is a place seen before.
 5. Build at most five options: left, ahead, right, turn around (only when all three are blocked), hold. Each carries
    its free floor, the things seen there, and whether it holds what the roam's intent names.
 6. Ask Kev (`POST /v1/systemone`, one choice question) which option. Kev also sees the intent, the last choices, the
@@ -49,6 +51,55 @@ No single answer is waited for longer than `BODY_ROAM_STEER_FRAME_MAX_AGE_S`, an
 
 The Pi's own reflex keeps driving in every one of these. A steer that is not renewed runs out by itself.
 
+## The house map
+
+Design: `docs/superpowers/specs/2026-12-29-body-house-map-design.md`. Code: `orion/embodiment/roam/house_map.py` (the
+counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
+
+- Each look keeps its embedding, the belief, whether the car was sure (0.6 or more) and a guess for each way, on its
+  decision row. The guess is made before Kev is asked. Kev reads plain history only: "driven this way from here 3 times,
+  trouble 1".
+- A route is learned when a stored segment covers the whole step. After each roam and at each start, all routes are
+  worked out again from the stored rows and replace `body_place_route`.
+- One bet a look goes to orion-prediction, on the way Kev chose. It is void when the car went another way.
+- The frame is stored for an hour, and for two days once the refusals were checked (`BODY_ROAM_PERCEPT_KEEP_TOKEN`).
+- **It stops by itself** after `BODY_ROAM_MAP_MINUTES` of driving, or 60 days after its first look. The end can come in the
+  middle of a roam. An unread database means no writing. `/health` shows the minutes under `map` (`minutes_with_a_place`: what the gate can
+  score of them, at most), and `held_up` when three
+  decision rows in a row did not reach the database: then nothing is written until one does.
+- **The end is told the same day, without a roam** (`app/map_end.py`). Every ten minutes, while no roam runs, the planner
+  asks how much the map wrote. At the end orion-prediction stores one row, which the temporal self tells Orion as an
+  `experiment_result`, and Juniper gets one Hub card with a recommendation (orion-notify). `/health` shows it under
+  `map_end`. What failed is tried again ten minutes later.
+
+## Forgetting and refusing
+
+Orion's own act (`skills.body.place.v1`), on `orion:body_place:request`. The first call says what would go and gives a
+code that lives 30 minutes. A new roam cancels it. The second call does it. There is no undo. Not while a roam runs, nor
+for 30 s after it, nor while rows of a roam are still on their way (up to 10 minutes when sql-writer is down). `not_finished` means that a part failed, or that a look of the place was stored just after it went: the same code finishes it.
+
+Until the refusals were read from the database, no look is remembered or described. The car still drives. The same holds
+when the database breaks off during a forget: memory stays closed until it was read again.
+
+A refusal goes by likeness. The first call says its reach: looks and other places it covers, how unlike they are, and that
+the cut-off (0.25) is not measured yet. Looks from before the map, or after its end, have no embedding and are counted by the
+middle of their place. That is a stand-in, so a refusal that would catch one such look gets no code, nor does any
+refusal while a look anywhere cannot be compared (a change of the embedding model does that to every older look):
+`looks_without_numbers`, with the reach and the places that hold those looks. Looks without numbers that lie outside by the
+middle of their place are only counted. The same holds for a place with no stored look. No setting opens it.
+The place can be forgotten. `PLACE_DISTANCE_THRESHOLD_MEASURED` only changes what is said about the cut-off. A forgotten place that the car sees
+again becomes a new place only when no other known place is within the cut-off. Else it joins that one.
+
+`picture_key` means that the picture store does not take the planner's key, so a kept picture cannot be deleted, and nothing
+was. When an earlier step or try already removed something it is `not_finished_picture_key`. The counts go on over all tries
+and codes of one place, until it is done or the planner restarts. `scripts/check_body_roam_ready.py` checks that both services hold the same key.
+
+- A forgotten or refused place leaves one row in `body_place_forgotten`: when, and how much. Never what it was.
+- Taking a refusal back leaves no row. The refusal is deleted, and only the service log says that an `unrefuse` was done.
+- No log line of this service or of orion-prediction names a car place. A look that sql-writer could not store is
+  dead-lettered without what it saw or where. The Hub drops its live looks when a place was forgotten.
+- What stays is listed in part 8 of the design: the motor and sensor traces, Orion's timeline line, database backups.
+
 ## What it keeps
 
 - `body_place`: one row per place (mean embedding, visits, first and last seen, one caption, one sample frame).
@@ -64,13 +115,14 @@ The Pi's own reflex keeps driving in every one of these. A steer that is not ren
 
 It logs in as its own role `orion_body_roam` (`BODY_ROAM_PG_DSN`). With no database it still steers, and `/health`
 says why under `place_store`. A database that was down at the start is tried again after 5 s, then twice as long
-each time, up to every 5 minutes. When it answers, the stored places are read and the ones made meanwhile are saved.
+each time, up to every 5 minutes. Until it answers, no place is remembered: the refusals are in there too.
 
 ## Before the first start
 
 `python3 scripts/check_body_roam_ready.py` says what is still missing, one line each. Exit 0 is ready.
 
-1. Apply `services/orion-sql-db/manual_migration_body_roam_v1.sql`.
+1. Apply `services/orion-sql-db/manual_migration_body_roam_v1.sql`, then `manual_migration_body_house_map_v1.sql`.
+   Run the role file again after it (command 1 in its header: grants only).
 2. Make the role: `scripts/sql/2026-12-11_create_role_orion_body_roam.sql` (its header has the one-line command).
    Put the password in `BODY_ROAM_PG_DSN` in the local `.env`.
 3. orion-sql-writer must be running the build that stores `orion:physical_body:roam:segment` and
@@ -105,8 +157,8 @@ The image build stops when SQLAlchemy has no driver for a plain `postgresql://` 
 Kev and the vision hosts are called directly, many times a minute, while the car moves. This is a decided entry in
 `config/integration/cortex_routing.yaml`. Every answer is stored whole in `body_roam_decision`. All models are local.
 
-Every vision task carries `meta.stream_id = body_car` (a constant, `orion/vision/stream_ids.py`), because the vision host also
-broadcasts its results on `orion:vision:artifacts`.
+Every vision task carries `meta.stream_id = body_car` (a constant, `orion/vision/stream_ids.py`). The vision host
+answers the planner and neither broadcasts nor files what it saw for this name, so that forgetting reaches every copy.
 
 ## Tests
 
@@ -115,4 +167,10 @@ cd services/orion-body-roam && PYTHONPATH=../..:. python -m pytest tests -q -p n
 ```
 
 The planner loop runs against a fake Pi, fake vision and a fake Kev. `tests/test_place_store_postgres.py` needs
-`BODY_ROAM_TEST_ADMIN_DSN` (a disposable database); it logs in as the role with the grants of the real role file.
+`BODY_ROAM_TEST_ADMIN_DSN` (a disposable database); it logs in as the role with the grants of the real role file, and
+forgets a place with the real SQL.
+
+The house map: `test_map_planner.py` (what a look leaves behind, routes, bets, refusals, the end), `test_forgetting.py`
+(the two steps), `test_map_end.py` (told once, asked once), `test_main_wiring.py` (what a start and a roam's end read and save), `test_house_map_replay.py` and
+`test_house_map_start.py` (the two offline checks in `evals/`). The counting itself is tested in
+`orion/embodiment/roam/tests/test_house_map.py`.

@@ -1069,6 +1069,8 @@ from orion.schemas.physical_body import (
     PhysicalBodyStoredV1,
 )
 from orion.schemas.physical_body_roam import (
+    BodyPlaceReplyV1,
+    BodyPlaceRequestV1,
     BodyRoamDecisionV1,
     PhysicalBodyOperatorReplyV1,
     PhysicalBodyOperatorRequestV1,
@@ -2112,6 +2114,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PhysicalBodyRoamStatusV1": PhysicalBodyRoamStatusV1,
     "PhysicalBodyRoamSegmentV1": PhysicalBodyRoamSegmentV1,
     "BodyRoamDecisionV1": BodyRoamDecisionV1,
+    "BodyPlaceRequestV1": BodyPlaceRequestV1,
+    "BodyPlaceReplyV1": BodyPlaceReplyV1,
     # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
     # Also in SCHEMA_REGISTRY.
     "RhythmClockMeasureV1": RhythmClockMeasureV1,
@@ -2526,6 +2530,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "BodyRoamDecisionV1": SchemaRegistration(
         model=BodyRoamDecisionV1, kind="body_roam.decision.v1"
     ),
+    "BodyPlaceRequestV1": SchemaRegistration(model=BodyPlaceRequestV1, kind="body_place.request.v1"),
+    "BodyPlaceReplyV1": SchemaRegistration(model=BodyPlaceReplyV1, kind="body_place.reply.v1"),
     "AttentionSalienceTraceV1": SchemaRegistration(
         model=AttentionSalienceTraceV1,
         kind="attention.salience.trace.v1",

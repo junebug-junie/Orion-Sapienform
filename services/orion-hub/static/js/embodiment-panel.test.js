@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./embodiment-map.js'); // the page loads it before the panel
 const P = require('./embodiment-panel.js');
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
@@ -481,7 +482,8 @@ test('past moves list, filter, and the strip marks them', {skip}, async (t) => {
     {kind: 'move', id: 'a1', at: ago(300), started_at: ago(301), ended_at: ago(300), chooser: 'orion', status: 'completed', reason: 'ttl', why: 'to see the door', asked_left: 40, asked_right: 40, duration_ms: 700, camera_saw_motion: null, witness_reason: 'uncalibrated', label: null},
   ]});
   page.replies['/api/embodiment/decisions'] = () => ({parts: {stored: {state: 'ok'}, live: {state: 'ok', count: 0}}, decisions: [
-    {decision_id: 'd1', decided_at: ago(70), intent: 'explore', caption: 'a hallway', chosen_by: 'reflex_only', outcome: 'kev_down', options: [{option_id: 'hold', summary: 'wait'}], probabilities: {}, timings_ms: {fetch: 40}}]});
+    {decision_id: 'd1', decided_at: ago(70), intent: 'explore', caption: 'a hallway', chosen_by: 'reflex_only', outcome: 'kev_down', options: [{option_id: 'hold', summary: 'wait'}], probabilities: {}, timings_ms: {fetch: 40}},
+    {decision_id: 'd0', decided_at: ago(75), intent: 'explore', caption: null, place_refused: true, chosen_by: 'kev', chosen: 'left', outcome: 'chose', options: [], probabilities: {}, timings_ms: {}}]});
   const panel = P.mount();
   await panel.open();
   await page.tick();
@@ -496,9 +498,10 @@ test('past moves list, filter, and the strip marks them', {skip}, async (t) => {
   page.q('filter-remote').click();
   assert.equal(rows().length, 0);
   assert.match(page.q('moves').textContent, /No moves match this filter\./);
-  assert.deepEqual(Array.from(page.q('strip').querySelectorAll('.emb-mark')).map((m) => m.dataset.kind).sort(), ['decision', 'move', 'roam', 'stop']);
+  assert.deepEqual(Array.from(page.q('strip').querySelectorAll('.emb-mark')).map((m) => m.dataset.kind).sort(), ['decision', 'decision', 'move', 'roam', 'stop']);
   assert.match(page.q('mind-line').textContent, /reflex only, because Kev did not answer/);
   assert.match(page.q('decisions').textContent, /Saw: a hallway/);
+  assert.match(page.q('decisions').textContent, /Orion refused this place\. Nothing of the look is kept\./);
 });
 
 test('the talk column mirrors the Hub chat, sends through the same chat, and binds mic and speech', {skip}, async (t) => {
@@ -708,4 +711,22 @@ test('when the last roam end could not be read, the start dialog says so and onl
   page.q('start').click();
   await page.tick();
   assert.equal(page.calls.find((c) => c.path === '/api/embodiment/roam').body.confirm_orion_stopped, true);
+});
+
+test('the house map is read when the panel opens, and a Hub that does not answer is said', {skip}, async (t) => {
+  const page = harness(t);
+  const part = {state: 'ok'};
+  page.replies['/api/embodiment/map'] = () => ({places: {...part, count: 1, places: [{place_id: 'p', visits: 2, caption: 'a corner', first_seen_at: '2026-12-25T00:00:00Z', last_seen_at: '2026-12-25T00:00:00Z'}]},
+    routes: {...part, routes: []}, refused: {...part, n: 2}, where: {...part, running: false, look: null, map_state: 'ended'}, minutes: {state: 'unknown', reason: 'the planner did not answer'}});
+  const panel = P.mount();
+  await page.tick();
+  assert.ok(!page.calls.some((c) => c.path === '/api/embodiment/map'), 'closed: nothing is read');
+  await panel.open();
+  await page.tick();
+  assert.match(page.q('map-card').textContent, /stopped learning.*No route has been learned yet.*Orion refused 2 places/);
+  assert.equal(page.q('map-card').querySelectorAll('button').length, 0, 'the map has no buttons that act');
+  page.replies['/api/embodiment/map'] = () => ({__status: 500});
+  await page.intervals.find((i) => i.ms === 5000).fn();
+  await page.tick(); await page.tick();
+  assert.match(page.q('map-card').textContent, /did not answer \(HTTP 500\)/);
 });

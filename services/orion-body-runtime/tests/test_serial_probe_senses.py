@@ -4,6 +4,9 @@ line the REAL firmware core prints."""
 from __future__ import annotations
 
 import importlib.util
+import os
+import threading
+import time
 
 import pytest
 
@@ -48,6 +51,56 @@ def test_the_bench_tool_measures_the_firmware_loop(sim_exe):
         tr.kill()
     assert probe.loop_ms(lines) == "loop_ms      min=70 mid=70 max=90 of 3"
     assert probe.loop_ms(lines[:2]).endswith("no number")
+
+
+def _sense_line(up: int) -> bytes:
+    body = f"s dist=42 line=1,2,3 acc=nf gyr=nf volt=700 up={up}"
+    x = 0
+    for byte in body.encode():
+        x ^= byte
+    return f"{body} x={x:02x}\n".encode()
+
+
+def test_a_line_cut_by_the_end_of_a_read_comes_out_whole_in_the_next():
+    cut = _sense_line(170)
+    r, w = os.pipe()
+    try:
+        tail = bytearray()
+        os.write(w, _sense_line(100) + cut[:20])
+        lines = probe.read_seconds(r, 0.1, tail)
+        assert len(lines) == 1 and bytes(tail) == cut[:20]
+        os.write(w, cut[20:] + _sense_line(240))
+        lines += probe.read_seconds(r, 0.1, tail)
+        assert not tail
+    finally:
+        os.close(r)
+        os.close(w)
+    assert [x + "\n" for x in lines] == [_sense_line(up).decode() for up in (100, 170, 240)]
+    assert probe.loop_ms(lines) == "loop_ms      min=70 mid=70 max=70 of 2"
+
+
+def test_the_senses_command_loses_no_line_between_its_reads(monkeypatch, capsys):
+    """The reads are cut at 0.1 s here. The writer stops in the middle of a line for longer than that."""
+    real = probe.read_seconds
+    monkeypatch.setattr(probe, "read_seconds", lambda fd, seconds, *tail: real(fd, 0.1, *tail))
+    r, w = os.pipe()
+
+    def write():
+        for up in range(100, 100 + 70 * 5, 70):
+            line = _sense_line(up)
+            os.write(w, line[:20])
+            time.sleep(0.15)
+            os.write(w, line[20:])
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        assert probe.cmd_senses(r, "bench", 1.5) == 0
+    finally:
+        writer.join()
+        os.close(r)
+        os.close(w)
+    assert "# loop_ms      min=70 mid=70 max=70 of 4" in capsys.readouterr().out
 
 
 def test_the_bench_tool_drops_a_damaged_line():

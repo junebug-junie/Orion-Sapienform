@@ -9,6 +9,7 @@
   const JSON_HEADERS = {'Content-Type': 'application/json', 'X-Requested-With': 'orion-hub'};
   const OVERVIEW_MS = 2000;
   const HISTORY_MS = 10000;
+  const MAP_MS = 5000;
   const CAMERA_MS = 333; // about 3 frames a second
   const CAMERA_RETRY_MS = 2000; // while the camera is down, ask less often
   const OTHER_CAMERA_MS = 1500;
@@ -661,6 +662,10 @@
     const fluidBox = h('input', {type: 'checkbox', data: {emb: 'fluid'}});
     const fluidLabel = h('label', {class: 'emb-row', title: 'Orion answers shortly first and may send a deeper reply after. The same setting as Mode Fluid on the Hub.', style: 'display:none'}, [fluidBox, h('span', {text: 'Short answer first (Fluid)'})]);
     const carMicNote = h('div', {class: 'emb-muted', text: 'The car records for ' + TALK_SECONDS + ' s and sends what it heard as your chat message. Orion\'s answer shows here and in the Hub chat. Whether it also plays on the car speaker is the car\'s call: its answer says what it did.'});
+    // ---- the house map (embodiment-map.js)
+    const houseMap = root.OrionHouseMap ? root.OrionHouseMap.create(doc, ageWords) : null;
+    const mapCard = card('House map', 'map-card', [houseMap ? houseMap.node : h('div', {class: 'emb-muted', text: 'The map did not load. Reload the page.'})]);
+
     const talkCard = card('Talk', 'talk', [
       chatBox,
       h('div', {class: 'emb-row'}, [chatInput, button('Send', () => sendChat(), 'go', 'send')]),
@@ -673,7 +678,7 @@
       top, stopHold, notice,
       h('div', {class: 'emb-scroll'}, [h('div', {class: 'emb-sub'}, [h('div', {class: 'emb-strip-wrap'}, [stripScroll, stripNote]), kick]), h('div', {class: 'emb-grid'}, [
         h('div', {class: 'emb-col'}, [cameraCard, motorsCard, roamCard]),
-        h('div', {class: 'emb-col'}, [sensorsCard, mindCard, plannerCard, movesCard]),
+        h('div', {class: 'emb-col'}, [mapCard, sensorsCard, mindCard, plannerCard, movesCard]),
         h('div', {class: 'emb-col talk'}, [talkCard]),
       ])]),
     );
@@ -1033,7 +1038,7 @@
             ? 'Time taken: ' + Object.keys(d.timings_ms).map((k) => k + ' ' + Math.round(d.timings_ms[k]) + ' ms').join(', ') : 'Time taken: not recorded';
           decisionList.append(h('div', {class: 'emb-decision', data: {decision: d.decision_id}}, [
             h('div', {class: 'emb-fact', data: {tone: words.tone}}, [h('span', {class: 'emb-dot'}), h('span', {text: words.head})]),
-            h('div', {text: d.caption ? 'Saw: ' + d.caption : 'Saw: no caption'}),
+            h('div', {text: d.place_refused === true ? 'Orion refused this place. Nothing of the look is kept.' : d.caption ? 'Saw: ' + d.caption : 'Saw: no caption'}),
             h('div', {class: 'emb-muted', text: 'Roam for: ' + d.intent + (d.place_is_new === true ? ' · a new place' : d.place_is_new === false ? ' · a place seen before' : '') + (d.look_sha256 ? ' · frame ' + String(d.look_sha256).slice(0, 8) : ' · no frame kept')}),
             h('ul', {}, (d.options || []).map((o) => h('li', {text: optionWords(o, d)}))),
             h('div', {class: 'emb-muted', text: timings}),
@@ -1113,6 +1118,16 @@
       if (!decisions.failed) { state.decisions = decisions.decisions; state.decisionParts = decisions.parts; }
       state.places = places.failed ? {state: 'unreadable', reason: 'the Hub did not answer (' + places.failed + ')'} : places;
       drawAll();
+    }
+
+    let mapRun = null;
+    function loadMap() {
+      if (!houseMap) return Promise.resolve();
+      if (!mapRun) {
+        mapRun = call(API + '/map', {cache: 'no-store'}, READ_TIMEOUT_MS).catch((err) => ({failed: err.message}))
+          .then((map) => { houseMap.show(map, Date.now()); }).finally(() => { mapRun = null; });
+      }
+      return mapRun;
     }
 
     async function loadOlder() {
@@ -1313,6 +1328,7 @@
         state.open = true;
         every(OVERVIEW_MS, poll);
         every(HISTORY_MS, () => { if (!doc.hidden && !historyRun) loadHistory(); });
+        every(MAP_MS, () => { if (!doc.hidden && !mapRun) loadMap(); });
         every(CAMERA_MS, cameraTick);
         every(NAV_MS, navTick);
         every(CHAT_SYNC_MS, syncChat);
@@ -1324,7 +1340,7 @@
       syncFluid();
       stripScroll.scrollLeft = stripScroll.scrollWidth;
       cameraTick();
-      return Promise.all([refresh(), loadHistory()]);
+      return Promise.all([refresh(), loadHistory(), loadMap()]);
     }
 
     function close() {

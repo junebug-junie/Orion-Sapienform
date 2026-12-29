@@ -415,10 +415,11 @@ organs:
       embodied_roam: roam_magnitude
     families: [embodiment.active]
     reads_now: null
-    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. The roam planner (orion-body-roam) reads no now either: every few seconds it asks Kev to pick one of at most five directions from what the car's own camera shows, so it chooses from nothing another organ lived, and a cite would be fake. This exemption covers the Pi, the two verbs and the planner only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
+    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. The roam planner (orion-body-roam) reads no now either: every few seconds it asks Kev to pick one of at most five directions from what the car's own camera shows, so it chooses from nothing another organ lived, and a cite would be fake. This exemption covers the Pi, the verbs for a move, a roam and forgetting a place, and the planner only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
     channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request",
                "orion:physical_body:roam:request", "orion:physical_body:roam:status", "orion:physical_body:roam:segment",
-               "orion:body_roam:decision", "orion:physical_body:operator_request", "orion:physical_body:operator_reply"]
+               "orion:body_roam:decision", "orion:physical_body:operator_request", "orion:physical_body:operator_reply",
+               "orion:body_place:request", "orion:body_place:reply"]
   exploration:
     owed_acts: "goes and looks along stored links. Its families explore.step and explore.investigation close no act (config/physiology/families.yaml)"
     # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows

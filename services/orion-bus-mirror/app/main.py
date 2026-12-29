@@ -34,6 +34,7 @@ from app.graph_writer import (
     summarize_chain_shapes,
     summarize_open_chains,
 )
+from app.private_payloads import for_the_log
 from app.rate_rollup import TrafficRollupAccumulator
 from app.settings import settings
 from app.tract_recorder import TractRecorder, enqueue_segments, restore_batch, take_batch
@@ -712,7 +713,7 @@ async def mirror_bus() -> None:
                 if isinstance(channel, bytes):
                     channel = channel.decode("utf-8", errors="replace")
                 decoded = bus.codec.decode(message.get("data", b""))
-                envelope_json = _serialize_envelope(decoded)
+                envelope_json = _serialize_envelope(for_the_log(channel, decoded))
                 now_epoch = now.timestamp()
                 # Before the insert await. The sweep can pass the idle mark
                 # while sqlite is busy, and would otherwise drop this step.

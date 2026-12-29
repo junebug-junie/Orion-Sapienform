@@ -182,11 +182,21 @@ services:
     dsn_from_root_env: false
     # The planner of the body car's free roam (spec 2026-12-25). It keeps the place memory and the fitted speed
     # table, and reads the stored segments for the fit (orion/embodiment/roam/learn.py).
+    # The house map (2026-12-29): routes, and Orion's own act of forgetting or refusing a place.
     reads: [public.embodied_roam_segment]
     tables:
     - name: public.body_place
-      privileges: [INSERT, UPDATE, SELECT]
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
       ref: services/orion-body-roam/app/place_store.py
+    - name: public.body_place_forgotten
+      privileges: [INSERT, SELECT]
+      ref: services/orion-body-roam/app/map_store.py
+    - name: public.body_place_refused
+      privileges: [INSERT, SELECT, DELETE]
+      ref: services/orion-body-roam/app/map_store.py
+    - name: public.body_place_route
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
+      ref: services/orion-body-roam/app/map_store.py
     - name: public.body_roam_motion_model
       privileges: [INSERT]
       ref: orion/embodiment/roam/learn.py
@@ -1110,6 +1120,8 @@ services:
     - public.attention_salience_trace
     - public.attention_win_offered
     - public.body_place
+    - public.body_place_refused
+    - public.body_place_route
     - public.body_roam_decision
     - public.bus_tract
     - public.cabinet_ambient_spike
@@ -1879,8 +1891,9 @@ services:
     - name: public.prediction_act_chain_forecast
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-prediction/app/store.py
+    # DELETE: the car's bets on a place Orion forgot (POST /action-bets/forget).
     - name: public.prediction_action_bet
-      privileges: [INSERT, UPDATE, SELECT]
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
       ref: services/orion-prediction/app/store.py
     - name: public.prediction_bill_forecast
       privileges: [INSERT, UPDATE, SELECT]
@@ -2045,6 +2058,13 @@ services:
     - name: public.body_roam_decision
       privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/models/body_roam.py
+      primary_basis: direct code write
+      shared_writers:
+      # Blanks the looks of a place Orion forgot. It never writes a row.
+      - service: orion-body-roam
+        privileges: [UPDATE, SELECT]
+        update_columns: [look_embedding, look_sha256, caption, place_id, place_is_new, belief, place_sure, route_guess, options]
+        ref: services/orion-body-roam/app/map_store.py
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/act_downstream_use.py

@@ -13,9 +13,11 @@ from __future__ import annotations
 import difflib
 import json
 from datetime import datetime
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Sequence
 
-from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans, render_text
+from orion.memory.pages.fold import (
+    PRODUCED_BY, _norm, extract_wiki_links, quoted_spans, render_text, resolve_wiki_links,
+)
 from orion.memory.pages.guard import (
     PageSentence, Veto, anchor_version, page_refs, page_sentences, pinned_quotes, quoted_on, veto_check,
 )
@@ -105,7 +107,9 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
             # Her verified words were unreadable at this fold: quote_not_hers could not be judged.
             "her_words_unchecked": bool((d.get("pins") or {}).get("fallback")),
             "shrink_run": d.get("shrink_run"),
-            "shrink_reasons": d.get("shrink_reasons") or [], "previous": _c("previous"),
+            "shrink_reasons": d.get("shrink_reasons") or [], "wiki_links": d.get("wiki_links"),
+            "wiki_link_occurrences": d.get("wiki_link_occurrences"),
+            "previous": _c("previous"),
             "fixed_anchor": _c("fixed_anchor"), "rolling_anchor": _c("rolling_anchor"),
             "missing_claim_refs": [m.get("refs") for m in ((d.get("fixed_anchor") or {}).get("claims_missing") or [])]}
 
@@ -139,7 +143,9 @@ def veto_marks(sentences: Sequence[Mapping[str, Any]], version: int,
 def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Iterable[Mapping[str, Any]] = (),
               reviews: Iterable[Mapping[str, Any]] = (), anchor_rows: Iterable[Mapping[str, Any]] = (),
               fold_versions: Sequence[int] | None = None, truncated: bool = False,
-              vetoes: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
+              vetoes: Iterable[Mapping[str, Any]] = (),
+              scratch_slugs: Collection[str] | None = None,
+              scratch_states: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The listed versions of one page, oldest first. ``rows``: self_concept_history (version, content,
     created_at, produced_by), the newest MAX_VERSIONS. ``anchor_rows``: rows fetched only so the anchor
     has text (an anchor older than the window); they are not listed. ``fold_versions``: every version
@@ -176,9 +182,15 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
         # Versions older than the anchor get no anchor diff (it would read backwards).
         diff_anchor = (sentence_diff(anchor_content, content)
                        if anchor_content is not None and anchor_v is not None and v > anchor_v else None)
+        rendered = render_text(content)
+        links = extract_wiki_links(rendered)
         out_versions.append({
             "version": v, "created_at": _iso(r.get("created_at")), "produced_by": r.get("produced_by"),
-            "chars": len(render_text(content)), "cites": len(page_refs(content)),
+            "chars": len(rendered), "cites": len(page_refs(content)),
+            "wiki_links": links,
+            "wiki_link_status": resolve_wiki_links(
+                links, scratch_slugs=scratch_slugs, scratch_states=scratch_states
+            ),
             "sentences": veto_marks([_sentence(s, i) for i, s in enumerate(page_sentences(content))], v, veto_list),
             "has_veto": None,   # set below from the marks
             "quotes": pinned_quotes(content),

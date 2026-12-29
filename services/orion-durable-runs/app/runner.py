@@ -463,6 +463,7 @@ class DurableRunner:
         """Tool-free gateway call under the supplied hold; no recall changes frozen evidence."""
         import time
 
+        from orion.cognition.model_output import AnswerCutAtMaxTokens
         from orion.core.bus.bus_schemas import ChatRequestPayload, LLMMessage
 
         if self._bus is None:
@@ -499,15 +500,17 @@ class DurableRunner:
         if raw.get("error"):
             # Strata and Lapilli lanes refuse JSON that ran out of tokens, so no text and no finish_reason come back.
             if "finish_reason=length" in str((raw.get("details") or {}).get("message") or ""):
-                raise RuntimeError(f"answer_cut_at_max_tokens:{brief.max_tokens}")
+                raise AnswerCutAtMaxTokens(f"answer_cut_at_max_tokens:{brief.max_tokens}")
             raise RuntimeError(f"gateway_error:{raw.get('error')}")
-        text = str(result.get("content") or result.get("text") or "")
-        if not text.strip():
-            raise RuntimeError("gateway_empty_text")
         usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
         choices = raw.get("choices") if isinstance(raw.get("choices"), list) else []
         first = choices[0] if choices and isinstance(choices[0], dict) else {}
         finish_reason = first.get("finish_reason") if isinstance(first.get("finish_reason"), str) else None
+        text = str(result.get("content") or result.get("text") or "")
+        if not text.strip():
+            if finish_reason == "length":
+                raise AnswerCutAtMaxTokens(f"answer_cut_at_max_tokens:{brief.max_tokens}")
+            raise RuntimeError("gateway_empty_text")
         logger.info("frozen_evidence_judged purpose=%s run=%s chars=%s usage=%s finish_reason=%s",
                     purpose, run_id, len(text), usage, finish_reason)
         return {"text": text, "finish_reason": finish_reason,

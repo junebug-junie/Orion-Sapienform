@@ -200,7 +200,7 @@ contracts `orion/schemas/memory_episode.py`, spec `docs/superpowers/specs/2026-0
 - **Hold:** route `memory_distill` (`config/gpu_pool.yaml`: its own class `memory_distill`, roles `[agent]`,
   i.e. the 27B on gpu1 only -- never the gpu2 seat or the lent chat card) at `priority: system`. System runs share a small driver pool (`MAX_CONCURRENT_SYSTEM_DRIVERS=3`, sized for Hub's parallel session round-ups), so a
   distill run is not stuck behind four background turns, and the pool ranks it above background holds.
-- **distill:** ONE direct LLM gateway call (`orion:exec:request:LLMGatewayService`) with `options.gpu_lease`;
+- **distill:** one direct LLM gateway call (more only when an answer is cut at the token limit) (`orion:exec:request:LLMGatewayService`) with `options.gpu_lease`;
   not through cortex-orch (its recall step would mix retrieved memories into the evidence). JSON-object output,
   thinking off. An unparseable answer is a bounded, backed-off attempt.
 - **persist:** releases the hold, validates deterministically (`orion/memory/episode/validate.py`: every quote
@@ -210,10 +210,13 @@ contracts `orion/schemas/memory_episode.py`, spec `docs/superpowers/specs/2026-0
 - **Reconciler** (`app/episode_distill_reconcile.py`, every `MEMORY_EPISODE_RECONCILE_INTERVAL_SEC`): closed
   episodes with no `episode_distill_run` are resubmitted as ordinary durable runs -- the base id for a lost close
   event, `memdistill-<episode>-a<N>` for a failed one older than 1 h, at most `MEMORY_EPISODE_DISTILL_MAX_ATTEMPTS`.
+- **By hand:** `POST /memory/episodes/<episode_id>/distill-again` submits one closed conversation again after those runs are used up,
+  however old it is. It answers with the new run id, and refuses a conversation that has a distill run or one still going.
 - **Nothing live reads these tables.** The daily old-vs-new report (orion-memory-consolidation) does.
 - **Env:** `MEMORY_EPISODE_WRITER_ENABLED` (kill switch), `CHANNEL_MEMORY_EPISODE_CLOSED`,
-  `MEMORY_EPISODE_DISTILL_ROUTE`, `MEMORY_EPISODE_DISTILL_TIMEOUT_SEC` (<= 900), `MEMORY_EPISODE_DISTILL_MAX_TOKENS` (8192; an answer cut
-  there fails as `distill_truncated_at_max_tokens`, or `answer_cut_at_max_tokens` when the gateway refuses it, not as invalid JSON),
+  `MEMORY_EPISODE_DISTILL_ROUTE`, `MEMORY_EPISODE_DISTILL_TIMEOUT_SEC` (<= 900), `MEMORY_EPISODE_DISTILL_MAX_TOKENS` (8192, for each call:
+  a conversation whose answer is cut there is split at a turn boundary and each part is asked on its own; one turn that is still too
+  long fails as `distill_truncated_at_max_tokens`, or `answer_cut_at_max_tokens` when the gateway refuses it, not as invalid JSON),
   `MEMORY_EPISODE_DISTILL_DEADLINE_HOURS` (< 24), `CHANNEL_LLM_INTAKE`.
 - **Deploy order:** apply `manual_migration_episode_memory_v1.sql`; deploy orion-sql-writer (parses
   `DurableRunStateV1` with the new workflow), orion-llm-gateway and orion-gpu-pool (they read the new
@@ -1103,7 +1106,11 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
 - **LLM:** one gateway call on `CORE_PAGE_FOLD_ROUTE` (`memory_distill`: the agent seat on gpu1; the gateway
   takes its own pool lease). Thinking off. The fast and metacog lanes are refused in settings.
 - **Check** (`check_page`, deterministic): every sentence carries `[S..]` cites, every cite names a record,
-  every quote of 3+ words is in a cited record, at most 350 words, at least 3 sentences, and no sentence
+  every quote of 3+ words is in a cited record, optional `[[slug]]` wiki links (at most 5 per page, gated by
+  `CORE_PAGE_WIKI_LINKS_ENABLED=true`, rollback `false`) obey the scratch-wiki slug grammar, pass
+  `config/privacy/personal_terms.sha256` (preferring the live read-only `ORION_DIG_NOW_ROOT` copy), stay
+  outside quotation marks, and keep numbers/dates checked against cited records (never a substitute for `[S..]`,
+  and headings/lists stay refused), at most 350 words, at least 3 sentences, and no sentence
   calls Juniper he/him/his (a sentence that starts with "Juniper", or the one right after it). A failed check
   publishes nothing (`rejected`, errors in `/health`); the next tick in the window tries again.
 - **Write:** a passing page is published as `SelfConceptHistoryV1` (`concept_id='page:juniper'`,
@@ -1426,9 +1433,12 @@ Routes (all read Postgres): `GET /temporal-self/frame` (current-day `TemporalSel
 `/temporal-self/arcs/{arc_id}` (one arc by id from any retained day, or 404; the resolver for
 reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{act_id}` (one
 `grammar_acts` row, or 404; reference kind `act`; on a curiosity-replica act `test_before` is null and
-`outcome_note` is one fixed sentence, because that test is blind; the view `orion_scope.grammar_acts` nulls
+`outcome_note` is one fixed sentence, because that test is blind, how it turned out and the numbers worked out
+from that are null too, and its plan acts are a 404 as they are absent from the view; the view `orion_scope.grammar_acts` nulls
 `test_before` only when it starts with `holdback:`, and shows the note unless a known word from the test is
-left in it; which rule both should follow is an open decision, not a fault in either),
+left in it; which rule both should follow is an open decision, not a fault in either; until it is made, the view shows how the
+replica's answers and reply thoughts turned out, with those numbers, and this route does not, so a blank here is
+no proof that Orion is blind to that test),
 `/temporal-self/threads` (concern loops raised in conversation with no verdict yet),
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).
@@ -2846,8 +2856,8 @@ The guesses and results are orion-prediction's tables (`mind_expectation`, `mind
 
 | Key | Default | What it does |
 |---|---|---|
-| `UNDERSTANDING_REACHES_PRIME_ENABLED` | `false` | On: Prime may get the picture, each new version is one `understanding_version` event in Temporal Self, and what its new claims cite counts as `experience_use` (organ `understanding`, at most 3 a run, only events that run was shown). The same key is in orion-mind, which asks for it. |
-| `UNDERSTANDING_PRIME_HOLDBACK_FRACTION` | `0.3` | The share of thoughts it is held back from, at random. |
+| `UNDERSTANDING_REACHES_PRIME_ENABLED` | `true` | On: Prime may get the picture, each new version is one `understanding_version` event in Temporal Self, and what its new claims cite counts as `experience_use` (organ `understanding`, at most 3 a run, only events that run was shown). The same key is in orion-mind, which asks for it. |
+| `UNDERSTANDING_PRIME_HOLDBACK_FRACTION` | `0.3` | The share of thoughts it is held back from, at random (single-sourced here; closing the trial edits only `orion-durable-runs`). Pre-committed horizon: `--per-group 100` qualifying choices or a 30-day calendar cap from deploy (report underpowered if not reached, so step 9d is never held hostage). When set to `0` after the trial closes, `for_prime` still records one `arm='shown'` row per thought (~30/day) in `prime_picture_arm` as its one-shot guard. |
 | `UNDERSTANDING_REFUSED_SHARE_MAX` | `0.5` | Over the last 20 runs, a larger share of refused claims than this holds the picture back from everyone. Provisional: too few claims have been refused yet to set it from data. |
 
 **What a claim line says:** the claim, what it is about, how many events it rests on and what the second model said of it. Behind it, while Expecting is on, what it expects and by when, what would end it and how its guesses went (`orion/expecting/view.py`). A record that cannot be read costs its words, never the picture (`understanding_picture_without_record`).
@@ -2870,7 +2880,7 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 | `PRIME_READS_SELF_ENABLED` | `false` | On: Prime may ask `POST /self/prime-read` for Orion's own words (`self:definition` from a story sitting, plus `self:showing:prime` written at or after the first story sitting), formatted whole with the shared formatters (`orion/self_state/formatting.py`). The same key is in `orion-mind`: both must be on. Waits for the step 9c rerun and Juniper's yes. Does nothing while `config/attention_win_test.json` says a test is open. Do not run this holdback trial alongside `UNDERSTANDING_REACHES_PRIME_ENABLED` (close one before starting the other). |
 | `PRIME_SELF_HOLDBACK_FRACTION` | `0.3` | The share of Prime's thoughts Orion's own words are held back from, at random. |
 
-**Route:** `POST /self/prime-read` (`app/prime_self.py`). Answers once per `thought_id`. Reasons when not offered: `switch_off`, `picture_trial_active` (refused in code while `UNDERSTANDING_REACHES_PRIME_ENABLED=true`), `attention_test_open`, `no_definition`, `not_a_story`, `read_failed`, `group_not_stored`, `already_asked`.
+**Route:** `POST /self/prime-read` (`app/prime_self.py`). Answers once per `thought_id`. Reasons when not offered: `switch_off`, `picture_trial_active` (refused in code while `UNDERSTANDING_REACHES_PRIME_ENABLED=true` and `UNDERSTANDING_PRIME_HOLDBACK_FRACTION > 0`; unblocked once the picture trial closes and holdback is set to `0`), `attention_test_open`, `no_definition`, `not_a_story`, `read_failed`, `group_not_stored`, `already_asked`.
 
 **Blind:** which group a thought drew lives only in `prime_self_arm` (`manual_migration_prime_reads_self_v1.sql`). `orion_readonly` has no grant on it, no log line names the arm, and `prime_thought_attention.prime_reads` records `WHO YOU ARE NOW` for both groups alike. Same known leak as `prime_picture_arm`: `llm_call_usage` and `bus_tract` record prompt sizes (~360-token shift against `mind_prime` prompt SD 2,268 → per-thought AUC ≈ 0.55, near a coin flip). Padding `held_back` frames to equal length was rejected because filler tokens are themselves a treatment confound on the control arm.
 

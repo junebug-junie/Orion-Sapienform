@@ -29,5 +29,14 @@ services:
       - app-net
     ports:
       - "${FALKORDB_PORT:-6380}:6379"
+    # Logins live in this file, so a restart keeps them (issue #5267). FalkorDB refuses to start when the file is
+    # missing, so an absent or empty one is first made with FalkorDB's own default. It holds password hashes only.
+    # scripts/pre_rebuild.sh writes the running logins into it before a deploy restarts this container.
+    environment:
+      REDIS_ARGS: "--aclfile /var/lib/falkordb/data/users.acl"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - "[ -s /var/lib/falkordb/data/users.acl ] || (umask 077; echo 'user default on nopass ~* &* +@all' > /var/lib/falkordb/data/users.acl); exec /var/lib/falkordb/bin/run.sh"
     volumes:
       - ${FALKORDB_DATA_DIR:-/mnt/graphdb/falkordb}:/var/lib/falkordb/data

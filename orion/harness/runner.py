@@ -105,6 +105,8 @@ class HarnessMotorResult:
     stop_reason: str | None = None
     # What outside content this turn took in (OutsideContent.reasons()); [] none, None unknown.
     outside_content: list[str] | None = None
+    # Second-hand marks (OutsideContent.second_hand()); [] none, None unknown.
+    second_hand: list[str] | None = None
     draft_molecule: HarnessDraftMoleculeV1 | None = None
     grammar_collector: HarnessGrammarCollector | None = None
     # Wall time for the FCC leg ALONE -- the motor loop, not the turn. This is
@@ -465,6 +467,7 @@ class HarnessRunner:
         notes_file: Any,
         carried_in: str,
         outside_content: list[str],
+        second_hand: list[str] | None = None,
     ) -> None:
         """End of a chat turn, success or failure: harvest the notes file, update the
         carry for the next turn, and record a working_notes cockpit stage. Never raises."""
@@ -491,7 +494,9 @@ class HarnessRunner:
                     await working_notes.write_carry(
                         self.bus,
                         session_id=session_id,
-                        carry=working_notes.fold_batch(carry, notes, correlation_id=correlation_id),
+                        carry=working_notes.fold_batch(
+                            carry, notes, correlation_id=correlation_id, second_hand=second_hand
+                        ),
                     )
         except Exception:
             logger.warning("fcc_working_notes_settle_failed corr=%s", correlation_id, exc_info=True)
@@ -616,7 +621,9 @@ class HarnessRunner:
             if notes_session
             else None
         )
-        outside_content = working_notes.OutsideContent()
+        outside_content = working_notes.OutsideContent(turn_id=str(request.correlation_id or ""))
+        if notes_carry:
+            outside_content.observe_carry(notes_carry)
 
         # Refuse a project folder outside the projects root before the prompt or the motor.
         fcc_workspace = resolve_fcc_workspace(getattr(request, "workspace", None))
@@ -1034,6 +1041,7 @@ class HarnessRunner:
         finally:
             outside_content.observe_digs(str(request.correlation_id or ""))
             outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
+            second_hand_seen = outside_content.second_hand()
             if notes_on:
                 # Success, error event, or an exception/cancel out of the loop: always harvest.
                 await asyncio.shield(self._settle_working_notes(
@@ -1042,6 +1050,7 @@ class HarnessRunner:
                     notes_file=notes_file,
                     carried_in=working_notes_block or "",
                     outside_content=outside_seen,
+                    second_hand=second_hand_seen,
                 ))
 
         reading_receipts = reading_tracker.outcomes()
@@ -1137,6 +1146,7 @@ class HarnessRunner:
                 exit_code=exit_code,
                 stop_reason=stop_reason,
                 outside_content=outside_seen,
+                second_hand=second_hand_seen,
                 compliance_verdict=compliance_verdict if compliance_verdict != "completed" else "failed",
                 grounding_status=grounding_status if grounding_status != "grounded" else "empty_draft",
                 grammar_collector=collector,
@@ -1209,6 +1219,7 @@ class HarnessRunner:
             exit_code=exit_code,
             stop_reason=stop_reason,
             outside_content=outside_seen,
+            second_hand=second_hand_seen,
             compliance_verdict=compliance_verdict,
             grounding_status=grounding_status,
             cut_short_reason=cut_short_reason,

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.episode_distill_reconcile import next_attempt_run_id, reconcile_once
+from app.episode_distill_reconcile import distill_again, next_attempt_run_id, reconcile_once
 
 NOW = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
 SETTINGS = SimpleNamespace(memory_episode_distill_route="memory_distill", memory_episode_distill_timeout_sec=600.0,
@@ -102,9 +102,50 @@ def test_reconcile_pass_against_postgres_is_bounded_and_idempotent():
             assert sorted(first) == ["memdistill-failed-a2", "memdistill-lost"]
             assert await reconcile_once(pool, submit, SETTINGS, now=NOW) == []      # idempotent: now in flight
             assert sorted(submitted) == ["memdistill-failed-a2", "memdistill-lost"]
+
+            # By hand (live 2026-12-28: three failed runs, so the reconciler was done with it), however old it is.
+            await episode("spent", 60 * 24 * 30)
+            async with pool.connection() as conn:
+                for run_id in ("memdistill-spent", "memdistill-spent-a2", "memdistill-spent-a3"):
+                    await conn.execute("INSERT INTO durable_admission_runs VALUES (%s, '{}', 'failed', %s)", (run_id, NOW))
+            assert await reconcile_once(pool, submit, SETTINGS, now=NOW) == []
+            assert await distill_again(pool, submit, SETTINGS, "spent", now=NOW) == "memdistill-spent-a4"
+            for refused, says in (("spent", "still going"), ("done", "already distilled"), ("skipped", "was skipped")):
+                with pytest.raises(ValueError, match=says):
+                    await distill_again(pool, submit, SETTINGS, refused, now=NOW)
+            with pytest.raises(LookupError):
+                await distill_again(pool, submit, SETTINGS, "nobody", now=NOW)
+            assert submitted[-1] == "memdistill-spent-a4" and len(submitted) == 3
         finally:
             await pool.close()
             async with await psycopg.AsyncConnection.connect(ADMIN_DSN, autocommit=True) as admin:
                 await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome, enabled, status", [
+    ("memdistill-e-a4", True, 202), (LookupError("no conversation e"), True, 404), (ValueError("already distilled"), True, 409),
+    ("memdistill-e-a4", False, 409)])
+def test_the_by_hand_route(monkeypatch, outcome, enabled, status):
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")
+    from fastapi.testclient import TestClient
+
+    from app import episode_distill_reconcile, main
+
+    asked = []
+
+    async def again(pool, submit, settings, episode_id):
+        asked.append(episode_id)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(main, "_admission", lambda: SimpleNamespace(pool=None, submit=None))
+    monkeypatch.setattr(main, "_settings", SimpleNamespace(memory_episode_writer_enabled=enabled))
+    monkeypatch.setattr(episode_distill_reconcile, "distill_again", again)
+    response = TestClient(main.app).post("/memory/episodes/e/distill-again")  # no `with`: the lifespan never starts
+    assert response.status_code == status, response.text
+    assert asked == (["e"] if enabled else [])
+    if status == 202:
+        assert response.json() == {"run_id": "memdistill-e-a4"}

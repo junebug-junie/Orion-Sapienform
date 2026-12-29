@@ -106,7 +106,7 @@ Before this patch, `session_roundup.orion_turn` ran read-only for all PRs, `scri
 cd services/orion-hub && PYTHONPATH=../..:. .venv/bin/python -m pytest tests/test_session_orion_pr_fix.py \
   tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
   tests/test_session_first_review_judgment.py tests/test_pr_review_claim_loop.py tests/test_session_thread_routes.py -q
--> 387 passed, 132 skipped, 5 warnings; the Postgres half skips on this host and runs in CI (session-threads-tests, which fails on a skip)
+-> 392 passed, 134 skipped, 5 warnings; the Postgres half skips on this host and runs in CI (session-threads-tests, which fails on a skip)
 
 cd services/orion-durable-runs && PYTHONPATH=../..:. .venv/bin/python -m pytest tests -q
 -> 1971 passed, 638 skipped (before the last review fixes; the touched files again after them: 153 passed, 8 skipped)
@@ -115,10 +115,15 @@ pytest tests/test_ci_concurrency.py tests/test_orion_pr_fix_chain.py tests/test_
   tests/scripts/test_orion_review_keepup.py tests/test_roundup_github_read_only_contract.py tests/test_output_used_families.py -q
 -> 182 passed
 
+pytest tests/test_gh_shim.py tests/test_orion_pr_fix_chain.py tests/test_ci_concurrency.py tests/test_roundup_github_read_only_contract.py \
+  tests/test_check_orion_pr_sandbox.py tests/scripts/test_orion_review_keepup.py orion/harness/tests/test_harness_runner.py \
+  orion/harness/tests/test_fcc_motor_repeat_failure_breaker.py orion/harness/tests/test_fcc_chat_auto_memory.py -q   (third pass)
+-> 362 passed
+
 scripts/check_integration_seam.py -> OK; scripts/check_env_template_parity.py -> PASS
 ```
 
-Broken on purpose, and the new tests went red each time: reading the reply from the old key, holding a cancelled turn again, taking the summary as proof of a push, not trying again when GitHub is silent.
+Broken on purpose, and the new tests went red each time: reading the reply from the old key, holding a cancelled turn again, taking the summary as proof of a push, not trying again when GitHub is silent; and in the third pass, starting without a head, dropping either wait, counting a wait as a try, and each link of the merge refusal.
 
 ## Evals run
 
@@ -141,6 +146,11 @@ Third pass (Orion's review 2/3, 2026-12-29):
 - Finding: after a lost turn, the next fix could start while the lost harness was still writing. The same was true of two fix turns on two different pull requests: they share one checkout.
   - Fix: one fix turn at a time. After a turn whose end nobody read, the next waits until that turn's own timeout has passed. A wait costs no try.
   - Evidence: `test_after_a_lost_turn_the_next_fix_waits_until_the_lost_one_must_be_over`, `test_one_fix_turn_at_a_time_in_the_shared_checkout`.
+- Finding (code review of these fixes): a fix turn that waits could start on an old review after Orion had read the pull request again, also after `NO QUESTIONS`, and the newer questions were dropped.
+  - Fix: a newer review replaces the one that waits (`newer_review`).
+  - Evidence: `test_a_newer_review_replaces_a_fix_turn_that_still_waits`.
+- Finding (same): a run cancelled before it began held every fix turn up for 2 h; the shim missed a merge query in a file and a direct write to main's ref, and refused comments that mention a merge.
+  - Fix: all three. Evidence: `test_a_cancelled_run_that_never_began_holds_nobody_up`, and the new cases in `tests/test_gh_shim.py`.
 - Finding: the Claude review workflow could end green without a review. The pinned action does that by design when the workflow file is not on `main` yet (`src/entrypoints/run.ts`, `WorkflowValidationSkipError`), so a green run before the merge would prove nothing.
   - Fix: a last step fails the job when `claude[bot]` posted no review in that run.
   - Evidence: UNVERIFIED until the first run after the merge.

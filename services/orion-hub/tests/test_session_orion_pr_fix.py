@@ -160,6 +160,45 @@ def test_after_a_lost_turn_the_next_fix_waits_until_the_lost_one_must_be_over(mo
     world(monkeypatch, mode, scenario, orion_timeout_sec=7200.0)
 
 
+@pytest.mark.parametrize("mode", BOTH)
+@pytest.mark.parametrize(("again", "started"), [("1. Newer question?", True), ("NO QUESTIONS", False)])
+def test_a_newer_review_replaces_a_fix_turn_that_still_waits(mode, monkeypatch, again, started):
+    async def scenario(w):
+        async def reviewed(tid, text):
+            w.clock.to_next_hour()
+            await w.loop.tick()
+            w.durable.finish(w.durable.submits[-1]["run_id"], answer((tid, text)))
+            await w.loop.tick()
+
+        await reviewed((await send_pr(w))["thread"]["thread_id"], "1. Why?")
+        tid = (await send_pr(w, pr=3457))["thread"]["thread_id"]
+        await reviewed(tid, "1. Old question?")
+        assert (await fix_of(w, tid))["reason"] == "checkout_busy"
+        await send_pr(w, pr=3457, body="I changed it.")
+        await reviewed(tid, again)
+        w.durable.finish(w.durable.fix_submits[0].run_id, "Fixed.")
+        for _ in range(3):
+            await w.loop.tick()
+        _, turns = await state(w, tid)
+        fixes = [t["meta"]["orion_pr_fix"] for t in turns if (t["meta"] or {}).get("orion_pr_fix")]
+        assert (fixes[0]["state"], fixes[0]["reason"]) == ("not_started", "newer_review")
+        assert ["Newer question?" in r.brief.prompt for r in w.durable.fix_submits[1:]] == ([True] if started else [])
+
+    world(monkeypatch, mode, scenario)
+
+
+@pytest.mark.parametrize(("events", "waits"), [(["run.queued"], False), (["run.queued", "run.started"], True), ([], True)])
+def test_a_cancelled_run_that_never_began_holds_nobody_up(monkeypatch, events, waits):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        await review(w, tid)
+        w.durable.runs[w.durable.fix_submits[0].run_id] = {"status": "cancelled", "history": [{"event": e} for e in events]}
+        await w.loop.tick()
+        assert ("writer_until" in await fix_of(w, tid)) is waits
+
+    world(monkeypatch, "fake", scenario)
+
+
 def test_one_fix_turn_at_a_time_in_the_shared_checkout(monkeypatch):
     async def scenario(w):
         first = (await send_pr(w))["thread"]["thread_id"]

@@ -41,8 +41,8 @@
 #
 # No-merge turns: with ORION_GH_NO_MERGE=1 (set by orion/harness/fcc_motor.py for Orion's fix turns on their own pull
 # requests, PR #6041) the shim refuses `gh pr merge` and the `gh api` calls that merge, whatever token is set. Every other
-# write goes through. Only Juniper merges. A slip is what it stops: gh.real, `env -u`, raw HTTP and a graphql query read
-# from a file still get past it.
+# write goes through. Only Juniper merges. A slip is what it stops: gh.real, `env -u`, and raw HTTP still get past
+# it.
 #
 # Host-only env keys (read on the host or in the shell that runs gh; NOT service .env keys, so they are
 # not in any .env_example and the env-sync checks do not cover them; all optional):
@@ -133,13 +133,17 @@ if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ] || [ "$ORION_GH_NO_MERGE" = 
   if [ "$ORION_GH_NO_MERGE" = "1" ]; then
     MERGE=""
     [ "$SUB $VERB" = "pr merge" ] && MERGE=1
-    # A read of a pull request's merge state has no write in it, and `mergeable` in a graphql query is not a merge.
     if [ "$SUB" = "api" ] && [ -n "$WRITE" ]; then
-      for a in "$@"; do
-        case "$a" in
-          */merge|*/merge\?*|*/merges|*/merges\?*|*mergePullRequest*|*mergeBranch*|*enablePullRequestAutoMerge*|*enqueuePullRequest*) MERGE=1 ;;
-        esac
-      done
+      # Only the endpoint counts: a comment's text may say "merge". A write to main's ref moves main without a review.
+      case "$VERB" in
+        */merge|*/merge/|*/merge\?*|*/merges|*/merges/|*/merges\?*|*/git/refs/heads/main) MERGE=1 ;;
+        # `mergeable` in a query is a read. A query in a file cannot be seen here, so it is refused.
+        graphql|/graphql) for a in "$@"; do
+            case "$a" in
+              *mergePullRequest*|*mergeBranch*|*enablePullRequestAutoMerge*|*enqueuePullRequest*|--input|--input=*|*query=@*) MERGE=1 ;;
+            esac
+          done ;;
+      esac
     fi
     if [ -n "$MERGE" ]; then
       echo "gh shim: REFUSED \"gh $SUB $VERB\": this turn may not merge a pull request (ORION_GH_NO_MERGE=1). Only Juniper merges. Say in your reply that it is ready." >&2

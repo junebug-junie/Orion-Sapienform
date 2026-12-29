@@ -267,6 +267,8 @@ class FakeStore:
 
     async def open_pr_fixes(self, pool):
         return [dict(turn_id=u["turn_id"], body=u["body"], roundup_id=u["roundup_id"], fix=copy.deepcopy(u["meta"]["orion_pr_fix"]),
+                     superseded=any(n["speaker"] == "orion" and n["thread_id"] == u["thread_id"] and n["seq"] > u["seq"]
+                                    and not any(n["meta"].get(k) for k in ("requeued", "unparsed", "closing_note")) for n in self.turns),
                      **{k: self.threads[u["thread_id"]].get(k) for k in ("thread_id", "title", "branch", "pr_number")})
                 for u in self.turns if u["speaker"] == "orion" and (u["meta"].get("orion_pr_fix") or {}).get("state") in ("due", "running")]
 

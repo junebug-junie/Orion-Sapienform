@@ -485,8 +485,8 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   in all), `running`, `ended` (with `status`, `head_before`, `head_after`, `pushed`), or `not_started` (with `reason`:
   `author_unread`, `head_unread`, `switched_off`, `another_fix_running`, ...). All fix turns share one checkout, so one runs at
   a time (`due`, `checkout_busy`). After a turn whose end nobody read (lost to a restart, cancelled, overdue) the next one waits
-  until that turn's own timeout has passed (`due`, `lost_turn_may_still_write`, `waits_until`). Neither wait costs a try. The
-  turn's `gh` refuses to merge (`ORION_GH_NO_MERGE`, `scripts/gh_shim.sh`). At its end, also when it failed, Hub puts the summary and its own check of the pull
+  until that turn's own timeout has passed (`due`, `lost_turn_may_still_write`, `waits_until`). Neither wait costs a try. A newer review of the
+  same pull request replaces one that still waits (`not_started`, `newer_review`). The turn's `gh` refuses to merge (`ORION_GH_NO_MERGE`, `scripts/gh_shim.sh`). At its end, also when it failed, Hub puts the summary and its own check of the pull
   request's head on the thread and on the pull request, and the thread is held for Orion's next review. A cancelled turn is
   not held again. So a pull request gets at most 3 fix turns (one per round of questions), plus one per review Juniper asks
   for. Claude keep-up leaves these pull requests alone.

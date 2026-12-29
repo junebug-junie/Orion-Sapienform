@@ -802,9 +802,13 @@ async def set_pr_fix(pool, turn_id: str, record: Dict[str, Any]) -> None:
 
 
 async def open_pr_fixes(pool) -> List[Dict[str, Any]]:
-    """Orion's review turns whose fix turn is running or still has to start, oldest first, with their thread."""
+    """Orion's review turns whose fix turn is running or still has to start, oldest first, with their thread.
+    ``superseded``: Orion has reviewed the thread again since. A closing note or an unreadable reply is no new review."""
     rows = await pool.fetch(
-        "SELECT t.turn_id, t.body, t.roundup_id, t.meta->'orion_pr_fix' AS fix, h.thread_id, h.title, h.branch, h.pr_number "
+        "SELECT t.turn_id, t.body, t.roundup_id, t.meta->'orion_pr_fix' AS fix, h.thread_id, h.title, h.branch, h.pr_number, "
+        "EXISTS (SELECT 1 FROM orion_session_turn n WHERE n.thread_id = t.thread_id AND n.speaker = 'orion' AND n.seq > t.seq "
+        "AND 'true' NOT IN (COALESCE(n.meta->>'requeued', ''), COALESCE(n.meta->>'unparsed', ''), "
+        "COALESCE(n.meta->>'closing_note', ''))) AS superseded "
         "FROM orion_session_turn t JOIN orion_session_thread h ON h.thread_id = t.thread_id "
         "WHERE t.speaker = 'orion' AND t.meta->'orion_pr_fix'->>'state' IN ('due', 'running') ORDER BY t.seq")
     out = [dict(r) for r in rows]
@@ -3191,6 +3195,9 @@ class SessionRoundupLoop:
         return out
 
     async def _restart_pr_fix(self, pool, row: Dict[str, Any]) -> Optional[str]:
+        if row["superseded"]:   # it waited, and Orion read the pull request again: the newer review decides
+            await self._keep_pr_fix(pool, row["turn_id"], {**row["fix"], "state": "not_started", "reason": "newer_review"})
+            return None
         # No pr_author: GitHub is asked again, so a pull request merged in the meantime gets no fix turn.
         return await self._start_pr_fix(pool, thread={k: row[k] for k in ("thread_id", "title", "branch", "pr_number")},
                                         turn_id=row["turn_id"], review_text=row["body"], roundup_id=row["roundup_id"],
@@ -3233,7 +3240,8 @@ class SessionRoundupLoop:
                                               head_before=before, head_after=after)
         ended = {**fix, "state": "ended", "status": status, "error": error, "summary": bool(text),
                  "head_after": after, "pushed": pushed, "turn_correlation_id": step.get("turn_correlation_id")}
-        if status in ("cancelled", "overdue") or str(run.get("error") or "").startswith(ORION_PR_FIX_LOST_ERROR):
+        never_ran = bool(run.get("history")) and core.run_not_started({**run, "status": "waiting_resource", "lease": None})
+        if (status in ("cancelled", "overdue") and not never_ran) or str(run.get("error") or "").startswith(ORION_PR_FIX_LOST_ERROR):
             # Nobody read that turn's end, so its harness may still be writing. It was sent before now, so it is over by then.
             ended["writer_until"] = (self._clock() + timedelta(seconds=self.orion_timeout_sec)).isoformat()
         if status != "cancelled":   # someone stopped it on purpose: held again, it would start the next fix turn

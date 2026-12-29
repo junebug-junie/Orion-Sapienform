@@ -670,6 +670,8 @@ def test_read_only_catches_a_gh_call_inside_a_written_script(tmp_path):
     ["api", "repos/o/r/merges", "-f", "base=main", "-f", "head=x"],
     ["api", "graphql", "-f", "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"],
     ["api", "graphql", "-f", "query=mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }"],
+    ["api", "graphql", "-F", "query=@merge.graphql"], ["api", "graphql", "--input", "m.json"],
+    ["api", "-X", "PATCH", "repos/o/r/git/refs/heads/main", "-f", "sha=abc"],
 ])
 def test_no_merge_refuses_every_way_to_merge(tmp_path, args):
     out = _run_ro(tmp_path, args, ORION_GH_READ_ONLY="", ORION_GH_NO_MERGE="1")
@@ -682,6 +684,8 @@ def test_no_merge_refuses_every_way_to_merge(tmp_path, args):
     ["api", "repos/o/r/pulls/5/merge"],   # GET: is it merged?
     ["api", "graphql", "-f", "query={ repository(owner: \"o\", name: \"r\") { pullRequest(number: 5) { mergeable } } }"],
     ["pr", "merge", "--help"],
+    ["api", "repos/o/r/issues/5/comments", "-f", "body=mergePullRequest is refused, see docs/merge"],
+    ["api", "repos/o/r/git/refs", "-f", "ref=refs/heads/fix/merge", "-f", "sha=abc"],
 ])
 def test_no_merge_lets_every_other_call_through(tmp_path, args):
     out = _run_ro(tmp_path, args, ORION_GH_READ_ONLY="", ORION_GH_NO_MERGE="1")

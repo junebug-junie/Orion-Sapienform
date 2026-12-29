@@ -479,6 +479,17 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   held again, and Hub cancels its durable run (`POST /runs/<id>/cancel`, log `session_roundup_run_cancelled`), so
   it frees its seat. While durable-runs cannot be reached no round starts or advances; after 30 min Hub logs
   `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
+- **Orion fixes their own pull requests** (`orion_pr_fix.orion_turn`, 2026-12-29, `HUB_ORION_PR_FIX_ENABLED`). When a review
+  of a pull request that `orion-sapienform` opened has questions, Hub starts one fresh, writable fix turn. Its whole life is
+  one record on the review's `orion` turn, `meta.orion_pr_fix`: `due` (stored with the review; tried each tick, 10 tries
+  in all), `running`, `ended` (with `status`, `head_before`, `head_after`, `pushed`), or `not_started` (with `reason`:
+  `author_unread`, `head_unread`, `switched_off`, `another_fix_running`, ...). Each fix turn is told to work in
+  its own git worktree, `/mnt/orion-fcc/wt/<run id>`. All share one git clone, so one runs at a time (`due`, `checkout_busy`). After a turn whose end nobody read (lost to a restart, cancelled, overdue) the next one waits
+  until that turn's own timeout has passed (`due`, `lost_turn_may_still_write`, `waits_until`). Neither wait costs a try. A newer review of the
+  same pull request replaces one that still waits (`not_started`, `newer_review`). The turn's `gh` refuses to merge (`ORION_GH_NO_MERGE`, `scripts/gh_shim.sh`). At its end, also when it failed, Hub puts the summary and its own check of the pull
+  request's head on the thread and on the pull request, and the thread is held for Orion's next review. A cancelled turn is
+  not held again. So a pull request gets at most 3 fix turns (one per round of questions), plus one per review Juniper asks
+  for. Claude keep-up leaves these pull requests alone.
 - **Untrusted text.** Everything a session wrote sits inside a labelled data fence in the prompt
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text

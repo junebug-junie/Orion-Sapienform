@@ -295,6 +295,9 @@ class Settings(BaseSettings):
     HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)
     # Orion's questions also go on the pull request as a GitHub comment (ORION_GITHUB_TOKEN).
     HUB_SESSION_ROUNDUP_PR_COMMENTS: bool = Field(default=True)
+    # Chain a fresh sandboxed fix turn (orion_pr_fix.orion_turn) when Orion's review on an
+    # Orion-authored PR raises questions. False: review still runs, no automatic fix turn.
+    HUB_ORION_PR_FIX_ENABLED: bool = Field(default=True)
     # The only repo Hub comments on. A session's pr_url never picks the target.
     HUB_SESSION_ROUNDUP_GITHUB_REPO: str = Field(default="junebug-junie/Orion-Sapienform")
     HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")

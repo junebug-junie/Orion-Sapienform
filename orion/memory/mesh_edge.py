@@ -170,6 +170,18 @@ class MeshEdgeUnavailable(RuntimeError):
     """The guarded text could not be loaded; an edge writer must refuse rather than send."""
 
 
+# In the text of a refusal when the thread tables are there and can not be read, so tables without their grants are not one more "unchecked".
+THREADS_UNREAD = "threads_unread"
+
+
+class ThreadsUnread(MeshEdgeUnavailable):
+    """The tables of the conversation threads are there, and this login can not read them all. Mostly: the grants have not landed."""
+
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__(f"{THREADS_UNREAD}: the tables of the conversation threads are there and could not be read, {type(exc).__name__}. "
+                         "When the grants are missing: scripts/threads_open_reads.py")
+
+
 _UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 # Invisible characters that would otherwise split one word in two ("qu<ZWSP>iet").
 _INVISIBLE = re.compile("[\u200b-\u200d\u2060\ufeff\u00ad]")
@@ -491,7 +503,10 @@ def _load_chat(cur: Any, *, threads: bool) -> MeshEdgeGuard:
     topics = [str(r["text"] or "") for r in cur.fetchall()]
     kept: List[str] = []
     if threads:
-        cur.execute(THREAD_WORDS_SQL)     # no rows is a fair answer: no thread was kept yet
+        try:
+            cur.execute(THREAD_WORDS_SQL)     # no rows is a fair answer: no thread was kept yet
+        except Exception as exc:  # noqa: BLE001 -- named, and held by the caller
+            raise ThreadsUnread(exc) from exc
         kept = [str(r["text"] or "") for r in cur.fetchall()]
     return chat_guard(messages, topics, kept)
 
@@ -513,7 +528,10 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
             cur.execute(THREAD_TABLES_SQL)
             threads = bool(cur.fetchall())
             if threads:
-                cur.execute(THREAD_MEMORY_SQL)
+                try:
+                    cur.execute(THREAD_MEMORY_SQL)
+                except Exception as exc:  # noqa: BLE001 -- named, and every writer is held
+                    raise ThreadsUnread(exc) from exc
                 items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
             else:
                 logger.info("mesh_edge_threads tables=0: no conversation thread exists here yet")
@@ -736,7 +754,7 @@ def chat_sources(hits: Iterable[LeakHit]) -> str:
 def note_public_write(surface: str, held: str = "", *, root: Any = None) -> None:
     """One line per GitHub write or push Orion made in a turn, passed or held, so a check that starts to hold everything
     can be counted. Holds no words of the write. ``held`` is why it did not go: "chat", "unchecked" (the check could not
-    run) or "other"; empty for a pass. Never raises."""
+    run), "threads_unread" (it could not read the conversation threads) or "other"; empty for a pass. Never raises."""
     import json
     from datetime import datetime, timezone
 

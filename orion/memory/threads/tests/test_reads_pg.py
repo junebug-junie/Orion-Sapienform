@@ -419,13 +419,54 @@ def test_each_writer_is_held_exactly_when_something_it_must_not_say_can_not_be_r
                 await conn.execute(f"REVOKE SELECT (raw_answer, dropped) ON chat_thread_keep FROM {name}")
                 guard = await asyncio.to_thread(load, as_role)      # chat words closed: the email goes, checked for the telling, and GitHub is held
                 assert guard.find(told) and not guard.find("Good morning, the build is green")
-                with pytest.raises(mesh_edge.MeshEdgeUnavailable):
+                with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="threads_unread"):
                     guard.public_hits("Good morning, the build is green")
 
                 await conn.execute(f"REVOKE ALL ON chat_thread_telling FROM {name}")
                 await conn.execute(f"REVOKE SELECT (title, gist, story) ON chat_thread_telling FROM {name}")
                 with pytest.raises(mesh_edge.MeshEdgeUnavailable):      # tellings closed: nobody sends
                     await asyncio.to_thread(load, as_role)
+            finally:
+                await conn.execute(f"DROP OWNED BY {name}")
+                await conn.execute(f"DROP ROLE {name}")
+
+    _with_db(body, threads=False, with_dsn=True)
+
+
+def test_tables_without_their_grants_hold_a_write_and_the_reason_says_so(tmp_path, monkeypatch):
+    """The drill of Orion's third review of PR #6037, question 1: the migration ran, the grants did not. Each writer says which it is."""
+    pytest.importorskip("psycopg2")
+    from orion.fcc import mesh_edge_hook, turn_end_review_hook
+
+    monkeypatch.setattr(turn_end_review_hook, "turn_correlation_id", lambda: "turn-1")
+    monkeypatch.setattr(turn_end_review_hook, "state_dir", lambda: tmp_path)
+    monkeypatch.setattr(turn_end_review_hook, "heard_this_turn", lambda: "")
+    write = {"tool_name": "Bash", "tool_input": {"command": "gh pr comment 5 --body 'The build is green.'"}}
+
+    def noted():
+        lines = (tmp_path / mesh_edge.WRITES_FILE).read_text().splitlines()
+        return [(json.loads(x)["outcome"], json.loads(x)["why"]) for x in lines]
+
+    async def body(pool, dsn):
+        name = f"orion_readonly_{uuid.uuid4().hex[:8]}"
+        as_role = dsn.replace(dsn.split("//")[1].split("@")[0], f"{name}:t")
+
+        def go():
+            mesh_edge._cache.clear()
+            return mesh_edge_hook.decide(write, guard_loader=lambda: mesh_edge.load_guard(as_role))
+
+        async with pool.acquire() as conn:
+            await conn.execute(GUARDED)
+            await conn.execute(f"CREATE ROLE {name} LOGIN PASSWORD 't'")
+            try:
+                await conn.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {name}")
+                assert await asyncio.to_thread(go) is None      # no thread table yet
+                await conn.execute(MIGRATION.read_text())
+                said = await asyncio.to_thread(go)
+                assert said and "threads_unread" in said and "scripts/threads_open_reads.py" in said
+                await conn.execute((SQL.parents[1] / "scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql").read_text().replace("TO orion_readonly", f"TO {name}"))
+                assert await asyncio.to_thread(go) is None      # the grants landed
+                assert noted() == [("pass", ""), ("held", "threads_unread"), ("pass", "")]
             finally:
                 await conn.execute(f"DROP OWNED BY {name}")
                 await conn.execute(f"DROP ROLE {name}")

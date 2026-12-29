@@ -208,7 +208,7 @@ async def _chain(draft: str, notes: list[str], repaired: str, threads: str | Non
         first = len([a for a in asked if "repair" not in a]) == 1
         # The judge may not write what code writes.
         answer = {"imperative": "i", "tone": "t", "strain_refs": [], "alignment_notes": notes if first else [], "alignment_verdict": "misaligned" if first else "aligned",
-                  "strain_unresolved": False, "judge_verdict": "aligned", "thread_notes_dropped": ["x"], "thread_sentences_lost": 9}
+                  "strain_unresolved": False, "judge_verdict": "aligned", "thread_notes_dropped": ["x"], "thread_sentences_lost": 9, "thread_sentences_lost_text": ["made up"]}
         return {"status": "success", "final_text": json.dumps(answer)}
 
     async def substrate(_: Any) -> Any:
@@ -232,6 +232,7 @@ async def test_a_lifted_verdict_is_on_the_record_and_the_judge_can_not_write_it(
     assert chain.final_text == TOLD and not any("repair" in a for a in asked)
     got = chain.reflection
     assert (got.alignment_verdict, got.judge_verdict, got.thread_notes_dropped) == ("aligned", "misaligned", ["thread: the notes say front right"])
+    assert (got.thread_sentences_lost, got.thread_sentences_lost_text) == (0, [])
     assert [o.judge_verdict for o in outcomes] == ["misaligned"]
     plain, _, _ = await _chain(TOLD, [CAMERA], "Is he resting?", None)
     assert plain.reflection.judge_verdict is None and plain.reflection.thread_notes_dropped == []
@@ -252,3 +253,7 @@ async def test_a_repair_that_takes_out_the_past_with_something_else_leaves_a_mar
         chain, asked, _ = await _chain(f"{TOLD} The camera saw him run at noon.", [CAMERA], repaired, SHOWN)
     assert any("repair" in a for a in asked) and chain.final_text == repaired
     assert chain.reflection.thread_sentences_lost == lost and f"repair_thread_sentences corr=c lost={lost}" in caplog.text and "back left" not in caplog.text
+    # What was lost can be printed back from the turn's own record, as it is stored (Orion's third review of PR #6037, question 3).
+    stored = json.loads(HarnessRunV1(correlation_id="c", final_text=chain.final_text, finalize_ran=True, step_count=1, grounding_status="grounded",
+                                     compliance_verdict="completed", reflection=chain.reflection).model_dump_json())
+    assert stored["reflection"]["thread_sentences_lost_text"] == ([TOLD] if lost else [])

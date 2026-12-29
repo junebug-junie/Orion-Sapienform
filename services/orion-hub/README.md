@@ -2795,7 +2795,7 @@ is owed and by whom, and what is in doubt. A guest, a relayed room, the car, a c
   `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). Beside it stands what the Hub did,
   `chat_threads_hub`: `sent`, `not_hers` or `off`. orion-durable-runs watches those.
 - **The last check** reads the block as notes of its own that can back a sentence and never count against one. What code did to the judge's
-  verdict is in `run_artifact.reflection`: `judge_verdict`, `thread_notes_dropped`, `thread_sentences_lost`. Whoever counts how often the
+  verdict is in `run_artifact.reflection`: `judge_verdict`, `thread_notes_dropped`, `thread_sentences_lost`, `thread_sentences_lost_text`. Whoever counts how often the
   judge agrees must read `judge_verdict` first. orion-durable-runs reads `thread_sentences_lost` and tells Juniper at 3 of her newest 60 replies.
 - **Who gets a place in the block:** first the newest question that Juniper owes an answer to, then the thread that needs Orion most, then the one touched
   last. Those three always fit. So old doubts can not push out what she talks about now. On the page a doubt still stands first.

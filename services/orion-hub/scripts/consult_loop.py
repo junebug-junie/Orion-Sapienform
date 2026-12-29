@@ -764,7 +764,8 @@ class ConsultLoop:
             guard = await asyncio.to_thread(self._mesh_edge_guard_loader or load_guard)
             redacted, hits = guard.redact(prompt)
             survives = bool(hits) and bool(guard.find(redacted))
-        except MeshEdgeUnavailable:
+        except MeshEdgeUnavailable as exc:
+            logger.warning("consult_mesh_edge_unavailable why=%s", exc)      # our own words, never the guarded text
             return prompt, "unavailable"
         except Exception as exc:  # noqa: BLE001 -- any guard failure holds the send (fail closed)
             logger.warning("consult_mesh_edge_error err=%s", type(exc).__name__)

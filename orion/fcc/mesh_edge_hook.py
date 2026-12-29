@@ -1524,8 +1524,12 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
 
 def _why_held(refusal: Optional[str]) -> str:
     """The kind of refusal, for the count (``note_public_write``). Read from its fixed start: the end can quote chat."""
+    from orion.memory.mesh_edge import THREADS_UNREAD
+
     start = (refusal or "")[:len(BLOCK_MARKER) + 60]
-    return "" if not refusal else "chat" if "repeats words from" in start else "unchecked" if "could not be checked" in start else "other"
+    if "could not be checked" in start:      # this one quotes nobody, so all of it may be read
+        return THREADS_UNREAD if THREADS_UNREAD in str(refusal) else "unchecked"
+    return "" if not refusal else "chat" if "repeats words from" in start else "other"
 
 
 def _judge_write(commands: List[str], cwd: Optional[str], guard_loader: Optional[Callable[[], Any]]) -> Optional[str]:

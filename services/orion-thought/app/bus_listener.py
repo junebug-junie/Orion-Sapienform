@@ -260,7 +260,7 @@ def build_stance_react_context(
         # Intention ledger D3 (THOUGHT_OPEN_PROMISES_CUE_ENABLED, ships off until #3531).
         context["open_promises"] = open_promises
     if head_start:
-        # Understanding Step 2 (INTENT_HEAD_START_ENABLED, ships off): the standing picture and Prime's block, in place of
+        # Understanding Step 2 (INTENT_HEAD_START_ENABLED): the standing picture and Prime's block, in place of
         # this message's Mind run (app/intent_head_start.py).
         context["intent_head_start"] = head_start
     if label_estimates and mind_coloring is not None:
@@ -313,7 +313,7 @@ def build_stance_react_plan_request(
         request, mind_coloring=mind_coloring, stance_prepare_requested=stance_prepare_requested,
         temporal_self_cue=temporal_self_cue, self_readings=self_readings,
         personality_cue=personality_cue, self_track_record=self_track_record, open_promises=open_promises,
-        label_estimates=label_estimates,
+        label_estimates=label_estimates, head_start=head_start,
     )
     return PlanExecutionRequest(
         plan=plan,

@@ -1,5 +1,5 @@
 #!/bin/sh
-# orion-gh-shim: 9
+# orion-gh-shim: 10
 # (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
 # with the repo copy byte for byte and prints both marker lines.)
 #
@@ -39,10 +39,16 @@
 # turn can still call gh.real by a path built at run time, drop the switch (`env -u ORION_GH_READ_ONLY`), or send raw
 # HTTP with the token. The guarded risk is an accidental duplicate write on a resend, not a turn that means to write.
 #
+# No-merge turns: with ORION_GH_NO_MERGE=1 (set by orion/harness/fcc_motor.py for Orion's fix turns on their own pull
+# requests, PR #6041) the shim refuses `gh pr merge` and the `gh api` calls that merge, whatever token is set. Every other
+# write goes through. Only Juniper merges. A slip is what it stops: gh.real, `env -u`, and raw HTTP still get past
+# it.
+#
 # Host-only env keys (read on the host or in the shell that runs gh; NOT service .env keys, so they are
 # not in any .env_example and the env-sync checks do not cover them; all optional):
 #   ORION_GH_AS_USER=1      run as Juniper's login (off switch)
 #   ORION_GH_READ_ONLY=1    refuse every gh call that is not a known read (set per turn by Orion's harness)
+#   ORION_GH_NO_MERGE=1     refuse every gh call that merges a pull request (set per turn by Orion's harness)
 #   ORION_GH_BOT_PYTHON     interpreter tried first for the token script
 #   ORION_GH_BOT_SCRIPT     token script path (default ~/.orion/github-app/github_app_bot.py)
 #   ORION_REAL_GH           real gh binary (default ~/.local/bin/gh.real, else gh.real beside this shim)
@@ -63,7 +69,7 @@ fi
 BOT_SCRIPT="${ORION_GH_BOT_SCRIPT:-$HOME/.orion/github-app/github_app_bot.py}"
 BOT=""
 if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then BOT=1; fi
-if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ]; then
+if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ] || [ "$ORION_GH_NO_MERGE" = "1" ]; then
   SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""; UNKNOWN=""; LAST=""
   for a in "$@"; do
     BEFORE="$LAST"; LAST="$a"
@@ -123,6 +129,26 @@ if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ]; then
   if [ "$ORION_GH_READ_ONLY" = "1" ] && [ -n "$WRITE" ]; then
     echo "gh shim: REFUSED \"gh $SUB ${VERB:-(fields)}\": this turn is read-only on GitHub (ORION_GH_READ_ONLY=1). Hub posts your answer; put what you want to say in your reply." >&2
     exit 3
+  fi
+  if [ "$ORION_GH_NO_MERGE" = "1" ]; then
+    MERGE=""
+    [ "$SUB $VERB" = "pr merge" ] && MERGE=1
+    if [ "$SUB" = "api" ] && [ -n "$WRITE" ]; then
+      # Only the endpoint counts: a comment's text may say "merge". A write to main's ref moves main without a review.
+      case "$VERB" in
+        */merge|*/merge/|*/merge\?*|*/merges|*/merges/|*/merges\?*|*/git/refs/heads/main) MERGE=1 ;;
+        # `mergeable` in a query is a read. A query in a file cannot be seen here, so it is refused.
+        graphql|/graphql) for a in "$@"; do
+            case "$a" in
+              *mergePullRequest*|*mergeBranch*|*enablePullRequestAutoMerge*|*enqueuePullRequest*|--input|--input=*|*query=@*) MERGE=1 ;;
+            esac
+          done ;;
+      esac
+    fi
+    if [ -n "$MERGE" ]; then
+      echo "gh shim: REFUSED \"gh $SUB $VERB\": this turn may not merge a pull request (ORION_GH_NO_MERGE=1). Only Juniper merges. Say in your reply that it is ready." >&2
+      exit 3
+    fi
   fi
   [ -n "$BOT" ] && case "$SUB" in
     project|secret|auth|config|extension|alias|ssh-key|gpg-key|completion|version|help|"") ;;

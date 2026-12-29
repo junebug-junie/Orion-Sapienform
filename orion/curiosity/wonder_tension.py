@@ -6,6 +6,7 @@ similarity scores, or error margins.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -48,6 +49,8 @@ def _plain(text: str, *, limit: int = 240) -> str:
 
 def format_readable_choice(row: Mapping[str, Any]) -> Optional[str]:
     """Turn one personality_choice row into plain words. Returns None when any option hides its words."""
+    # asyncpg hands jsonb back as text. Unparsed, every real choice of Orion's read as one that hides its words.
+    row = {**row, **{k: json.loads(row[k]) for k in ("chosen", "alternatives") if isinstance(row.get(k), str)}}
     chosen = row.get("chosen") if isinstance(row.get("chosen"), Mapping) else None
     declined = bool(row.get("declined_all"))
     if (chosen is None) != declined:

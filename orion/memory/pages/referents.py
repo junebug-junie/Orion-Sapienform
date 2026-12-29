@@ -25,7 +25,7 @@ from orion.memory.episode.name_aliases import (  # noqa: F401 -- re-exported for
 )
 import re
 
-from orion.memory.pages.fold import _STORED_CITE, CurrentPage, PageCheck, PageSource, render_text
+from orion.memory.pages.fold import _STORED_CITE, CurrentPage, PageCheck, PageSource, render_text, strip_wiki_links
 from orion.memory.pages.guard import drop_sentences
 
 
@@ -56,7 +56,7 @@ def prompt_current(current: Optional[CurrentPage], aliases: Sequence[NameAlias],
 
     def refuse(piece: str) -> bool:
         cited = [text_by_ref[r] for r in _stored_refs(piece) if r in text_by_ref]
-        return bool(sentence_referent_errors(render_text(piece), aliases, cited))
+        return bool(sentence_referent_errors(strip_wiki_links(render_text(piece)), aliases, cited))
 
     content, dropped = drop_sentences(current.content, refuse)
     if not dropped:
@@ -79,7 +79,10 @@ def apply_referent_check(check: PageCheck, aliases: Sequence[NameAlias],
     ``handles``: the fold's numbered sources, so a sentence's cited record texts can be read."""
     text_by_ref = {src.ref: src.text for src in handles.values()}
     errors = page_referent_errors(
-        [(sentence, [text_by_ref[r] for r in refs if r in text_by_ref]) for sentence, refs in check.cited], aliases)
+        [(strip_wiki_links(sentence), [text_by_ref[r] for r in refs if r in text_by_ref])
+         for sentence, refs in check.cited],
+        aliases,
+    )
     if errors:
         check.errors.extend(errors)
         check.ok = False

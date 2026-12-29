@@ -15,6 +15,7 @@ import app.bus_listener as listener
 import app.intent_head_start as hs
 from app.bus_listener import build_stance_react_context, run_stance_react
 from app.settings import ThoughtSettings, settings
+from orion.cognition.prompt_render import prompt_environment
 from orion.prime.block import PrimeBlockV1
 from orion.schemas.thought import HubAssociationBundleV1, StanceReactRequestV1
 
@@ -268,3 +269,26 @@ def test_the_context_has_the_key_only_with_a_head_start():
         association=HubAssociationBundleV1(correlation_id="c-1", broadcast=None, broadcast_stale=True, read_source="hub_sql_fallback"))
     off, on = build_stance_react_context(req), build_stance_react_context(req, head_start=PICTURE)
     assert "intent_head_start" not in off and on == {**off, "intent_head_start": PICTURE}
+
+
+@pytest.mark.asyncio
+async def test_the_head_start_reaches_the_request_that_cortex_exec_gets(monkeypatch):
+    """The plan builder took the head start and dropped it: Mind was skipped and the stance got neither. Only the client is fake here."""
+    sent = []
+    monkeypatch.setattr(listener, "extract_stance_react_payload", lambda result: result)
+
+    class Client:
+        async def execute_plan(self, *, source, req, correlation_id, timeout_sec):
+            sent.append(req)
+            return {}
+
+    req = StanceReactRequestV1(
+        correlation_id="c-1", session_id="s-1", user_message="hi", repair_bundle=None, stance_inputs={"user_message": "hi"},
+        association=HubAssociationBundleV1(correlation_id="c-1", broadcast=None, broadcast_stale=True, read_source="hub_sql_fallback"))
+    await listener.execute_stance_react(req, client=Client(), head_start=PICTURE)
+    await listener.execute_stance_react(req, client=Client())
+    assert sent[0].context["intent_head_start"] == PICTURE
+    assert "intent_head_start" not in sent[1].context
+    # cortex-exec renders the template that travels in the request, not a copy of its own.
+    render = lambda r: prompt_environment().from_string(r.plan.steps[0].prompt_template).render(**{**BASE, **r.context})  # noqa: E731
+    assert PICTURE in render(sent[0]) and PICTURE not in render(sent[1])

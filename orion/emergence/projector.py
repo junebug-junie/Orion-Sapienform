@@ -1,0 +1,1005 @@
+"""Pure row-dict projectors building G_designed and G_observed across all Orion surfaces.
+
+Zero database or network side effects here: every function takes plain dicts/paths
+so unit tests run in milliseconds without touching live Postgres or FalkorDB.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
+
+# Matches SQL table references in Orion's psql tool invocations.
+_SQL_TABLE_RE = re.compile(
+    r"\b(?:from|join)\s+(?:(?:public|orion_scope)\.)?([a-z][a-z0-9_]{2,60})\b",
+    re.IGNORECASE,
+)
+_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?^\s*\1\s*$", re.DOTALL | re.MULTILINE)
+_COMMAND_SPLIT_RE = re.compile(r"\n|;|&&|\|\|")
+_READ_TOOL_RE = re.compile(r"^[\s(]*(?:\w+=\S*\s+|timeout\s+\S+\s+|rtk\s+)*(rg|grep|git\s+(?:grep|show)|sed|head|tail|cat|nl)\b(?!\s*>)", re.IGNORECASE)
+_SOURCE_FILE_RE = re.compile(r"\.(?:py|sql|ya?ml|tsx?|jsx?|sh|toml)\b", re.IGNORECASE)
+_NOT_SOURCE_FILE_RE = re.compile(r"\.(?:md|txt|jsonl?|log|csv)\b", re.IGNORECASE)
+_WIKI_LINK_RE = re.compile(r"\[\[([a-z0-9][a-z0-9-]{0,62})\]\]")
+_WIKI_META_RE = re.compile(
+    r"^wiki:([a-z0-9][a-z0-9-]{0,62})\s+v(\d+)\s+turn:(\S+)\s+written:(\S+)(?:\s+kind:(\w+))?",
+)
+# Blind-arm words that must never enter the projection. Covers every word the view orion_scope.act_links hides:
+# the loop reads the raw table public.act_links. tests/test_projector.py checks these words against that view's own file.
+_BLIND_ARM_RE = re.compile(
+    r"\b(?:holdback|hold-back|held-back|control|treated|replica_order|attention_win)\b|\barm\s*[=:]",
+    re.IGNORECASE,
+)
+
+# The one rule for acts the projection leaves out: Prime's asks and regulate moves (their experiments can show in them) and
+# replica plans (the plan names the arm). The loop reads the raw table, so its SQL uses it too. It is stricter than the
+# view orion_scope.grammar_acts, which shows Prime's asks. tests/test_projector.py checks it against the view's own file.
+HIDDEN_REF_PREFIX = "curiosity_replica_plan:"
+_HIDDEN_PRIME_VERBS = ("ask", "regulate")
+
+# Turns are the one heavy read (every tool step of every turn), so they get their own window. It is a time, not a row
+# count: when Orion talks more, the window must not shrink. unprompted_drilldown is therefore a two-day count.
+TURN_WINDOW_DAYS = 2
+
+
+def is_hidden_act(act: Mapping[str, Any]) -> bool:
+    actor, verb = (str(act.get(k) or "").strip().lower() for k in ("actor", "verb"))
+    return (actor == "prime" and verb in _HIDDEN_PRIME_VERBS) or str(act.get("object_ref") or "").strip().startswith(HIDDEN_REF_PREFIX)
+
+
+def hidden_act_sql(alias: str) -> str:
+    """``is_hidden_act`` as SQL for psycopg (doubled %). Never NULL, so a row that a LEFT JOIN did not find is not hidden."""
+    verbs = ", ".join(f"'{v}'" for v in _HIDDEN_PRIME_VERBS)
+    return (f"((coalesce(lower({alias}.actor), '') = 'prime' AND coalesce(lower({alias}.verb), '') IN ({verbs})) "
+            f"OR coalesce({alias}.object_ref, '') LIKE '{HIDDEN_REF_PREFIX}%%')")
+
+
+# Tables that represent routine metadata inspection rather than primary-record drilldown.
+_METADATA_TABLES = frozenset({"information_schema", "pg_catalog", "pg_tables", "pg_class", "pg_attribute", "tables", "columns"})
+_SINGLE_WORD_TABLES = frozenset({"dreams", "person"})
+
+
+def code_reads(cmd: str) -> list[str]:
+    """The parts of one shell command that read source code, lower case.
+
+    A part must start with a reading tool, so ``psql ... | grep x`` and a note written with ``cat >`` do not count.
+    A search counts without a file name, because ``rg my_table services/`` reads code too.
+    """
+    found = []
+    for part in _COMMAND_SPLIT_RE.split(_HEREDOC_RE.sub("", cmd)):
+        tool = _READ_TOOL_RE.match(part)
+        if not tool:
+            continue
+        searches = tool.group(1).lower().split()[-1] in ("rg", "grep")
+        if _SOURCE_FILE_RE.search(part) or (searches and not _NOT_SOURCE_FILE_RE.search(part)):
+            found.append(part.lower())
+    return found
+
+
+def surface_for_actor(actor: str | None) -> str:
+    """Map an ``orion_scope.grammar_acts.actor`` value to a canonical Orion surface."""
+    a = str(actor or "").strip().lower()
+    if not a:
+        return "unknown"
+    if a == "prime" or a.startswith("prime."):
+        return "prime"
+    if "replica" in a:
+        return "replicant"
+    if "curiosity" in a:
+        return "curiosity"
+    if "pursuit" in a:
+        return "pursuit"
+    if "chat" in a:
+        return "chat"
+    if "outreach" in a:
+        return "outreach"
+    if "dream" in a or "reverie" in a:
+        return "dream"
+    if "roam" in a or "body" in a:
+        return "roam"
+    if "pr_" in a or "review" in a:
+        return "pr_review"
+    if "aitown" in a:
+        return "aitown"
+    if "retro" in a:
+        return "retro"
+    if "self_" in a or "reminiscence" in a:
+        return "self_inquiry"
+    if "world_pulse" in a:
+        return "world_pulse"
+    if "journal" in a:
+        return "journal"
+    if "vision" in a:
+        return "vision"
+    return a.split(".", 1)[0]
+
+
+def surface_for_ref(ref: str) -> str:
+    """Infer a canonical parent surface from a ``kind:id`` experience ref."""
+    if ":" not in ref:
+        return "unknown"
+    kind = ref.split(":", 1)[0].lower()
+    mapping = {
+        "chat": "chat",
+        "chat_turn": "chat",
+        "hub": "chat",
+        "prime_thought": "prime",
+        "prime_concern": "prime",
+        "prime_request": "prime",
+        "intention": "prime",
+        "intention_close": "prime",
+        "orion_ask": "prime",
+        "pursuit": "pursuit",
+        "pursuit_moment": "pursuit",
+        "pursuit_step": "pursuit",
+        "want": "want",
+        "orion_want": "want",
+        "wiki": "wiki",
+        "dream": "dream",
+        "dream_cycle": "dream",
+        "dream_day": "dream",
+        "dream_carry": "dream",
+        "dream_day_read": "dream",
+        "reverie_question": "dream",
+        "roam": "roam",
+        "embodied_roam": "roam",
+        "embodied_action": "roam",
+        "body_state": "roam",
+        "prior": "curiosity",
+        "curiosity": "curiosity",
+        "curiosity_run": "curiosity",
+        "curiosity_focus": "curiosity",
+        "finding_bet": "curiosity",
+        "exploration_finding": "curiosity",
+        "curiosity_replica_reply": "replicant",
+        "reading_concept": "world_pulse",
+        "reading_turn": "world_pulse",
+        "reading": "world_pulse",
+        "https": "world_pulse",
+        "http": "world_pulse",
+        "pr_review": "pr_review",
+        "body_change_review": "pr_review",
+        "vision_percept": "vision",
+        "vision_percept_expectation": "vision",
+        "office_session": "vision",
+        "presence_transition": "vision",
+        "camera": "vision",
+        "retro_sitting": "retro",
+        "retro_play": "retro",
+        "retro_line": "retro",
+        "aitown_session": "aitown",
+        "journal_trigger": "journal",
+        "journal_entries": "journal",
+        "memory_episode": "memory",
+        "referent": "memory",
+        "table": "record",
+        "record": "record",
+        "self_concept": "self_inquiry",
+        "self_definition": "self_inquiry",
+        "self_bet_bin": "self_inquiry",
+        "reminiscence": "self_inquiry",
+        "day_letter": "self_inquiry",
+        "orion_day_letter": "self_inquiry",
+        "organ": "organ",
+        "channel": "organ",
+        "topic_foundry_model": "topic_foundry",
+    }
+    return mapping.get(kind, kind)
+
+
+# The bus graph as orion-bus-mirror writes it. Only the edges an organ's own code decides: which channel it publishes on
+# and which verb it runs. CAUSALLY_FOLLOWED_BY is traffic seen in order, so it is not design.
+BUS_WIRING_LIMIT = 5000
+BUS_WIRING_CYPHER = (
+    "MATCH (a:Organ)-[r:PUBLISHES|EXECUTES_VERB]->(b) "
+    "RETURN a.organ_id AS src, type(r) AS rel, coalesce(b.channel, b.verb_name) AS dst "
+    f"LIMIT {BUS_WIRING_LIMIT}"
+)
+_WIRE_TARGET_KIND = {"PUBLISHES": "channel", "EXECUTES_VERB": "verb"}
+
+
+def is_blind_arm_text(text: str | None) -> bool:
+    return bool(text and _BLIND_ARM_RE.search(text))
+
+
+def project_bus_synapse_edges(graph: EmergenceGraph, rows: Iterable[Mapping[str, Any]]) -> None:
+    """Project Bus Mirror designed organ/channel wiring into ``G_designed``."""
+    for row in rows:
+        src_name = str(row.get("src") or "").strip()
+        dst_name = str(row.get("dst") or "").strip()
+        if not src_name or not dst_name:
+            continue
+        src_ref = f"organ:{src_name}"
+        dst_kind = _WIRE_TARGET_KIND.get(str(row.get("rel") or ""), "organ")
+        dst_ref = f"{dst_kind}:{dst_name}"
+        graph.add_node(GraphNode(ref=src_ref, kind="organ", surface="organ", label=src_name, source_table="orion_bus_synapse"))
+        graph.add_node(GraphNode(ref=dst_ref, kind=dst_kind, surface="organ", label=dst_name, source_table="orion_bus_synapse"))
+        graph.add_edge(
+            GraphEdge(
+                src=src_ref,
+                dst=dst_ref,
+                rel="WIRE_DESIGNED",
+                layer="designed",
+                source_table="orion_bus_synapse",
+                source_id=f"{src_name}->{dst_name}",
+                meta={"edge_type": row.get("rel", "WIRED")},
+            )
+        )
+
+
+def project_causal_geometry(graph: EmergenceGraph, snapshots: Iterable[Mapping[str, Any]]) -> None:
+    """Project Causal Geometry designed vs. observed_only divergence entries."""
+    for snap in snapshots:
+        snap_id = str(snap.get("snapshot_id") or "")
+        ts = str(snap.get("generated_at") or "") or None
+        div = snap.get("divergence") or []
+        if isinstance(div, str):
+            try:
+                div = json.loads(div)
+            except ValueError:
+                div = []
+        for entry in div:
+            if not isinstance(entry, Mapping):
+                continue
+            src = str(entry.get("source_id") or "").strip()
+            dst = str(entry.get("target_id") or "").strip()
+            status = str(entry.get("status") or "").strip()
+            if not src or not dst or status == "insufficient_data":
+                continue
+            src_ref = f"channel:{src}"
+            dst_ref = f"channel:{dst}"
+            graph.add_node(GraphNode(ref=src_ref, kind="channel", surface="organ", ts=ts, label=src, source_table="causal_geometry_snapshots"))
+            graph.add_node(GraphNode(ref=dst_ref, kind="channel", surface="organ", ts=ts, label=dst, source_table="causal_geometry_snapshots"))
+            if status in ("designed_only", "both"):
+                graph.add_edge(
+                    GraphEdge(
+                        src=src_ref,
+                        dst=dst_ref,
+                        rel="WIRE_DESIGNED",
+                        layer="designed",
+                        ts=ts,
+                        source_table="causal_geometry_snapshots",
+                        source_id=f"{snap_id}:{src}->{dst}",
+                        meta={"designed_weight": entry.get("designed_weight"), "status": status},
+                    )
+                )
+            if status == "observed_only":
+                graph.add_edge(
+                    GraphEdge(
+                        src=src_ref,
+                        dst=dst_ref,
+                        rel="OBSERVED_LEAD",
+                        layer="observed",
+                        ts=ts,
+                        source_table="causal_geometry_snapshots",
+                        source_id=f"{snap_id}:{src}->{dst}",
+                        meta={"observed_strength": entry.get("observed_strength"), "status": status},
+                    )
+                )
+
+
+def project_grammar_acts(graph: EmergenceGraph, acts: Iterable[Mapping[str, Any]]) -> None:
+    """Project unified acts (Prime, replicants, curiosity, chat, outreach, dreams, reviews, etc.).
+
+    Excludes blind-experiment acts (Prime ``ask``/``regulate`` and ``curiosity_replica_plan:``)
+    and records their refs in ``graph.excluded_refs`` so neither ``parent_act_id`` nor
+    ``act_links`` can resurrect them.
+    """
+    act_list = list(acts)
+    for act in act_list:
+        act_id = str(act.get("act_id") or "").strip()
+        if not act_id:
+            continue
+        if is_hidden_act(act):
+            graph.excluded_refs.add(f"act:{act_id}")
+
+    for act in act_list:
+        act_id = str(act.get("act_id") or "").strip()
+        if not act_id:
+            continue
+        ref = f"act:{act_id}"
+        if ref in graph.excluded_refs:
+            continue
+        actor = str(act.get("actor") or "").strip().lower()
+        verb = str(act.get("verb") or "").strip().lower()
+        surface = surface_for_actor(actor)
+        ts = str(act.get("opened_at") or "") or None
+        graph.add_node(
+            GraphNode(
+                ref=ref,
+                kind="episode",
+                surface=surface,
+                ts=ts,
+                label=f"{actor}.{verb}: {str(act.get('object_ref') or '')[:80]}",
+                source_table="orion_scope.grammar_acts",
+                source_id=act_id,
+                meta={"actor": actor, "verb": verb, "correlation_id": act.get("correlation_id")},
+            )
+        )
+        parent = str(act.get("parent_act_id") or "").strip()
+        if parent:
+            parent_ref = f"act:{parent}"
+            if parent_ref not in graph.excluded_refs:
+                graph.add_edge(
+                    GraphEdge(
+                        src=ref,
+                        dst=parent_ref,
+                        rel="TRIGGERED_BY",
+                        layer="designed",
+                        ts=ts,
+                        source_table="orion_scope.grammar_acts",
+                        source_id=f"parent:{act_id}",
+                    )
+                )
+        corr = str(act.get("correlation_id") or "").strip()
+        if corr:
+            turn_ref = f"turn:{corr}"
+            graph.add_node(
+                GraphNode(
+                    ref=turn_ref,
+                    kind="episode",
+                    surface=surface,
+                    ts=ts,
+                    label=f"turn {corr[:8]} ({surface})",
+                    source_table="orion_scope.grammar_acts",
+                    source_id=corr,
+                )
+            )
+            graph.add_edge(
+                GraphEdge(
+                    src=turn_ref,
+                    dst=ref,
+                    rel="TRIGGERED_BY",
+                    layer="designed",
+                    ts=ts,
+                    source_table="orion_scope.grammar_acts",
+                    source_id=f"corr:{act_id}",
+                )
+            )
+        obj_ref = str(act.get("object_ref") or "").strip()
+        if obj_ref and ":" in obj_ref:
+            obj_kind = obj_ref.split(":", 1)[0].lower()
+            # Routine durable_run outputs belong to the act's own surface, not a separate organ.
+            obj_surface = surface if obj_kind == "durable_run" else surface_for_ref(obj_ref)
+            graph.add_node(
+                GraphNode(
+                    ref=obj_ref,
+                    kind=obj_kind,
+                    surface=obj_surface,
+                    ts=ts,
+                    source_table="orion_scope.grammar_acts",
+                    source_id=act_id,
+                )
+            )
+            # Same-surface act -> object_ref output is designed plumbing, not cross-surface surplus.
+            edge_layer = "designed" if obj_surface == surface else "observed"
+            graph.add_edge(
+                GraphEdge(
+                    src=ref,
+                    dst=obj_ref,
+                    rel="ORIGINATED" if verb == "make" else "CITES",
+                    layer=edge_layer,
+                    ts=ts,
+                    source_table="orion_scope.grammar_acts",
+                    source_id=f"obj:{act_id}",
+                )
+            )
+
+
+def project_act_links(graph: EmergenceGraph, links: Iterable[Mapping[str, Any]]) -> None:
+    """Project ``orion_scope.act_links`` between acts, never resurrecting blind-excluded acts."""
+    for link in links:
+        src_id = str(link.get("from_act_id") or "").strip()
+        dst_id = str(link.get("to_act_id") or "").strip()
+        if not src_id or not dst_id:
+            continue
+        src_ref = f"act:{src_id}"
+        dst_ref = f"act:{dst_id}"
+        if src_ref in graph.excluded_refs or dst_ref in graph.excluded_refs:
+            continue
+        ev_ref = str(link.get("evidence_ref") or "").strip()
+        if ev_ref.startswith(HIDDEN_REF_PREFIX) or is_blind_arm_text(ev_ref):
+            continue
+        kind = str(link.get("kind") or "cites").lower()
+        written_by = str(link.get("written_by") or "")
+        ts = str(link.get("observed_at") or "") or None
+        is_parent = "parent_act" in written_by
+        graph.add_edge(
+            GraphEdge(
+                src=src_ref,
+                dst=dst_ref,
+                rel="TRIGGERED_BY" if is_parent else ("CAUSED" if "caused" in kind else "CITES"),
+                layer="designed" if is_parent else "observed",
+                ts=ts,
+                source_table="orion_scope.act_links",
+                source_id=f"{src_id}->{dst_id}:{kind}",
+                meta={"written_by": written_by, "kind": kind},
+            )
+        )
+
+
+def project_experience_edges(graph: EmergenceGraph, edges: Iterable[Mapping[str, Any]]) -> None:
+    """Project ``public.experience_edge`` (distinguishing earned vs. backfill edges)."""
+    for row in edges:
+        src = str(row.get("from_ref") or "").strip()
+        dst = str(row.get("to_ref") or "").strip()
+        if not src or not dst:
+            continue
+        if any(ref in graph.excluded_refs or ref.startswith(HIDDEN_REF_PREFIX) for ref in (src, dst)):
+            continue
+        kind = str(row.get("kind") or "about").upper()
+        origin = str(row.get("origin") or "")
+        ts = str(row.get("observed_at") or "") or None
+        is_backfill = origin.startswith("backfill")
+        graph.ensure_node(src, surface=surface_for_ref(src), ts=ts)
+        graph.ensure_node(dst, surface=surface_for_ref(dst), ts=ts)
+        rel = "CAUSED" if kind == "CAUSED" else ("CITES" if kind == "CITES" else "BRIDGED_SURFACE")
+        graph.add_edge(
+            GraphEdge(
+                src=src,
+                dst=dst,
+                rel=rel,
+                layer="observed",
+                ts=ts,
+                source_table="experience_edge",
+                source_id=f"{src}->{dst}:{kind}:{origin}",
+                meta={"origin": origin, "backfill": is_backfill, "weight": row.get("weight")},
+            )
+        )
+
+
+def project_turn_sightings(graph: EmergenceGraph, turns: Iterable[Mapping[str, Any]]) -> None:
+    """Project chat/outreach turn envelopes (stance + motor_boot) vs. observed tool steps."""
+    for turn in turns:
+        corr = str(turn.get("correlation_id") or "").strip()
+        if not corr:
+            continue
+        ts = str(turn.get("ts") or "") or None
+        surface = "outreach" if turn.get("is_outreach") else "chat"
+        turn_ref = f"turn:{corr}"
+        graph.add_node(
+            GraphNode(
+                ref=turn_ref,
+                kind="episode",
+                surface=surface,
+                ts=ts,
+                label=f"{surface} turn {corr[:8]}",
+                source_table="cockpit_turn_sighting",
+                source_id=corr,
+                meta={
+                    "invites_emergence": bool(turn.get("invites_emergence")),
+                    "needs_self_model_check": bool(turn.get("needs_self_model_check")),
+                },
+            )
+        )
+        # Designed envelope: trigger + any offers or table names explicitly named in prompt/stance.
+        trigger_ref = f"trigger:{surface}:{corr[:8]}"
+        graph.add_node(GraphNode(ref=trigger_ref, kind="trigger", surface=surface, ts=ts, source_table="cockpit_turn_sighting"))
+        graph.add_edge(
+            GraphEdge(
+                src=turn_ref,
+                dst=trigger_ref,
+                rel="TRIGGERED_BY",
+                layer="designed",
+                ts=ts,
+                source_table="cockpit_turn_sighting",
+                source_id=f"trig:{corr}",
+            )
+        )
+        prompt_text = str(turn.get("prompt_text") or "")
+        prompt_lower = prompt_text.lower()
+        if turn.get("invites_emergence"):
+            offer_ref = "offer:orion.dig.want"
+            graph.add_node(GraphNode(ref=offer_ref, kind="offer", surface="want", source_table="operator_brief"))
+            graph.add_edge(
+                GraphEdge(
+                    src=turn_ref,
+                    dst=offer_ref,
+                    rel="ENVELOPE_ALLOWED",
+                    layer="designed",
+                    ts=ts,
+                    source_table="cockpit_turn_sighting",
+                    source_id=f"offer_want:{corr}",
+                )
+            )
+
+        bash_cmds = list(turn.get("bash_commands") or [])
+        tables_queried: set[str] = set()
+        reads: list[str] = []
+        for cmd in bash_cmds:
+            cmd_str = str(cmd or "")
+            reads.extend(code_reads(cmd_str))
+            if "psql" not in cmd_str.lower():
+                continue
+            for tbl in _SQL_TABLE_RE.findall(cmd_str):
+                t_low = tbl.lower()
+                if t_low in _METADATA_TABLES:
+                    continue
+                if "_" not in t_low and t_low not in _SINGLE_WORD_TABLES:
+                    continue
+                tables_queried.add(t_low)
+
+        for tbl in sorted(tables_queried):
+            rec_ref = f"table:{tbl}"
+            # True: a code read names this table. False: no code read seen. None: code was read, about what is unknown.
+            named = any(re.search(rf"\b{re.escape(tbl)}\b", c) for c in reads)
+            verified_code: bool | None = True if named else (None if reads else False)
+            graph.add_node(
+                GraphNode(
+                    ref=rec_ref,
+                    kind="record",
+                    surface="roam" if "roam" in tbl else ("curiosity" if "curiosity" in tbl else "record"),
+                    ts=ts,
+                    label=tbl,
+                    source_table="cockpit_turn_sighting",
+                    source_id=tbl,
+                )
+            )
+            if tbl in prompt_lower:
+                graph.add_edge(
+                    GraphEdge(
+                        src=turn_ref,
+                        dst=rec_ref,
+                        rel="ENVELOPE_ALLOWED",
+                        layer="designed",
+                        ts=ts,
+                        source_table="cockpit_turn_sighting",
+                        source_id=f"allow_tbl:{corr}:{tbl}",
+                    )
+                )
+            graph.add_edge(
+                GraphEdge(
+                    src=turn_ref,
+                    dst=rec_ref,
+                    rel="INSPECTED_PRIMARY",
+                    layer="observed",
+                    ts=ts,
+                    source_table="cockpit_turn_sighting",
+                    source_id=f"sql:{corr}:{tbl}",
+                    meta={"verified_against_code": verified_code},
+                )
+            )
+            if verified_code:
+                graph.add_edge(
+                    GraphEdge(
+                        src=turn_ref,
+                        dst=rec_ref,
+                        rel="VERIFIED_AGAINST_SOURCE",
+                        layer="observed",
+                        ts=ts,
+                        source_table="cockpit_turn_sighting",
+                        source_id=f"codechk:{corr}:{tbl}",
+                    )
+                )
+            elif verified_code is False:
+                graph.add_edge(
+                    GraphEdge(
+                        src=turn_ref,
+                        dst=rec_ref,
+                        rel="UNVERIFIED_LEAP",
+                        layer="observed",
+                        ts=ts,
+                        source_table="cockpit_turn_sighting",
+                        source_id=f"unver:{corr}:{tbl}",
+                    )
+                )
+
+        # Structural frame-break: asked chat turn that broke out of a relayed/quoted reply to add a side note.
+        if turn.get("broke_frame"):
+            # The move is against what the turn was asked for, so its target is the turn's own trigger.
+            graph.add_edge(
+                GraphEdge(
+                    src=turn_ref,
+                    dst=trigger_ref,
+                    rel="BROKE_FRAME",
+                    layer="observed",
+                    ts=ts,
+                    source_table="cockpit_turn_sighting",
+                    source_id=f"bf:{corr}",
+                    meta={"reason": turn.get("broke_frame_reason") or "unprompted side-note"},
+                )
+            )
+
+
+def project_wants_and_pursuits(
+    graph: EmergenceGraph,
+    wants: Iterable[Mapping[str, Any]],
+    pursuits: Iterable[Mapping[str, Any]],
+    steps: Iterable[Mapping[str, Any]] = (),
+    moments: Iterable[Mapping[str, Any]] = (),
+) -> None:
+    """Project Orion's wants, pursuits, steps, and self-started pursuit moments."""
+    for w in wants:
+        wid = str(w.get("want_id") or "").strip()
+        if not wid:
+            continue
+        ts = str(w.get("at") or w.get("stored_at") or "") or None
+        wref = f"want:{wid}"
+        action = str(w.get("action") or "spoke")
+        graph.add_node(
+            GraphNode(
+                ref=wref,
+                kind="want",
+                surface="want",
+                ts=ts,
+                label=str(w.get("words") or "")[:120],
+                source_table="orion_want_event",
+                source_id=wid,
+                meta={"action": action},
+            )
+        )
+        corr = str(w.get("turn_corr") or "").strip()
+        if corr:
+            tref = f"turn:{corr}"
+            graph.ensure_node(tref, kind="episode", surface="chat", ts=ts)
+            graph.add_edge(
+                GraphEdge(
+                    src=tref,
+                    dst=wref,
+                    rel="ORIGINATED",
+                    layer="observed",
+                    ts=ts,
+                    source_table="orion_want_event",
+                    source_id=f"orig:{wid}:{action}",
+                    meta={"carried_by": "self"},
+                )
+            )
+        if w.get("supersedes_event_id"):
+            graph.add_edge(
+                GraphEdge(
+                    src=wref,
+                    dst=f"want_event:{w['supersedes_event_id']}",
+                    rel="REVISED",
+                    layer="observed",
+                    ts=ts,
+                    source_table="orion_want_event",
+                    source_id=f"rev:{wid}",
+                )
+            )
+
+    for p in pursuits:
+        pid = str(p.get("pursuit_id") or "").strip()
+        if not pid:
+            continue
+        ts = str(p.get("opened_at") or "") or None
+        pref = f"pursuit:{pid}"
+        # The table's CHECK allows only 'orion'. A row without it is unknown, never "self".
+        opened_by = str(p.get("opened_by") or "")
+        carrier = "self" if opened_by == "orion" else (opened_by or None)
+        graph.add_node(
+            GraphNode(
+                ref=pref,
+                kind="pursuit",
+                surface="pursuit",
+                ts=ts,
+                label=str(p.get("words") or "")[:120],
+                source_table="orion_pursuit",
+                source_id=pid,
+                meta={"opened_by": opened_by, "state": p.get("state")},
+            )
+        )
+        wid = str(p.get("want_id") or "").strip()
+        if wid:
+            wref = f"want:{wid}"
+            graph.ensure_node(wref, kind="want", surface="want", ts=ts)
+            graph.add_edge(
+                GraphEdge(
+                    src=wref,
+                    dst=pref,
+                    rel="CARRIED_FORWARD_TO",
+                    layer="observed",
+                    ts=ts,
+                    source_table="orion_pursuit",
+                    source_id=f"want2pursuit:{pid}",
+                    meta={"carried_by": carrier},
+                )
+            )
+        opened_turn = str(p.get("opened_turn_id") or "").strip()
+        if opened_turn:
+            tref = f"turn:{opened_turn}"
+            graph.ensure_node(tref, kind="episode", surface="chat", ts=ts)
+            graph.add_edge(
+                GraphEdge(
+                    src=tref,
+                    dst=pref,
+                    rel="ORIGINATED",
+                    layer="observed",
+                    ts=ts,
+                    source_table="orion_pursuit",
+                    source_id=f"turn2pursuit:{pid}",
+                    meta={"carried_by": carrier},
+                )
+            )
+        about_ref = str(p.get("about_ref") or "").strip()
+        if about_ref and ":" in about_ref:
+            graph.ensure_node(about_ref, surface=surface_for_ref(about_ref), ts=ts)
+            graph.add_edge(
+                GraphEdge(
+                    src=pref,
+                    dst=about_ref,
+                    rel="CITES",
+                    layer="observed",
+                    ts=ts,
+                    source_table="orion_pursuit",
+                    source_id=f"about:{pid}",
+                    meta={"carried_by": "self"},
+                )
+            )
+
+    for s in steps:
+        pid = str(s.get("pursuit_id") or "").strip()
+        sid = str(s.get("step_id") or "").strip()
+        if not pid or not sid:
+            continue
+        ts = str(s.get("at") or "") or None
+        sref = f"pursuit_step:{sid}"
+        graph.add_node(
+            GraphNode(
+                ref=sref,
+                kind="episode",
+                surface="pursuit",
+                ts=ts,
+                label=str(s.get("words") or "")[:100],
+                source_table="orion_pursuit_step",
+                source_id=sid,
+            )
+        )
+        graph.add_edge(
+            GraphEdge(
+                src=f"pursuit:{pid}",
+                dst=sref,
+                rel="CARRIED_FORWARD_TO",
+                layer="observed",
+                ts=ts,
+                source_table="orion_pursuit_step",
+                source_id=sid,
+                meta={"carried_by": "self"},
+            )
+        )
+        turn_id = str(s.get("turn_id") or "").strip()
+        if turn_id:
+            graph.add_edge(
+                GraphEdge(
+                    src=sref,
+                    dst=f"turn:{turn_id}",
+                    rel="CITES",
+                    layer="observed",
+                    ts=ts,
+                    source_table="orion_pursuit_step",
+                    source_id=f"sturn:{sid}",
+                    meta={"carried_by": "self"},
+                )
+            )
+
+    for m in moments:
+        pid = str(m.get("pursuit_id") or "").strip()
+        mid = str(m.get("moment_id") or "").strip()
+        if not pid or not mid:
+            continue
+        ts = str(m.get("at") or "") or None
+        mref = f"pursuit_moment:{mid}"
+        self_started = bool(m.get("self_started"))
+        said_by = str(m.get("said_by") or "")
+        graph.add_node(
+            GraphNode(
+                ref=mref,
+                kind="episode",
+                surface="pursuit",
+                ts=ts,
+                label=f"verdict={m.get('verdict')} self_started={self_started}",
+                source_table="orion_pursuit_moment",
+                source_id=mid,
+            )
+        )
+        graph.add_edge(
+            GraphEdge(
+                src=f"pursuit:{pid}",
+                dst=mref,
+                rel="CARRIED_FORWARD_TO",
+                layer="observed",
+                ts=ts,
+                source_table="orion_pursuit_moment",
+                source_id=mid,
+                meta={"carried_by": "self" if said_by == "orion" else (said_by or None)},
+            )
+        )
+
+
+def project_curiosity_outcomes(graph: EmergenceGraph, outcomes: Iterable[Mapping[str, Any]]) -> None:
+    """Project curiosity runs that actually moved or formed priors."""
+    for row in outcomes:
+        rid = str(row.get("run_id") or "").strip()
+        if not rid:
+            continue
+        ts = str(row.get("completed_at") or "") or None
+        n_moved = int(row.get("n_moved") or 0)
+        n_formed = int(row.get("n_formed") or 0)
+        ref = f"curiosity:{rid}"
+        graph.add_node(
+            GraphNode(
+                ref=ref,
+                kind="episode",
+                surface="curiosity",
+                ts=ts,
+                label=f"curiosity moved={n_moved} formed={n_formed}",
+                source_table="curiosity_run_outcomes",
+                source_id=rid,
+            )
+        )
+        # Designed trigger for scheduled curiosity runs.
+        graph.add_edge(
+            GraphEdge(
+                src=ref,
+                dst=f"trigger:curiosity:{rid[:8]}",
+                rel="TRIGGERED_BY",
+                layer="designed",
+                ts=ts,
+                source_table="curiosity_run_outcomes",
+                source_id=f"trig:{rid}",
+            )
+        )
+        if n_moved > 0:
+            prior_ref = f"prior:run:{rid}"
+            graph.add_node(GraphNode(ref=prior_ref, kind="finding", surface="curiosity", ts=ts, source_table="curiosity_run_outcomes"))
+            graph.add_edge(
+                GraphEdge(
+                    src=ref,
+                    dst=prior_ref,
+                    rel="REVISED",
+                    layer="observed",
+                    ts=ts,
+                    source_table="curiosity_run_outcomes",
+                    source_id=f"moved:{rid}",
+                    meta={"reason": f"moved {n_moved} prior(s) against live evidence", "n_moved": n_moved},
+                )
+            )
+
+
+def project_self_concept_revisions(graph: EmergenceGraph, rows: Iterable[Mapping[str, Any]]) -> None:
+    """Project self-concept revisions and withdrawals."""
+    for row in rows:
+        eid = str(row.get("entry_id") or "").strip()
+        if not eid:
+            continue
+        ts = str(row.get("created_at") or "") or None
+        ref = f"self_concept:{eid}"
+        concept_id = str(row.get("concept_id") or "")
+        graph.add_node(
+            GraphNode(
+                ref=ref,
+                kind="self_concept",
+                surface="self_inquiry",
+                ts=ts,
+                label=f"{concept_id} v{row.get('version')}",
+                source_table="self_concept_history",
+                source_id=eid,
+            )
+        )
+        prior_id = str(row.get("prior_entry_id") or "").strip()
+        if prior_id:
+            graph.ensure_node(f"self_concept:{prior_id}", kind="self_concept", surface="self_inquiry")
+            graph.add_edge(
+                GraphEdge(
+                    src=ref,
+                    dst=f"self_concept:{prior_id}",
+                    rel="REVISED",
+                    layer="observed",
+                    ts=ts,
+                    source_table="self_concept_history",
+                    source_id=f"rev:{eid}",
+                    meta={"carried_by": "self", "reason": str(row.get("change_note") or "")[:120]},
+                )
+            )
+        if row.get("withdrawn_at"):
+            graph.add_edge(
+                GraphEdge(
+                    src=ref,
+                    dst=f"self_concept_withdrawn:{eid}",
+                    rel="REFUSED",
+                    layer="observed",
+                    ts=str(row.get("withdrawn_at")),
+                    source_table="self_concept_history",
+                    source_id=f"wd:{eid}",
+                    meta={"reason": str(row.get("withdrawn_reason") or "withdrawn")},
+                )
+            )
+
+
+def project_scratch_wiki(graph: EmergenceGraph, wiki_dir: Path | str) -> None:
+    """Read-only projection of Orion's scratch wiki pages, versions, links, and opens."""
+    root = Path(wiki_dir)
+    if not root.exists() or not root.is_dir():
+        return
+
+    version_counts: dict[str, int] = {}
+    for md in sorted(root.rglob("*.md")):
+        if md.name.startswith("."):
+            continue
+        try:
+            text = md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        first_line = text.splitlines()[0] if text else ""
+        m = _WIKI_META_RE.match(first_line)
+        rel_slug = md.stem.split(".v")[0]
+        if m:
+            slug, ver_s, turn_corr, written_at, page_kind = m.groups()
+            ver = int(ver_s)
+        else:
+            slug, ver, turn_corr, written_at, page_kind = rel_slug, 1, "", None, None
+        wref = f"wiki:{slug}"
+        version_counts[slug] = max(version_counts.get(slug, 0), ver)
+        title = text.splitlines()[1].strip() if len(text.splitlines()) > 1 else slug
+        graph.add_node(
+            GraphNode(
+                ref=wref,
+                kind="wiki",
+                surface="wiki",
+                ts=written_at,
+                label=title[:100],
+                source_table="scratch_wiki",
+                source_id=f"{slug}@v{ver}",
+                meta={"kind": page_kind or "note", "max_version": version_counts[slug]},
+            )
+        )
+        if turn_corr:
+            tref = f"turn:{turn_corr}"
+            graph.ensure_node(tref, kind="episode", surface="chat", ts=written_at)
+            graph.add_edge(
+                GraphEdge(
+                    src=tref,
+                    dst=wref,
+                    rel="REVISED_WIKI" if ver > 1 else "AUTHORED_WIKI",
+                    layer="observed",
+                    ts=written_at,
+                    source_table="scratch_wiki",
+                    source_id=f"write:{slug}:v{ver}",
+                    meta={"carried_by": "self", "version": ver},
+                )
+            )
+        for linked in _WIKI_LINK_RE.findall(text):
+            if linked != slug:
+                graph.add_edge(
+                    GraphEdge(
+                        src=wref,
+                        dst=f"wiki:{linked}",
+                        rel="CITES",
+                        layer="observed",
+                        ts=written_at,
+                        source_table="scratch_wiki",
+                        source_id=f"link:{slug}->{linked}",
+                        meta={"carried_by": "self"},
+                    )
+                )
+
+    opens = root / ".opens.jsonl"
+    if opens.exists():
+        try:
+            for idx, line in enumerate(opens.read_text(encoding="utf-8", errors="replace").splitlines()):
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                slug = str(rec.get("slug") or "").strip()
+                tcorr = str(rec.get("turn_id") or rec.get("turn") or "").strip()
+                ts = str(rec.get("at") or rec.get("ts") or "") or None
+                if slug and tcorr:
+                    wref = f"wiki:{slug}"
+                    tref = f"turn:{tcorr}"
+                    graph.ensure_node(wref, kind="wiki", surface="wiki", ts=ts)
+                    graph.ensure_node(tref, kind="episode", surface="chat", ts=ts)
+                    graph.add_edge(
+                        GraphEdge(
+                            src=wref,
+                            dst=tref,
+                            rel="OPENED_WIKI",
+                            layer="observed",
+                            ts=ts,
+                            source_table="scratch_wiki:.opens.jsonl",
+                            source_id=f"open:{idx}:{slug}",
+                            meta={"carried_by": "self"},
+                        )
+                    )
+        except (OSError, ValueError):
+            pass

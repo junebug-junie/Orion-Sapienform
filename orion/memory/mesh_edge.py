@@ -74,6 +74,8 @@ CORE_PAGES_SQL = (
 # Bare table names on purpose (issue #3567): the governor reads as orion_readonly, whose search_path
 # is (orion_scope, public), so memory_crystallizations resolves to the AI-Town-filtered view
 # (scripts/sql/scope_orion_readonly_off_aitown.sql). AI Town stances are therefore not guarded there.
+# Stance rows go through ``strip_carried_text`` when they are indexed (``MeshEdgeGuard.from_texts``):
+# a summary that pastes in another author's report carries that report's titles, which are not speech.
 GUARD_MEMORY_SQL = (
     "SELECT 'episode_memory:' || memory_id::text AS source, statement AS text FROM episode_memory "
     "UNION ALL SELECT 'stance:' || crystallization_id::text, summary FROM memory_crystallizations "
@@ -123,7 +125,7 @@ DSN_ENV_KEYS = ("ORION_MESH_EDGE_PG_DSN", "POSTGRES_URI", "DATABASE_URL", "SUBST
 _QUOTES = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "—": " ", "–": " "})
 _NON_WORD = re.compile(r"[^a-z0-9]+")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
-_CITE = re.compile(r"\s*\[[^\]]*(?<![\w-])(?:person_fact|episode_memory|stance|self_concept_history|chat_history_log):[^\]]*\]")
+_CITE = re.compile(r"\s*(?<!\[)\[[^\]]*(?<![\w-])(?:person_fact|episode_memory|stance|self_concept_history|chat_history_log):[^\]]*\](?!\])")
 
 
 class MeshEdgeLeak(RuntimeError):
@@ -203,6 +205,18 @@ _SENTENCE_END = re.compile(r"[.!?][\"')\]*_`’”]*$")
 # Ordinary prose like "she/her", "and/or" or "24/7" is NOT a pointer (one slash, no extension).
 _POINTER_TOKEN = re.compile(r"://|^www\.|/[^/\s]*/|\\|`|\w_\w|[A-Za-z0-9]\.[A-Za-z]{2,}")
 
+# A ``stance`` summary is Orion's own sentence about an episode, and it can carry another author's report,
+# headings and all. A heading line is a document's title, not anyone's private speech. On 2026-12-28 one such
+# heading put eight folded words into the verbatim set, and that single run withheld three of Orion's reviews of
+# PR #6013, each citing a wiki page whose path names the same episode. Only heading lines go: whose words a quote
+# in running text holds cannot be read off its shape, so every quote stays guarded (code review of PR #6046).
+_MARKDOWN_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+[^\n]*", re.MULTILINE)
+
+
+def strip_carried_text(text: str) -> str:
+    """A ``stance`` row's text without its markdown heading lines. Everything else is unchanged."""
+    return _MARKDOWN_HEADING.sub(" ", str(text or ""))
+
 
 def prose_segments(sentence: str) -> List[List[str]]:
     """Folded word runs of one guarded sentence, split at pointer tokens (URLs, paths, code)."""
@@ -245,6 +259,8 @@ class MeshEdgeGuard:
         rows = raw = 0
         for source, text in items:
             rows += 1
+            if source.startswith("stance:"):
+                text = strip_carried_text(text)
             for sent in sentences(text):
                 norm = normalize(sent)
                 words = norm.split()
@@ -687,5 +703,5 @@ __all__ = [
     "CORE_PAGES_SQL", "LeakHit", "MIN_WORDS", "MeshEdgeGuard", "MeshEdgeLeak", "MeshEdgeUnavailable",
     "REDACTION_MARKER", "SHINGLE_WORDS", "SHINGLE_WORDS_ENV_KEY", "check_outbound", "fold_words",
     "guard_texts_from_rows", "load_guard", "normalize", "prose_segments", "resolve_dsn", "sentences",
-    "shingle_words",
+    "shingle_words", "strip_carried_text",
 ]

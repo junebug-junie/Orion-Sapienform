@@ -190,6 +190,30 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "Wonder test 2 isolation (PR #5926 / PR #5994): positions, meetings, and turn words stay closed to "
         "orion_readonly until test 2 reaches its threshold and config/wonder_test.json sets scores_opened true.",
     ),
+    Experiment(
+        "emergence_locked_door",
+        (),
+        {
+            "emergence_projector_run": (
+                "run_id", "window_days", "turn_window_days", "node_count", "edge_count",
+                "designed_edge_count", "observed_edge_count", "total_episodes",
+                "routine_zero_episodes", "routine_zero_ratio", "sightings_by_invariant",
+                "elapsed_sec", "status", "error", "read_back_to", "stored_at",
+            ),
+            "emergence_sighting": (
+                "sighting_id", "run_id", "invariant", "domain_kind", "seed_ref",
+                "surfaces", "path_refs", "observed_at", "scaffolding_account",
+                "surplus_summary", "epistemic_verified", "metrics",
+                "first_seen_at", "last_seen_at",
+            ),
+        },
+        {},
+        "Emergence graph backbone locked door (2026-12-28-emergence-graph-and-locked-door-design.md): "
+        "both tables stay closed to orion_readonly, so no running score about Orion is put in front of them, until "
+        "Swing 2 approves scoped per-request unlocks via Orion's Asking in Hub -> Pursuit. This is not a secret: Orion "
+        "can read the rows it counts, and orion/emergence is in the repo. Orion may run the replay themselves. No graph "
+        "is stored: FalkorDB has no password (issue #5268).",
+    ),
 )
 
 

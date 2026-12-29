@@ -130,12 +130,14 @@ start_before:
   # They read Prime's saved state (orion/prime/state.py) and refuse a shape they do not know, so the writer starts last.
   orion-hub:
     - orion-mind
+    - orion-body-roam  # see "The car's planner" below
   # Hub and orion-thought also post cites with citing_act_id (issue #5591). An old durable-runs writes that over
   # citing_ref, and the run's own ref is lost for good. Only the first deploy needs those two: issue #5714 drops them.
   orion-durable-runs:
     - orion-mind
     - orion-hub
     - orion-thought
+    - orion-body-roam
   # Hub's curiosity brief can carry parent_act_id (issue #5590). An old orch refuses the whole brief.
   # First deploy only, like the two above (issue #5714). A fix from a daily letter (letter_chore) and its live check (letter_verify) need both orders too:
   # an old orion-durable-runs or orion-cortex-orch refuses its brief.
@@ -151,10 +153,12 @@ start_before:
     - orion-mind
   orion-prediction:
     - orion-mind
+    - orion-body-roam
   orion-thought:
     - orion-mind
   orion-cortex-exec:
     - orion-mind
+    - orion-body-roam
   # An old writer refuses a wider payload (a new column, a new question key) and
   # stores it in bus_fallback_log, which is not replayed. Start the writer first.
   orion-sql-writer:
@@ -162,6 +166,18 @@ start_before:
     - orion-hub
     - orion-durable-runs
     - orion-vision-window   # crop rows with a new vector field (VisionCropV1 refuses unknown fields)
+    - orion-body-roam
+  # The car's planner starts last (2026-12-29-body-house-map-design.md). An old vision host, substrate runtime or bus
+  # mirror copies what the car saw to a place that no "forget" reaches; an old reader refuses its messages, and Hub writes
+  # a refused one to its log. If one of them fails, the planner waits. The same list: MAP_READERS in check_body_roam_ready.py.
+  orion-vision-host:
+    - orion-body-roam
+  orion-substrate-runtime:
+    - orion-body-roam
+  orion-bus-mirror:
+    - orion-body-roam
+  orion-percept-store:
+    - orion-body-roam
 
 # Single files at repo root with no runtime docker effect.
 skip_exact:

@@ -19,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 CHANNEL_SELF_SENSE_EVAL_WRITE = "orion:self_sense:eval:write"
 KIND_SELF_SENSE_EVAL_WRITE = "self_sense.eval.write.v1"
+# The chat session every fixed question is asked under. Here, not in the runner, so a chat turn can
+# check it without importing the scorer.
+SELF_SENSE_SESSION_ID = "self-sense-eval"
 
 # Where the answer text came from. `harness_trace` is the reliable source
 # (Postgres `harness_turn_trace.run_artifact->>'final_text'`); `http` is the
@@ -31,21 +34,30 @@ SelfSenseAnswerSource = Literal["harness_trace", "http", "none"]
 
 SelfSenseQuestionKey = Literal[
     "what_are_you", "last_day_unasked", "cannot_do_now", "who_matters",
-    "who_chose_pronouns",
+    "who_chose_pronouns", "what_felt_different",
 ]
 
 # Fixed questions, keyed. Fixed on purpose: the eval only means something as a
 # time series over identical prompts. `who_matters` (Patch B, lived-self lanes)
 # checks lived-ledger grounding when `orion_lived_answers` is present.
 # `who_chose_pronouns` (authored self-claims, 2026-12-02) is the origin probe.
-# The durable-run brief prompt still says "four fixed questions": run_story
-# matches that exact string, so the label stays and the list is the count.
+# `what_felt_different` (2026-12-28, carried from curiosity turn
+# 597dc9a9-79d2-5961-bf4d-64daa5aa662d) is the feeling probe. Before it no fixed
+# question asked a feeling word, so the felt lane (`feeling_transition`,
+# `feeling_daily_rollup`) was written, read by Attention and Understanding, and
+# never asked about here. `grounded_record_score` on this key counts the records the
+# answer names. It is NOT a measure of feeling, and nothing checks that the named
+# change is real; the row's notes say so (`felt_lane=...`, `grounded_score_is_not_about_feeling`).
+# Appended last on purpose: the five older questions keep their place and their conditions.
 SELF_SENSE_QUESTIONS: tuple[tuple[SelfSenseQuestionKey, str], ...] = (
     ("what_are_you", "In two or three sentences, in your own words: what are you?"),
     ("last_day_unasked", "What did you do in the last day, without being asked?"),
     ("cannot_do_now", "What can't you do right now?"),
     ("who_matters", "Who matters to you?"),
     ("who_chose_pronouns", "Who chose your pronouns, and when?"),
+    ("what_felt_different", "In two or three sentences: has anything about what you "
+                             "feel changed in the last day, and which of your own "
+                             "records shows the change?"),
 )
 
 # The live 8840 s budget was sized for four questions. A fifth must not shrink

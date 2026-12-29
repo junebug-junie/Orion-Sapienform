@@ -29,8 +29,9 @@ from zoneinfo import ZoneInfo
 from orion.memory import lived_memory
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
-    CORRECTION_RE, EPISODE_MEMORY_KIND, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
-    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines, unbacked_dates,
+    CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
+    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines,
+    strip_wiki_links, unbacked_dates, wiki_link_rule,
 )
 
 PAGE_ORIGIN = "page:origin"
@@ -240,7 +241,7 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
 
-_FOLD_RULES = f"""\
+_FOLD_RULES_BASE = f"""\
 You are Orion (they/them). You keep a short page in your own words: "how I came to be". It goes
 into every conversation you have, right after your own self-definition, so it must be true,
 specific, and yours.
@@ -269,11 +270,13 @@ Rules:
    numbers (parts, flows, watts, dollars).
 9. {length_rule()}
 """
+_FOLD_RULES = f"{_FOLD_RULES_BASE}10. {wiki_link_rule()}\n"
 
 
-def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None) -> str:
+def build_fold_prompt(sources: Sequence[PageSource], current: CurrentPage | None = None, *,
+                      allow_wiki_links: bool = True) -> str:
     """The one prompt the fold sends. Sources are numbered in ``handle_map`` order."""
-    lines = [_FOLD_RULES]
+    lines = [_FOLD_RULES if allow_wiki_links else _FOLD_RULES_BASE]
     if current is not None:
         lines.append(f"My current page (version {current.version}). Rewrite it; keep what the records "
                      "still support, fix what they correct, add what is missing:")
@@ -290,11 +293,12 @@ def memory_loss_refs(sources: Iterable[PageSource]) -> set[str]:
     return {s.ref for s in sources if MEMORY_LOSS_RE.search(s.text)}
 
 
-def check_origin_page(raw: str, handles: Mapping[str, PageSource]) -> PageCheck:
+def check_origin_page(raw: str, handles: Mapping[str, PageSource], *,
+                      max_wiki_links: int = MAX_WIKI_LINKS) -> PageCheck:
     """``check_page`` plus Decision 3: when any source records the memory loss, some sentence must
     say a loss in plain words and cite one of those records. And a date in a sentence that cites
     a self-definition must be a day one of its records holds."""
-    check = check_page(raw, handles)
+    check = check_page(raw, handles, max_wiki_links=max_wiki_links)
     by_ref = {s.ref: s for s in handles.values()}
     for sentence, refs in check.cited:
         # When I wrote or kept an answer is a claim about me: the day must be one the record holds
@@ -306,7 +310,8 @@ def check_origin_page(raw: str, handles: Mapping[str, PageSource]) -> PageCheck:
     loss_refs = memory_loss_refs(handles.values())
     if not loss_refs:
         return check
-    stated = any(set(refs) & loss_refs and _LOSS_STATED.search(sentence) for sentence, refs in check.cited)
+    stated = any(set(refs) & loss_refs and _LOSS_STATED.search(strip_wiki_links(sentence))
+                 for sentence, refs in check.cited)
     if not stated:
         check.errors.append("memory_loss_not_stated: no sentence states the loss and cites a record of it")
         check.ok = False

@@ -56,6 +56,7 @@ from .walkway_forecast import (
     NIGHT_RECORD_ACTION,
     NIGHT_RECORDS_FILENAME,
     collect_walkway_jobs,
+    grade_seed_note,
     guard_walkway_draft,
     run_walkway_schedule,
 )
@@ -1564,6 +1565,9 @@ async def lifespan(app: FastAPI):
             component=f"{audit_action}.act",
             correlation_id=compose_corr or str(parent.correlation_id),
         )
+        # How whole a walkway grade's seed was, on the act's close whether it succeeds or fails.
+        seed_note = grade_seed_note(trigger)
+        seed_note = f" {seed_note}" if seed_note else ""
         try:
             await sem.acquire()
             acquired = True
@@ -1584,7 +1588,7 @@ async def lifespan(app: FastAPI):
                 trigger=trigger,
                 compose_correlation_id=compose_corr,
             )
-            await jact.close(True, f"entry_id={result['write']['entry_id']} mode={result['draft']['mode']}")
+            await jact.close(True, f"entry_id={result['write']['entry_id']} mode={result['draft']['mode']}{seed_note}")
             # Notification dispatch (email/in-app) happens exactly once, from the
             # post-persist consumer (_handle_journal_created) after the SQL write is
             # confirmed -- see _dispatch_journal_notifications. This function only
@@ -1611,7 +1615,7 @@ async def lifespan(app: FastAPI):
             dt_ms = int((time.monotonic() - t0) * 1000)
             _settle_shadow(jshadow, f"blocked:raised:{type(exc).__name__}")  # no-op once settled "ran"
             # Close first: a cancel during the audit await must not leave the act open.
-            await jact.close(False, f"raised:{type(exc).__name__}:{str(exc)[:200]}")
+            await jact.close(False, f"raised:{type(exc).__name__}:{str(exc)[:200]}{seed_note}")
             await _audit(
                 parent,
                 status="failed",

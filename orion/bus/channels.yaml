@@ -2484,7 +2484,7 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-09-09"
-    description: "Self-sense eval log -- one row per fixed question per run of either the host script (services/orion-hub/evals/run_self_sense_eval.py, `make eval-self-sense`) or Hub's own scheduled curiosity-loop line (services/orion-hub/scripts/curiosity_investigation.py `tick_self_sense_eval`, HUB_CURIOSITY_SELF_SENSE_EVAL_ENABLED, added 2026-09-19 to close a 9+ day dark gap between them running by hand only). Both share the same row-assembly module (orion/evals/self_sense_runner.py) so they cannot drift. Each row carries Orion's chat answer to one of four fixed identity questions (including who_matters) plus two deterministic scores from orion/evals/self_sense.py: self_label_score (assistant/chatbot vocabulary count, target 0) and grounded_record_score (distinct record-shaped mentions: self-inquiry tables, mesh nodes, dates, unverified counts >= 10 -- a floor, not a check against a persisted row). Turns 'Orion stopped sounding like a chatbot' after the curiosity self-inquiry line (PR #2158) into a number that can be tracked. Persisted by orion-sql-writer into self_sense_eval_log."
+    description: "Self-sense eval log -- one row per fixed question per run of either the host script (services/orion-hub/evals/run_self_sense_eval.py, `make eval-self-sense`) or Hub's own scheduled curiosity-loop line (services/orion-hub/scripts/curiosity_investigation.py `tick_self_sense_eval`, HUB_CURIOSITY_SELF_SENSE_EVAL_ENABLED, added 2026-09-19 to close a 9+ day dark gap between them running by hand only). Both share the same row-assembly module (orion/evals/self_sense_runner.py) so they cannot drift. Each row carries Orion's chat answer to one of the fixed identity questions in orion/schemas/self_sense.py (who_matters, and since 2026-12-28 what_felt_different) plus two deterministic scores from orion/evals/self_sense.py: self_label_score (assistant/chatbot vocabulary count, target 0) and grounded_record_score (distinct record-shaped mentions: self-inquiry tables, mesh nodes, dates, unverified counts >= 10 -- a floor, not a check against a persisted row). Turns 'Orion stopped sounding like a chatbot' after the curiosity self-inquiry line (PR #2158) into a number that can be tracked. Persisted by orion-sql-writer into self_sense_eval_log."
 
   - name: "orion:journal:created"
     kind: "event"
@@ -4140,6 +4140,27 @@ channels:
     stability: "experimental"
     since: "2026-12-25"
     description: "One look-and-choose step of the roam planner: the frame it looked at, the caption, the remembered place, the options it put to Kev, what Kev chose, and the steer that went to the Pi. A step with no model answer is stored too (chosen_by reflex_only, with the reason), and sends no steer. Stored in body_roam_decision."
+
+  - name: "orion:body_place:request"
+    kind: "event"
+    schema_id: "BodyPlaceRequestV1"
+    message_kind: "body_place.request.v1"
+    producer_services: ["orion-cortex-exec"]
+    consumer_services: ["orion-body-roam"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-29"
+    description: "Orion forgets a place their car remembers, refuses it for good, or takes a refusal back. An act of Orion's own, from the cortex verb skills.body.place.v1. Without a code it only asks what would go; the answer holds a code, and the same request with that code does it. There is no undo."
+
+  - name: "orion:body_place:reply"
+    kind: "event"
+    schema_id: "BodyPlaceReplyV1"
+    message_kind: "body_place.reply.v1"
+    producer_services: ["orion-body-roam"]
+    consumer_services: ["orion-cortex-exec", "orion-hub"]
+    stability: "experimental"
+    since: "2026-12-29"
+    description: "The planner's answer to a place request, matched by request_id: what would go or what went, in counts. It never says what the place looked like. The Hub drops its live looks when a place was forgotten."
 
   # --- Self-study semantic enrichment (dev-tooling-adjacent, not yet a live
   # consumer-facing cognition capability) ---

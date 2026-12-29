@@ -84,7 +84,7 @@ def test_invocation_fields_round_trip_into_run_artifact(session):
         ("dig", "call_derived_mixed_fail_ok", 1),
     ]
     assert all(r["chars"] == 0 for r in rows)
-    assert rows[4]["url"] == "python -P -m orion.dig know-typo arturo"
+    assert rows[4]["url"] == "python -P -m orion.dig know-typo ruperto"
 
     # The post-deploy proof query, run against the stored row.
     proof = session.execute(text(

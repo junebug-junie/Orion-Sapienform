@@ -15,7 +15,7 @@ What this module does, in order:
    current name. A pair that does not diff that way gives nothing (no guess).
 3. ``page_referent_errors`` is the fold-output check (issue #4428). In one page sentence it
    counts how many times the referent is named: each current name is one mention (a former name
-   attached to it, "el Coco (formerly Arturo Sol)" or "el Coco, formerly Arturo Sol", is the same
+   attached to it, "[dog] (formerly [old name])" or "[dog], formerly [old name]", is the same
    mention), and each former name standing on its own is another. Two mentions in one sentence is
    one referent written as two (``one_referent_as_two``), with one exception: a sentence that
    relates a marked former name to the current name ("the dog formerly named X has been renamed
@@ -85,8 +85,8 @@ _JUNIPER_TURNS_SQL = (
     f"ORDER BY c.created_at, c.id), '[]'::json) {_CITED_JUNIPER_TURNS})"
 )
 # Active successors next to the row they retired by an update, plus every active person's name (a
-# former name that is also a person's name is never a rule: "Arturo" the dog must not rewrite a man
-# named Arturo at the door). An animal's own card (role 'animal') is not a person's name: it must not
+# former name that is also a person's name is never a rule: "[old name]" the dog must not rewrite a man
+# named [old name] at the door). An animal's own card (role 'animal') is not a person's name: it must not
 # switch off the rule about its own former name. '%%' is a literal wildcard pair: safe whether or not the driver formats.
 _PERSON_NAMES_SQL = (
     "(SELECT array_agg(p.display_name) FROM person p WHERE p.status = 'active' AND p.merged_into IS NULL "
@@ -136,7 +136,7 @@ def _marked(text: str, at: int) -> bool:
     return _PAST_MARKER.search(text[max(0, at - _MARKER_WINDOW):at]) is not None
 
 
-# A former name attached to the current name right before it: "el Coco (formerly X)", "el Coco, formerly X".
+# A former name attached to the current name right before it: "[dog] (formerly X)", "[dog], formerly X".
 _ATTACH_GAP = re.compile(r"^\s*(?:\(|,)?\s*formerly(?:\s+(?:named|called|known as))?\s*$", re.IGNORECASE)
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 
@@ -161,7 +161,7 @@ def alias_from_pair(new_statement: str, old_statement: str) -> list[NameAlias]:
     for match in _FORMERLY_PAREN.finditer(new):
         former = _norm_ws(match.group(1))
         stripped = new[:match.start()] + new[match.end():]
-        # Longest common prefix / suffix, snapped to word edges, so "Coco" vs "Cocoa" does not split a word.
+        # Longest common prefix / suffix, snapped to word edges, so "Pip" vs "Pippa" does not split a word.
         p = 0
         while p < min(len(stripped), len(old)) and stripped[p] == old[p]:
             p += 1
@@ -181,7 +181,7 @@ def alias_from_pair(new_statement: str, old_statement: str) -> list[NameAlias]:
         replaced = old[p:len(old) - s].strip(" ,;")
         if not current or replaced.lower() != former.lower():
             continue
-        # A name has a capitalized word ("el Coco"); "the dog (formerly Arturo)" names nothing.
+        # A name has a capitalized word ("el Rex"); "the dog (formerly Pip)" names nothing.
         if not any(w[:1].isupper() for w in current.split()):
             continue
         if len(current.split()) > MAX_NAME_WORDS or len(former.split()) > MAX_NAME_WORDS:
@@ -228,10 +228,10 @@ def juniper_turn_naming(alias: NameAlias, turns: Sequence[Mapping[str, str]]) ->
     words (_former_re: a proper name, so "pip" the word is not "Pip"), the current name by _current_re. One
     sentence, so "Pip chewed a shoe. I bought Biscuit treats." does not back "Biscuit (formerly Pip)".
 
-    Direction (PR #4784, Orion r1 q5): in that sentence she says the former name first ("Arturo Sol = el
-    Coco", "we renamed Arturo to el Coco"). The pair's direction comes from which row was retired; her word
-    order is a second, independent reading of it, so a successor with the names swapped ("Arturo (formerly
-    el Coco)") is refused. Word order, not a phrase list. A rename she says current-name-first ("Biscuit,
+    Direction (PR #4784, Orion r1 q5): in that sentence she says the former name first ("[old name] =
+    [dog]", "we renamed [old name] to [dog]"). The pair's direction comes from which row was retired; her word
+    order is a second, independent reading of it, so a successor with the names swapped ("[old name] (formerly
+    [dog])") is refused. Word order, not a phrase list. A rename she says current-name-first ("Biscuit,
     who used to be Pip") is refused too: the check fails closed."""
     former_re = _former_re([_plain_quotes(alias.former)])
     current_re = _current_re(_plain_quotes(alias.current))
@@ -311,18 +311,18 @@ def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
 
 
 def _current_re(current: str) -> re.Pattern[str]:
-    """The current name, or a capitalized word of it said alone ("Coco" for "el Coco"): both are the
-    current name, so "Coco and Arturo" is not rewritten into "Coco and el Coco"."""
+    """The current name, or a capitalized word of it said alone ("Rex" for "el Rex"): both are the
+    current name, so "Rex and [old name]" is not rewritten into "Rex and el Rex"."""
     heads = [w for w in current.split() if w[:1].isupper() and len(w) >= 3 and w != current]
-    # The full name ignores case ("El Coco" at a sentence start). A head word alone is case-sensitive,
-    # like a former name: lowercase "coco" is a word, not the dog.
+    # The full name ignores case ("El Rex" at a sentence start). A head word alone is case-sensitive,
+    # like a former name: the lowercase word is not the dog.
     full = "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else re.escape(c) for c in current)
     alts = "|".join([full, *(re.escape(h) for h in heads)])
     return re.compile(rf"(?<![\w])(?:{alts})(?![\w])")
 
 
 def _former_re(formers: Sequence[str]) -> re.Pattern[str]:
-    # Longest first, so "Arturo Sol" is one mention, not "Arturo" plus a stray "Sol". Case-sensitive:
+    # Longest first, so "Pip Starling" is one mention, not "Pip" plus a stray "Starling". Case-sensitive:
     # a former name is a proper name, and an ordinary word that happens to match must not count.
     alts = "|".join(re.escape(f) for f in sorted(set(formers), key=len, reverse=True))
     return re.compile(rf"(?<![\w])(?:{alts})(?![\w])")
@@ -344,8 +344,8 @@ _PROTECTED = re.compile(
     r"|`[^`\n]*`"                 # inline code
     r"|\S+://\S+"                 # URL
     r"|\"[^\"]*\"|“[^”]*”|‘[^’]*’"  # double and curly quotes: someone's words
-    r"|(?<![\w'])'[^'\n]+'(?![\w'])"  # single quotes bounded by non-word characters (not "Arturo's")
-    r"|\*[^*\n]+\*",               # *...*: the live rename turn quoted her as *Arturo Sol is no more.*
+    r"|(?<![\w'])'[^'\n]+'(?![\w'])"  # single quotes bounded by non-word characters (not "Pip's")
+    r"|\*[^*\n]+\*",               # *...*: the live rename turn quoted her as *[old name] is no more.*
     re.DOTALL,
 )
 
@@ -457,8 +457,8 @@ def alias_note(aliases: Sequence[NameAlias]) -> Optional[str]:
             + ". Use the current name; add \"(formerly ...)\" at most once.")
 
 
-# A former name right before an auxiliary or being verb is the subject of its sentence ("Arturo Sol is no
-# more", "Arturo Sol was the rescue name"). The predicate may be about the name, not the dog: any change
+# A former name right before an auxiliary or being verb is the subject of its sentence ("[old name] is no
+# more", "[old name] was the rescue name"). The predicate may be about the name, not the dog: any change
 # ties it to the living dog (PR #4671, Orion r1 q3, r2 b). So that sentence is left as written and counted
 # (left["name_subject"]). Closed grammatical class, not a topic list.
 _SUBJECT = re.compile(r"^\s+(?:is|was|are|were|has|had|have|will|would|can|could|isn['’]t|wasn['’]t|hasn['’]t)\b",
@@ -489,10 +489,10 @@ def rewrite_detail(text: str, aliases: Sequence[NameAlias]) -> Rewrite:
     current name ("beside_current"); and a former name that is the subject of an auxiliary or being verb
     ("name_subject", see ``_SUBJECT``). Otherwise:
 
-    - replaced by the current name: only a multi-word former name used as a possessive ("Arturo Sol's
-      prescription" -> "el Coco's prescription"). That is the slip the 2026-12-03 replies made (2 of 3).
-    - annotated, "<former> (now <current>)": every other use ("I miss Arturo Sol" -> "I miss Arturo Sol (now
-      el Coco)"). The former name stays, so a sentence about the old name keeps it (Orion r2 a), and a
+    - replaced by the current name: only a multi-word former name used as a possessive ("[old name]'s
+      [a private matter]" -> "[dog]'s [a private matter]"). That is the slip the 2026-12-03 replies made (2 of 3).
+    - annotated, "<former> (now <current>)": every other use ("I miss [old name]" -> "I miss [old name] (now
+      [dog])"). The former name stays, so a sentence about the old name keeps it (Orion r2 a), and a
       one-word given name that may be a person's stays readable (Orion r1 q1). Pairs whose former name is an
       active person's name are never loaded at all (``aliases_from_rows``)."""
     left: dict[str, int] = {}
@@ -561,7 +561,7 @@ def _sentences(text: str) -> list[str]:
 def names_a_former(text: str, aliases: Sequence[NameAlias]) -> bool:
     """True when ``text`` says any former name at all (marked or not). Used on the user's message:
     a turn where Juniper herself says the old name is a turn about the name, and the reply's
-    mentions of it ("did he ever turn around for Arturo?") are not to be rewritten."""
+    mentions of it ("did he ever turn around for [old name]?") are not to be rewritten."""
     groups = _by_current(aliases)
     return any(_former_re(formers).search(text or "") for formers in groups.values())
 

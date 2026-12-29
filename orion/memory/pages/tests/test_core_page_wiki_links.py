@@ -313,7 +313,7 @@ def test_downstream_consumers_preserve_links_and_keep_guard_and_mesh_edge_intact
     page = (
         "Juniper uses she/her [S1]. "
         'She lives in Millbrook and loves "the snowy walkway at dusk", see [[lately]] [S2]. '
-        "Biscuit is her small brown dog who naps by the stove, see [[el-coco]] [S3]."
+        "Biscuit is her small brown dog who naps by the stove, see [[el-pomo]] [S3]."
     )
     check = check_page(page, _handles())
     assert check.ok, check.errors
@@ -341,18 +341,18 @@ def test_downstream_consumers_preserve_links_and_keep_guard_and_mesh_edge_intact
     view = page_view("juniper", [
         {"version": 1, "content": check.stored_text, "created_at": T, "produced_by": "core_page_fold"},
     ])
-    assert view["versions"][0]["wiki_links"] == ["lately", "el-coco"]
+    assert view["versions"][0]["wiki_links"] == ["lately", "el-pomo"]
 
     # origin_history stored_to_handles / page_refs do not confuse [[slug]] with cites.
     as_handles, hmap = stored_to_handles(check.stored_text)
-    assert "[[lately]]" in as_handles and "[[el-coco]]" in as_handles
+    assert "[[lately]]" in as_handles and "[[el-pomo]]" in as_handles
     assert set(hmap.values()) == set(check.refs)
     assert history_page_refs(check.stored_text) == check.refs
 
     # Mesh-edge guard still blocks quoting a core page sentence with [[slug]], whether brackets are kept or stripped.
     guard = MeshEdgeGuard.from_texts([("page:juniper", check.stored_text)])
-    assert guard.find("Biscuit is her small brown dog who naps by the stove, see [[el-coco]].")
-    assert guard.find("Biscuit is her small brown dog who naps by the stove, see el coco.")
+    assert guard.find("Biscuit is her small brown dog who naps by the stove, see [[el-pomo]].")
+    assert guard.find("Biscuit is her small brown dog who naps by the stove, see el pomo.")
 
 
 def test_single_word_renamed_referent_linking_to_own_slug_is_not_double_counted():

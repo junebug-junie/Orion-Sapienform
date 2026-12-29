@@ -185,7 +185,7 @@ Wave order cannot poison `fetches_outside` grades until that flag is flipped.
 
 ## Acceptance sketch (Epic 0b)
 
-1. Fixture: Bash `python -P -m orion.dig know arturo` + tool_result →
+1. Fixture: Bash `python -P -m orion.dig know [old name]` + tool_result →
    `source_fetches` row with `kind=dig` and query in `url`.
 2. Path: harness runner motor result carries that row.
 3. Control: quoted dig prose in Bash does not count; dig alone does not

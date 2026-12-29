@@ -14,7 +14,7 @@ def _result(tid, text):
 
 def test_replay_counts_invocations_not_tool_uses():
     out = replay([
-        _use("a", 'python -P -m orion.dig know arturo; psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"'),
+        _use("a", 'python -P -m orion.dig know ruperto; psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"'),
         _result("a", "ok"),
         _use("b", 'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 2"'),
         _result("b", "ok"),

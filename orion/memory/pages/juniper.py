@@ -7,7 +7,7 @@ What this module does, in order:
 1. ``load_sources`` reads the records the page may say anything about: Juniper's own People-page
    answers (``person_fact`` joined to ``person``, removed facts left out) and Orion's distilled
    memories about her (``episode_memory`` purpose ``about_juniper``, plus ``happened`` rows that
-   name her -- that is where her corrections live, e.g. "el Coco is a dog, not a cat").
+   name her -- that is where her corrections live, e.g. "[dog] is a dog, not a cat").
 2. ``build_fold_prompt`` numbers every source ``[S1]..[Sn]`` and asks for the page with a cite
    after every sentence. Strata has no constrained JSON, so the answer is plain prose and the
    check below is the contract.

@@ -521,7 +521,7 @@ async def run(args: argparse.Namespace) -> int:
     if args.plan_file and args.sample:
         raise SystemExit("--plan-file and --sample are exclusive: a plan already names its sample")
     if args.sample or TERMS_LOCAL.exists():
-        # chat exchanges mention dogs/cats all the time (Arturo, the neighbours' dogs): key rows
+        # chat exchanges mention dogs/cats all the time ([old name], the neighbours' dogs): key rows
         # there are the named people/places/pet only
         KEY_ROW_RE = key_row_re(load_terms(), generic_animals=args.source != "chat")  # --sample needs the real names; other paths use them if present
     plan_from: dict[str, Any] = {}

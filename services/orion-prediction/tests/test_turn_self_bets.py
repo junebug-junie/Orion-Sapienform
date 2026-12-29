@@ -59,7 +59,7 @@ def test_dig_source_fetches_do_not_count_as_fetches_outside():
     """Epic 0b: internal dig/self-model rows must not settle turn.self.fetches_outside."""
     dig_only = [
         {
-            "url": "python -P -m orion.dig know arturo",
+            "url": "python -P -m orion.dig know ruperto",
             "tool_name": "Bash",
             "content_chars": 40,
             "kind": "dig",

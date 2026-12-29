@@ -1,19 +1,19 @@
 ## Summary
 
-- Chose `supersedes_memory_id` through `apply_link`, relation `update`. The four 2026-11-08 Arturo events stay events. Each successor says el Coco, formerly Arturo. The old row is retired, not deleted.
+- Chose `supersedes_memory_id` through `apply_link`, relation `update`. The four 2026-11-08 [old name] events stay events. Each successor says [dog], formerly [old name]. The old row is retired, not deleted.
 - The 2026-11-27 rename row stays active. It is the record that the two names are one dog. It is not the single pointer for all four events.
 - Live apply on conjourney wrote the four update links. A second dry-run proposed nothing.
-- `page:juniper` inputs no longer hold Arturo as a living second dog. Three re-fold dry-runs still copied version 16's "also have a dog" clause. That prose was not stored. Follow-up is issue #4428.
+- `page:juniper` inputs no longer hold [old name] as a living second dog. Three re-fold dry-runs still copied version 16's "also have a dog" clause. That prose was not stored. Follow-up is issue #4428.
 
 ## Outcome moved
 
-Recall no longer reads the four adoption-day Arturo sentences as the current wording. Each successor keeps that event's own `occurred_at` (2026-11-08), not the rename moment. The prior-name row stays reachable for a past-tense read until `invalid_at` 2026-11-26 21:33 UTC (`invalid_reason=update`). `due_after` on the follow-up stays 2026-11-08 16:00.
+Recall no longer reads the four adoption-day [old name] sentences as the current wording. Each successor keeps that event's own `occurred_at` (2026-11-08), not the rename moment. The prior-name row stays reachable for a past-tense read until `invalid_at` 2026-11-26 21:33 UTC (`invalid_reason=update`). `due_after` on the follow-up stays 2026-11-08 16:00.
 
-The page fold is not gated. `fold_inputs_two_dogs` only reports whether the fold's inputs still hold Arturo as a living name beside el Coco. Nothing in `orion/memory/pages/` calls it, so a producer never refuses a two-dog fold. It also does not catch a page that names el Coco twice: "formerly Arturo" is not a living name. The stored page is still version 16, which says two dogs. That prose is issue #4428.
+The page fold is not gated. `fold_inputs_two_dogs` only reports whether the fold's inputs still hold [old name] as a living name beside [dog]. Nothing in `orion/memory/pages/` calls it, so a producer never refuses a two-dog fold. It also does not catch a page that names [dog] twice: "formerly [old name]" is not a living name. The stored page is still version 16, which says two dogs. That prose is issue #4428.
 
 ## Current architecture
 
-`apply_link` in `orion/memory/episode/supersede.py` marks an old episode row `superseded`, sets `invalid_at` / `invalidated_by` / `invalid_reason`, and points the new row's `supersedes_memory_id` at the old one. Live recall uses `EPISODE_SQL` in `orion/memory/lived_memory.py`, which drops a row another active row supersedes. `page:juniper` reads only active rows (`orion/memory/pages/juniper.py`). The generic pass in `scripts/memory_supersede_pass.py` is model-classified and will not retire a follow-up. Nothing scheduled had linked the Arturo rename to the four older events. Evidence: `docs/superpowers/evidence/2026-12-04-embodiment-chat-cognition-read/README.md`.
+`apply_link` in `orion/memory/episode/supersede.py` marks an old episode row `superseded`, sets `invalid_at` / `invalidated_by` / `invalid_reason`, and points the new row's `supersedes_memory_id` at the old one. Live recall uses `EPISODE_SQL` in `orion/memory/lived_memory.py`, which drops a row another active row supersedes. `page:juniper` reads only active rows (`orion/memory/pages/juniper.py`). The generic pass in `scripts/memory_supersede_pass.py` is model-classified and will not retire a follow-up. Nothing scheduled had linked the [old name] rename to the four older events. Evidence: `docs/superpowers/evidence/2026-12-04-embodiment-chat-cognition-read/README.md`.
 
 ## Architecture touched
 
@@ -77,12 +77,12 @@ Recall's serving SQL already excludes superseded rows. A live chat turn was not 
 
 ## Review findings fixed
 
-- Finding: a follow-up is normally not supersedable, and one of the four events is a follow-up. Blank-skipping it would leave "Arturo" active in recall.
+- Finding: a follow-up is normally not supersedable, and one of the four events is a follow-up. Blank-skipping it would leave "[old name]" active in recall.
   - Fix: `row_supersede_blocked` allows purpose `follow_up` only when the caller passes it. `orion_view` and `confirmed` stay blocked. Unit test covers all three.
   - Evidence: `test_follow_up_stays_blocked_unless_the_operator_names_that_purpose`; live event on `e20ac4a5-2ee5-50a5-9d2a-c30fd12eeb01` has `operator_purpose=follow_up` and `relation=update`.
 - Finding: one rename row cannot point at four events (`supersedes_memory_id` is one id).
   - Fix: four successor rows, each an update of one event. The rename row is left active.
-  - Evidence: audit below. Successor statements still contain adopted / crate / naps / patrolled.
+  - Evidence: audit below. Successor statements still contain adopted / [place] / naps / patrolled.
 
 Reviewed in this session. No second reviewer was spawned.
 
@@ -97,6 +97,8 @@ The four links are already applied. To fold the page later (do not store a draft
 ```bash
 curl -sS -X POST "http://127.0.0.1:8124/core-pages/juniper/fold?dry_run=true"
 # only if that prose is one dog:
+
+Private details in this file are in brackets.
 curl -sS -X POST "http://127.0.0.1:8124/core-pages/juniper/fold?dry_run=false"
 ```
 
@@ -104,7 +106,7 @@ Undo one pair:
 
 ```bash
 .venv/bin/python scripts/memory_supersede_pass.py undo \
-  --old <OLD_ID> --new <NEW_ID> --actor operator --note "put the Arturo wording back"
+  --old <OLD_ID> --new <NEW_ID> --actor operator --note "put the [old name] wording back"
 ```
 
 Re-run the pass (idempotent; a second dry-run already showed 0 pending):
@@ -119,33 +121,33 @@ Re-run the pass (idempotent; a second dry-run already showed 0 pending):
 ## Risks / concerns
 
 - Severity: medium
-- Concern: stored `page:juniper` is still version 16 (two dogs). Three dry-run folds on 2026-12-04 rewrote the name to el Coco (formerly Arturo Sol) and kept "though they also have a dog named el Coco". Attempt 2 would have passed the cite check. It was not published.
-- Mitigation: issue #4428. It has to change the fold, not re-run it. The stored page is fed back in as "My current page. Rewrite it", so the two-dog sentence has its own carrier. The cite check lets "also have a dog named el Coco" pass. `fold_inputs_two_dogs` is report-only and would not refuse that sentence.
+- Concern: stored `page:juniper` is still version 16 (two dogs). Three dry-run folds on 2026-12-04 rewrote the name to [dog] (formerly [old name]) and kept "though they also have a dog named [dog]". Attempt 2 would have passed the cite check. It was not published.
+- Mitigation: issue #4428. It has to change the fold, not re-run it. The stored page is fed back in as "My current page. Rewrite it", so the two-dog sentence has its own carrier. The cite check lets "also have a dog named [dog]" pass. `fold_inputs_two_dogs` is report-only and would not refuse that sentence.
 
 - Severity: low
 - Concern: a past-tense read between the event and the rename now sees both the retired wording and the successor. At exactly 2026-11-26 21:33:00 UTC only the successors (and the rename row) qualify. One second earlier, both do, because the successor's `occurred_at` is the event and the old row's `invalid_at` is still the rename.
 - Mitigation: live recall serves only the successor. The overlap is the cost of not dating the event on the rename day.
 
 - Severity: low
-- Concern: `POST /lived/know` on 2026-12-04 returned the adoption successor `daaa8510` dated 2026-11-08, plus the crate and nap successors on that day. The retired ids were absent. The follow-up successor `feb2c363` was not in those 8 hits. A full Hub chat reply was not generated.
+- Concern: `POST /lived/know` on 2026-12-04 returned the adoption successor `daaa8510` dated 2026-11-08, plus the [place] and nap successors on that day. The retired ids were absent. The follow-up successor `feb2c363` was not in those 8 hits. A full Hub chat reply was not generated.
 - Mitigation: none for the date. Recall is serving the repaired event time.
 
 ## Dry-run before / after
 
-Rename row kept active: `bf26841e-3208-5837-8459-00a849c4e6ad`. "Juniper told me that Arturo Sol and el Coco are the same dog, renamed the day after adoption."
+Rename row kept active: `bf26841e-3208-5837-8459-00a849c4e6ad`. "Juniper told me that [old name] and [dog] are the same dog, renamed the day after adoption."
 
 | Event | Old id | Before | After |
 |---|---|---|---|
-| adoption | `ec39f0db-f7f7-50a5-be04-901c208900a6` | adopted a 3-year-old dog named Arturo Sol | named el Coco (formerly Arturo Sol); rescue clause kept |
-| crate | `7247d2c9-2905-515d-8392-bf8496043208` | Arturo goes to the crate | el Coco (formerly Arturo) goes to the crate |
-| nap | `71a74d69-4b27-5279-bf5f-9534286ed196` | sitting near Arturo while he naps | sitting near el Coco (formerly Arturo) while he naps |
-| follow_up | `e20ac4a5-2ee5-50a5-9d2a-c30fd12eeb01` | if Arturo slept his first night or patrolled | if el Coco (formerly Arturo) slept his first night or patrolled |
+| adoption | `ec39f0db-f7f7-50a5-be04-901c208900a6` | adopted a 3-year-old dog named [old name] | named [dog] (formerly [old name]); rescue clause kept |
+| [place] | `7247d2c9-2905-515d-8392-bf8496043208` | [old name] goes to the [place] | [dog] (formerly [old name]) goes to the [place] |
+| nap | `71a74d69-4b27-5279-bf5f-9534286ed196` | sitting near [old name] while he naps | sitting near [dog] (formerly [old name]) while he naps |
+| follow_up | `e20ac4a5-2ee5-50a5-9d2a-c30fd12eeb01` | if [old name] slept his first night or patrolled | if [dog] (formerly [old name]) slept his first night or patrolled |
 
 ## Postgres audit (after apply)
 
 All four old rows: `status=superseded`, `invalid_reason=update`, `invalid_at=2026-11-26 21:33:00+00`, `invalidated_by` = the successor. Each successor is `active` and `supersedes_memory_id` points at its old row. Actor `memory.arturo_rename_alias`, path `operator`.
 
-Page version 16, stored 2026-12-04 08:18 UTC, still says Arturo Sol and el Coco are two dogs. Fold dry-run (not stored), attempt 2, decision `would_write`: the adopted dog is "el Coco (formerly Arturo Sol)" and the sentence still says they also have a dog named el Coco.
+Page version 16, stored 2026-12-04 08:18 UTC, still says [old name] and [dog] are two dogs. Fold dry-run (not stored), attempt 2, decision `would_write`: the adopted dog is "[dog] (formerly [old name])" and the sentence still says they also have a dog named [dog].
 
 ## Round 1 repair
 
@@ -154,15 +156,15 @@ Live `repair-occurred-at --yes` on 2026-12-04 put the four successors' `occurred
 | Successor | Event time after repair | due_after | Old invalid_at |
 |---|---|---|---|
 | `daaa8510` adoption | 2026-11-08 03:57 UTC | empty | 2026-11-26 21:33 UTC |
-| `93b48ee0` crate | 2026-11-08 04:21 UTC | empty | 2026-11-26 21:33 UTC |
+| `93b48ee0` [place] | 2026-11-08 04:21 UTC | empty | 2026-11-26 21:33 UTC |
 | `eaf45233` nap | 2026-11-08 03:57 UTC | empty | 2026-11-26 21:33 UTC |
 | `feb2c363` follow-up | 2026-11-08 03:57 UTC | 2026-11-08 16:00 UTC | 2026-11-26 21:33 UTC |
 
-Before, every successor `occurred_at` was 2026-11-26 21:33 UTC. Private before/after: `/tmp/arturo-occurred-at-repair/`. That repair is an in-place `UPDATE` of `occurred_at`. It writes no `episode_memory_event`. A dry-run after the name-as-word exemption no longer stops on `fff43ea0` ("the name Arturo"). `pending 0`, `already_linked 4`.
+Before, every successor `occurred_at` was 2026-11-26 21:33 UTC. Private before/after: `/tmp/arturo-occurred-at-repair/`. That repair is an in-place `UPDATE` of `occurred_at`. It writes no `episode_memory_event`. A dry-run after the name-as-word exemption no longer stops on `fff43ea0` ("the name [old name]"). `pending 0`, `already_linked 4`.
 
 ## Round 3
 
-`fff43ea0` ("the name Arturo") is the word, so the dry-run stays idempotent (`pending 0`, exit 0, re-run 2026-12-04). `49a3fd94` said the dog "is no more, and he has been renamed." That read as a death. `restate-death --yes` on 2026-12-04 rewrote only that shape to "has been renamed" and left `confirmation_state` at `pending_confirmation`. A second dry-run updated 0 rows. It is not a new supersede. `apply_link` will not retire an open confirmation.
+`fff43ea0` ("the name [old name]") is the word, so the dry-run stays idempotent (`pending 0`, exit 0, re-run 2026-12-04). `49a3fd94` said the dog "is no more, and he has been renamed." That read as a death. `restate-death --yes` on 2026-12-04 rewrote only that shape to "has been renamed" and left `confirmation_state` at `pending_confirmation`. A second dry-run updated 0 rows. It is not a new supersede. `apply_link` will not retire an open confirmation.
 
 The window read still returns both wordings when the successor is dated on the event and the old row is still valid. That is the update contract: past-tense can still reach the prior name. Dropping the old row whenever the successor is also in the window would hide a real change that happened inside the window (the Fort Collins case in `test_an_update_ends_validity`). No third mechanism.
 

@@ -5,7 +5,7 @@ from orion.dig.invocation import dig_invocation, dig_invocations, shell_tokens
 from orion.harness.reading_receipts import _self_model_bash_queries
 
 LINES = [
-    "python -P -m orion.dig know arturo",
+    "python -P -m orion.dig know ruperto",
     "cd /x && python3 -P -m orion.dig look office 2>&1 | head",
     "python -P -m orion.dig a; python -P -m orion.dig b",
     "bash -lc 'python -P -m orion.dig a && python -P -m orion.dig b'",

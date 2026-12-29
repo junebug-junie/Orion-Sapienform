@@ -301,7 +301,7 @@ def test_a_query_from_a_real_bash_call_counts_bare_and_says_why_when_it_was_pipe
             tracker.observe({"type": kind, "raw": {"type": kind, "message": {"content": [block]}}})
 
     sql, tracker = "SELECT count(*) FROM grammar_acts WHERE n > 1", ReadingReceiptTracker(None, record_internal_reads=True)
-    ran(tracker, "a", "python -P -m orion.dig know arturo")
+    ran(tracker, "a", "python -P -m orion.dig know ruperto")
     ran(tracker, "b", f'psql "$ORION_CURIOSITY_PG_DSN" -Atc "{sql}"{tail}')
     receipts = [r.model_dump(mode="json") for r in tracker.source_fetches()]
     assert lv.command_receipt(f"sql {sql}", receipts) == chars

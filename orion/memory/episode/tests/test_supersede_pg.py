@@ -542,7 +542,7 @@ def test_pass_undo_stores_the_note_and_rewrites_the_manifest(tmp_path):
 
 
 def test_rename_apply_stages_the_rename_then_restores_the_event_time():
-    """The Arturo apply's stage → apply_link → restore, against Postgres.
+    """The rename apply's stage (the names here are made up) → apply_link → restore, against Postgres.
 
     An update's invalid_at is the successor's occurred_at. The script puts the
     rename moment there only for that call, then puts the event time back.
@@ -556,7 +556,7 @@ def test_rename_apply_stages_the_rename_then_restores_the_event_time():
         due = datetime(2026, 11, 8, 16, 0, tzinfo=timezone.utc)
         rename_at = datetime(2026, 11, 26, 21, 33, tzinfo=timezone.utc)
         now = datetime(2026, 12, 4, 16, 21, tzinfo=timezone.utc)
-        old_id = await _old_row(pool, "I want to ask Juniper if Arturo slept his first night.",
+        old_id = await _old_row(pool, "I want to ask Juniper if Ruperto slept his first night.",
                                 purpose="follow_up")
         async with pool.connection() as conn:
             # The script copies referent.node_id. The episode migrations this harness applies
@@ -569,14 +569,14 @@ def test_rename_apply_stages_the_rename_then_restores_the_event_time():
         new_id = str(uuid.uuid4())
         pair = RenamePair(
             old_id=old_id, new_id=new_id, label="follow_up", purpose="follow_up",
-            before="I want to ask Juniper if Arturo slept his first night.",
-            after="I want to ask Juniper if el Coco (formerly Arturo) slept his first night.",
+            before="I want to ask Juniper if Ruperto slept his first night.",
+            after="I want to ask Juniper if el Pomo (formerly Ruperto) slept his first night.",
             allow_purpose=True)
         plan = ArturoPlan(pending=(pair,), done=(), rename_id="rename",
                           rename_statement="same dog", rename_at=rename_at)
         async with pool.connection() as conn:
             async with conn.transaction():
-                written = await apply_one(conn, pair, plan=plan, run_id="arturo-test", now=now)
+                written = await apply_one(conn, pair, plan=plan, run_id="rename-test", now=now)
         assert written and written["invalid_at"] == rename_at.isoformat()
         old = await _one(pool, "SELECT status, invalid_at, invalid_reason FROM episode_memory "
                                "WHERE memory_id = %s", (old_id,))

@@ -60,11 +60,19 @@ ON CONFLICT (thought_id) DO NOTHING RETURNING arm
 """
 
 
+def _picture_trial_active(settings: Any) -> bool:
+    """True only while the step 1b holdback trial is drawing arms (holdback > 0), not once the picture stays on permanently."""
+    return (
+        bool(getattr(settings, "understanding_reaches_prime_enabled", False))
+        and float(getattr(settings, "understanding_prime_holdback_fraction", 0.3)) > 0.0
+    )
+
+
 def prime_self_active(settings: Any) -> bool:
     """Step 9d is on and may act: its switch, no picture holdback trial active, and no attention test."""
     return (
         bool(getattr(settings, "prime_reads_self_enabled", False))
-        and not bool(getattr(settings, "understanding_reaches_prime_enabled", False))
+        and not _picture_trial_active(settings)
         and not attention_test_open()
     )
 
@@ -81,7 +89,7 @@ class PrimeSelfDesk:
     ) -> None:
         self.pool, self.test_open, self.draw, self.now = pool, test_open, draw, now
         self.to_prime = bool(getattr(settings, "prime_reads_self_enabled", False))
-        self.picture_on = bool(getattr(settings, "understanding_reaches_prime_enabled", False))
+        self.picture_on = _picture_trial_active(settings)
         self.holdback = float(getattr(settings, "prime_self_holdback_fraction", 0.3))
 
     async def _read(self) -> tuple[Optional[str], Optional[str], Optional[str], Optional[float], Optional[float], Optional[PrimeSelfAbsent]]:

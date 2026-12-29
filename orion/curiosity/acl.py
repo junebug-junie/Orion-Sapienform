@@ -1,6 +1,12 @@
-"""Re-assert Orion's FalkorDB ACL at startup, because it does not survive a restart.
+"""Re-assert Orion's FalkorDB ACL at startup and before every curiosity run.
 
-THIS IS NOT BELT-AND-BRACES; IT IS THE ONLY THING KEEPING THE GRANT ALIVE.
+SINCE 2026-12-29 FALKORDB KEEPS LOGINS ITSELF (`users.acl` on its data disk,
+services/orion-falkordb, issue #5267). This is still what creates the login, and
+what brings a changed password or rule into effect. `resetpass` is why an old
+password stops working: `>password` alone ADDS one, and a saved login keeps
+every password it was ever given.
+
+HOW IT WAS UNTIL THEN, and what happens again without that file:
 FalkorDB on this host runs with `aclfile` unset, and that config is immutable
 at runtime -- `CONFIG SET aclfile` answers *"can't set immutable config"*, and
 `ACL SAVE` refuses without one. Persisting the rule properly would mean
@@ -77,6 +83,8 @@ def acl_setuser_argv(
         "SETUSER",
         username,
         "on",
+        # Before the password: without it a changed password leaves the old one valid (see above).
+        "resetpass",
         f">{password}",
         "resetkeys",
         "resetchannels",

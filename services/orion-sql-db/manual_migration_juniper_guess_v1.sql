@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS juniper_guess (
 );
 
 -- One-way marks of what she took back with "Forget this", for the privacy filter (orion/memory/mesh_edge.py). A mark is SHA-256
--- over the key and the SHA-256 of one run of her words. No card id, no date, no question: nothing says which card it came from.
+-- over the key and the SHA-256 of one run of her words. No column says which card it came from, or when. (A database admin could still
+-- match the rows' internal transaction number with the card's own row, until one of them is rewritten.)
 CREATE TABLE IF NOT EXISTS juniper_taken_back_mark (
     mark bytea PRIMARY KEY CHECK (octet_length(mark) = 32),
     words smallint NOT NULL CHECK (words > 0)   -- how many words the run has: the filter has to know what to compare

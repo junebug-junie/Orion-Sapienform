@@ -45,9 +45,10 @@ of ``MIN_WORDS`` or more: the same runs as above, so a shorter sentence gets non
 the SHA-256 of the run. The key is made inside Postgres at the first Forget and never leaves it. This module reads two views:
 ``taken_back_lengths`` (which run lengths have marks, in the load) and ``taken_back_match`` (which of the digests this session put
 in ``orion.taken_back_ask`` are marked, one short query for each check, and only once something was taken back). A check that
-cannot run raises ``MeshEdgeUnavailable``. Who can still test a guess: anyone who may read the match view (Orion's own login too)
-gets a yes or no for an exact run they already have, as from this filter itself. Hub's login, a database admin and a full backup
-can reach the key as well, so they could try many guesses without asking. Nobody can turn a mark back into words.
+cannot run raises ``MeshEdgeUnavailable``. A mark alone gives no words, but **the marks can be used to work them out**: the match view
+says yes or no about any run, and neighbouring runs share all words but one. So a reader who already has seven words in a row can
+try likely eighth words, and go on from there. That reader is Orion's own login, Hub's, a database admin, or whoever holds a full
+backup; the last three can reach the key too. Nobody outside the house can ask. Any filter that catches every run has this limit.
 
 Failure mode is closed: a writer that cannot load the guarded text must refuse, not send
 (``load_guard`` raises ``MeshEdgeUnavailable``).
@@ -289,6 +290,8 @@ class MeshEdgeGuard:
     chat: Optional["MeshEdgeGuard"] = None
     chat_unread: str = ""
     taken_back: Optional[TakenBack] = None   # None: she has taken nothing back
+    # Her card answers, corrections and what she took back, alone, for the push check (orion/privacy/pre_push.py). ``find`` has them too.
+    cards: Optional["MeshEdgeGuard"] = None
     card_words: int = 0   # rows read from orion_scope.juniper_card_words, for the load log
 
     @classmethod
@@ -543,6 +546,7 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     guard = MeshEdgeGuard.from_texts(items)
     guard.card_words = len(cards)
     guard.taken_back = taken_back
+    guard.cards = replace(MeshEdgeGuard.from_texts(cards), taken_back=taken_back)
     guard.names = name_hashes(labels)
     guard.chat, guard.chat_unread = chat, chat_unread
     if chat:

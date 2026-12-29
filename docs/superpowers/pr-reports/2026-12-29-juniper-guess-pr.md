@@ -26,6 +26,7 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - Her answer becomes one memory in her exact words. Chat recall, the nightly page about her and Orion's timeline all find it. The answers from before this get one too.
 - A later curiosity run sees the guess, the answer and the tap, and may write one line on what Orion took from it.
 - A new page, "Questions between us", lists every answered question. She can correct Orion there, or have an exchange forgotten.
+- After "Forget this", one-way marks of her words stay, so Orion still cannot put them on GitHub. Juniper said yes to this on 2026-12-29.
 - What Orion writes on GitHub is now checked against her card answers and corrections. It was not before.
 
 ## What this does not do
@@ -33,7 +34,7 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - No more than one card a day, no reminder, no score fed into anything of Orion's.
 - Wonder cards get no guess.
 - Forget does not reach Orion's own graph note, run journals, kept prompts or older versions of the page about her. The page says so.
-- After Forget, the GitHub check cannot recognise those words any more. Closing that needs a decision (see Risks).
+- A sentence of under six words gets no mark when she takes it back, so the check cannot catch that one.
 - Nothing here is verified on the running system.
 
 ## Summary
@@ -43,6 +44,8 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - `services/orion-hub/scripts/juniper_guess.py` holds the guess, the stranger, the tap, the correction, Orion's line and Forget.
 - `/questions-between-us` and four new routes. The panel puts Orion's own questions above the checks.
 - The nightly page drops a stored sentence that cites a memory she took back.
+- `orion/privacy/pre_push.py` checks a push against her card words and the marks. It checked names and chat only.
+- Forget keeps keyed marks of the word runs the filter compares. The key is drawn inside Postgres and never leaves it.
 
 ## Outcome moved
 
@@ -69,7 +72,7 @@ Hub's curiosity loop and ask routes, one new cortex verb for the stranger, the l
 
 ## Schema / bus / API changes
 
-- Added: table `juniper_guess`; views `orion_scope.juniper_guess` and `orion_scope.juniper_card_words`; `has_guess` in `GET /api/asks`; `guesses` in the answer response; `GET /api/asks/between-us`, `POST /api/asks/{id}/closer`, `/correct`, `/forget`; page `/questions-between-us`; verb `juniper_card_stranger`; optional `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, `ask_took`, `ask_took_id` on `:TurnOutcome`; ask status `taken_back`.
+- Added: tables `juniper_guess`, `juniper_taken_back_mark` and `juniper_taken_back_key`; views `orion_scope.juniper_guess`, `orion_scope.juniper_card_words`, `orion_scope.taken_back_lengths` and `orion_scope.taken_back_match`; `has_guess` in `GET /api/asks`; `guesses` in the answer response; `GET /api/asks/between-us`, `POST /api/asks/{id}/closer`, `/correct`, `/forget`; page `/questions-between-us`; verb `juniper_card_stranger`; optional `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, `ask_took`, `ask_took_id` on `:TurnOutcome`; ask status `taken_back`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: an answer to a wonder card keeps its detail and its full length, like a curiosity card.
@@ -80,7 +83,7 @@ SQL, in this order, before the merge:
 1. `services/orion-sql-db/manual_migration_juniper_guess_v1.sql`
 2. `scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql` (needs Juniper's yes)
 
-Hub's own rights on `juniper_guess`, `episode_memory`, `episode_memory_event` and `episode_memory_evidence` come from the registry at the pull. The same grants are in `scripts/sql/2026-12-11_create_role_orion_hub.sql`.
+Hub's own rights on `juniper_guess`, `juniper_taken_back_mark` (insert only), `juniper_taken_back_key` (insert and read), `episode_memory`, `episode_memory_event` and `episode_memory_evidence` come from the registry at the pull. The same grants are in `scripts/sql/2026-12-11_create_role_orion_hub.sql`.
 
 ## Env/config changes
 
@@ -183,8 +186,12 @@ Rebuild after the merge, from the primary checkout, with Juniper's yes: orion-hu
 - Mitigation: apply it before the merge. The filter fails closed, so nothing leaks.
 
 - Severity: Medium
-- Concern: after Forget, the filter has nothing to compare with. If Orion quotes the forgotten words from a run journal, the check would not stop it.
-- Mitigation: the page says so. Keeping one-way marks of the words would close it. That is Juniper's choice.
+- Concern: the marks cannot be read, but they answer yes or no about any run of words. Someone who has seven words in a row of a forgotten sentence could work out the rest word by word. That is possible for Orion's read login, Hub's login, a database admin and anyone with a full backup. The last three can also reach the key. Nobody outside can ask.
+- Mitigation: the page tells her this before she presses. Marks that do not overlap would stop it, and would let a copied piece of 8 to 14 words through. **That is Juniper's choice; her yes came before this was known.**
+
+- Severity: Low
+- Concern: once something is taken back, each check of an outgoing text needs one short database query, and is held if that fails.
+- Mitigation: the same 2 and 8 second limits as the load. No query while nothing was taken back.
 
 - Severity: Low
 - Concern: before her tap, only the kickoff's request keeps the guess out of Orion's own notes and chat. No check enforces it.

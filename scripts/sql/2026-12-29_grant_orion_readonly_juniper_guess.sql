@@ -15,8 +15,9 @@
 --   person and memory cards stay closed here.
 -- orion_scope.taken_back_lengths, orion_scope.taken_back_match: what she took back with "Forget this", for the same filter. They show
 --   neither a mark nor the key. The first says how long the marked runs are. The second takes SHA-256 digests this session put in
---   the setting orion.taken_back_ask and gives the places of the marked ones. So Orion's login can learn yes or no about an exact
---   run of words it already has, as from the filter itself, and nothing else. A session that asked nothing gets no rows.
+--   the setting orion.taken_back_ask and gives the places of the marked ones. So Orion's login can learn yes or no about any
+--   run of words. Neighbouring runs share all words but one, so a reader who already has seven words in a row could work out the rest
+--   of that sentence by trying words. A session that asked nothing gets no rows.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 CREATE SCHEMA IF NOT EXISTS orion_scope;

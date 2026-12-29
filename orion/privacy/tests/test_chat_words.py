@@ -86,6 +86,44 @@ def test_a_push_is_held_for_a_message_and_for_prose_but_not_for_code(monkeypatch
     assert pushed("test", ("test_x.py", "the drive to Quillville")) == []
 
 
+def test_a_push_is_held_for_card_words_and_for_what_she_took_back_without_saying_them(monkeypatch):
+    live, gone = "I keep the green kettle because it whistles in two notes", "The tin one always stays shut up there"
+    marked = {d for d, _ in mesh_edge.runs_to_mark([gone])}
+    asked = mesh_edge.TakenBack((8,), lambda digests: [i for i, d in enumerate(digests, 1) if d in marked])
+    cards = MeshEdgeGuard.from_texts([("juniper_card:c1:answer", live)])
+    cards.taken_back = asked
+    monkeypatch.setattr(pre_push, "_public_refs", lambda *a: [])
+    monkeypatch.setattr(pre_push, "_git", lambda *a: "commit\n" if a[:2] == ("cat-file", "-t") else "")
+
+    def pushed(message, *added, cards=cards):
+        monkeypatch.setattr(pre_push, "_commits", lambda *a: [("abc1234", [], message, list(added))])
+        return pre_push.names_in_push("origin", [("refs/heads/x", "a1", "refs/heads/x", "00")], hashes=set(), allow=[],
+                                      people=(), chat=guard().chat, cards=cards)
+
+    assert pushed("fix: the kettle page") == []
+    for words in (live, gone):
+        assert pushed(f"docs: {words}") == [f"the message of commit abc1234 ({pre_push.CARD_WORDS})"]
+        assert pushed("docs", ("notes.md", words)) == [f"notes.md in commit abc1234 ({pre_push.CARD_WORDS})"]
+        assert pushed("test", ("test_x.py", words)) == []
+
+    def down(digests):
+        raise MeshEdgeUnavailable("no database")
+    with pytest.raises(MeshEdgeUnavailable):        # main() refuses the push on any exception
+        pushed(f"docs: {gone}", cards=MeshEdgeGuard(taken_back=mesh_edge.TakenBack((8,), down)))
+
+
+def test_a_check_that_fails_after_the_load_holds_every_github_writer():
+    def down(digests):
+        raise MeshEdgeUnavailable("what she took back could not be checked")
+    g = guard(taken_back=mesh_edge.TakenBack((8,), down))
+    text = "A perfectly ordinary comment about the size of the cap."
+    assert "could not be checked" in hook.decide(_bash(f"gh pr comment 5 --body '{text}'"), guard_loader=lambda: g)
+    with pytest.raises(MeshEdgeUnavailable):
+        ticket.scrub(text, hashes=set(), guard=g)
+    with pytest.raises(MeshEdgeUnavailable):
+        mesh_edge.check_outbound(text, surface="email", guard=g)
+
+
 @pytest.fixture
 def turn(monkeypatch, tmp_path):
     """A turn of Orion's: ``turn(text)`` is what Juniper typed (None: its record is missing)."""

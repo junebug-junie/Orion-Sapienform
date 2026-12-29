@@ -30,11 +30,16 @@ async def _ready(pool, answer=SAID):
                        "CREATE TABLE IF NOT EXISTS memory_crystallizations (crystallization_id text, summary text, kind text);"
                        "CREATE TABLE IF NOT EXISTS person (person_id text, display_name text, role text, status text);"
                        "CREATE TABLE IF NOT EXISTS person_fact (fact_id text, person_id text, category text, value_text text);"
+                       "CREATE TABLE IF NOT EXISTS chat_history_log (prompt text, source text, correlation_id text, reply_turn_id text);"
+                       "CREATE TABLE IF NOT EXISTS orion_session_turn (body text);"
+                       "CREATE TABLE IF NOT EXISTS attention_salience_trace (description text, correlation_id text, scope text, target_type text, created_at timestamptz);"
+                       "INSERT INTO chat_history_log (prompt) VALUES ('hello there');"
                        "INSERT INTO person VALUES ('p1', 'Quillon', 'friend', 'active')")
     for role in ("orion_readonly", "orion_hub"):
         await pool.execute(f"DO $$ BEGIN CREATE ROLE {role} LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
     await pool.execute(VIEW_SQL)
-    await pool.execute("GRANT SELECT ON self_concept_history, episode_memory, memory_crystallizations, person, person_fact TO orion_readonly")
+    await pool.execute("GRANT SELECT ON self_concept_history, episode_memory, memory_crystallizations, person, person_fact, chat_history_log, orion_session_turn, "
+                       "attention_salience_trace TO orion_readonly")
     await card(pool, "c1", status="answered", answer=answer)
 
 
@@ -72,6 +77,7 @@ def test_what_she_took_back_is_still_held_and_nothing_stored_says_it(monkeypatch
         assert guard.card_words == 0 and guard.taken_back.lengths == (6, 8)
         for text in (SAID, FIRST, LAST, "The tin one always stays shut!", "We kept it: <b>the green kettle because it whistles in two notes at</b> dawn."):
             said = _held(guard, text)
+            assert guard.public_hits(text) and guard.cards.find(text)
             assert "juniper_taken_back" in said and not [w for w in WORDS if w in said]
             assert guard.quoted(text) == []
             safe, hits = guard.redact(f"Fine words first. {text} Fine words last.")
@@ -199,7 +205,8 @@ def test_a_check_that_cannot_ask_holds_the_write(monkeypatch):
         await jg.forget(pool, "c1")
         guard = await _guard(pool)
         await pool.execute("REVOKE SELECT ON orion_scope.taken_back_match FROM orion_readonly")
-        for call in (guard.find, guard.redact, guard.public_hits if not guard.chat_unread else guard.find):
+        assert guard.chat is not None and not guard.chat_unread
+        for call in (guard.find, guard.redact, guard.public_hits, guard.redact_public, guard.cards.find):
             with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="InsufficientPrivilege") as err:
                 call("Words that are perfectly fine to post.")
             assert err.value.__cause__ is None

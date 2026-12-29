@@ -188,7 +188,7 @@ def test_the_page_tap_correct_and_forget_with_a_second_look_first(browser):
 
     card.get_by_role("button", name="Forget this").click()
     expect(card).to_contain_text("This can't be undone.")
-    expect(card).to_contain_text("the filter keeps one-way marks of your answer and corrections")
+    expect(card).to_contain_text("keeps one-way marks of your answer and corrections")
     expect(card).to_contain_text("A sentence of under six words gets no mark.")
     assert not [p for p in api.posts if p[0] == "forget"]
     card.get_by_role("button", name="Keep it").click()

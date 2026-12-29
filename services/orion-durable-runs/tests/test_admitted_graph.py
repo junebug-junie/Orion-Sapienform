@@ -339,3 +339,79 @@ def test_the_curiosity_graph_fails_a_deterministic_harness_error_without_retryin
         assert result["last_error"] == "deterministic: TypeError: turn wiring broken"
         assert (await world.graph(saver).aget_state(CFG)).next == ()
     asyncio.run(scenario())
+
+
+def test_a_wonder_sitting_waits_while_juniper_talks_and_spends_no_attempt():
+    """She can talk for an hour: three tries a minute apart ended the sitting before she stopped."""
+    from orion.schemas.wonder import WONDER_NOT_IDLE
+
+    def wonder(world, line="wonder"):
+        state = initial()
+        state["brief"].update(line=line, timeout_sec=1800.0)
+        state["admission"]["deadline_at"] = (world.now + timedelta(hours=6)).isoformat()
+        return state
+
+    class Talking(World):
+        talking = True
+
+        async def turn(self, req):
+            if not self.talking:
+                return await super().turn(req)
+            self.calls.append(req.attempt)
+            return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text="", ok=False,
+                                         error=f"RuntimeError: {WONDER_NOT_IDLE}")
+
+    async def scenario():
+        world, cfg = Talking(), {"configurable": {"thread_id": "w"}}
+        world.grant()
+        graph = world.graph(InMemorySaver())
+        state = await graph.ainvoke(wonder(world), cfg)
+        for n in range(1, 13):
+            assert (state["status"], state["quiet_waits"], state.get("attempt") or 0) == ("retrying", n, 0)
+            assert state["lease"] is None, "the GPU is handed back while it waits"
+            world.now += timedelta(seconds=300)
+            if n == 12:
+                world.talking = False
+            world.grant()
+            state = await graph.ainvoke(Command(resume={"reason": "timer"}), cfg)
+            if state["status"] == "waiting_resource":
+                world.grant()
+                state = await graph.ainvoke(Command(resume={"reason": "granted"}), cfg)
+        assert state["status"] == "completed"
+        assert set(world.calls) == {1}, "every try was still the first attempt"
+
+        # Close to the deadline there is no whole attempt left to wait for, so it ends. Another line's failure is a failure.
+        late = Talking()
+        late.grant()
+        state = wonder(late)
+        state["admission"]["deadline_at"] = (late.now + timedelta(minutes=30)).isoformat()
+        assert (await late.graph(InMemorySaver()).ainvoke(state, cfg))["status"] == "failed"
+        other = Talking()
+        other.grant()
+        ended = await other.graph(InMemorySaver()).ainvoke(wonder(other, line="investigate"), cfg)
+        assert (ended["attempt"], ended.get("quiet_waits")) == (1, None)
+
+    asyncio.run(scenario())
+
+
+def test_a_hub_restart_during_a_wonder_sitting_is_waited_out_three_times():
+    async def scenario():
+        world = World()
+        world.grant()
+
+        async def turn(req):
+            world.calls.append(req.attempt)
+            return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text="", ok=False,
+                                         error="rpc:RpcNoListener")
+
+        world.turn = turn
+        state = initial()
+        state["brief"]["line"] = "wonder"
+        for spent, want in ((0, (1, 0)), (3, (3, 1))):
+            world.grant()
+            parked = await world.graph(InMemorySaver()).ainvoke({**state, "listener_in_flight_resends": spent},
+                                                               {"configurable": {"thread_id": f"r{spent}"}})
+            assert parked["status"] == "retrying"
+            assert (parked["listener_in_flight_resends"], parked.get("attempt") or 0) == want
+
+    asyncio.run(scenario())

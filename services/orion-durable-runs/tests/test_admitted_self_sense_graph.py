@@ -433,6 +433,50 @@ def test_near_the_deadline_the_rest_are_skipped_and_the_answers_in_hand_are_publ
     asyncio.run(scenario())
 
 
+def test_a_question_cut_short_by_the_deadline_says_so_on_its_row(monkeypatch):
+    """Live 2026-12-28 (run 20261228T161451Z-486ad2): the last questions got 9 s and 1 s of a 2,210 s
+    share, and their rows said only that the answer was empty. A turn that fails with time to spare
+    keeps its own error. Hub stops a held turn early on purpose, and that is still the cut: the numbers
+    are at HUB_EARLY_STOP_SEC."""
+    import app.self_sense_graph as ssg
+
+    keys = [k for k, _ in SELF_SENSE_QUESTIONS]
+    elapsed = {keys[0]: 5.0, keys[1]: 1640.0, keys[-1]: 1.0}   # limits given: 1970 s, 1970 s, 1 s
+    share = 8840.0 / 4
+
+    async def fake_timed_turn(run_turn, request):
+        result = await run_turn(request)
+        key = _QUESTION_BY_TEXT[request.prompt]
+        if key in elapsed:
+            result = result.model_copy(update={"text": "", "ok": False, "error": "no_final_frame"})
+        return result, {"harness_elapsed_sec": elapsed.get(key, 1.0)}
+
+    monkeypatch.setattr(ssg, "timed_turn", fake_timed_turn)
+
+    class LateWorld(FlakyWorld):
+        async def turn(self, req):
+            result = await super().turn(req)
+            if len(self.turn_calls) == len(SELF_SENSE_QUESTIONS) - 1:
+                self.now = self.deadline - timedelta(seconds=31)   # 1 s of turn time for the last one
+            return result
+
+    async def scenario():
+        world, saver = LateWorld(TimeoutError(), fail_calls=set()), InMemorySaver()
+        world.grant()
+        world.deadline = world.now + timedelta(seconds=2000)   # under one share from the start
+        state = initial()
+        state["brief"]["timeout_sec"] = 8840.0
+        state["admission"] = {**state["admission"], "deadline_at": world.deadline.isoformat()}
+        done = await asyncio.wait_for(world.graph(saver).ainvoke(state, CFG), 5)
+        assert done["status"] == "completed"
+        notes = {r.question_key: r.notes for r in world.published}
+        assert done["answers"][keys[0]]["error"] == "no_final_frame" and "workflow_deadline" not in notes[keys[0]]
+        cut = f"question_interrupted=workflow_deadline: %ds of a {share:.0f}s share left: no_final_frame"
+        assert cut % 1970 in notes[keys[1]] and cut % 1 in notes[keys[-1]]
+
+    asyncio.run(scenario())
+
+
 def test_workflow_deadline_mid_run_publishes_answers_in_hand_and_skips_the_rest():
     """Issue #5491: hitting WorkflowDeadline on question 3 of 5 publishes questions 1 and 2
     and marks 3..5 skipped instead of throwing away checkpointed answers."""

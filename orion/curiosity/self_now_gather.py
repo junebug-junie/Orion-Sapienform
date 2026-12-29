@@ -73,7 +73,7 @@ WHERE entry_id = $3
 RETURNING entry_id, version, reaffirmed_at, reaffirmed_count
 """
 
-# Entry ids and reaffirmed_run_ids of mirrored/reaffirmed self.now rows so Hub's anatomy.made_of
+# Entry ids and reaffirmed_run_ids of mirrored/reaffirmed self.now rows so Hub's anatomy.as_one
 # graph reader can exclude a self.now :SelfDefinition node even if Orion omitted s.question_id /
 # s.still_stands / s.change_note (and even after a Redis flush). A withdrawn answer is still a self.now one.
 # withdrawn-rule-exempt: excludes these runs from another question, never shows their words

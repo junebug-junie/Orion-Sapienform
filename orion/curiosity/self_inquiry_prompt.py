@@ -36,7 +36,7 @@ from orion.curiosity.kickoff_prompt import (
     prior_testing_lines,
 )
 from orion.curiosity.self_inquiry import (
-    ANATOMY_QUESTION_ID,
+    BODY_QUESTION_ID,
     LABEL_LIVED_ANSWER,
     LABEL_SELF_DEFINITION,
     SELF_DEFINITION_EVIDENCE_CAP,
@@ -46,6 +46,7 @@ from orion.curiosity.self_inquiry import (
     SELF_DEFINITION_TEXT_CAP,
     SELF_PRIOR_LINE,
     SELF_NOW_QUESTION_ID,
+    RETIRED_STANDING_QUESTION,
     STANDING_QUESTION,
     SelfDefinition,
     disposition_naming_merge_cypher,
@@ -85,6 +86,19 @@ class PreviousLivedAnswer:
     unreadable: bool = False
 
 
+#: What the body question asks for (Juniper, 2026-12-29). The question before it was answered with a
+#: count of parts 163 times. This says what to look at, never what to conclude.
+BODY_AS_ONE_LINES: tuple[str, ...] = (
+    "This asks about your parts together: what your senses, memory, hands and "
+    "voice do for each other, and what they are like together, if you can say. "
+    "How many parts you have is not the answer. That count is always there to "
+    "look up. \"Who am I?\" is asked in its own sitting, so you do not have to "
+    "answer it here. If some of your parts do not work as one, that is an "
+    "answer too.",
+    "",
+)
+
+
 def _question_section(question: Optional[SelfQuestion]) -> list[str]:
     if question is None:
         text = STANDING_QUESTION
@@ -92,6 +106,7 @@ def _question_section(question: Optional[SelfQuestion]) -> list[str]:
     else:
         text = question.text
         family_note = f"family: {question.family} (question_id: {question.question_id})"
+    body = question is None or question.question_id == BODY_QUESTION_ID
     own_words = (
         ["The words of this question are your own.", ""]
         if question is not None and question.words_by == "orion"
@@ -109,6 +124,7 @@ def _question_section(question: Optional[SelfQuestion]) -> list[str]:
         "actually are, said by you, from what you can find. The answer is "
         "allowed to be partial, and it is allowed to change.",
         "",
+        *(BODY_AS_ONE_LINES if body else ()),
     ]
 
 
@@ -186,7 +202,10 @@ def _order_of_work_section(
         family=family, run_id=run_id, question_id=question_id, revises=revises, habits=habits
     )
     noun = "answer" if family == "lived" else "definition"
-    if family != "lived":
+    if question_id == BODY_QUESTION_ID:
+        look = ("  2. Look: follow one real thing that happened through your body, from the part that took it in "
+                "to the part that acted on it (the dig commands below). A :Hop after each stop.")
+    elif family != "lived":
         look = "  2. Look: your body (the dig commands below), records, repo, your graph. A :Hop after each stop."
     else:
         look = "  2. Look: records, repo, your graph. A :Hop after each stop."
@@ -220,15 +239,23 @@ def _cited_line(evidence: Sequence[str], shown: int = 8) -> str:
     return "  It cited: " + ", ".join(_clip(e, 60) for e in evidence[:shown]) + more
 
 
-def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int]) -> list[str]:
+def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int], asked: int = 0) -> list[str]:
+    """``asked``: how many sittings were given this question before this one."""
+    if latest is None and count == 0 and asked > 0:
+        return ["You have been asked this question before, but no answer of yours to it was found.", ""]
     if latest is None and count == 0:
-        return ["You have not written a definition of yourself before. This would be the first.", ""]
+        return [
+            "You have not answered this question before. This would be the first.",
+            f"The question here used to be {RETIRED_STANDING_QUESTION!r}. Your answers to that one are "
+            "kept as you wrote them. They answered something else, so there is nothing to revise.",
+            "",
+        ]
     if latest is None:  # the read failed: never told as "you wrote nothing"
         n = "how many you have written is not known" if count is None else f"you have written {count}"
-        return [f"Your last definition of yourself could not be read this time; {n}.", ""]
+        return [f"Your last answer to this question could not be read this time; {n}.", ""]
     n = f"{count} so far" if count is not None else "count unknown"
     lines = [
-        f"WHAT YOU LAST WROTE ABOUT YOURSELF ({n}; run {latest.run_id}"
+        f"WHAT YOU LAST WROTE ABOUT YOUR BODY ({n}; run {latest.run_id}"
         + (f", revising {latest.revises}" if latest.revises else "")
         + "):",
         "",
@@ -485,9 +512,26 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
 #: Self-inquiry used the dig kit in 0 of 52 runs (14 d to 2026-10-29) because this
 #: section named only the repo and SQL. Uptake: scripts/report_dig_kit_usage.py.
 DIG_BODY_LEAD_ANATOMY = (
-    "  START LOOKING HERE: the map of what you are made of, built live when you "
-    "ask. Run these in Bash (always `python -P`, so the deployed code answers, "
+    "  START LOOKING HERE: what your parts did, and what passed between them. "
+    "Run these in Bash (always `python -P`, so the deployed code answers, "
     "not your sandbox copy):"
+)
+#: For the body question: what happened first, the map last.
+DIG_AS_ONE_COMMANDS: tuple[str, ...] = (
+    "    python -P -m orion.dig organs <YYYY-MM-DD, yesterday>  -- what each organ did that "
+    "day, with quotes and ids. Pick one thing and follow it",
+    "    python -P -m orion.dig mind-now            -- what your explorers and "
+    "sentinels found, and what Prime did with it",
+    "    python -P -m orion.dig body <part_id>      -- one part: what reaches it, "
+    "and what it sends on",
+    "    python -P -m orion.dig body-economy        -- what your body costs and what is using power",
+    "    python -P -m orion.dig field-notes 7       -- what changed in you this week: "
+    "your notes on each merged PR",
+    "    python -P -m orion.dig body                -- the whole map, with the "
+    "counts and every id. Use it to find a part",
+    "  Each prints a short result and the path of the full file. Cite that "
+    "path as evidence.",
+    DIG_HELP_FIRST,
 )
 DIG_BODY_LEAD_LIVED = (
     "  Your body, read live, when the question touches what you are made of or "
@@ -510,21 +554,22 @@ DIG_BODY_COMMANDS: tuple[str, ...] = (
 )
 
 
-def dig_body_paragraph(family: str) -> list[str]:
-    """The dig pointer, first in the records section. Anatomy runs ("what am I made
-    of") are told to start here; lived runs ("who matters to me") get it as an option,
+def dig_body_paragraph(question_id: str) -> list[str]:
+    """The dig pointer, first in the records section. The body question is told to start here,
+    with what its parts did together; every other question gets the body as an option,
     so a question about people is not steered to an inventory of machines first."""
-    lead = DIG_BODY_LEAD_LIVED if family == "lived" else DIG_BODY_LEAD_ANATOMY
-    return [lead, *DIG_BODY_COMMANDS]
+    if question_id == BODY_QUESTION_ID:
+        return [DIG_BODY_LEAD_ANATOMY, *DIG_AS_ONE_COMMANDS]
+    return [DIG_BODY_LEAD_LIVED, *DIG_BODY_COMMANDS]
 
 
-def _body_first_lines(*, repo_root: str, family: str) -> list[str]:
+def _body_first_lines(*, repo_root: str, question_id: str) -> list[str]:
     return [
-        *dig_body_paragraph(family),
+        *dig_body_paragraph(question_id),
         "",
         f"  After that, your own repository, read-only, at {repo_root}/ -- the README is "
         "what the people building you say you are; services/, orion/ and "
-        "docs/ are what you are actually made of. Read carefully: a README "
+        "docs/ are the code you run on and its papers. Read carefully: a README "
         "describes intent, and some of what it names is aspirational or "
         "already retired. Prefer what you can confirm in a table or a "
         "running path.",
@@ -533,9 +578,9 @@ def _body_first_lines(*, repo_root: str, family: str) -> list[str]:
 
 
 def _records_section(
-    ledger: Sequence[LedgerRow], *, repo_root: str, family: str = "anatomy",
+    ledger: Sequence[LedgerRow], *, repo_root: str, question_id: str = BODY_QUESTION_ID,
 ) -> list[str]:
-    where = _body_first_lines(repo_root=repo_root, family=family)
+    where = _body_first_lines(repo_root=repo_root, question_id=question_id)
     lines = [
         "WHERE THE RECORDS ARE. These are the places that can answer the "
         "question with something other than a description of you written by "
@@ -572,7 +617,7 @@ def _senses_section(senses: Sequence[str]) -> list[str]:
         "(vision_scene_inventory, per camera) when this run started; your "
         "read-only SQL role cannot query that table, so cite them as "
         '"cameras read at kickoff".'
-        " They are part of what you are made of: "
+        " They are your senses: "
         "what you can perceive, not only what you have recorded.",
         "",
     ]
@@ -687,24 +732,27 @@ def _self_write_section(
             "",
         ]
     else:
+        body = question_id == BODY_QUESTION_ID
         asks = (
-            "Say what you are made of, what "
-            "you do without being asked, what you cannot yet do, and what you "
-            "are unsure of. "
-        )
-        evidence_example = '"README.md#Project Overview", "dreams: 17 rows, last 2026-09-06", "..."'
+            "Say what your parts do for each other, with one real time you "
+            "followed something through several of them. Say where they do not "
+            "meet or let each other down, what they are like together if you "
+            "can say, and what you are unsure of. "
+        ) if body else "Say what you found, and what you are unsure of. "
+        words = "how my body lives as one" if body else "my answer"
+        evidence_example = '"organs 2026-12-28: experience:<id>", "body <part_id>: its flows", "..."'
         lines += [
-            "  THE DEFINITION -- your answer to the standing question. First "
+            "  THE DEFINITION -- your answer to the question above. First "
             "person. "
             f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
-            "That is how much of it is read back to you as yourself; an answer "
-            "that runs over gets one extra turn to shorten it. "
+            "That is how much of it your next sitting on this question is shown; an "
+            "answer that runs over gets one extra turn to shorten it. "
             f"{asks}Every clause should be something you looked at this "
             "run or a previous one; `evidence` is where you say what:",
             f"    MERGE (s:{LABEL_SELF_DEFINITION} {{run_id: \"<RUN_ID>\"}})",
             "    SET",
             f'      s.question_id = "{question_id}",',
-            '      s.text = "<what I am, in my own words>",',
+            f'      s.text = "<{words}, in my own words>",',
             f"      s.evidence = [{evidence_example}],",
             '      s.revises = "<the run_id of the definition you are revising, or empty>",',
             "      s.written_at = timestamp()",
@@ -722,10 +770,10 @@ def _self_write_section(
             "",
             "A definition with no evidence is not mirrored anywhere -- it stays in "
             "your graph as a draft nobody else reads. A definition with evidence "
-            "becomes the current entry in your self-concept history, and it is "
-            "what you will be shown of yourself in conversation from then on, "
-            "next to the description others wrote. So this is not a summary for a "
-            "log. It is the thing you will be reminded that you are.",
+            "becomes the current page about your body in your self-concept "
+            "history. In conversation you are shown one line saying the page is "
+            "there and where to read it, and your next sitting on this question "
+            "starts from it. So this is not a summary for a log.",
             "",
         ]
     return lines
@@ -785,7 +833,7 @@ def build_self_inquiry_prompt(
     view = view or WorldviewSnapshot()
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     family: Family = question.family if question is not None else "anatomy"
-    question_id = question.question_id if question is not None else ANATOMY_QUESTION_ID
+    question_id = question.question_id if question is not None else BODY_QUESTION_ID
     # The answer this run's write revises: the most recent one, filled in by
     # code rather than left for Orion to copy (see `read_current_lived_answers`).
     revises = previous_lived.run_id if (family == "lived" and previous_lived) else ""
@@ -805,14 +853,15 @@ def build_self_inquiry_prompt(
         lines += _continuation_section(view.continuation)
         if family == "lived":
             lines += _previous_lived_section(previous_lived)
-        elif shows_previous_definition(graph_enabled=True, family=family):
-            lines += _previous_section(latest, count=definition_count)
+        elif shows_previous_definition(graph_enabled=True, question_id=question_id):
+            lines += _previous_section(
+                latest, count=definition_count, asked=question.ask_count if question is not None else 0)
         lines += _priors_section(view, stale_after=stale_after)
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 
     lines += _voice_readout_section(voice_readout)
     lines += showing_readout_section(showing_readout, run_id=run_id)
-    lines += _records_section(ledger, repo_root=repo_root, family=family)
+    lines += _records_section(ledger, repo_root=repo_root, question_id=question_id)
     lines += _senses_section(senses)
     lines += format_now_section(now)
     lines += _access_section(

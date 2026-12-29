@@ -23,7 +23,7 @@ from test_curiosity_self_inquiry import RUN, _DefinitionReader, _FakeBus, _Grant
 
 NOW = datetime(2027, 2, 4, 12, 0, tzinfo=timezone.utc)
 _SN = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
-_ANAT = SelfQuestion("anatomy.made_of", "Parts?", "anatomy", True, "juniper", "open", 1, NOW - timedelta(days=9), words_by="juniper")
+_ANAT = SelfQuestion("anatomy.as_one", "Parts?", "anatomy", True, "juniper", "open", 1, NOW - timedelta(days=9), words_by="juniper")
 STORY = SelfNowStory("⟦1⟧ Your letter.", (StoryRecord(1, "orion_day_letter:2027-02-02", "your letter"),),
                      unreadable={"chats": "TimeoutError"}, charter_titles=("Article 1 — Voice",), charter_sha256="ab12")
 
@@ -111,7 +111,7 @@ def test_a_sitting_that_cannot_start_uses_up_nothing_and_its_family_keeps_runnin
         rows = asyncio.run(loop._drop_stepped_aside([_SN, _ANAT], now=NOW + timedelta(seconds=after)))
         return [q.question_id for q in rows]
 
-    assert offered(wait - 60) == ["anatomy.made_of"] and offered(wait + 60) == ["self.now", "anatomy.made_of"]
+    assert offered(wait - 60) == ["anatomy.as_one"] and offered(wait + 60) == ["self.now", "anatomy.as_one"]
 
 
 def test_a_missing_unreadable_map_is_an_error_not_all_seen() -> None:

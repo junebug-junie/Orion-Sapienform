@@ -651,8 +651,11 @@ question_id, text, family: "lived" | "anatomy", pinned, minted_by, status, ask_c
 ```
 
 **Families.** `lived` questions ask about care, bonds, becoming, sentience —
-first-person objects of study. `anatomy` is the original architecture question
-(*"What am I, and what am I made of?"*, `anatomy.made_of`). They share one
+first-person objects of study. `anatomy` holds the body question
+(*"How does my body live as one?"*, `anatomy.as_one`) and "Who am I now?" (`self.now`).
+The body question replaced *"What am I, and what am I made of?"* (`anatomy.made_of`) on 2026-12-29. That row
+stays, because old answers point at it, and is never asked (`RETIRED_QUESTION_IDS`). To change a question's
+words, give it a new id: the seed never overwrites a stored row, and an old answer must keep its own question. They share one
 daily cap; there are no parallel hard caps per family.
 
 **Draw weight (~3/4 lived).** `pick_question` in `self_question_pool.py`

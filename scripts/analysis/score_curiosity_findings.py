@@ -60,9 +60,12 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from orion.graph.compact_reply import read_rows  # noqa: E402
+from scripts.orion_sql_read import argv as read_only_psql, check as one_select  # noqa: E402
 from orion.substrate.prediction_error_magnitude import compute_prediction_error_magnitude  # noqa: E402
 
-PSQL = ["docker", "exec", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-Atc"]
+#: The first day a run recorded which question it was asked. Every body run before it answered the parts question,
+#: the only one there was. A later one that names no question is not guessed at.
+QUESTION_RECORDED_SINCE = "2026-12-20"
 EMBED_URL = "http://localhost:8320/embedding"
 EMBED_CHARS = 2000  # bge-large reads ~512 tokens; the rest is truncated by the model anyway
 WINDOW = timedelta(days=7)
@@ -72,7 +75,7 @@ RUNS_SQL = """
 select json_build_object('run_id',s.run_id,'t',s.generated_at,
   'started',(select min(generated_at) from substrate_durable_run_state x where x.run_id=s.run_id),
   'line',s.detail->>'line','family',s.detail->>'self_question_family',
-  'lived',s.detail->'lived_answer','selfdef',s.detail->'self_definition','finding',s.detail->>'finding_text',
+  'lived',s.detail->'lived_answer','qid',s.detail->>'self_question_id','selfdef',s.detail->'self_definition','finding',s.detail->>'finding_text',
   'nats',o.realized_nats,'n_tested',o.n_tested,'n_formed',o.n_formed,'per_prior',o.per_prior)
 from substrate_durable_run_state s left join curiosity_run_outcomes o using(run_id)
 where s.workflow='curiosity.investigate' and s.node='finish' order by s.generated_at
@@ -83,7 +86,7 @@ LETTERS_SQL = "select json_build_object('id',run_id,'t',created_at,'text',note_m
 
 
 def psql_json(sql: str) -> list[dict]:
-    out = subprocess.run(PSQL + [" ".join(sql.split())], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(read_only_psql(one_select(" ".join(sql.split()))), check=True, capture_output=True, text=True).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
@@ -96,6 +99,12 @@ def graph_rows(cypher: str) -> list[dict]:
 
 def clean(s) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+def body_question_id(run: dict, definition: dict) -> str | None:
+    """Which question a body run answered: what it recorded, else the parts question for a run from before that was kept."""
+    old = str(run.get("t") or "") < QUESTION_RECORDED_SINCE
+    return run.get("qid") or definition.get("question_id") or ("anatomy.made_of" if old else None)
 
 
 def assemble() -> tuple[list[dict], dict, list[dict]]:
@@ -116,11 +125,12 @@ def assemble() -> tuple[list[dict], dict, list[dict]]:
         sd = d["selfdef"] if isinstance(d.get("selfdef"), dict) else {}
         pp = d.get("per_prior") or []
         if d["line"] == "self_inquiry":
-            qid = "anatomy.made_of" if (d.get("family") == "anatomy" or sd.get("text")) else (
+            defined = d.get("family") == "anatomy" or bool(sd.get("text"))
+            qid = body_question_id(d, sd) if defined else (
                 la.get("question_id") or (lived.get(rid) or {}).get("qid"))
             question = (qs.get(qid) or {}).get("text") or qid or "(question not recorded)"
             qsrc = f"self_question:{qid}" if qid else "none"
-            answer = (sd.get("text") or (selfdef.get(rid) or {}).get("text")) if qid == "anatomy.made_of" else (
+            answer = (sd.get("text") or (selfdef.get(rid) or {}).get("text")) if defined else (
                 la.get("text") or (lived.get(rid) or {}).get("text"))
         else:
             tested = sorted((p for p in pp if p.get("kind") == "tested"), key=lambda p: -(p.get("nats") or 0))

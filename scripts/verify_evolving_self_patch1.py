@@ -13,7 +13,7 @@ Checks
   C1  The three columns Patch 1's migration added exist, and so do the older and newer columns the checks below
       read. Read from the catalog, so a missing grant does not look like a missing column. CANNOT when a table name
       leads this role to anything but the public table, such as a new orion_scope view: a view can hide rows.
-  C2  anatomy.made_of writes ``self:body`` rows named ``self-body:<run_id>``, and ``self:definition`` got no row
+  C2  anatomy.as_one writes ``self:body`` rows named ``self-body:<run_id>``, and ``self:definition`` got no row
       without a ``change_note`` since the split first showed (the earlier of the first self.now version and the
       first self:body row). Every self.now version carries a note, and an anatomy row never does. No ``self:body``
       row may come from a run that ``self_now_sitting`` knows. Not seen: an anatomy answer stored with a note, or a

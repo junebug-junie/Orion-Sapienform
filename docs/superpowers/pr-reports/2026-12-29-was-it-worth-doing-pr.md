@@ -206,6 +206,6 @@ Rollback: set `LOOK_BACK_ENABLED=false` and restart orion-durable-runs. The undo
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6062
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

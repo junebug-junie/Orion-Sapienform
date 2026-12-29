@@ -206,13 +206,23 @@ EXPERIMENTS: tuple[Experiment, ...] = (
                 "surplus_summary", "epistemic_verified", "metrics",
                 "first_seen_at", "last_seen_at",
             ),
+            "emergence_unlock": (
+                "unlock_id", "ask_id", "seed_ref", "max_hops", "because",
+                "pursuit_id", "status", "sighting_count", "sanitized_snapshot",
+                "approved_by", "approved_at", "expires_at", "closed_at", "closed_reason",
+            ),
+            "emergence_invitation": (
+                "invitation_id", "seed_ref", "sighting_id", "note", "status",
+                "ask_id", "created_at", "expires_at", "closed_at",
+            ),
         },
         {},
         "Emergence graph backbone locked door (2026-12-28-emergence-graph-and-locked-door-design.md): "
-        "both tables stay closed to orion_readonly, so no running score about Orion is put in front of them, until "
-        "Swing 2 approves scoped per-request unlocks via Orion's Asking in Hub -> Pursuit. This is not a secret: Orion "
-        "can read the rows it counts, and orion/emergence is in the repo. Orion may run the replay themselves. No graph "
-        "is stored: FalkorDB has no password (issue #5268).",
+        "all four tables stay closed to orion_readonly, so no running score about Orion is put in front of them "
+        "and expired/revoked unlocks stop immediately. Approved, blind-stripped unlocks are read by Orion only "
+        "through Hub's live-turn API (/api/orion/emergence/unlocks) after Juniper approves an Orion's Asking card. "
+        "This is not a secret: Orion can read the underlying rows and may run the replay themselves. No FalkorDB "
+        "graph is stored while issue #5268 is open.",
     ),
 )
 

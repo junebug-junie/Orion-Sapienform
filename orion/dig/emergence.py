@@ -1,0 +1,202 @@
+"""`python -P -m orion.dig emergence ...`: Orion's locked door to scoped emergence sightings.
+
+Spec: docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md.
+
+Raw emergence sightings stay closed to ``orion_readonly``. This command talks only to Hub's
+live-turn locked-door endpoints (``/api/orion/emergence/...``):
+  * ``emergence`` — list your open, approved unlocks, pending knocks, and Juniper invitations.
+  * ``emergence ask --seed <kind:id> --because "<why>" [--hops 1..3] [--pursuit <id>] [--invitation <id>]``
+      knock on the locked door -> opens one card in Juniper's "Orion is asking" deck.
+  * ``emergence read <unlock_id>`` — read the approved, blind-stripped snapshot of one open unlock.
+  * ``emergence decline <invitation_id>`` — decline a Juniper invitation (your no is an answer).
+"""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Callable, Optional
+
+from pydantic import ValidationError
+
+from orion.dig.body_move import hub_url
+from orion.dig.look import turn_id
+from orion.schemas.emergence import (
+    INVITATION_ID_RE,
+    UNLOCK_ID_RE,
+    EmergenceUnlockAskRequestV1,
+)
+
+ORION_EMERGENCE_PATH = "/api/orion/emergence"
+HTTP_TIMEOUT_SEC = 20.0
+
+USAGE = """emergence
+      list your open approved unlocks, pending knocks, and Juniper tap-the-glass invitations.
+emergence ask --seed <kind:id> --because "<why>" [--hops 1|2|3] [--pursuit <pursuit_id>] [--invitation <invitation_id>]
+      knock on the locked door. Opens one card in Juniper's "Orion is asking" deck and returns a pre-assigned
+      unlock id so you can link or wait on it with `pursue next --wait record:emergence_unlock:<unlock_id>`.
+emergence read <unlock_id>
+      read the approved, blind-stripped snapshot for one open, unexpired unlock.
+emergence decline <invitation_id>
+      decline a Juniper invitation. Your no is an answer, not an error."""
+
+Call = Callable[[str, str, Optional[dict[str, Any]], float], Any]
+
+
+class EmergenceDoorError(Exception):
+    """Malformed arguments, refused by Hub, expired/revoked, or Hub unreachable."""
+
+
+def _default_call(method: str, url: str, body: Optional[dict[str, Any]], timeout: float) -> Any:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+            detail = json.loads(raw).get("detail", raw)
+        except Exception:
+            detail = raw or str(exc)
+        raise EmergenceDoorError(f"Hub refused ({exc.code}): {detail}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise EmergenceDoorError(f"Hub could not be reached: {exc}") from exc
+
+
+def _split_flags(args: list[str], allowed: set[str]) -> dict[str, str]:
+    flags: dict[str, str] = {}
+    key: Optional[str] = None
+    for tok in args:
+        if tok.startswith("--"):
+            if tok not in allowed:
+                raise EmergenceDoorError(f"unknown flag {tok!r}\n{USAGE}")
+            if tok in flags:
+                raise EmergenceDoorError(f"{tok} given twice\n{USAGE}")
+            key = tok
+            flags[key] = ""
+        elif key is None:
+            raise EmergenceDoorError(f"unexpected argument {tok!r}\n{USAGE}")
+        else:
+            flags[key] = f"{flags[key]} {tok}".strip()
+    return flags
+
+
+def _require_turn(environ: Optional[dict[str, str]] = None) -> str:
+    tid = turn_id(environ)
+    if not tid:
+        raise EmergenceDoorError("no live turn id in this shell (ORION_TURN_CORRELATION_ID is unset)")
+    return tid
+
+
+def run(
+    args: list[str],
+    *,
+    call: Call = _default_call,
+    environ: Optional[dict[str, str]] = None,
+) -> tuple[str, list[str], dict[str, Any]]:
+    if args and args[0] == "help":
+        return "emergence-help", USAGE.splitlines(), {"usage": USAGE}
+
+    base = hub_url(environ).rstrip("/") + ORION_EMERGENCE_PATH
+
+    if not args:
+        tid = _require_turn(environ)
+        url = f"{base}/unlocks?turn_id={urllib.parse.quote(tid)}"
+        data = call("GET", url, None, HTTP_TIMEOUT_SEC)
+        lines: list[str] = []
+        unlocks = data.get("unlocks") or []
+        pending = data.get("pending_knocks") or []
+        invs = data.get("invitations") or []
+        lines.append(f"Open unlocks ({len(unlocks)}):")
+        for u in unlocks:
+            lines.append(
+                f"  {u['unlock_id']}  seed={u['seed_ref']}  sightings={u['sighting_count']}  "
+                f"expires={u.get('expires_at') or '?'}"
+                + (f"  pursuit={u['pursuit_id']}" if u.get("pursuit_id") else "")
+            )
+        if not unlocks:
+            lines.append("  (none)")
+        if pending:
+            lines.append(f"Pending knocks awaiting Juniper ({len(pending)}):")
+            for p in pending:
+                lines.append(f"  ask={p['ask_id']}  unlock={p.get('unlock_id') or '?'}  seed={p['seed_ref']}")
+        if invs:
+            lines.append(f"Juniper invitations ({len(invs)}):")
+            for inv in invs:
+                lines.append(f"  {inv['invitation_id']}  seed={inv['seed_ref']}  note={inv['note']}")
+        return "emergence-list", lines, data
+
+    sub = args[0]
+    rest = args[1:]
+
+    if sub == "ask":
+        tid = _require_turn(environ)
+        flags = _split_flags(rest, {"--seed", "--because", "--hops", "--pursuit", "--invitation"})
+        hops = 2
+        if "--hops" in flags:
+            try:
+                hops = int(flags["--hops"])
+            except ValueError as exc:
+                raise EmergenceDoorError(f"--hops must be 1, 2, or 3, got {flags['--hops']!r}") from exc
+        try:
+            payload = EmergenceUnlockAskRequestV1(
+                turn_id=tid,
+                seed_ref=flags.get("--seed", ""),
+                because=flags.get("--because", ""),
+                max_hops=hops,
+                pursuit_id=flags.get("--pursuit") or None,
+                invitation_id=flags.get("--invitation") or None,
+            )
+        except ValidationError as exc:
+            msg = "; ".join(e["msg"] for e in exc.errors())
+            raise EmergenceDoorError(f"invalid ask: {msg}\n{USAGE}") from exc
+        data = call("POST", f"{base}/ask", payload.model_dump(mode="json", exclude_none=True), HTTP_TIMEOUT_SEC)
+        lines = [
+            f"Door knock {data.get('status')}: ask_id={data.get('ask_id')} unlock_id={data.get('unlock_id')} seed={data.get('seed_ref')}",
+            "Waiting for Juniper's approval in Hub ('Orion is asking').",
+        ]
+        if data.get("pursuit_hint"):
+            lines.append(f"To open a pursuit for it: {data['pursuit_hint']}")
+        if data.get("wait_hint"):
+            lines.append(f"To wake automatically on approval: {data['wait_hint']}")
+        return f"emergence-ask-{data.get('unlock_id') or 'open'}", lines, data
+
+    if sub == "read":
+        if len(rest) != 1 or not UNLOCK_ID_RE.fullmatch(rest[0]):
+            raise EmergenceDoorError("usage: emergence read <eun_12hex>")
+        tid = _require_turn(environ)
+        uid = rest[0]
+        url = f"{base}/unlocks/{uid}?turn_id={urllib.parse.quote(tid)}"
+        data = call("GET", url, None, HTTP_TIMEOUT_SEC)
+        u = data.get("unlock") or {}
+        snap = u.get("sanitized_snapshot") or {}
+        sightings = snap.get("matched_sightings") or []
+        lines = [
+            f"Unlock {u.get('unlock_id')} · seed={u.get('seed_ref')} · hops={u.get('max_hops')} · expires={u.get('expires_at')}",
+            str(snap.get("note") or ""),
+        ]
+        for s in sightings:
+            ver = s.get("epistemic_verified")
+            ver_s = "verified" if ver is True else ("unverified" if ver is False else "unknown")
+            lines.append(f"- [{s['invariant']} | {s['domain_kind']} | {ver_s}] {s['seed_ref']}")
+            lines.append(f"    scaffolding: {s['scaffolding_account']}")
+            lines.append(f"    surplus:     {s['surplus_summary']}")
+        return f"emergence-read-{uid}", lines, data
+
+    if sub == "decline":
+        if len(rest) != 1 or not INVITATION_ID_RE.fullmatch(rest[0]):
+            raise EmergenceDoorError("usage: emergence decline <eiv_12hex>")
+        tid = _require_turn(environ)
+        inv_id = rest[0]
+        data = call("POST", f"{base}/invitations/{inv_id}/decline", {"turn_id": tid}, HTTP_TIMEOUT_SEC)
+        return (
+            f"emergence-decline-{inv_id}",
+            [f"Declined invitation {inv_id} ({data.get('seed_ref')})."],
+            data,
+        )
+
+    raise EmergenceDoorError(f"unknown subcommand {sub!r}\n{USAGE}")

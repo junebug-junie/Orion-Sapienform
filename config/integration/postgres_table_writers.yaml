@@ -372,6 +372,7 @@ services:
     - public.embodied_action
     - public.embodied_body_event
     - public.embodied_roam_segment
+    - public.emergence_unlock
     - public.endogenous_outreach_decisions
     - public.energy_cost_accrued
     - public.energy_run_cost
@@ -1142,6 +1143,8 @@ services:
     - public.embodied_action
     - public.embodied_body_event
     - public.embodied_roam_segment
+    - public.emergence_projector_run
+    - public.emergence_sighting
     - public.energy_bill_actual
     - public.energy_cost_accrued
     - public.energy_importer_status
@@ -1425,6 +1428,15 @@ services:
     - name: public.memory_page_veto
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/memory_page_routes.py
+    # Emergence graph locked door Swing 2 (2026-12-29): closed to orion_readonly.
+    - name: public.emergence_invitation
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/emergence_routes.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.emergence_unlock
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/emergence_routes.py
+      primary_basis: migration REQUIRED-BY
     - name: public.orion_ask
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/motion_story_routes.py

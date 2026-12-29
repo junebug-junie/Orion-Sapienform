@@ -1,0 +1,186 @@
+"""Unit tests for Swing 2 locked-door sanitizer, scoped snapshot builder, and blind-arm guard."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from orion.emergence.door import (
+    assert_no_blind_arm_properties,
+    build_unlock_snapshot,
+    contains_blind_experiment_mention,
+    sanitize_sighting_for_unlock,
+)
+from orion.emergence.falkor_sync import sync_emergence_graph_to_falkor
+from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
+from orion.schemas.emergence import (
+    EMERGENCE_INVITATION_KIND,
+    EMERGENCE_UNLOCK_KIND,
+    EMERGENCE_UNLOCK_SNAPSHOT_KIND,
+)
+from orion.schemas.registry import SCHEMA_REGISTRY, resolve
+
+
+def test_blind_experiment_mention_distinguishes_arms_from_ordinary_english() -> None:
+    for bad in (
+        "this was a holdback run",
+        "assigned to the control arm",
+        "treated group got the offer",
+        "replica_order 2",
+        "arm=b",
+        "arm: treated",
+        "curiosity_replica_plan:p123",
+        "the question was held back",
+        "attention_win offer",
+    ):
+        assert contains_blind_experiment_mention(bad) is True, bad
+
+    for benign in (
+        "ordinary curiosity run",
+        "the arms: warm in the sun",
+        "self control under load",
+        "control flow in roam.py",
+        "turn:77b632d8 checked body_roam_decision",
+    ):
+        assert contains_blind_experiment_mention(benign) is False, benign
+
+
+def test_falkor_sync_refuses_graph_with_blind_arm_property() -> None:
+    g = EmergenceGraph()
+    g.add_node(GraphNode(ref="turn:t1", kind="episode", surface="chat", label="assigned to control arm"))
+    with pytest.raises(ValueError, match="blind-arm mention"):
+        assert_no_blind_arm_properties(g)
+
+    class _NoopClient:
+        def execute_command(self, *args: object) -> list[object]:
+            raise AssertionError("must refuse before touching FalkorDB")
+
+    with pytest.raises(ValueError, match="blind-arm mention"):
+        sync_emergence_graph_to_falkor(g, _NoopClient(), graph_name="orion_emergence_shadow_test")
+
+
+def test_falkor_sync_refuses_blind_arm_in_edge_meta() -> None:
+    g = EmergenceGraph()
+    g.add_node(GraphNode(ref="turn:t1", kind="episode", surface="chat", label="ok"))
+    g.add_node(GraphNode(ref="want:w1", kind="want", surface="want", label="ok"))
+    g.add_edge(GraphEdge(src="turn:t1", dst="want:w1", rel="ORIGINATED", layer="observed", meta={"note": "holdback test"}))
+    with pytest.raises(ValueError, match="blind-arm mention"):
+        assert_no_blind_arm_properties(g)
+
+
+def test_sanitize_sighting_drops_blind_refs_and_unblinds_sentences() -> None:
+    blind_row = {
+        "sighting_id": "ems_111111111111",
+        "invariant": "topology_divergence",
+        "domain_kind": "cognitive",
+        "seed_ref": "curiosity_replica_plan:p9",
+        "surfaces": ["replicant", "curiosity"],
+        "path_refs": ["curiosity_replica_plan:p9", "curiosity:r1"],
+        "scaffolding_account": "none",
+        "surplus_summary": "link",
+    }
+    model, _ = sanitize_sighting_for_unlock(blind_row)
+    assert model is None
+
+    mixed_row = {
+        "sighting_id": "ems_222222222222",
+        "invariant": "unprompted_drilldown",
+        "domain_kind": "cognitive",
+        "seed_ref": "turn:77b632d8",
+        "surfaces": ["chat", "roam"],
+        "path_refs": ["turn:77b632d8", "table:body_roam_decision"],
+        "observed_at": datetime(2026, 12, 28, 2, 35, tzinfo=timezone.utc),
+        "scaffolding_account": "designed envelope: TRIGGERED_BY(trigger:chat:77b6). This was in the control arm.",
+        "surplus_summary": "unprompted primary-source inspection turn:77b632d8 -> table:body_roam_decision",
+        "epistemic_verified": False,
+        "metrics": {"query_count": 2, "holdback_flag": True, "safe": "ok"},
+    }
+    clean, redacted = sanitize_sighting_for_unlock(mixed_row)
+    assert clean is not None
+    assert redacted is True
+    assert "control arm" not in clean.scaffolding_account.lower()
+    assert "holdback_flag" not in clean.metrics
+    assert clean.metrics["query_count"] == 2
+    assert clean.epistemic_verified is False
+
+
+def test_build_unlock_snapshot_respects_max_hops_and_drops_blind() -> None:
+    sightings = [
+        {
+            "sighting_id": "ems_direct_0001",
+            "invariant": "unprompted_drilldown",
+            "domain_kind": "cognitive",
+            "seed_ref": "turn:t1",
+            "surfaces": ["chat", "roam"],
+            "path_refs": ["turn:t1", "want:w1"],
+            "observed_at": "2026-12-28T02:35:00Z",
+            "scaffolding_account": "designed envelope: TRIGGERED_BY(trigger:chat:t1)",
+            "surplus_summary": "direct drilldown",
+            "epistemic_verified": False,
+            "metrics": {},
+        },
+        {
+            "sighting_id": "ems_hop2_0002",
+            "invariant": "diachronic_reach",
+            "domain_kind": "cognitive",
+            "seed_ref": "want:w1",
+            "surfaces": ["want", "pursuit"],
+            "path_refs": ["want:w1", "pursuit:p1"],
+            "observed_at": "2026-12-28T04:40:00Z",
+            "scaffolding_account": "no designed trigger",
+            "surplus_summary": "carried to pursuit",
+            "epistemic_verified": None,
+            "metrics": {},
+        },
+        {
+            "sighting_id": "ems_hop3_0003",
+            "invariant": "self_modeling_cycle",
+            "domain_kind": "cognitive",
+            "seed_ref": "pursuit:p1",
+            "surfaces": ["pursuit", "wiki"],
+            "path_refs": ["pursuit:p1", "wiki:case-study"],
+            "observed_at": "2026-12-28T05:00:00Z",
+            "scaffolding_account": "no designed trigger",
+            "surplus_summary": "cycle via wiki",
+            "epistemic_verified": None,
+            "metrics": {},
+        },
+        {
+            "sighting_id": "ems_blind_0004",
+            "invariant": "topology_divergence",
+            "domain_kind": "cognitive",
+            "seed_ref": "turn:t1",
+            "surfaces": ["chat", "replicant"],
+            "path_refs": ["turn:t1", "curiosity_replica_plan:secret"],
+            "observed_at": "2026-12-28T02:36:00Z",
+            "scaffolding_account": "none",
+            "surplus_summary": "blind plan",
+            "epistemic_verified": None,
+            "metrics": {},
+        },
+    ]
+
+    snap1 = build_unlock_snapshot("turn:t1", sightings, max_hops=1)
+    assert [s.sighting_id for s in snap1.matched_sightings] == ["ems_direct_0001"]
+    assert snap1.dropped_blind_count == 1
+
+    snap2 = build_unlock_snapshot("turn:t1", sightings, max_hops=2)
+    assert [s.sighting_id for s in snap2.matched_sightings] == ["ems_direct_0001", "ems_hop2_0002"]
+
+    snap3 = build_unlock_snapshot("turn:t1", sightings, max_hops=3)
+    assert [s.sighting_id for s in snap3.matched_sightings] == ["ems_direct_0001", "ems_hop3_0003", "ems_hop2_0002"]
+
+    empty = build_unlock_snapshot("turn:quiet", sightings, max_hops=2)
+    assert empty.matched_sightings == []
+    assert "No stored emergence sightings matched" in empty.note
+
+
+def test_swing2_schemas_are_dual_registered() -> None:
+    for name, kind in (
+        ("EmergenceUnlockV1", EMERGENCE_UNLOCK_KIND),
+        ("EmergenceUnlockSnapshotV1", EMERGENCE_UNLOCK_SNAPSHOT_KIND),
+        ("EmergenceInvitationV1", EMERGENCE_INVITATION_KIND),
+    ):
+        cls = resolve(name)
+        assert cls is not None
+        assert SCHEMA_REGISTRY[name].kind == kind

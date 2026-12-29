@@ -2760,6 +2760,11 @@ class Settings(BaseSettings):
     MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE: str = Field(default="brain", alias="MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE")
     MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK: bool = Field(default=True, alias="MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK")
 
+    # Emergence locked door (Swing 2, docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md).
+    # Kill switch: false refuses knocks, approvals, and invitations cleanly (503).
+    ORION_EMERGENCE_DOOR_ENABLED: bool = Field(default=True, alias="ORION_EMERGENCE_DOOR_ENABLED")
+    ORION_EMERGENCE_UNLOCK_TTL_HOURS: int = Field(default=72, ge=1, le=720, alias="ORION_EMERGENCE_UNLOCK_TTL_HOURS")
+
     @property
     def recall_service_url(self) -> str:
         return str(self.HUB_RECALL_SERVICE_URL or self.RECALL_SERVICE_URL or "http://orion-recall:8090").strip().rstrip("/")

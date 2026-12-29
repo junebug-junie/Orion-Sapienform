@@ -1,0 +1,461 @@
+"""Tests for Swing 2 emergence locked-door routes, Asking UI integration, and Juniper telescope."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+HUB_DIR = Path(__file__).resolve().parents[1]
+if str(HUB_DIR) not in sys.path:
+    sys.path.insert(0, str(HUB_DIR))
+
+from scripts import ask_routes, emergence_routes  # noqa: E402
+from scripts.rest_mode_routes import CSRF_HEADER_VALUE  # noqa: E402
+
+
+class _Tx:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+class _FakeConn:
+    def __init__(self, store: dict[str, Any]) -> None:
+        self.s = store
+
+    def transaction(self) -> _Tx:
+        return _Tx()
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        low = " ".join(sql.lower().split())
+        if low.startswith("update public.emergence_unlock set status = 'expired'"):
+            now = args[0]
+            for u in self.s["unlocks"].values():
+                if u["status"] == "open" and u["expires_at"] <= now:
+                    u["status"] = "expired"
+                    u["closed_at"] = now
+                    u["closed_reason"] = "ttl_elapsed"
+            return "UPDATE"
+        if low.startswith("update public.emergence_unlock u set status = 'closed'"):
+            now, ended = args[0], set(args[1])
+            for u in self.s["unlocks"].values():
+                pid = u.get("pursuit_id")
+                if u["status"] == "open" and pid and self.s["pursuits"].get(pid) in ended:
+                    u["status"] = "closed"
+                    u["closed_at"] = now
+                    u["closed_reason"] = "pursuit_ended"
+            return "UPDATE"
+        if low.startswith("update public.emergence_invitation set status = 'expired'"):
+            now = args[0]
+            for inv in self.s["invitations"].values():
+                if inv["status"] == "open" and inv["expires_at"] <= now:
+                    inv["status"] = "expired"
+                    inv["closed_at"] = now
+            return "UPDATE"
+        if low.startswith("insert into public.orion_ask"):
+            ask_id, question, ev_json, created_at, expires_at, source_kind, source_ref, detail_json = args
+            self.s["asks"][ask_id] = {
+                "ask_id": ask_id,
+                "asked_of": "juniper",
+                "question": question,
+                "evidence_refs": ev_json,
+                "image_ref": None,
+                "image_refs": "[]",
+                "status": "open",
+                "answer": None,
+                "answered_at": None,
+                "created_at": created_at,
+                "expires_at": expires_at,
+                "source_kind": source_kind,
+                "source_ref": source_ref,
+                "answer_detail": json.loads(detail_json),
+            }
+            return "INSERT 0 1"
+        if low.startswith("update public.emergence_invitation set status = 'knocked'"):
+            inv_id, ask_id, now = args
+            inv = self.s["invitations"].get(inv_id)
+            if inv and inv["status"] == "open":
+                inv["status"] = "knocked"
+                inv["ask_id"] = ask_id
+                inv["closed_at"] = now
+            return "UPDATE 1"
+        if low.startswith("insert into public.emergence_unlock"):
+            uid, ask_id, seed_ref, max_hops, because, pursuit_id, scount, snap_json, now, exp = args
+            self.s["unlocks"][uid] = {
+                "unlock_id": uid,
+                "ask_id": ask_id,
+                "seed_ref": seed_ref,
+                "max_hops": max_hops,
+                "because": because,
+                "pursuit_id": pursuit_id,
+                "status": "open",
+                "sighting_count": scount,
+                "sanitized_snapshot": json.loads(snap_json),
+                "approved_by": "juniper",
+                "approved_at": now,
+                "expires_at": exp,
+                "closed_at": None,
+                "closed_reason": None,
+            }
+            return "INSERT 0 1"
+        if low.startswith("insert into public.emergence_invitation"):
+            inv_id, seed, sid, note, now, exp = args
+            self.s["invitations"][inv_id] = {
+                "invitation_id": inv_id,
+                "seed_ref": seed,
+                "sighting_id": sid,
+                "note": note,
+                "status": "open",
+                "ask_id": None,
+                "created_at": now,
+                "expires_at": exp,
+                "closed_at": None,
+            }
+            return "INSERT 0 1"
+        return "OK"
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        low = " ".join(sql.lower().split())
+        if "from public.orion_ask where source_kind = $1 and source_ref = $2" in low:
+            kind, ref, now = args
+            for a in self.s["asks"].values():
+                if a["source_kind"] == kind and a["source_ref"] == ref and a["status"] == "open":
+                    if a["expires_at"] is None or a["expires_at"] > now:
+                        return a
+            return None
+        if "from public.orion_ask where ask_id = $1 for update" in low:
+            return self.s["asks"].get(args[0])
+        if low.startswith("update public.orion_ask set status = 'answered'"):
+            ask_id, now, detail_json = args
+            a = self.s["asks"].get(ask_id)
+            if a and a["status"] == "open":
+                a["status"] = "answered"
+                a["answer"] = "approved"
+                a["answered_at"] = now
+                a["answer_detail"] = json.loads(detail_json)
+                return a
+            return None
+        if low.startswith("update public.orion_ask set status = 'dismissed'"):
+            ask_id, now, detail_json = args
+            a = self.s["asks"].get(ask_id)
+            if a and a["status"] == "open":
+                a["status"] = "dismissed"
+                a["answer"] = None
+                a["answered_at"] = now
+                a["answer_detail"] = json.loads(detail_json)
+                return a
+            return None
+        if "from public.emergence_unlock where unlock_id = $1" in low:
+            return self.s["unlocks"].get(args[0])
+        if low.startswith("update public.emergence_invitation set status = 'declined'"):
+            inv_id, now = args
+            inv = self.s["invitations"].get(inv_id)
+            if inv and inv["status"] == "open":
+                inv["status"] = "declined"
+                inv["closed_at"] = now
+                return inv
+            return None
+        if low.startswith("update public.emergence_unlock set status = 'revoked'"):
+            uid, now, reason = args
+            u = self.s["unlocks"].get(uid)
+            if u and u["status"] == "open":
+                u["status"] = "revoked"
+                u["closed_at"] = now
+                u["closed_reason"] = reason
+                return u
+            return None
+        if "from public.emergence_projector_run" in low:
+            return self.s["latest_run"]
+        return None
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        low = " ".join(sql.lower().split())
+        if "from public.emergence_sighting" in low:
+            return list(self.s["sightings"])
+        if "from public.emergence_unlock where status = 'open'" in low:
+            now = args[0]
+            return [u for u in self.s["unlocks"].values() if u["status"] == "open" and u["expires_at"] > now]
+        if "from public.emergence_unlock order by" in low:
+            return list(self.s["unlocks"].values())
+        if "from public.emergence_invitation where status = 'open'" in low:
+            now = args[0]
+            return [i for i in self.s["invitations"].values() if i["status"] == "open" and i["expires_at"] > now]
+        if "from public.emergence_invitation order by" in low:
+            return list(self.s["invitations"].values())
+        if "from public.orion_ask where source_kind = $1 and status = 'open'" in low:
+            kind, now = args
+            return [a for a in self.s["asks"].values() if a["source_kind"] == kind and a["status"] == "open" and (a["expires_at"] is None or a["expires_at"] > now)]
+        if "from orion_ask where status = $1" in low:
+            st = args[0]
+            return [a for a in self.s["asks"].values() if a["status"] == st]
+        if "select ask_id, answer_detail from orion_ask" in low:
+            ids = set(args[0])
+            return [a for a in self.s["asks"].values() if a["ask_id"] in ids]
+        return []
+
+
+class _Acquire:
+    def __init__(self, conn: _FakeConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _FakeConn:
+        return self._conn
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+class _FakePool:
+    def __init__(self, store: dict[str, Any]) -> None:
+        self.store = store
+
+    def acquire(self) -> _Acquire:
+        return _Acquire(_FakeConn(self.store))
+
+
+def _make_app(store: dict[str, Any]) -> FastAPI:
+    app = FastAPI()
+    app.state.memory_pg_pool = _FakePool(store)
+    app.include_router(ask_routes.router)
+    app.include_router(emergence_routes.router)
+    return app
+
+
+def _seed_store() -> dict[str, Any]:
+    return {
+        "asks": {},
+        "unlocks": {},
+        "invitations": {},
+        "pursuits": {"pursuit_aaaaaaaaaaaa": "waiting"},
+        "latest_run": {
+            "run_id": "emg_20261229T175320Z_07828668",
+            "window_days": 30,
+            "turn_window_days": 2,
+            "node_count": 32475,
+            "edge_count": 28432,
+            "designed_edge_count": 18000,
+            "observed_edge_count": 10432,
+            "total_episodes": 17230,
+            "routine_zero_episodes": 16759,
+            "routine_zero_ratio": 0.9727,
+            "sightings_by_invariant": {"unprompted_drilldown": 26, "self_modeling_cycle": 10},
+            "elapsed_sec": 24.089,
+            "status": "ok",
+            "error": None,
+            "read_back_to": {"turns": "2026-12-27T18:26:55Z"},
+            "stored_at": datetime(2026, 12, 29, 17, 53, 20, tzinfo=timezone.utc),
+        },
+        "sightings": [
+            {
+                "sighting_id": "ems_good_0001",
+                "run_id": "emg_20261229T175320Z_07828668",
+                "invariant": "unprompted_drilldown",
+                "domain_kind": "cognitive",
+                "seed_ref": "turn:77b632d8",
+                "surfaces": ["chat", "roam"],
+                "path_refs": ["turn:77b632d8", "table:body_roam_decision"],
+                "observed_at": datetime(2026, 12, 28, 2, 35, tzinfo=timezone.utc),
+                "scaffolding_account": "designed envelope: TRIGGERED_BY(trigger:chat:77b6). Assigned to the control arm.",
+                "surplus_summary": "unprompted primary-source inspection turn:77b632d8 -> table:body_roam_decision",
+                "epistemic_verified": False,
+                "metrics": {"query_count": 2, "holdback_flag": True},
+                "first_seen_at": datetime(2026, 12, 29, 17, 53, 20, tzinfo=timezone.utc),
+                "last_seen_at": datetime(2026, 12, 29, 17, 53, 20, tzinfo=timezone.utc),
+            },
+            {
+                "sighting_id": "ems_blind_0002",
+                "run_id": "emg_20261229T175320Z_07828668",
+                "invariant": "topology_divergence",
+                "domain_kind": "cognitive",
+                "seed_ref": "turn:77b632d8",
+                "surfaces": ["chat", "replicant"],
+                "path_refs": ["turn:77b632d8", "curiosity_replica_plan:secret"],
+                "observed_at": datetime(2026, 12, 28, 2, 36, tzinfo=timezone.utc),
+                "scaffolding_account": "none",
+                "surplus_summary": "blind plan leak",
+                "epistemic_verified": None,
+                "metrics": {},
+                "first_seen_at": datetime(2026, 12, 29, 17, 53, 20, tzinfo=timezone.utc),
+                "last_seen_at": datetime(2026, 12, 29, 17, 53, 20, tzinfo=timezone.utc),
+            },
+        ],
+    }
+
+
+def test_full_locked_door_flow_knock_approve_read_and_pursuit_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _seed_store()
+    client = TestClient(_make_app(store))
+
+    async def _noop_pub(_ev: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(ask_routes, "_publish_answered", _noop_pub)
+    monkeypatch.setattr(emergence_routes, "_turn_mark", lambda req, tid: ("hub_chat", None))
+    monkeypatch.setattr(emergence_routes, "_live_reader", lambda req, tid: None)
+    monkeypatch.setattr(emergence_routes, "_her_page_only", lambda req: None)
+
+    # 1. Orion knocks on the locked door from a live turn.
+    knock = client.post(
+        "/api/orion/emergence/ask",
+        json={
+            "turn_id": "turn-live-1",
+            "seed_ref": "turn:77b632d8",
+            "because": "I want to inspect my roam drilldown receipts",
+            "max_hops": 2,
+            "pursuit_id": "pursuit_aaaaaaaaaaaa",
+        },
+    )
+    assert knock.status_code == 200
+    kdata = knock.json()
+    assert kdata["status"] == "asked"
+    ask_id = kdata["ask_id"]
+    unlock_id = kdata["unlock_id"]
+
+    # Duplicate open knock for same seed_ref is idempotent.
+    knock2 = client.post(
+        "/api/orion/emergence/ask",
+        json={"turn_id": "turn-live-1", "seed_ref": "turn:77b632d8", "because": "again"},
+    )
+    assert knock2.status_code == 200 and knock2.json()["status"] == "already_open"
+    assert knock2.json()["ask_id"] == ask_id
+
+    # 2. Card shows up in GET /api/asks with emergence_unlock metadata; generic /answer refuses (409).
+    asks_res = client.get("/api/asks?status=open")
+    assert asks_res.status_code == 200
+    card = asks_res.json()["asks"][0]
+    assert card["source_kind"] == "emergence_unlock"
+    assert card["emergence_unlock"]["unlock_id"] == unlock_id
+
+    # 3. Juniper approves without CSRF header -> 403; with header -> 200 and sanitized snapshot stored.
+    assert client.post(f"/api/asks/{ask_id}/emergence-approve", json={}).status_code == 403
+    app_res = client.post(
+        f"/api/asks/{ask_id}/emergence-approve",
+        headers={"X-Requested-With": CSRF_HEADER_VALUE},
+        json={},
+    )
+    assert app_res.status_code == 200
+    adata = app_res.json()
+    assert adata["unlock_id"] == unlock_id
+    assert adata["sighting_count"] == 1
+    assert adata["dropped_blind_count"] == 1
+
+    # 4. Orion reads the approved unlock: blind sighting dropped, blind sentence unblinded, no raw counts.
+    read_res = client.get(f"/api/orion/emergence/unlocks/{unlock_id}?turn_id=turn-live-1")
+    assert read_res.status_code == 200
+    snap = read_res.json()["unlock"]["sanitized_snapshot"]
+    assert "dropped_blind_count" not in snap
+    assert "redacted_sentence_count" not in snap
+    assert "dropped_blind_count" not in store["asks"][ask_id]["answer_detail"]
+    assert "sighting_count" not in store["asks"][ask_id]["answer_detail"]
+    assert len(snap["matched_sightings"]) == 1
+    s0 = snap["matched_sightings"][0]
+    assert "control arm" not in s0["scaffolding_account"].lower()
+    assert "curiosity_replica_plan" not in json.dumps(snap)
+
+    # 5. Once the linked pursuit ends, the unlock automatically closes (410).
+    store["pursuits"]["pursuit_aaaaaaaaaaaa"] = "finished"
+    closed_res = client.get(f"/api/orion/emergence/unlocks/{unlock_id}?turn_id=turn-live-1")
+    assert closed_res.status_code == 410
+    assert closed_res.json()["detail"] == "unlock_closed"
+
+
+def test_door_kill_switch_decline_invitation_and_docker_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _seed_store()
+    client = TestClient(_make_app(store))
+
+    monkeypatch.setattr(emergence_routes, "_her_page_only", lambda req: None)
+    monkeypatch.setattr(emergence_routes, "_live_reader", lambda req, tid: None)
+
+    # Juniper creates a tap-the-glass invitation and loads the telescope.
+    inv = client.post(
+        "/api/emergence/invitations",
+        headers={"X-Requested-With": CSRF_HEADER_VALUE},
+        json={"seed_ref": "turn:77b632d8", "note": "Check this if you want"},
+    )
+    assert inv.status_code == 200
+    inv_id = inv.json()["invitation_id"]
+
+    tele = client.get("/api/emergence/telescope")
+    assert tele.status_code == 200
+    assert tele.json()["latest_run"]["run_id"] == "emg_20261229T175320Z_07828668"
+    assert len(tele.json()["invitations"]) == 1
+
+    page = client.get("/emergence")
+    assert page.status_code == 200 and "Emergence Research Telescope" in page.text
+
+    # Orion declines the invitation — their no is respected.
+    dec = client.post(f"/api/orion/emergence/invitations/{inv_id}/decline", json={"turn_id": "turn-live-1"})
+    assert dec.status_code == 200 and dec.json()["status"] == "declined"
+
+    # Kill switch disables knocking cleanly.
+    monkeypatch.setattr(emergence_routes, "_door_enabled", lambda: False)
+    blocked = client.post(
+        "/api/orion/emergence/ask",
+        json={"turn_id": "turn-live-1", "seed_ref": "turn:77b632d8", "because": "test"},
+    )
+    assert blocked.status_code == 503 and blocked.json()["detail"] == "emergence_door_disabled"
+
+
+def test_vision_asks_js_renders_emergence_unlock_card_with_approve_and_decline() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    js = HUB_DIR / "static" / "js" / "vision-asks.js"
+    script = f"""
+    const api = require({json.dumps(str(js))});
+    function makeNode(tag) {{
+      return {{
+        tag, className: "", textContent: "", attrs: {{}}, children: [], style: {{}}, listeners: {{}}, disabled: false,
+        setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+        getAttribute(k) {{ return this.attrs[k]; }},
+        appendChild(c) {{ this.children.push(c); return c; }},
+        addEventListener(ev, fn) {{ this.listeners[ev] = fn; }},
+        classList: {{ remove() {{}}, add() {{}} }},
+      }};
+    }}
+    const doc = {{ createElement: makeNode }};
+    const calls = [];
+    const card = api.renderAsk(doc, {{
+      ask_id: "emgask_1",
+      source_kind: "emergence_unlock",
+      source_ref: "turn:77b632d8",
+      question: "Unlock emergence sightings around turn:77b632d8?",
+      emergence_unlock: {{ unlock_id: "eun_abcdef123456", seed_ref: "turn:77b632d8", max_hops: 2 }},
+    }}, (id, action) => calls.push([id, action]));
+    const buttons = [];
+    (function walk(n) {{
+      if (n.tag === "button") buttons.push(n);
+      (n.children || []).forEach(walk);
+    }})(card);
+    buttons[0].listeners.click();
+    buttons[1].listeners.click();
+    const fetchCalls = [];
+    api.submitAction(async (url, init) => {{ fetchCalls.push([url, init]); return {{ ok: true, status: 200, json: async () => ({{ ok: true }}) }}; }},
+      "emgask_1", "emergence-approve", "", undefined, undefined).then(() => {{
+        process.stdout.write(JSON.stringify({{
+          kind: card.attrs["data-ask-kind"],
+          labels: buttons.map(b => b.textContent),
+          calls,
+          fetchUrl: fetchCalls[0][0],
+          csrf: fetchCalls[0][1].headers["X-Requested-With"],
+        }}));
+      }});
+    """
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20, check=False)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["kind"] == "emergence-unlock"
+    assert out["labels"] == ["Approve & unlock", "Decline"]
+    assert out["calls"] == [["emgask_1", "emergence-approve"], ["emgask_1", "emergence-decline"]]
+    assert out["fetchUrl"] == "/api/asks/emgask_1/emergence-approve"
+    assert out["csrf"] == "orion-hub"

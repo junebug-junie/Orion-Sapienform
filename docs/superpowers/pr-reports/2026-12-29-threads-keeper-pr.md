@@ -103,6 +103,7 @@ It shares that card with the memory distiller, curiosity and reading runs, the f
 
 On the last commit that changes code, with a throw-away Postgres and a scripted model:
 
+- `orion/memory/threads/tests`, after `scripts/threads_open_reads.py` was added: 282 passed, on a real Postgres. On the live database `--check` says that the tables are not there yet, and exits 1.
 - `services/orion-memory-consolidation/tests orion/memory/threads/tests`: 759 passed, 3 skipped. The three need a FalkorDB, which CI has.
 - `services/orion-llm-gateway/tests`: 846 passed. `orion-cortex-orch` lane and seat wait tests: 23 passed.
 - `orion/schemas/tests orion/llm/tests orion/physiology/tests` : 583 passed. The route view: passed before the merge of main.
@@ -176,7 +177,7 @@ Each step that touches something live needs Juniper's yes.
 1. Live `.env`: the three keys are in, and the switch is `false`. Leave it.
 2. The pull applies `manual_migration_chat_threads_v1.sql`, then the services' own grants from the registry.
 3. Deploy `orion-llm-gateway`, `orion-cortex-exec`, `orion-cortex-orch`, then `orion-memory-consolidation`.
-4. `scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql`, after this is on main and before the pull request with the leak guard is merged. The guard reads these tables as Orion's role, and refuses every outward post when it can not. Nothing has to refuse the grant here: the tables are empty, and the keeper can not start until the guard is in its code.
+4. `.venv/bin/python scripts/threads_open_reads.py` on the primary checkout, after this is on main and before the pull request with the leak guard (PR #6037) is merged. It applies what is missing of the service grants and `scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql`, then reads as each of the four logins that run the guard. **Exit 0, or PR #6037 is not merged.** It also fails when `orion_read_grant_applied` has no row, so Orion can see that it happened. The guard reads these tables as Orion's role, and refuses every outward post when it can not. Nothing has to refuse the grant here: the tables are empty, and the keeper can not start until the guard is in its code.
 5. **The switch-on, a step of its own.** The tables and both kinds of grants applied, the guard live, a dry run that refuses an invented quote, and Juniper's yes to this step. Then `CHAT_THREADS_KEEP_ENABLED=true` and a restart of `orion-memory-consolidation`.
 6. Seven days later: `scripts/chat_threads_report.py figures --since <that time>`. More than 5% slower replies: off, and to Juniper.
 7. A month later, whether it sorts right: `figures` again (how many of its moves Orion took out or stood by), the page of messages where nothing was kept, and the same scorer on both invented days with the model that runs then (`scripts/chat_threads_replay.py`).

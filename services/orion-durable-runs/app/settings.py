@@ -738,6 +738,9 @@ class Settings(BaseSettings):
     # fold can cite still holds, and no quote veto names) is rejected. false = the quote check is off;
     # the drift flags (memory_page_fold_guard) are still written.
     core_page_pin_quotes: bool = Field(True, alias="CORE_PAGE_PIN_QUOTES")
+    # Swing 4 (wiki design): allow folded core pages to emit optional [[slug]] wiki links (up to 5/page).
+    # false = omit the wiki-link prompt rule and reject [[slug]] links on new folds (rollback without rebuild).
+    core_page_wiki_links_enabled: bool = Field(True, alias="CORE_PAGE_WIKI_LINKS_ENABLED")
     # Layer A1 daily clock measure. false on the first merge: the loop does not
     # start. GET /rhythm/clocks still reads the registry and any stored rows.
     # Rollback is the same switch (false, restart).

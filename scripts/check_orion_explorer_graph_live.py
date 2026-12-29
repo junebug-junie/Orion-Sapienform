@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Does FalkorDB still know orion-explorer's read-only login, with the rights config/falkordb/orion_explorer.acl.md names?
 
-FalkorDB forgets the login at every restart (issue #5267). This asks with ACL DRYRUN: nothing is run, and no password is needed.
+FalkorDB reads its logins from users.acl on its data disk at every start (issue #5267). This asks with ACL DRYRUN: nothing is run, and no password is needed.
 
-Run it on athena after the login is made, and after every FalkorDB restart:
+Run it on athena after the login is made or changed:
   python3 scripts/check_orion_explorer_graph_live.py
 Exit 0: the login exists and can only read orion_substrate. Exit 1: it does not, or could not be asked.
 """

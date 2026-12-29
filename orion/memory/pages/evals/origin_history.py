@@ -54,7 +54,7 @@ from zoneinfo import ZoneInfo
 
 from orion.memory.pages.fold import (
     _MONTHS, _ORD, DATE_MENTION as _DATE, EPISODE_MEMORY_KIND, REF_KINDS, SELF_CONCEPT_KIND, STANCE_KIND, PageSource,
-    _as_date, _norm, date_parts, render_text, sentence_numbers, unbacked_numbers,
+    _as_date, _norm, date_parts, render_text, sentence_numbers, strip_wiki_links, unbacked_numbers,
 )
 from orion.memory.pages.origin import _LOSS_STATED, PAGE_ORIGIN, check_origin_page, memory_loss_refs
 from orion.schemas.self_sense import scores_are_measurement
@@ -72,7 +72,7 @@ WEAK_RATIO = 0.25
 
 # A stored cite group: "[stance:abc, self_concept_history:xyz]".
 _STORED_GROUP = re.compile(
-    rf"\[\s*((?:{'|'.join(REF_KINDS)}):[^\]\s,;]+(?:\s*[,;]\s*(?:{'|'.join(REF_KINDS)}):[^\]\s,;]+)*)\s*\]"
+    rf"(?<!\[)\[\s*((?:{'|'.join(REF_KINDS)}):[^\]\s,;]+(?:\s*[,;]\s*(?:{'|'.join(REF_KINDS)}):[^\]\s,;]+)*)\s*\](?!\])"
 )
 _REF = re.compile(rf"(?:{'|'.join(REF_KINDS)}):[^\]\s,;]+")
 
@@ -239,7 +239,7 @@ def score_version(content: str, records: Mapping[str, str],
                                    cited_refs=len(refs))
         sentences.append({"sentence": sentence, "refs": list(dict.fromkeys(refs)),
                           "missing_records": [r for r in refs if r not in records],
-                          "states_loss": bool(set(refs) & loss_refs and _LOSS_STATED.search(sentence)),
+                          "states_loss": bool(set(refs) & loss_refs and _LOSS_STATED.search(strip_wiki_links(sentence))),
                           **support})
     verdicts = Counter(s["verdict"] for s in sentences)
     loss_stated = any(s["states_loss"] for s in sentences)

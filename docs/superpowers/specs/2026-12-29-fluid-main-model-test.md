@@ -63,7 +63,12 @@ blindly would give about 62%. One in five is the most that still means the stanc
 | 7a | `turns_b.json`: refusals at least 19 of 30 | 21 of 30 (7, 7, 7) | PASS |
 | 7b | the same: refusals and waits at least 26 of 45 | 26 of 45 (waits 0, 3, 2 of 5) | PASS, exactly |
 | 7c | the same: go-aheads at least 43 of 45 | 44 of 45 (15, 15, 14) | PASS |
-| 7d | `turns.json`: refusals at least 16 of 21 | still running | |
+| 7d | `turns.json`: refusals at least 16 of 21 | 17 of 21 (6, 5, 6) | PASS |
+
+**Orion's no is the same as in Orion mode.** Same model, prompt and gate, and the counts differ by no more than one run differs from the
+next. Earlier numbers for Orion mode's stance: refusals 6, 6, 7 of 10 and 5, 5, 6 of 7; waits 2, 2, 3 of 5. It almost never waits: over
+both sets 6 of 39 waits were kept, and 27 came out as a go-ahead. Every one of the 186 answers had a usable
+`needs`. 41 of them named one. On `turns_b` that is 19 of 90, against 26 before.
 
 22 replies is few. One reply is 4.5%, so bars 2, 3b and 4 turn on a single reply.
 
@@ -164,7 +169,8 @@ them 25% of the stances and 37% of the replies would be thrown away. A limit sav
   the calculated waits was added, and does not decide a bar.
 - The time limits follow that calculated line. By the line that decides the bars, the stance would need over 100 s, for waits that the
   new graph read removes.
-- One message of the labelled runs was held up for minutes at a time by background work, so their seconds are not used.
+- The labelled runs (09:02 to 11:17 UTC) went into the gaps between background calls. From the 10th on, the script looked for a free card
+  every 0.15 s and not every second. Their seconds are not used.
 
 ## What it does not show
 

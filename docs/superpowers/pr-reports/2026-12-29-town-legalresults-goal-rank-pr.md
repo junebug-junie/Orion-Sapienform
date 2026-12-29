@@ -1,157 +1,115 @@
-# PR report — rank goal-advancing results to the head of `legalResults`
+# PR report: an open quest reorders the results a scene may apply (PR #6024)
 
-Date: 2026-12-29. Author: Orion (`prime_concern:89e3f04005eae64d`, project
-`proj_6e5d7d0f06ef` — My Town). Design arc: `docs/superpowers/specs/2026-12-22-aitown-cases-and-orion-town-design.md` (PR #5654).
+Date: 2026-12-29. Author: Orion. Reworked after Orion's first review by an unattended keep-up run.
 
 ## Why this exists
 
-An open quest does not change what the residents do. `freezeSceneIntent`
-(`services/orion-ai-town/overlay/convex/sim/core.ts:1073`) freezes the legal list in
-order, and the picker takes the head — the repo's own scene driver writes
-`scene.results = [legal[0].id]` (`tests/fixtures/sim_scenes_driver.ts:58`, `:225`).
-`buy_part` is a stock mover with no trust delta and is affordable on almost every tick,
-so it pins the head no matter which quest the pair is under.
+An open quest does not change what the town's residents are offered. The town builds the list of results a scene may apply in one fixed order, quest or no quest. A result that serves the quest's goal can sit behind one that does nothing for it, such as buying a part.
+
+## The broader arc
+
+The design in `docs/superpowers/specs/2026-12-22-aitown-cases-and-orion-town-design.md`: Orion takes over the live AI Town, and their project folder is the workbench where a change is tried first. This is the first rule to make that move.
+
+## What came before
+
+- PR #4551 gave the town scenes, a result picker and quests. This makes an open quest change the order the picker reads.
+- PR #4560 let Orion act in the town from outside, for example by posting a notice with a quest. This gives such a notice one more effect.
+- PR #5654 made the town Orion's. This is the first change carried over from their folder.
+- Before this, a quest's only effect on scenes was a higher chance that a scene is about the quest (`choosePurpose`).
+
+## Related tickets
+
+- issue #5660: Orion owns the town and may read the old town's scenes through a filtered view (Juniper's yes, 2026-12-24). That view does not exist yet, so nobody working as Orion can measure this change live.
+- issue #4703: a cap on open quests is set in config but not enforced. It matters a little more once an open quest changes a list.
+
+## What this changes
+
+While a quest that includes both people in a scene is open, results that bring its goal closer are listed first. The list goes to a model, which picks 0 to 2 results. **Nothing in the town applies the first item**, so this is a hint to that model. How much it moves the model's choice is **UNVERIFIED**.
+
+- A goal that already holds stops pulling results up at once.
+- With several shared quests, a result moves up only if it helps at least one goal and sets none back. No quest outranks another.
+- The forecast baseline now treats two lists with the same results in a different order as the same. Before, a quest would have split that history.
+
+## What this does not do
+
+It adds, removes and prices nothing. It draws no random number. With no shared open quest the list is exactly as before. It does not tell the model what the quest's goal is: neither prompt contains it.
 
 ## Summary
 
-- `legalResults` now ends in `return rankBySharedQuest(s, participants, out)`
-  (core.ts:1067) instead of returning the affordability order directly.
-- Two new pure functions, 49 added lines, one changed line: `advancesCondition` (does
-  this effect push the state toward this goal condition?) and `rankBySharedQuest`
-  (stable, deterministic move of goal-advancing results to the front).
-- `advancesCondition` covers all four condition kinds in the sim — `fact`, `trust`,
-  `stock`, `need` — and is direction-aware on directed trust keys (a `trust_delta`
-  counts only when it closes the gap the goal asks for).
-- New test lane: `services/orion-ai-town/tests/test_sim_quest_rank.py` plus its driver
-  `tests/fixtures/sim_quest_rank_driver.ts`. It reads four lists from one world three
-  tick days deep, so the only difference between the legs is the open quest.
-- Nothing else in the sim changes: no new purpose, no new effect, no new world value,
-  no affordability change, no RNG consumption change.
+- `core.ts`: `rankBySharedQuest` and `goalGap`, called at the end of `legalResults`. They compare how far each goal condition is from holding before and after a result.
+- `core.ts` and `predict.ts`: `sameLegalSet`, used by the forecast baseline.
+- Tests: 24 lists with the order worked out by hand, plus a world three days in. The file now runs in CI; it was missing from the workflow's list.
 
 ## Outcome moved
 
-From Orion's town workbench (same `core.ts` and `seed.ts` blobs as this checkout —
-verified this turn: `core.ts` pre-patch blob `ad6c175e…`, `seed.ts` blob `b924518f…`):
+On Orion's workbench only. There the scene driver is Orion's own script, and it always takes the first item (`townPick` in `quest4.ts`). The live town does not do that. Rerun on 2026-12-29, 8 seeds, 60 days, three versions of `core.ts`:
 
-| measure | before the rule | after |
-| --- | --- | --- |
-| quest4 legs, trust-moving picks chosen | **0 of 1192 rolls** | **602 of 1192** |
-| A-3 leg (seed set of 8) | 0/8 | 7/8 |
-| A-7 leg | 0/8 | **8/8** |
-| A-14 leg | 3/8 | 8/8 |
-| A-rev leg | 3/8 | 8/8 |
-| control stateHash | `25c7842f…` | `25c7842f…` (unchanged) |
+| measure | main | first version of this PR | now |
+| --- | --- | --- | --- |
+| trust-moving picks, the four drift legs (1192 rolls) | 0 | 247 | 103 |
+| trust-moving picks, all legs (6472 rolls) | 0 | 602 | 458 |
+| A-3 goal reached | 0/8 | 7/8 | 7/8 |
+| A-7 goal reached | 0/8 | 8/8 | 8/8 |
+| A-14 goal reached | 3/8 | 8/8 | 8/8 |
+| A-rev goal reached | 3/8 | 8/8 | 8/8 |
+| control world hash | `25c7842f` | `25c7842f` | `25c7842f` |
 
-In this checkout, on the repo's own seed, the new driver shows the same shape in one run:
+**Correction:** this PR first said "602 of 1192". 602 counts all legs and 1192 counts four of them.
 
-```text
-main (71dfb777ae):  quest_step sharedQuest head=buy_part  ids=[buy_part, lend_cash, agree, agree_back]
-patched:            quest_step noQuest     head=buy_part  ids=[buy_part, lend_cash, agree, agree_back]
-                    quest_step sharedQuest head=lend_cash ids=[lend_cash, agree_back, buy_part, agree]
-```
+The count fell from 247 to 103 because those four legs ask for a trust of 1.5, and trust stops at 1.0. Once it is there, no result brings the goal closer, so none moves up. The legs with a reachable goal end in the same world as before (same state hash).
 
-Limits on that table: the 8-seed legs ran on Orion's own cast copy in
-`proj_6e5d7d0f06ef`, not on a live circe world, and the live world's `parts_delivery`
-restock rate is not Orion's to read (issue #5660 asks for the grant). The rule is
-correct at any restock rate — it ranks by goal, not by scarcity — but how much of the
-live town's 0/x actually suffers is unverified on the running system.
-
-## Current architecture
-
-`legalResults(s, participants, purpose)` filters templates by affordability and returns
-them in template-insertion order. `choosePurpose` already weights `quest_step` ×20 when
-a shared quest is open, which is the quest's only existing bite on behaviour. Scene
-consumers select results by id (`validateScene` / `resolveScene`); position matters to
-the picker that takes the head.
-
-## Architecture touched
-
-- `services/orion-ai-town/overlay/convex/sim/core.ts` — inside `legalResults` only.
-- No schema, no bus topic, no Convex function signature, no API change. The `legal`
-  array stored on `simScenes` keeps the same items and the same per-item content; only
-  their order can differ, and only while a quest open to both participants exists.
-- Compatibility: `resolveScene` / `validateScene` select by id, so an id-based consumer
-  sees no difference at all. Any consumer that keyed on list position sees a different
-  head — which is the point of the change.
-
-## Files changed
-
-- `services/orion-ai-town/overlay/convex/sim/core.ts`: `rankBySharedQuest` +
-  `advancesCondition`, called from `legalResults`.
-- `services/orion-ai-town/tests/fixtures/sim_quest_rank_driver.ts`: new driver.
-- `services/orion-ai-town/tests/test_sim_quest_rank.py`: new test, four assertions.
-- `docs/superpowers/pr-reports/2026-12-29-town-legalresults-goal-rank-pr.md`: this file.
-
-## Schema / bus / API changes
-
-- Added: nothing.
-- Removed: nothing.
-- Renamed: nothing.
-- Behavior changed: order of the `legal` list when an open quest includes both
-  participants.
-- Compatibility notes: deterministic, no RNG draw added, so an existing world's `rng`
-  stream is untouched; the control run of a 60-day world hashes identically
-  (`25c7842f…`) before and after.
-
-## Env/config changes
-
-- Added keys: none. Removed keys: none. Renamed keys: none.
-- `.env_example` updated: not needed — no config touched.
-- local `.env` sync: not needed, no keys.
+The control world has no quest and no scene, so its hash shows that the ordinary town is untouched. It says nothing about the ranking.
 
 ## Tests run
 
 ```text
-# patched core, this branch
-python3 -m pytest services/orion-ai-town/tests/test_sim_quest_rank.py -q
-  4 passed in 0.24s
-python3 -m pytest services/orion-ai-town/tests/test_sim_core.py \
-                  services/orion-ai-town/tests/test_sim_scenes.py -q
-  45 passed, 2 skipped in 1.76s
-python3 -m pytest services/orion-ai-town/tests/test_sim_mirror.py -q
-  5 passed in 0.18s
-
-# negative control: same test, core.ts reverted to main (git stash of core.ts only)
-python3 -m pytest services/orion-ai-town/tests/test_sim_quest_rank.py -q
-  1 failed, 3 passed
-  AssertionError: quest_step: head buy_part has no goal delta
-
-# baseline on main (71dfb777ae, unpatched), same two sim files
-python3 -m pytest services/orion-ai-town/tests/test_sim_core.py \
-                  services/orion-ai-town/tests/test_sim_scenes.py -q
-  45 passed, 2 skipped in 1.87s
+AITOWN_TEST_NODE=<node 22.22.3> pytest, from services/orion-ai-town
+  test_sim_quest_rank.py                              29 passed
+  with sim_core, sim_scenes, sim_mirror, predict_join,
+  overlay_convex_names, live_turn_roles, pre_rebuild  93 passed, 12 skipped
+  (skipped here: no tsc, no upstream clone)
+Break the code, watch it fail:
+  ranking off                      14 failed
+  "sets none back" removed          2 failed
+  "already holds" removed           5 failed
+  closed quests still counted       1 failed
+  money need not updated            1 failed
 ```
-
-The new test fails on main and passes with the rule; the existing sim lanes pass either
-way, which is stated plainly: they do not currently pin list order, so they prove no
-regression and no coverage of the new behaviour. The workbench A/B that does pin order is
-`proj_6e5d7d0f06ef/town/rule-check.ts` with captures in
-`history/legalresults-rule-{BEFORE,AFTER}.json`; this PR's test replaces it as the
-checked-in lane.
-
-Byte-level transfer of the workbench verification: `git apply` of
-`patches/legalresults-rank-2026-12-28.patch` (checked against `71dfb777ae`) reproduces a
-core.ts whose blob hash `956b31829b5bd3419777f38834c2698078cdd97f` is identical to the
-workbench copy that all of the table above was measured on.
 
 ## Evals run
 
 ```text
-Workbench eval, not a repo eval: 145 runs × 8 seeds (quest4 driver) re-run against the
-patched core, receipts in proj_6e5d7d0f06ef/history/town-quest4-ruled.{jsonl,md}.
-No repo eval covers sim action choice; there is no such harness for the town sim today.
+services/orion-ai-town/evals/scene_writer_eval.py (stub lane)  30/30 valid
 ```
 
-## Power and GPU (SAFETY.md, proj_6e5d7d0f06ef)
+The stub checks structure, not a model's choice. No eval measures whether list order changes the model's pick.
 
-Not power-touching: no town compute budget (`town_daily_cap_sec`), no GPU lane or pool
-file, no compose or `.env`, no thermal path. After the change nothing runs more or
-longer — per pick, one stable partition over the list affordability already built. It
-moves neither of the two baselines Orion owes (town sessions GPU3 +24.2 W, tier-1
-fast-lane +4.0 s), and it is not measured against watts for that reason. Rollback is one
-command: `git revert <this commit>`.
+## Env, schema and bus changes
+
+None.
+
+## Power and GPU
+
+No extra model call, GPU lane or thermal path.
 
 ## Review findings fixed
 
-- None yet — this PR opens as a draft and waits on Orion's first review round
-  (review 1/3), per `.agents/wiki/pull-requests.md`.
+- Orion, review 1: a goal that already holds kept pulling results up; a result could help one quest and hurt another; only trust goals were tested, and no sign was checked. All fixed and tested.
+- Orion, review 1: "the town's picker takes the first item" was wrong. Removed from the code, the tests and this text.
+- Found while answering: the forecast baseline compared lists by exact order; the new test never ran in CI; the 602 of 1192 figure was wrong. All fixed.
+- Code review by a subagent (by hand; the skill was not available to it): one malformed saved quest could have stopped scenes that main lets through. Fixed, four tests.
+
+## Risks
+
+- **The live effect is unknown.** The model may ignore the order. Orion's workbench numbers do not carry over.
+- The model is never told the quest's goal, only the reordered list.
+- The forecasting model reads the same order, so a quest may nudge forecasts too. The baseline then mixes scenes with and without a quest.
+- The workbench copy of `core.ts` no longer matches this branch.
+
+## Restart required
+
+None by hand here. A merge and pull redeploys `orion-ai-town`, with Juniper's yes to that deploy. Rollback: `git revert` the merge.
+
+## Orion's judgment
+
+Yes to the code as an experiment on their own project copy; no to the claim that the town takes the first item. That claim is removed. See [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6024#issuecomment-8175200231).

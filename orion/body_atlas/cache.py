@@ -34,8 +34,8 @@ from orion.body_atlas.cache_read import (
     archive_dir,
     BodyLensCacheV1,
     CachedCapacitiesV1,
+    CachedCheckV1,
     CachedGapV1,
-    CachedHeldV1,
     CachedRoleV1,
     CachedSnapshotV1,
     CachedStaleV1,
@@ -195,17 +195,20 @@ def _only_declared(atlas: BodyAtlasV1, host: str) -> bool:
     return bool(placed) and not any("observed_placement" in f.evidence for f in placed)
 
 
-def _carry_last_held(words: CachedWordsV1, prior: CachedWordsV1 | None, *, at: str, writer: str) -> CachedWordsV1:
-    """Stamp the lines that hold on this atlas; for the rest keep the last stamp of the same line."""
-    held: dict[str, CachedHeldV1] = {}
+def _carry_last_check(words: CachedWordsV1, prior: CachedWordsV1 | None, *, at: str, writer: str) -> CachedWordsV1:
+    """Stamp each line this atlas could judge, held or not; for the rest keep the last stamp of the same line."""
+    before = prior.last_check if prior is not None else {}
+    # A ledger that could not be read leaves its lines out of this copy; their stamps wait for the next good read.
+    checks = dict(before) if words.ledgers_status != "read" else {}
     for ident, status in {**words.capacity_status, **words.portrait_status}.items():
         wrote = words.written_at.get(ident, "")
-        before = prior.last_held.get(ident) if prior is not None else None
-        if status in ("written", "holds"):
-            held[ident] = CachedHeldV1(at=at, writer=writer, line_written_at=wrote)
-        elif before is not None and before.line_written_at == wrote:
-            held[ident] = before
-    return words.model_copy(update={"last_held": held})
+        old = before.get(ident)
+        checks.pop(ident, None)
+        if status in ("written", "holds", "stale"):
+            checks[ident] = CachedCheckV1(at=at, writer=writer, held=status != "stale", line_written_at=wrote)
+        elif old is not None and old.line_written_at == wrote:
+            checks[ident] = old
+    return words.model_copy(update={"last_check": checks})
 
 
 def read_words(
@@ -638,7 +641,7 @@ def write_cache(
                 "words": None, "capacities": strip_capacities(capacities or read_capacities(clean_atlas))})
         if cache.words is not None:
             prior = read_cache_why(target).cache
-            cache = cache.model_copy(update={"words": _carry_last_held(
+            cache = cache.model_copy(update={"words": _carry_last_check(
                 cache.words, prior.words if prior is not None else None, at=clean_atlas.as_of, writer=writer)})
         _publish(target, cache, writer, words_detail=words_detail)
     return cache

@@ -473,10 +473,12 @@ def stale_rows(words: CachedWordsV1) -> list[dict[str, str]]:
 def unchecked_rows(words: CachedWordsV1) -> list[dict[str, str]]:
     """One row per written line whose check failed while a source it may need was not read."""
     def last(ident: str) -> str:
-        held = words.last_held.get(ident)
-        return f"{held.at[:16]}Z, on the atlas read by {held.writer}" if held is not None else ""
+        got = words.last_check.get(ident)
+        if got is None:
+            return "no check that could tell is on record"
+        return f"it {'held' if got.held else 'failed'} at {got.at[:16]}Z, on the atlas read by {got.writer}"
     return sorted(({"id": s.id, "failed": s.failed, "written_at": words.written_at.get(s.id, ""),
-                    "last_held": last(s.id)} for s in words.unchecked), key=lambda x: x["id"])
+                    "last_check": last(s.id)} for s in words.unchecked), key=lambda x: x["id"])
 
 
 DECLARED_ONLY = "holds, but what runs there is declared, not observed"

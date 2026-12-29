@@ -2524,7 +2524,7 @@ if (pane) {
       drawer.append(sw);
     }
     if ((item.unchecked || []).length) {
-      const uw = el('p', 'bav-note', item.unchecked.map((s) => `CANNOT BE CHECKED ${s.id}${writtenOn(s.written_at)}: ${s.failed}. ${s.last_held ? `It last held at ${s.last_held}` : 'No earlier check is on record'}`).join(' · '));
+      const uw = el('p', 'bav-note', item.unchecked.map((s) => `CANNOT BE CHECKED ${s.id}${writtenOn(s.written_at)}: ${s.failed}. Last check that could tell: ${s.last_check}`).join(' · '));
       uw.style.color = '#f0a642';
       drawer.append(uw);
     }

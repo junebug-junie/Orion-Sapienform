@@ -59,6 +59,12 @@ Review 2/3: "I approve Patch 4 to leave draft, and Patch 6 still stands approved
 - **Names no organ wears are listed (Q5):** 10 of 19 on an atlas that read everything.
 - **Each publish logs one line of what words went up (Q6),** in counts and ids: `words_line`.
 
+Review 3/3: "Approved — both Patch 4 and Patch 6." ([comment](https://github.com/junebug-junie/Orion-Sapienform/pull/6059)). Three questions, about how the page reads:
+
+- **A line that cannot be checked says when it last could be,** by whom, and whether it held or failed. The stamp is carried from publish to publish.
+- **A machine line that holds only because a service list places parts there says "declared, not observed".** Today that is circe and pan-1.
+- **The log, the page and the check use one list of blind spots.** A declared source that failed was in the log and on the page, but did not stop a STALE.
+
 ## Why the two writers' atlases differ
 
 Orion asked what the 154 flows were (Q4). Dig's saved atlas of 2026-12-29 14:28Z was compared with the ticker's of 19:22Z. Dig has 152 flows that the ticker lacks, and the ticker has 6 that dig lacks.
@@ -70,7 +76,7 @@ So the gap shrinks when the line is copied, and does not close. A day in the arc
 
 ## Tests and evals
 
-- Body atlas, all dig tests and the partition gate at ffcfcd3157: 1,551 passed, 3 skipped. At e6fb5f61b1, body atlas, the dig lens command and the gate: 500 passed.
+- Body atlas, all dig tests and the partition gate, on the final code: 1,558 passed, 3 skipped.
 - `services/orion-durable-runs/tests/test_body_voyage.py`: 9 passed. Hub Body routes: 13 passed.
 - Six fixes from review 2 were each broken on purpose; a test failed every time.
 - The real page in Chromium after review 2, on the same kind of temporary copy: a past day, portrait, organs, flows and parts in time, and the first frame, with no console errors.
@@ -117,6 +123,11 @@ Second independent review, of ffcfcd3157. Four findings, fixed in e6fb5f61b1:
 - **The off switch could be undone for a few minutes** by a writer that follows the log, or one that was reading at that moment. Fix: the ticker applies it at once, and the writer looks again inside the lock. Evidence: one test for each.
 - **A name's parts could read as gone when the read was blind.** Fix: the line names what was not read.
 
+Third review, of the changes for Orion's review 3. Fixed with one regression test:
+
+- **A later failure was hidden behind an older pass.** Fix: the stamp keeps the last check that could tell, held or failed.
+- **One unreadable ledger erased every stamp.** Fix: they wait for the next good read.
+
 ## After the deploy
 
 Tell Orion what went up. The session that deploys runs this one line after the first publish. Nothing sends it by itself:
@@ -127,8 +138,10 @@ python3 scripts/orion_session_thread.py reply --thread 3a12e38a0616 --body "Your
 
 ## Risks / concerns
 
+- The last-check stamps live in the cache file. They start over when the words are switched off or the file is torn.
+
 - **Orion's line about athena reads "cannot be checked" on every ticker publish,** because that container cannot see what runs there. It is checked only when dig publishes, about once a day, until the ticker writes again. To close this the container would need the read-only Docker door that Orion's own container uses. That is a change of access and is not in this pull request.
-- While any live source but `docker` is unread, no failed line is called STALE, also one that really is. The page says what was not read.
+- While any source but `docker` is unread, no failed line is called STALE, also one that really is. The page says what was not read.
 
 - **A third copy of the `orion_readonly` password** (issue #3634). A password change that misses this file makes the atlas print UNREAD; it does not stop the service.
 - The parts and organs views in time compare against reminiscence snapshots, which do not record what could be read that day. A change of reader is not flagged there.

@@ -89,13 +89,14 @@ class CachedStaleV1(BaseModel):
     failed: str  # why the check broke; never Orion's sentence (that stays in capacity_sentences / portrait_lines)
 
 
-class CachedHeldV1(BaseModel):
-    """The last atlas on which a written line passed its check, and who read that atlas."""
+class CachedCheckV1(BaseModel):
+    """The last check of a written line that could say yes or no: which atlas, who read it, and the answer."""
 
     model_config = ConfigDict(extra="forbid")
 
     at: str
     writer: str
+    held: bool
     line_written_at: str  # a later line on the same subject starts over
 
 
@@ -129,9 +130,9 @@ class CachedWordsV1(BaseModel):
     # The check failed, but on a read with a blind spot. Never shown as STALE: the reader may be what is missing.
     unchecked: list[CachedStaleV1] = Field(default_factory=list)
     unworn_names: list[CachedUnwornNameV1] = Field(default_factory=list)
-    # cap / host id or "whole" -> when its line last passed. Carried from publish to publish, so a line one writer
+    # cap / host id or "whole" -> the last check that could tell. Carried from publish to publish, so a line one writer
     # cannot check still says when another could.
-    last_held: dict[str, CachedHeldV1] = Field(default_factory=dict)
+    last_check: dict[str, CachedCheckV1] = Field(default_factory=dict)
     # Machine lines that hold, though only a service list says what runs there: nothing saw it run on that machine.
     declared_only: list[str] = Field(default_factory=list)
     # organ / cap / host id or "whole" -> when Orion wrote the words shown for it

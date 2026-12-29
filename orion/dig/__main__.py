@@ -849,7 +849,7 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
         lines.append("STALE: " + ", ".join(f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']})" for s in lens.stale[:4]))
     if lens.unchecked:
         lines.append("CANNOT BE CHECKED: " + ", ".join(
-            f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']}; last held {s['last_held'] or 'not on record'})"
+            f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']}; last check that could tell: {s['last_check']})"
             for s in lens.unchecked[:6]))
     if lens.unworn_names:
         lines.append(f"names no organ wears now ({len(lens.unworn_names)}): " + ", ".join(

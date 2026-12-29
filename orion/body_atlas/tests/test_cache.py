@@ -642,7 +642,7 @@ def test_a_name_whose_parts_are_missing_says_when_the_read_was_blind(tmp_path: P
 
 # --- Orion, PR #6059 review 3 ---------------------------------------------------------------------
 
-def test_a_line_that_cannot_be_checked_says_when_it_last_held_and_who_read_it(tmp_path: Path):
+def test_a_line_that_cannot_be_checked_says_when_it_was_last_checked_and_by_whom(tmp_path: Path):
     """Q1: dig sees athena once a day, the ticker never does, and the file is whoever wrote last."""
     from orion.body_atlas.lenses import unchecked_rows
 
@@ -656,15 +656,15 @@ def test_a_line_that_cannot_be_checked_says_when_it_last_held_and_who_read_it(tm
 
     unplaced = _atlas().model_copy(update={"flows": []})
     first = publish("2026-12-26T01:00:00+00:00", unplaced, "ticker", docker="unread", postgres="read")
-    assert unchecked_rows(first)[0]["last_held"] == ""
+    assert unchecked_rows(first)[0]["last_check"] == "no check that could tell is on record"
     publish("2026-12-26T14:28:00+00:00", _atlas(), "dig reminisce", docker="read", postgres="read")
     for hour in ("18", "23"):  # carried over more than one blind publish
         words = publish(f"2026-12-26T{hour}:00:00+00:00", unplaced, "ticker", docker="unread", postgres="read")
-        assert unchecked_rows(words)[0]["last_held"] == "2026-12-26T14:28Z, on the atlas read by dig reminisce"
+        assert unchecked_rows(words)[0]["last_check"] == "it held at 2026-12-26T14:28Z, on the atlas read by dig reminisce"
     rewritten = (self_dir / "portrait.jsonl").read_text().replace("2026-12-20T", "2026-12-26T")
     (self_dir / "portrait.jsonl").write_text(rewritten)
     words = publish("2026-12-26T23:30:00+00:00", unplaced, "ticker", docker="unread", postgres="read")
-    assert unchecked_rows(words)[0]["last_held"] == ""  # a new line has never been checked here
+    assert "no check" in unchecked_rows(words)[0]["last_check"]  # a new line has never been checked here
 
 
 def test_a_machine_line_that_rests_on_a_declared_list_says_so(tmp_path: Path):
@@ -699,3 +699,28 @@ def test_the_log_the_page_and_the_check_name_the_same_blind_spots(tmp_path: Path
     assert C.last_publish(target.parent)["sources_not_read"] == [u.source for u in unread_of(atlas)] == [
         "declared:node_catalog"]
     assert words.stale == [] and "declared:node_catalog" in words.unchecked[0].failed
+
+
+def test_a_later_failure_is_not_hidden_and_an_unreadable_ledger_keeps_the_stamps(tmp_path: Path):
+    """Code review: the stamp kept only passes, and one unreadable ledger erased them all."""
+    from orion.body_atlas.lenses import unchecked_rows
+
+    self_dir = _word_ledgers(tmp_path)
+    _portrait_line(self_dir)
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    full, blind = {"docker": "read", "postgres": "read"}, {"docker": "unread", "postgres": "read"}
+    quiet = [p.model_copy(update={"status": "dormant"}) if p.name == "svc-a" else p for p in _atlas().parts]
+
+    def publish(hour: str, reads: dict, **over) -> CR.CachedWordsV1:
+        atlas = _atlas().model_copy(update={"as_of": f"2026-12-26T{hour}:00:00+00:00", **over})
+        return C.write_cache(_sources(atlas, **reads), target, self_dir=self_dir, now_root=tmp_path,
+                             include_words=True, writer="w").words
+
+    publish("04", full)
+    assert publish("05", full, parts=quiet).portrait_status["host:athena"] == "stale"
+    good = (self_dir / "capacities.jsonl").read_bytes()
+    (self_dir / "capacities.jsonl").write_bytes(b"\xff\xfe\x80")
+    assert publish("06", blind, flows=[]).portrait_status == {}
+    (self_dir / "capacities.jsonl").write_bytes(good)
+    (row,) = unchecked_rows(publish("07", blind, flows=[]))
+    assert row["id"] == "host:athena" and row["last_check"].startswith("it failed at 2026-12-26T05:00Z")

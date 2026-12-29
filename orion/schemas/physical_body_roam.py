@@ -465,7 +465,8 @@ class BodyRoamDecisionV1(BaseModel):
     # Per way on offer: {way, next: [[place, chance]], no_trouble, tries, troubles}. Made before the steer.
     route_guess: Optional[dict[str, Any]] = None
     # True: Orion refused this place. The row then holds no picture address, caption, things, place or embedding.
-    # False: compared with every refusal, and none matched. Empty: not compared (no look, or nobody could).
+    # False: compared with every refusal, and none matched. Empty: not compared (no look, or nobody could), or the map is
+    # switched off.
     place_refused: Optional[bool] = None
     # "ended": the map used up its driving time or its days, in this roam or before it. "unknown": the map is on, and
     # nobody could say how it stands, so nothing was written. Empty: before the map, or switched off.
@@ -497,7 +498,7 @@ class BodyRoamDecisionV1(BaseModel):
 
 
 PlaceOp = Literal[
-    "forget",    # delete what is stored about a place. If the car sees it again, it becomes a new place
+    "forget",    # delete what is stored about a place. If the car sees it again, it becomes a new place, or part of a near one
     "refuse",    # forget it, and keep one embedding so that the car never remembers it again
     "unrefuse",  # delete a refusal: the car may learn the place again
 ]
@@ -563,7 +564,7 @@ class BodyPlaceReplyV1(BaseModel):
     ok: bool
     done: bool = False
     # A word: unknown_place, unknown_refusal, roam_running, roam_just_ended, bad_code, store_down, not_finished,
-    # picture_key, cut_off_not_measured (refuse: with the reach, and no code).
+    # not_finished_picture_key, picture_key, cut_off_not_measured (refuse: with the reach, and no code).
     reason: Optional[str] = None
     # What would go, or what went.
     looks: Optional[int] = Field(default=None, ge=0)

@@ -13,7 +13,7 @@ from app.service import DECISION_CHANNEL
 from orion.embodiment.roam import kev as kev_mod
 from orion.embodiment.roam.house_map import rebuild
 from orion.embodiment.roam.places import PlaceMemory
-from orion.schemas.physical_body_roam import BodyPlaceRequestV1, PhysicalBodyRoamSegmentV1
+from orion.schemas.physical_body_roam import BodyRoamDecisionV1, BodyPlaceRequestV1, PhysicalBodyRoamSegmentV1
 from test_forgetting import Store
 from test_planner_loop import T0, Rig, env, run, status
 
@@ -88,6 +88,17 @@ class MapRig(Rig):
 
     def rows(self):
         return [m.payload for ch, m in self.sent if ch == DECISION_CHANNEL]
+
+
+def test_with_the_map_off_a_look_names_no_map_field_so_an_older_reader_still_takes_it():
+    async def go():
+        rig = MapRig()
+        rig.keeper._read_use = None
+        await rig.look(A)
+        return rig.rows()[-1]
+
+    row = run(go())
+    assert row["place_id"] and not set(row) & set(BodyRoamDecisionV1.MAP_FIELDS)
 
 
 def test_a_look_keeps_its_embedding_belief_and_a_guess_made_before_the_steer():

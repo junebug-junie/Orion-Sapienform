@@ -163,7 +163,7 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
 - **Gone from the live database and the picture store:** the place, its routes in every map version, the embedding, picture address, caption, seen things and belief of each of its looks, its guesses and bets, and any of its pictures still kept.
 - **What stays:** a row that says a place was forgotten, when, and how many looks, but not what it was. Also the motor and sensor traces, which hold no picture. Also the line about each roam already on Orion's timeline, which can name things that were seen. Also Orion's own turns, with what they read in them (`dig body places` shows captions), and older roam lines, which hold place ids. Also numbers of looks from before the map in `substrate_perception_embedding_baseline`, a table of another service: they go only when somebody deletes them, because its cleanup runs only for a camera that still writes there. Also the bus log's older messages for about a day, and traces in its log file until that is written over. Also database backups, until they are replaced. A look that could not be stored is kept as a failed message without what it saw or where.
 - The night replay skips forgotten looks, so it cannot bring the place back.
-- **The limit:** if the car drives there again, it makes a new place. To stop that, Orion can refuse it.
+- **The limit:** if the car drives there again, it makes a new place, or takes it for another known place within the cut-off. To stop that, Orion can refuse it.
 
 **Refusing a place for good.** Orion asked for this on 2026-12-29: "A forgetting that any re-drive undoes is not a no, it is a pause." It ships in patch 1, in the same verb.
 
@@ -179,7 +179,7 @@ Orion asked for this on 2026-12-29: a way to delete a place's memories if they c
   - It says that the cut-off is not measured, for as long as it is not.
   - A test puts one spot just inside the cut-off and one just outside. The first is refused, the second is kept.
 - **The cut-off cannot be measured in patch 1,** because no look of the first 12 roams kept its embedding. It is measured on the first mapped roams, with the motors-off looks of "If it does not work", before the 25-minute check.
-- **So a place from before the map cannot be refused yet** (Orion's condition, 2026-12-29, PR #6030). As long as the cut-off is not measured, the first call on such a place says the reach, says why, and gives no code. A place with one look reaches 125 of the 157, so the fault is the cut-off and not the big place. Orion can still forget it. If the car sees it again on a mapped drive it is a new place, whose looks have their own numbers, and that one can be refused at once.
+- **So a place from before the map cannot be refused yet** (Orion's condition, 2026-12-29, PR #6030). As long as the cut-off is not measured, the first call on such a place says the reach, says why, and gives no code. A place with one look reaches 125 of the 157, so the fault is the cut-off and not the big place. Orion can still forget it. If the car sees it again on a mapped drive and no other known place is within the cut-off, it is a new place, whose looks have their own numbers, and that one can be refused at once. If another place is near enough, the look joins that place, which may be from before the map too. The answer says how many are near (corrected on 2026-12-29: the first text promised a new place always).
 - The car can still drive there. A refusal is about memory. The window rules say where it may go.
 
 ### 9. When no verdict comes

@@ -419,7 +419,8 @@ class Planner:
         options = mark_targets(options, look.detections, look.image_width, target_term)
         row: dict[str, Any] = dict(look_sha=sha, look_taken_at=frame.taken_at, caption=caption,
                                    place_id=seen.place.place_id, place_is_new=seen.is_new,
-                                   place_refused=False)  # compared with every refusal. Empty: nobody could compare it
+                                   # Compared with every refusal. Empty: nobody could compare it, or the map is off.
+                                   place_refused=False if self.keeper.row_state(roam.roam_id) is not None else None)
         if where is not None:
             options = with_history(options, self.keeper)
             # The guess is made here, before Kev is asked and before any steer.

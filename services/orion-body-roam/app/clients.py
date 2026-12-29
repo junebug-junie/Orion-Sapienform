@@ -206,7 +206,7 @@ class Clients:
         if self.s.percept_store_token:
             headers["X-Orion-Percept-Token"] = self.s.percept_store_token
         if keep_key:
-            headers["X-Orion-Percept-Keep-Token"] = self.s.percept_keep_token
+            headers["X-Orion-Percept-Keep-Token"] = self.s.percept_keep_token.strip()  # as the store reads its own
         return headers
 
     async def store_percept(self, jpeg: bytes, *, keep: bool = False) -> str:
@@ -229,12 +229,12 @@ class Clients:
 
     async def keep_percept(self, jpeg: bytes) -> None:
         """Ask for the longer time (PERCEPT_KEEP_LONG_SECONDS in the store). Only this planner's key gets it."""
-        if not self.s.percept_keep_token:
+        if not self.has_picture_key():
             raise StageError("percept: BODY_ROAM_PERCEPT_KEEP_TOKEN is empty, the picture goes after an hour")
         await self.store_percept(jpeg, keep=True)
 
     def has_picture_key(self) -> bool:
-        return bool(self.s.percept_keep_token)
+        return bool(self.s.percept_keep_token.strip())
 
     async def drop_percept(self, sha: str) -> None:
         """Delete one picture now. No error: it is gone."""

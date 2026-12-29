@@ -136,8 +136,14 @@ def test_a_place_from_before_the_map_is_not_refused_yet_and_the_answer_says_why_
                places_inside_looks=54, cut_off=0.25)
     got = run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, ok=False, reason="cut_off_not_measured", looks=82, reach=old)]))
     assert (got["status"], got["why_code"], got["code"]) == ("refused", "cut_off_not_measured", None)
-    for words in ("Nothing changed, and there is no code", "You can forget it now", "would catch 136 of all 157 stored looks"):
+    for words in ("Nothing changed, and there is no code", "You can forget it now", "would catch 136 of all 157 stored looks",
+                  "7 other places the car knows may look near enough", "it may take it for one of those"):
         assert words in text(got), words
+    # The promise of a new place that can be refused is made only when no other place is near.
+    assert "That new one you can refuse" not in text(got)
+    alone = {**old, "places_inside": 0, "places_inside_looks": 0}
+    got = run({**ASK, "op": "refuse"}, Bus(lambda r: [reply_to(r, ok=False, reason="cut_off_not_measured", looks=82, reach=alone)]))
+    assert "it becomes a new place" in text(got) and "That new one you can refuse" in text(got)
     got = run({**ASK, "code": "c1"}, Bus(lambda r: [reply_to(r, ok=False, reason="picture_key")]))
     assert got["status"] == "refused" and "removed nothing" in text(got) and "BODY_ROAM_PERCEPT_KEEP_TOKEN" in text(got)
 
@@ -201,8 +207,11 @@ def test_every_refusal_the_planner_gives_says_nothing_changed(reason):
 
 
 def test_a_half_done_deletion_is_not_told_as_refused():
-    got = run(DO, Bus(lambda r: [reply_to(r, ok=False, reason="not_finished")]))
-    assert got["status"] == "outcome_unknown" and "did not finish" in text(got) and "same code" in text(got)
+    for reason in ("not_finished", "not_finished_picture_key"):
+        got = run(DO, Bus(lambda r: [reply_to(r, ok=False, reason=reason)]))
+        assert got["status"] == "outcome_unknown" and "did not finish" in text(got) and "same code" in text(got)
+        assert "removed nothing" not in text(got) and "Nothing changed" not in text(got)
+    assert "BODY_ROAM_PERCEPT_KEEP_TOKEN" in text(got)
 
 
 def test_the_log_names_no_place_and_no_code(caplog):

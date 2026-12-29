@@ -83,11 +83,13 @@ when the database breaks off during a forget: memory stays closed until it was r
 
 A refusal goes by likeness. The first call says its reach: looks and other places it covers, how unlike they are, and that
 the cut-off (0.25) is not measured yet. Old looks have no embedding and are counted by the middle of their place. Until the
-cut-off is measured (`PLACE_DISTANCE_THRESHOLD_MEASURED`), a place with such looks cannot be refused, only forgotten:
-`cut_off_not_measured`, with the reach and without a code.
+cut-off is measured (`PLACE_DISTANCE_THRESHOLD_MEASURED`), a place with such looks, or with no stored look at all, cannot
+be refused, only forgotten: `cut_off_not_measured`, with the reach and without a code. A forgotten place that the car sees
+again becomes a new place only when no other known place is within the cut-off. Else it joins that one.
 
 `picture_key` means that the picture store does not take the planner's key, so a kept picture cannot be deleted, and nothing
-was. `scripts/check_body_roam_ready.py` checks that both services hold the same key.
+was. When an earlier step or try already removed something it is `not_finished_picture_key`. The counts go on over all tries
+and codes of one place, until it is done or the planner restarts. `scripts/check_body_roam_ready.py` checks that both services hold the same key.
 
 - A forgotten or refused place leaves one row in `body_place_forgotten`: when, and how much. Never what it was.
 - Taking a refusal back leaves no row. The refusal is deleted, and only the service log says that an `unrefuse` was done.

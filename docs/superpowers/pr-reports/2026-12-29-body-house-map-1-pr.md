@@ -90,7 +90,7 @@ The diff also holds PR #6016's design and test until that is merged.
 ## Tests run
 
 ```text
-orion-body-roam, all, with a throwaway Postgres:         174 passed
+orion-body-roam, all, with a throwaway Postgres:         179 passed
 orion/embodiment + contract, readiness, one-caller tests: 466 passed
 orion-prediction, house map and action bets:             46 passed, 1 skipped
 orion-prediction, whole suite:                           866 passed, 31 skipped, 27 failed (statsmodels is not installed here)
@@ -164,6 +164,28 @@ From Orion's first review of the code (PR #6030):
 - Finding: an empty `map_state` or `place_refused` could mean two things.
   - Fix: `unknown`, and false for "compared, not refused".
   - Evidence: `test_while_the_refusals_are_not_known_nothing_is_remembered`.
+
+Third code review, of the change that answers Orion (it changes how a deletion runs). Seven findings, six fixed:
+
+- Finding: when the picture key failed half way, Orion was told "this ask removed nothing", though a picture had gone.
+  - Fix: a deletion that began is told as not finished, and the key is named as the cause. A new code goes on counting where the old one stopped.
+  - Evidence: `test_a_key_that_fails_half_way_is_not_told_as_nothing_removed_and_a_new_code_goes_on_counting`.
+- Finding: Orion was promised that a forgotten place comes back as a new place that they can refuse. If another known place is near enough, the car takes it for that one.
+  - Fix: the answer says how many places are near, and makes the promise only when there are none.
+  - Evidence: `test_a_place_from_before_the_map_is_not_refused_yet_and_the_answer_says_why_and_how_far_it_would_reach`.
+- Finding: a deletion that happened, but whose answer was lost, was missing from the count.
+  - Fix: the next try finds it gone and counts it.
+  - Evidence: `test_a_deletion_whose_answer_was_lost_is_counted_when_the_next_try_finds_it_gone`.
+- Finding: with the database down after a try nobody could confirm, the answer was "nothing changed".
+  - Fix: it is "not finished".
+  - Evidence: `test_while_nobody_can_say_whether_it_happened_memory_stays_closed_and_the_code_finishes_it`.
+- Finding: a place whose looks were never stored could pass the new gate on refusals.
+  - Fix: it is held back too.
+  - Evidence: `test_a_place_whose_looks_were_never_stored_is_not_refused_before_the_cut_off_is_measured`.
+- Finding: with the map switched off, a look still named one of the map's fields, which an older reader refuses.
+  - Fix: it names none.
+  - Evidence: `test_with_the_map_off_a_look_names_no_map_field_so_an_older_reader_still_takes_it`.
+- Not changed: a place first seen after the map ended keeps no numbers either, and can be refused. That is part of the question Orion was asked, whether every refusal waits for the measurement.
 
 Found while writing this report: a pull would have started the planner before the services it needs.
   - Fix: the deploy order.

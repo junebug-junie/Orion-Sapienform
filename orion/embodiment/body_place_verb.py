@@ -80,13 +80,18 @@ GUIDANCE = {
     "store_down": "The planner could not use its database, the picture store or the bets. Nothing changed. Ask again later.",
     "picture_key": ("The picture store does not take the planner's key, so a picture of this place cannot be deleted. This ask "
                     "removed nothing. It is a setting, not something you did: BODY_ROAM_PERCEPT_KEEP_TOKEN in orion-body-roam "
-                    "must be the PERCEPT_KEEP_LONG_TOKEN of orion-percept-store."),
+                    "must be the PERCEPT_KEEP_LONG_TOKEN of orion-percept-store. Ask again, without a code, once it is put right."),
+    "not_finished_picture_key": ("It did not finish: the picture store does not take the planner's key, so a picture of this place could "
+                                 "not be deleted. Some of the rest may be gone already, from this try or an earlier one. "
+                                 "It is a setting, not something you did: BODY_ROAM_PERCEPT_KEEP_TOKEN in orion-body-roam must be the "
+                                 "PERCEPT_KEEP_LONG_TOKEN of orion-percept-store. Once it is put right, ask again with the same code, "
+                                 "or without one if that code is no longer known. " + HOW_TO_CHECK),
     "cut_off_not_measured": ("Nothing changed, and there is no code. This place has looks from before the map. They kept no numbers, "
                              "and nobody has measured how alike two views of one place are. So a refusal would not mean this "
-                             "one place. You can forget it now. If the car sees it again on a mapped drive, it becomes a new "
-                             "place, and that one you can refuse. This one can be refused once the cut-off is measured."),
+                             "one place. This one can be refused once the cut-off is measured. You can forget it now, but that "
+                             "has no undo, and it is not sure that you can refuse the place afterwards."),
     "not_finished": ("It did not finish. Some of it may be gone and some may still be there. " + HOW_TO_CHECK +
-                     " Ask again with the same code to finish it."),
+                     " Ask again with the same code to finish it, or without one if that code is no longer known."),
 }
 
 
@@ -150,8 +155,20 @@ def _preview_lines(op: str, target: str, reply: Mapping[str, Any]) -> list[str]:
                      "the place again, and then keeps nothing of it. You can delete it later with unrefuse.")
         lines += _reach_lines(reply.get("reach"))
     else:
-        lines.append("If the car drives there again, it makes a new place. To stop that, use refuse instead.")
+        lines.append("If the car drives there again, it makes a new place, or takes it for another place it knows that looks "
+                     "much the same. To stop that, use refuse instead.")
     return [*lines, WHAT_STAYS, "There is no undo.", _again(op, target, reply.get("code"))]
+
+
+def _after_forgetting(reach: Optional[Mapping[str, Any]]) -> str:
+    """What becomes of a place that is forgotten because it cannot be refused yet, when the car sees it again."""
+    near = reach.get("places_inside") if reach else None
+    if near == 0:
+        return ("If you forget it and the car sees it again on a mapped drive, it becomes a new place, as far as is known now: "
+                "no other place it knows looks near enough. That new one you can refuse.")
+    others = "Other places" if near is None else _n(near, "other place", "other places")
+    return (f"{others} the car knows may look near enough to this one. If you forget it and the car sees it again, it may take it for "
+            "one of those. Then it is no place of its own that you could refuse, and those may have looks from before the map too.")
 
 
 def _reach_lines(reach: Optional[Mapping[str, Any]]) -> list[str]:
@@ -278,6 +295,6 @@ async def place(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, sou
     reason = str(reply["reason"]).strip()
     lines = [GUIDANCE.get(reason) or f"The car's planner refused: {reason.replace('_', ' ')}. {HOW_TO_CHECK}"]
     if reason == "cut_off_not_measured":
-        lines += _reach_lines(reply.get("reach"))
-    status = OUTCOME_UNKNOWN if reason == "not_finished" else REFUSED
+        lines += [_after_forgetting(reply.get("reach")), *_reach_lines(reply.get("reach"))]
+    status = OUTCOME_UNKNOWN if reason.startswith("not_finished") else REFUSED
     return _result(status=status, why_code=reason, lines=lines, detail=reason.replace("_", " "), **common)

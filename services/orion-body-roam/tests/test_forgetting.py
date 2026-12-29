@@ -227,6 +227,73 @@ def test_without_the_picture_key_it_is_said_before_anything_goes():
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("other", [None, StageError("percept delete: status 500")])
+def test_a_key_that_fails_half_way_is_not_told_as_nothing_removed_and_a_new_code_goes_on_counting(other):
+    async def go():
+        c = Case()
+        c.there |= {"bb" * 32, "cc" * 32}
+        c.lost = ["cc" * 32]
+        code, drop = (await c.ask("forget")).code, c.f._drop_picture
+
+        async def restarted(sha):
+            if sha == "aa" * 32 and other:
+                raise other  # the first failure must not hide the one that needs a hand
+            if sha == "cc" * 32 or sha == "aa" * 32:
+                raise PictureKeyError("percept delete: status 403")
+            await drop(sha)
+
+        c.f._drop_picture = restarted
+        assert (await c.ask("forget", code=code)).reason == "not_finished_picture_key"
+        assert c.there == {"aa" * 32, "cc" * 32} and c.bets == 4 and c.store.log == [] and c.keeper.known
+        c.key = False
+        assert (await c.ask("forget")).reason == "not_finished_picture_key"  # an ask after it does not hide it either
+        c.key, c.f._drop_picture = True, drop
+        new = await c.ask("forget")
+        assert new.pictures == 2 and new.code != code
+        done = await c.ask("forget", code=new.code)
+        assert done.done and (done.pictures, done.bets) == (3, 4) and c.store.log[0] == ("forget", 3, None)
+        assert c.f._gone == {}
+
+    asyncio.run(go())
+
+
+def test_a_deletion_whose_answer_was_lost_is_counted_when_the_next_try_finds_it_gone():
+    async def go():
+        c = Case()
+        code, drop, bets = (await c.ask("forget")).code, c.f._drop_picture, c.f._bets
+
+        async def lost_picture(sha):
+            await drop(sha)
+            raise StageError("percept delete: ReadTimeout")
+
+        async def lost_bets(pid, dry_run):
+            n = await bets(pid, dry_run)
+            if not dry_run:
+                raise StageError("bets forget: ReadTimeout")
+            return n
+
+        c.f._drop_picture = lost_picture
+        assert (await c.ask("forget", code=code)).reason == "not_finished"
+        c.f._drop_picture, c.f._bets = drop, lost_bets
+        assert (await c.ask("forget", code=code)).reason == "not_finished"
+        c.f._bets = bets
+        done = await c.ask("forget", code=code)
+        assert done.done and (done.pictures, done.bets) == (1, 4) and c.store.log[0] == ("forget", 1, None)
+
+    asyncio.run(go())
+
+
+def test_a_place_whose_looks_were_never_stored_is_not_refused_before_the_cut_off_is_measured():
+    async def go():
+        c = Case()
+        c.store.holds = lambda pid: PlaceHolds(0, 0, T0, (), (1.0, 0.0), "m")
+        assert (await c.ask("refuse")).reason == "cut_off_not_measured"
+        c.store.measured = True
+        assert (await c.ask("refuse")).code
+
+    asyncio.run(go())
+
+
 def test_while_a_place_is_being_forgotten_no_look_is_remembered():
     async def go():
         c, seen = Case(), []
@@ -267,7 +334,7 @@ def test_while_nobody_can_say_whether_it_happened_memory_stays_closed_and_the_co
         c.store.lose_answer = c.store.read_fails = True
         assert (await c.ask(op, code=code)).reason == "not_finished"
         assert not c.keeper.known and c.keeper.refused([0.0, 1.0], "m") is None
-        assert (await c.ask(op, code=code)).reason == "store_down"
+        assert (await c.ask(op, code=code)).reason == "not_finished"  # it may have happened: not "nothing changed"
         c.store.read_fails = False
         done = await c.ask(op, code=code)
         assert done.done and done.looks == 5 and c.keeper.known and len(c.places) == 0

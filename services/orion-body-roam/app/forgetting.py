@@ -53,9 +53,21 @@ class _Offer:
     refusal_id: Optional[str] = None  # chosen here, so that a refusal whose commit was not confirmed can be looked up
     tried: bool = False               # its write was sent to the database
     went: bool = False                # and it happened. A later try only takes away what came after it
-    dropped: set[str] = field(default_factory=set)  # pictures deleted, over all tries
-    bets: int = 0                                   # bets deleted, over all tries
+
+
+@dataclass
+class _Gone:
+    """What went of one place, over all tries. It outlives the code: a new code goes on where the old one stopped."""
+    asked: set[str] = field(default_factory=set)    # pictures whose deletion was sent, and may have happened
+    dropped: set[str] = field(default_factory=set)  # of those: known to be gone
+    bets: int = 0                                   # bets known to be gone
+    bets_before: Optional[int] = None               # how many there were when a deletion was sent that nobody confirmed
     noted: int = 0                                  # of the pictures: already in a stored receipt
+    tried: bool = False                             # the deletion of the rows was sent
+
+    @property
+    def any(self) -> bool:
+        return bool(self.asked or self.bets or self.bets_before is not None or self.tried)
 
 
 @dataclass(frozen=True)
@@ -81,6 +93,7 @@ class Forgetting:
         self._since_roam_s, self._mono, self._db, self._sleep = since_roam_s, mono, db_lock, sleep
         self._still_storing, self._lost_pictures, self._has_picture_key = still_storing, lost_pictures, has_picture_key
         self._offers: dict[tuple[str, str], _Offer] = {}
+        self._gone: dict[str, _Gone] = {}  # by place, until its deletion is done
         self._one_at_a_time = asyncio.Lock()
         self._closed: Optional[_Closed] = None
         self._reopener: Optional[asyncio.Task] = None
@@ -92,6 +105,12 @@ class Forgetting:
     def stop(self) -> None:
         if self._reopener is not None:
             self._reopener.cancel()
+
+    def _half_way(self, req: BodyPlaceRequestV1) -> bool:
+        """An earlier try may have changed something and did not finish, so "nothing changed" would not be true."""
+        offer = self._offers.get((req.op, req.target_id))
+        gone = self._gone.get(req.target_id) if req.op != "unrefuse" else None
+        return bool((offer is not None and offer.tried) or (gone is not None and gone.any))
 
     async def answer(self, req: BodyPlaceRequestV1) -> BodyPlaceReplyV1:
         def reply(**over: Any) -> BodyPlaceReplyV1:
@@ -107,7 +126,7 @@ class Forgetting:
             if since < AFTER_ROAM_S or self._still_storing():
                 return reply(ok=False, reason="roam_just_ended")
             if not self.keeper.known or not self.store.store.available:
-                return reply(ok=False, reason="store_down")
+                return reply(ok=False, reason="not_finished" if self._half_way(req) else "store_down")
             key, offer = (req.op, req.target_id), None
             if req.code is not None:
                 offer = self._offers.get(key)
@@ -124,11 +143,11 @@ class Forgetting:
                     said = await (self._unrefuse(req, offer) if req.op == "unrefuse" else self._forget(req, offer))
             except PictureKeyError:
                 logger.warning("body_place_picture_key op=%s step=%s", req.op, "do" if req.code else "ask")
-                return reply(ok=False, reason="picture_key")
+                return reply(ok=False, reason="not_finished_picture_key" if self._half_way(req) else "picture_key")
             except Exception as exc:  # noqa: BLE001 - said in the answer. The place's id stays out of the log
                 logger.warning("body_place_not_finished op=%s step=%s err=%s", req.op, "do" if req.code else "ask",
                                type(exc).__name__)
-                return reply(ok=False, reason="not_finished" if offer is not None else "store_down")
+                return reply(ok=False, reason="not_finished" if offer is not None or self._half_way(req) else "store_down")
             finally:
                 if offer is not None and self._closed is None:
                     self.keeper.known = True  # memory and the database say the same
@@ -139,6 +158,8 @@ class Forgetting:
                 said["code"] = offer.code
             elif said.get("ok"):
                 self._offers.pop(key, None)
+                if req.op != "unrefuse":
+                    self._gone.pop(req.target_id, None)
             return reply(**said)
 
     # ------------------------------------------------------------ the first call
@@ -159,7 +180,8 @@ class Forgetting:
         if req.op == "refuse":
             reach = await asyncio.to_thread(self.store.reach, req.target_id, holds.embedding, holds.embedding_model,
                                             self.keeper.places.threshold)
-            if holds.old_looks and not reach.cut_off_measured:
+            # No stored look at all: its rows were lost, so nothing says how unlike each other its looks are either.
+            if (holds.old_looks or not holds.looks) and not reach.cut_off_measured:
                 return {"ok": False, "reason": "cut_off_not_measured", "looks": holds.looks, "reach": reach}
         kept = await self._kept(req.target_id, holds.pictures)
         if kept and not self._has_picture_key():
@@ -199,10 +221,19 @@ class Forgetting:
         if refuses and not offer.went and holds.embedding is None:
             return {"ok": False, "reason": "unknown_place"}
         kept = await self._kept(place, holds.pictures)
+        gone = self._gone.setdefault(place, _Gone())
+        gone.dropped |= gone.asked - set(kept)  # an earlier try deleted it, and only the answer was lost
 
         async def drop(sha: str) -> None:
-            await self._drop_picture(sha)
-            offer.dropped.add(sha)
+            earlier = sha in gone.asked
+            gone.asked.add(sha)
+            try:
+                await self._drop_picture(sha)
+            except PictureKeyError:
+                if not earlier:
+                    gone.asked.discard(sha)  # the store refused, so this one is still there
+                raise
+            gone.dropped.add(sha)
 
         try:
             async with self._db:
@@ -210,17 +241,26 @@ class Forgetting:
                 # Every one is tried before the first failure is raised, so that what went is counted.
                 failed = [e for e in await asyncio.gather(*(drop(sha) for sha in kept), return_exceptions=True) if e is not None]
                 if failed:
-                    raise failed[0]
-                offer.bets += await self._bets(place, False)
+                    # A key that is not taken needs a hand, and another try does not: it is the one to say.
+                    raise next((e for e in failed if isinstance(e, PictureKeyError)), failed[0])
+                before = await self._bets(place, True)
+                if gone.bets_before is not None:
+                    gone.bets += max(0, gone.bets_before - before)  # what the unconfirmed deletion took
+                gone.bets_before = before
+                gone.bets += await self._bets(place, False)
+                gone.bets_before = None
+                if not offer.went:
+                    offer.said.update(pictures=len(gone.dropped), bets=gone.bets, since=holds.since)
+                    done.update(offer.said)
                 refuse = (holds.embedding, holds.embedding_model) if refuses and not offer.went else None
-                self._closed, offer.tried = _Closed(place), True
+                self._closed, offer.tried, gone.tried = _Closed(place), True, True
                 looks, routes, _ = await asyncio.to_thread(
-                    lambda: self.store.forget(place, pictures=len(offer.dropped) - offer.noted, refuse=refuse,
+                    lambda: self.store.forget(place, pictures=len(gone.dropped) - gone.noted, refuse=refuse,
                                               refusal_id=offer.refusal_id))
-                offer.noted = len(offer.dropped)
+                gone.noted = len(gone.dropped)
             if not offer.went:
                 offer.went = True
-                offer.said.update(looks=looks, routes=routes, pictures=len(offer.dropped), bets=offer.bets, since=holds.since)
+                offer.said.update(looks=looks, routes=routes)
                 done.update(offer.said)
         except Exception:
             if self._closed is None:

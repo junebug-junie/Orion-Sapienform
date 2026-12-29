@@ -161,13 +161,22 @@ def test_quick_embodied_is_system_only_but_cortex_may_override_with_it():
     # 2026-11-12), understanding_judge (the check of Orion's standing picture, 2026-12-23),
     # and metacog_perception (vision-council scene interpretation through cortex, 2026-12-25).
     # quick_turn is the thin turn's stance and reply (2026-12-27).
-    # memory_distill is the thread keeper's (2026-12-29): the one route that always reaches the model that passed its trial.
     # Other system routes stay refused even for cortex.
     assert CORTEX_OVERRIDE_SYSTEM_ROUTES == {
-        "quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn", "memory_distill",
+        "quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn",
     }
     assert normalize_llm_route("quick_turn") is None
     assert normalize_llm_route("metacog_perception") is None
     assert normalize_llm_route("metacog_perception", allow_system=CORTEX_OVERRIDE_SYSTEM_ROUTES) == "metacog_perception"
     for route in SYSTEM_LLM_ROUTES - CORTEX_OVERRIDE_SYSTEM_ROUTES:
         assert normalize_llm_route(route, allow_system=CORTEX_OVERRIDE_SYSTEM_ROUTES) is None
+
+
+def test_memory_distill_is_open_to_the_thread_keeper_and_to_no_other_verb():
+    """It asks for gpu1 at system priority. Living memory names it too and has always been refused; opening it to every verb would move
+    that work to another model without anybody deciding it."""
+    from orion.llm.routes import CORTEX_OVERRIDE_SYSTEM_ROUTES, override_routes_for
+
+    assert override_routes_for("chat_thread_keep") == CORTEX_OVERRIDE_SYSTEM_ROUTES | {"memory_distill"}
+    for verb in ("memory_use_reading_v1", "chat_general", "", None):
+        assert override_routes_for(verb) == CORTEX_OVERRIDE_SYSTEM_ROUTES

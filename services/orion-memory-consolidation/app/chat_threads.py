@@ -13,6 +13,8 @@ Four things can come of a call, and they are not the same:
   an answer either. A turn that fails this way while another one is answered has to do with the turn: the next time counts as a try.
 - the keeper is off: no call and no row.
 
+A turn that nobody read in 72 hours is not looked at again. It gets a row all the same, ``missed``, so what was lost can be counted.
+
 Logs hold ids and counts, never words from a chat, and never an error's message, which can quote a row.
 """
 
@@ -53,6 +55,7 @@ ROUTES = frozenset({"memory_distill"})
 CATCH_UP_SEC = 900.0
 SEAT_RETRY_SEC = 60.0
 LOOK_BACK = timedelta(hours=72)
+COUNT_BACK = timedelta(days=14)              # how far back it goes to count what it missed, after being off or broken
 READY_AFTER = timedelta(minutes=10)          # with no event: a chat row is built from several events
 NO_REPLY_AFTER = timedelta(minutes=30)       # a turn with no reply yet. A long reply can take 20 minutes
 TRIES = 3
@@ -69,12 +72,12 @@ SELECT correlation_id, source, session_id, turn_origin, created_at, coalesce(pro
        CASE WHEN jsonb_typeof(client_meta::jsonb) = 'object' THEN client_meta::jsonb - 'outreach_provenance' ELSE client_meta::jsonb END AS client_meta
 FROM chat_history_log
 """
-SAVED_SQL = _CHATS + "WHERE created_at > $1 AND correlation_id IS NOT NULL ORDER BY created_at, correlation_id"
+SAVED_SQL = _CHATS + "WHERE created_at > $1 AND created_at <= $2 AND correlation_id IS NOT NULL ORDER BY created_at, correlation_id"
 BEFORE_SQL = _CHATS + "WHERE created_at <= $1 AND correlation_id IS NOT NULL AND correlation_id <> $2 ORDER BY created_at DESC, correlation_id DESC LIMIT 60"
 # Her message is kept when a durable run takes it. Only her own browser turns go that way (websocket_handler._durable_chat_applies).
 UNSAVED_SQL = """
 SELECT p.chat_correlation_id, p.session_id, p.claimed_at, p.message FROM chat_turn_path p
-WHERE p.claimed_at > $1 AND coalesce(btrim(p.message), '') <> ''
+WHERE p.claimed_at > $1 AND p.claimed_at <= $2 AND coalesce(btrim(p.message), '') <> ''
   AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id)
 ORDER BY p.claimed_at, p.chat_correlation_id
 """
@@ -205,7 +208,7 @@ def _naive(at: datetime) -> datetime:
 
 
 def _finished(row: Optional[ThreadKeepV1]) -> bool:
-    return row is not None and (row.outcome in ("kept", "nothing") or (row.outcome == "failed" and row.attempts >= TRIES))
+    return row is not None and (row.outcome in ("kept", "nothing", "missed") or (row.outcome == "failed" and row.attempts >= TRIES))
 
 
 def is_due(turn: Turn, rows: Mapping[int, ThreadKeepV1], now: datetime, told: bool) -> Optional[Due]:
@@ -213,7 +216,7 @@ def is_due(turn: Turn, rows: Mapping[int, ThreadKeepV1], now: datetime, told: bo
     has_reply = bool(turn.orion.strip())
     if _finished(first):
         # A reply that was saved after the first read. Orion's half has not been read by anybody.
-        if first.orion_sha256 is None and has_reply and not _finished(second):
+        if first.outcome != "missed" and first.orion_sha256 is None and has_reply and not _finished(second):
             return Due(turn, 2, second, her_half_was_read=first.outcome != "failed")
         return None
     old_enough = now - turn.said_at >= (READY_AFTER if has_reply else NO_REPLY_AFTER)
@@ -236,6 +239,7 @@ class ChatThreadKeeper:
         self._missed: set[tuple[str, int]] = set()      # reached no model the last time it was asked
         self._its_own_fault: set[tuple[str, int]] = set()      # and another turn did in that same look
         self._fault: Optional[str] = None
+        self._counted_at: Optional[datetime] = None
         self._call: Any = None
         self.counts: Counter = Counter()
 
@@ -282,6 +286,7 @@ class ChatThreadKeeper:
             if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", KEEPER_LOCK):
                 logger.info("chat_threads_another_keeper_works")
                 return CATCH_UP_SEC
+            await self.count_missed(conn, self.clock())      # first, so that it also happens when no model can be reached
             while due := [d for d in await self.next_turns(conn, self.clock()) if d.key not in missed]:
                 STATUS.update(due=len(due) + len(missed), last_look=self.clock().isoformat())
                 # Until something is answered, a turn that reached no model the last time goes last: it may be the turn, and then it would
@@ -317,9 +322,28 @@ class ChatThreadKeeper:
 
     async def next_turns(self, conn: Any, now: datetime) -> list[Due]:
         """Oldest first."""
-        since = now - LOOK_BACK
-        turns = [turn_from_row(r) for r in map(dict, await conn.fetch(SAVED_SQL, _naive(since))) if is_juniper_chat(r)]
-        turns += [Turn(r["chat_correlation_id"], r["message"], "", r["claimed_at"]) for r in await conn.fetch(UNSAVED_SQL, since)
+        return await self._due(conn, now - LOOK_BACK, now + timedelta(days=1), now)      # a clock can be a little ahead of ours
+
+    async def count_missed(self, conn: Any, now: datetime) -> int:
+        """Give a ``missed`` row to each turn that went past 72 hours unread. Once an hour. Turns from before the keeper's first look are not its."""
+        began = await conn.fetchval("SELECT min(coalesce(asked_at, finished_at)) FROM chat_thread_keep")
+        if began is None or (self._counted_at and now - self._counted_at < timedelta(hours=1)):
+            return 0
+        past = [d for d in await self._due(conn, now - COUNT_BACK, now - LOOK_BACK, now) if d.before or d.turn.said_at >= began - LOOK_BACK]
+        lost = [d for d in past if d.before is None or d.before.outcome == "waiting"]      # one that failed has its row, and is counted there
+        for d in lost:
+            old = d.before.model_dump() if d.before else {"turn_id": d.turn.turn_id, "read_no": d.read_no, "attempts": 0}
+            await store.save_keep(conn, ThreadKeepV1.model_validate({**old, "outcome": "missed", "finished_at": now}))
+        self._counted_at = now
+        if lost:
+            self.counts["missed"] += len(lost)
+            STATUS["counts"] = dict(self.counts)
+            logger.error("chat_threads_missed turns=%s", len(lost))
+        return len(lost)
+
+    async def _due(self, conn: Any, since: datetime, until: datetime, now: datetime) -> list[Due]:
+        turns = [turn_from_row(r) for r in map(dict, await conn.fetch(SAVED_SQL, _naive(since), _naive(until))) if is_juniper_chat(r)]
+        turns += [Turn(r["chat_correlation_id"], r["message"], "", r["claimed_at"]) for r in await conn.fetch(UNSAVED_SQL, since, until)
                   if not str(r["session_id"]).startswith(OTHER_SESSIONS)]
         turns = [t for t in turns if t.juniper.strip() or t.orion.strip()]
         rows: dict[str, dict[int, ThreadKeepV1]] = {}

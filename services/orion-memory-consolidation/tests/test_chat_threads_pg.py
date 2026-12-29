@@ -290,6 +290,50 @@ def test_a_correction_during_the_call_is_kept_and_the_row_says_it_was_not_seen()
     world(test)
 
 
+def test_a_turn_nobody_read_in_three_days_gets_a_row_and_is_counted():
+    """It was waiting, or the machinery was broken and it had no row, or its late reply was never read."""
+    async def test(w):
+        await w.say("before", "a", "b", minutes=-60 * 24 * 9)      # said long before the keeper's first look
+        await w.say("done", "a", "b")
+        await w.durable("late", "Which vet is open?")
+        w.now = START + timedelta(minutes=31)
+        keeper = w.keeper(Model())
+        await keeper.look()
+        await w.say("late", "Which vet is open?", "The one on Elm.")
+        await w.say("hot", "a", "b", minutes=40)
+        await w.say("norow", "a", "b", minutes=41)
+        await w.say("tried", "a", "b", minutes=42)
+        w.now = START + timedelta(hours=1)
+        await store.save_keep(w.db, ThreadKeepV1(turn_id="hot", outcome="waiting", attempts=0, refused=4, last_refusal="shed:cabinet_hot", asked_at=w.now))
+        [done] = [r for r in await w.rows() if r.turn_id == "done"]
+        await store.save_keep(w.db, done.model_copy(update={"turn_id": "tried", "outcome": "failed", "raw_answer": "no json"}))
+        w.now = START + timedelta(hours=73)
+        keeper = w.keeper(Model(*[ct.NotReached("upstream_connect")] * 9))      # still away: it is counted all the same
+        await keeper.look()
+        await keeper.look()
+        rows = {(r.turn_id, r.read_no): r for r in await w.rows()}
+        assert {k: r.outcome for k, r in rows.items()} == {("done", 1): "nothing", ("late", 1): "nothing", ("late", 2): "missed", ("hot", 1): "missed",
+                                                           ("norow", 1): "missed", ("tried", 1): "failed"}
+        assert rows[("hot", 1)].refused == 4 and rows[("hot", 1)].finished_at == w.now and keeper.counts["missed"] == 3 and ct.STATUS["counts"]["missed"] == 3
+
+    world(test)
+
+
+def test_a_turn_that_waits_for_its_whole_first_three_days_is_counted_too():
+    """Then every row there is waits, and the time of the first look can not be read from them."""
+    async def test(w):
+        await w.say("t1", "a", "b")
+        keeper = w.keeper(Model(*[NotAsked("shed:cabinet_hot")] * 2000))
+        w.now = START + timedelta(minutes=11)
+        while w.now < START + timedelta(hours=74):
+            await keeper.look()
+            w.now += timedelta(minutes=30)
+        [row] = await w.rows()
+        assert row.outcome == "missed" and row.last_refusal == "shed:cabinet_hot" and keeper.counts["missed"] == 1
+
+    world(test)
+
+
 def test_two_keepers_at_once_make_one_row():
     async def test(w):
         await w.say("t1", "The dog's been limping.", "Which leg?")

@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import stat
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -13,10 +14,10 @@ import pytest
 from orion.memory.threads import store
 from orion.memory.threads.checks import Turn
 from orion.memory.threads.keeper import Reply, find_older, keep_turn
-from orion.memory.threads.fold import fold
+from orion.memory.threads.fold import fold, move_id_for
 from orion.memory.threads.page import nothing_page
 from orion.memory.threads.tests.test_migration import ADMIN_DSN, ROOT, world
-from orion.schemas.chat_thread import DroppedV1, ThreadKeepV1
+from orion.schemas.chat_thread import DroppedV1, ThreadKeepV1, ThreadMoveV1
 
 spec = importlib.util.spec_from_file_location("chat_threads_report", ROOT / "scripts/chat_threads_report.py")
 report = importlib.util.module_from_spec(spec)
@@ -96,12 +97,21 @@ def test_the_figures_hold_no_word_of_a_chat():
         await _turn(conn, 2, "The dog's been limping.", LIMP)
         await _turn(conn, 3, "secretword again", "secretword no json")
         await store.save_keep(conn, ThreadKeepV1(turn_id="t9", outcome="waiting", attempts=0, refused=4, last_refusal="shed:cabinet_hot", asked_at=NOW))
+        await store.save_keep(conn, ThreadKeepV1(turn_id="t8", outcome="missed", attempts=0, finished_at=NOW))
+        assert (await asyncio.to_thread(report.figures, fetch))["of_them_orion_took_out"] == 0
+        [opened] = await store.load_moves(conn)
+        f = uuid.uuid4()
+        async with conn.transaction():
+            await store.save_moves(conn, [], [ThreadMoveV1(
+                move_id=move_id_for("t2", None, "cut", None, opened.thread_id, fix_id=f), thread_id=opened.thread_id, kind="cut", turn_id="t2", made_by="orion", fix_id=f,
+                because="secretword", made_in_turn="o1", responds_to=opened.move_id, right_place="unsure", said_at=NOW, created_at=NOW)])
         since = NOW - timedelta(days=2)
         for n, (day, seconds) in enumerate([(-3, 100), (-1, 200), (-9, 9999), (1, 300), (1, 330)]):
             at = since + timedelta(days=day)
             await conn.execute("INSERT INTO chat_turn_path VALUES ($1, 'secretword', $2, $3)", f"p{n}", at, at + timedelta(seconds=seconds))
         out = await asyncio.to_thread(report.figures, fetch, since)
-        assert out["by_outcome"] == {"nothing": 1, "kept": 1, "failed": 1, "waiting": 1} and out["turns_that_waited_for_a_seat"] == 1 and out["last_refusals"] == {"shed:cabinet_hot": 1}
+        assert out["by_outcome"] == {"nothing": 1, "kept": 1, "failed": 1, "waiting": 1, "missed": 1} and out["turns_that_waited_for_a_seat"] == 1 and out["last_refusals"] == {"shed:cabinet_hot": 1}
+        assert (out["keeper_moves"], out["of_them_orion_took_out"], out["of_them_orion_stood_by"]) == (1, 1, 0)
         assert out["moves_refused"] == {"quote_not_found": 1, "not_json": 1} and out["seconds_a_call"] == {"median": 1.5, "slowest": 1.5}
         assert (out["prompts_made_again"], out["prompts_that_no_longer_match"]) == (3, 0)
         assert out["reply_seconds"]["before"] == {"replies": 2, "median": 150.0} and out["reply_seconds"]["slower_by_percent"] == 110.0

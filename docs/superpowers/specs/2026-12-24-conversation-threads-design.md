@@ -32,6 +32,27 @@ Memory here is allowed to be wrong. Juniper's words: "organisms learn and grow w
 
 This document designs the **first build** only. Memorilla and the untangler each get their own design.
 
+### Decisions, 2026-12-29: after the trial failed
+
+The official trial passed 7 of the 8 checks below, so the stop rule sent it back to Juniper before any table was made. The one that failed: in 2 of 5 runs, "ok so back left" also opened a thread called "Vet appointment" for the rest of the message.
+
+The session that coordinated the work told Juniper:
+
+- that the trial had passed 7 of 8 and the stop rule sent it back to her
+- why it failed: the extra "Vet appointment" thread
+- that a rule changed after seeing the score proves nothing on that day, so the three real days have to be the real test
+- that a second invented day came out weaker
+
+It asked: "Do you want me to allow side threads, run those three real days on the local model, and build the live threads and night stories as draft pull requests?"
+
+Her whole answer: "i want big swings, go".
+
+**What that allows:** a side detail in a message may open its own thread, and the build goes on as **draft** pull requests before the three real days are read. That includes the code for the tables, which the stop rule had held back.
+
+**What it does not:** any merge, any deploy, making the tables, or switching anything on. She was told that nothing goes live until she has read the three days. The comparison with "one chat is one thread" still stands: if threads are no better on the real days, this is not worth having.
+
+Not asked of her in those words, and chosen by the session: a move with good words and a bad link is kept without the link.
+
 ## Current architecture
 
 Read from the code on 2026-12-24. "On" means the default in code. The running settings were not checked for this table.
@@ -140,7 +161,7 @@ The keeper runs after each saved turn. It is one model call.
 
 **The keeper writes one row for every turn it looks at,** in `chat_thread_keep`:
 
-- outcome: `kept`, `nothing` or `failed`. If the model gave moves and code dropped them all, that is `failed`
+- outcome: `kept`, `nothing`, `failed`, `waiting` (the GPU pool refused it) or `missed` (72 hours went by and nobody read it). If the model gave moves and code dropped them all, that is `failed`
 - what was dropped, and why
 - which open and older threads were left out because of the limits of 12 and 3
 - the model, the prompt version and the time it took
@@ -386,7 +407,7 @@ chat_thread_telling(                  -- append only
 
 chat_thread_keep(                     -- one row per turn looked at
   turn_id text PRIMARY KEY,
-  outcome text NOT NULL,              -- kept | nothing | failed
+  outcome text NOT NULL,              -- kept | nothing | failed | waiting | missed
   attempts int NOT NULL,
   dropped jsonb, left_out jsonb,
   model text, prompt_version text, latency_ms int, finished_at timestamptz NOT NULL)
@@ -447,7 +468,7 @@ It is also compared with the simplest rule, "one chat is one thread". If it is n
 
 The report gives calls, seconds per turn, seconds per night, what was dropped, and how often the night pass disagreed with the keeper.
 
-**Stop rule.** If it fails, the prompt is fixed once, and one other model we already run is tried. If it still fails, no tables are made, and it goes back to Juniper. That is when the untangler might have to come first.
+**Stop rule.** (What came of it: "Decisions, 2026-12-29" above.) If it fails, the prompt is fixed once, and one other model we already run is tried. If it still fails, no tables are made, and it goes back to Juniper. That is when the untangler might have to come first.
 
 ### After it is live
 

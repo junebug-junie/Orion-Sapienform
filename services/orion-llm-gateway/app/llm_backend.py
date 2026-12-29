@@ -1393,16 +1393,18 @@ def _execute_openai_chat(
                         logger.warning(
                             "[LLM-GW] strata_json_recovered corr=%s route=%s served_by=%s attempt=%s repaired=%s finish_reason=%s raw_len=%s key_count=%s keys=%s",
                             body.trace_id, route, served_by, attempt, verdict.repaired, finish, len(content),
-                            len(verdict.keys), strata_structured.format_keys_for_log(verdict.keys))
+                            len(verdict.keys), "(private)" if _is_private(body) else strata_structured.format_keys_for_log(verdict.keys))
                     raw_data = strata_structured.with_content(raw_data, verdict.text)
                     break
+                private = _is_private(body)
+                why = "the answer was refused (private)" if private else verdict.error      # a parser quotes the key it fell over
                 logger.warning(
                     "[LLM-GW] strata_json_rejected corr=%s route=%s served_by=%s attempt=%s finish_reason=%s raw_len=%s error=%r raw=%r",
-                    body.trace_id, route, served_by, attempt, finish, len(content), verdict.error,
-                    "(private)" if _is_private(body) else content[:strata_structured.RAW_LOG_CHARS])
+                    body.trace_id, route, served_by, attempt, finish, len(content), why,
+                    "(private)" if private else content[:strata_structured.RAW_LOG_CHARS])
                 # Same message Strata's own 502 carried, so every caller's handling is unchanged.
                 failure = json_failure or _upstream_failure_result(
-                    backend_name=backend_name, url=url, status=502, message=verdict.error,
+                    backend_name=backend_name, url=url, status=502, message=why,
                     route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id,
                 )
                 # The server works and the model did answer. A caller that counts tries needs to tell that from a server that is down.

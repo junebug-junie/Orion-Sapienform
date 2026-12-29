@@ -12,7 +12,7 @@ Conversation threads, `docs/superpowers/specs/2026-12-24-conversation-threads-de
 
 - PR #5877 merged the design that this builds.
 - Branch `feat/conversation-threads` (Patch 1) wrote the second look and the telling as pure code and tried them on an invented day. This runs that code every night.
-- Branch `feat/threads-keeper` makes the tables and the keeper that sorts each message. This reads those tables and is stacked on it.
+- PR #6036, branch `feat/threads-keeper`, makes the tables and the keeper that sorts each message. This reads those tables and is stacked on it.
 - PR #6019 splits long conversations for memory, in the same service. It is on main, and a trial merge has no conflict.
 
 ## Related tickets
@@ -75,11 +75,22 @@ Threads were pure code with a replay by hand. Recall found one claim at a time.
 - Added keys, `orion-durable-runs`: `CHAT_THREADS_NIGHT_ENABLED`, `CHAT_THREADS_NIGHT_START_HOUR_LOCAL`, `CHAT_THREADS_NIGHT_END_HOUR_LOCAL`, `CHAT_THREADS_NIGHT_ROUTE`, `CHAT_THREADS_NIGHT_WORK_SEC`
 - Added keys, `orion-recall`: `RECALL_CHAT_THREADS_ENABLED`, `RECALL_CHAT_THREADS_MIN_FIT`
 - `.env_example` updated: yes, with settings and compose
-- local `.env` synced: **no, owed.** The builder was told not to write it.
+- local `.env` synced: yes, these seven new keys only, with `--force-keys`. `--check` exits 0. No running service reads them.
 
 ## Tests run
 
-@@TESTS@@
+```text
+orion/memory/threads + orion/rhythm/tests                  363 passed, 11 skipped (no database in that run)
+memory episode workflow, with Postgres                     1434 passed, 3 failed: they need a FalkorDB, and touch none of this
+services/orion-memory-consolidation thread tests           56 passed (Postgres)
+services/orion-durable-runs/tests                          2608 passed, 2 skipped (Postgres)
+services/orion-recall/tests                                840 passed, 14 skipped
+services/orion-explorer/tests                              179 passed (Postgres)
+orion-static-gates.yml, without the Hub node step          68 of 68
+integration-rung, self-monitor, prediction, lived-memory-recall, temporal-self, understanding workflows: all steps ok
+```
+
+Not run here: the Hub frontend node tests (they want `/hub-jsdom`; no frontend file changed), the sql-writer steps that need Postgres on port 5432, and the steps that need FalkorDB. CI runs them.
 
 ## Evals run
 
@@ -119,7 +130,7 @@ Two minor points are left. A fix that is written before a night begins and saved
 Not before PR 1 and PR 2 are live, and with Juniper's yes. The order:
 
 1. The threads migration and grants of PR 1, then the SELECT grants of `scripts/sql/2026-12-11_create_role_orion_recall.sql` for `chat_thread`, `chat_thread_move`, `chat_thread_telling` and `episode_memory_evidence`.
-2. The env keys above.
+2. The env keys above are already in the live `.env`, and are on. So the first deploy of these two services starts both parts.
 3. The readers of the new kind: `orion-sql-writer`, `orion-hub`, `orion-actions`, `orion-cortex-orch`, `orion-thought`, `orion-mind`, `orion-prediction`, `orion-dream`, `orion-explorer`.
 4. `orion-recall`, only after PR 2.
 5. `orion-durable-runs` last, outside 07:00 to 08:30 UTC and outside 01:00 to 05:00 Denver.

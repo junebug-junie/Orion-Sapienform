@@ -1,5 +1,6 @@
 """The house-map test must be able to see a map, must not invent one, and must never look ahead."""
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -93,3 +94,26 @@ def test_a_new_place_is_learned_by_the_map_too():
     moves = [("r", "hub", "S", f"p{i}") for i in range(30)]
     o = replay.score(moves, K)
     assert o[-1, 3] < o[0, 3]
+
+
+def test_a_look_with_no_place_is_counted_and_never_scored(tmp_path):
+    """A refused, forgotten or unread look names no place. It must not become a step, must not join the looks on
+    either side of it, and must not vanish without a count."""
+    def look(roam, second, place, **more):
+        at = f"2026-12-30T00:00:{second:02d}+00:00"
+        row = dict(roam_id=roam, decided_at=at, look_taken_at=at, place_id=place, options=[])
+        return row | dict(place_refused=None, embedding_model=None) | more
+
+    rows = [look("r1", 0, "a"), look("r1", 3, None, place_refused=True), look("r1", 6, "b"), look("r1", 9, "c"),
+            look("r1", 12, None, embedding_model="m"), look("r1", 15, None), look("r2", 0, None, place_refused=True)]
+    seg = [dict(roam_id=r, started_at="2026-12-30T00:00:00+00:00", ended_at="2026-12-30T00:00:18+00:00", trace=[], events=[])
+           for r in ("r1", "r2")]
+    (tmp_path / "dec.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    (tmp_path / "seg.jsonl").write_text("\n".join(map(json.dumps, seg)))
+    steps = replay.load(tmp_path)
+    assert [(s["place"], s["next"]) for s in steps] == [("a", None), ("b", "c"), ("c", None)]
+    assert {s["roam"] for s in steps} == {"r1"}
+    roams = replay.read_looks(tmp_path)
+    assert replay.left_out(roams) == {"refused": 2, "forgotten": 1, "not read": 1}
+    del roams["r2"][0]["place_refused"]  # an export made without the map's columns
+    assert replay.left_out(roams)["reason not exported"] == 1

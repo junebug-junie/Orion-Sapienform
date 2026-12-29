@@ -15,7 +15,7 @@ Orion's chat memory, `docs/superpowers/specs/2026-12-24-conversation-threads-des
 
 ## Related tickets
 
-This closes no ticket.
+This closes no ticket, and a search of the issues for conversation threads found none.
 
 ## What this changes
 

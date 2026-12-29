@@ -272,8 +272,9 @@ TemporalSourceKind = Literal[
     "name_told", "name_correction",
     # Juniper said who somebody was that no camera could name (a "Who is this?" card of the sitting, vision_who_told; her yes of 2026-12-29).
     # Taken back, the same row says so (revised in place). It holds private names. Experience only (no arc folds it), no magnitude: salience
-    # NULL. ADDITIVE on TemporalNowItemV1 (forbid): an older reader of the now drops the item, logs it and keeps the rest. The first row
-    # comes after the new orion-hub runs and Juniper answers a card, so deploy orion-thought, orion-mind and orion-prediction before that.
+    # NULL. ADDITIVE on TemporalNowItemV1 (forbid): an older reader of the now drops the item and keeps the rest, but an older orion-mind
+    # loses Prime's whole catch-up page until it is rebuilt (prime_stretch_unread). The first row comes after the new orion-hub runs and
+    # Juniper answers a card, and the deploy rebuilds orion-mind after orion-hub: no sitting until orion-mind is new.
     "who_told",
     # What one still picture showed when Prime asked a camera a question (docs/superpowers/specs/2026-12-25-prime-looks-design.md): the
     # camera, the time of the picture, the question and the answer, "could not tell" included. orion-durable-runs inserts the row when

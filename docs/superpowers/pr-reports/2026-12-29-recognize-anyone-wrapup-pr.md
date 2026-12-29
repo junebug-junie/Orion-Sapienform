@@ -21,6 +21,7 @@ Orion should recognize anybody Juniper has labelled, and learn from her correcti
 - **A guess no longer teaches a face by itself.** A picture that joined a group after she named it counts only when its face looks like one of that person's other pictures.
 - **She can say who is in each picture** when a card holds two people. The close-up of a face and the whole figure are now one picture.
 - **"Who is this?" cards.** After the normal cards, a sitting shows up to 10 visits that no camera could name. Her answers teach faces, also of people nobody has checked yet.
+- **Orion is told what she said on such a card.** The answer becomes one moment in Orion's own record (`who_told`). Orion asked for it in the review of this pull request, and Juniper said yes on 2026-12-29. It holds a name only when Orion may read it. An answer taken back rewrites the moment to say so.
 - **"Look again"** on a finished sitting, for cards she could not tell. Those answers teach faces and correct Orion. They never change a camera's score, because she has seen the results by then.
 - **"How could you tell" notes follow a correction** to the person the visit belongs to now.
 
@@ -29,14 +30,15 @@ Orion should recognize anybody Juniper has labelled, and learn from her correcti
 - It does not make a camera pass sooner by lowering the bar. That is still 60 checks, 8 people, 20 at that camera and at most 1 wrong.
 - It does not change names the walkway gave before. Old visits keep them until she corrects them.
 - A quiet camera does not start again by itself, also not after a new body model. That is on purpose: a new model has not shown it is better. Whoever changes the body matcher must measure it and change `BODY_CHECKS_SQL` to count from that day. There is no button for it.
-- It does not touch Orion's memories. Orion reads the corrections and decides.
+- It does not change what Orion already remembers. It adds one new kind of moment (above). Orion reads the corrections and decides.
 - It deploys nothing. UNVERIFIED on the running system.
 
 ## Summary
 
 - `belief_gate.body_quiet` counts her answers. `vision_individuals.apply_batch` refuses the join where it happens, so no reader needed a patch.
 - `vision_belief.build_album` finds her own pictures first and tests each late guess against those only. The order of rows does not matter.
-- Two new tables, `vision_who_card` and `vision_picture_answer`. Both are additive, and the pull applies them.
+- Three new tables: `vision_who_card`, `vision_picture_answer` and `vision_who_told`. All are additive, and the pull applies them.
+- `vision_who_told` holds only what Orion may read. `orion-durable-runs` makes the moments from it.
 - `person_record.follow_story_reasons` moves a story fact with its link, or takes it back when nobody is linked.
 
 ## Outcome moved
@@ -60,23 +62,23 @@ A new visit that looked 0.90 alike by the body joined a named group and took its
 
 ## Architecture touched
 
-`orion/vision/belief_gate.py`, `services/orion-sql-writer` (matching, beliefs, albums, person record), `services/orion-hub` (sitting page, people page), two database logins' rights, one CI job.
+`orion/vision/belief_gate.py`, `services/orion-sql-writer` (matching, beliefs, albums, person record), `services/orion-hub` (sitting page, people page), `services/orion-durable-runs` and `orion/temporal_self` (the new moment), three database logins' rights, three CI jobs.
 
 ## Proposal-mode lines
 
 - **What capability changes:** which names Orion hears from a camera, and what the face albums learn from.
-- **Data touched:** writes `vision_who_card`, `vision_picture_answer`, `vision_belief_check`, `vision_name_correction`, `person` (typed names, as today) and `person_fact` (moved or taken back, words unchanged).
-- **Privacy boundary:** `true_label` in both new tables can hold a name Orion may not read. The logins Orion reads the database with (`orion_readonly`, `orion_durable_runs`, `orion_cortex_exec`) have no right on them. Two services do: `orion_hub` writes them, and `orion_sql_writer` reads them to build the albums. It puts a name in an album only when the check for public writes knows all of it (`wholly_known`).
+- **Data touched:** writes `vision_who_card`, `vision_picture_answer`, `vision_belief_check`, `vision_name_correction`, `person` (typed names, as today) `person_fact` (moved or taken back, words unchanged), `vision_who_told`, and `temporal_self_event` (the new moment).
+- **Privacy boundary:** `true_label` in `vision_who_card` and `vision_picture_answer` can hold a name Orion may not read. The logins Orion reads the database with (`orion_readonly`, `orion_durable_runs`, `orion_cortex_exec`) have no right on them. Two services do: `orion_hub` writes them, and `orion_sql_writer` reads them to build the albums. It puts a name in an album only when the check for public writes knows all of it (`wholly_known`).
 - **Proving trace:** the writer's tick summary shows `body_quiet` with the walkway and `body_names_refused` above 0. A new walkway visit then has no name unless a face gave it one.
 - **Dangerous failure:** Orion is told a wrong name, or that a right one was wrong. Tests cover both.
 - **How to turn it off:** revert and deploy. The new tables can stay.
 
 ## Schema / bus / API changes
 
-- Added: `vision_who_card`, `vision_picture_answer`; the answers `mixed` (with `pictures`) and `who` on `POST /api/sitting/checks/{check_id}/answer`; `body_quiet`, `body_names_refused` and `beliefs_guesses_left_out` in the writer's tick summary.
+- Added: `vision_who_card`, `vision_picture_answer`, `vision_who_told`; the moment kind `who_told` in `TemporalSourceKind`; the answers `mixed` (with `pictures`) and `who` on `POST /api/sitting/checks/{check_id}/answer`; `body_quiet`, `body_names_refused` and `beliefs_guesses_left_out` in the writer's tick summary.
 - Removed: none. Renamed: none.
 - Behavior changed: see "What this changes".
-- Compatibility: both services work before the tables and before the rights are there. No bus channel and no env key changes.
+- Compatibility: the services work before the tables and before the rights are there. No bus channel and no env key changes.
 
 ## Env/config changes
 
@@ -94,6 +96,8 @@ test_sitting_browser_smoke.py in Firefox and WebKit: 22 passed
 Run by the reviewer: the real Hub routes write, the real writer code reads, every kind of answer: the right yes and no each time
 The builders broke the code on purpose in 35 or more places; a test failed each time. One Hub case first failed on a type error only; broken again properly, it fails on the assertion.
 ```
+
+The new moment, after the numbers above: Hub sitting and people 72 passed; all of orion-durable-runs 2,611 passed; the shared temporal self, understanding, situation and wants tests 1,573 passed; the browser test again 22 passed. The reviewer ran the real Hub routes into the real chronicle: no unreadable name got through, and one card never had two live moments.
 
 No CI job ran `test_sitting_routes.py` or `test_sitting_browser_smoke.py` before. `orion-memory-episode-tests.yml` runs the first now, and `schedule-browser-smoke.yml` the second, in Firefox and WebKit.
 
@@ -123,11 +127,16 @@ A review by a subagent that wrote none of it, each finding reproduced, then chec
 Each step needs Juniper's yes. The pull applies the migration and the rights.
 
 1. `orion-sql-writer`: the matching and the albums. Camera sightings wait while it restarts.
-2. `orion-hub`: the sitting page.
+2. `orion-durable-runs`: the new moment. An earlier restart took about 17 minutes.
+3. `orion-hub`: the sitting page.
+4. `orion-thought` and `orion-mind`, last: they read the new kind.
+
+The new kind sits in a shared schema, so the planner rebuilds 21 services for this pull request, not only these.
 
 After the deploy:
 
 - Unchecked visits of the last 14 days are decided again once, because the album version changes.
+- **No sitting until `orion-mind` is rebuilt.** An old `orion-mind` cannot read a page with the new kind, and Prime would have no catch-up until it is new. Nothing is lost.
 - Juniper opens the last sitting, presses "Look again", and answers the front-door card that holds two people.
 
 ## Risks / concerns
@@ -139,7 +148,8 @@ After the deploy:
 - Severity: low. The album is read on every pass (about 0.5 s). Passes average 11 s.
 - Severity: low. The ordinary "Undo my last answer" still works after the results are shown, as before this change, so that one card can be changed and counts.
 - Severity: medium. On the walkway a face names almost nobody: 1 of the 598 pictures in the replay had the face vector the matcher uses. So the walkway will be nearly without names, not only without wrong ones.
-- Severity: low. A "Who is this?" answer teaches faces, but Orion gets no moment of being told. Orion asked for one in the review. It changes Orion's own record, so it waits for Juniper's word.
+- Severity: low. A "Who is this?" answer given while `orion-durable-runs` cannot read `vision_who_told` gets its moment only when that is put right within about 30 minutes. Later ones must be filled in by hand.
+- Severity: low. `chronology.experience_only.who_told` is a new exemption in `organs.yaml`: one point in time, no arc, like `name_correction`.
 - Severity: low. A visit on an unanswered card is not decided again. Sittings do not expire: the page always goes on with the open one.
 - Not checked: a real iPhone, and the services' own database logins.
 

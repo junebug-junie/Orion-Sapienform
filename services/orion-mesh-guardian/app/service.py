@@ -26,6 +26,7 @@ from .remediator import docker_cli_selfcheck, execute_remediation
 from .roster import NEVER_REMEDIATE_IDS, RosterDocument, RosterEntry, load_roster, validate_roster
 from .settings import Settings
 from .stability import (
+    FALKORDB_LOGINS,
     STOPPED_STATES,
     AlertGate,
     ContainerState,
@@ -36,6 +37,9 @@ from .stability import (
     damage_unwatched_alert,
     damaged_edge_alert,
     falkordb_crash_alert,
+    falkordb_login_alert,
+    falkordb_login_key,
+    falkordb_logins_unwatched_alert,
     graph_inflation_alert,
     qualify,
     remote_restart_counts,
@@ -66,6 +70,8 @@ class MeshGuardianService:
         self._stopped = StoppedContainerTracker()
         self._bus_disconnects = CounterRiseTracker()
         self._alert_gate = AlertGate()
+        self._login_cards: set[str] = set()  # lost logins whose card notify took
+        self._login_check_failures = 0
         self._stability_cycles = 0
         self._damage_scan_failures = 0
         self._stability_started_at: float | None = None
@@ -312,6 +318,11 @@ class MeshGuardianService:
         delivered = await self._publish_alerts(alerts, now, heartbeat_name="stability")
         self._stopped.confirm(delivered)
         self._confirm_crash_cards(delivered)
+        # A login card that notify did not take is offered again next minute, not after REALERT_AFTER_SEC.
+        self._login_cards.update(a.key for a in delivered if a.kind == "falkordb_login_lost")
+        for alert in alerts:
+            if alert.kind == "falkordb_login_lost" and alert.key not in self._login_cards:
+                self._alert_gate.forget(alert.key)
         return alerts
 
     async def _publish_alerts(
@@ -595,6 +606,19 @@ class MeshGuardianService:
             "falkordb", persistence, save_config=await _save_config(self._falkordb), now=now
         )
         info: dict[str, object] = {"bgsave_sec": persistence.get("rdb_current_bgsave_time_sec")}
+        try:
+            users = [u.decode() if isinstance(u, bytes) else str(u) for u in await self._falkordb.acl_users()]
+            alerts += falkordb_login_alert(users)
+            for key in map(falkordb_login_key, set(FALKORDB_LOGINS) & set(users)):  # back: a later loss is a new card
+                self._alert_gate.forget(key)
+                self._login_cards.discard(key)
+            info["logins"] = len(users)
+            self._login_check_failures = 0
+        except Exception as exc:
+            self._login_check_failures += 1
+            alerts += falkordb_logins_unwatched_alert(self._login_check_failures, type(exc).__name__)
+            info["logins"] = f"error:{type(exc).__name__}"
+            logger.warning("stability falkordb-login check failed: %s", exc)
         # Own try: a missing/renamed graph or a query timeout must not discard
         # the snapshot alerts above (the stuck-save detector is the critical one).
         try:

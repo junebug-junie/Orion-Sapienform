@@ -244,6 +244,31 @@
     return box;
   }
 
+  function renderWikiLinks(doc, version) {
+    const items = (version.wiki_link_status && version.wiki_link_status.length)
+      ? version.wiki_link_status
+      : (version.wiki_links || []).map(function (s) { return { slug: s, target: "unchecked" }; });
+    if (!items.length) return null;
+    const box = el(doc, "div", "text-xs text-gray-400 my-1 flex flex-wrap gap-2");
+    box.dataset.wikiLinks = String(items.length);
+    box.appendChild(el(doc, "span", "text-gray-500", "Wiki links:"));
+    const cls = {
+      core: "text-sky-300",
+      scratch: "text-emerald-300",
+      archived: "text-gray-400",
+      stale: "text-rose-300",
+      missing: "text-amber-300",
+      unchecked: "text-gray-400",
+    };
+    items.forEach(function (item) {
+      const chip = el(doc, "span", "font-mono " + (cls[item.target] || "text-gray-400"),
+        "[[" + item.slug + "]] (" + (item.target || "unchecked") + ")");
+      chip.dataset.wikiLinkTarget = item.target || "unchecked";
+      box.appendChild(chip);
+    });
+    return box;
+  }
+
   function renderGuard(doc, version) {
     const box = el(doc, "div", "text-xs space-y-1");
     const g = version.guard;
@@ -369,6 +394,8 @@
         veto: function (index, quote) { return veto(v.version, index, quote); },
         revoke: function (vetoId) { return revoke(vetoId); },
       } : null));
+      const linksBox = renderWikiLinks(doc, v);
+      if (linksBox) detail.appendChild(linksBox);
       detail.appendChild(renderGuard(doc, v));
       if (page.reviewable) {
         const review = el(doc, "button", "mt-2 px-2 py-1 rounded border border-emerald-700 text-xs text-emerald-300",

@@ -422,3 +422,39 @@ def test_a_fallback_attempt_is_not_shown_as_refused_and_the_guard_names_it() -> 
     got = json.loads(proc.stdout)
     assert got[0] == "Juniper (v15)"
     assert got[1] == "v2 · quote “the garden is where I think best”"
+
+
+def test_version_detail_renders_resolved_wiki_links_with_text_content_only() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    linked = "Juniper uses she/her [person_fact:f1]. See [[lately]], [[walkway-at-dusk]], and [[unwritten-note]] [episode_memory:m1]."
+    view = page_view(
+        "juniper",
+        [{"version": 1, "content": linked, "created_at": T0, "produced_by": "core_page_fold"}],
+        scratch_slugs={"walkway-at-dusk"},
+    )
+    view.update(ok=True, notes=[], truncated=False)
+    dom = DRIVER.split("const PAGE = __PAGE__;")[0]
+    script = (
+        dom
+        + f"const PAGE = {json.dumps(json.loads(json.dumps(view)))};\n"
+        + "const fetchFn = async (url) => ({ok: true, status: 200, json: async () => url === '/api/memory-pages' ? "
+          "{ok: true, notes: [], pages: [{slug: 'juniper', concept_id: 'page:juniper', versions: 1, latest_version: 1, "
+          "latest_flags: [], reviewable: true}]} : PAGE});\n"
+        + f"const api = require({json.dumps(str(JS))});\n"
+        + "(async () => { const m = api.mount(doc, fetchFn); await new Promise(r => setImmediate(r)); "
+          "await m.loadPage('juniper'); "
+          "const box = all(ids.memoryPagesDetail).find(n => n.dataset.wikiLinks); "
+          "const chips = box ? all(box).filter(n => n.dataset.wikiLinkTarget).map(n => [n.dataset.wikiLinkTarget, n.textContent]) : []; "
+          "process.stdout.write(JSON.stringify({count: box && box.dataset.wikiLinks, chips})); })();"
+    )
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["count"] == "3"
+    assert out["chips"] == [
+        ["core", "[[lately]] (core)"],
+        ["scratch", "[[walkway-at-dusk]] (scratch)"],
+        ["missing", "[[unwritten-note]] (missing)"],
+    ]

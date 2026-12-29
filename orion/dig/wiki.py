@@ -43,8 +43,11 @@ ARCHIVE_DAYS_ENV = "ORION_WIKI_ARCHIVE_DAYS"
 RESERVED_SLUGS = frozenset({"write", "history", "skill", "worked", "find", "move", "help"})
 # 'pending' is reserved at top level (both page and folder) for Swing 6 graduation reviews.
 # 'versions' is reserved in any segment so /api/wiki/<slug>/versions/<n> is never ambiguous.
+# Core memory page slugs are reserved at top level so [[origin]] / [[lately]] / [[juniper]] / [[anchor]]
+# always resolve unambiguously to self_concept_history page:<slug> (and find_ref never collides).
 RESERVED_TOP_NAMES = frozenset({"pending"})
 RESERVED_SEGMENTS = frozenset({"versions"})
+CORE_PAGE_SLUGS = frozenset({"juniper", "origin", "lately", "anchor"})
 # Exact dot-files owned by the wiki store itself. Any other dot-file holding markdown or a crashed
 # atomic write (.slug.md.tmp.<pid>) stays inside guard_files() and _guard_audit() so private text never vanishes.
 KNOWN_LEDGER_FILES = frozenset({".lock", ".opens.jsonl", ".status.jsonl", ".worked.jsonl", ".moves.jsonl"})
@@ -188,6 +191,10 @@ def _check_slug(slug: str) -> str:
             f"slug must match [a-z0-9][a-z0-9-]{{0,62}} (optionally separated by /, up to {MAX_DEPTH} segments, max {MAX_SLUG_LEN} chars), got {slug!r}"
         )
     parts = slug.split("/")
+    if slug in CORE_PAGE_SLUGS:
+        raise WikiError(
+            f"{slug!r} is a core memory page id (page:{slug}); use another slug or put it inside a folder"
+        )
     if parts[0] in RESERVED_TOP_NAMES:
         raise WikiError(f"{parts[0]!r} is a reserved wiki name; use another name")
     for seg in parts:
@@ -1109,7 +1116,12 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
     skill = _kind(text) == "skill"
     mark = _mark_lines(slug, version, _verdicts({wrote}, tid, marks or turn_marks)[wrote], unchecked=unchecked, command=f"wiki {slug}") if skill else []
     links = LINK_RE.findall(body)
-    missing = [name for name in links if (lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None]
+    core_links = [name for name in links if name in CORE_PAGE_SLUGS]
+    missing = [
+        name for name in links
+        if name not in CORE_PAGE_SLUGS
+        and ((lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None)
+    ]
     moved_links: dict[str, str] = {}
     for name in missing:
         dest = _follow_moved_slug(root, name)
@@ -1137,6 +1149,8 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
         lines.append(f"On a pursuit's trail it is named with --kind skill --ref {page_ref(slug, version)}")
     if links:
         lines.append("links: " + ", ".join(links))
+    if core_links:
+        lines.append("core links: " + ", ".join(dict.fromkeys(core_links)))
     if missing:
         lines.append("missing: " + ", ".join(missing))
     if moved_links:
@@ -1503,7 +1517,11 @@ def shelf_page(slug: str, environ: dict | None = None) -> dict:
     st = path.stat()
     written_dt = _parse_utc(written) or datetime.fromtimestamp(st.st_mtime, timezone.utc)
     links = LINK_RE.findall(body)
-    missing = [name for name in links if (lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None]
+    missing = [
+        name for name in links
+        if name not in CORE_PAGE_SLUGS
+        and ((lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None)
+    ]
     moved_links: dict[str, str] = {}
     for name in missing:
         dest = _follow_moved_slug(root, name)
@@ -1565,7 +1583,11 @@ def shelf_version(slug: str, version: int, environ: dict | None = None) -> dict:
     st = vpath.stat()
     written_dt = _parse_utc(written) or datetime.fromtimestamp(st.st_mtime, timezone.utc)
     links = LINK_RE.findall(body)
-    missing = [name for name in links if (lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None]
+    missing = [
+        name for name in links
+        if name not in CORE_PAGE_SLUGS
+        and ((lp := _safe_page_path(root, name)) is None or not lp.is_file() or _slug_from_path(root, lp) is None)
+    ]
     moved_links: dict[str, str] = {}
     for name in missing:
         dest = _follow_moved_slug(root, name)

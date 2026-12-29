@@ -23,9 +23,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
 from orion.dig.wiki import (
+    CORE_PAGE_SLUGS as WIKI_CORE_PAGE_SLUGS,
     MAX_SLUG_LEN as WIKI_MAX_SLUG_LEN,
     RESERVED_SEGMENTS as WIKI_RESERVED_SEGMENTS,
     RESERVED_SLUGS as WIKI_RESERVED_SLUGS,
@@ -43,6 +45,8 @@ TARGET_WORDS = 280
 # 21-27 words, so ~12 sentences lands near TARGET_WORDS.
 TARGET_SENTENCES = 12
 MIN_SENTENCES = 3
+# Per-page cap on total [[slug]] wiki-link occurrences so optional links never eat the word budget.
+MAX_WIKI_LINKS = 5
 
 PERSON_FACT_KIND = "person_fact"
 EPISODE_MEMORY_KIND = "episode_memory"
@@ -159,6 +163,68 @@ def _is_triple_bracketed(text: str, match: re.Match[str]) -> bool:
     )
 
 
+_WIKI_DENYLIST_CACHE: tuple[str, float, set[str]] | None = None
+
+
+def _wiki_link_denylist() -> set[str] | None:
+    """Hashed personal-terms denylist for screening [[slug]] links on core pages (same rule as
+    orion.dig.wiki._slug_hits). Cached by path + mtime; returns None if missing or corrupt."""
+    global _WIKI_DENYLIST_CACHE
+    from orion.privacy.personal_terms import DENYLIST_REL, load_denylist
+
+    path = Path(__file__).resolve().parents[3] / DENYLIST_REL
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    if _WIKI_DENYLIST_CACHE is not None and _WIKI_DENYLIST_CACHE[0] == str(path) and _WIKI_DENYLIST_CACHE[1] == mtime:
+        return _WIKI_DENYLIST_CACHE[2]
+    try:
+        hashes = load_denylist(path)[0]
+    except (OSError, ValueError):
+        return None
+    if not hashes:
+        return None
+    _WIKI_DENYLIST_CACHE = (str(path), mtime, hashes)
+    return hashes
+
+
+def _wiki_slug_hits_personal_terms(slug: str, hashes: set[str]) -> bool:
+    from orion.privacy.personal_terms import line_hits
+
+    return bool(line_hits(slug.replace("/", " ").replace("-", " "), hashes))
+
+
+def count_wiki_links(text: str) -> int:
+    """Total valid ``[[slug]]`` occurrences in ``text`` (for enforcing ``MAX_WIKI_LINKS``)."""
+    count = 0
+    for m in _DOUBLE_BRACKET.finditer(text or ""):
+        if _is_triple_bracketed(text, m):
+            continue
+        if is_valid_wiki_slug(m.group(1)):
+            count += 1
+    return count
+
+
+def resolve_wiki_links(links: Sequence[str], *,
+                       scratch_slugs: Collection[str] | None = None) -> list[dict[str, str]]:
+    """Classify each core-page ``[[slug]]`` target as ``core``, ``scratch``, ``missing``, or
+    ``unchecked`` (when the scratch store was not read)."""
+    known = set(scratch_slugs) if scratch_slugs is not None else None
+    out: list[dict[str, str]] = []
+    for slug in dict.fromkeys(links):
+        if slug in WIKI_CORE_PAGE_SLUGS:
+            target = "core"
+        elif known is None:
+            target = "unchecked"
+        elif slug in known:
+            target = "scratch"
+        else:
+            target = "missing"
+        out.append({"slug": slug, "target": target})
+    return out
+
+
 def extract_wiki_links(text: str) -> list[str]:
     """Valid ``[[slug]]`` targets in ``text``, deduplicated in order of appearance."""
     seen: dict[str, None] = {}
@@ -206,9 +272,8 @@ def invalid_wiki_links(text: str) -> list[str]:
 
 
 def strip_wiki_links(text: str) -> str:
-    """Replace valid ``[[slug]]`` links with a punctuation boundary (``" ; "``) so dated/numbered slugs
-    (e.g. ``[[2026-12-28-notes]]``) do not read as prose number or date claims, while adjacent tokens
-    (e.g. ``March [[lately]] 15``) never glue together into a phantom date or referent mention."""
+    """Replace valid ``[[slug]]`` links with a punctuation boundary (``" ; "``) so referent, veto,
+    and origin memory-loss checks ignore link tokens without gluing adjacent prose words together."""
     if not text or "[[" not in text:
         return text
     return _DOUBLE_BRACKET.sub(
@@ -360,8 +425,9 @@ def date_parts(when: date | None) -> str:
 
 
 def sentence_numbers(sentence: str) -> list[str]:
-    """Digit numbers in a sentence, outside "Month D" dates and valid ``[[slug]]`` links, bare (``_bare_number``)."""
-    return [_bare_number(n) for n in _NUMBER.findall(DATE_MENTION.sub(" ", strip_wiki_links(sentence)))]
+    """Digit numbers in a sentence, outside "Month D" dates, bare (``_bare_number``).
+    Numbers inside ``[[slug]]`` are checked the same way as prose so a slug cannot smuggle an unbacked number."""
+    return [_bare_number(n) for n in _NUMBER.findall(DATE_MENTION.sub(" ", sentence))]
 
 
 def unbacked_numbers(sentence: str, cited_texts: Sequence[str]) -> list[str]:
@@ -377,9 +443,8 @@ _YEAR_AFTER = re.compile(r",?\s+(\d{4})\b")
 
 
 def _date_claims(text: str) -> list[tuple[str, int | None, int, int]]:
-    """Every "Month D", "Month D, YYYY" and "YYYY-MM-DD" in a text (outside valid ``[[slug]]`` links):
-    (as written, year or None, month, day)."""
-    text = strip_wiki_links(text)
+    """Every "Month D", "Month D, YYYY" and "YYYY-MM-DD" in a text (including inside ``[[slug]]`` so a
+    slug cannot smuggle an unbacked date): (as written, year or None, month, day)."""
     out: list[tuple[str, int | None, int, int]] = []
     for m in DATE_MENTION.finditer(text):
         year = _YEAR_AFTER.match(text, m.end())
@@ -449,7 +514,8 @@ def misgendered_sentences(sentences: Sequence[str]) -> list[str]:
 
 
 def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = WORD_CAP,
-               min_sentences: int = MIN_SENTENCES) -> PageCheck:
+               min_sentences: int = MIN_SENTENCES, max_wiki_links: int = MAX_WIKI_LINKS,
+               denylist_hashes: set[str] | None = None) -> PageCheck:
     """Deterministic truth check on the model's page. Never repairs, only accepts or rejects."""
     text = _strip_wrapping(raw)
     errors: list[str] = []
@@ -535,6 +601,17 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
         return f" [{', '.join(dict.fromkeys(real))}]" if real else ""
 
     wiki_links = extract_wiki_links(text)
+    total_wiki_links = count_wiki_links(text)
+    if total_wiki_links > max_wiki_links:
+        errors.append(f"too_many_wiki_links: {total_wiki_links} > {max_wiki_links}")
+    if wiki_links:
+        hashes = _wiki_link_denylist() if denylist_hashes is None else denylist_hashes
+        if not hashes:
+            errors.append("wiki_link_denylist_unreadable: cannot screen [[slug]] links")
+        else:
+            hit_count = sum(1 for slug in wiki_links if _wiki_slug_hits_personal_terms(slug, hashes))
+            if hit_count:
+                errors.append(f"personal_term_wiki_link: {hit_count} slug(s)")
     clean = _clean(_HANDLE_GROUP.sub("", text))
     stored = _clean(_HANDLE_GROUP.sub(_stored, text))
     words = len(clean.split())
@@ -595,11 +672,12 @@ def length_rule() -> str:
 def wiki_link_rule() -> str:
     """The optional wiki-link rule shared by folded core pages (Swing 4 of the wiki design)."""
     return (
-        "You may optionally link to a related page or referent in double brackets using a lowercase "
-        "slug (letters, digits, hyphens, optional '/' folder), like [[lately]], [[origin]], [[juniper]], "
-        "or [[walkway-at-dusk]]. A link to a page that does not exist yet is allowed. Keep links sparse "
-        "and never put them inside quotation marks. A [[slug]] link is not a cite: every sentence still "
-        "ends with its [S..] cites."
+        f"You may optionally link to a related page or topic in double brackets (at most {MAX_WIKI_LINKS} "
+        "per page) using a lowercase word slug (letters, hyphens, optional '/' folder), like [[lately]], "
+        "[[origin]], [[juniper]], or [[walkway-at-dusk]]. Avoid dates or numbers inside [[slug]] unless the "
+        "cited record holds them, and never put private personal names or places inside a [[slug]]. A link "
+        "to a page that does not exist yet is allowed. Keep links sparse and never put them inside quotation "
+        "marks. A [[slug]] link is not a cite: every sentence still ends with its [S..] cites."
     )
 
 
@@ -628,7 +706,8 @@ def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
             shape = f" in {sentence_count} sentences" if sentence_count > 0 else ""
             notes.append(f"Your last page was {words} words{shape}, over the {m.group(2)}-word cap, and was thrown "
                          f"away. Write a shorter page: at most {budget} sentences, about {TARGET_WORDS} words. Cut "
-                         "the least important sentences; keep every sentence cited.")
+                         "the least important sentences; keep every sentence cited. Drop optional [[slug]] links "
+                         "first if present.")
             break
     numbers = list(dict.fromkeys(m.group(1) for m in (_UNBACKED_NUMBER.match(str(e)) for e in errors) if m))
     if numbers:
@@ -644,6 +723,17 @@ def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
         notes.append(
             "Your last page was thrown away because it put a [[slug]] wiki link inside quotation marks. Keep "
             "quoted words verbatim and place any [[slug]] link outside quotation marks."
+        )
+    if any(str(e).startswith("too_many_wiki_links:") for e in errors):
+        notes.append(
+            f"Your last page was thrown away because it had more than {MAX_WIKI_LINKS} [[slug]] wiki links. "
+            f"Keep at most {MAX_WIKI_LINKS} optional links, or leave them out."
+        )
+    if any(str(e).startswith("personal_term_wiki_link:") for e in errors):
+        notes.append(
+            "Your last page was thrown away because a [[slug]] wiki link contained a personal name or private "
+            "place. Keep personal names in prose where the page asks for them, and use non-personal topic slugs "
+            "inside [[slug]] links."
         )
     return "\n".join(notes) or None
 

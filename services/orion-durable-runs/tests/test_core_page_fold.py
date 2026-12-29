@@ -614,7 +614,8 @@ def test_an_over_cap_reject_makes_the_next_attempt_ask_for_a_shorter_page():
     assert second.decision == "folded"
     assert calls[1].endswith(f"Your last page was {words} words in {sentences} sentences, over the 350-word cap, "
                              "and was thrown away. Write a shorter page: at most 12 sentences, about 280 words. "
-                             "Cut the least important sentences; keep every sentence cited.")
+                             "Cut the least important sentences; keep every sentence cited. Drop optional [[slug]] "
+                             "links first if present.")
 
 
 def test_the_retry_note_is_for_today_only_real_attempts_and_the_last_reject():

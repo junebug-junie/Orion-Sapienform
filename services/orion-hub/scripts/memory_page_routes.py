@@ -33,6 +33,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from orion.dig import wiki as scratch_wiki
 from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans
 from orion.memory.pages.guard import PIN_MIN_WORDS, Veto, page_sentences, veto_check
 from orion.memory.pages.page_view import MAX_VERSIONS, PAGE_SLUGS, REVIEWABLE, page_view
@@ -165,6 +166,20 @@ async def list_pages(request: Request) -> dict[str, Any]:
     return {"ok": True, "pages": pages, "notes": notes}
 
 
+def _read_scratch_slugs(notes: list[str]) -> set[str] | None:
+    """Read-only list of live scratch wiki slugs for resolving core-page [[slug]] links.
+    Never writes .opens.jsonl; returns None plus a note if the wiki folder is unreadable."""
+    try:
+        listing = scratch_wiki.shelf_list()
+    except Exception as exc:  # noqa: BLE001 -- degraded shelf must not block core-page view
+        logger.warning("memory_pages_wiki_shelf_unreadable error=%s", type(exc).__name__)
+        notes.append("wiki_shelf_unavailable")
+        return None
+    if not listing.get("wiki_dir_present"):
+        return set()
+    return {str(p["slug"]) for p in listing.get("pages") or () if p.get("slug")}
+
+
 @router.get("/{slug}")
 async def get_page(slug: str, request: Request) -> dict[str, Any]:
     key = _slug(slug)
@@ -187,11 +202,12 @@ async def get_page(slug: str, request: Request) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("memory_pages_read_failed page=%s error=%s", cid, exc)
         raise HTTPException(status_code=503, detail="memory_pages_unavailable") from exc
+    scratch_slugs = _read_scratch_slugs(notes)
     view = page_view(key, rows, guard_rows=guards, reviews=reviews, anchor_rows=anchor_rows,
                      # A reviewable page anchors only on fold versions, even when it has none yet (every
                      # button then refuses, as the POST does); page:anchor lists all of its versions.
                      fold_versions=fold_versions if key in REVIEWABLE else (fold_versions or None),
-                     truncated=truncated, vetoes=vetoes)
+                     truncated=truncated, vetoes=vetoes, scratch_slugs=scratch_slugs)
     view["ok"] = True
     view["notes"] = notes
     return view

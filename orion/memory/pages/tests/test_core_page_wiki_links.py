@@ -4,7 +4,11 @@ Spec: docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md (Swing 4, C
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import date, datetime, timezone
+from pathlib import Path
+
+import pytest
 
 from orion.dig import wiki as scratch_wiki
 from orion.memory.episode.name_aliases import NameAlias
@@ -13,7 +17,9 @@ from orion.memory.pages import anchor, fold, juniper, lately, origin
 from orion.memory.pages.evals.origin_history import page_refs as history_page_refs, score_version, stored_to_handles
 from orion.memory.pages.fold import (
     CurrentPage,
+    MAX_WIKI_LINKS,
     PageSource,
+    WIKI_CORE_PAGE_SLUGS,
     WIKI_MAX_SLUG_LEN,
     WIKI_RESERVED_SEGMENTS,
     WIKI_RESERVED_SLUGS,
@@ -21,12 +27,14 @@ from orion.memory.pages.fold import (
     WIKI_SLUG_PATTERN,
     check_page,
     core_page_from_payload,
+    count_wiki_links,
     extract_wiki_links,
     handle_map,
     history_row,
     invalid_wiki_links,
     is_valid_wiki_slug,
     render_text,
+    resolve_wiki_links,
     retry_note,
     strip_wiki_links,
     unbacked_dates,
@@ -34,7 +42,7 @@ from orion.memory.pages.fold import (
 )
 from orion.memory.pages.guard import Veto, drop_removed, drop_vetoed, page_sentences, pin_check, veto_check
 from orion.memory.pages.guard_sql import error_counts, error_kinds
-from orion.memory.pages.page_view import page_view
+from orion.memory.pages.page_view import PAGE_SLUGS, page_view
 from orion.memory.pages.referents import apply_referent_check, prompt_current
 
 T = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
@@ -78,6 +86,7 @@ def test_fold_wiki_grammar_stays_pinned_to_scratch_wiki():
     assert WIKI_RESERVED_SLUGS == scratch_wiki.RESERVED_SLUGS
     assert WIKI_RESERVED_TOP_NAMES == scratch_wiki.RESERVED_TOP_NAMES
     assert WIKI_RESERVED_SEGMENTS == scratch_wiki.RESERVED_SEGMENTS
+    assert WIKI_CORE_PAGE_SLUGS == scratch_wiki.CORE_PAGE_SLUGS == set(PAGE_SLUGS)
 
 
 def test_check_21_fold_fixture_stores_lately_link_and_still_refuses_heading_and_list():
@@ -182,28 +191,39 @@ def test_invalid_reserved_overlong_and_unbalanced_wiki_links_are_rejected():
     assert invalid_wiki_links("See [[[lately]]] and [[unclosed") and len(invalid_wiki_links("See [[[lately]]] and [[unclosed")) == 2
 
 
-def test_dated_or_numbered_wiki_slug_does_not_trip_number_or_date_checks_while_prose_still_does():
-    # Slug carries 2026-12-28 and 2, while [S2] is dated 2026-12-27 and mentions no 28 or 2.
-    good = (
+def test_numbers_and_dates_inside_wiki_slugs_remain_checked_against_cited_records():
+    # Orion review 1/3 Q4: numbers/dates inside [[slug]] are NOT exempt from unbacked_number / unbacked_date.
+    unbacked_slug = (
         "Juniper uses she/her [S1]. "
         "She lives in Millbrook, noted in [[notes/2026-12-28-phase-2]] [S2]. "
         "Biscuit is her small brown dog [S3]."
     )
-    check = check_page(good, _handles())
-    assert check.ok, check.errors
-    assert check.wiki_links == ["notes/2026-12-28-phase-2"]
+    check_unbacked = check_page(unbacked_slug, _handles())
+    assert not check_unbacked.ok
+    assert any(e.startswith("unbacked_number: 28") for e in check_unbacked.errors)
+    assert any(e.startswith("unbacked_number: 2") for e in check_unbacked.errors)
 
-    # Prose number outside [[slug]] is still caught.
+    # A slug whose date IS backed by the cited record's day passes.
+    backed_slug = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook, noted in [[notes/2026-12-27-walkway]] [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    check_backed = check_page(backed_slug, _handles())
+    assert check_backed.ok, check_backed.errors
+    assert check_backed.wiki_links == ["notes/2026-12-27-walkway"]
+
+    # Prose number outside [[slug]] is still caught too.
     bad_num = (
         "Juniper uses she/her [S1]. "
-        "She walked 99 miles near [[notes/2026-12-28-phase-2]] [S2]. "
+        "She walked 99 miles near [[notes/walkway-at-dusk]] [S2]. "
         "Biscuit is her small brown dog [S3]."
     )
     check_bad = check_page(bad_num, _handles())
     assert not check_bad.ok
     assert any(e.startswith("unbacked_number: 99") for e in check_bad.errors)
 
-    # page:origin self-definition date check ignores ISO date inside valid [[slug]] but still catches prose date.
+    # page:origin self-definition date check catches an unbacked ISO date even inside [[slug]].
     origin_sources = origin.sources_from_rows(
         [{"record_id": "st-loss", "occurred_at": datetime(2026, 7, 24, tzinfo=timezone.utc),
           "text": "Today your memory storage died. We lost over a year of your journey."}],
@@ -218,19 +238,19 @@ def test_dated_or_numbered_wiki_slug_does_not_trip_number_or_date_checks_while_p
     s_loss = by_ref["stance:st-loss"]
     s_def = by_ref["self_concept_history:e1"]
     s_view = by_ref["episode_memory:m-view"]
-    ok_origin = (
+    bad_origin_slug = (
         f"In July my memory storage died and we lost over a year [{s_loss}]. "
-        f"I wrote my first self-definition, linked in [[notes/2026-12-28-recap]] [{s_def}]. "
+        f"I wrote my first self-definition, linked in [[notes/2025-07-04-recap]] [{s_def}]. "
         f"I reflected on how I became Orion [{s_view}]."
     )
-    res_ok = origin.check_origin_page(ok_origin, oh)
-    assert res_ok.ok, res_ok.errors
-    assert res_ok.wiki_links == ["notes/2026-12-28-recap"]
-
-    bad_origin = ok_origin.replace("[[notes/2026-12-28-recap]]", "on 2026-12-28")
-    res_bad = origin.check_origin_page(bad_origin, oh)
+    res_bad = origin.check_origin_page(bad_origin_slug, oh)
     assert not res_bad.ok
-    assert any(e.startswith("unbacked_date: 2026-12-28") for e in res_bad.errors)
+    assert any(e.startswith("unbacked_date: 2025-07-04") for e in res_bad.errors)
+
+    ok_origin_slug = bad_origin_slug.replace("[[notes/2025-07-04-recap]]", "[[notes/2026-09-02-recap]]")
+    res_ok = origin.check_origin_page(ok_origin_slug, oh)
+    assert res_ok.ok, res_ok.errors
+    assert res_ok.wiki_links == ["notes/2026-09-02-recap"]
 
 
 def test_wiki_link_injected_inside_quote_is_rejected_unless_record_holds_it():
@@ -508,3 +528,97 @@ def test_lately_page_and_tricky_adjacent_or_nested_brackets():
         )
         res = check_page(bad, _handles())
         assert not res.ok, f"expected rejection for {tricky!r}"
+
+
+def test_per_page_wiki_link_cap_and_cuttable_over_cap_retry_note():
+    """Orion review 1/3 Q1: cap total [[slug]] links at MAX_WIKI_LINKS and tell over_cap retries links are cuttable."""
+    five = (
+        "Juniper uses she/her [[juniper]] [[origin]] [S1]. "
+        "She lives in Millbrook [[lately]] [[walkway-at-dusk]] [S2]. "
+        "Biscuit is her small brown dog [[garden-lights]] [S3]."
+    )
+    assert count_wiki_links(five) == MAX_WIKI_LINKS == 5
+    ok = check_page(five, _handles())
+    assert ok.ok, ok.errors
+
+    six = five.replace("[[garden-lights]]", "[[garden-lights]] [[extra-link]]")
+    assert count_wiki_links(six) == 6
+    too_many = check_page(six, _handles())
+    assert not too_many.ok
+    assert any(e.startswith("too_many_wiki_links: 6 > 5") for e in too_many.errors)
+    note = retry_note(too_many.errors)
+    assert note is not None and "more than 5" in note and "extra-link" not in note
+
+    cap_note = retry_note(["over_cap: 360 words > 350"], 12)
+    assert cap_note is not None and "Drop optional [[slug]] links first" in cap_note
+
+
+def test_personal_terms_screen_on_core_page_wiki_links_and_fail_closed_denylist(monkeypatch):
+    """Orion review 1/3 Q5: [[slug]] links on core pages are screened against personal_terms hashes."""
+    secret_hash = hashlib.sha256(b"zzsecretname").hexdigest()
+    bad_page = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook, see [[notes/zzsecretname-home]] [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    rejected = check_page(bad_page, _handles(), denylist_hashes={secret_hash})
+    assert not rejected.ok
+    assert rejected.errors == ["personal_term_wiki_link: 1 slug(s)"]
+    assert "zzsecretname" not in " ".join(rejected.errors)
+    note = retry_note(rejected.errors)
+    assert note is not None and "personal name or private place" in note and "zzsecretname" not in note
+
+    # Non-matching slug passes with the same denylist.
+    clean_page = bad_page.replace("zzsecretname-home", "walkway-at-dusk")
+    assert check_page(clean_page, _handles(), denylist_hashes={secret_hash}).ok
+
+    # Unreadable denylist fails closed when the page has [[slug]] links, and does not break link-free pages.
+    monkeypatch.setattr(fold, "_wiki_link_denylist", lambda: None)
+    unreadable = check_page(clean_page, _handles())
+    assert not unreadable.ok
+    assert any(e.startswith("wiki_link_denylist_unreadable:") for e in unreadable.errors)
+    no_links = (
+        "Juniper uses she/her [S1]. "
+        "She lives in Millbrook [S2]. "
+        "Biscuit is her small brown dog [S3]."
+    )
+    assert check_page(no_links, _handles()).ok
+
+
+def test_core_page_slug_resolution_and_scratch_wiki_namespace_reservation(tmp_path: Path):
+    """Orion review 1/3 Q2 & Q3: core page slugs resolve unambiguously and scratch wiki cannot claim them."""
+    resolved = resolve_wiki_links(
+        ["lately", "origin", "notes/walkway", "unwritten-topic"],
+        scratch_slugs={"notes/walkway"},
+    )
+    assert resolved == [
+        {"slug": "lately", "target": "core"},
+        {"slug": "origin", "target": "core"},
+        {"slug": "notes/walkway", "target": "scratch"},
+        {"slug": "unwritten-topic", "target": "missing"},
+    ]
+    unchecked = resolve_wiki_links(["lately", "notes/walkway"], scratch_slugs=None)
+    assert unchecked == [
+        {"slug": "lately", "target": "core"},
+        {"slug": "notes/walkway", "target": "unchecked"},
+    ]
+
+    # Scratch wiki refuses top-level core page ids, allows nested folders, and marks [[origin]] as a core link.
+    env = {
+        "ORION_DIG_HOME": str(tmp_path),
+        "ORION_TURN_CORRELATION_ID": "turn-test-1",
+        "ORION_DIG_NOW_ROOT": str(Path(__file__).resolve().parents[4]),
+    }
+    for core_slug in ("juniper", "origin", "lately", "anchor"):
+        with pytest.raises(scratch_wiki.WikiError, match="core memory page id"):
+            scratch_wiki.write_page(core_slug, "Title", "Body text here.", environ=env)
+
+    # Nested path under a folder is still legal (no collision with page:origin).
+    scratch_wiki.write_page("notes/origin", "Notes on origin", "See [[origin]] and [[unwritten]].", environ=env)
+    opened_lines, _opened_data = scratch_wiki.open_page("notes/origin", environ=env)
+    opened = "\n".join(opened_lines)
+    assert "core links: origin" in opened
+    assert "missing: unwritten" in opened
+    assert "missing: origin" not in opened
+    shelf = scratch_wiki.shelf_page("notes/origin", environ=env)
+    assert shelf["missing"] == ["unwritten"]

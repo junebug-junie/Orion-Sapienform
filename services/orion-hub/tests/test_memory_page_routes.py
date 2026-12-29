@@ -290,3 +290,35 @@ def test_a_veto_with_no_veto_table_says_the_table_is_missing(monkeypatch):
     with pytest.raises(HTTPException) as e:
         run(mp.revoke_veto("juniper", "vt-x", _req(pool)))
     assert e.value.status_code == 503 and e.value.detail == "veto_table_missing"
+
+
+def test_get_page_resolves_wiki_links_against_read_only_scratch_shelf(monkeypatch):
+    linked = [
+        {"version": 1,
+         "content": "Juniper uses she/her, see [[lately]], [[walkway-at-dusk]], and [[unwritten]] [episode_memory:m1].",
+         "created_at": T0, "produced_by": "core_page_fold"},
+    ]
+    monkeypatch.setattr(sys.modules[__name__], "ROWS", linked)
+    monkeypatch.setattr(mp.scratch_wiki, "shelf_list", lambda: {
+        "wiki_dir_present": True, "pages": [{"slug": "walkway-at-dusk"}],
+    })
+    page = run(mp.get_page("juniper", _req(FakePool())))
+    assert page["versions"][0]["wiki_link_status"] == [
+        {"slug": "lately", "target": "core"},
+        {"slug": "walkway-at-dusk", "target": "scratch"},
+        {"slug": "unwritten", "target": "missing"},
+    ]
+    assert "wiki_shelf_unavailable" not in page["notes"]
+
+    # Unreadable scratch shelf degrades cleanly without blocking core-page view.
+    def boom():
+        raise OSError("mount unreadable")
+
+    monkeypatch.setattr(mp.scratch_wiki, "shelf_list", boom)
+    degraded = run(mp.get_page("juniper", _req(FakePool())))
+    assert "wiki_shelf_unavailable" in degraded["notes"]
+    assert degraded["versions"][0]["wiki_link_status"] == [
+        {"slug": "lately", "target": "core"},
+        {"slug": "walkway-at-dusk", "target": "unchecked"},
+        {"slug": "unwritten", "target": "unchecked"},
+    ]

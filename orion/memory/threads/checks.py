@@ -295,6 +295,7 @@ def _pronoun_problem(text: str, known_words: set[str], people: list[Person]) -> 
         if wrong and re.search(rf"\b{re.escape(p.name)}\s+{_DID}\s+(?:that\s+)?(?:{'|'.join(wrong)})\b", text, re.I):
             return "wrong_pronoun"
     words = set(_WORD.findall(text.casefold()))
+    words |= {re.sub(r"'s?$", "", w) for w in words}      # "Juniper's starter" names Juniper
     named = [p for p in people if any(set(n.casefold().split()) <= words for n in (p.name, *p.aliases) if n)]
     stated = {normalize_pronouns(p.pronouns) for p in named}
     for key, forms in _FORMS.items():

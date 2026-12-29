@@ -174,6 +174,12 @@ def test_names_and_pronouns_come_from_the_chat_and_the_people_page():
     assert tell(line(), gist="Orion lost his replies.").refused == "wrong_pronoun"
 
 
+def test_a_name_with_an_apostrophe_still_names_the_person():
+    """"Juniper's starter ... she" was refused, and the second invented day lost its story to it (2026-12-26)."""
+    assert tell(line(), gist="Juniper's plan was agreed, and she was glad.").refused is None
+    assert tell(line(), gist="Orion's replies were lost, and he was sad.").refused == "wrong_pronoun"
+
+
 def test_the_limits_of_a_telling():
     got = tell(*[line()] * 8, gist="One. Two. Three.")
     assert len(got.kept) == 6 and reasons(got) == ["gist_too_long", "too_many_sentences", "too_many_sentences"] and got.gist == "One. Two."

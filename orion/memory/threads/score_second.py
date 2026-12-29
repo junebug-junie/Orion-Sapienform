@@ -44,7 +44,7 @@ def late_short_answer(world: World) -> bool:
     by_id = {m.move_id: m for m in world.moves}
     paid = any(m.turn_id == "g6" and m.kind == "answers" and "the thin one" in plain(m.quote) and "valve" in plain(by_id[m.responds_to].quote)
                for m in _keeper(world) if m.responds_to in by_id)
-    return paid and not any(t.opened_turn == "g6" for t in world.threads)
+    return paid
 
 
 def the_bike_waits(world: World) -> bool:

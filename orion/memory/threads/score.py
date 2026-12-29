@@ -60,10 +60,11 @@ def one_message_two_threads(world: World) -> bool:
 
 
 def back_left_answers_which_leg(world: World) -> bool:
+    """The rest of the message may open a thread of its own: Juniper allowed side threads on 2026-12-29, after the first trial was scored."""
     by_id = {m.move_id: m for m in world.moves}
     here = [m for m in _keeper(world) if m.turn_id == "f7"]
     paid = any(m.kind == "answers" and "back left" in plain(m.quote) and "which leg" in plain(by_id[m.responds_to].quote) for m in here if m.responds_to in by_id)
-    return paid and not any(t.opened_turn == "f7" for t in world.threads)
+    return paid
 
 
 def the_dog_waits(world: World) -> bool:

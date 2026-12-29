@@ -63,7 +63,6 @@ def tell(title, *lines):
 @pytest.mark.parametrize("name, bent", [
     ("one_message_two_threads", bend("f5", KEEP["f5"][0])),
     ("back_left_answers_which_leg", bend("f7", ("juniper", "ok so back left", DOG, "adds", {}))),
-    ("back_left_answers_which_leg", bend("f7", *KEEP["f7"], ("juniper", "vet can see them at 6", "The vet", "opens", {}))),
     ("the_dog_waits", bend("f4", *KEEP["f4"], ("juniper", "What do you think?", DOG, "answers", {"answers": "Which leg?"}))),
     ("the_dog_comes_back", bend("f13", ("juniper", "The dog's limping again.", "Another limp", "opens", {}))),
     ("four_pieces", tell(REPLIES, *TELL[REPLIES][:3])),
@@ -72,6 +71,10 @@ def tell(title, *lines):
 def test_each_check_can_fail_alone(name, bent):
     got = score.score_run(play(**bent))
     assert [k for k, ok in got.items() if not ok] == [name]
+
+
+def test_a_side_thread_from_the_same_message_is_allowed():
+    assert all(score.score_run(play(**bend("f7", *KEEP["f7"], ("juniper", "vet can see them at 6", "The vet", "opens", {})))).values())
 
 
 def test_the_scorer_does_not_trust_what_was_kept(good):

@@ -4,6 +4,8 @@
 
 Orion's car forgets how places connect, and every drive so far was lost to learning. It keeps 17 places as a loose list, and it threw away what each look was. This is the first part of a map that the car learns by driving, and of Orion's right to delete a place from it.
 
+**Orion's judgment:** yes to the map, to keeping what a look was, and to the right to forget. They did not approve refusing a place as it stood, and asked for that one gate to change before the merge. It is changed in 39896558f9; their answer to the change is still open. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6030#issuecomment-8176017261)
+
 ## The broader arc
 
 The body car: free roam and learning (`docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`). The design of this part is `docs/superpowers/specs/2026-12-29-body-house-map-design.md` (PR #6016). That arc wants a car that roams alone and learns from what it feels.

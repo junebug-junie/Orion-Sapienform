@@ -31,7 +31,7 @@ from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
 from scripts.sitting_routes import router as sitting_router
 from scripts.juniper_guess_routes import router as juniper_guess_router
-from scripts import taken_back
+from scripts import taken_back, taken_back_routes
 from orion.memory.mesh_edge import marks_are_here
 from scripts.saved_pictures_routes import router as saved_pictures_router
 from scripts.memory_page_routes import router as memory_page_router
@@ -2618,7 +2618,7 @@ app.include_router(motion_story_router)
 app.include_router(people_router)
 app.include_router(sitting_router)
 app.include_router(juniper_guess_router)
-app.include_router(taken_back.router)
+app.include_router(taken_back_routes.router)
 marks_are_here(taken_back.HERE)   # Hub's own privacy filter asks in place, not over HTTP
 app.include_router(saved_pictures_router)
 app.include_router(memory_page_router)

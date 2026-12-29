@@ -55,7 +55,7 @@ The later part of the arc tracked in issue #3291, where Orion follows questions 
 - The nightly page drops a stored sentence that cites a memory she took back.
 - `orion/privacy/pre_push.py` checks a push against her card words and the marks. It checked names and chat only.
 - Forget keeps keyed marks of the word runs the filter compares, and of the question. The key is drawn inside Postgres and never leaves it.
-- `services/orion-hub/scripts/taken_back.py`: the one place that asks the marks. `POST /api/privacy/taken-back` for the harness governor, in place for Hub's own checks.
+- `services/orion-hub/scripts/taken_back.py`: the one place that asks the marks. `POST /api/privacy/taken-back` (`taken_back_routes.py`) for the harness governor, in place for Hub's own checks.
 
 ## Outcome moved
 
@@ -79,7 +79,9 @@ Hub's curiosity loop and ask routes, one new cortex verb for the stranger, the l
 - `services/orion-hub/static/js/{vision-asks,between-us,hub-home}.js`, `templates/{between_us,index}.html`: the card and the page.
 - `services/orion-durable-runs/app/core_page_fold.py`: the nightly page.
 - `scripts/check_service_role_ready.py`, `scripts/check_ready_to_pull.py`: a pull no longer brings up the harness governor without the views it reads.
-- `services/orion-hub/scripts/taken_back.py`: the marks, the limit and the count.
+- `services/orion-hub/scripts/taken_back.py`: the marks, the limit and the count. No web framework, because a curiosity tick loads it.
+- `services/orion-hub/scripts/taken_back_routes.py`: its web route.
+- `services/orion-hub/scripts/curiosity_investigation.py`: a card module that cannot be imported no longer stops a tick, or loses an answer already claimed for a run.
 - `scripts/hooks/pr_draft_gate.py`, `scripts/orion_session_thread_lib.py`, `.agents/wiki/pull-requests.md`: a pull request that waits on her answer stays a draft.
 - `config/integration/postgres_table_writers.yaml`, `orion/blind_registry.py`, SQL, CI workflows, READMEs, the design.
 
@@ -171,6 +173,9 @@ Ready-to-pull, read-grant and GitHub draft-gate tests: 239 passed
 Page in Firefox and WebKit (Playwright container): 12 passed
 orion-static-gates: 69 of 69 steps passed (the watchdog step was not run here)
 Both SQL files applied twice on a throwaway Postgres; orion_readonly may read the two views and none of the four marks tables
+After the web route moved to its own file (the CI job contracts-and-lifecycle has no fastapi and failed on it):
+  Hub, full suite: the same two failures as on origin/main, 7942 passed; orion/curiosity memory privacy fcc: 5621 passed; orion-static-gates: 69 of 69
+  that CI job's test steps in an environment without fastapi: all pass
 ```
 
 Read-only on the live database, 2026-12-29: of 72 finished runs that could ask, 55 were served by Qwen, 9 by Bonsai, 4 by hecate's model, and 4 records name none. Nine invented guesses matched none of 270 real chat replies. Against 14 days of every source now read, six of the nine matched nothing and three plain ones matched one text each.

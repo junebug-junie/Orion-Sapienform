@@ -1,9 +1,9 @@
 """Who may ask the marks of what Juniper took back, how often, and what they are told
 (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md). Only Hub's database login can read the marks.
 
-POST /api/privacy/taken-back   {"words": "<an outgoing text>"} -> {"held": true|false}
+No web framework is imported here: a curiosity tick loads this file too. The route is ``taken_back_routes``.
 
-* The harness governor's privacy filter posts each GitHub write and push here (orion/memory/mesh_edge.py ``ask_hub``). It is told held or
+* The harness governor's privacy filter posts each GitHub write and push to that route (orion/memory/mesh_edge.py ``ask_hub``). It is told held or
   not held: no words, no count, no place.
 * Hub's own filter (the consult, the posts of Orion's reviews) asks in place, through ``HERE``, and gets the same yes or no. Orion can read
   what became of a consult, so a place would be worth more to a guesser than a yes.
@@ -21,18 +21,12 @@ import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Sequence, Tuple
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
-
-from orion.docker_callers import is_docker_network_caller
 from orion.memory.mesh_edge import (
-    ASK_WORDS, TAKEN_BACK_PATH, MeshEdgeUnavailable, TakenBack, _reader, fold_words, mark_spots, normalize, resolve_dsn, run_digest,
-    why_not,
+    MeshEdgeUnavailable, TakenBack, _reader, mark_spots, resolve_dsn, run_digest, why_not,
 )
 from orion.reverie.questions import WORD
 
 logger = logging.getLogger("orion-hub.taken-back")
-router = APIRouter(tags=["privacy"])
 
 # A day (UTC). Asks and runs: all callers from outside Hub together. The busiest day so far had 24 GitHub writes and pushes (2026-12-25,
 # one ask each), and the longest text 21,000 runs. Held: Hub's own checks too, since Orion can see those outcomes as well. A held answer is
@@ -40,7 +34,6 @@ router = APIRouter(tags=["privacy"])
 ASKS_A_DAY = 200
 RUNS_A_DAY = 300_000
 HELD_A_DAY = 10
-MAX_CHARS = 2_000_000
 HUB, GOVERNOR = "hub", "docker"
 
 ANY_MARK_SQL = "SELECT EXISTS (SELECT 1 FROM juniper_taken_back_mark) AS marks, EXISTS (SELECT 1 FROM juniper_taken_back_key) AS has_key"
@@ -143,29 +136,6 @@ def look(folded: Sequence[str], caller: str, address: str = "") -> bool:
 HERE = TakenBack(held=lambda folded: look(folded, HUB))
 
 
-class AskBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    words: str = Field(max_length=MAX_CHARS)
-
-
-@router.post(TAKEN_BACK_PATH)
-def taken_back(request: Request, body: AskBody) -> Dict[str, bool]:     # not async: it hashes and waits for Postgres
-    """Held or not held. Only for a caller on one of athena's Docker networks, where the harness governor is. Hub has no logins, so
-    this keeps out the house network and Tailscale, not another container on athena."""
-    address = str(getattr(request.client, "host", "") or "")
-    if not address or not is_docker_network_caller(address):
-        raise HTTPException(status_code=403, detail={"why": "Hub answers this only to the services on its own machine"})
-    folded = fold_words(normalize(body.words))
-    if len(folded) > ASK_WORDS:
-        raise HTTPException(status_code=413, detail={"why": f"the text is longer than {ASK_WORDS} words"})
-    try:
-        return {"held": look(folded, GOVERNOR, address)}
-    except LimitReached as exc:
-        raise HTTPException(status_code=429, detail={"why": str(exc)}) from None
-    except MeshEdgeUnavailable as exc:
-        raise HTTPException(status_code=503, detail={"why": str(exc)}) from None
-
-
 async def asked_lately(pool: Any) -> List[Dict[str, Any]]:
     """The last 14 days with an ask, newest first: counts only."""
     return [{"day": r["day"].isoformat(), **{k: int(r[k]) for k in ("asks", "held", "refused", "hub_asks", "hub_held")}} for r in await pool.fetch(DAYS_SQL)]
@@ -210,4 +180,4 @@ async def same_question(conn: Any, question: str) -> bool:
         return False
 
 
-__all__ = ["HERE", "asked_lately", "enabled", "look", "question_asks", "question_marks", "router", "same_question"]
+__all__ = ["HERE", "asked_lately", "enabled", "look", "question_asks", "question_marks", "same_question"]

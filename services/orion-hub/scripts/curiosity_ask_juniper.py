@@ -149,8 +149,11 @@ def why_not_asked(question: str, earlier: List[Any], *, has_want: bool) -> Optio
 
 
 async def _taken_back_before(conn, question: str) -> bool:
-    from scripts.taken_back import same_question      # here: orion/curiosity's tests load this file by its path, without Hub's other scripts
-
+    try:     # here and not above: orion/curiosity's tests load this file by its path, without Hub's other scripts
+        from scripts.taken_back import same_question
+    except Exception as exc:  # noqa: BLE001 -- as when the check itself fails: the question goes out, and it is logged
+        logger.error("taken_back_question_not_checked err=%s", type(exc).__name__)
+        return False
     return await same_question(conn, question)
 
 
@@ -178,9 +181,9 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
                 INSERT_SQL, ask_id_for(run_id), question, json.dumps(refs), "withdrawn" if reason else "open",
                 EXPIRES_AFTER_DAYS, ASK_KIND, f"curiosity_run:{run_id}", json.dumps(detail))
             if stored is not None and reason is None and with_guess and ask.guess:
-                from scripts.juniper_guess import store_guess
-
                 try:
+                    from scripts.juniper_guess import store_guess
+
                     async with conn.transaction():   # a savepoint: a guess that cannot be stored must not cost the card
                         await store_guess(conn, ask_id_for(run_id), ask)
                 except Exception as exc:  # noqa: BLE001 -- the card goes out without it

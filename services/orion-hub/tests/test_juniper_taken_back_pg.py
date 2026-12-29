@@ -21,7 +21,7 @@ from test_juniper_guess_routes_pg import _every_word_in_the_database
 from orion.memory import mesh_edge
 from scripts import curiosity_ask_juniper as caj
 from scripts import juniper_guess as jg
-from scripts import taken_back
+from scripts import taken_back, taken_back_routes
 
 pytestmark = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 VIEW_SQL = (REPO_ROOT / "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql").read_text()
@@ -87,7 +87,7 @@ def _hub_over_http(monkeypatch, address="172.18.0.7"):
     from fastapi import FastAPI
 
     app = FastAPI()
-    app.include_router(taken_back.router)
+    app.include_router(taken_back_routes.router)
 
     async def from_there(scope, receive, send):
         await app({**scope, "client": (address, 1)} if scope["type"] == "http" else scope, receive, send)
@@ -359,6 +359,15 @@ def test_a_question_she_took_back_is_not_asked_again_and_the_run_is_not_told_why
         _marks_switch(monkeypatch, True)
         await pool.execute("DELETE FROM orion_ask WHERE ask_id <> 'c1'; DROP TABLE juniper_taken_back_question")
         assert await caj.open_card(pool, run_id="r4", ask=ask) == "asked"
+        # The same when a module behind the card cannot be imported, the guess included.
+        import scripts
+
+        for name in ("taken_back", "juniper_guess"):
+            monkeypatch.setitem(sys.modules, f"scripts.{name}", None)
+            monkeypatch.delattr(scripts, name)
+        await pool.execute("DELETE FROM orion_ask WHERE ask_id <> 'c1'")
+        guess = caj.AskForJuniper(question=again, why="", found="", known_by="", guess="You'll say the loud one.")
+        assert await caj.open_card(pool, run_id="r5", ask=guess, with_guess=True) == "asked"
     _run(body, monkeypatch)
 
 

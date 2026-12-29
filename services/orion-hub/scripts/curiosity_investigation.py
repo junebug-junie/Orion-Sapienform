@@ -1189,9 +1189,13 @@ def charter_file_path(*, module_file: str, repo_root: str = "", app_root: str = 
     return candidates[0]
 
 def _juniper_guess_enabled() -> bool:
-    from scripts import juniper_guess
+    try:
+        from scripts import juniper_guess
 
-    return juniper_guess.enabled()
+        return juniper_guess.enabled()
+    except Exception as exc:  # noqa: BLE001 -- the guesses are an extra: without them the run and her answers go on
+        logger.error("juniper_guess_not_loaded err=%s", type(exc).__name__)
+        return False
 
 
 class CuriosityInvestigation:
@@ -2328,11 +2332,11 @@ class CuriosityInvestigation:
     async def _with_juniper_guesses(self, pool: Any, taken: list, run_id: str) -> list:
         """The answers with Orion's guess and her tap beside each, and any she tapped or corrected since a run saw them.
         Never raises: without it the run still gets her answers."""
-        from scripts import juniper_guess as jg
-
-        if not jg.enabled():
+        if not _juniper_guess_enabled():
             return taken
         try:
+            from scripts import juniper_guess as jg
+
             for card in await jg.cards_waiting_for_a_stranger(pool):  # Hub went away before the second guess was made
                 self._schedule_stranger(card)
             await jg.check_again(pool, self._reader)    # a tap whose check failed, say while the graph was away
@@ -2404,11 +2408,12 @@ class CuriosityInvestigation:
         if not run_id or pool is None:
             return
         try:
-            from scripts import juniper_guess
             from scripts.curiosity_ask_juniper import confirm_answers
 
             await confirm_answers(pool, run_id=run_id)
-            if juniper_guess.enabled():
+            if _juniper_guess_enabled():
+                from scripts import juniper_guess
+
                 await juniper_guess.confirm_news(pool, run_id=run_id)
         except Exception as exc:  # noqa: BLE001 -- unconfirmed: offered again after a day
             logger.warning("curiosity_juniper_answers_confirm_failed run=%s err=%s", run_id, type(exc).__name__)
@@ -2419,11 +2424,12 @@ class CuriosityInvestigation:
         if not run_id or pool is None:
             return
         try:
-            from scripts import juniper_guess
             from scripts.curiosity_ask_juniper import release_answers
 
             await release_answers(pool, run_id=run_id)
-            if juniper_guess.enabled():
+            if _juniper_guess_enabled():
+                from scripts import juniper_guess
+
                 await juniper_guess.release_news(pool, run_id=run_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_juniper_answers_release_failed run=%s err=%s", run_id, type(exc).__name__)
@@ -2436,7 +2442,6 @@ class CuriosityInvestigation:
         try:
             from orion.curiosity.ask_juniper import ask_cypher, parse_ask
             from orion.curiosity.focus import REVERIE_CORRELATION_PREFIX, is_reverie_focus
-            from scripts import juniper_guess
             from scripts.curiosity_ask_juniper import ask_id_for, note_missing_outcome, open_card
 
             focus = (await read_focus_for_runs(pool, [run_id])).get(run_id)
@@ -2447,7 +2452,7 @@ class CuriosityInvestigation:
                 await note_missing_outcome(pool, run_id=run_id)
                 return
             question_id = str(focus.chat_correlation_id or "")[len(REVERIE_CORRELATION_PREFIX):]
-            ask, guessing = parse_ask(rows[0]), juniper_guess.enabled()
+            ask, guessing = parse_ask(rows[0]), _juniper_guess_enabled()
             if guessing and str(rows[0].get("ask_guess") or "").strip() and not ask.guess:
                 logger.info("juniper_guess_dropped run=%s reason=not_in_the_agreed_form", run_id)
             guessed = guessing and bool(ask.guess)

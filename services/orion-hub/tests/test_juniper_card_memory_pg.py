@@ -17,7 +17,6 @@ from orion.memory.lived_memory import EPISODE_SQL, KIND_EPISODE, records_from_ro
 from orion.memory.pages import juniper as juniper_page
 from orion.temporal_self.sources import memory_episode
 from scripts import curiosity_ask_juniper as caj
-from scripts.settings import settings
 
 pytestmark = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 MEMORY_SQL = ("manual_migration_episode_memory_v1.sql", "manual_migration_episode_memory_temporal_v1.sql",
@@ -95,6 +94,7 @@ def test_switched_off_nothing_is_written(monkeypatch):
     async def body(pool, client, published):
         await memory_tables(pool)
         await card(pool, "c1")
+        from scripts.settings import settings  # here, not at the top: other Hub tests drop scripts.* from sys.modules
         monkeypatch.setattr(settings, "HUB_ASK_ANSWER_MEMORY_ENABLED", False)
         assert (await client.post("/api/asks/c1/answer", json={"answer": ANSWER})).status_code == 200
         assert await pool.fetchval("SELECT count(*) FROM episode_memory") == 0

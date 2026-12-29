@@ -131,6 +131,17 @@ def test_answer_first_then_the_guesses_then_the_names(browser):
     assert [p[:2] for p in api.posts] == [("answer", {"answer": "The tin one.\nIt rattles."}), ("closer", {"pick": "right"})]
 
 
+def test_the_guesses_open_even_when_the_list_cannot_be_read_again(browser):
+    from playwright.sync_api import expect
+
+    page = browser(Api(), "/")
+    page.locator('[data-ask-id="q1"] textarea').fill("The tin one.")
+    page.route("**/api/asks?status=open", lambda route: route.fulfill(status=503, body="{}", content_type="application/json"))
+    page.locator('[data-ask-id="q1"]').get_by_role("button", name="Answer").click()
+    expect(page.locator('[data-guess-envelope="q1"]')).to_contain_text("Which guess came closer?")
+    expect(page.locator('[data-ask-id="q1"]')).to_have_count(0)
+
+
 def test_one_guess_alone_asks_for_no_tap(browser):
     from playwright.sync_api import expect
 
@@ -152,8 +163,12 @@ def test_the_page_tap_correct_and_forget_with_a_second_look_first(browser):
     expect(card).to_contain_text("Sunday, December 27, 2026")  # her clock, not UTC
     expect(page.locator('[data-between-us="q0"]')).to_contain_text("Forgotten. Orion knows something was asked and taken back, but not what.")
     assert "The stranger" not in card.inner_text() and "Orion's" not in card.inner_text()
+    card.get_by_role("button", name="Correct this").click()
+    card.get_by_label("Your correction").fill("half a tho")
     card.locator('[data-do="right"]').click()
     expect(card).to_contain_text("Orion was closer")
+    assert card.get_by_label("Your correction").input_value() == "half a tho"  # the redraw kept what she was writing
+    card.get_by_role("button", name="Cancel").click()
     expect(card).to_contain_text("A made-up line.")
     expect(page.locator("#betweenUsRoot")).to_contain_text("Orion was closer in 1 of 1.")
     _fits(page)

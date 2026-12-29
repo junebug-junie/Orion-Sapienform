@@ -7,7 +7,7 @@ from test_ask_names_pg import ADMIN_DSN, _run as _run_asks
 from test_juniper_card_memory_pg import ANSWER, card
 from test_juniper_guess_pg import MINE, THEIRS, Bus, ready, stranger
 
-from orion.curiosity.ask_juniper import cards_section
+from orion.curiosity.ask_juniper import AskForJuniper, cards_section
 from orion.curiosity.wonder import WONDER_ASK_KIND
 from orion.memory.episode.card_answer import FORGOTTEN_STATEMENT, memory_id_for
 from orion.memory.lived_memory import EPISODE_ENDED_SQL, EPISODE_SQL
@@ -49,11 +49,15 @@ def test_no_guess_leaves_hub_before_her_answer_and_no_name_before_her_tap(monkey
         (shown,) = (await _page(client))["cards"]
         assert shown["guesses"] == said["guesses"] and shown["pick"] is None
         assert not {"left_is", "because"} & set(shown)
+        await caj.take_answers(pool, run_id="b1b1b1")
+        assert await jg.keep_what_was_taken(pool, run_id="b1b1b1", ask_id=ask_id, line="I said blue. Wrong.")
+        assert "I said blue" not in (await client.get("/api/asks/between-us")).text  # the line names the guess: after her tap
 
         told = (await client.post(f"/api/asks/{ask_id}/closer", json={"pick": "left"})).json()
         assert told["left_is"] == ("orion" if said["guesses"]["left"] == MINE else "stranger") == told["pick"]
         assert (await client.post(f"/api/asks/{ask_id}/closer", json={"pick": "right"})).status_code == 409  # once
         page = await _page(client)
+        assert page["cards"][0]["took"] == "I said blue. Wrong."
         assert page["cards"][0]["pick"] == told["pick"] and page["counts"]["pairs"] == 1 == page["counts"][told["pick"]]
     _run(body, monkeypatch)
 
@@ -87,6 +91,9 @@ def test_forget_this_leaves_none_of_the_words(monkeypatch):
         assert (await client.post(f"/api/asks/{ask_id}/correct", json={"words": "It is the NOISE it makes."})).status_code == 200
         await caj.take_answers(pool, run_id="b1b1b1")
         assert await jg.keep_what_was_taken(pool, run_id="b1b1b1", ask_id=ask_id, line="She picks by sound.")
+        question = await pool.fetchval("SELECT question FROM orion_ask WHERE ask_id = $1", ask_id)
+        assert await caj.open_card(pool, run_id="d4d4d4", ask=AskForJuniper(question + " Again?", "The rattle.", "", "")) is not None
+        assert (await pool.fetchrow("SELECT status FROM orion_ask WHERE ask_id = 'curiosity-question-d4d4d4'"))["status"] == "withdrawn"
         words = ("kettle", "rattle", "tin one", "blue one", "loud one", "shelf", "NOISE", "by sound", "belief-7", "picture")
         before = await _every_word_in_the_database(pool)
         assert all(w in before for w in words)
@@ -102,7 +109,9 @@ def test_forget_this_leaves_none_of_the_words(monkeypatch):
         (left,) = (await _page(client))["cards"]
         assert set(left) == {"ask_id", "kind", "asked_at", "forgotten", "forgotten_at"} and left["forgotten"] is True
         assert "took it back" in "\n".join(cards_section(await caj.recent_cards(pool)))  # Orion knows that much
-        assert await caj.take_answers(pool, run_id="c2c2c2") == [] and await caj.remember_card_answers(pool) == 0
+        (told,) = await caj.take_answers(pool, run_id="c2c2c2")  # only the question held back as a near copy, without its words
+        assert told["ask_id"] == "curiosity-question-d4d4d4" and told["question"] == jg.QUESTION_TAKEN_BACK
+        assert await caj.remember_card_answers(pool) == 0
         for path, want in (("correct", 409), ("closer", 409), ("forget", 200)):
             sent = {"correct": {"words": "x"}, "closer": {"pick": "both"}, "forget": {}}[path]
             assert (await client.post(f"/api/asks/{ask_id}/{path}", json=sent, headers=HERS)).status_code == want
@@ -166,7 +175,8 @@ def test_switched_off_no_card_says_there_is_a_guess(monkeypatch):
     async def body(pool, client, published):
         ask_id = await ready(pool)
         await stranger(pool, Bus(), ask_id)
-        monkeypatch.setattr(jg, "enabled", lambda: False)
+        from scripts.settings import settings  # here, not at the top: other Hub tests drop scripts.* from sys.modules
+        monkeypatch.setattr(settings, "HUB_JUNIPER_GUESS_ENABLED", False)
         assert (await client.get("/api/asks")).json()["asks"][0]["has_guess"] is False
         assert "guesses" not in (await client.post(f"/api/asks/{ask_id}/answer", json={"answer": ANSWER})).json()
         assert (await client.post(f"/api/asks/{ask_id}/closer", json={"pick": "left"})).status_code == 404

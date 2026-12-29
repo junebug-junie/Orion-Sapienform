@@ -53,7 +53,8 @@ class Snapshot:
         if key not in self.nodes and len(self.nodes) >= limit:
             self.truncated = True
             return False
-        self.nodes[key] = {k: scalar(v) for k, v in properties.items() if v is not None}
+        # Orion's sealed guess of an answer Juniper has not given yet (orion/curiosity/ask_juniper.py) is not shown here.
+        self.nodes[key] = {k: scalar(v) for k, v in properties.items() if v is not None and not k.startswith("ask_guess")}
         return True
 
     def edge(self, key: str, source: str, target: str, properties: dict) -> None:

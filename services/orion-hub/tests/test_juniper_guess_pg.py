@@ -164,7 +164,8 @@ def test_a_skip_is_not_news(monkeypatch):
 def test_switched_off_it_is_as_before(monkeypatch):
     async def body(pool, client, published):
         ask_id = await ready(pool)
-        monkeypatch.setattr(jg, "enabled", lambda: False)
+        from scripts.settings import settings  # here, not at the top: other Hub tests drop scripts.* from sys.modules
+        monkeypatch.setattr(settings, "HUB_JUNIPER_GUESS_ENABLED", False)
         await client.post(f"/api/asks/{ask_id}/answer", json={"answer": ANSWER})
         loop = _loop(pool, {"ask_took": "x", "ask_took_id": ask_id})
         (shown,) = await loop._take_juniper_answers("b1b1b1")

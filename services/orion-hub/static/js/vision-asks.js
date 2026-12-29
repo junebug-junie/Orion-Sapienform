@@ -1206,6 +1206,9 @@
             own.removeChild(envelope);
           });
           envelopes.push(envelope);
+          // Before the refresh: if that one fails, her answered card is still gone and the guesses are still there.
+          Array.from(own.children || []).forEach(function (c) { if (c.getAttribute("data-ask-id") === askId) own.removeChild(c); });
+          own.appendChild(envelope);
         }
       } catch (_e) {
         note.textContent = "Can't reach the Hub; your answer was not saved.";

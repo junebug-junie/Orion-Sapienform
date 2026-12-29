@@ -41,6 +41,10 @@ on:
       - "services/orion-hub/tests/test_ask_names_pg.py"
       - "services/orion-hub/scripts/curiosity_ask_juniper.py"
       - "services/orion-hub/tests/test_curiosity_ask_juniper_pg.py"
+      - "services/orion-hub/scripts/juniper_guess*.py"
+      - "services/orion-hub/tests/test_juniper_*_pg.py"
+      - "orion/curiosity/ask_juniper.py"
+      - "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
       - "services/orion-thought/app/store.py"
       - "services/orion-thought/app/reverie_dice.py"
       - "services/orion-thought/tests/test_reverie_store_pg.py"
@@ -98,6 +102,10 @@ on:
       - "services/orion-hub/tests/test_ask_names_pg.py"
       - "services/orion-hub/scripts/curiosity_ask_juniper.py"
       - "services/orion-hub/tests/test_curiosity_ask_juniper_pg.py"
+      - "services/orion-hub/scripts/juniper_guess*.py"
+      - "services/orion-hub/tests/test_juniper_*_pg.py"
+      - "orion/curiosity/ask_juniper.py"
+      - "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
       - "services/orion-thought/app/store.py"
       - "services/orion-thought/app/reverie_dice.py"
       - "services/orion-thought/tests/test_reverie_store_pg.py"
@@ -206,6 +214,7 @@ jobs:
             orion/memory/episode/tests \
             orion/memory/referents/tests \
             orion/memory/events/tests \
+            orion/memory/tests/test_mesh_edge_card_words.py \
             orion/curiosity/tests/test_focus_lifecycle.py \
             services/orion-memory-consolidation/tests \
             services/orion-memory-consolidation/evals \
@@ -224,6 +233,9 @@ jobs:
             services/orion-hub/tests/test_ask_resolve_pg.py \
             services/orion-hub/tests/test_ask_names_pg.py \
             services/orion-hub/tests/test_curiosity_ask_juniper_pg.py \
+            services/orion-hub/tests/test_juniper_card_memory_pg.py \
+            services/orion-hub/tests/test_juniper_guess_pg.py \
+            services/orion-hub/tests/test_juniper_guess_routes_pg.py \
             services/orion-hub/tests/test_motion_story_routes.py \
             services/orion-hub/tests/test_walkway_stories_js.py \
             services/orion-hub/tests/test_people_routes.py \

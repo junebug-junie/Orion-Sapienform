@@ -35,6 +35,7 @@ PICKS = ("left", "right", "both", "neither", "skip")
 TOO_LATE = "the card was closed before it was made"
 TAKEN_BACK = "taken_back"
 QUESTION_TAKEN_BACK = "(taken back)"
+COPY_TAKEN_BACK = "it was very close to a question she has since taken back"
 MAX_CORRECTION_CHARS = 2000
 CLAIM_STALE_HOURS = 24
 PAGE_LIMIT = 100
@@ -93,6 +94,11 @@ FORGET_ASK_SQL = (
     "UPDATE orion_ask SET status = 'taken_back', question = $2, answer = NULL, answer_detail = '{}'::jsonb, "
     "evidence_refs = '[]'::jsonb, image_ref = NULL, image_refs = '[]'::jsonb, applied_at = coalesce(applied_at, now()) "
     "WHERE ask_id = $1"
+)
+# A question held back as "the same as one before" quotes the forgotten one, and is close to it word for word: it goes too.
+FORGET_COPIES_SQL = (
+    "UPDATE orion_ask SET question = $2, evidence_refs = '[]'::jsonb, answer_detail = jsonb_build_object('not_asked', $3::text) "
+    "WHERE status = 'withdrawn' AND source_kind = ANY($4::text[]) AND strpos(answer_detail ->> 'not_asked', '(' || $1 || ')') > 0"
 )
 FORGET_GUESS_SQL = (
     "INSERT INTO juniper_guess (ask_id, forgotten_at) VALUES ($1, now()) ON CONFLICT (ask_id) DO UPDATE SET guess = NULL, "
@@ -263,8 +269,9 @@ def _page_row(row: Any) -> Dict[str, Any]:
         return {**out, "guesses": {"orion": row["guess"], "alone": True}}
     out["guesses"] = _left_right(row)      # no names, and nothing that gives them away, until she has tapped
     if row["pick"]:
-        out |= {"pick": row["pick"], "left_is": row["left_is"], "because": row["because"]}
-    return out
+        return out | {"pick": row["pick"], "left_is": row["left_is"], "because": row["because"]}
+    # Orion's line can say which guess was theirs ("I said blue"): it waits for her tap too.
+    return out | {"took": None, "took_at": None}
 
 
 async def between_us(pool: Any, limit: int = PAGE_LIMIT) -> Dict[str, Any]:
@@ -299,6 +306,7 @@ async def forget(pool: Any, ask_id: str) -> str:
             if status != "answered":
                 return "not_answered"
             await conn.execute(FORGET_ASK_SQL, ask_id, QUESTION_TAKEN_BACK)
+            await conn.execute(FORGET_COPIES_SQL, ask_id, QUESTION_TAKEN_BACK, COPY_TAKEN_BACK, list(CARD_KINDS))
             await conn.execute(FORGET_GUESS_SQL, ask_id)
             had_memory = await forget_answer(conn, ask_id)
     logger.info("juniper_card_taken_back ask_id=%s had_memory=%s", ask_id, had_memory)

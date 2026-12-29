@@ -111,9 +111,12 @@
     }
   }
 
-  function renderCard(doc, card, fetchFn, onChanged) {
+  // drafts: corrections she is still writing, by card. A change on any card redraws them all, and must not lose one.
+  function renderCard(doc, card, fetchFn, onChanged, drafts) {
+    const id = String(card.ask_id || "");
+    drafts = drafts || {};
     const node = el(doc, "article", "card");
-    node.setAttribute("data-between-us", String(card.ask_id || ""));
+    node.setAttribute("data-between-us", id);
     node.appendChild(el(doc, "p", "quiet", dayText(card.asked_at)));
     if (card.forgotten) {
       node.appendChild(el(doc, "p", "", "Forgotten. Orion knows something was asked and taken back, but not what."));
@@ -129,9 +132,12 @@
       if (busy) return;
       busy = true;
       error.textContent = "";
-      const got = await post(fetchFn, String(card.ask_id), what, body);
+      const got = await post(fetchFn, id, what, body);
       busy = false;
-      if (got.ok) return onChanged();
+      if (got.ok) {
+        if (what !== "closer") delete drafts[id];
+        return onChanged();
+      }
       error.textContent = got.line;
     }
     if (card.guesses) renderGuesses(doc, card, node, act);
@@ -150,12 +156,15 @@
     row.appendChild(drop);
 
     const fixBox = el(doc, "div", "");
-    fixBox.hidden = true;
+    const draft = drafts[id];
+    fixBox.hidden = draft === undefined;
+    row.hidden = draft !== undefined;
     const label = el(doc, "label", "", "What should Orion know instead? They see your exact words in a later run.");
     const words = el(doc, "textarea", "");
     words.setAttribute("maxlength", String(MAX_CORRECTION));
     words.setAttribute("aria-label", "Your correction");
-    words.value = String(card.correction || "");
+    words.value = draft === undefined ? String(card.correction || "") : draft;
+    words.addEventListener("input", function () { drafts[id] = words.value; });
     const save = button(doc, "Save correction", "save-correction");
     const never = button(doc, "Cancel", "cancel-correction");
     const fixRow = el(doc, "div", "row");
@@ -167,7 +176,8 @@
     dropBox.hidden = true;
     dropBox.appendChild(el(doc, "p", "", "Erase your answer, the guesses, what Orion took from it and the memory? This can't be undone."));
     dropBox.appendChild(el(doc, "p", "quiet", "It does not reach what Orion already wrote elsewhere. Their page about you is " +
-      "written again the next night; older versions of it, and the notes of their own runs, stay as they are."));
+      "written again the next night; older versions of it, and the notes of their own runs, stay as they are. " +
+      "The filter that keeps your words off GitHub can't recognize them any more either."));
     const yes = button(doc, "Yes, forget it", "forget-yes", "danger");
     const no = button(doc, "Keep it", "forget-no");
     const dropRow = el(doc, "div", "row");
@@ -184,7 +194,7 @@
     }
     fix.addEventListener("click", function () { show(fixBox); });
     drop.addEventListener("click", function () { show(dropBox); });
-    never.addEventListener("click", function () { show(null); fix.focus && fix.focus(); });
+    never.addEventListener("click", function () { delete drafts[id]; words.value = String(card.correction || ""); show(null); fix.focus && fix.focus(); });
     no.addEventListener("click", function () { show(null); drop.focus && drop.focus(); });
     save.addEventListener("click", function () { return act("correct", { words: words.value }); });
     yes.addEventListener("click", function () { return act("forget", {}); });
@@ -195,6 +205,7 @@
   function mount(doc, fetchFn) {
     const root = doc.getElementById("betweenUsRoot");
     if (!root) return null;
+    const drafts = {};
     async function refresh() {
       let data = null;
       let line = "Can't reach the Hub to load these.";
@@ -215,7 +226,7 @@
         return;
       }
       countLines(data.counts, data.look_at).forEach(function (text, i) { root.appendChild(el(doc, "p", i ? "quiet" : "", text)); });
-      cards.forEach(function (card) { root.appendChild(renderCard(doc, card, fetchFn, refresh)); });
+      cards.forEach(function (card) { root.appendChild(renderCard(doc, card, fetchFn, refresh, drafts)); });
     }
     return { refresh: refresh, ready: refresh() };
   }

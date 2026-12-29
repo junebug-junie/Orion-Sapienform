@@ -140,12 +140,16 @@ The trial judges the questions reveries write. A guess is made later, inside the
 
 - The note Orion wrote in their own graph (the question, the guess and the line they took), and the journal of that run.
 - Kept copies of prompts and of a wonder sitting's own text.
+- The privacy filter can no longer recognise the forgotten words, because nothing holds them to compare with. If Orion quoted them later from one of the copies above, the filter would not stop a public post. Keeping one-way marks of the words would close this. It is not built, and it needs a decision: erase fully, or keep marks.
 - Recall's search index, until its next sync. Recall checks the row before it serves it, so the memory stops being served at once.
 
 **Smaller changes from the text above**
 
-- The question is erased too, not only the answer. The 30-day "same question again" check therefore cannot see a question she took back.
+- The question is erased too, not only the answer. A later question that was held back as "the same as one before" quotes it, so that row's text goes as well. The 30-day "same question again" check therefore cannot see a question she took back.
 - `juniper_guess` has more columns: `stranger_at`, `took_at`, `took_voice` (always `orion_thought`, by a database check), `corrected_at`, `forgotten_at`, and three `news_*` times that show a later tap or correction to one run.
+- The line waits for her tap on the page, because it can say which guess was Orion's. A tap made late is then still blind.
+- Hub's graph workbench leaves the guess fields out of its export, for the same reason.
+- No picture is shown on these cards yet. A question card carries no picture Hub serves.
 - Orion's line lives in `juniper_guess` and on their note, not as a second memory row.
 - A second view, `orion_scope.juniper_card_words`, gives the privacy filter her answers and corrections. **It must exist before the merge.** Without it the filter cannot load, and it then holds every GitHub write, as it does today when any of its reads fail.
 - The stranger gets one try. If it is late, the card was closed before it was made, so its guess is dropped and the reason is kept. She then sees Orion's guess alone, with nothing to tap.

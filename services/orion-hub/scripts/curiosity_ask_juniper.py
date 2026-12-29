@@ -23,7 +23,6 @@ from typing import Any, Dict, List, Optional, Sequence
 from orion.curiosity.ask_juniper import ASK_KIND, NO_QUESTION, OUTCOME_MISSING, AskForJuniper
 from orion.curiosity.wonder import WONDER_ASK_KIND
 from orion.reverie.questions import WORD
-from scripts.juniper_guess import store_guess
 
 SHARED_QUESTION_KINDS = (ASK_KIND, WONDER_ASK_KIND)
 
@@ -168,6 +167,8 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
                 INSERT_SQL, ask_id_for(run_id), ask.question, json.dumps(refs), "withdrawn" if reason else "open",
                 EXPIRES_AFTER_DAYS, ASK_KIND, f"curiosity_run:{run_id}", json.dumps(detail))
             if stored is not None and reason is None and with_guess and ask.guess:
+                from scripts.juniper_guess import store_guess
+
                 await store_guess(conn, ask_id_for(run_id), ask)
     if stored is None:
         return None

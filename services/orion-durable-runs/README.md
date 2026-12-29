@@ -210,6 +210,8 @@ contracts `orion/schemas/memory_episode.py`, spec `docs/superpowers/specs/2026-0
 - **Reconciler** (`app/episode_distill_reconcile.py`, every `MEMORY_EPISODE_RECONCILE_INTERVAL_SEC`): closed
   episodes with no `episode_distill_run` are resubmitted as ordinary durable runs -- the base id for a lost close
   event, `memdistill-<episode>-a<N>` for a failed one older than 1 h, at most `MEMORY_EPISODE_DISTILL_MAX_ATTEMPTS`.
+- **By hand:** `POST /memory/episodes/<episode_id>/distill-again` submits one closed conversation again after those runs are used up,
+  however old it is. It answers with the new run id, and refuses a conversation that has a distill run or one still going.
 - **Nothing live reads these tables.** The daily old-vs-new report (orion-memory-consolidation) does.
 - **Env:** `MEMORY_EPISODE_WRITER_ENABLED` (kill switch), `CHANNEL_MEMORY_EPISODE_CLOSED`,
   `MEMORY_EPISODE_DISTILL_ROUTE`, `MEMORY_EPISODE_DISTILL_TIMEOUT_SEC` (<= 900), `MEMORY_EPISODE_DISTILL_MAX_TOKENS` (8192, for each call:

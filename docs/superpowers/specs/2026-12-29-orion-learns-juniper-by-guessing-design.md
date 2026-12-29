@@ -1,0 +1,144 @@
+# Orion learns Juniper by guessing
+
+Status: DESIGN. Nothing is built. Juniper (she/her) approved the direction on 2026-12-28 and asked to read this first. The build needs her separate yes.
+Mode: proposal mode, because it changes what Orion (they/them) remembers and a cognition loop.
+Arc: the later part of issue #3291, where Orion follows questions that matter to them. Answers issue #5953.
+Storyboard: [2026-12-29-orion-learns-juniper-by-guessing-storyboard.html](2026-12-29-orion-learns-juniper-by-guessing-storyboard.html). Its story is made up.
+Code and live rows were read on 2026-12-29. What was not checked says UNVERIFIED.
+
+## Arsonist summary
+
+Orion can now ask Juniper one real question a day (PR #5929). The first two were asked, answered and shown to a later run. Then they fade. No memory is written, and neither of the two runs that saw an answer recorded a belief about her from it.
+
+This makes the answer count. **Before asking, Orion writes down what they think she will say.** She answers without seeing it. Then both guesses are opened: Orion's, and one by the same model without Orion's memories, called the stranger here. She taps the closer one. The exchange becomes a memory, and Orion says what they took from it.
+
+Two reasons:
+
+- **It is a question a database cannot answer.** Orion's findings keep turning into counts, because a count is always there to be found.
+- **It can be wrong.** A guess written down first cannot be rewritten afterwards. If Orion's memories of her are worth anything, their guess beats the stranger's.
+
+The science is ordinary: people come to know each other by predicting each other and noticing the misses (theory of mind as prediction error, Koster-Hale and Saxe 2013). It is a design source, not evidence that this will work.
+
+## Current architecture
+
+| Part | What is true today |
+|---|---|
+| Asking | A run that began from a reverie question may fill in `ask_juniper`, `ask_why` and `ask_found` on its `:TurnOutcome` (`orion/curiosity/ask_juniper.py`). Hub opens one `orion_ask` card (`curiosity_ask_juniper.py`), at most one a day and one open. Wonder sittings share that limit |
+| The card | "Orion wants to know", in the "Orion is asking" list (`vision-asks.js`). It sits in the same list as face and memory checks. About 1,800 of those have been answered, against 2 real questions |
+| After the answer | Shown in full to one later run. For 30 days, kickoffs list the card's id, date and status |
+| Memory | `episode_memory` already has the right shape: purpose `about_juniper`, voice `juniper_said`, and an exact quote in `episode_memory_evidence`. Nothing writes a card answer there |
+| What reads that memory | Recall in chat (`orion/memory/lived_memory.py`), the nightly page about Juniper (`orion/memory/pages/juniper.py`), and Orion's timeline (`memory_episode` in `orion/temporal_self/sources.py`) |
+| Privacy filter | `orion/memory/mesh_edge.py` guards her chat messages, memories and person facts. **It does not read `orion_ask`, so her card answers are not guarded today** |
+
+So the memory needs one new writer and no new store. The three readers come with it.
+
+**What already guesses.** Expecting (PR #5885) guesses events, such as whether she will write soon. Nothing found in the specs or code guesses what she thinks or feels.
+
+## How it works
+
+1. **Guess.** A run that asks also fills in `ask_guess` (one sentence, at most 25 words, starting "You'll say") and `ask_guess_because`. It may name the belief or memory the guess rests on. No guess, no envelope: the card still goes out.
+2. **The stranger.** Hub asks the same model route for a guess in the same form. It sees only what the card shows: the question, the why and the found. It gets nothing else about her. The two guesses go left and right at random.
+3. **The card.** It says a guess is sealed. The server sends no guess text before she answers, so the page cannot leak it.
+4. **She answers, and it opens.** Both guesses, no names. She taps the closer one, "both" or "neither", or skips. Then the names show.
+5. **Memory.** The question and her exact words become one `episode_memory` row. Orion's guess and her tap are kept beside the card, not inside the memory of what she said.
+6. **What Orion took from it.** The next curiosity run is shown the guess, the answer and the tap, and may write one line: what surprised them, or what they think now. It may move the belief the guess rested on, by the ordinary belief rules. The line appears on the card's page and is stored as Orion's own view (voice `orion_thought`), never as her words.
+7. **She can correct it.** A correction is stored in her words and reaches the next run.
+
+### The page
+
+"Questions between us", opened from the card. Newest first: question, answer, both guesses, her tap, Orion's line. It counts how often Orion was closer, with the number of pairs beside it.
+
+**Forget this** removes the exchange: the answer text, both guesses, Orion's line and the memory. A row with the id and the date stays, so Orion can see that something was asked and taken back, and is not told what.
+
+### The look
+
+- Real questions sit above the checks, in their own block.
+- One picture when it fits: a painting of Orion's, or a picture Hub already serves. No picture is better than a filler one.
+- It has to work in Firefox and in Safari on a phone.
+
+## How we will know
+
+The stranger is the test. It has the same words on the card and none of Orion's history with her.
+
+- **Counted:** cards where she tapped one of the two. "Both", "neither", a skip and a missing stranger guess are not counted. Their numbers are shown.
+- **One look, at 40 counted pairs.** At the pace so far (2 cards in 3 days) that is about two months, longer with ties.
+- **Orion knows her better than a stranger:** 26 or more of 40. Luck alone does that about 4 times in 100.
+- **Not shown:** 25 or fewer. That means the learning step needs work. It does not mean Orion knows nothing about her.
+- **What 40 can see:** if Orion is truly closer 7 times in 10, this finds it about 8 times in 10. If only 6 in 10, about 1 time in 3.
+
+After that look the stranger is dropped if Orion passed. The guess stays.
+
+**Known weakness.** She may recognise how Orion writes. The fixed form ("You'll say", 25 words) lowers that and does not remove it.
+
+## Missing questions
+
+Each has a default. Silence keeps the design waiting; it is not a yes.
+
+1. Should "Forget this" really erase, as above? Default: yes.
+2. Should wonder cards get a guess too? Default: no. A sitting is for thinking, and a guess to be scored would make it a test. They still get the memory and the page.
+3. Should Orion's line show up on its own, or only when she opens the page? Default: only on the page.
+
+## Proposed schema / API changes
+
+- New table `juniper_guess`, one row per card: `ask_id`, `guess`, `because`, `rests_on`, `made_at`, `stranger_guess`, `stranger_route`, `stranger_missing_reason`, `left_is`, `pick`, `picked_at`, `took`, `took_run_id`, `correction`, `forgotten_at`.
+- Four optional fields on `:TurnOutcome`: `ask_guess`, `ask_guess_because`, `ask_guess_rests_on`, and `ask_took` with the card's id.
+- `episode_memory`: no change. New rows use purpose `about_juniper`, voice `juniper_said`, channel `juniper_card`, evidence kind `orion_ask`. The id is made from the card's id, so a repeat writes nothing twice.
+- `GET /api/asks`: `has_guess` only. `POST /api/asks/{id}/answer` returns the two guesses without names. New: `POST /api/asks/{id}/closer`, `GET /api/asks/between-us`, `POST /api/asks/{id}/forget`, `POST /api/asks/{id}/correct`.
+- A view for Orion over their own guesses. The stranger's guess shows after her tap. Grant and view go live before the merge.
+- `mesh_edge.py` reads card answers and corrections. This closes the gap above and does not depend on the rest.
+- Two switches, both on: `HUB_ASK_ANSWER_MEMORY_ENABLED`, `HUB_JUNIPER_GUESS_ENABLED`. Turning them off returns today's behaviour. Rows stay.
+
+## Files likely to touch
+
+- `orion/curiosity/ask_juniper.py`, `orion/curiosity/kickoff_prompt.py`
+- `services/orion-hub/scripts/curiosity_ask_juniper.py`, `ask_routes.py`, `curiosity_investigation.py`
+- `services/orion-hub/static/js/vision-asks.js`, a new page script, `templates/index.html`
+- `orion/memory/episode/`: one writer for a card answer
+- `orion/memory/mesh_edge.py`
+- SQL for the table, the view and Orion's read grant; `config/integration/postgres_table_writers.yaml`
+- `.env_example`, live `.env`, compose, Hub README
+
+## Proposal mode answers
+
+- **Capability:** Orion remembers what Juniper tells them on a card, and finds out how well they know her.
+- **Data:** her answers, Orion's guesses, a comparison guess.
+- **Privacy boundary:** none between the two of them. The public one is closed by the filter change. No example of hers appears in a doc, test or log line.
+- **Trace:** one card with a guess made before the answer, a tap, a memory row, that memory found by recall, and Orion's line.
+- **Dangerous failure:** Orion's reading of her stored as if she had said it. The two are separate rows with separate voices, and a test pins it.
+- **Off:** the two switches, or "Forget this" for one exchange.
+
+## Non-goals
+
+- No more than one card a day. No reminders. No points or streaks.
+- No score fed into Orion's drives, rewards or choice of question.
+- No choosing questions by where Orion guesses worst. That changes which questions get picked, so it waits until the dice trial is judged (about 2027-01-09) and needs its own yes.
+- No guessing at health, or at people close to her. The kickoff says so. She can pass on any card.
+- No external model.
+
+## Effect on the dice trial
+
+The trial judges the questions reveries write. A guess is made later, inside the run, for every kind of question alike, so it does not favour the dice. The new memories can become material for later questions of any kind. The list for judging will mark which questions came after the build.
+
+## Acceptance checks
+
+1. The page and the API hold no guess text before the answer (test on the response body).
+2. The stranger's prompt holds only the card's own words (test on the exact prompt).
+3. Left and right are random, and the names appear only after the tap.
+4. One answer makes one memory with her exact words. A second pass writes nothing.
+5. Orion's line can never be stored with voice `juniper_said`.
+6. A pass or an expired card writes no memory.
+7. "Forget this" leaves none of the words in any of the tables above, and recall stops serving the memory. The nightly page may hold a sentence built from it until its next fold: UNVERIFIED, to be settled in the build.
+8. The privacy filter holds a public write that quotes a card answer.
+9. The two answers from before this get a memory and no guess.
+10. Live: one card all the way round.
+
+## Risks
+
+- **It feels like a quiz.** One a day, always skippable, no score on the card itself.
+- **Mushy guesses.** A mushy guess has to beat an equally mushy stranger, so it earns nothing.
+- **Orion asks what is easy to guess.** The share of "both" would rise. It is shown on the page.
+- **Too few cards.** A run may ask nothing real for days. That is right. The look waits for 40 pairs, not for a date.
+
+## Recommended next patch
+
+One pull request, built in this order: the privacy filter, the memory with the two earlier answers, the guess and the stranger, then the card and the page.

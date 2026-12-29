@@ -1872,11 +1872,13 @@ def who_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     if not row.get("told_id") or answer not in ("named", "stranger", "mixed") or seen is None or at is None:
         return None
     names, other, back = [n for n in row.get("names") or [] if n], row.get("other_people") is True, as_utc(row.get("withdrawn_at"))
-    who = names + ["somebody else"] * other if names else ["somebody she does not know" if answer == "stranger" else "somebody whose name is not given"]
+    who = names + ["somebody else"] * other
     # One name and nobody else, and still not "named": she could not tell on another picture.
     where = "in some of the pictures " if answer == "mixed" and len(who) == 1 and names else ""
     when = f"at {_name_moment(seen, tz_name)} {PLACES.get(row.get('stream_id'), 'at another camera')}"
     label = (f"Juniper took back who somebody was: {when}" if back
+             else f"Juniper said she does not know somebody the cameras could not name: {when}" if answer == "stranger"
+             else f"Juniper answered who somebody was, and there is no name to give here: {when}" if not names
              else f"Juniper said who somebody was: {when} {where}it was {', '.join(who[:-1])}{' and ' if who[1:] else ''}{who[-1]}")
     return _event(
         kind="who_told", table="vision_who_told", ref=row["told_id"], at=at, tz_name=tz_name, subject_ref=None,

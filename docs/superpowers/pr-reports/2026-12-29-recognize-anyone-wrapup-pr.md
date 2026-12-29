@@ -29,7 +29,7 @@ Orion should recognize anybody Juniper has labelled, and learn from her correcti
 
 - It does not make a camera pass sooner by lowering the bar. That is still 60 checks, 8 people, 20 at that camera and at most 1 wrong.
 - It does not change names the walkway gave before. Old visits keep them until she corrects them.
-- A quiet camera does not start again by itself, also not after a new body model. That is on purpose: a new model has not shown it is better. Whoever changes the body matcher must measure it and change `BODY_CHECKS_SQL` to count from that day. There is no button for it.
+- A quiet camera does not start again by itself, also not after a new body model. That is on purpose: a new model has not shown it is better. Each check carries the name of the body rule it judged (`BODY_RULE`). Whoever changes the body model or its lines measures the new rule and gives it a new name, and the count starts again. A test holds the name and the lines together; a new body model has no such test.
 - It does not change what Orion already remembers. It adds one new kind of moment (above). Orion reads the corrections and decides.
 - It deploys nothing. UNVERIFIED on the running system.
 
@@ -136,7 +136,7 @@ The new kind sits in a shared schema, so the planner rebuilds 21 services for th
 After the deploy:
 
 - Unchecked visits of the last 14 days are decided again once, because the album version changes.
-- **No sitting until `orion-mind` is rebuilt.** An old `orion-mind` cannot read a page with the new kind, and Prime would have no catch-up until it is new. Nothing is lost.
+- The order of the services does not matter for Prime's catch-up. `orion-durable-runs` holds the new kind back from an `orion-mind` that does not say it knows it, and the moment stays unread until then.
 - Juniper opens the last sitting, presses "Look again", and answers the front-door card that holds two people.
 
 ## Risks / concerns
@@ -147,9 +147,10 @@ After the deploy:
 - Severity: low. In a long visit, pictures she was not shown keep the group's name when she answers picture by picture.
 - Severity: low. The album is read on every pass (about 0.5 s). Passes average 11 s.
 - Severity: low. The ordinary "Undo my last answer" still works after the results are shown, as before this change, so that one card can be changed and counts.
-- Severity: medium. On the walkway a face names almost nobody: 1 of the 598 pictures in the replay had the face vector the matcher uses. So the walkway will be nearly without names, not only without wrong ones.
+- Severity: medium. On the walkway a face names almost nobody: 1 of the 598 pictures in the replay had the face vector the matcher uses. The albums use another one: all 69 pictures of the 20 visits that fit a "Who is this?" card have it, so those answers do teach. So the walkway will be nearly without names, not only without wrong ones.
 - Severity: low. A "Who is this?" answer given while `orion-durable-runs` cannot read `vision_who_told` gets its moment only when that is put right within about 30 minutes. Later ones must be filled in by hand.
 - Severity: low. `chronology.experience_only.who_told` is a new exemption in `organs.yaml`: one point in time, no arc, like `name_correction`.
+- Severity: low. A sitting that is not finished does not count for a camera's pass yet, but its body answers already count against body names. Both are on the careful side. Pressing "Can't tell" on what is left finishes it. There is no button to close one.
 - Severity: low. A visit on an unanswered card is not decided again. Sittings do not expire: the page always goes on with the open one.
 - Not checked: a real iPhone, and the services' own database logins.
 

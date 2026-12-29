@@ -388,7 +388,10 @@ a named person by re-identification. It joins an unnamed group or starts its own
 and can still be asked about under the same daily caps. A face, and the rest of a
 visit that already belongs to somebody, join as before. Animals and named things
 are not touched, and old visits keep their name. **A quiet camera does not come
-back by itself:** it makes no body names, so it gets no new checks. The tick
+back by itself:** it makes no body names, so it gets no new checks. Only checks of
+the running rule count (`BODY_RULE`, stamped on each check): whoever changes the
+body model or its lines gives the rule a new name, and the count starts again at
+every camera. A test holds the name and the lines together. The tick
 summary has `body_quiet` (the cameras) and `body_names_refused` (pictures). When
 her checks cannot be read, every camera matches as before and
 `body_quiet_not_read` is logged once.

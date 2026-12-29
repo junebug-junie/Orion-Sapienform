@@ -62,7 +62,7 @@ from pydantic import BaseModel, Field
 from orion.memory.mesh_edge import PERSON_NAMES_SQL
 from orion.person_model.record import minted_person_id, name_key
 from orion.privacy.public_text import name_hashes, wholly_known
-from orion.vision.belief_gate import CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
+from orion.vision.belief_gate import BODY_RULE, CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
 
 from scripts import ask_routes
 from scripts.people_routes import picture_answers_ready, said_in_a_sitting
@@ -158,8 +158,8 @@ WHERE b.answer_kind = 'known'
 
 _INSERT_JOINED = f"""
 INSERT INTO vision_belief_check (check_id, sitting_id, source, individual_id, stream_id, clue, said_label, was_told, crop_ids,
-                                 seen_at, picked_at)
-SELECT p.check_id, $6, 'body_join', j.individual_id, j.stream_id, 'body_join', j.person_label, true, j.crop_ids, j.started_at, now()
+                                 model_version, seen_at, picked_at)
+SELECT p.check_id, $6, 'body_join', j.individual_id, j.stream_id, 'body_join', j.person_label, true, j.crop_ids, '{BODY_RULE}', j.started_at, now()
 FROM unnest($4::text[], $5::text[]) AS p(id, check_id) JOIN ({_JOINED}) j USING (id)
 """
 

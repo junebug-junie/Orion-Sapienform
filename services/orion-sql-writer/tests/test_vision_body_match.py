@@ -318,6 +318,31 @@ def test_five_wrong_and_more_than_one_in_five_make_a_camera_quiet() -> None:
     assert body_quiet(under_kept_names(renamed, {"mar": "Marlow"})) == set(), "one person with two names was not wrong"
 
 
+def test_the_name_of_the_body_rule_goes_with_its_numbers() -> None:
+    """Red because you changed how a body joins a group? Then give BODY_RULE a new name as well: checks of the old rule say nothing about yours."""
+    from app.settings import Settings
+    from orion.vision.belief_gate import BODY_RULE
+
+    lines = [Settings.model_fields[f"vision_individuals_{n}"].default for n in ("match_threshold", "continuation_threshold")]
+    assert (BODY_RULE, *lines) == ("body-join-v1", 0.90, 0.88)
+
+
+@needs_pg
+def test_only_checks_of_the_running_body_rule_count() -> None:
+    from sqlalchemy import create_engine, text
+
+    from orion.vision.belief_gate import BODY_CHECKS_SQL, BODY_RULE
+
+    engine = create_engine(PG)
+    with engine.connect() as conn:
+        conn.execute(text("CREATE TEMP TABLE vision_belief_check (check_id text, source text, stream_id text, said_label text, true_label text, "
+                          "verdict text, model_version text, answered_at timestamptz DEFAULT now())"))
+        for cam, version in (("old-row", None), ("running", BODY_RULE), ("another", "body-join-v0")):
+            conn.execute(text("INSERT INTO vision_belief_check VALUES (:c, 'body_join', :c, 'Marlow', NULL, 'wrong', :v)"), {"c": cam, "v": version})
+        assert {r[0] for r in conn.execute(text(BODY_CHECKS_SQL))} == {"old-row", "running"}
+    engine.dispose()
+
+
 def test_a_new_visit_does_not_join_a_held_group_by_the_body() -> None:
     crop = _crop("c", "o1", T0 + timedelta(hours=1), _at(0.95), _box(1500))
     assert _apply([crop], [_ind("a")]).crop_individual["c"] == "a"

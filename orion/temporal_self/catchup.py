@@ -78,8 +78,18 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure",
 })
 
+# Kinds a reader must say it knows (``?knows=``) before they are on its page. The page is validated as a whole, so one kind an older
+# orion-mind does not know would cost Prime the whole catch-up. Held back, it stays unread (unread is by event id) and comes once the
+# reader is new. A new episode kind goes in here too.
+ASKED_FOR_KINDS: frozenset[str] = frozenset({"who_told"})
+
 SPLIT_KIND = "curiosity_run"
 MIN_GAP_SEC = 1
+
+
+def kinds_for(knows: Optional[str]) -> frozenset[str]:
+    """The episode kinds on the page of a reader that says it knows ``knows`` (comma-separated; None: an older reader)."""
+    return EPISODE_KINDS - (ASKED_FOR_KINDS - {k.strip() for k in (knows or "").split(",")})
 
 
 def is_episode(row: Mapping[str, Any]) -> bool:
@@ -188,6 +198,7 @@ def build_catchup(
 
 
 __all__ = [
+    "ASKED_FOR_KINDS",
     "EPISODE_KINDS",
     "EXCLUDED_KINDS",
     "SENSING_KINDS",
@@ -196,5 +207,6 @@ __all__ = [
     "build_catchup",
     "gap_spans",
     "is_episode",
+    "kinds_for",
     "plan_stretch",
 ]

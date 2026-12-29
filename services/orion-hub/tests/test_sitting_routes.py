@@ -345,7 +345,7 @@ def test_todays_rule_gives_only_visits_a_body_look_named(monkeypatch) -> None:
         row = dict(await pool.fetchrow("SELECT * FROM vision_belief_check"))
         assert got["total"] == 1
         assert (row["source"], row["individual_id"], row["belief_id"], row["clue"], row["said_label"], row["was_told"], row["crop_ids"],
-                row["model_version"]) == ("body_join", "g-ana", None, "body_join", "Ana", True, joined, None)
+                row["model_version"]) == ("body_join", "g-ana", None, "body_join", "Ana", True, joined, "body-join-v1")
         await client.post(f"/api/sitting/checks/{row['check_id']}/answer", json={"verdict": "right"})
         # The same visit is not offered again, not even after a late picture moved its start.
         await _crop(pool, at=T0 + hour - timedelta(seconds=5), face=False, individual="g-ana")

@@ -452,19 +452,19 @@ WHO = "Juniper said who somebody was: at 10:40 am on February 20 at the door "
 
 @pytest.mark.parametrize("answer, names, other, words", [
     ("named", ["Kit Marlow"], False, "it was Kit Marlow"),
-    ("named", [], True, "it was somebody whose name is not given"),
-    ("stranger", [], True, "it was somebody she does not know"),
+    ("named", [], True, "Juniper answered who somebody was, and there is no name to give here: "),
+    ("stranger", [], True, "Juniper said she does not know somebody the cameras could not name: "),
     ("mixed", ["Kit Marlow", "Bo"], False, "it was Kit Marlow and Bo"),
     ("mixed", ["Kit Marlow"], True, "it was Kit Marlow and somebody else"),
     ("mixed", ["Kit Marlow", "Bo"], True, "it was Kit Marlow, Bo and somebody else"),
     ("mixed", ["Kit Marlow"], False, "in some of the pictures it was Kit Marlow"),
-    ("mixed", [], True, "it was somebody whose name is not given")])
+    ("mixed", [], True, "Juniper answered who somebody was, and there is no name to give here: ")])
 def test_who_she_said_it_was_is_one_moment_in_plain_words(answer, names, other, words):
     async def scenario(w):
         await w.say_who("t1", T0 + 5 * MIN, answer, names, other=other)
         await w.run(T0 + 2 * HOUR)
         (row,) = await w.rows()
-        assert row["label"] == WHO + words
+        assert row["label"] == (WHO + words if names else words + "at 10:40 am on February 20 at the door")
         assert (row["event_id"], row["occurred_at"], row["verdict"], row["related_refs"]) == (
             "who_told:t1", T0 + 5 * MIN, None, ["vision_visit_belief:b-v1"])
         assert (row["p"]["names"], row["p"]["other_people"], row["p"]["privacy_class"]) == (names, other, "juniper_chat")

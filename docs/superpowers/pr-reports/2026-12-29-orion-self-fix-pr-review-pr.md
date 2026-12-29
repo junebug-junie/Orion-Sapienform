@@ -27,7 +27,7 @@ No open tracking ticket was filed prior to this direct request from Juniper; thi
 ## What this does not do
 
 - It does not weaken `session_roundup.orion_turn`'s read-only boundary (`--gh-read-only` stays on for all round-up turns).
-- It does not allow Orion to merge PRs, push to `main`, force-push, or deploy live services.
+- It does not ask Orion to merge PRs, push to `main`, force-push, or deploy: the fix prompt forbids all four. What refuses a merge or a push to `main` is GitHub (see Risks), not this change.
 - Live runtime execution of `orion_pr_fix.orion_turn` and the GitHub Actions Claude review workflow is UNVERIFIED until merged and deployed in consumer-first order (`orion-sql-writer`, `orion-actions`, `orion-cortex-orch`, `orion-durable-runs`, then `orion-hub` last).
 
 ## Orion's judgment
@@ -106,7 +106,7 @@ Before this patch, `session_roundup.orion_turn` ran read-only for all PRs, `scri
 cd services/orion-hub && PYTHONPATH=../..:. .venv/bin/python -m pytest tests/test_session_orion_pr_fix.py \
   tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
   tests/test_session_first_review_judgment.py tests/test_pr_review_claim_loop.py tests/test_session_thread_routes.py -q
--> all pass; the Postgres half skips on this host and runs in CI (session-threads-tests, which fails on a skip)
+-> 384 passed, 130 skipped, 5 warnings; the Postgres half skips on this host and runs in CI (session-threads-tests, which fails on a skip)
 
 cd services/orion-durable-runs && PYTHONPATH=../..:. .venv/bin/python -m pytest tests -q
 -> 1971 passed, 638 skipped (before the last review fixes; the touched files again after them: 153 passed, 8 skipped)
@@ -188,7 +188,7 @@ After Juniper merges, deploy in consumer-first order (for additive `DurableWorkf
 ## Risks / concerns
 
 - Medium: no fix turn and no Claude review workflow has run live. Both are UNVERIFIED until the merge and the deploy. `HUB_ORION_PR_FIX_ENABLED=false` stops new fix turns.
-- Medium: inside a fix turn, nothing local refuses `gh pr merge` or a push to `main`. GitHub does: every PR to main shows `REVIEW_REQUIRED` and `BLOCKED`, and the last 300 merges were all Juniper's. An Orion PR that Juniper already approved could be merged by a fix turn.
+- Medium: inside a fix turn, nothing local refuses `gh pr merge` or a push to `main`. GitHub does: the open PRs read on 2026-12-29 (PR #6041, PR #6024, PR #6040) show `REVIEW_REQUIRED` and `BLOCKED`, and the last 300 merges were all Juniper's. An Orion PR that Juniper already approved could be merged by a fix turn.
 - Medium: all of Orion's turns share one checkout (`/mnt/orion-fcc/repo`). A fix turn lost to a Hub restart may still write there when the next one starts.
 - Low: when a fix run fails, only Orion's own next review picks the PR up, at most 3 times. After that it waits for Juniper, with the failures in its comments.
 - Low: a review that lands while another fix turn runs on the same PR starts none (`another_fix_running`). The running turn's end brings the next review.

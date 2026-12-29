@@ -55,14 +55,14 @@ def plan_request(look: CommissionedLookV1, *, act_id: str) -> Any:
         context={"skill_args": {"look": asked(look)}, "act_id": act_id})
 
 
-def result_of(reply: Any) -> tuple[str, Optional[str]]:
+def result_of(reply: Any, skill: str = SKILL) -> tuple[str, Optional[str]]:
     """(admitted | refused | outcome_unknown, why) from orion-cortex-exec's reply. The verb's own answer wins over the step's status: a
     refusal is a failed step that still says what happened. Anything that can not be read is unknown, never a success."""
     if not isinstance(reply, Mapping):
         return "outcome_unknown", "cortex-exec sent something that is not an answer"
     body = reply.get("result")
     for step in reversed((body.get("steps") if isinstance(body, Mapping) else None) or []):
-        out = ((step.get("result") if isinstance(step, Mapping) else None) or {}).get(SKILL)
+        out = ((step.get("result") if isinstance(step, Mapping) else None) or {}).get(skill)
         said = ((out.get("metadata") if isinstance(out, Mapping) else None) or {}).get("skill_result")
         if isinstance(said, Mapping) and said.get("status") in ("admitted", "refused", "outcome_unknown"):
             return str(said["status"]), (str(said["reason"])[:300] if said.get("reason") else None)

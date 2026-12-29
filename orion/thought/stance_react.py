@@ -16,6 +16,7 @@ from orion.schemas.thought import (
     ThoughtEventV1,
     coerce_needs_self_model_check,
     coerce_stance_flag,
+    coerce_stance_needs,
 )
 from orion.thought.coalition import (
     align_evidence_refs_to_coalition,
@@ -184,7 +185,16 @@ def normalize_stance_react_raw(raw: dict[str, Any]) -> dict[str, Any]:
     )
     data["strain_refs"] = _coerce_str_list(data.get("strain_refs"))
     data["evidence_refs"] = _coerce_str_list(data.get("evidence_refs"))
-    data["disposition_reasons"] = _coerce_str_list(data.get("disposition_reasons"))
+    # Case and spacing only. A word that is none of the three still fails validation, so a mangled no is never read as a yes.
+    data["disposition"] = _coerce_required_str(data.get("disposition"), default="proceed").lower()
+    # Reasons are the words behind a no or a wait, and the first one is shown to the person. A turn that goes ahead has
+    # none. A refuse with no words says only "refuse", so a gate's code is never shown as if Orion said it.
+    reasons = [r[:240] for r in _coerce_str_list(data.get("disposition_reasons"))]
+    if data["disposition"] == "proceed":
+        reasons = []
+    elif data["disposition"] == "refuse" and not reasons:
+        reasons = ["refuse"]
+    data["disposition_reasons"] = reasons
 
     slice_raw = data.get("stance_harness_slice")
     if not isinstance(slice_raw, dict):
@@ -198,6 +208,7 @@ def normalize_stance_react_raw(raw: dict[str, Any]) -> dict[str, Any]:
     sl["needs_self_model_check"] = coerce_needs_self_model_check(sl.get("needs_self_model_check"))
     sl["invites_emergence_supplied"] = "invites_emergence" in slice_raw
     sl["invites_emergence"] = coerce_stance_flag(sl.get("invites_emergence"))
+    sl["needs"] = coerce_stance_needs(sl.get("needs"))
     sl["response_priorities"] = _coerce_str_list(sl.get("response_priorities"))
     sl["response_hazards"] = _coerce_str_list(sl.get("response_hazards"))
     data["stance_harness_slice"] = sl

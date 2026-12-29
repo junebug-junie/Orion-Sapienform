@@ -11,7 +11,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import check_daily_schedule_collisions as collisions  # noqa: E402
 
 
-def _write_env_example(tmp_path: Path, *, pulse: tuple[int, int], world: tuple[int, int], metacog: tuple[int, int]) -> Path:
+def _write_env_example(tmp_path: Path, *, pulse: tuple[int, int], world: tuple[int, int]) -> Path:
     path = tmp_path / ".env_example"
     path.write_text(
         "\n".join([
@@ -21,8 +21,6 @@ def _write_env_example(tmp_path: Path, *, pulse: tuple[int, int], world: tuple[i
             f"ACTIONS_DAILY_PULSE_MINUTE_LOCAL={pulse[1]}",
             f"ACTIONS_WORLD_PULSE_HOUR_LOCAL={world[0]}",
             f"ACTIONS_WORLD_PULSE_MINUTE_LOCAL={world[1]}",
-            f"ACTIONS_DAILY_METACOG_HOUR_LOCAL={metacog[0]}",
-            f"ACTIONS_DAILY_METACOG_MINUTE_LOCAL={metacog[1]}",
             "",
         ]),
         encoding="utf-8",
@@ -44,9 +42,9 @@ def test_time_of_day_distance_wraps_around_midnight():
 
 
 def test_load_cadences_includes_synthetic_daily_journal_entry(tmp_path):
-    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0), metacog=(20, 15))
+    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0))
     cadence_minutes = collisions._load_cadences(env_path)
-    assert set(cadence_minutes) == {"Daily Pulse", "World Pulse", "Daily Metacog", "Daily Journal"}
+    assert set(cadence_minutes) == {"Daily Pulse", "World Pulse", "Daily Journal"}
     # Daily Journal must mirror Daily Pulse exactly (it reuses Daily Pulse's env keys).
     assert cadence_minutes["Daily Journal"] == cadence_minutes["Daily Pulse"]
 
@@ -66,7 +64,6 @@ def test_find_collisions_detects_pair_within_threshold():
         "Daily Pulse": 8 * 60 + 30,
         "Daily Journal": 8 * 60 + 30,
         "World Pulse": 6 * 60,
-        "Daily Metacog": 20 * 60 + 15,
     }
     found = collisions._find_collisions(cadence_minutes, threshold_minutes=30)
     pairs = {frozenset((c["a"], c["b"])) for c in found}
@@ -78,7 +75,6 @@ def test_find_collisions_empty_when_well_separated():
         "Daily Pulse": 8 * 60,
         "Daily Journal": 8 * 60,  # still reuses Daily Pulse -- collides with it by construction
         "World Pulse": 6 * 60,
-        "Daily Metacog": 20 * 60,
     }
     # Widen the gaps except Daily Journal/Daily Pulse (which always collide, that's the
     # known reuse) and use a tiny threshold to prove non-adjacent pairs aren't flagged.
@@ -88,14 +84,14 @@ def test_find_collisions_empty_when_well_separated():
 
 
 def test_main_report_only_exits_zero_even_with_collision(tmp_path):
-    # Same hour/minute for pulse and metacog -- guaranteed collision.
-    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0), metacog=(8, 30))
+    # Same hour/minute for pulse and world pulse -- guaranteed collision.
+    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(8, 30))
     exit_code = collisions.main(["--env-example", str(env_path)])
     assert exit_code == 0
 
 
 def test_main_fail_on_collision_exits_one(tmp_path):
-    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0), metacog=(8, 30))
+    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(8, 30))
     exit_code = collisions.main(["--env-example", str(env_path), "--fail-on-collision"])
     assert exit_code == 1
 
@@ -104,7 +100,7 @@ def test_main_fail_on_collision_exits_zero_when_below_threshold(tmp_path):
     # Daily Journal always mirrors Daily Pulse exactly (0m apart, see module docstring),
     # so a literal zero-collision config isn't realizable -- instead prove that a
     # tighter-than-zero threshold (impossible to trip) still exits 0.
-    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0), metacog=(20, 15))
+    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0))
     exit_code = collisions.main(["--env-example", str(env_path), "--fail-on-collision", "--threshold-minutes", "-1"])
     assert exit_code == 0
 
@@ -116,7 +112,7 @@ def test_main_exits_two_on_missing_env_example(tmp_path):
 
 
 def test_main_json_output_contains_collisions(tmp_path, capsys):
-    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0), metacog=(20, 15))
+    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0))
     exit_code = collisions.main(["--env-example", str(env_path), "--json"])
     assert exit_code == 0
     captured = capsys.readouterr()
@@ -140,7 +136,7 @@ def test_real_env_example_has_known_daily_pulse_journal_collision():
 
 
 def test_optional_walkway_forecast_cadence_is_counted_when_present(tmp_path):
-    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(6, 0), metacog=(20, 15))
+    env_path = _write_env_example(tmp_path, pulse=(8, 30), world=(20, 15))
     env_path.write_text(
         env_path.read_text(encoding="utf-8")
         + "ACTIONS_WALKWAY_FORECAST_HOUR_LOCAL=20\nACTIONS_WALKWAY_FORECAST_MINUTE_LOCAL=30\n",
@@ -149,7 +145,7 @@ def test_optional_walkway_forecast_cadence_is_counted_when_present(tmp_path):
     cadence_minutes = collisions._load_cadences(env_path)
     assert cadence_minutes["Walkway Forecast"] == 20 * 60 + 30
     pairs = {frozenset((c["a"], c["b"])) for c in collisions._find_collisions(cadence_minutes, 30)}
-    assert frozenset(("Walkway Forecast", "Daily Metacog")) in pairs
+    assert frozenset(("Walkway Forecast", "World Pulse")) in pairs
 
 
 def test_real_env_example_walkway_forecast_does_not_collide():

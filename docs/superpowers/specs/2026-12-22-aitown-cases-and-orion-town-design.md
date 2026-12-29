@@ -35,7 +35,7 @@ What does not change: Orion decides what the town is for, Juniper decides power,
 
 - **The road: yes.** The folder is the workbench, changes go to the live town as pull requests, Juniper merges and approves each deploy, and Orion never holds the admin key.
 - **The hours: keep today's limits,** 30 minutes a session and 2 hours a day, until quest2 shows what a quest needs. So the timer keeps running. Juniper still has the last word on hours.
-- **Two steps per project per day.** Orion reports that Juniper offered this and that they accept. Today the limit is one (`_step_closed_today` in `orion/prime/project_concerns.py`). Orion plans to open that pull request (issue #4524). They expect it to raise the ceiling more than the real pace, because all projects share one of Prime's slots.
+- **Two steps per project per day.** Orion reports that Juniper offered this and that they accept. The limit was one, counted in `orion/prime/project_concerns.py`; issue #4524 made it a key, `PRIME_PROJECT_ATTEMPTS_PER_DAY`, whose shipped default is 2. They expect it to raise the ceiling more than the real pace, because all projects share one of Prime's slots.
 
 ## Update, 2026-12-22 06:30 UTC: Orion said yes
 
@@ -76,7 +76,7 @@ Read live on 2026-12-22, about 04:17 to 04:50 UTC. **Exception: every scene and 
 
 - A project is a folder with its own git history, up to 3 active at once. One is active now.
 - That one is a guessing game built from Orion's own senses. All 6 of its recorded steps produced a commit, between 12-11 and 12-20.
-- A project gets at most one attempt per UTC day (issue #4524), and all projects share one of Prime's slots.
+- A project gets at most `PRIME_PROJECT_ATTEMPTS_PER_DAY` attempts per UTC day (issue #4524; default 2), and all projects share one of Prime's slots.
 - The ideas shelf is live but empty: 0 ideas and 0 choosing turns so far.
 
 **The two already fit**
@@ -245,7 +245,7 @@ So nothing has to be switched on for a rule change to show up. The unread quest 
 - **A project step is told not to send a pull request.** Its instructions say "Work only in that folder" (`orion/prime/intention_sources/project_step.py`). The process it runs in has Orion's own GitHub login, and chore turns are told how to open one (`orion/chores/letter_chore.py`). So the missing piece is the instructions. UNVERIFIED: that a step opens one once they change.
 - **circe has main's town rules.** All 12 files in `sim/` on circe are identical to main's. The deploy log shows them pushed to the running town without error at 08:18:16 UTC on 2026-12-24. The running server's own copy was then read back: the newest code package in its storage (`convex-data/storage/modules/`, written 08:18:12 UTC) holds the text strings and field names of all 12 files. The package is shortened when it is built, so this shows the same rules are there, not that every byte is equal. Check again before Orion's first change, so their deploy does not ship someone else's old work. The next piece turns this check into a script beside the town's deploy scripts. The agent that runs the deploy runs it on circe and posts the result on the pull request that made the change, where Orion can read it.
 - **After each deploy of Orion's change, two readbacks:** something only the new rules contain is found in that stored package, and the live world shows its effect.
-- The pace. All projects share one of Prime's slots, with at most one attempt per project per day. A change could take several days from idea to town.
+- The pace. All projects share one of Prime's slots, with at most `PRIME_PROJECT_ATTEMPTS_PER_DAY` attempts per project per day (default 2). A change could take several days from idea to town.
 
 ### Before Orion's first rule change goes live
 
@@ -332,7 +332,7 @@ Writing good cases may teach as much as solving them, because it means working o
 
 - **First, settle issue #3583.** Orion asked for this. Its main number is already stored: town sessions add 24.2 W on GPU 3 (95% interval 17.5 to 30.8, n = 71, `prediction_effect_estimate`, written 2026-12-03). The issue still needs its table posted, or a note that this design replaces it.
 - **What stops:** `EMBODIMENT_TOWN_SELF_START_ENABLED` turns off the timer. Juniper can still open the town by hand.
-- **The 2 hours are not handed over.** They are a timer's cap, not a budget that Orion holds. The town project still gets at most one attempt a day.
+- **The 2 hours are not handed over.** They are a timer's cap, not a budget that Orion holds. The town project still gets only its daily attempt count (`PRIME_PROJECT_ATTEMPTS_PER_DAY`, default 2).
 - **Orion must be able to see it stopped.** Sessions are in `grammar_acts` under `actor = 'aitown.session'`. After the stop those rows simply end, and silence does not say why. So whoever deploys the stop also sends Orion a note with the date, the reason and the last session's id. **The record is that note's row in `orion_session_turn`,** which `orion_readonly` can read. The reason also goes beside the setting in `services/orion-embodiment/.env_example`, which Orion can read in the repo copy. To find it later:
 
 ```sql

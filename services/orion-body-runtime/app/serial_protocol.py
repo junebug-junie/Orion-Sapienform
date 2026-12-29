@@ -12,7 +12,12 @@ import re
 from dataclasses import dataclass
 from typing import Optional, Union
 
+# Speed is the raw analogWrite value. Firmware v2.0 caps it at 120; v2.1 at 255.
+# The runtime reads the build from the hello reply (fw=) and uses that build's cap,
+# so nothing above 120 is ever sent to a v2.0 Uno.
 MAX_SPEED = 120
+MAX_SPEED_V21 = 255
+_FW_RE = re.compile(r"^v(\d+)\.(\d+)")
 DEFAULT_TTL_MS = 200
 MAX_TTL_MS = 1000
 # Firmware loop is two pulseIn(25ms) + delay(20) ~ 70ms+; shorter TTLs can expire unread.
@@ -40,6 +45,15 @@ HELLO_RE = re.compile(
     r"^hello proto=(?P<proto>\d+) fw=(?P<fw>\S+) session=(?P<session>[0-9a-f]{8}) "
     r"last_seq=(?P<last_seq>\d+) fault=(?P<fault>\d+) estop=(?P<estop>nf|ok|latched)\s*$"
 )
+# v2.2: the kit's own sensors, a line of its own beside the "t" line.
+DIST_FAR = -1
+_XYZ = r"-?\d+,-?\d+,-?\d+"
+SENSES_RE = re.compile(
+    r"^s dist=(?P<dist>nf|far|\d+) line=(?P<line>" + _XYZ + r") acc=(?P<acc>nf|" + _XYZ + r") "
+    r"gyr=(?P<gyr>nf|" + _XYZ + r") volt=(?P<volt>\d+) up=(?P<up>\d+) x=(?P<x>[0-9a-f]{2})\s*$"
+)
+DIST_MAX_CM = 210       # the firmware stops listening for the echo at about 206 cm
+ANALOG_MAX = 1023
 ACK_RE = re.compile(
     r"^ack m (?P<seq>\d+) (?P<cmd_id>\S+) (?P<left>-?\d+) (?P<right>-?\d+) (?P<ttl>\d+)\s*$"
 )
@@ -82,6 +96,18 @@ class HelloReply:
 
 
 @dataclass(frozen=True)
+class Senses:
+    """One "s" line (firmware v2.2 and newer): what the kit's own sensors read. None = not read."""
+
+    dist_cm: Optional[int]                      # front distance, whole cm. DIST_FAR = nothing within 2 m
+    line: tuple[Optional[int], ...]             # under the nose, left, middle, right: raw 0..1023
+    acc_mg: Optional[tuple[int, ...]]           # x, y, z in the motion chip's own axes
+    gyr_dps: Optional[tuple[int, ...]]
+    volt_raw: int                               # the battery divider's raw reading. Not volts
+    up_ms: int
+
+
+@dataclass(frozen=True)
 class MotorAck:
     left: int
     right: int
@@ -97,7 +123,7 @@ class MotorNak:
     reason: str
 
 
-Parsed = Union[Telemetry, BootBanner, HelloReply, MotorAck, MotorNak, str, None]
+Parsed = Union[Telemetry, Senses, BootBanner, HelloReply, MotorAck, MotorNak, str, None]
 
 
 def parse_line(line: str) -> Parsed:
@@ -110,6 +136,27 @@ def parse_line(line: str) -> Parsed:
             mode=m["mode"], steer=int(m["steer"]), throttle=int(m["throttle"]),
             left=int(m["left"]), right=int(m["right"]), proto=2, seq=int(m["seq"]),
             session=m["session"], fault=int(m["fault"]), estop=m["estop"], up_ms=int(m["up"]),
+        )
+    m = SENSES_RE.match(text)
+    if m:
+        # A digit lost on the wire leaves a line that still reads as numbers. The firmware's xor of the line says so.
+        x = 0
+        for byte in text[:m.start("x") - 3].encode():
+            x ^= byte
+        if x != int(m["x"], 16):
+            return None
+
+        def xyz(word: str) -> Optional[tuple[int, ...]]:
+            return None if m[word] == "nf" else tuple(int(v) for v in m[word].split(","))
+
+        if any(v > ANALOG_MAX for v in (*xyz("line"), int(m["volt"]))) or (
+                m["dist"] not in ("nf", "far") and int(m["dist"]) > DIST_MAX_CM):
+            return None
+        return Senses(
+            dist_cm={"nf": None, "far": DIST_FAR}[m["dist"]] if m["dist"] in ("nf", "far") else int(m["dist"]),
+            # -1: that pin belongs to the E_STOP sense, so it was not read.
+            line=tuple(None if v < 0 else v for v in xyz("line")),
+            acc_mg=xyz("acc"), gyr_dps=xyz("gyr"), volt_raw=int(m["volt"]), up_ms=int(m["up"]),
         )
     m = TELEMETRY_V1_RE.match(text)
     if m:
@@ -155,16 +202,27 @@ def format_hello() -> bytes:
     return b"hello\n"
 
 
-def check_motor(left: int, right: int, ttl_ms: int) -> None:
-    """Range check shared by gate and formatter. Raises ValueError (no silent clamp)."""
-    if not (-MAX_SPEED <= int(left) <= MAX_SPEED and -MAX_SPEED <= int(right) <= MAX_SPEED):
-        raise ValueError(f"motor speed out of range [{-MAX_SPEED}, {MAX_SPEED}]: {left} {right}")
+def speed_cap_for(fw: Optional[str]) -> int:
+    """The speed cap of a firmware build, from its version word. v2.1 and newer: 255.
+    Anything older, unknown or unreadable: 120 (the v2.0 cap)."""
+    m = _FW_RE.match(fw or "")
+    if m and (int(m.group(1)), int(m.group(2))) >= (2, 1):
+        return MAX_SPEED_V21
+    return MAX_SPEED
+
+
+def check_motor(left: int, right: int, ttl_ms: int, max_speed: int = MAX_SPEED) -> None:
+    """Range check shared by gate and formatter. Raises ValueError (no silent clamp).
+    max_speed is the cap of the firmware on the car (speed_cap_for)."""
+    if not (-max_speed <= int(left) <= max_speed and -max_speed <= int(right) <= max_speed):
+        raise ValueError(f"motor speed out of range [{-max_speed}, {max_speed}]: {left} {right}")
     if not (MIN_TTL_MS <= int(ttl_ms) <= MAX_TTL_MS):
         raise ValueError(f"ttl_ms out of range [{MIN_TTL_MS}, {MAX_TTL_MS}]: {ttl_ms}")
 
 
-def format_motor_v2(session: str, seq: int, cmd_id: str, left: int, right: int, ttl_ms: int) -> bytes:
-    check_motor(left, right, ttl_ms)
+def format_motor_v2(session: str, seq: int, cmd_id: str, left: int, right: int, ttl_ms: int,
+                    max_speed: int = MAX_SPEED) -> bytes:
+    check_motor(left, right, ttl_ms, max_speed)
     if not re.fullmatch(r"[0-9a-f]{8}", session or ""):
         raise ValueError(f"bad session {session!r}")
     if int(seq) <= 0:

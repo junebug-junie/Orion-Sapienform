@@ -6,6 +6,7 @@ on:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "config/grammar/**"
       - "orion/world_pulse_read/**"
+      - "orion/graph/compact_reply.py"
       - "orion/schemas/**"
       - "orion/bus/channels.yaml"
       - "orion/fcc/**"
@@ -36,9 +37,16 @@ on:
       - "services/orion-sql-db/manual_migration_world_pulse_read*"
       - "services/orion-sql-db/manual_migration_curiosity_focus_request_*"
       - "tests/test_world_pulse_read*"
+      - "tests/test_curiosity_worldview.py"
       - ".github/workflows/orion-reading-tests.yml"
   push:
     branches: [main]
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   reading:
@@ -112,6 +120,7 @@ jobs:
             orion/harness/tests/test_reading_receipts.py \
             orion/harness/tests/test_self_report_instruction.py \
             tests/test_world_pulse_read_*.py \
+            tests/test_curiosity_worldview.py \
             tests/test_unified_turn_schemas.py \
             tests/test_unified_turn_bus_catalog.py
       # These two files were named by no workflow. This job already runs when

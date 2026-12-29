@@ -567,6 +567,10 @@ class ConceptWorker:
         return payload if isinstance(payload, dict) else {}
 
     async def handle_envelope(self, env: BaseEnvelope, intake_channel: str) -> None:
+        if "cognition:trace" in intake_channel and (self._payload_dict(env).get("metadata") or {}).get("thin_turn"):
+            # A short stance or reply (orion/hub/thin_turn.py). Hub may throw it away and ask again: only the turn she got,
+            # which comes on the chat channels, is an event of Orion's.
+            return
         text = self._extract_text(env)
 
         if env.kind == "action.outcome.emit.v1":
@@ -717,11 +721,13 @@ class ConceptWorker:
                             env.correlation_id,
                         )
                         logger.info(
-                            "action_outcome_emitted subject=%s action_id=%s success=%s spawned=%s",
+                            "action_outcome_emitted subject=%s action_id=%s success=%s spawned=%s kind=%s summary=%r",
                             subject,
                             act_result.fetch_outcome.action_id,
                             act_result.fetch_outcome.success,
                             spawned_correlation_id,
+                            act_result.fetch_outcome.kind,
+                            act_result.fetch_outcome.summary,
                         )
                     except Exception:
                         logger.warning(
@@ -740,11 +746,13 @@ class ConceptWorker:
                             env.correlation_id,
                         )
                         logger.info(
-                            "action_outcome_emitted subject=%s action_id=%s success=%s spawned=%s",
+                            "action_outcome_emitted subject=%s action_id=%s success=%s spawned=%s kind=%s summary=%r",
                             subject,
                             act_result.recall_outcome.action_id,
                             act_result.recall_outcome.success,
                             spawned_correlation_id,
+                            act_result.recall_outcome.kind,
+                            act_result.recall_outcome.summary,
                         )
                     except Exception:
                         logger.warning(

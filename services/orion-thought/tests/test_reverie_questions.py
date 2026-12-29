@@ -251,7 +251,7 @@ def test_lazy_picker_reads_a_kind_only_when_needed_and_survives_a_failing_reader
         calls.append("far_memory")
         return []
 
-    seed = asyncio.run(r.pick_seed_lazily({}, {"absence": boom, "lost_bet": bets, "far_memory": far}, set()))
+    seed = asyncio.run(r.pick_seed_lazily(s.kinds_by_least_recent({}), {"absence": boom, "lost_bet": bets, "far_memory": far}, set()))
     assert seed.kind == "lost_bet" and calls == ["absence", "lost_bet"]
 
 
@@ -326,7 +326,7 @@ def test_plan_request_is_the_reverie_question_verb_on_the_agent_lane_with_seed_a
     assert req.plan.verb_name == "reverie_question"
     assert req.args.extra["llm_route"] == "agent" and req.args.extra["execution_lane"] == "agent"
     assert set(req.context) == {"seed_kind", "seed_material", "seed_refs", "seed_evidence", "user_message",
-                                "mode", "orion_now", "chat_template_kwargs", "max_tokens"}
+                                "mode", "orion_now", "chat_template_kwargs", "structured_output_method", "max_tokens"}
     assert req.plan.metadata["recall_enabled_default"] == "false"
 
 
@@ -545,7 +545,7 @@ def test_waiting_backlog_still_continues_pool_kind_thread(clean_state, monkeypat
         return "self_question:anatomy.reverie.body_change.x", "minted"
 
     async def read_threads_stub(deps):
-        book = clean_state.ThreadBook(continuation=cont)
+        book = clean_state.ThreadBook(continuations=[cont])
         return book
 
     monkeypatch.setattr(clean_state, "read_threads", read_threads_stub)
@@ -584,7 +584,7 @@ def test_waiting_backlog_halts_focus_kind_continuation(clean_state, monkeypatch)
         return []
 
     async def read_threads_stub(deps):
-        return clean_state.ThreadBook(continuation=cont)
+        return clean_state.ThreadBook(continuations=[cont])
 
     monkeypatch.setattr(clean_state, "read_threads", read_threads_stub)
     deps = dataclasses.replace(
@@ -744,23 +744,88 @@ def test_settings_ship_on_with_the_spec_defaults(monkeypatch):
 # --- Patch 2 seeds: rehearse, body_change, contradiction -------------------------------------------
 
 
-def test_rehearse_seed_from_promise_and_last_turn():
+def test_rehearse_seed_from_last_turn_only():
+    """Issue #4598: rehearse keeps Juniper's last turn and does not take the open-promise list."""
     s = seeds()
     out = s.rehearse_seeds(
-        [{"act_id": "act_1", "quote": "I'll dig the walkway miss before we talk"}],
         {"correlation_id": "c9", "created_at": NOW, "prompt": "did the mail come?"},
         spent_refs=set(),
     )
     assert len(out) == 1 and out[0].kind == "rehearse"
-    assert "promise:act_1" in out[0].refs and "chat_turn:c9" in out[0].refs
-    assert "before we talk" in out[0].material and "mail come" in out[0].material
-    # Spent refs drop the seed when nothing remains
-    spent = {"promise:act_1", "chat_turn:c9"}
-    assert s.rehearse_seeds([{"act_id": "act_1", "quote": "x"}], 
-                            {"correlation_id": "c9", "prompt": "y"}, spent_refs=spent) == []
-    # Last turn alone is enough (no promises)
-    alone = s.rehearse_seeds([], {"correlation_id": "c1", "prompt": "hi", "created_at": NOW}, spent_refs=set())
-    assert alone[0].refs == ["chat_turn:c1"]
+    assert out[0].refs == ["chat_turn:c9"]
+    assert "mail come" in out[0].material
+    assert "Juniper's last turn is below" in out[0].material
+    assert "Open promise" not in out[0].material
+    assert "promise:" not in "".join(out[0].refs)
+    # Spent last turn drops the seed
+    assert s.rehearse_seeds(
+        {"correlation_id": "c9", "prompt": "y"}, spent_refs={"chat_turn:c9"}
+    ) == []
+    # No last turn -> no seed. Promises are not a fallback.
+    assert s.rehearse_seeds(None, spent_refs=set()) == []
+    assert s.rehearse_seeds({"correlation_id": "", "prompt": "hi"}, spent_refs=set()) == []
+
+
+def _rehearse_with_open_promise(monkeypatch, last_turn_rows):
+    """Run the live reader with a database where a promise is open. Returns (seeds, every SQL it ran).
+
+    Faked at the engines, below every loader: a promise read fails these tests whichever function makes it."""
+    from contextlib import nullcontext
+
+    from app import store
+    from orion.grammar import promise_view
+
+    r, s = rev(), seeds()
+    monkeypatch.setattr(r.settings, "reverie_rehearse_enabled", True)
+    ran: list[str] = []
+
+    class Result(list):
+        def mappings(self):
+            return self
+
+        def all(self):
+            return list(self)
+
+        def first(self):
+            return self[0] if self else None
+
+    class Conn:
+        def execute(self, sql, params=None):
+            q = str(sql)
+            ran.append(q)
+            if "harness_turn_trace" in q and "promises_made" in q:
+                return Result([{"correlation_id": "t1", "made": [{"quote": "I'll dig the walkway miss", "offer": False}]}])
+            if "grammar_acts" in q:
+                return Result([{"act_id": "act_1", "test_before": "harness_turn_trace:t1#promises_made[0]",
+                                "opened_at": NOW}])
+            return Result(last_turn_rows if q == s.REHEARSE_LAST_TURN_SQL else [])
+
+    class Engine:
+        def connect(self):
+            return nullcontext(Conn())
+
+        begin = connect
+
+    monkeypatch.setattr(store, "_get_engine", lambda: Engine())
+    monkeypatch.setattr(promise_view, "_engine", lambda: Engine())
+    return asyncio.run(r.rehearse_reader(set())), ran
+
+
+def test_rehearse_reader_reads_only_her_last_turn(monkeypatch):
+    """Issue #4598: with a promise open, the reader runs one query (her last turn) and shows nothing else."""
+    s = seeds()
+    out, ran = _rehearse_with_open_promise(
+        monkeypatch, [{"correlation_id": "c1", "prompt": "hi", "created_at": NOW}])
+    assert ran == [s.REHEARSE_LAST_TURN_SQL]
+    assert [x.refs for x in out] == [["chat_turn:c1"]] and out[0].thread_key == "rehearse:chat_turn:c1"
+    assert "walkway" not in out[0].material
+
+
+def test_rehearse_reader_empty_without_last_turn_even_if_promises_exist(monkeypatch):
+    """A promise alone used to mint a rehearse seed. After the narrow it must not."""
+    s = seeds()
+    out, ran = _rehearse_with_open_promise(monkeypatch, [])
+    assert out == [] and ran == [s.REHEARSE_LAST_TURN_SQL]
 
 
 def test_body_change_seed_uses_sha_and_paths_only():
@@ -851,6 +916,7 @@ def test_self_question_id_and_routed_words_for_patch2():
     from orion.schemas.reverie import REVERIE_SEED_KINDS
 
     assert "rehearse" in SEED_WORDS and "body_change" in SEED_WORDS and "contradiction" in SEED_WORDS
+    assert SEED_WORDS["rehearse"] == "Juniper's last turn"
     assert routed_words({"routed_to": "self_question:anatomy.reverie.body_change.x"}) == "sent to self-inquiry"
     assert "body_change" in SELF_QUESTION_SEED_KINDS and "rehearse" in FOCUS_SEED_KINDS
     # Partition: every seed kind is in exactly one of the two route sets (FOCUS_SEED_KINDS is live).

@@ -56,6 +56,8 @@ def test_one_unreadable_newest_row_does_not_fail_a_kind_but_none_readable_does()
     assert not kind_entry(report, "chore")["ok"]  # no row at all proves nothing
     assert {k["kind"] for k in report} == ALLOWED_KINDS
     assert all(k["ok"] for k in report if EVIDENCE_RULES[k["kind"]].source == "none")
+    # An explorer's finding has no words here, as with its switch off.
+    assert kind_entry(bench.kind_report([row("f1", "exploration_finding", minutes=1)], {}), "exploration_finding")["ok"]
 
 
 def test_concerns_are_the_ones_held_then():

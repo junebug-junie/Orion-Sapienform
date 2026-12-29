@@ -4,18 +4,20 @@ import asyncio
 import logging
 import time
 from contextlib import suppress
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.cognition.recall_query import cap_retrieval_query
+from orion.cognition.thin_turn_hold import THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, hold, keep
 from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSubWatchdog
 
 from .rpc_health import fold_bus
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.llm.resource_lease import GPU_LEASE_ROUTE
+from orion.llm.routes import is_thin_turn_route
 from orion.schemas.reverie_visual_run import (
     REVERIE_VISUAL_STEP_CHANNEL,
     REVERIE_VISUAL_STEP_REQUEST_KIND,
@@ -32,6 +34,7 @@ from orion.schemas.stance_context_prepare import (
     StanceContextPrepareResultV1,
     stance_context_prepare_channel,
 )
+from orion.schemas.thin_turn import ThinTurnKeptV1
 from orion.schemas.thought import (
     AutonomySliceV1,
     GroundingCapsuleV1,
@@ -61,6 +64,7 @@ from .personality_cue import build_personality_cue
 from .self_readings_cue import build_self_readings_block
 from .self_track_record_cue import build_self_track_record_cue
 from .open_promises_cue import build_open_promises_cue
+from . import intent_head_start
 from .visual_steps import run_visual_step
 
 logger = logging.getLogger("orion-thought.bus")
@@ -172,6 +176,7 @@ def build_stance_react_context(
     self_track_record: str | None = None,
     open_promises: str | None = None,
     label_estimates: bool = False,
+    head_start: str | None = None,
 ) -> dict[str, Any]:
     stance_inputs = (
         dict(request.stance_inputs)
@@ -254,6 +259,10 @@ def build_stance_react_context(
     if open_promises:
         # Intention ledger D3 (THOUGHT_OPEN_PROMISES_CUE_ENABLED, ships off until #3531).
         context["open_promises"] = open_promises
+    if head_start:
+        # Understanding Step 2 (INTENT_HEAD_START_ENABLED, ships off): the standing picture and Prime's block, in place of
+        # this message's Mind run (app/intent_head_start.py).
+        context["intent_head_start"] = head_start
     if label_estimates and mind_coloring is not None:
         # Mind's frontier scores / confidences are an LLM's numbers: say so in the prompt.
         context["self_readings_label_estimates"] = True
@@ -295,6 +304,7 @@ def build_stance_react_plan_request(
     self_track_record: str | None = None,
     open_promises: str | None = None,
     label_estimates: bool = False,
+    head_start: str | None = None,
 ) -> PlanExecutionRequest:
     """Build the cortex-exec plan request for the stance_react verb (one attempt, on the turn's own
     route and correlation id; which GPU serves it is orion-gpu-pool's decision)."""
@@ -331,6 +341,7 @@ async def execute_stance_react(
     self_track_record: str | None = None,
     open_promises: str | None = None,
     label_estimates: bool = False,
+    head_start: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | str]:
     """Run the stance_react plan once, on the turn's own route and correlation id, with the whole
     STANCE_REACT_TIMEOUT_SEC budget.
@@ -346,7 +357,7 @@ async def execute_stance_react(
         request, mind_coloring=mind_coloring, stance_prepare_requested=stance_prepare_requested,
         temporal_self_cue=temporal_self_cue, self_readings=self_readings,
         personality_cue=personality_cue, self_track_record=self_track_record, open_promises=open_promises,
-        label_estimates=label_estimates,
+        label_estimates=label_estimates, head_start=head_start,
     )
     exec_result = await client.execute_plan(
         source=_source(),
@@ -623,8 +634,27 @@ async def run_stance_react(
     mind_ms: float | None = None
     exec_result: dict[str, Any] | None = None
     day_cue = None
+    turn_over: Callable[[], None] | None = None
     try:
-        mind_coloring = await _maybe_build_mind_coloring(request, bus=bus)
+        # The thin turn waits seconds for its stance and Mind takes 28 s to minutes, so it goes without Mind. Mind only
+        # colors a stance (it is already fail-open); every other input, and the choice to say no or wait, stays.
+        thin_turn = is_thin_turn_route(request.llm_route)
+        head_start = (await intent_head_start.build_head_start(bus.redis, request.correlation_id)
+                      if not thin_turn and intent_head_start.applies(request.stance_inputs) else None)
+        if thin_turn:
+            mind_coloring = None
+            logger.info("mind_enrichment_skipped corr=%s reason=thin_turn", request.correlation_id)
+        elif head_start is None:
+            mind_coloring = await _maybe_build_mind_coloring(request, bus=bus)
+        else:
+            mind_coloring, run_started = None, time.perf_counter()
+            if head_start.text is None:
+                mind_coloring = await _maybe_build_mind_coloring(request, bus=bus)
+            else:
+                turn_over = intent_head_start.hold_live_turn(request.correlation_id, settings.stance_react_timeout_sec)
+            intent_head_start.schedule_record(
+                request.correlation_id, head_start,
+                mind_ms=None if head_start.text else round((time.perf_counter() - run_started) * 1000.0, 1))
         mind_ms = round((time.perf_counter() - mind_started) * 1000.0, 1)
         day_cue = await cue_task
         readings = await readings_task
@@ -644,8 +674,11 @@ async def run_stance_react(
             self_track_record=track_record.text or None,
             open_promises=open_promises or None,
             label_estimates=readings_enabled,
+            head_start=head_start.text if head_start else None,
         )
     finally:
+        if turn_over is not None:
+            turn_over()
         if not cue_task.done():
             cue_task.cancel()
         if not readings_task.done():
@@ -681,7 +714,11 @@ async def run_stance_react(
                     len(dc.rejected_unknown), dc.uncited_day_sentences)
     # Integration patch 7d: the arcs the cue showed and the ones the gate kept become chat's experience use.
     # Background and bounded: never adds wait to the turn, never fails it.
-    schedule_arc_use(request.correlation_id, day_cue, enriched.day_citations, request.turn_workflow)
+    if thin_turn:    # Hub may still throw this stance away: only a kept one used Orion's day
+        hold(request.correlation_id, "arc_use", lambda kept, _bus: schedule_arc_use(
+            kept.correlation_id, day_cue, enriched.day_citations, request.turn_workflow))
+    else:
+        schedule_arc_use(request.correlation_id, day_cue, enriched.day_citations, request.turn_workflow)
     capsule = _extract_grounding_capsule(exec_result)
     if capsule is not None:
         enriched = enriched.model_copy(update={"grounding_capsule": capsule})
@@ -738,6 +775,11 @@ async def handle_stance_react_request(
     corr = correlation_id or request.correlation_id or str(uuid4())
     causality = list(causality_chain or [])
     thought = await run_stance_react(request, bus=bus)
+    # The artifact is Orion's decision to every reader. Hub may still throw a thin turn's stance away and ask again, so
+    # for that one Hub publishes the artifact itself, when it answers with it.
+    thin_turn = is_thin_turn_route(request.llm_route)
+    if thin_turn:
+        thought = thought.model_copy(update={"recorded_by_caller": True})
     payload = thought.model_dump(mode="json")
     envelope = BaseEnvelope(
         kind="thought.event.v1",
@@ -747,12 +789,13 @@ async def handle_stance_react_request(
         payload=payload,
     )
     await bus.publish(reply_to, envelope)
-    await bus.publish(settings.channel_thought_artifact, envelope)
+    if not thin_turn:
+        await bus.publish(settings.channel_thought_artifact, envelope)
     logger.info(
         "stance_react complete corr=%s reply=%s artifact=%s disposition=%s",
         corr,
         reply_to,
-        settings.channel_thought_artifact,
+        "left_to_hub" if thin_turn else settings.channel_thought_artifact,
         thought.disposition,
     )
     return thought
@@ -813,7 +856,7 @@ async def run_bus_worker(stop_event: asyncio.Event | None = None) -> None:
         return
 
     channel = settings.channel_thought_request
-    channels = (channel, REVERIE_VISUAL_STEP_CHANNEL)
+    channels = (channel, REVERIE_VISUAL_STEP_CHANNEL, THIN_TURN_KEPT_CHANNEL)
     backoff_sec = 1.0
 
     while True:
@@ -905,6 +948,9 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
         return
 
     env = decoded.envelope
+    if env.kind == THIN_TURN_KEPT_KIND:
+        await keep(ThinTurnKeptV1.model_validate(env.payload), bus)
+        return
     reply_channel = env.reply_to or (env.payload or {}).get("reply_channel")
     if not reply_channel:
         logger.warning("missing reply_to corr=%s", env.correlation_id)

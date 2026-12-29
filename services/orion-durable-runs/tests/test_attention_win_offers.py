@@ -184,7 +184,31 @@ def test_no_offer_goes_out_until_the_newest_thought_reads_what_this_test_was_set
 
 def test_the_service_starts_the_test_with_the_files_own_list():
     main = (Path(__file__).resolve().parents[1] / "app/main.py").read_text()
-    assert "test_id, expects = open_test_id(), expected_reads()" in main and "test_id=test_id, expects=expects," in main
+    assert "test_id, expects, is_open = open_test_id(), expected_reads(), test_is_open()" in main
+    assert "test_id=test_id, expects=expects, is_open=is_open," in main
+
+
+def test_a_test_closed_by_hand_judges_no_win_flips_no_coin_and_says_so():
+    """Closed on 2026-12-24 while it ran. An offer drawn before that is still bid for: Prime was already told of it."""
+    async def go(b):
+        await b.prove()
+        await b.win(T + 3 * H, source=BODY)
+        assert await b.reader.tick() == "running"
+        [_, drawn] = await b.rows()
+        b.kw["is_open"] = False
+        await b.sql("UPDATE attention_win_offer SET last_bid_at = NULL, market_outcome = NULL WHERE win_id = %s", drawn["win_id"])
+        b.market.bids.clear()
+        again = b.new_reader()
+        assert await again.tick() == "closed" and len(b.market.bids) == 1
+        draws = b.draws
+        await b.win(T + 8 * H)
+        assert await again.tick() == "closed"
+        assert len(await b.rows()) == 2 and b.draws == draws and len(b.market.bids) == 1
+        health = again.health()
+        assert health["stopped"] and health["enabled"]
+        [p] = await b.sql("SELECT state FROM attention_test_progress WHERE test_id = 't'")
+        assert p["state"] == "closed"
+    run(go)
 
 
 def test_a_test_whose_proof_offer_wakes_nobody_in_24_hours_stops_until_a_new_test_id():

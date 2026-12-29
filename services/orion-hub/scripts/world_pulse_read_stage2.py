@@ -26,6 +26,7 @@ from orion.world_pulse_read.journal import publish_journal
 from orion.llm.routes import fcc_model_for_route
 from orion.schemas.reading import ReadingRequestedV1, SourceFetchEvidenceV1
 from orion.schemas.reading_turn import ReadingRunBriefV1
+from orion.schemas.thought import TURN_REFUSED_PREFIX, refused_error
 from orion.world_pulse_read.durable import (
     ReadingCancelled,
     ReadingPending,
@@ -197,6 +198,10 @@ def _reason_from_non_final_frame(frames: list[Any]) -> str:
             return f"turn_error:{detail[:_FAIL_REASON_DETAIL_MAX_LEN]}"
         return "turn_error"
     if frame_type == "turn_deferred":
+        refused = refused_error(last)
+        if refused is not None:
+            # A no to this reading. Its own label, so the retry policy never asks again.
+            return refused[: len(TURN_REFUSED_PREFIX) + _FAIL_REASON_DETAIL_MAX_LEN]
         reason = str(last.get("reason") or "").strip()
         if reason:
             return f"turn_deferred:{reason[:_FAIL_REASON_DETAIL_MAX_LEN]}"

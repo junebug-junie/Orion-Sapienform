@@ -1300,7 +1300,7 @@ def api_debug_self_experiments_status(
 
 
 class SelfExperimentsTriggerRequest(BaseModel):
-    action: Literal["pulse", "metacog"] = "pulse"
+    action: Literal["pulse"] = "pulse"
     date: str | None = None
 
 
@@ -1584,12 +1584,8 @@ def api_debug_autonomy_goal_archive(req: AutonomyGoalArchiveRequest) -> Dict[str
 @router.post("/api/debug/self-experiments/trigger-daily")
 async def api_debug_self_experiments_trigger_daily(req: SelfExperimentsTriggerRequest) -> Dict[str, Any]:
     corr_id = str(uuid4())
-    if req.action == "pulse":
-        channel = "orion:actions:trigger:daily_pulse.v1"
-        kind = "orion.actions.trigger.daily_pulse.v1"
-    else:
-        channel = "orion:actions:trigger:daily_metacog.v1"
-        kind = "orion.actions.trigger.daily_metacog.v1"
+    channel = "orion:actions:trigger:daily_pulse.v1"
+    kind = "orion.actions.trigger.daily_pulse.v1"
     env = BaseEnvelope(
         kind=kind,
         source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
@@ -3245,6 +3241,9 @@ async def handle_chat_request(
     # through the plain cortex_client.chat() path below instead (a
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
+    if str(payload.get("mode") or "").strip().lower() == "fluid":
+        # Fluid needs the socket: a second reply comes later. Over HTTP it is Orion mode.
+        payload = {**payload, "mode": "orion"}
     _chat_mode = str(payload.get("mode") or "").strip().lower()
     if _chat_mode in ("orion", "agent"):
         from .pr_review_claim_chat import handle_pr_review_claim_chat

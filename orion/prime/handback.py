@@ -73,16 +73,18 @@ from typing import Any, Literal, Optional, Sequence
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.prime.acts import settle_concern
+from orion.prime.found import found_line
 from orion.prime.slots import known_ids, queue, seat_promise
 from orion.prime.state import (CARRIED_PROMISE_WHO, CONCERN_TTL, MAX_CONCERNS, PROMISE_CONCERN_LEAD,
                                PROMISE_EVENT_PREFIX, PROMISE_TEXT_CAP, WHO_WORDS, PrimeConcernV1, PrimeStateV1,
                                concern_turn_who, note_change, promise_concern_who, promise_not_to_juniper)
 from orion.regulation.juniper_turns import is_browser_surface_turn
+from orion.schemas.orion_pursuit import PURSUIT_SESSION_ID
 
 TURNS_KEY = "orion:prime:turns"
 HANDBACK_CHANNEL = "orion:cockpit:hop"
 
-TurnWho = Literal["chat_juniper", "curiosity", "consult", "letter", "intention", "play"]
+TurnWho = Literal["chat_juniper", "curiosity", "consult", "letter", "intention", "play", "pursuit"]
 
 CURIOSITY_SESSION_ID = "orion_curiosity"
 # orion/consult/core.py ORION_SESSION_PREFIX (a test pins the two together).
@@ -95,15 +97,18 @@ INTENTION_SESSION_ID = "orion_intention"
 # game page carries chat_history_source "retro_guest" (the chat_history_log source Hub writes for it).
 PLAY_LINE_SOURCE = "retro_commentary"
 PLAY_GUEST_SOURCE = "retro_guest"
-# Loop guard (choice-as-EFE design Step -1, "Dangerous failure"): a carry turn's own promises open no concern.
-NO_THREAD_WHO = frozenset({"intention"})
+# Loop guard (choice-as-EFE design Step -1, "Dangerous failure"): a carry turn's own promises open no concern. Nor do those of a pursuit's turn:
+# the work would go on outside the pursuit's own limits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime).
+NO_THREAD_WHO = {"intention": "a promise made inside a carry turn opens no concern (loop guard)",
+                 "pursuit": "a promise made while working on a pursuit opens no concern: it belongs to that pursuit"}
 # Orion's own system sessions are named orion_*; a Hub chat turn Juniper sent from a browser surface carries
 # ``surface_context`` on ingress (``classify_who``).
 SYSTEM_SESSION_PREFIX = "orion_"
 # Turns whose prompt is a record of earlier text, so a ``prime_concern:<id>`` in it is a quote, never an answer
 # (#3644: the 11-17 day letter quoted Orion's own "[prime_concern:438e69ed6bb3d798]" from the day's record and
 # settled that promise). Their prompt citations settle nothing; the turn is still handed back.
-NO_PROMPT_SETTLE_WHO = frozenset({"letter"})
+# A pursuit's prompt is its trail, which quotes earlier turns in the same way.
+NO_PROMPT_SETTLE_WHO = frozenset({"letter", "pursuit"})
 
 # A turn concern is a promise concern (orion/prime/state.py ``concern_ttl``: 72 h unkept, not 24 h).
 TURN_EVENT_PREFIX = PROMISE_EVENT_PREFIX
@@ -220,6 +225,8 @@ def classify_who(session_id: Optional[str], raw: dict[str, Any]) -> Optional[Tur
         return "letter"
     if sid == INTENTION_SESSION_ID:
         return "intention"
+    if sid == PURSUIT_SESSION_ID:
+        return "pursuit"
     # Game company patch 3 (spec rev 4 section 6 seam 3): a line Orion spoke while someone played, and a guest's
     # message from the game page, are play. Checked BEFORE Juniper's chat: a line runs in her chat session and a
     # guest types on a browser surface, so without this order either would be recorded as Juniper speaking.
@@ -280,7 +287,8 @@ def signal_from_hop(hop: dict[str, Any]) -> Optional[TurnSignalV1]:
     indices, quotes, kept = _counted_promises(raw.get("reflection"))
     verdict = raw.get("compliance_verdict")
     return TurnSignalV1(correlation_id=corr[:200], stage="finalize", at=at,
-                        final_excerpt=str(raw.get("final_text") or "")[:FINAL_EXCERPT_CAP],
+                        # A take-on's reply says what it found at its end, which the first characters would miss.
+                        final_excerpt=(found_line(str(raw.get("final_text") or "")) or str(raw.get("final_text") or ""))[:FINAL_EXCERPT_CAP],
                         verdict=str(verdict)[:40] if verdict else None, promise_indices=indices,
                         promise_quotes=quotes, promises_kept=kept)
 
@@ -335,6 +343,7 @@ PROMISE_TO: dict[str, str] = {
     "letter": "in a day letter",
     "intention": "in a carry turn",
     "play": "during a game sitting",
+    "pursuit": "while working on a pursuit",
 }
 
 
@@ -456,7 +465,7 @@ def fold_turn_signals(
         opened: Optional[str] = None
         refused: Optional[str] = None
         if refs and start.who in NO_THREAD_WHO:
-            refused = "a promise made inside a carry turn opens no concern (loop guard)"
+            refused = NO_THREAD_WHO[start.who]
         elif refs:
             bound = thread_refusal(state, turns.model_copy(update={"turn_concerns_opened_at": opened_at}), now,
                                    exempt=taken_on, room=False, for_who=start.who)

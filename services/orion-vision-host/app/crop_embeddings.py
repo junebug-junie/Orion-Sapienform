@@ -71,7 +71,8 @@ profile asks for.
 ``want_crop_faces``, the same crops ``face_fn`` sees also get
 ``adaface_embedding`` (512-d, unit), ``adaface_model_id``, ``adaface_norm``,
 ``adaface_face_px`` and ``adaface_face_prob``. It finds its own face, down to 20 px,
-so it can exist where the facenet vector does not. No picture is saved for such a
+so it can exist where the facenet vector does not. Where that finds none, the head is enlarged 3 times and
+searched again; such a face has its own ``adaface_model_id``. No picture is saved for such a
 face. Shadow only: nothing live reads it, and a failure costs only it.
 """
 
@@ -554,7 +555,7 @@ def _attach_adaface(
 ) -> None:
     """Shadow AdaFace vector (app/adaface_shadow.AdafaceHit) on embedded crops of a face label.
     ``adaface_model_id`` is set on every crop the model looked at, face or not, so "no face" and "the model was off"
-    are different rows. A failure costs the vectors of this frame and nothing else. Its crops carry "failed:<model id>"."""
+    are different rows. A face found only in the enlarged head carries that recipe's own id. A failure costs the vectors of this frame and nothing else. Its crops carry "failed:<model id>"."""
     rows = [row for row, i in enumerate(embedded) if _norm_label(objects[i].get("label")) in labels]
     for i in embedded:
         objects[i].update(dict.fromkeys(ADAFACE_KEYS))
@@ -575,7 +576,7 @@ def _attach_adaface(
         if hit is None:
             continue
         objects[embedded[row]].update(
-            adaface_embedding=[float(x) for x in hit.vector],
+            adaface_model_id=hit.model_id, adaface_embedding=[float(x) for x in hit.vector],
             adaface_norm=round(float(hit.norm), 4), adaface_face_px=round(float(hit.face_px), 1),
             adaface_face_prob=round(float(hit.face_prob), 4))
         stats["adaface"] += 1

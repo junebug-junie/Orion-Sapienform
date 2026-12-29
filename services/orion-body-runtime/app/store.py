@@ -141,6 +141,87 @@ class BodyStore:
         cur = int(self._meta_get(k) or 0)
         self._db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", (k, str(cur + n)))
 
+    def meta_get(self, k: str) -> Optional[str]:
+        with self._lock:
+            return self._meta_get(k)
+
+    def meta_set(self, k: str, v: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", (k, str(v)))
+
+    # --- roam: learned pace floors (free roam spec 2026-12-25) ------------------
+    _ROAM_FLOOR_PREFIX = "roam_floor:"
+
+    def roam_floors(self) -> dict[str, int]:
+        """The lowest speed each pace word is driven at, as the roam driver learned it. {} when nothing
+        was learned: the table in orion/embodiment/body_motion_table.py stands."""
+        with self._lock:
+            rows = self._db.execute("SELECT k, v FROM meta WHERE substr(k, 1, ?) = ?",
+                                    (len(self._ROAM_FLOOR_PREFIX), self._ROAM_FLOOR_PREFIX)).fetchall()
+        out: dict[str, int] = {}
+        for k, v in rows:
+            try:
+                out[k[len(self._ROAM_FLOOR_PREFIX):]] = int(v)
+            except ValueError:
+                continue
+        return out
+
+    def save_roam_floor(self, pace: str, speed: int) -> None:
+        self.meta_set(self._ROAM_FLOOR_PREFIX + pace, str(int(speed)))
+
+    def clear_roam_floors(self, pace: Optional[str] = None) -> int:
+        """Drop one learned floor, or all of them. Returns how many there were."""
+        with self._lock:
+            if pace is not None:
+                return max(0, self._db.execute("DELETE FROM meta WHERE k = ?", (self._ROAM_FLOOR_PREFIX + pace,)).rowcount)
+            cur = self._db.execute("DELETE FROM meta WHERE substr(k, 1, ?) = ?",
+                                   (len(self._ROAM_FLOOR_PREFIX), self._ROAM_FLOOR_PREFIX))
+            return max(0, cur.rowcount)
+
+    # --- roam: the roam that is running ------------------------------------------
+    _OPEN_ROAM_KEY = "open_roam"
+
+    def open_roam(self) -> Optional[str]:
+        """What is needed to close the roam that was running when the daemon died (JSON). None: no roam
+        was running. Written at the start of a roam and with each segment, never more often."""
+        return self.meta_get(self._OPEN_ROAM_KEY)
+
+    def _set_open_roam(self, record: Optional[str]) -> None:
+        if record is None:
+            self._db.execute("DELETE FROM meta WHERE k = ?", (self._OPEN_ROAM_KEY,))
+        else:
+            self._db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", (self._OPEN_ROAM_KEY, record))
+
+    def save_open_roam(self, record: Optional[str]) -> None:
+        with self._lock:
+            self._set_open_roam(record)
+
+    def enqueue_segment(self, event_id: str, channel: str, body: str, *, needs_ack: bool,
+                        open_roam: Optional[str], now: Optional[float] = None) -> bool:
+        """Queue one roam segment and set (or, with None, clear) the open roam record in ONE transaction.
+        So a crash can not leave a roam that is both ended in the outbox and still open here."""
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                inserted = self._enqueue(event_id, channel, body, False, needs_ack, ts)
+                self._set_open_roam(open_roam)
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            return inserted
+
+    def outcome_rows(self, action_id: str) -> list[tuple[str, str]]:
+        """(event_id, body) of every outcome row of one action still in the outbox, oldest first.
+        Done rows are pruned 24 h after their ack, so an older action has none."""
+        prefix = f"pbo-{action_id}-"
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT event_id, body FROM outbox WHERE channel = ? AND substr(event_id, 1, ?) = ? ORDER BY id ASC",
+                (OUTCOME_CHANNEL_NAME, len(prefix), prefix)).fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
+
     def dropped_total(self) -> int:
         with self._lock:
             return int(self._meta_get("outbox_dropped") or 0)
@@ -154,25 +235,29 @@ class BodyStore:
         A droppable row never needs an ack."""
         ts = time.time() if now is None else now
         with self._lock:
-            cur = self._db.execute(
-                "INSERT OR IGNORE INTO outbox(event_id, channel, body, created_at, droppable, needs_ack) "
-                "VALUES(?, ?, ?, ?, ?, ?)",
-                (event_id, channel, body, ts, 1 if droppable else 0, 1 if (needs_ack and not droppable) else 0),
+            return self._enqueue(event_id, channel, body, droppable, needs_ack, ts)
+
+    def _enqueue(self, event_id: str, channel: str, body: str, droppable: bool, needs_ack: bool, ts: float) -> bool:
+        """enqueue() for a caller that holds the lock."""
+        cur = self._db.execute(
+            "INSERT OR IGNORE INTO outbox(event_id, channel, body, created_at, droppable, needs_ack) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            (event_id, channel, body, ts, 1 if droppable else 0, 1 if (needs_ack and not droppable) else 0),
+        )
+        inserted = cur.rowcount == 1
+        # Not done = never sent, or sent and still waiting for its ack. Both count.
+        waiting = self._db.execute("SELECT COUNT(*) FROM outbox WHERE acked_at IS NULL").fetchone()[0]
+        over = waiting - OUTBOX_MAX_UNSENT
+        if over > 0:
+            # Drop heartbeats first, then the oldest state changes. Drive
+            # outcomes (the record of what the body did) go last.
+            self._db.execute(
+                "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE acked_at IS NULL "
+                "ORDER BY droppable DESC, (channel = ?) ASC, id ASC LIMIT ?)",
+                (OUTCOME_CHANNEL_NAME, over),
             )
-            inserted = cur.rowcount == 1
-            # Not done = never sent, or sent and still waiting for its ack. Both count.
-            waiting = self._db.execute("SELECT COUNT(*) FROM outbox WHERE acked_at IS NULL").fetchone()[0]
-            over = waiting - OUTBOX_MAX_UNSENT
-            if over > 0:
-                # Drop heartbeats first, then the oldest state changes. Drive
-                # outcomes (the record of what the body did) go last.
-                self._db.execute(
-                    "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE acked_at IS NULL "
-                    "ORDER BY droppable DESC, (channel = ?) ASC, id ASC LIMIT ?)",
-                    (OUTCOME_CHANNEL_NAME, over),
-                )
-                self._meta_add("outbox_dropped", over)
-            return inserted
+            self._meta_add("outbox_dropped", over)
+        return inserted
 
     _COLS = "id, event_id, channel, body, created_at, droppable, needs_ack, attempts"
 

@@ -132,7 +132,7 @@ def test_context_led_is_refused_with_its_reason_and_investigators_too():
             assert await co._open_chain(ExplorationRequestV1(start_ref="want:w", why="t", **kw), clock(), root_kind="thing",
                                         domain="intention", mode=mode) is None
         rows = await all_work(co)
-        assert [(w.state, w.reason) for w in rows] == [("refused", "context_led_waits_for_the_replay"), ("refused", "investigations_are_not_built")]
+        assert [(w.state, w.reason) for w in rows] == [("refused", "context_led_waits_for_the_replay"), ("refused", "only_prime_asks_for_an_investigation")]
         assert all(w.finished_at and not w.admitted_at for w in rows)
         assert await co.one_pass() == 0 and world.read == []
         chains = await co.store._do("SELECT state FROM work_chain")

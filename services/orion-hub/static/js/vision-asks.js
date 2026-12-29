@@ -93,6 +93,16 @@
   // More than this many pictures would not fit a phone-width card.
   const MAX_IMAGES = 4;
 
+  // "Orion wants to know" (2026-12-25, scripts/curiosity_ask_juniper.py): the one question a day a curiosity
+  // run may leave for Juniper. It sits above the other cards, says why it matters and what Orion found, and
+  // takes a long answer. "Pass" is a dismissal; Orion is told she passed, never that she said no.
+  const CURIOSITY_QUESTION_KIND = "curiosity_question";
+  const MAX_LONG_ANSWER = 2000;
+
+  function isCuriosityQuestion(ask) {
+    return !!ask && String(ask.source_kind || "") === CURIOSITY_QUESTION_KIND;
+  }
+
   function isSamePerson(ask) {
     return !!ask && String(ask.source_kind || "") === SAME_PERSON_KIND;
   }
@@ -173,6 +183,9 @@
       image: images[0] || { kind: "none", ref: "" },
       images: images,
       samePerson: isSamePerson(a),
+      curiosityQuestion: isCuriosityQuestion(a),
+      why: a.why ? String(a.why) : "",
+      found: a.found ? String(a.found) : "",
       personConfirm: isPersonConfirm(a),
       personName: isPersonConfirm(a) ? personConfirmName(a) : "",
       askedAt: askedAtText(a.created_at),
@@ -208,6 +221,7 @@
     if (detail === "revised_needs_note") return "Write how I should remember it first.";
     if (detail === "revised_too_short") return "Write it as a full sentence (at least " + MIN_REVISION_WORDS + " words). To drop it, press Reject.";
     if (detail === "revised_unchanged") return "That is the same as what I have. Change it, or press Confirm.";
+    if (detail === "answer_too_long") return "That answer is too long for this card (500 characters at most).";
     if (detail === "answer_must_be_yes_or_no") return "Press Same person, Different people, or Not sure.";
     if (detail === "same_person_takes_one_name") return "Same person takes one name.";
     if (detail === "name_too_long") return "That name is too long (120 characters at most).";
@@ -809,8 +823,56 @@
     return Promise.resolve(false);
   }
 
+  function renderCuriosityQuestion(doc, vm, onAction) {
+    const card = el(doc, "div", "rounded-lg border-2 border-amber-600 bg-gray-800 p-4 space-y-2");
+    card.setAttribute("data-ask-id", vm.askId);
+    card.setAttribute("data-ask-kind", "curiosity-question");
+    card.appendChild(el(doc, "h3", "text-sm font-semibold text-amber-300", "Orion wants to know"));
+    const id = nextId("ask-answer");
+    const question = el(doc, "label", "block text-base text-gray-100", vm.question);
+    question.setAttribute("for", id);
+    card.appendChild(question);
+    if (vm.why) card.appendChild(el(doc, "div", "text-xs text-gray-300", "Why it matters to Orion: " + vm.why));
+    if (vm.found) card.appendChild(el(doc, "div", "text-xs text-gray-300", "What Orion says they found so far: " + vm.found));
+    if (vm.askedAt) card.appendChild(el(doc, "div", "text-[11px] text-gray-500", "Asked " + vm.askedAt));
+    const box = el(doc, "textarea", "w-full bg-gray-900 text-gray-100 text-sm rounded px-2 py-1 border border-gray-700");
+    setStyle(box, { width: "100%", boxSizing: "border-box", minWidth: "0" });
+    box.setAttribute("id", id);
+    box.setAttribute("rows", "4");
+    box.setAttribute("maxlength", String(MAX_LONG_ANSWER));
+    box.setAttribute("data-ask-input", vm.askId);
+    card.appendChild(box);
+    const row = el(doc, "div", "flex items-center gap-2");
+    const answerBtn = el(doc, "button", "text-xs bg-sky-700 hover:bg-sky-600 text-white rounded px-3 py-1", "Answer");
+    answerBtn.setAttribute("type", "button");
+    answerBtn.setAttribute("data-ask-action", "answer");
+    const passBtn = el(doc, "button", "text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded px-3 py-1 border border-gray-600", "Pass");
+    passBtn.setAttribute("type", "button");
+    passBtn.setAttribute("data-ask-action", "dismiss");
+    const note = el(doc, "div", "text-[11px] text-amber-300 hidden");
+    note.setAttribute("data-empty-hint", "Type an answer first, or press Pass.");
+    function run(action, text) {
+      answerBtn.disabled = true;
+      passBtn.disabled = true;
+      return Promise.resolve(onAction(vm.askId, action, text, note)).finally(function () {
+        answerBtn.disabled = false;
+        passBtn.disabled = false;
+      });
+    }
+    answerBtn.addEventListener("click", function () { return run("answer", box.value); });
+    passBtn.addEventListener("click", function () { return run("dismiss", ""); });
+    row.appendChild(answerBtn);
+    row.appendChild(passBtn);
+    card.appendChild(row);
+    card.appendChild(el(doc, "div", "text-[11px] text-gray-500",
+      "Orion sees your exact words once, at the start of a later curiosity run. No answer is fine; this goes away after a week."));
+    card.appendChild(note);
+    return card;
+  }
+
   function renderAsk(doc, ask, onAction, fetchFn, onDone) {
     const vm = askCardViewModel(ask);
+    if (vm.curiosityQuestion) return renderCuriosityQuestion(doc, vm, onAction);
     if (vm.evalLabelReview) return renderEvalLabelReview(doc, vm, fetchFn || global.fetch.bind(global), onDone);
     if (vm.resolvable) return renderResolvable(doc, vm, onAction);
     if (vm.samePerson) return renderSamePerson(doc, vm, onAction);
@@ -1049,6 +1111,7 @@
     askImageViews: askImageViews,
     imageAlt: imageAlt,
     isSamePerson: isSamePerson,
+    isCuriosityQuestion: isCuriosityQuestion,
     pairIds: pairIds,
     samePersonSubmission: samePersonSubmission,
     isPersonConfirm: isPersonConfirm,

@@ -66,6 +66,7 @@ from orion.harness.reading_receipts import (
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
+from orion.schemas.orion_pursuit import PURSUIT_TURN_MARKED_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
@@ -102,6 +103,8 @@ class HarnessMotorResult:
     # Why the motor stopped (orion/harness/stop_reason.py): ``cancel:<reason>`` when a
     # harness cancel killed it, else the motor's error code, else None.
     stop_reason: str | None = None
+    # What outside content this turn took in (OutsideContent.reasons()); [] none, None unknown.
+    outside_content: list[str] | None = None
     draft_molecule: HarnessDraftMoleculeV1 | None = None
     grammar_collector: HarnessGrammarCollector | None = None
     # Wall time for the FCC leg ALONE -- the motor loop, not the turn. This is
@@ -207,6 +210,12 @@ def _served_model_from_metadata(meta: object) -> str | None:
     return raw or None
 
 
+def _started_fresh(meta: object) -> bool:
+    """True when the motor says this drive neither reloaded an earlier attempt's session nor was handed a digest of one."""
+    plan = meta.get("session_resume") if isinstance(meta, dict) else None
+    return isinstance(plan, dict) and plan.get("resumed") is False and not plan.get("carry_chars")
+
+
 def _session_continuation_from_metadata(meta: object) -> dict[str, Any] | None:
     """The motor's requested-vs-reported session record, or None when this turn named no session."""
     if not isinstance(meta, dict):
@@ -251,7 +260,7 @@ def is_chat_reply_request(request: Any) -> bool:
 
 
 def is_gh_read_only_request(request: Any) -> bool:
-    """True for a session round-up turn.
+    """True for a session round-up turn, and for a pursuit turn that starts from a marked trail.
 
     The harness workflow is Hub's source tag ``session_roundup:<roundup_id>``
     (``_session_roundup_step``). A durable re-send (#4127) uses that same tag.
@@ -264,6 +273,9 @@ def is_gh_read_only_request(request: Any) -> bool:
     workflow = str(getattr(request, "workflow", None) or "").strip()
     if not workflow:
         return False
+    # A pursuit turn whose trail was written after outside content (services/orion-durable-runs/app/pursuit_turns.py): GitHub is public.
+    if workflow.startswith(PURSUIT_TURN_MARKED_TAG + ":"):
+        return True
     if workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":"):
         return True
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
@@ -351,6 +363,7 @@ async def default_fcc_runner(
     timeout_sec: float = 120.0,
     reading_binding: Any = None,
     reading_only: bool = False,
+    wonder_binding: dict[str, Any] | None = None,
     gpu_lease: dict[str, Any] | None = None,
     pool_state: dict[str, Any] | None = None,
     chat_reply: bool = False,
@@ -380,6 +393,7 @@ async def default_fcc_runner(
         reply_cap=reply_cap,
         reading_binding=reading_binding,
         reading_only=reading_only,
+        wonder_binding=wonder_binding,
         prompt=prompt,
         correlation_id=correlation_id,
         fcc_model_label=fcc_model_label,
@@ -599,21 +613,29 @@ class HarnessRunner:
             list(getattr(request, "attachments", None) or []),
             correlation_id=str(getattr(request, "correlation_id", "") or ""),
         )
+        wonder_binding = getattr(request, "wonder_binding", None)
+        wonder_pointer = (
+            f"wonder_turn:{wonder_binding.get('sitting_id') or ''}:{wonder_binding.get('turn_n') or 1}"
+            if isinstance(wonder_binding, dict)
+            else None
+        )
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
             repair_overlay=overlay,
             answer_contract=request.answer_contract,
             workspace=fcc_workspace if fcc_workspace is not None else os.environ.get("HARNESS_FCC_WORKSPACE"),
-            prior_tool_fetch_names=prior_tool_fetch_names,
-            attachments=governor_attachments,
-            serving_placement=serving_placement,
-            recent_turns=list(getattr(request, "recent_turns", None) or []),
-            situation_prompt_fragment=getattr(request, "situation_prompt_fragment", None),
-            reading_binding=getattr(request, "reading_binding", None),
-            reading_only=getattr(request, "reading_only", False),
-            working_notes_block=working_notes_block,
-            prime_block=getattr(request, "prime_block", None),
+            prior_tool_fetch_names=None if wonder_binding is not None else prior_tool_fetch_names,
+            attachments=[] if wonder_binding is not None else governor_attachments,
+            serving_placement=None if wonder_binding is not None else serving_placement,
+            recent_turns=[] if wonder_binding is not None else list(getattr(request, "recent_turns", None) or []),
+            situation_prompt_fragment=None if wonder_binding is not None else getattr(request, "situation_prompt_fragment", None),
+            reading_binding=None if wonder_binding is not None else getattr(request, "reading_binding", None),
+            reading_only=False if wonder_binding is not None else getattr(request, "reading_only", False),
+            wonder_binding=wonder_binding,
+            working_notes_block=None if wonder_binding is not None else working_notes_block,
+            prime_block=None if wonder_binding is not None else getattr(request, "prime_block", None),
+            first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
         )
 
         lived_block: dict[str, Any] | None = None
@@ -649,15 +671,25 @@ class HarnessRunner:
                            request.correlation_id, self_definition_status, self_definition_read_error)
 
         try:
+            boot_step = (
+                {
+                    "_cockpit": COCKPIT_MOTOR_BOOT_MARKER,
+                    "prompt": wonder_pointer,
+                    "wonder_turn_ref": wonder_pointer,
+                    "prompt_char_len": len(prompt),
+                }
+                if wonder_pointer
+                else {
+                    "_cockpit": COCKPIT_MOTOR_BOOT_MARKER,
+                    "prompt": prompt,
+                    "prompt_char_len": len(prompt),
+                }
+            )
             await publish_harness_run_step(
                 self.bus,
                 correlation_id=request.correlation_id,
                 step_index=-1,
-                step={
-                    "_cockpit": COCKPIT_MOTOR_BOOT_MARKER,
-                    "prompt": prompt,
-                    "prompt_char_len": len(prompt),
-                },
+                step=boot_step,
                 channel=self.step_channel,
             )
         except Exception:
@@ -728,24 +760,29 @@ class HarnessRunner:
         turn_findings = TurnFindings()
         cut_short_reason: str | None = None
 
+        # Every durable run has a resume key, also on its first attempt. The motor's last frame says whether a session was
+        # really resumed; a chat reply never resumes one.
+        started_fresh = is_chat_reply_request(request)
         if getattr(request, "resume_key", None):
             # A resumed CLI session may already hold outside text the step stream never shows.
             outside_content.add("resume")
+        outside_content.observe_prompt(prompt)
         try:
             async for event in self.fcc_runner(
                 **({"gpu_lease": request.gpu_lease.model_dump(mode="json")}
                    if getattr(request, "gpu_lease", None) is not None else {}),
                 **({"pool_state": turn_pool_state} if isinstance(turn_pool_state, dict) else {}),
                 **({"resume_key": request.resume_key} if getattr(request, "resume_key", None) else {}),
-                **({"task_anchor": anchor} if (anchor := compose_task_anchor(
+                **({"task_anchor": anchor} if (wonder_binding is None and (anchor := compose_task_anchor(
                     build_task_anchor(
                         request.user_message, reading_only=bool(getattr(request, "reading_only", False)),
                         utterance_origin=getattr(request, "utterance_origin", None)),
                     # A curiosity run that took a focus: the focus and its disposition instruction.
                     build_focus_anchor(getattr(request, "curiosity_focus", None)),
-                )) else {}),
-                **({"reading_binding": request.reading_binding} if getattr(request, "reading_binding", None) else {}),
-                **({"reading_only": True} if getattr(request, "reading_only", False) else {}),
+                ))) else {}),
+                **({"reading_binding": request.reading_binding} if (wonder_binding is None and getattr(request, "reading_binding", None)) else {}),
+                **({"reading_only": True} if (wonder_binding is None and getattr(request, "reading_only", False)) else {}),
+                **({"wonder_binding": wonder_binding} if wonder_binding is not None else {}),
                 # Only a Juniper-originated Hub chat reply. Passed only when true so
                 # custom fcc_runner callables that predate it keep working.
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
@@ -766,8 +803,7 @@ class HarnessRunner:
                     if not isinstance(step, dict):
                         continue
                     reading_tracker.observe(step)
-                    if notes_file is not None:
-                        outside_content.observe(step)
+                    outside_content.observe(step)  # every turn, not only one with a notes file: the turn record says what was seen
                     # Heartbeat frames stay in the live stream, receipts and step_count (unchanged)
                     # but are not grammar-recorded work: kept out of the collector atoms AND out
                     # of step_char_sum/max so avg_step_chars (= sum / completed atoms) keeps a
@@ -786,7 +822,7 @@ class HarnessRunner:
                             tool_failure_streak = 1
                             _last_tool_failure_kind = kind
                         tool_failure_streak_max = max(tool_failure_streak_max, tool_failure_streak)
-                    summary = summarize_harness_step(step, index=step_count)
+                    summary = wonder_pointer if wonder_pointer else summarize_harness_step(step, index=step_count)
                     if not progress_frame:
                         last_recorded_step_order = step_count + 1
                         collector.record_step_started(order=step_count + 1, summary=summary)
@@ -813,11 +849,20 @@ class HarnessRunner:
                     if not progress_frame:
                         collector.record_step_completed(order=step_count)
                     try:
-                        # Stamp summary the door/sql mirrors already look for (A2).
-                        step_for_record = dict(step) if isinstance(step, dict) else {"raw": step}
-                        step_for_record.setdefault("summary", summary)
-                        if tool_name and "type" not in step_for_record:
-                            step_for_record["type"] = tool_name
+                        if wonder_pointer:
+                            # Section 9: cockpit_turn_sighting and step bus messages carry only the pointer.
+                            step_for_record = {
+                                "type": tool_name or "step",
+                                "wonder_turn_ref": wonder_pointer,
+                                "summary": wonder_pointer,
+                                "redacted": True,
+                            }
+                        else:
+                            # Stamp summary the door/sql mirrors already look for (A2).
+                            step_for_record = dict(step) if isinstance(step, dict) else {"raw": step}
+                            step_for_record.setdefault("summary", summary)
+                            if tool_name and "type" not in step_for_record:
+                                step_for_record["type"] = tool_name
                         await publish_harness_run_step(
                             self.bus,
                             correlation_id=request.correlation_id,
@@ -844,6 +889,7 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    started_fresh = started_fresh or _started_fresh(meta)
                     seen_continuation = _session_continuation_from_metadata(meta)
                     if seen_continuation is not None:
                         session_continuation = seen_continuation
@@ -894,6 +940,7 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(err_meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    started_fresh = started_fresh or _started_fresh(err_meta)
                     seen_continuation = _session_continuation_from_metadata(err_meta)
                     if seen_continuation is not None:
                         session_continuation = seen_continuation
@@ -967,6 +1014,8 @@ class HarnessRunner:
                     )
                     break
         finally:
+            outside_content.observe_digs(str(request.correlation_id or ""))
+            outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
             if notes_on:
                 # Success, error event, or an exception/cancel out of the loop: always harvest.
                 await asyncio.shield(self._settle_working_notes(
@@ -974,7 +1023,7 @@ class HarnessRunner:
                     session_id=notes_session,
                     notes_file=notes_file,
                     carried_in=working_notes_block or "",
-                    outside_content=outside_content.reasons(),
+                    outside_content=outside_seen,
                 ))
 
         reading_receipts = reading_tracker.outcomes()
@@ -1069,6 +1118,7 @@ class HarnessRunner:
                 step_count=step_count,
                 exit_code=exit_code,
                 stop_reason=stop_reason,
+                outside_content=outside_seen,
                 compliance_verdict=compliance_verdict if compliance_verdict != "completed" else "failed",
                 grounding_status=grounding_status if grounding_status != "grounded" else "empty_draft",
                 grammar_collector=collector,
@@ -1140,6 +1190,7 @@ class HarnessRunner:
             step_count=step_count,
             exit_code=exit_code,
             stop_reason=stop_reason,
+            outside_content=outside_seen,
             compliance_verdict=compliance_verdict,
             grounding_status=grounding_status,
             cut_short_reason=cut_short_reason,

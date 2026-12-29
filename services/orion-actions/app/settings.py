@@ -14,7 +14,6 @@ _BLANK_ENV_BOOL_FIELDS = (
     "rpc_health_channel_latency_enabled",
     "actions_daily_run_on_startup",
     "actions_daily_pulse_enabled",
-    "actions_daily_metacog_enabled",
     "actions_async_messages_enabled",
     "actions_daily_async_messages_enabled",
     "actions_daily_email_enabled",
@@ -62,7 +61,7 @@ class Settings(BaseSettings):
 
     actions_subscribe_channel: str = Field("orion:collapse:triage", alias="ACTIONS_SUBSCRIBE_CHANNEL")
     actions_subscribe_channels: str = Field(
-        "orion:collapse:triage,orion:collapse:stored,orion:actions:trigger:daily_pulse.v1,orion:actions:trigger:daily_metacog.v1,orion:actions:trigger:journal.v1,orion:world_pulse:run:result",
+        "orion:collapse:triage,orion:collapse:stored,orion:actions:trigger:daily_pulse.v1,orion:actions:trigger:journal.v1,orion:world_pulse:run:result",
         alias="ACTIONS_SUBSCRIBE_CHANNELS",
     )
     actions_audit_channel: str = Field("orion:actions:audit", alias="ACTIONS_AUDIT_CHANNEL")
@@ -98,8 +97,7 @@ class Settings(BaseSettings):
     actions_daily_llm_route: str | None = Field(None, alias="ACTIONS_DAILY_LLM_ROUTE")
     actions_journal_llm_route: str | None = Field(None, alias="ACTIONS_JOURNAL_LLM_ROUTE")
     actions_exec_timeout_seconds: float = Field(240.0, alias="ACTIONS_EXEC_TIMEOUT_SECONDS")
-    # Act ledger (body economy A5): each daily_metacog_v1 attempt (`actions.daily_metacog`, infer)
-    # and each in-process journal compose (`actions.journal`, make) publishes act_opened/act_closed
+    # Act ledger (body economy A5): each in-process journal compose (`actions.journal`, make) publishes act_opened/act_closed
     # on orion:grammar:event. Durable journal.compose runs are left to orion-durable-runs' own
     # act producer (not shipped yet), so a journal is never counted twice.
     # Off = no acts. app/act_emit.py.
@@ -130,10 +128,6 @@ class Settings(BaseSettings):
     actions_daily_pulse_hour_local: int = Field(8, alias="ACTIONS_DAILY_PULSE_HOUR_LOCAL")
     actions_daily_pulse_minute_local: int = Field(30, alias="ACTIONS_DAILY_PULSE_MINUTE_LOCAL")
 
-    actions_daily_metacog_enabled: bool = Field(False, alias="ACTIONS_DAILY_METACOG_ENABLED")
-    actions_daily_metacog_hour_local: int = Field(20, alias="ACTIONS_DAILY_METACOG_HOUR_LOCAL")
-    actions_daily_metacog_minute_local: int = Field(15, alias="ACTIONS_DAILY_METACOG_MINUTE_LOCAL")
-
     actions_daily_goal_archive_enabled: bool = Field(True, alias="ACTIONS_DAILY_GOAL_ARCHIVE_ENABLED")
     actions_daily_goal_archive_run_on_startup: bool = Field(
         True, alias="ACTIONS_DAILY_GOAL_ARCHIVE_RUN_ON_STARTUP"
@@ -142,7 +136,7 @@ class Settings(BaseSettings):
     actions_daily_goal_archive_minute_local: int = Field(15, alias="ACTIONS_DAILY_GOAL_ARCHIVE_MINUTE_LOCAL")
     actions_async_messages_enabled: bool = Field(True, alias="ACTIONS_ASYNC_MESSAGES_ENABLED")
     actions_daily_async_messages_enabled: bool = Field(True, alias="ACTIONS_DAILY_ASYNC_MESSAGES_ENABLED")
-    # Retired 2026-09-30: the raw-JSON "Daily Pulse"/"Daily Metacog" emails are no longer
+    # Retired 2026-09-30: the raw-JSON "Daily Pulse" email is no longer
     # sent. Generation, self-experiment enqueue, and in-app copies are unaffected.
     actions_daily_email_enabled: bool = Field(False, alias="ACTIONS_DAILY_EMAIL_ENABLED")
     actions_pending_attention_enabled: bool = Field(True, alias="ACTIONS_PENDING_ATTENTION_ENABLED")

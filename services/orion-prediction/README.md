@@ -418,6 +418,32 @@ and whether the claim holds, or the reason there is no number. It is not a bet: 
 and Orion's own tables are allowed. It runs after the finding bets, at most 5 checks a pass. Progress is in `/health` under
 `turn_self_bets.answer_checks`. No flag, no bus event. Rules: `orion/curiosity/answer_check.py`.
 
+## Expecting: guesses from Orion's picture (`app/mind_expectations.py`, `POST /expectations/menu|place`)
+
+Orion keeps a picture of what is going on. After each new picture, orion-durable-runs asks the model what is now more or less likely than
+usual. This service says what can be asked, keeps the guesses, and checks them. No model decides who was right. Design:
+`docs/superpowers/specs/2026-12-24-expecting-loop-design.md`.
+
+- **The menu** (`orion/expecting/menu.py`, shared with `scripts/analysis/replay_expecting.py`): at most 8 things that code can check, each
+  with how often it usually happens. Only things between 10 and 90% are on it. "Juniper writes" has one rate for when she has just written
+  and one for when she has been quiet. One forecast this service already holds may be on it, with its own chance. A thing is not offered
+  again while a guess about it runs. Named people are never on it: Orion does not want to predict them (2026-12-25).
+- **Placing** is all or nothing for a bad request (422), and safe to repeat. At most 3 things in one run, one open guess about a thing, and
+  one open guess that names a claim. What is left out is counted by reason in `refused`. The same guess made without the picture is stored
+  beside it (`with_picture` false).
+- **Settling**, once a minute: after the deadline, plus the time a late row may still need (5 h for a message, 2 h for the timeline, 6 h
+  for a visit to the office, which is stored when it is over, 14 h for a memory). Acts are settled by the act ledger and a finding bet by its own grader. A quiet window means that it did not happen. It is
+  unknown only when something else proves that it could not have been seen: Hub up, or the camera watching, for under 20% of the window,
+  nothing at all reaching the timeline afterwards, no memory of anything, or an act closed as void. When Hub went down and nothing shows that it came back, her silence waits. What nobody could settle in 7 days is unknown.
+- **What comes out:** one `mind_expectation_result` row for each guess, with its surprise and its weight against the usual rate. The chronicle
+  in orion-durable-runs turns each settled guess made with the picture into one `expectation_result` event.
+- **`/health` `mind_expectations`:** the last pass, and a 28-day summary. It has the usual rate against what happened, by kind; the unknown
+  results for "more" and "less" apart; each word against what happened; and the gain of the picture over the same model without it, over the
+  usual rate, and over always saying "more".
+
+No switch here: `UNDERSTANDING_EXPECTING_ENABLED` in orion-durable-runs starts and stops new guesses, and what is placed is still settled.
+Needs `manual_migration_mind_expectation_v1.sql`. Without its tables only this part stops, and both routes answer 503.
+
 ## Lost bets that came back (`app/returned_bets.py`)
 
 Hub shows a lost curiosity bet beside the belief it tested. This counts whether that leads to another test. When the

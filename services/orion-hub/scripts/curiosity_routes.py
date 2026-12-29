@@ -189,6 +189,8 @@ async def _read_schedule() -> dict[str, Any]:
             _SELF_DAILY_COUNT_KEY_PREFIX,
             _SENSE_EVAL_COOLDOWN_KEY,
             _SENSE_EVAL_DAILY_COUNT_KEY_PREFIX,
+            _WONDER_COOLDOWN_KEY,
+            _WONDER_DAILY_COUNT_KEY_PREFIX,
         )
 
         cfg = get_settings()
@@ -210,6 +212,12 @@ async def _read_schedule() -> dict[str, Any]:
                 "HUB_CURIOSITY_SELF_SENSE_EVAL_ENABLED",
                 "HUB_CURIOSITY_SELF_SENSE_EVAL_DAILY_CAP",
                 "HUB_CURIOSITY_SELF_SENSE_EVAL_MIN_COOLDOWN_SEC",
+            ),
+            "wonder": (
+                _WONDER_COOLDOWN_KEY, _WONDER_DAILY_COUNT_KEY_PREFIX,
+                "HUB_CURIOSITY_WONDER_ENABLED",
+                "HUB_CURIOSITY_WONDER_DAILY_CAP",
+                "HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC",
             ),
         }
         assert set(spec) == set(LINES), "a line was added without a budget tile"

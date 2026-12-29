@@ -59,7 +59,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 from orion.curiosity.journal import OUTREACH_TAG
 from orion.curiosity.self_inquiry import LINE_INVESTIGATE, LINE_SELF_INQUIRY
-from orion.curiosity.worldview import _as_bool, _as_float, _as_int, hop_order_key
+from orion.curiosity.wonder import LINE_WONDER
+from orion.curiosity.worldview import _as_bool, _as_float, _as_int, flat_text, hop_order_key
 from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, not_scored_reason, scores_are_measurement
 
 logger = logging.getLogger("orion.curiosity.run_story")
@@ -69,11 +70,12 @@ logger = logging.getLogger("orion.curiosity.run_story")
 # test_curiosity_routes_runs.py` pins the two equal.
 LINE_SELF_SENSE_EVAL = "self_sense_eval"
 
-# Plain words for the three lines -- the only vocabulary the page shows.
+# Plain words for the four lines -- the only vocabulary the page shows.
 LINE_LABELS: dict[str, str] = {
     LINE_INVESTIGATE: "World question",
     LINE_SELF_INQUIRY: "Self question",
     LINE_SELF_SENSE_EVAL: "Self-sense check",
+    LINE_WONDER: "Wonder sitting",
 }
 LINES = tuple(LINE_LABELS)
 
@@ -213,7 +215,7 @@ def _iso(ms: Optional[int]) -> Optional[str]:
 
 
 def _text(value: Any, limit: int = _TEXT_LIMIT) -> str:
-    return str(value or "").strip()[:limit]
+    return flat_text(value)[:limit]
 
 
 def _ellipsize(value: str, limit: int) -> str:

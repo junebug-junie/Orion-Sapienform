@@ -90,6 +90,7 @@ from orion.schemas.attention_candidate import (
     ROOM_JOINT_NODE_ID,
     STREET_RHYTHM_NODE_ID,
     WORLD_CHAT_SOURCE_ID,
+    REACTION_SOURCE_ID,
     WORLD_PLAY_SOURCE_ID,
     WORLD_READING_SOURCE_ID,
     AttentionCandidateV1,
@@ -645,7 +646,8 @@ def rank_candidates(
 
 # World sources that step aside while Juniper is talking: Orion's own reading, and a game someone plays
 # on Orion (game company patch 4: "yields to Juniper", spec section 7). Juniper's chat never yields.
-YIELDS_TO_CHAT: tuple[str, ...] = (WORLD_READING_SOURCE_ID, WORLD_PLAY_SOURCE_ID)
+# So does what Orion's own organs made of an earlier winner (thought:reaction).
+YIELDS_TO_CHAT: tuple[str, ...] = (WORLD_READING_SOURCE_ID, WORLD_PLAY_SOURCE_ID, REACTION_SOURCE_ID)
 
 
 def yield_reading_to_chat(ranking: WorldFirstRanking) -> WorldFirstRanking:

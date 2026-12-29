@@ -396,7 +396,8 @@ def build_compose_request(
         route_intent="none",
         verb=JOURNAL_COMPOSE_VERB,
         packs=[],
-        options={"source": "orion-actions", "policy_dispatch_only": True, **(options or {})},
+        options={"source": "orion-actions", "policy_dispatch_only": True, "structured_output_method": "json_object_only",
+                 **(options or {})},
         recall=RecallDirective(enabled=bool(recall_enabled), required=False, profile=recall_profile),
         context=context,
     )

@@ -92,6 +92,12 @@ CAMERA_INPUT_STREAMS_EXPECTED_ONLINE: tuple[str, ...] = ("cam0", "walkway")
 # read the same day: 8.1 / 10.2 / 8.0. 30 min is ~1.8x the worst gap seen and 2 cron ticks.
 ALARM_SIGNAL_MAX_AGE = timedelta(minutes=30)
 
+# Orion's attention broadcast: one row per contest that ran on a good graph copy. On 2026-12-24 the
+# rows stopped at 18:20Z because the graph load failed every time, and every rung here stayed green
+# (issue #5919). Live over the 7 days before that: worst gap 14.5 min, next 13.0 and 12.3.
+# 30 min is about twice the worst gap and 3 cron ticks.
+ATTENTION_BROADCAST_MAX_AGE = timedelta(minutes=30)
+
 RUNGS: tuple[Rung, ...] = (
     # Raw input lanes (the three grammar lanes the substrate consumes with a
     # dedicated partial index; see idx_grammar_events_*_consume).
@@ -136,6 +142,9 @@ RUNGS: tuple[Rung, ...] = (
     Rung("signal:substrate.strain", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.strain"),
     Rung("signal:substrate.street", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.street"),
     Rung("signal:substrate.room_arrival", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.room_arrival"),
+    Rung("signal:substrate.feeling", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.feeling"),
+    # What Orion attends to. Not the "attention" rung below: that is the field-attention frame.
+    Rung("attention_broadcast", "substrate_attention_broadcast_log", "generated_at", ATTENTION_BROADCAST_MAX_AGE),
     # The ladder proper, bottom to top.
     Rung("field_state", "substrate_field_state", "generated_at", _TICK),
     Rung("attention", "substrate_attention_frames", "generated_at", _TICK),
@@ -219,6 +228,157 @@ def evaluate_alarm_pe_absence(rows: Iterable[Sequence]) -> AlarmPeAbsenceResult:
 
 
 # ---------------------------------------------------------------------------
+# 1b2. Camera visits: work went in, nothing came out
+# ---------------------------------------------------------------------------
+
+VISIT_WRITER_KEY = "visit_writer"
+#: One row each: visits that went in, how many have no row behind them, when the newest of those was.
+#: Both writers run inside orion-sql-writer every few minutes. They can fail alone while every other table fills.
+#: Every arrival of the 14 days to 2026-12-24 had its session (16 of 16). The lower edge gives the writer time
+#: (a pass is decided again while it is young); the upper edge lets a fixed fault go green within a day.
+VISIT_WRITER_SQL: tuple[tuple[str, str], ...] = (
+    # Somebody came into the office or in front of the laptop: vision_office_sessions.build_spans names the session after that row.
+    ("rooms", """
+SELECT count(*), count(*) FILTER (WHERE o.session_id IS NULL), max(t.occurred_at) FILTER (WHERE o.session_id IS NULL)
+FROM vision_presence_transition t
+LEFT JOIN vision_office_session o ON o.session_id = t.presence_id || '-' || t.transition_id
+WHERE t.presence_id IN ('cam0', 'carbon') AND t.to_state = 'present'
+  AND (t.from_state IS NULL OR t.from_state IN ('absent', 'unknown'))
+  AND t.occurred_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'"""),
+    # A pass or a room visit with a face vector: app/vision_belief.py writes at least one row for each, even "unclear".
+    # adaface_norm is stored with the vector or not at all (app/vision_crop_persist.py; 0 of 5,370 differ in the week to 2026-12-25),
+    # and Orion may read it: with orion_scope.vision_visit_belief they can run this query themselves.
+    ("beliefs", """
+WITH visit AS (
+    SELECT s.story_id AS id, s.ended_at FROM vision_motion_story s
+    WHERE s.kind = 'person' AND s.ended_at BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
+      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.crop_id = ANY(s.crop_ids) AND c.adaface_norm IS NOT NULL)
+    UNION ALL
+    SELECT o.session_id, coalesce(o.ended_at, o.last_seen_at) FROM vision_office_session o
+    WHERE coalesce(o.ended_at, o.last_seen_at) BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
+      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.stream_id = o.stream_id AND c.label = 'person'
+                  AND c.observed_at BETWEEN o.started_at AND coalesce(o.ended_at, o.last_seen_at) AND c.adaface_norm IS NOT NULL)
+), judged AS (
+    SELECT v.ended_at, EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = v.id) AS done FROM visit v
+)
+SELECT count(*), count(*) FILTER (WHERE NOT done), max(ended_at) FILTER (WHERE NOT done) FROM judged"""),
+    # Every saved person picture is also searched for a face by the model the beliefs read. When that stops, "beliefs" above sees
+    # no visits and says nothing. Counted while the newest picture lacks its look, or when more than 1 in 20 of the
+    # window do (and at least 5): a search that fails now and then. A restart in between is under that. A burst of failures stays
+    # red until it leaves the window. 0 of 3,182 lacked it on 2026-12-24, 0 of 3,862 on 2026-12-25.
+    ("looks", """
+WITH crop AS (
+    SELECT c.observed_at, coalesce(c.adaface_model_id, 'failed:') NOT LIKE 'failed:%' AS looked FROM vision_crop_observation c
+    WHERE c.label = 'person' AND c.embedding IS NOT NULL
+      AND c.observed_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'
+)
+SELECT count(*), CASE WHEN (array_agg(looked ORDER BY observed_at DESC))[1] AND count(*) FILTER (WHERE NOT looked) < greatest(5, count(*) / 20.0)
+                      THEN 0 ELSE count(*) FILTER (WHERE NOT looked) END,
+       max(observed_at) FILTER (WHERE NOT looked) FROM crop"""),
+)
+
+#: Between the migration and the first pass of the new writer the table is there and empty. That is a deploy, not lost visits,
+#: for six hours: a writer that never works must reach Juniper too. The watch's own stored runs say since when.
+BELIEFS_NEVER = "the writer has never written a row"
+BELIEFS_OWED_SQL = f"""
+SELECT EXISTS (SELECT 1 FROM vision_visit_belief) OR EXISTS (
+    SELECT 1 FROM orion_ladder_watch_run r CROSS JOIN LATERAL unnest(r.could_not_check) AS u(said)
+    WHERE r.checked_at < now() - interval '6 hours' AND u.said LIKE '{VISIT_WRITER_KEY}:beliefs:%{BELIEFS_NEVER}%')"""
+
+
+@dataclass(frozen=True)
+class VisitWriterResult:
+    """Red: a visit went in and nothing came out. No visits at all is neither red nor green: it proves nothing."""
+
+    name: str
+    seen: int
+    missing: int
+    newest_missing: Optional[datetime] = None
+
+    @property
+    def key(self) -> str:
+        return f"{VISIT_WRITER_KEY}:{self.name}"
+
+    @property
+    def red(self) -> bool:
+        return self.missing > 0
+
+    @property
+    def green(self) -> bool:
+        return self.seen > 0 and not self.red
+
+    def summary(self) -> str:
+        what = {"rooms": "arrivals have no session", "looks": "saved person pictures were not searched for a face"}.get(
+            self.name, "visits with a readable face have no answer about who it was")
+        newest = f" (newest {_as_utc(self.newest_missing).isoformat()})" if self.newest_missing else ""
+        return f"{self.key}: {self.missing} of {self.seen} {what} in the last 20 h{newest}"
+
+
+# ---------------------------------------------------------------------------
+# 1b3. Sight: camera windows that no model read
+# ---------------------------------------------------------------------------
+
+SIGHT_UNREAD_KEY = "sight_unread"
+#: One row: the council's asks that bus_tract holds, how many were never served, when the newest of those was, all camera
+#: windows, all served scene reads. The last two are there because asks alone can hide an outage: the council asks one at a
+#: time, so with orch down a late ask starts a path with one organ in it, and bus_tract does not keep those. Served, not
+#: "called": the gateway also reports a call that the model server failed. The upper edge lets a path close.
+SIGHT_UNREAD_SQL = """
+WITH bounds AS (SELECT now() - interval '130 minutes' AS lo, now() - interval '10 minutes' AS hi),
+ask AS (
+    SELECT b.segment_started_at AS asked_at, EXISTS (
+        SELECT 1 FROM llm_call_usage u WHERE u.correlation_id = b.correlation_id AND u.outcome = 'served'
+          AND (u.route = 'metacog_perception' OR u.verb = 'vision_council_interpret')) AS served
+    FROM bus_tract b, bounds
+    WHERE b.segment_started_at BETWEEN lo AND hi AND b.steps @> '[{"organ":"vision-council","channel":"orion:cortex:request"}]'
+)
+SELECT count(*), count(*) FILTER (WHERE NOT served), max(asked_at) FILTER (WHERE NOT served),
+       (SELECT count(*) FROM vision_scene_inventory, bounds WHERE observed_at BETWEEN lo AND hi),
+       (SELECT count(*) FROM llm_call_usage, bounds WHERE recorded_at BETWEEN lo AND hi AND outcome = 'served'
+          AND (route = 'metacog_perception' OR verb = 'vision_council_interpret'))
+FROM ask"""
+#: Over the 14 days to 2026-12-26 no such span had fewer than 22 served reads or 1,554 windows. The share, replayed every
+#: 10 minutes on the asks before the cortex hop, was red on 2026-12-12 only (0.85); the worst other day was 2026-12-25 (0.47).
+SIGHT_UNREAD_MIN_WINDOWS = 200
+SIGHT_UNREAD_MIN_ASKS = 10
+SIGHT_UNREAD_RED_SHARE = 0.5
+SIGHT_UNREAD_GREEN_SHARE = 0.25
+
+
+@dataclass(frozen=True)
+class SightUnreadResult:
+    """Red: the cameras send and not one scene read was served, or at least half the known asks were not. Green needs enough
+    asks and under a quarter unread. Between them it is neither, so a card is not sent again each time the share crosses a line."""
+
+    asked: int
+    unread: int
+    newest_unread: Optional[datetime] = None
+    windows: int = 0
+    served: int = 0
+
+    @property
+    def share(self) -> float:
+        return self.unread / self.asked if self.asked else 0.0
+
+    @property
+    def nothing_served(self) -> bool:
+        return self.windows >= SIGHT_UNREAD_MIN_WINDOWS and self.served == 0
+
+    @property
+    def red(self) -> bool:
+        return self.nothing_served or (self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share >= SIGHT_UNREAD_RED_SHARE)
+
+    @property
+    def green(self) -> bool:
+        return not self.red and self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share < SIGHT_UNREAD_GREEN_SHARE
+
+    def summary(self) -> str:
+        newest = f" (newest {_as_utc(self.newest_unread).isoformat()})" if self.newest_unread else ""
+        return (f"{SIGHT_UNREAD_KEY}: {self.served} scene reads served for {self.windows} camera windows in the last 2 h; "
+                f"{self.unread} of {self.asked} known asks from vision-council got none{newest}")
+
+
+# ---------------------------------------------------------------------------
 # 1c. Organ acts: the live half of the integration gate's rule 7
 # ---------------------------------------------------------------------------
 
@@ -247,6 +407,7 @@ class OrganActsResult:
     waiting: tuple[tuple[str, str], ...] = ()  # (actor, until): claimed, no row yet, still inside its date
     arrived: tuple[str, ...] = ()  # listed as unproven and has rows now: a note, never a card (nothing is wrong)
     owing: tuple[str, ...] = ()  # organs with owed_acts: what they choose is not in grammar_acts at all
+    chronology_waiting: tuple[tuple[str, str, str, int], ...] = ()  # (kind, since, until, age_days): non-red visibility in orion_ladder_watch_run
 
     @property
     def red(self) -> bool:
@@ -260,7 +421,13 @@ class OrganActsResult:
         found = f"{len(self.problems)} problem(s)" if self.red else "each filed under one organ"
         arrived = f"; first act seen, remove from unproven_acts: {', '.join(self.arrived)}" if self.arrived else ""
         owing = f"; NOT covered, {len(self.owing)} organs still owe acts: {', '.join(self.owing)}" if self.owing else ""
-        return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}{arrived}{owing}"
+        chron = (
+            "; chronology deferred: "
+            + ", ".join(f"{k} (since {s}, until {u}, {d}d)" if s else f"{k} (until {u})" for k, s, u, d in self.chronology_waiting)
+            if self.chronology_waiting
+            else ""
+        )
+        return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}{arrived}{owing}{chron}"
 
 
 def _day(entry: object, key: str) -> Optional[date]:
@@ -303,9 +470,204 @@ def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date
             continue
         late = f", and its date to be seen by, {until.isoformat()}, has passed. Listed reason: {entry.get('why')}" if until else ""
         problems.append(OrganActProblem("never_seen", actor, f"{actor}: organ {organ} claims it and it has never filed an act{late}"))
+    chron = registry.get("chronology")
+    chronology_waiting: list[tuple[str, str, str, int]] = []
+    if isinstance(chron, Mapping):
+        exp = chron.get("experience_only")
+        if isinstance(exp, Mapping):
+            for kind, entry in sorted(exp.items()):
+                if isinstance(entry, Mapping) and str(entry.get("category") or "") == "deferred_arc":
+                    until = _day(entry, "until")
+                    since = _day(entry, "since")
+                    if until is not None and today > until:
+                        span = f" (deferred since {since.isoformat()})" if since else ""
+                        problems.append(OrganActProblem(
+                            "chronology_expired", str(kind),
+                            f"{kind}: chronology deferred_arc date {until.isoformat()} has passed{span}. Listed reason: {entry.get('why')}",
+                        ))
+                    elif until is not None:
+                        age = max(0, (today - since).days) if since else 0
+                        chronology_waiting.append((str(kind), since.isoformat() if since else "", until.isoformat(), age))
+        planned = chron.get("planned_promotions")
+        if isinstance(planned, Mapping):
+            for kind, entry in sorted(planned.items()):
+                if isinstance(entry, Mapping):
+                    until = _day(entry, "until")
+                    since = _day(entry, "since")
+                    if until is not None and today > until:
+                        span = f" (planned since {since.isoformat()})" if since else ""
+                        problems.append(OrganActProblem(
+                            "chronology_expired", str(kind),
+                            f"{kind}: chronology planned_promotions date {until.isoformat()} has passed{span}. Listed reason: {entry.get('why')}",
+                        ))
+                    elif until is not None:
+                        age = max(0, (today - since).days) if since else 0
+                        chronology_waiting.append((str(kind), since.isoformat() if since else "", until.isoformat(), age))
     return OrganActsResult(problems=tuple(problems), live=len(live), waiting=tuple(waiting),
                            arrived=tuple(sorted(a for a in map(str, unproven) if a in live)),
-                           owing=tuple(sorted(str(o) for o, s in organs.items() if (s or {}).get("owed_acts"))))
+                           owing=tuple(sorted(str(o) for o, s in organs.items() if (s or {}).get("owed_acts"))),
+                           chronology_waiting=tuple(chronology_waiting))
+
+
+# ---------------------------------------------------------------------------
+# 1d. Chronology liveness: the live half of Rule 10 (per-kind, N=14 days)
+# ---------------------------------------------------------------------------
+
+CHRONOLOGY_LIVENESS_KEY = "chronology_liveness"
+CHRONOLOGY_WINDOW_DAYS = 14
+# Arc kinds that only happen on faults, optional play/roam, or sporadic episodes: quiet 14d spells are
+# healthy unless their source events WERE written in temporal_self_event while temporal_self_arc got 0 rows.
+SPARSE_ARC_KINDS = frozenset({"faculty", "strain", "binding", "play", "street", "roam", "pursuit"})
+# Arc kinds built from non-event streams (attention broadcast ticks), not a TemporalSourceKind in chronology.arcs.
+BUILTIN_ARC_KINDS = frozenset({"attention"})
+# Folded kinds that only happen on faults/deferrals/rare dream hypotheses: quiet 14d spells are healthy.
+SPARSE_FOLDED_KINDS = frozenset({"visual_deferral", "embodied_body_event", "dream_hypothesis"})
+CHRONOLOGY_ARCS_SQL = (
+    "SELECT kind, count(*), max(began_at) FROM temporal_self_arc "
+    "WHERE day_id >= to_char((now() AT TIME ZONE 'America/Denver')::date - (%s + 1), 'YYYY-MM-DD') "
+    "AND began_at >= now() - make_interval(days => %s) GROUP BY kind"
+)
+CHRONOLOGY_EVENTS_SQL = (
+    "SELECT source_kind, count(*), max(occurred_at) FROM temporal_self_event "
+    "WHERE day_id >= to_char((now() AT TIME ZONE 'America/Denver')::date - (%s + 1), 'YYYY-MM-DD') "
+    "AND occurred_at >= now() - make_interval(days => %s) GROUP BY source_kind"
+)
+
+
+@dataclass(frozen=True)
+class ChronologyLivenessProblem:
+    kind: str  # "arc_silent" | "folded_silent" | "retired_seen" | "issue_closed"
+    subject: str
+    text: str
+
+    @property
+    def key(self) -> str:
+        return f"{CHRONOLOGY_LIVENESS_KEY}:{self.kind}:{self.subject}"
+
+
+@dataclass(frozen=True)
+class ChronologyLivenessResult:
+    """Per-kind chronology liveness over the last CHRONOLOGY_WINDOW_DAYS days (never a total)."""
+
+    problems: tuple[ChronologyLivenessProblem, ...] = ()
+    live_arcs: int = 0
+    live_folded: int = 0
+    waiting_arcs: tuple[tuple[str, str], ...] = ()
+    arrived_arcs: tuple[str, ...] = ()
+
+    @property
+    def red(self) -> bool:
+        return bool(self.problems)
+
+    def red_keys(self) -> list[str]:
+        return [p.key for p in self.problems]
+
+    def summary(self) -> str:
+        found = f"{len(self.problems)} problem(s)" if self.red else "all declared kinds live"
+        wait = f"; unproven arcs waiting: {', '.join(f'{k} (until {u})' for k, u in self.waiting_arcs)}" if self.waiting_arcs else ""
+        arr = f"; unproven arcs arrived, remove from unproven_arcs: {', '.join(self.arrived_arcs)}" if self.arrived_arcs else ""
+        return f"{CHRONOLOGY_LIVENESS_KEY}: {self.live_arcs} arc kinds, {self.live_folded} folded kinds live ({CHRONOLOGY_WINDOW_DAYS}d), {found}{wait}{arr}"
+
+
+def evaluate_chronology_liveness(
+    arc_rows: Iterable[Sequence],
+    event_rows: Iterable[Sequence],
+    registry: Mapping,
+    mind_map: Optional[Mapping],
+    today: date,
+    *,
+    window_days: int = CHRONOLOGY_WINDOW_DAYS,
+    open_issues: Optional[Mapping[int, bool]] = None,
+) -> ChronologyLivenessResult:
+    """Pure: per-kind liveness of chronology.arcs, chronology.folded, mind_map retired_kinds, and linked issues."""
+    live_arcs = {str(r[0]): (int(r[1] or 0), r[2]) for r in arc_rows if r[0] and int(r[1] or 0) > 0}
+    live_events = {str(r[0]): (int(r[1] or 0), r[2]) for r in event_rows if r[0] and int(r[1] or 0) > 0}
+    chron = registry.get("chronology") if isinstance(registry, Mapping) else None
+    chron = chron if isinstance(chron, Mapping) else {}
+    arcs_map = chron.get("arcs") if isinstance(chron.get("arcs"), Mapping) else {}
+    folded_map = chron.get("folded") if isinstance(chron.get("folded"), Mapping) else {}
+    unproven_arcs = chron.get("unproven_arcs") if isinstance(chron.get("unproven_arcs"), Mapping) else {}
+    exp_map = chron.get("experience_only") if isinstance(chron.get("experience_only"), Mapping) else {}
+    planned = chron.get("planned_promotions") if isinstance(chron.get("planned_promotions"), Mapping) else {}
+    retired = (mind_map.get("retired_kinds") if isinstance(mind_map, Mapping) else None) or {}
+    retired = retired if isinstance(retired, Mapping) else {}
+
+    sources_by_arc: dict[str, list[str]] = {}
+    for skind, akind in arcs_map.items():
+        sources_by_arc.setdefault(str(akind), []).append(str(skind))
+
+    expected_arcs = sorted({str(v) for v in arcs_map.values()} | (set(BUILTIN_ARC_KINDS) if arcs_map else set()))
+    problems: list[ChronologyLivenessProblem] = []
+    waiting_arcs: list[tuple[str, str]] = []
+
+    for akind in expected_arcs:
+        if akind in live_arcs:
+            continue
+        entry = unproven_arcs.get(akind)
+        until = _day(entry, "until")
+        if until is not None and today <= until:
+            waiting_arcs.append((akind, until.isoformat()))
+            continue
+        # Sparse / fault-only arc kinds are healthy when quiet unless their source events actually landed
+        # in temporal_self_event (proving folding failed) OR an explicit unproven_arcs deadline expired.
+        if akind in SPARSE_ARC_KINDS and until is None:
+            seen_sources = sorted(s for s in sources_by_arc.get(akind, ()) if s in live_events)
+            if not seen_sources:
+                continue
+            problems.append(ChronologyLivenessProblem(
+                "arc_silent", akind,
+                f"arc kind {akind}: source events ({', '.join(seen_sources)}) arrived in {window_days}d but produced 0 temporal_self_arc rows.",
+            ))
+            continue
+        late = f", and its unproven_arcs date {until.isoformat()} has passed" if until else ""
+        problems.append(ChronologyLivenessProblem(
+            "arc_silent", akind,
+            f"arc kind {akind}: declared in chronology.arcs but produced 0 temporal_self_arc rows in {window_days}d{late}.",
+        ))
+
+    for fkind in sorted(str(k) for k in folded_map):
+        if fkind in live_events:
+            continue
+        if fkind in SPARSE_FOLDED_KINDS:
+            continue
+        problems.append(ChronologyLivenessProblem(
+            "folded_silent", fkind,
+            f"folded kind {fkind}: declared in chronology.folded but produced 0 temporal_self_event rows in {window_days}d.",
+        ))
+
+    for rkind, entry in sorted(retired.items()):
+        if str(rkind) not in live_events:
+            continue
+        last = _day(entry, "last")
+        n, newest = live_events[str(rkind)]
+        if last is None or (newest is not None and _as_utc(newest).date() > last):
+            problems.append(ChronologyLivenessProblem(
+                "retired_seen", str(rkind),
+                f"retired kind {rkind}: retired on {last}, but {n} temporal_self_event row(s) appeared (newest {newest}).",
+            ))
+
+    if open_issues is not None:
+        for section, bucket in (("experience_only", exp_map), ("planned_promotions", planned), ("unproven_arcs", unproven_arcs)):
+            for kind, entry in sorted(bucket.items()):
+                if not isinstance(entry, Mapping):
+                    continue
+                if section == "experience_only" and str(entry.get("category") or "") != "deferred_arc":
+                    continue
+                issue_num = entry.get("issue")
+                if isinstance(issue_num, int) and not isinstance(issue_num, bool) and open_issues.get(issue_num) is False:
+                    problems.append(ChronologyLivenessProblem(
+                        "issue_closed", str(kind),
+                        f"{kind}: linked GitHub issue #{issue_num} is closed or missing while {kind} is still in chronology.{section}.",
+                    ))
+
+    arrived = sorted(str(k) for k in unproven_arcs if str(k) in live_arcs)
+    return ChronologyLivenessResult(
+        problems=tuple(problems),
+        live_arcs=sum(1 for k in expected_arcs if k in live_arcs),
+        live_folded=sum(1 for k in folded_map if str(k) in live_events),
+        waiting_arcs=tuple(waiting_arcs),
+        arrived_arcs=tuple(arrived),
+    )
 
 
 def freshness_sql(rung: Rung) -> str:
@@ -621,10 +983,28 @@ class LadderReport:
     alarm_pe_absence: Optional[AlarmPeAbsenceResult] = None
     # grammar_acts' actors vs config/integration/organs.yaml. None = the check did not run this tick.
     organ_acts: Optional[OrganActsResult] = None
+    # Per-kind chronology arc/folded/retired liveness (Rule 10 live half). None = did not run this tick.
+    chronology_liveness: Optional[ChronologyLivenessResult] = None
+    # Camera visits with no row behind them. A check that could not run is absent.
+    visit_writers: list[VisitWriterResult] = field(default_factory=list)
+    # Camera windows no model read. None = the check did not run this tick.
+    sight_unread: Optional[SightUnreadResult] = None
+
+    @property
+    def red_sight_unread(self) -> bool:
+        return self.sight_unread is not None and self.sight_unread.red
+
+    @property
+    def red_visit_writers(self) -> list[VisitWriterResult]:
+        return [v for v in self.visit_writers if v.red]
 
     @property
     def red_organ_acts(self) -> bool:
         return self.organ_acts is not None and self.organ_acts.red
+
+    @property
+    def red_chronology_liveness(self) -> bool:
+        return self.chronology_liveness is not None and self.chronology_liveness.red
 
     @property
     def red_alarm_pe_absence(self) -> bool:
@@ -648,10 +1028,8 @@ class LadderReport:
 
     @property
     def red(self) -> bool:
-        return bool(
-            self.red_rungs or self.red_skew or self.red_migrations or self.red_detection_rates
-            or self.red_alarm_pe_absence or self.red_organ_acts
-        )
+        """From the keys, so a red report always names a check: a new red source goes in ``red_keys`` only."""
+        return bool(self.red_keys())
 
     def red_keys(self) -> list[str]:
         """Stable identifiers for debounce: one per failing rung / skewed container."""
@@ -663,6 +1041,11 @@ class LadderReport:
             keys.append(ALARM_PE_ABSENCE_KEY)
         if self.organ_acts is not None:
             keys += self.organ_acts.red_keys()
+        if self.chronology_liveness is not None:
+            keys += self.chronology_liveness.red_keys()
+        keys += [v.key for v in self.red_visit_writers]
+        if self.red_sight_unread:
+            keys.append(SIGHT_UNREAD_KEY)
         return sorted(set(keys))
 
     def green_keys(self, delivered: Iterable[str] = ()) -> list[str]:
@@ -702,14 +1085,23 @@ class LadderReport:
         if self.organ_acts is not None:
             still = set(self.organ_acts.red_keys())
             keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
+        if self.chronology_liveness is not None:
+            still_c = set(self.chronology_liveness.red_keys())
+            keys += [k for k in delivered if k.startswith(f"{CHRONOLOGY_LIVENESS_KEY}:") and k not in still_c]
+        keys += [v.key for v in self.visit_writers if v.green]
+        if self.sight_unread is not None and self.sight_unread.green:
+            keys.append(SIGHT_UNREAD_KEY)
         return sorted(keys)
 
     def severity(self) -> str:
         """critical when anything that stops cognition is red; warning when the
-        only findings are a blind detector (perception degraded, nothing stopped) or
-        an act filed under the wrong name (nothing stopped, the record is incomplete)."""
+        only findings are a blind detector (perception degraded, nothing stopped), camera
+        visits with no record, or an act filed under the wrong name (nothing stopped, the record is incomplete)."""
         keys = self.red_keys()
-        warning_only = all(k.startswith(("rung:detection_rate:", f"{ORGAN_ACTS_KEY}:")) for k in keys)
+        warning_only = all(
+            k.startswith(("rung:detection_rate:", f"{ORGAN_ACTS_KEY}:", f"{CHRONOLOGY_LIVENESS_KEY}:", f"{VISIT_WRITER_KEY}:"))
+            for k in keys
+        )
         return "warning" if keys and warning_only else "critical"
 
     def alert_message(self) -> str:
@@ -739,6 +1131,19 @@ class LadderReport:
             lines.append("What Orion's organs did does not match the organ list (config/integration/organs.yaml: acts, unproven_acts, retired_acts):")
             lines += [f"- {p.text}" for p in self.organ_acts.problems]
             lines.append("Fix the list, or find out why the act is never filed. The rule: .agents/wiki/contracts.md, Integration gate.")
+        if self.red_chronology_liveness:
+            lines.append("Orion's live chronology does not match config/integration/organs.yaml (Rule 10 live half):")
+            lines += [f"- {p.text}" for p in self.chronology_liveness.problems]
+            lines.append("Check why the declared arc or folded kind went silent, or update config/integration/organs.yaml.")
+        if self.red_visit_writers:
+            lines.append("Somebody was on camera and Orion has no record of the visit:")
+            lines += [f"- {v.summary()}" for v in self.red_visit_writers]
+            lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief, and for pictures not searched "
+                         "the orion-vision-host status (adaface_shadow).")
+        if self.red_sight_unread:
+            lines.append("Orion's cameras send windows, and the scene reads fail:")
+            lines.append(f"- {self.sight_unread.summary()}")
+            lines.append("Is orion-vision-council running? Read its log for 'cortex hop failed', then orion-cortex-orch, orion-cortex-exec and the GPU pool.")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -782,6 +1187,27 @@ class LadderReport:
                 "waiting": [{"actor": a, "until": u} for a, u in self.organ_acts.waiting],
                 "arrived": list(self.organ_acts.arrived),
                 "owing": list(self.organ_acts.owing),
+            },
+            "chronology_liveness": None if self.chronology_liveness is None else {
+                "red": self.chronology_liveness.red,
+                "live_arcs": self.chronology_liveness.live_arcs,
+                "live_folded": self.chronology_liveness.live_folded,
+                "problems": [{"kind": p.kind, "subject": p.subject, "text": p.text} for p in self.chronology_liveness.problems],
+                "waiting_arcs": [{"kind": k, "until": u} for k, u in self.chronology_liveness.waiting_arcs],
+                "arrived_arcs": list(self.chronology_liveness.arrived_arcs),
+            },
+            "visit_writers": [
+                {"key": v.key, "red": v.red, "seen": v.seen, "missing": v.missing,
+                 "newest_missing": v.newest_missing.isoformat() if v.newest_missing else None}
+                for v in self.visit_writers
+            ],
+            "sight_unread": None if self.sight_unread is None else {
+                "red": self.sight_unread.red,
+                "asked": self.sight_unread.asked,
+                "unread": self.sight_unread.unread,
+                "windows": self.sight_unread.windows,
+                "served": self.sight_unread.served,
+                "newest_unread": self.sight_unread.newest_unread.isoformat() if self.sight_unread.newest_unread else None,
             },
             "detection_rates": [
                 {

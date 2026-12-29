@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from orion.chores.turn import last_line
 from orion.curiosity.focus import FOCUS_TTL
 from orion.prime import gate
+from orion.prime.found import finding
 from orion.schemas.prime_gate import GateState, PrimeGateCuriosityV1, PrimeGateRequestV1
 
 # How long an ask waits for its run: as long as a question in the waiting slot does.
@@ -76,11 +77,13 @@ def end_of_run(run: Optional[Mapping[str, Any]], record: Optional[Mapping[str, A
         # The cut can be in the middle of the line, or right after it.
         end = last_line(text) + kept[len(kept.rstrip()):] + rest
         ask = next((a for line in reversed(end.splitlines()) if (a := gate.needs_juniper(line))), None)
+        text = gate.clean(kept + rest)
     else:
         ask = gate.needs_juniper(text)
+    found = finding(text)
     if ask:
-        return gate.End("needs_juniper", "the reply says it needs something from Juniper", ask=ask)
-    return gate.End("done", "the run finished; its result goes in the next daily letter")
+        return gate.End("needs_juniper", "the reply says it needs something from Juniper", ask=ask, found=found)
+    return gate.End("done", "the run finished; its result goes in the next daily letter", found=found)
 
 
 # --- Prime's side: what it asked for, and what it is shown ------------------------------------------------------------

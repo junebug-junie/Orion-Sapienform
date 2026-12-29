@@ -75,8 +75,8 @@ def test_light_sql_module_does_not_import_orion_substrate() -> None:
     )
     out = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    # 4 alarms (cabinet/strain/street + room_arrival from PR #4627) + 2 cameras = 6.
-    assert out.stdout.strip() == "6"
+    # 5 alarms (cabinet/strain/street + room_arrival + feeling) + 2 cameras = 7.
+    assert out.stdout.strip() == "7"
 
 
 # --- node values ----------------------------------------------------------------------------

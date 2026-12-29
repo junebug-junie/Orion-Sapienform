@@ -77,6 +77,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.curiosity.ask_juniper import ASK_KIND
 from orion.memory.episode.confirmation import (
     MAX_NOTE_CHARS,
     RESOLUTION_ASK_STATUS,
@@ -118,6 +119,10 @@ CHANNEL_ASK_ANSWERED = "orion:ask:answered"
 ASK_ANSWERED_KIND = "orion.ask.answered.v1"
 CHANNEL_LOOP_OUTCOME = "orion:attention:loop_outcome"
 MAX_ANSWER_CHARS = 500
+# "Orion wants to know" (scripts/curiosity_ask_juniper.py): a real answer needs room, and Orion is shown her
+# exact words, so line breaks and capitals are kept.
+CURIOSITY_QUESTION_KIND = ASK_KIND
+MAX_LONG_ANSWER_CHARS = 2000
 MAX_LIST = 50
 
 DEFAULT_CROP_THUMB_DIR = "/mnt/telemetry/orion-vision-host/crop_thumbs"
@@ -161,7 +166,8 @@ ANSWER_BLOCKED_KINDS = tuple(RESOLVABLE_KINDS) + (EVAL_LABEL_REVIEW_KIND,)
 # (AmbiguousParameterError) -- caught in review, pinned by a real-Postgres test.
 CLOSE_ASK_SQL = """
 UPDATE orion_ask
-SET status = $2, answer = $3::text, answered_at = now(), answer_detail = $7::jsonb
+SET status = $2, answer = $3::text, answered_at = now(),
+    answer_detail = CASE WHEN source_kind = 'curiosity_question' THEN answer_detail ELSE $7::jsonb END
 WHERE ask_id = $1
   AND status = 'open'
   AND (expires_at IS NULL OR expires_at > now())
@@ -197,7 +203,8 @@ class AskDismissBody(BaseModel):
 
 
 class AskAnswerBody(BaseModel):
-    answer: str = Field(min_length=1, max_length=MAX_ANSWER_CHARS)
+    # Over MAX_ANSWER_CHARS only on an "Orion wants to know" card (checked against the card).
+    answer: str = Field(min_length=1, max_length=MAX_LONG_ANSWER_CHARS)
     # "Same person?" cards only: individual_id -> name (empty names are dropped).
     names: dict[str, Annotated[str, Field(max_length=MAX_ANSWER_CHARS)]] = Field(default_factory=dict)
     # Multi-picture "who is this?" cards only: one entry per picture.
@@ -437,18 +444,31 @@ async def list_asks(
                 FROM orion_ask
                 WHERE status = $1
                   AND ($1 <> 'open' OR expires_at IS NULL OR expires_at > now())
-                ORDER BY created_at DESC
+                ORDER BY (source_kind = 'curiosity_question') DESC, created_at DESC
                 LIMIT $2
                 """,
                 status,
                 limit,
             )
             asks = [_row_dict(r) for r in rows]
+            await _attach_curiosity_question(conn, asks)
             await _attach_memory_statements(conn, asks)
             await _attach_eval_label_review(conn, asks)
     except Exception as exc:
         _raise_store_http(exc)
     return {"ok": True, "status": status, "asks": asks}
+
+
+async def _attach_curiosity_question(conn: Any, asks: list[dict[str, Any]]) -> None:
+    """Why it matters to Orion and what they already found, on "Orion wants to know" cards."""
+    mine = {a["ask_id"]: a for a in asks if a.get("source_kind") == CURIOSITY_QUESTION_KIND}
+    if not mine:
+        return
+    rows = await conn.fetch(
+        "SELECT ask_id, answer_detail ->> 'why' AS why, answer_detail ->> 'found' AS found FROM orion_ask "
+        "WHERE ask_id = ANY($1::text[])", list(mine))
+    for r in rows:
+        mine[r["ask_id"]]["why"], mine[r["ask_id"]]["found"] = r["why"] or "", r["found"] or ""
 
 
 async def _attach_eval_label_review(conn: Any, asks: list[dict[str, Any]]) -> None:
@@ -569,7 +589,9 @@ async def _close_ask(
     pictures: Optional[list[PictureAnswer]] = None,
     dont_know: bool = False,
     why: str = "",
+    exact_answer: Optional[str] = None,
 ) -> dict[str, Any]:
+    """``exact_answer``: her words as typed, stored instead of ``answer`` on an "Orion wants to know" card."""
     pool = _pool(request)
     row: Any = None
     existing: Any = None
@@ -578,6 +600,12 @@ async def _close_ask(
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                if exact_answer is not None and (exact_answer != answer or len(exact_answer) > MAX_ANSWER_CHARS):
+                    kind = await conn.fetchval("SELECT source_kind FROM orion_ask WHERE ask_id = $1", ask_id)
+                    if kind == CURIOSITY_QUESTION_KIND:
+                        answer = exact_answer
+                    elif answer is not None and len(answer) > MAX_ANSWER_CHARS:
+                        raise HTTPException(status_code=422, detail="answer_too_long")
                 detail = await _answer_detail(conn, ask_id, answer, names or {}, pictures or [], dont_know, why)
                 row = await conn.fetchrow(
                     CLOSE_ASK_SQL,
@@ -653,7 +681,8 @@ async def answer_ask(request: Request, ask_id: str, body: AskAnswerBody) -> dict
     if len(body.names) > 2:
         raise HTTPException(status_code=422, detail="name_for_unknown_individual")
     return await _close_ask(request, ask_id, new_status="answered", answer=answer,
-                            names=body.names, pictures=body.pictures, why=clean_why(body.why))
+                            names=body.names, pictures=body.pictures, why=clean_why(body.why),
+                            exact_answer=body.answer.replace("\x00", "").strip())
 
 
 @router.post("/api/asks/{ask_id}/dismiss")

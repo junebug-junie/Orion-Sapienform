@@ -1,6 +1,6 @@
-"""Body economy A5: daily metacog (`infer`) and in-process journal (`make`) acts.
+"""Body economy A5: in-process journal (`make`) acts.
 
-Driven through the real lifespan closures (`_execute_daily`, `_dispatch_journal`), with the bus,
+Driven through the real lifespan closures (`_dispatch_journal`, `_execute_daily`), with the bus,
 cortex RPC and notify faked, the same way test_daily_retry_gate.py drives the daily path.
 """
 from __future__ import annotations
@@ -17,10 +17,9 @@ from app import act_emit
 from app import main as actions_main
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
-METACOG_JSON = json.dumps({
-    "date": "2026-10-22", "timezone": "America/Denver", "thinking_patterns": ["p"], "blindspots": [],
-    "course_correction": "tighten grounding", "tomorrow_experiment": "run one bounded check",
-    "tomorrow_experiment_skill_id": None, "confidence": 0.6,
+PULSE_JSON = json.dumps({
+    "date": "2026-10-22", "timezone": "America/Denver", "yesterday_theme": "t", "today_focus": "f",
+    "gentle_challenge": "c", "confidence": 0.6,
 })
 
 
@@ -121,12 +120,12 @@ class _Harness:
         return _grammar_events(self.hunters[0])
 
 
-async def _metacog_tick(app, local_date="2026-10-23"):
+async def _pulse_tick(app, local_date="2026-10-23"):
     from datetime import datetime, timezone
 
     return await app.state.scheduled_daily_tick(
-        action_name=actions_main.ACTION_DAILY_METACOG_V1, due=True, local_date=local_date,
-        now_utc=datetime(2026, 10, 24, 2, 15, tzinfo=timezone.utc), forced_date=None,
+        action_name=actions_main.ACTION_DAILY_PULSE_V1, due=True, local_date=local_date,
+        now_utc=datetime(2026, 10, 24, 14, 30, tzinfo=timezone.utc), forced_date=None,
     )
 
 
@@ -135,48 +134,31 @@ def _journal_env(summary="a thing happened worth writing down") -> BaseEnvelope:
                         correlation_id=str(uuid4()), payload={"summary": summary})
 
 
-# --- daily metacog -------------------------------------------------------------------------------
+# --- daily pulse ---------------------------------------------------------------------------------
 
-def test_daily_metacog_success_opens_and_closes_one_infer_act(tmp_path):
-    h = _Harness(plan_payload={"result": {"status": "success", "final_text": METACOG_JSON}})
-    events = asyncio.run(h.run(tmp_path, _metacog_tick))
-    assert [e["event_kind"] for e in events] == ["act_opened", "act_closed"]
-    opened, closed = events
-    assert opened["act"]["actor"] == "actions.daily_metacog" and opened["act"]["verb"] == "infer"
-    assert opened["act"]["act_id"] == closed["act"]["act_id"]
-    assert opened["provenance"]["source_service"] == "orion-actions"
-    assert closed["act"]["outcome"]["value"] == 1.0
-    assert closed["act"]["cost"]["seconds"] >= 0.0
-    assert set(closed["act"]["cost"]) == {"seconds", "gpu_seconds", "tokens", "watts"}  # V1 only
-    assert opened["correlation_id"] == closed["correlation_id"] == str(h.sent[0].correlation_id)
+@pytest.mark.parametrize("plan_payload,notify_ok,outcome", [
+    ({"result": {"status": "success", "final_text": PULSE_JSON}}, True, "completed"),
+    ({"result": {"status": "success", "final_text": PULSE_JSON}}, False, "failed"),
+    ({"result": {"status": "fail", "final_text": None}}, True, "failed"),
+])
+def test_daily_pulse_is_not_an_act(tmp_path, plan_payload, notify_ok, outcome):
+    outcomes = []
 
+    async def body(app):
+        outcomes.append(await _pulse_tick(app))
 
-def test_daily_metacog_failure_closes_zero(tmp_path):
-    h = _Harness(plan_payload={"result": {"status": "fail", "final_text": None, "steps": [
-        {"step_name": "draft", "status": "fail", "error": "daily_metacog_prompt_over_limit"}]}})
-    events = asyncio.run(h.run(tmp_path, _metacog_tick))
-    assert [e["event_kind"] for e in events] == ["act_opened", "act_closed"]
-    assert events[1]["act"]["outcome"]["value"] == 0.0
-    assert events[1]["act"]["outcome"]["note"].startswith("raised:RuntimeError")
+    h = _Harness(plan_payload=plan_payload, notify_ok=notify_ok)
+    assert asyncio.run(h.run(tmp_path, body)) == []
+    assert outcomes == [outcome]
 
 
-def test_daily_metacog_notify_failure_closes_zero(tmp_path):
-    h = _Harness(plan_payload={"result": {"status": "success", "final_text": METACOG_JSON}}, notify_ok=False)
-    events = asyncio.run(h.run(tmp_path, _metacog_tick))
-    assert events[-1]["act"]["outcome"]["value"] == 0.0
-    assert "notify_failed" in events[-1]["act"]["outcome"]["note"]
+def test_daily_pulse_cancellation_propagates(tmp_path):
+    async def body(app):
+        with pytest.raises(asyncio.CancelledError):
+            await _pulse_tick(app)
 
-
-def test_daily_pulse_is_not_an_act(tmp_path):
-    from datetime import datetime, timezone
-
-    async def pulse(app):
-        await app.state.scheduled_daily_tick(
-            action_name=actions_main.ACTION_DAILY_PULSE_V1, due=True, local_date="2026-10-23",
-            now_utc=datetime(2026, 10, 24, 14, 30, tzinfo=timezone.utc), forced_date=None)
-
-    h = _Harness(plan_payload={"result": {"status": "fail", "final_text": None}})
-    assert asyncio.run(h.run(tmp_path, pulse)) == []
+    h = _Harness(rpc_error=asyncio.CancelledError())
+    assert asyncio.run(h.run(tmp_path, body)) == []
 
 
 # --- journal -------------------------------------------------------------------------------------
@@ -192,6 +174,10 @@ def test_journal_compose_success_opens_and_closes_one_make_act(tmp_path):
     assert [e["event_kind"] for e in events] == ["act_opened", "act_closed"]
     opened, closed = events
     assert opened["act"]["actor"] == "actions.journal" and opened["act"]["verb"] == "make"
+    assert opened["act"]["act_id"] == closed["act"]["act_id"]
+    assert opened["provenance"]["source_service"] == "orion-actions"
+    assert closed["act"]["cost"]["seconds"] >= 0.0
+    assert set(closed["act"]["cost"]) == {"seconds", "gpu_seconds", "tokens", "watts"}  # V1 only
     # The act's id is the compose request's id (the one its GPU leases carry), not the trigger's.
     assert opened["correlation_id"] == closed["correlation_id"] == str(h.sent[0].correlation_id)
     assert opened["correlation_id"] != str(env.correlation_id)
@@ -242,10 +228,8 @@ def test_redelivered_trigger_is_the_same_act(tmp_path):
 def test_flag_off_emits_nothing(tmp_path):
     async def body(app):
         await app.state.bus_handler(_journal_env())
-        await _metacog_tick(app)
 
-    h = _Harness(orch_payload={"ok": True},
-                 plan_payload={"result": {"status": "success", "final_text": METACOG_JSON}}, emit=False)
+    h = _Harness(orch_payload={"ok": True}, emit=False)
     assert asyncio.run(h.run(tmp_path, body)) == []
 
 
@@ -280,7 +264,6 @@ def test_world_pulse_journal_goes_durable_and_emits_no_actions_act(tmp_path):
 @pytest.mark.parametrize("timeout,expected", [(420.0, 480.0)])
 def test_journal_horizon_is_the_compose_deadline(timeout, expected):
     assert act_emit.journal_horizon_sec(timeout) == expected
-    assert act_emit.daily_metacog_horizon_sec(timeout) == 4 * timeout + 60.0
 
 
 def test_trace_closes_once_and_survives_a_failing_publish():
@@ -335,15 +318,4 @@ def test_journal_cancellation_closes_zero_and_propagates(tmp_path):
     events = asyncio.run(h.run(tmp_path, body))
     assert [e["event_kind"] for e in events] == ["act_opened", "act_closed"]
     assert events[1]["act"]["outcome"]["value"] == 0.0
-    assert events[1]["act"]["outcome"]["note"].startswith("raised:CancelledError")
-
-
-def test_daily_metacog_cancellation_closes_zero_and_propagates(tmp_path):
-    async def body(app):
-        with pytest.raises(asyncio.CancelledError):
-            await _metacog_tick(app)
-
-    h = _Harness(rpc_error=asyncio.CancelledError())
-    events = asyncio.run(h.run(tmp_path, body))
-    assert [e["event_kind"] for e in events] == ["act_opened", "act_closed"]
     assert events[1]["act"]["outcome"]["note"].startswith("raised:CancelledError")

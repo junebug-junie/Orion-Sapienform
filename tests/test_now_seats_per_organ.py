@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orion.integration.organs import load_organs
-from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
+from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
 from orion.temporal_self.now import NOW_MAX_PINNED, SHADOW_NOW_EXCLUDED_KINDS, build_now
 
 REG = load_organs()
@@ -37,6 +37,7 @@ def test_a_reader_that_pins_rows_still_seats_every_other_organ():
     # Also verify headroom covers shadow-excluded organs (e.g. Feeling Patch 2) once un-excluded.
     all_emitting = [o for o in REG.organs if REG.kinds_of(o)]
     assert NOW_MAX_ITEMS - NOW_MAX_PINNED >= len(all_emitting) - 1
+    assert NOW_DEFAULT_MAX_ITEMS - NOW_MAX_PINNED >= len(all_emitting) - 1  # what is served, not only the ceiling (issue #5637)
 
 
 def _row(eid: str, kind: str, *, kind_total: int) -> dict:
@@ -53,7 +54,6 @@ def test_busy_chat_keeps_its_seat_when_every_organ_has_rows_and_a_rare_one_arriv
             kind = REG.kinds_of(organ)[0]
             total = 500 if organ == "chat" else 1
             rows += [_row(f"{kind}:{j}", kind, kind_total=total) for j in range(NOW_MAX_PER_ORGAN + 1)]
-        # The ceiling, not the served default (NOW_DEFAULT_MAX_ITEMS, 24 while attention test 2026-12-c is open).
         now = build_now(rows, reader, since=T - timedelta(hours=24), as_of=T, shown_id="s", registry=REG,
                         max_items=NOW_MAX_ITEMS)
         seated = {i.organ for i in now.items}

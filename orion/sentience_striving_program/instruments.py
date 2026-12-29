@@ -17,7 +17,7 @@ import subprocess
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
@@ -502,7 +502,17 @@ def resolve_retention_hours(
     return None, problem or "not found"
 
 
-def resolve_consumers(inst: Instrument) -> tuple[list[str], str]:
+def scan_metrics(instruments: Iterable[Instrument]) -> tuple[Any, Any]:
+    """(metric graph, one repo scan for every metric these instruments name)."""
+    from orion.metrics.consumers import scan_repo
+    from orion.metrics.lineage import build_graph
+
+    graph = build_graph()
+    urns = {urn for inst in instruments for urn in inst.metrics}
+    return graph, scan_repo({graph.nodes[urn].scan_token for urn in urns if urn in graph.nodes})
+
+
+def resolve_consumers(inst: Instrument, scanned: tuple[Any, Any] | None = None) -> tuple[list[str], str]:
     """Blast radius for this instrument's metrics, from the metric semantic layer.
 
     Reuses orion.metrics rather than rescanning. `ScanResult.consumers_for()`
@@ -514,17 +524,13 @@ def resolve_consumers(inst: Instrument) -> tuple[list[str], str]:
     Returns (consumers, note). The note carries the reason whenever the list is
     empty, so an unreachable or failed scan is never rendered as the much
     stronger claim "nothing consumes this."
+
+    `scanned` is scan_metrics() over a list that includes this instrument. Without it, this scans the repo itself.
     """
     if not inst.metrics:
         return [], "instrument declares no metric URNs"
     try:
-        from orion.metrics.consumers import scan_repo
-        from orion.metrics.lineage import build_graph
-    except Exception as exc:  # noqa: BLE001
-        return [], f"metric layer unavailable: {exc}"
-
-    try:
-        graph = build_graph()
+        graph, scan = scanned or scan_metrics([inst])
         tokens = {
             node.scan_token
             for urn in inst.metrics
@@ -536,7 +542,6 @@ def resolve_consumers(inst: Instrument) -> tuple[list[str], str]:
             # A URN the metric layer cannot resolve is an authoring error in the
             # manifest, not an empty result -- say so rather than report zero.
             return [], f"unresolved metric URN(s): {', '.join(unknown)}"
-        scan = scan_repo(tokens)
     except Exception as exc:  # noqa: BLE001
         return [], f"metric layer scan failed: {exc}"
 
@@ -583,6 +588,13 @@ def build_state(
     except Exception:  # noqa: BLE001 -- fall back to per-claim resolution
         precomputed_absence = None
 
+    scanned = None
+    if with_consumers:
+        try:
+            scanned = scan_metrics(manifest["instruments"])
+        except Exception:  # noqa: BLE001 -- resolve_consumers tries again and records why
+            pass
+
     states: list[InstrumentState] = []
     for inst in manifest["instruments"]:
         state = InstrumentState(instrument=inst)
@@ -612,7 +624,7 @@ def build_state(
         ]
 
         if with_consumers:
-            state.consumers, state.consumer_note = resolve_consumers(inst)
+            state.consumers, state.consumer_note = resolve_consumers(inst, scanned)
 
         states.append(state)
     return states

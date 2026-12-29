@@ -100,7 +100,7 @@ def test_the_live_gate_checks_the_day_correction_file_forward() -> None:
                 return ["0"]
             if "strip_arm_keys" in query:
                 return []
-            if "#scope_ungranted" in query:
+            if "#scope_ungranted" in query or "#open_whole" in query or "#row_marks" in query or "#owner_rights" in query:
                 return []
             if "#statement_timeout" in query:
                 return ["statement_timeout=5min"]

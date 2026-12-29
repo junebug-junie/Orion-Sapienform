@@ -54,13 +54,22 @@ def test_failed_boot_does_not_mark_empty_cache_fresh():
     assert len(store.snapshot().nodes) == 7
 
 
+def _spoil(rows, **values):
+    for row in rows:
+        row.update(values)
+
+
 @pytest.mark.parametrize("mutation,reason", [
-    (lambda c: c._hydrate_node_rows[0].update(node_id=None), "invalid"),
-    (lambda c: c._hydrate_node_rows[0].update(anchor_scope="invalid"), "validation"),
-    (lambda c: c._hydrate_edge_rows[0].update(edge_id=None), "invalid"),
-    (lambda c: c._hydrate_edge_rows[1].update(identity_key="edge:0", predicate="supports"), "incompatible edge identity"),
+    (lambda c: _spoil(c._hydrate_node_rows, node_id=None), "no node_id"),
+    (lambda c: _spoil(c._hydrate_node_rows, anchor_scope="invalid"), "anchor_scope"),
+    (lambda c: _spoil(c._hydrate_edge_rows, edge_id=None), "no edge_id"),
+    # Past the first page, so only the budget can stop it.
+    (lambda c: _spoil(c._hydrate_node_rows[2:], anchor_scope="invalid"), "integrity anomalies over budget"),
+    (lambda c: _spoil(c._hydrate_edge_rows[2:], edge_id=None), "integrity anomalies over budget"),
 ])
-def test_bad_rows_never_replace_good_cache(mutation, reason):
+def test_a_broken_scan_never_replaces_the_good_cache(mutation, reason):
+    """What the strict loader protected, and still must: many bad rows mean the read
+    is broken, and the last good copy stays."""
     client = CappedClient()
     store = build(client)
     cache = store._cache
@@ -69,6 +78,305 @@ def test_bad_rows_never_replace_good_cache(mutation, reason):
     assert store._cache is cache
     assert not store.last_scan_receipt.complete
     assert reason in store.last_scan_receipt.reason
+
+
+# ── issue #5919: one refused row costs one row, and is named ─────────────────
+
+def _live_bad_node(**kw):
+    """Node 30230 as it read on 2026-12-25: every property a topic write sets on a
+    node it found, and no node_id. The label is replaced (it came from chat)."""
+    return {
+        "node_id": None, "node_kind": "concept", "identity_key": "concept|world||label:example topic",
+        "label": "Example topic", "taxonomy_path_json": "[]", "topic_id": 19, "anchor_scope": "world",
+        "promotion_state": "proposed", "risk_tier": "low", "confidence": 1.0, "salience": 0.0356612184249629,
+        "activation": 0.0356612184249629, "recency_score": 0.0, "decay_half_life_seconds": 2592000,
+        "decay_floor": 0.0, "observed_at": "2026-12-24T18:20:17.639464+00:00",
+        "provenance_authority": "local_inferred", "provenance_source_kind": "topic_foundry.topic",
+        "provenance_source_channel": "orion:topic_foundry:run:x", "provenance_producer": "topic_foundry_adapter",
+        "evidence_refs_json": "[\"x:topic:19\"]", "activation_decayed_at": "2026-12-24T18:20:17.639464+00:00", **kw,
+    }
+
+
+def _warnings(caplog, name):
+    return [r.getMessage() for r in caplog.records if name in r.getMessage()]
+
+
+@pytest.mark.parametrize("cap", [1, 2, 3, 1000])  # cap 1 puts the bad node on a page of its own
+def test_5919_a_node_without_its_id_does_not_stop_the_load_and_is_named(cap, caplog):
+    client = CappedClient(cap=cap)
+    client._hydrate_node_rows.insert(4, _live_bad_node())
+    # Its edges are still there and point at nothing with a name.
+    client._hydrate_edge_rows += [dict(edge_row(20), source_id=None, source_object_id=4),
+                                  dict(edge_row(21), target_id=None, target_object_id=4)]
+    store = build(client)
+    state = store.snapshot()
+    assert store.last_hydrate_ok and state.scan_receipt.complete
+    assert len(state.nodes) == 7 and len(state.edges) == 11
+    assert "None" not in state.nodes
+    assert state.scan_receipt.integrity_anomalies == {"refused_node": 1}
+    assert store.hydrate_integrity_anomalies == {"refused_node": 1}
+    assert store.hydrate_skipped_unknown_edges == 2
+    (line,) = set(_warnings(caplog, "hydrate_refused_rows"))
+    assert "object_id=4" in line and "no node_id" in line
+    assert "Example topic" not in caplog.text  # a label can be chat text
+
+
+def test_5919_the_refused_node_is_in_the_hydrate_stats(caplog):
+    client = CappedClient()
+    client._hydrate_node_rows.append(_live_bad_node())
+    with caplog.at_level("INFO", logger="orion.substrate.falkor_store"):
+        build(client)
+    (stats,) = _warnings(caplog, "falkor_substrate_hydrate_stats")
+    assert "refused_nodes=1" in stats and "refused_edges=0" in stats and "ok_total=1" in stats
+
+
+def test_a_refused_node_reason_names_the_field_and_not_its_value(caplog):
+    client = CappedClient()
+    client._hydrate_node_rows[3]["anchor_scope"] = "private words"
+    store = build(client)
+    state = store.snapshot()
+    assert state.scan_receipt.complete and set(state.nodes) == {f"node{i}" for i in range(7) if i != 3}
+    (line,) = set(_warnings(caplog, "hydrate_refused_rows"))
+    assert "node_id='node3'" in line and "anchor_scope" in line
+    assert "private words" not in caplog.text
+
+
+def test_a_refused_edge_is_skipped_counted_and_named(caplog):
+    client = CappedClient()
+    client._hydrate_edge_rows[4]["edge_id"] = None
+    store = build(client)
+    state = store.snapshot()
+    assert state.scan_receipt.complete and len(state.edges) == 10
+    assert state.scan_receipt.integrity_anomalies == {"refused_edge": 1}
+    assert "refused_edge object_id=4" in _warnings(caplog, "hydrate_refused_rows")[0]
+
+
+def test_a_node_that_lost_everything_is_named_too(caplog):
+    client = CappedClient()
+    client._hydrate_node_rows.append({key: None for key in client._hydrate_node_rows[0]})
+    assert build(client).last_hydrate_ok
+    assert "object_id=7" in _warnings(caplog, "skipped_unknown_shapes")[0]
+
+
+def test_a_refused_row_does_not_cost_its_good_twin_its_edges():
+    client = CappedClient()
+    client._hydrate_node_rows.append(dict(client._hydrate_node_rows[0], anchor_scope="invalid"))
+    state = build(client).snapshot()
+    assert state.scan_receipt.complete and "node0" in state.nodes and len(state.edges) == 11
+
+
+def test_one_nameless_node_with_many_edges_does_not_spend_the_budget():
+    client = CappedClient(edges=400, cap=1000)
+    client._hydrate_node_rows.append(_live_bad_node())
+    client._hydrate_edge_rows += [
+        dict(edge_row(1000 + i), source_id=None, source_object_id=7) for i in range(300)]
+    state = build(client).snapshot()
+    assert state.scan_receipt.complete and len(state.edges) == 400
+
+
+def _reload_is_rejected(client, store, reason):
+    cache = store._cache
+    store._write_generation += 1
+    state = store.snapshot()
+    assert store._cache is cache and not store.last_hydrate_ok
+    assert reason in state.scan_receipt.reason
+
+
+@pytest.mark.parametrize("edges,bad", [(50, 50), (80, 80), (10_000, 5_000)])
+def test_edges_with_an_unexplained_missing_end_are_a_broken_read(edges, bad):
+    """One nameless node in the graph must not excuse edges that are not its own."""
+    client = CappedClient(edges=edges, cap=1000)
+    store = build(client)
+    client._hydrate_node_rows.append(_live_bad_node())
+    _spoil(client._hydrate_edge_rows[-bad:], source_id=None, source_object_id=3)
+    _reload_is_rejected(client, store, "endpoint has no node_id")
+
+
+def test_unexplained_missing_ends_spread_over_the_scan_are_over_budget():
+    client = CappedClient(edges=400, cap=1000)
+    store = build(client)
+    client._hydrate_node_rows.append(_live_bad_node())
+    _spoil(client._hydrate_edge_rows[::4], target_id=None, target_object_id=3)
+    _reload_is_rejected(client, store, "100 of 400 edges refused")
+
+
+def test_a_refused_node_that_holds_most_edges_is_not_a_good_copy():
+    client = CappedClient(edges=200, cap=1000)
+    store = build(client)
+    client._hydrate_node_rows[0]["anchor_scope"] = "invalid"  # every edge starts at node0
+    _reload_is_rejected(client, store, "most edges end at a refused node: 200 of 200")
+
+
+def test_many_edges_do_not_make_room_for_many_refused_nodes():
+    client = CappedClient(nodes=400, edges=11_000, cap=1000)
+    store = build(client)
+    _spoil(client._hydrate_node_rows[100:200], anchor_scope="invalid")  # 100 is under 1 % of all rows
+    _reload_is_rejected(client, store, "100 of 400 nodes refused")
+
+
+def test_a_refused_row_alone_on_its_page_is_quiet_and_private(caplog):
+    """No plan-cache alarm on every reload, and no value from the row in the log."""
+    client = CappedClient(cap=1)
+    client._hydrate_node_rows[6]["anchor_scope"] = "private words"
+    store = build(client)
+    assert store.last_hydrate_ok and store.hydrate_plan_cache_retries_total == 0
+    assert not _warnings(caplog, "plan_cache_suspect")
+    assert store.get_node_id_by_identity("node:6") is None  # reads the bad row again
+    assert "private words" not in caplog.text
+
+
+def test_a_failed_load_gives_a_reason_without_the_values(caplog):
+    """The stall card prints this reason."""
+    client = CappedClient()
+    _spoil(client._hydrate_node_rows, anchor_scope="private words", node_id="more private words")
+    store = build(client)
+    assert not store.last_hydrate_ok and "anchor_scope" in store.last_scan_receipt.reason
+    assert "private words" not in store.last_scan_receipt.reason + caplog.text
+
+
+def test_a_node_whose_id_is_the_word_none_costs_one_row():
+    client = CappedClient()
+    client._hydrate_node_rows[3]["node_id"] = "None"
+    state = build(client).snapshot()
+    assert state.scan_receipt.complete and len(state.nodes) == 6
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_two_relations_under_one_edge_id_keep_the_first_and_its_key(swap):
+    """Each row agrees with its own key, so neither is a phantom. The key of the
+    first must not end up on the second: the next write would save that."""
+    client = CappedClient(edges=0, cap=1000)
+    rows = [_keyed_edge(1, "node2", "node3"), _keyed_edge(1, "node4", "node5")]
+    client._hydrate_edge_rows = rows[::-1] if swap else rows
+    first, second = client._hydrate_edge_rows
+    store = build(client)
+    (edge,) = store.snapshot().edges.values()
+    assert edge.source.node_id == first["source_id"]
+    assert store.get_edge_id_by_identity(first["identity_key"]) == "edge1"
+    assert store.get_edge_id_by_identity(second["identity_key"]) is None
+    assert store.last_scan_receipt.integrity_anomalies == {"duplicate_edge_id": 1}
+
+
+def _keyed_edge(i, source, target):
+    row = edge_row(i, source, target)
+    return dict(row, identity_key=f"{source}|{row['predicate']}|{target}")
+
+
+@pytest.mark.parametrize("phantom_first", [True, False])
+@pytest.mark.parametrize("true_copy_read", [True, False])
+def test_5919_a_phantom_copy_of_an_edge_does_not_stop_the_load_or_take_its_identity(phantom_first, true_copy_read):
+    """The second fault, hidden behind the first. Live 2026-12-24 22:48Z: edge 115456
+    was read once between its own nodes and once between two others. The relation
+    was then written again under a new edge id, and the load failed on
+    'incompatible edge identity'. The true copy can also fall off the page's end."""
+    client = CappedClient(edges=0, cap=1000)
+    true = _keyed_edge(1, "node2", "node3")
+    phantom = dict(true, source_id="node5", target_id="node0")
+    copies = [phantom, true] if phantom_first else [true, phantom]
+    if not true_copy_read:
+        copies = [phantom]
+    again = _keyed_edge(2, "node2", "node3")
+    client._hydrate_edge_rows = [dict(row, object_id=115456) for row in copies] + [dict(again, object_id=117077)]
+    store = build(client)
+    state = store.snapshot()
+    assert state.scan_receipt.complete, state.scan_receipt.reason
+    assert {(e.source.node_id, e.target.node_id) for e in state.edges.values()} == {("node2", "node3")}
+    assert set(state.edges) == ({"edge1", "edge2"} if true_copy_read else {"edge2"})
+    held = store.get_edge_id_by_identity(true["identity_key"])
+    assert held == ("edge1" if true_copy_read else "edge2")
+    assert sum(state.scan_receipt.integrity_anomalies.values()) == 1
+
+
+@pytest.mark.parametrize("prefix", ["", "provenance|"])
+@pytest.mark.parametrize("true_first", [True, False])
+def test_a_node_id_with_a_pipe_does_not_make_the_wrong_edge_look_right(prefix, true_first):
+    """Orion's review of PR #5959. A key is matched by its end, because the materializer
+    puts a word in front. With a "|" inside a node id, a shorter wrong relation also fits
+    the end of the key. The relation that explains more of the key is the true one."""
+    client = CappedClient(edges=0, cap=1000)
+    client._hydrate_node_rows.append(_hydrated_node_row("x|node2", "node:x"))
+    true = _keyed_edge(1, "x|node2", "node3")
+    true["identity_key"] = prefix + true["identity_key"]
+    wrong = dict(true, source_id="node2")
+    client._hydrate_edge_rows = [true, wrong] if true_first else [wrong, true]
+    store = build(client)
+    (edge,) = store.snapshot().edges.values()
+    assert edge.source.node_id == "x|node2"
+    assert store.get_edge_id_by_identity(true["identity_key"]) == "edge1"
+    assert store.last_scan_receipt.integrity_anomalies == {"duplicate_edge_id": 1}
+
+
+@pytest.mark.parametrize("true_first", [True, False])
+def test_when_the_key_does_not_name_the_ends_the_choice_does_not_follow_the_read_order(true_first):
+    """Live 2026-12-25: edge 49282 has the key "projection|<assertion id>" and is read twice,
+    with ends 9153 -> 5939 (true: its assertion names them) and 9153 -> 10464."""
+    client = CappedClient(edges=0, cap=1000)
+    true = dict(_keyed_edge(1, "node2", "node3"), object_id=49282, identity_key="projection|assertion-a8ea31f9",
+                source_object_id=9153, target_object_id=5939)
+    phantom = dict(true, target_id="node5", target_object_id=10464)
+    client._hydrate_edge_rows = [true, phantom] if true_first else [phantom, true]
+    store = build(client)
+    (edge,) = store.snapshot().edges.values()
+    assert edge.target.node_id == "node3"
+    assert store.get_edge_id_by_identity("projection|assertion-a8ea31f9") == "edge1"
+    assert store.last_scan_receipt.integrity_anomalies == {"duplicate_edge_id": 1}
+
+
+@pytest.mark.parametrize("word", ["Juniper", "some-topic-words", "a:b"])
+def test_a_label_in_an_id_field_never_reaches_the_log_or_the_card(word, caplog):
+    """5,572 live labels are made of the characters an id is made of."""
+    client = CappedClient(cap=1000)
+    client._hydrate_node_rows[3].update(node_id=word, anchor_scope="invalid")
+    client._hydrate_edge_rows[4].update(edge_id=word, target_id="node-that-is-gone")
+    store = build(client)
+    assert store.last_hydrate_ok
+    _spoil(client._hydrate_node_rows, anchor_scope="invalid", node_id=word)
+    store._write_generation += 1
+    store.snapshot()
+    assert not store.last_hydrate_ok
+    assert word not in store.last_scan_receipt.reason + caplog.text
+    assert "object_id=3" in caplog.text
+
+
+def test_an_identity_on_two_relations_keeps_one_and_counts_it():
+    client = CappedClient()
+    client._hydrate_edge_rows[1].update(identity_key="edge:0", predicate="supports")
+    store = build(client)
+    state = store.snapshot()
+    assert state.scan_receipt.complete and len(state.edges) == 10
+    assert store.get_edge_id_by_identity("edge:0") == "edge0"
+    assert state.scan_receipt.integrity_anomalies == {"incompatible_edge_identity": 1}
+
+
+class _MatchedGhostClient(CappedClient):
+    """FalkorDB's index still points at a node that lost every property, so a MERGE
+    on that node_id finds it and runs ON MATCH SET on nothing."""
+
+    def __init__(self):
+        super().__init__()
+        self.ghost = {key: None for key in self._hydrate_node_rows[0]}
+        self._hydrate_node_rows.append(self.ghost)
+
+    def graph_query(self, cypher, params=None):
+        if cypher.startswith("MERGE (n:SubstrateNode {node_id: $node_id})"):
+            on_match = cypher.split("ON MATCH SET ", 1)[1].split(" SET n:", 1)[0]
+            for assignment in on_match.split(", "):
+                name, param = assignment.split(" = $")
+                self.ghost[name.removeprefix("n.")] = params[param]
+            return [dict(self.ghost)]
+        return super().graph_query(cypher, params)
+
+
+def test_5919_writing_a_node_that_lost_its_properties_gives_it_back_its_id():
+    """The write that made the bad node: 18:20:17Z on 2026-12-24."""
+    client = _MatchedGhostClient()
+    store = build(client)
+    assert store.hydrate_skipped_unknown_nodes == 1
+    store.upsert_node(identity_key="node:ghost", node=_concept(node_id="ghost"))
+    assert client.ghost["node_id"] == "ghost"
+    state = store.snapshot()
+    assert state.scan_receipt.complete and state.scan_receipt.integrity_anomalies == {}
+    assert "ghost" in state.nodes and len(state.nodes) == 8
 
 
 def test_a_shape_newer_than_this_reader_is_skipped_and_counted_not_fatal():

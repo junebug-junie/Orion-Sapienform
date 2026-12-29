@@ -59,6 +59,9 @@ class Gate:
                 "concern_name": EVIL, "decided_at": T0,
                 "emails": [{"gate_id": "act_1", "step": "starting", "status": "unknown", "title": EVIL, "detail": EVIL, "sent_at": None, "claimed_at": T0, "created_at": T0}]}
 
+    async def names(self):
+        return {"intention-1": {"name": EVIL, "url": "/prime/gate/act_1"}}
+
     async def recent(self):
         rec = await self.record("act_1")
         return [rec], rec["emails"]
@@ -88,6 +91,11 @@ def test_opening_a_page_changes_nothing_and_orions_words_are_escaped():
 def test_a_stop_not_sent_by_a_hub_page_is_refused(headers, kw):
     gate = Gate()
     assert client(gate).post("/api/prime/gate/act_1/stop", headers=headers, **kw).status_code in (403, 422) and gate.stops == []
+
+
+def test_the_names_of_the_runs_are_for_the_private_network_only():
+    assert client(Gate()).get("/api/prime/gate/names").json()["intention-1"]["url"] == "/prime/gate/act_1"
+    assert client(Gate(), "192.168.1.9").get("/api/prime/gate/names").status_code == 403
 
 
 def test_the_button_stops_it_and_only_from_the_private_network():
@@ -203,11 +211,15 @@ def test_every_state_has_words_and_the_table_takes_every_state():
     from pathlib import Path
     from typing import get_args
 
-    from orion.schemas.prime_gate import GateState
+    from orion.schemas.prime_gate import GateState, GateStep
+    from scripts.prime_gate_email import PREFIX
     from scripts.prime_gate_routes import EMAIL_WORDS, STATE_WORDS
 
     sql = (Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_prime_gate_v1.sql").read_text()
     allowed = sql.split("state text NOT NULL CHECK (state IN (", 1)[1].split("))", 1)[0]
     mails = sql.split("status text NOT NULL CHECK (status IN (", 1)[1].split("))", 1)[0]
+    wider = (Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_prime_gate_v3_found_and_gpu.sql").read_text()
+    steps = {s.strip().strip("'") for s in wider.split("CHECK (step IN (", 1)[1].split("))", 1)[0].split(",")}
+    assert steps == set(get_args(GateStep)) == set(PREFIX)
     assert set(EMAIL_WORDS) == {s.strip().strip("'") for s in mails.split(",")}
     assert set(get_args(GateState)) == set(STATE_WORDS) == {s.strip().strip("'") for s in allowed.split(",")}

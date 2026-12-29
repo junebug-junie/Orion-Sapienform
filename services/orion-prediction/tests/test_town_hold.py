@@ -599,8 +599,8 @@ def test_start_schedules_the_next_night_and_holds_nothing_yet():
 def test_the_fast_lane_classes_match_the_pool_config():
     pool = yaml.safe_load((REPO / "config" / "gpu_pool.yaml").read_text(encoding="utf-8"))
     first_fast = {c for c, body in pool["classes"].items() if body["roles"][0] == "fast" and not c.startswith("operator")}
-    assert first_fast == {"fast", "metacog"}
-    assert "work_class IN ('fast', 'metacog')" in PostgresStore.FAST_LANE_SQL
+    assert first_fast == {"fast", "metacog", "commission"}
+    assert "work_class IN ('fast', 'metacog', 'commission')" in PostgresStore.FAST_LANE_SQL
 
 
 # --- the pooled analysis --------------------------------------------------------------------------------

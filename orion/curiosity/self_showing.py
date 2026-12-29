@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence
 
-from orion.curiosity.self_now import NowCount, _count_line
+from orion.curiosity.self_counts import NowCount, _count_line
 from orion.curiosity.worldview import _clip
 from orion.personality.voice_mirror import VOICE_NOTE_RENDER_CHARS
 
@@ -122,18 +122,6 @@ def showing_readout_refs_for_run(evidence: Sequence[str], run_id: str) -> tuple[
 
 
 @dataclass(frozen=True)
-class ShowingNote:
-    """One stored ``self:showing:<surface>`` note, for rendering in ``self.now`` or on its surface."""
-
-    surface: str
-    concept_id: str
-    entry_id: str
-    version: int
-    day: str
-    text: str
-
-
-@dataclass(frozen=True)
 class ShowingReadout:
     """Counts shown to Orion before writing a ``self:showing:<surface>`` note."""
 
@@ -203,17 +191,4 @@ def showing_readout_section(readout: Optional[ShowingReadout], *, run_id: str = 
         "and not readable by orion_readonly).",
         "",
     ]
-    return lines
-
-
-def render_showing_notes_for_self_now(notes: Sequence[ShowingNote]) -> list[str]:
-    """Render stored ``self:showing:<surface>`` notes inside the ``self.now`` sitting."""
-    lines: list[str] = []
-    for n in notes:
-        title = SURFACE_TITLES.get(n.surface, n.surface)
-        lines.append(
-            f"  - {title} ({n.concept_id}, v{n.version}, written {n.day}):"
-        )
-        for ln in n.text.strip().splitlines():
-            lines.append(f"      {ln}" if ln.strip() else "")
     return lines

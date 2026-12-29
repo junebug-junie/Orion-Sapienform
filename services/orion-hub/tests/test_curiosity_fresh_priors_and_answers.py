@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from orion.curiosity.kickoff_prompt import (
     build_kickoff_prompt,
     build_prior_drift_preamble,
@@ -25,7 +27,7 @@ from orion.curiosity.self_inquiry import (
 )
 from orion.curiosity.study_material import StudyMaterial
 from orion.curiosity.value import PriorState
-from orion.curiosity.worldview import Prior, WorldviewReader, WorldviewSnapshot
+from orion.curiosity.worldview import Prior, WorldviewReader, WorldviewSnapshot, WorldviewUnavailable
 from orion.schemas.durable_run import CuriosityTurnRequestV1
 from scripts.curiosity_investigation import (
     QUEUE_BACKLOG_BLOCK_REASON,
@@ -295,6 +297,21 @@ def test_previous_lived_reads_the_graph_newest_for_revises():
         CuriosityInvestigation._read_previous_lived(stub, "lived.her_team_unnamed", run_id=RUN)
     )
     assert prev.run_id == "e511d15b9534" and prev.content == "newer draft"
+
+
+@pytest.mark.parametrize("graph_up", [True, False])
+def test_previous_lived_says_never_written_only_when_the_graph_answered(graph_up):
+    def rows(_cypher):
+        if not graph_up:
+            raise WorldviewUnavailable("down")
+        return []
+
+    async def _mirror(_qid):
+        return None  # it skips answers without evidence, so this is not proof
+
+    stub = SimpleNamespace(_reader=_Reader(rows=rows), _read_previous_lived_mirror=_mirror)
+    prev = asyncio.run(CuriosityInvestigation._read_previous_lived(stub, "lived.her_team_unnamed", run_id=RUN))
+    assert (prev is None) if graph_up else prev.unreadable
 
 
 def test_kickoff_offers_open_lived_questions_with_prefilled_revises():

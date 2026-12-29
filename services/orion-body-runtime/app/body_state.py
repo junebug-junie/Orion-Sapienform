@@ -34,6 +34,10 @@ def _ts(wall: float) -> datetime:
     return datetime.fromtimestamp(wall, tz=timezone.utc)
 
 
+# ActiveCommand.source of a running roam. Shown as ORION_AUTONOMOUS / orion_cortex.
+ROAM_SOURCE = "roam"
+
+
 @dataclass
 class ActiveCommand:
     source: str
@@ -133,6 +137,7 @@ class BodyTracker:
         if t.mode == "pi" and self.active is None:
             fault, note = True, "uno in pi mode with no runtime command in flight"
         a = self.active if t.mode == "pi" else None
+        roam = bool(a and a.source == ROAM_SOURCE)
         return (
             ControlInputs(
                 e_stop_latched=(t.mode == "estop" and latch_fitted),
@@ -140,9 +145,11 @@ class BodyTracker:
                 rc_active=(t.mode == "rc"),
                 rc_teach=(t.mode == "rc" and self.rc_teach),
                 hub_lease_live=bool(a and a.source == "attended_operator"),
-                orion_command_live=bool(a and a.source == "orion"),
+                orion_command_live=bool(a and a.source == "orion") or roam,
+                # A roam is the autonomous mode: the Pi reflex sends the motor lines, in a window Juniper opened.
+                orion_autonomous_enabled=roam,
                 hub_lease_id=(f"attended:{a.who}:{a.correlation_id}" if a and a.source == "attended_operator" else None),
-                orion_action_id=(a.action_id if a and a.source == "orion" else None),
+                orion_action_id=(a.action_id if a and (a.source == "orion" or roam) else None),
             ),
             note,
         )

@@ -127,3 +127,23 @@ def parse_json_object(text: str) -> dict:
 
     preview = original[:_MAX_PREVIEW_CHARS]
     raise ValueError(f"Could not parse JSON object from LLM text: {preview!r}")
+
+
+_WORD = re.compile(r"[^\W\d_]{2,}")
+_QUOTED = re.compile(r'"([^"]*)"')
+
+
+def not_said(text: str, shape: str) -> str | None:
+    """Why a sentence a model was asked for is no answer, or None. ``shape``: the JSON template it was given, whose quoted lines say what to write.
+
+    No answer is: fewer than two words ("...", "N/A", "none"), or a line of the template, whole or in part. No list of bad words: what a field asks for is in
+    the template. What the answer says is not judged, so "it is unclear" is an answer."""
+    words = _WORD.findall(text.casefold())
+    if len(words) < 2:
+        return "has no sentence in it"
+    said = f" {' '.join(words)} "
+    for line in _QUOTED.findall(shape):
+        asked = _WORD.findall(line.casefold())
+        if len(asked) > 2 and (said in f" {' '.join(asked)} " or f" {' '.join(asked)} " in said):
+            return "repeats the template and does not answer it"
+    return None

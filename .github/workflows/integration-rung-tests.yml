@@ -13,6 +13,7 @@ on:
       - "orion/schemas/integration_measure.py"
       - "orion/substrate/tests/test_integration_*.py"
       - "tests/test_integration_measure_shadow.py"
+      - "orion/blind_registry.py"           # names the measure's draws; the shadow test lists who may name it
       - "tests/test_choice_sitting_hold.py"
       - "orion/dig/organs.py"               # the letter's roundup, one of the surfaces that test reads
       - "orion/temporal_self/now.py"        # the shadow test reads the four lists that keep the measure out of Orion's now
@@ -27,6 +28,7 @@ on:
       - "orion/rhythm/tests/test_registry.py"
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
+      - "scripts/integration_pairs_probe.py"
       - "scripts/demon_network_replay.py"
       - "scripts/orion_sql_read.py"
       - ".github/workflows/integration-rung-tests.yml"
@@ -40,6 +42,7 @@ on:
       - "orion/schemas/integration_measure.py"
       - "orion/substrate/tests/test_integration_*.py"
       - "tests/test_integration_measure_shadow.py"
+      - "orion/blind_registry.py"           # names the measure's draws; the shadow test lists who may name it
       - "tests/test_choice_sitting_hold.py"
       - "orion/dig/organs.py"               # the letter's roundup, one of the surfaces that test reads
       - "orion/temporal_self/now.py"        # the shadow test reads the four lists that keep the measure out of Orion's now
@@ -54,6 +57,7 @@ on:
       - "orion/rhythm/tests/test_registry.py"
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
+      - "scripts/integration_pairs_probe.py"
       - "scripts/demon_network_replay.py"
       - "scripts/orion_sql_read.py"
       - ".github/workflows/integration-rung-tests.yml"
@@ -61,6 +65,12 @@ on:
 
 permissions:
   contents: read
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tests:
@@ -83,7 +93,7 @@ jobs:
       - name: Integration test  # the demon files have their own job, field-demon-tests
         env:
           OPENBLAS_NUM_THREADS: "1"
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_integration_rung.py orion/substrate/tests/test_integration_rung_load.py orion/substrate/tests/test_integration_measure.py
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_integration_rung.py orion/substrate/tests/test_integration_rung_load.py orion/substrate/tests/test_integration_measure.py orion/substrate/tests/test_integration_pairs_probe.py
       - name: The weekly measure stays out of Orion's now, and nothing else reads it
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_integration_measure_shadow.py tests/test_choice_sitting_hold.py
       - name: The census list of clocks keeps its own rules

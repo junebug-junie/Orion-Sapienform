@@ -59,6 +59,9 @@ def test_core_host_is_software_render_only_for_n64():
     # GoldenEye's microcode is the heaviest class and drops 3 frames in a row (a
     # deadline_overrun pause) at 8 threads, so the count is pinned, not just bounded.
     assert int(host['options']['mupen64plus-angrylion-multithread']) == 16
+    # Default 'Filtered' doubles width to 640x240 for software VI blur that media.py
+    # immediately decimates back to 320x240; 'Unfiltered' delivers native 320x237.
+    assert host['options']['mupen64plus-angrylion-vioverlay'] == 'Unfiltered'
     assert s.save_limit('n64') > 16_793_412 > s.save_limit('snes')
 
 

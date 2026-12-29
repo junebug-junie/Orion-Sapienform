@@ -38,20 +38,23 @@ COLUMNS = {"body": 5, "face": 6}
 QUERY = text("SELECT crop_id, stream_id, observed_at, individual_id, face_thumb_ref, embedding, face_embedding "
              "FROM vision_crop_observation WHERE crop_id = ANY(:ids)")
 
-# One recipe at a time: vectors and lengths from two model ids are never compared. The newest one is used.
-# A face only one model found stays in, so neither model's misses are hidden.
-LIVE_MODEL = text("SELECT adaface_model_id FROM vision_crop_observation WHERE adaface_embedding IS NOT NULL "
+# One recipe at a time: vectors and lengths from two model ids are never compared. The newest plain look is used.
+# A face only one model found stays in, so neither model's misses are hidden. A crop that carries another recipe's vector (the head
+# enlarged, or a saved copy read later) was looked at too, and the plain look found no face in it.
+PLAIN, OTHER_RECIPES = "5pt-flipsum-fullframe-v1", ("5pt-flipsum-fullframe-headx3-v1", "5pt-flipsum-savedcopy-v1")
+LIVE_MODEL = text(f"SELECT adaface_model_id FROM vision_crop_observation WHERE split_part(adaface_model_id, ':', 2) = '{PLAIN}' AND adaface_embedding IS NOT NULL "
                   "ORDER BY observed_at DESC LIMIT 1")
 TOUCHED_GROUPS = text("SELECT DISTINCT individual_id FROM vision_crop_observation "
                       "WHERE crop_id = ANY(:ids) AND individual_id IS NOT NULL")
 LIVE_QUERY = text("SELECT c.crop_id, c.stream_id, c.observed_at, c.individual_id, c.face_thumb_ref, c.embedding, c.face_embedding, "
-                  "c.adaface_embedding, c.adaface_norm, c.adaface_face_px, i.label "
+                  "CASE WHEN c.adaface_model_id = :model THEN c.adaface_embedding END, CASE WHEN c.adaface_model_id = :model THEN c.adaface_norm END, "
+                  "CASE WHEN c.adaface_model_id = :model THEN c.adaface_face_px END, i.label "
                   "FROM vision_crop_observation c LEFT JOIN vision_individual i USING (individual_id) "
-                  "WHERE c.adaface_model_id = :model AND (c.face_embedding IS NOT NULL OR c.adaface_embedding IS NOT NULL)")
+                  "WHERE c.adaface_model_id = ANY(:looks) AND (c.face_embedding IS NOT NULL OR (c.adaface_model_id = :model AND c.adaface_embedding IS NOT NULL))")
 # The clock and the yield: per camera and day, person crops since the model's first look, how many it looked at, faces found.
-COVERAGE = text("SELECT stream_id, CAST((observed_at AT TIME ZONE :tz)::date AS text), count(*), count(*) FILTER (WHERE adaface_model_id = :model), "
+COVERAGE = text("SELECT stream_id, CAST((observed_at AT TIME ZONE :tz)::date AS text), count(*), count(*) FILTER (WHERE adaface_model_id = ANY(:looks)), "
                 "count(*) FILTER (WHERE adaface_model_id = :model AND adaface_embedding IS NOT NULL), "
-                "count(*) FILTER (WHERE adaface_model_id = :model AND face_embedding IS NOT NULL), "
+                "count(*) FILTER (WHERE adaface_model_id = ANY(:looks) AND face_embedding IS NOT NULL), "
                 "count(*) FILTER (WHERE adaface_model_id = 'failed:' || :model), count(*) FILTER (WHERE adaface_model_id IS NULL) "
                 "FROM vision_crop_observation WHERE label = 'person' "
                 "AND observed_at >= (SELECT min(observed_at) FROM vision_crop_observation WHERE adaface_model_id = :model) "
@@ -60,6 +63,11 @@ COVERAGE = text("SELECT stream_id, CAST((observed_at AT TIME ZONE :tz)::date AS 
 # desired_exemplars leaves out the answers to "Is this X?" cards (confirm_no and friends), which live only here.
 CARD_ANSWERS = text("SELECT person_label, crop_id, polarity FROM vision_person_exemplar "
                     "WHERE revoked_at IS NULL AND NOT (source = ANY(:s))")
+
+
+def looks(model: str) -> list:
+    """Every id a crop can carry after the plain look with this model."""
+    return [model] + [model.replace(PLAIN, r) for r in OTHER_RECIPES]
 
 
 def labels(conn, tz: ZoneInfo) -> list:
@@ -145,11 +153,11 @@ def main() -> int:
             touched = {g for i in range(0, len(asked), 1000)
                        for (g,) in conn.execute(TOUCHED_GROUPS, {"ids": asked[i:i + 1000]})}
             coverage = [dict(zip(("cam", "day", "person_crops", "looked", "adaface_faces", "facenet_faces", "failed", "off"), r))
-                        for r in conn.execute(COVERAGE, {"model": model, "tz": pm.PersonModelConfig().local_tz})]
+                        for r in conn.execute(COVERAGE, {"model": model, "looks": looks(model or ""), "tz": pm.PersonModelConfig().local_tz})]
             for c in coverage:
                 print("coverage", c)
             print("clock", clock(coverage, datetime.now(tz).date()))
-            rows = live_rows(conn.execute(LIVE_QUERY, {"model": model}).fetchall(), person, touched)
+            rows = live_rows(conn.execute(LIVE_QUERY, {"model": model, "looks": looks(model or "")}).fetchall(), person, touched)
         ids = [] if live else list(person)
         for i in range(0, len(ids), 1000):
             rows += conn.execute(QUERY, {"ids": ids[i:i + 1000]}).fetchall()

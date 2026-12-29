@@ -94,7 +94,7 @@ async def n(_world, monkeypatch):  # noqa: F811
     async with _world.pool.acquire() as conn:
         await conn.execute("DROP TABLE IF EXISTS durable_admission_runs, curiosity_focus_request, substrate_durable_run_state, journal_entries CASCADE")
         for name in ("curiosity_focus_request_v1", "curiosity_focus_request_refused_v1", "curiosity_focus_request_refs_v1", "prime_gate_v2_run_now",
-                     "prime_gate_v2_run_now"):
+                     "prime_gate_v2_run_now", "prime_gate_v3_found_and_gpu"):
             await conn.execute((SQL / f"manual_migration_{name}.sql").read_text())
         await conn.execute("CREATE TABLE substrate_durable_run_state (entry_id varchar PRIMARY KEY, created_at timestamptz DEFAULT now(), generated_at "
                            "timestamptz, run_id varchar, workflow varchar, status varchar, detail json)")
@@ -120,7 +120,7 @@ async def test_a_free_moment_starts_one_run_past_curiositys_own_cap_with_one_rec
     assert row["focus_id"] == focus["focus_id"] and focus["offered_run_id"] == run_id and row["started_at"] and row["ended_at"] is None
     assert _spent(n.loop)[1] == str(int(before) + 1)
     [mail] = n.notify.got
-    assert mail.title == "Orion (starting): the cabinet" and f"> {Q}" in mail.body_text
+    assert mail.title == "Orion (queued): the cabinet" and f"> {Q}" in mail.body_text
     assert "a curiosity run" in mail.body_text and "/prime/gate/act_000001" in mail.body_text
     await n.sweeps()
     assert len(n.sent_runs) == 1 and len(n.notify.got) == 1
@@ -191,7 +191,7 @@ async def test_each_hold_makes_it_wait_and_is_told_in_plain_words_with_the_cap_a
     if hold in ("outside_window", "rest_drive_cooldown", "arousal_engaged_cooldown", "held_off:energy_stakes"):
         _free(n.loop)
         await n.sweeps()
-        assert len(n.sent_runs) == 1 and [m.title.split(":")[0] for m in n.notify.got][1] == "Orion (starting)"
+        assert len(n.sent_runs) == 1 and [m.title.split(":")[0] for m in n.notify.got][1] == "Orion (queued)"
 
 
 async def test_a_run_going_on_in_hub_holds_it(n):
@@ -305,7 +305,7 @@ async def test_a_run_that_keeps_getting_lost_ends_after_two_days_and_costs_no_da
     for _ in range(3):
         await _lost_again(n)
     assert len(n.sent_runs) == 4 and _spent(n.loop)[1] == str(int(before) + 1), "only the last one may still be on its way"
-    assert _titles(n) == ["Orion (starting)"], "a try with no receipt is told once"
+    assert _titles(n) == ["Orion (queued)"], "a try with no receipt is told once"
     for _ in range(2):
         n.now += timedelta(hours=23)
         await _lost_again(n)
@@ -314,7 +314,7 @@ async def test_a_run_that_keeps_getting_lost_ends_after_two_days_and_costs_no_da
     await _lost_again(n)
     row = await n.row("act_000001")
     assert row["state"] == "lost" and "no record of it" in row["reason"] and len(n.sent_runs) == 6
-    assert _titles(n) == ["Orion (starting)", "Orion (lost track)"]
+    assert _titles(n) == ["Orion (queued)", "Orion (lost track)"]
 
 
 async def test_the_regular_tick_gives_a_lost_runs_day_back_once(n):
@@ -335,14 +335,14 @@ async def test_after_a_lost_run_she_hears_that_it_waits_and_then_that_it_starts_
     HOLDS["rest_drive_cooldown"](n.loop)
     for _ in range(2):
         await _lost_again(n)
-    assert _titles(n) == ["Orion (starting)", "Orion (waiting)"]
+    assert _titles(n) == ["Orion (queued)", "Orion (waiting)"]
     text = plain(n.notify.got[1])
     assert "never arrived" in text and now_rules.hold_words("rest_drive_cooldown") in text
     _free(n.loop)
     for _ in range(2):
         n.now += timedelta(minutes=5)
         await n.sweeps()
-    assert _titles(n) == ["Orion (starting)", "Orion (waiting)", "Orion (starting)"]
+    assert _titles(n) == ["Orion (queued)", "Orion (waiting)", "Orion (queued)"]
     assert "accepted" in plain(n.notify.got[2]) and (await n.row("act_000001"))["started_at"]
 
 
@@ -356,7 +356,7 @@ async def test_a_wait_told_before_a_lost_run_is_told_again_after_it(n):
     HOLDS["rest_drive_cooldown"](n.loop)
     for _ in range(3):
         await _lost_again(n)
-    assert _titles(n) == ["Orion (waiting)", "Orion (starting)", "Orion (waiting)"]
+    assert _titles(n) == ["Orion (waiting)", "Orion (queued)", "Orion (waiting)"]
 
 
 async def test_a_start_that_was_never_sent_is_not_sent_after_the_wait_that_followed_it(n):
@@ -379,7 +379,7 @@ async def test_a_run_lost_and_started_again_at_once_is_told_as_really_starting(n
     n.loop._bus.raise_on_rpc = False
     await _lost_again(n)
     await n.sweeps()
-    assert _titles(n) == ["Orion (starting)"] * 2 and "accepted" in plain(n.notify.got[1])
+    assert _titles(n) == ["Orion (queued)"] * 2 and "accepted" in plain(n.notify.got[1])
 
 
 async def test_a_run_cancelled_elsewhere_before_its_record_is_not_started_again(n, monkeypatch):
@@ -490,11 +490,21 @@ async def test_a_question_with_spaces_at_its_ends_keeps_the_id_prime_gave_it(n):
 
 # --- its end --------------------------------------------------------------------------------------------------------------
 
-async def test_a_good_end_sends_nothing_more(n):
+async def test_a_run_of_its_own_is_told_as_starting_once_it_has_the_gpu(n):
+    await n.wants()
+    n.durable.runs[n.sent_runs[0]] = {"run_id": n.sent_runs[0], "status": "running", "history": [
+        {"event": "run.resource_granted", "generated_at": n.now.isoformat()}]}
+    for _ in range(3):
+        await n.gate.look()
+        await n.gate.settle()
+    assert _titles(n) == ["Orion (queued)", "Orion (starting)"] and (await n.row("act_000001"))["gpu_at"] is not None
+
+
+async def test_a_good_end_is_told_once(n):
     await n.wants()
     await n.finishes(n.sent_runs[0])
     row = await n.row("act_000001")
-    assert row["state"] == "done" and row["ended_at"] and len(n.notify.got) == 1
+    assert row["state"] == "done" and row["ended_at"] and _titles(n) == ["Orion (queued)", "Orion (done)"] and row["found"]
 
 
 async def test_a_failure_is_told_once_with_its_error(n):
@@ -550,7 +560,8 @@ async def test_a_finished_run_whose_text_has_not_arrived_is_never_told_as_a_fail
     assert (await n.row("act_000001"))["ended_at"] is None
     n.now += timedelta(hours=26)
     await n.sweeps()
-    assert (await n.row("act_000001"))["state"] == "done" and len(n.notify.got) == 1
+    assert (await n.row("act_000001"))["state"] == "done" and _titles(n) == ["Orion (queued)", "Orion (done)"]
+    assert "left no finding" in n.notify.got[1].body_text
 
 
 # --- the stop, and taking it back -----------------------------------------------------------------------------------------

@@ -1424,7 +1424,7 @@ class EmbodimentWorker:
             metadata = {"correlation_id": correlation_id, "surface": "aitown"}
             if participant_continuity:
                 # ctx["metadata"] is passed through to Jinja rendering verbatim
-                # (executor.py's _prompt_render_ctx does render_ctx = ctx.copy()),
+                # (executor.py's _render_prompt does render_ctx = ctx.copy()),
                 # so chat_quick.j2 can read this as metadata.aitown_participant_continuity
                 # with zero orion-cortex-exec changes -- same pattern
                 # orion/journaler's journal_compose_prompt.j2 already uses.

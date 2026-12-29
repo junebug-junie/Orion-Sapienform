@@ -178,6 +178,9 @@ def mind_now(rows: Rows, get: Optional[Get] = None) -> tuple[list[str], dict[str
             lines.append(_cut(f"look Prime asked for: {k['why']} (from {k['start']}): {k['became']}" + (f", {k['reason']}" if k["reason"] else "")))
         if len(v["looks"]) > LOOKS_SHOWN:
             lines.append(f"and {len(v['looks']) - LOOKS_SHOWN} more looks in the file.")
+        for w in v.get("work", [])[:LOOKS_SHOWN]:
+            why = w["reason"] or w["waits_for"]
+            lines.append(_cut(f"{w['kind']} Prime asked for: {w['question']}: {w['became']}" + (f", {why}" if why else "") + (f": {w['says']}" if w["says"] else "")))
         if v["refused"]:
             lines.append(f"{len(v['refused'])} answer(s) were refused; the file says why.")
         if v["dropped"]:
@@ -218,6 +221,8 @@ def _evidence(finding_ids: list[str], rows: Rows, unread: list[str]) -> Optional
 def _evidence_lines(found: Optional[dict[str, dict[str, Any]]], finding_id: str, words: Mapping[str, str]) -> list[str]:
     if found is None:
         return []
+    if finding_id.startswith("miss-"):  # a guess of Orion's that went wrong (orion/expecting/unexplained.py): no explorer found it
+        return [f"    evidence: expectation_result:{finding_id.removeprefix('miss-')}"]
     if finding_id not in found:
         return ["    evidence: the finding's own record is not there"]
     refs = found[finding_id]["evidence_refs"]

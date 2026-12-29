@@ -21,9 +21,17 @@ def _mentions(text, names, sid="p1"):
     return text, spans_to_mentions(spans, text=text, source_kind="chat_prompt", source_id=sid, version="v")
 
 
-def test_parse_labels_handles_the_ro_query_string_form():
-    assert cli.parse_labels("[SubstrateNode, Concept]") == ("SubstrateNode", "Concept")
-    assert cli.parse_labels(["SubstrateNode", "Entity"]) == ("SubstrateNode", "Entity")
+def test_graph_rows_keep_column_order_and_labels_are_a_real_list():
+    from orion.graph.compact_reply import compact_reply
+
+    class _Redis:
+        def execute_command(self, *args):
+            assert args[-1] == "--compact"
+            return compact_reply(["n.node_id", "labels(n)"], [["zed", ["SubstrateNode", "Entity"]]])
+
+    graph = cli.Graph.__new__(cli.Graph)
+    graph.r = _Redis()
+    assert graph.ro("MATCH (n) RETURN n.node_id, labels(n)") == [["zed", ["SubstrateNode", "Entity"]]]
 
 
 def test_repeated_name_in_a_list_flags_a_split_and_possessives_are_not_names():

@@ -56,7 +56,11 @@ MAX_FACT_CHARS = ask_routes.MAX_ANSWER_CHARS
 MAX_PEOPLE = 200
 LOCAL_TZ = ZoneInfo("America/Denver")  # a "day" a sighting is counted on is a local day
 
-_LIST_SQL = """
+# She named this person herself in a sitting (sitting_routes.py), and did not take it back.
+SAID_IN_A_SITTING = ("EXISTS (SELECT 1 FROM vision_name_correction n WHERE n.withdrawn_at IS NULL "
+                     "AND lower(btrim(n.true_label)) = lower(btrim(p.display_name)))")
+
+_LIST_SQL = f"""
 SELECT p.person_id, p.display_name, p.role, p.status,
        count(*) FILTER (WHERE l.source_kind = 'vision_individual') AS clusters,
        count(*) FILTER (WHERE l.source_kind = 'vision_belonging') AS belongings,
@@ -70,6 +74,7 @@ GROUP BY p.person_id
 -- A name left with no link and nothing said about it (a corrected typo) is not shown.
 HAVING p.role IN ('interlocutor', 'animal') OR count(l.link_id) > 0
     OR EXISTS (SELECT 1 FROM person_fact f WHERE f.person_id = p.person_id AND f.removed_at IS NULL)
+    OR {SAID_IN_A_SITTING}
 ORDER BY (p.status = 'active') DESC, days DESC, lower(p.display_name), p.person_id
 LIMIT $1
 """

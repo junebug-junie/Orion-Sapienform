@@ -37,8 +37,8 @@ def test_never_grants_request_or_dream_cycle_or_writes():
 
 
 def test_dream_blind_list_still_names_cycle_json():
-    src = (ROOT / "orion/dream/introspect_sql.py").read_text()
-    assert '"cycle_json"' in re.search(r"BLIND_FORBIDDEN_COLUMNS = \(([^)]*)\)", src).group(1)
+    from orion.dream.introspect_sql import BLIND_FORBIDDEN_COLUMNS
+    assert "cycle_json" in BLIND_FORBIDDEN_COLUMNS
 
 
 def test_header_inventories_every_granted_column():

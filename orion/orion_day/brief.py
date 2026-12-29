@@ -28,10 +28,10 @@ from orion.schemas.orion_day import (
 from orion.schemas.resource_admission import ResourceRequirementV1
 
 
-# What one letter turn needs besides the record: the letter and its threads (the retired note verb's
-# 12,000-token completion budget plus room for the threads list), the instructions, and the unified
+# What one letter turn needs besides the record: the letter and its threads (the output cap
+# the turn runs under on a 131,072 window: thinking, letter and threads share it), the instructions, and the unified
 # turn's own harness prefix (situation, stance, Prime block, tool notes) and a little tool output.
-LETTER_COMPLETION_TOKENS = 13_000
+LETTER_COMPLETION_TOKENS = 16_384
 PROMPT_FRAME_TOKENS = 2_000
 HARNESS_PREFIX_TOKENS = 12_000
 # Orion's replies from concerns they took on (letter_turn.py: at most LETTER_INPUTS_MAX of LETTER_INPUT_CHARS each). The

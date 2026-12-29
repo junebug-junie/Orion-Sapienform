@@ -1,0 +1,2 @@
+-- Prime's questions per day: got through (either group, arms not read) and refused.
+SELECT opened_at::date d, count(*) FILTER (WHERE verb='ask') sent, count(*) FILTER (WHERE verb='infer' AND outcome_note ~ 'move refused: (the question cites|curiosity already has|one of my questions|ref \{|could not read whether curiosity|timed out reading whether curiosity)') refused FROM orion_scope.grammar_acts WHERE actor='prime' AND opened_at>='2026-11-24' GROUP BY 1 ORDER BY 1

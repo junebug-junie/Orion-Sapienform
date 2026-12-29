@@ -23,8 +23,8 @@ MAX_FIELD_CHARS = 2048
 DETAIL_CHARS = 300
 MAX_RELATED = 5
 # The source row's own words for what happened, in the order they are trusted.
-DETAIL_FIELDS = ("reason", "trigger_reason", "detail", "last_error", "error", "unknown_reason", "stage2_error",
-                 "why", "summary")
+DETAIL_FIELDS = ("reason", "reasons", "trigger_reason", "outcome_note", "detail", "last_error", "error", "unknown_reason",
+                 "stage2_error", "why", "summary")
 _TYPE_RE = re.compile(r"[a-z][a-z0-9 _()]{0,40}")
 
 
@@ -69,14 +69,28 @@ def duration_words(ms: Any) -> str:
     return f"{h} h {m} min"
 
 
+def _clip_detail(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= DETAIL_CHARS else text[: DETAIL_CHARS - 3] + "..."
+
+
+def _is_number(value: Any) -> bool:
+    try:
+        float(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def detail_of(fields: Mapping[str, Any]) -> Optional[str]:
+    """The first field that holds words. A bare number is not a reason: grammar_acts.error is a prediction error."""
     for name in DETAIL_FIELDS:
         value = fields.get(name)
-        if value in (None, "", [], {}):
+        if value in (None, "", [], {}) or _is_number(value):
             continue
-        text = value if isinstance(value, str) else json.dumps(value, default=str)
-        text = " ".join(text.split())
-        return text if len(text) <= DETAIL_CHARS else text[: DETAIL_CHARS - 3] + "..."
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            value = "; ".join(value)
+        return _clip_detail(value if isinstance(value, str) else json.dumps(value, default=str))
     return None
 
 
@@ -103,10 +117,15 @@ HUB_ONLY_GAP = ("hub-only: orion_readonly has no read grant on {table}, so dig s
 
 def _hub_only(table: str, db: SkyDb) -> list[str]:
     """A gap when this caller read a row Orion's role cannot. As orion_readonly the read itself fails first, so
-    this only fires for the Hub (role postgres): a pasted dossier then says which parts Orion cannot re-open."""
-    got = soft_query(db, "SELECT has_table_privilege('orion_readonly', to_regclass(:tbl), 'SELECT') AS ro",
+    this only fires for the Hub (role postgres): a pasted dossier then says which parts Orion cannot re-open.
+    Asked for each column, as grants here name their columns: a table-wide question reads "no" for every one of those."""
+    got = soft_query(db, "SELECT bool_and(has_column_privilege('orion_readonly', a.attrelid, a.attnum, 'SELECT')) AS ro FROM pg_catalog.pg_attribute a "
+                         "WHERE a.attrelid = to_regclass(:tbl) AND a.attnum > 0 AND NOT a.attisdropped",
                      {"tbl": rel(table)}, [])
     return [HUB_ONLY_GAP.format(table=table)] if got and got[0].get("ro") is False else []
+
+
+REF_COLUMN = {"reverie_visual_attempt": "attempt_id"}
 
 
 def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], list[str]]:
@@ -133,6 +152,8 @@ def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], lis
     if len(keys) > 1:
         return None, [f"{table} has a {len(keys)}-column key; source_ref alone cannot find its row"]
     col, typ = str(keys[0]["col"]), str(keys[0]["typ"])
+    if table in REF_COLUMN:  # its experiences name the row by another id than the primary key
+        col, typ = REF_COLUMN[table], "text"
     if not is_ident(col) or not _TYPE_RE.fullmatch(typ):
         return None, [f"{table} key {col!r} of type {typ!r} is not one this resolver can query"]
     try:
@@ -212,7 +233,10 @@ def generic_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     trail, gaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)
     out.trail += trail
     out.gaps += gaps
-    trail, gaps = arc_hop(ev.get("subject_ref"), db)
+    subject = ev.get("subject_ref")
+    if ev.get("source_kind") == "pursuit_moment":      # it has no subject of its own; its arc's subject is the pursuit
+        subject = next((r for r in ev.get("related_refs") or [] if str(r).startswith("pursuit:")), None)
+    trail, gaps = arc_hop(subject, db)
     out.trail += trail
     out.gaps += gaps
     out.trail += related_hops(ev.get("related_refs"))
@@ -220,6 +244,50 @@ def generic_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
 
 
 GENERIC_HOP: Hop = generic_hop
+
+
+def metacog_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """The trigger's exact reason first, then the sentence written about it."""
+    out = generic_hop(ev, db)
+    if out.row is not None:
+        said = [str(out.row.fields.get(k) or "").strip() for k in ("trigger_reason", "summary")]
+        out.detail = _clip_detail(". ".join(dict.fromkeys(s for s in said if s))) or None
+    return out
+
+
+def action_outcome_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """A claim that did not hold, in words: what was expected, on what, and the chance the act ledger gave it."""
+    out = generic_hop(ev, db)
+    if ev.get("verdict") != "claim_upheld=false" or out.row is None:
+        return out
+    row = out.row.fields
+    what = f"{row.get('signal_id') or 'an unnamed signal'} on {row.get('target_id') or 'an unnamed target'}"
+
+    def num(name: str) -> Optional[float]:
+        return float(row[name]) if _is_number(row.get(name)) else None
+
+    if str(row.get("dispatch_kind") or "").startswith("act:"):
+        words = f"Expected {what}; it did not happen"
+        chance = num("predicted_delta")
+        if chance is not None and 0.0 <= chance <= 1.0:
+            words += f". The act ledger had given it a {chance:.0%} chance"
+    else:  # a self_regulate row expects a reading to move, so its direction is the claim
+        way = {"increase": "to go up", "decrease": "to go down", "no_change": "to stay the same"}.get(
+            str(row.get("direction") or ""), "to change as predicted")
+        before, after = num("baseline"), num("observed_after")
+        words = f"Expected {what} {way}; " + (f"it went from {before:.3g} to {after:.3g}"
+                                               if before is not None and after is not None else "it did not")
+    out.detail = _clip_detail(words + ".")
+    return out
+
+
+def reverie_question_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """Its ``why`` is why the question was asked. A refused one opens with why it was refused."""
+    out = generic_hop(ev, db)
+    if ev.get("verdict") == "refused" and out.row is not None:
+        said = [str(out.row.fields.get(k) or "").strip() for k in ("refused_reason", "refused_detail")]
+        out.detail = _clip_detail(": ".join(s for s in said if s)) or None
+    return out
 
 
 # --- gpu_pool_events: who waited, for what, and who held the card -----------------------------------------------
@@ -600,12 +668,80 @@ def choice_sitting_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     return out
 
 
+def _pursuit_words(f: Mapping[str, Any]) -> str:
+    """What one moment of a pursuit was, in plain words. Only a choice is told as Orion's."""
+    v, turn = str(f.get("verdict") or ""), f"turn {f.get('turn_no')}"
+    if v == "waiting":
+        what = {"now": "go on now", "at": f"come back at {f.get('wake_at')}", "wait": f"wait for {f.get('wait_ref')}"}
+        return f"At the end of {turn} Orion chose to {what.get(str(f.get('next_kind')), 'wait')}."
+    if v == "starved":
+        held = f.get("held_sec")
+        return ("A turn was due and got no place" + (f" for {duration_words(float(held) * 1000)}" if _is_number(held) else "")
+                + (f", held by {f['held_by']}" if f.get("held_by") else "") + ". Orion did not choose this.")
+    if v == "stopped":
+        return f"It was stopped by {f.get('said_by')}. What is on the trail stays."
+    if v == "turn_ended" and f.get("ran") is False:
+        return f"{turn.capitalize()} never got its place."
+    said = {"opened": "Orion took this up on purpose.", "picked_up": f"Orion picked it up again, as {turn}.", "turn_ended": f"{turn.capitalize()} ended.",
+            "paused": f"{turn.capitalize()} ended with no choice of what is next, so nothing goes on by itself.",
+            "finished": "Orion finished it.", "let_go": "Orion let it go. That is a full ending."}
+    return said.get(v, f"Its moment was {v!r}.")
+
+
+def pursuit_moment_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """One moment of a pursuit, with what the pursuit is after and where it stands now. The moment's row holds neither."""
+    out = generic_hop(ev, db)
+    if out.row is None:
+        return out
+    f, src = out.row.fields, "orion_pursuit_moment"
+    pid = str(f.get("pursuit_id") or "")
+    because = " ".join(str(f.get("because") or "").split())
+    # A turn that took in outside content, or whose end nobody saw: its words are told as such, never as plain words of Orion's.
+    ends = soft_query(db, f"SELECT turn_no, outside_sources FROM {rel('orion_pursuit_moment')} WHERE pursuit_id = :p AND verdict = 'turn_ended'",
+                      {"p": pid}, out.gaps) or []
+    clean = {r.get("turn_no") for r in ends if r.get("outside_sources") is not None and not r["outside_sources"]}
+    after = "written after outside content, or in a turn whose end nobody saw"
+    out.detail = _clip_detail(because) if because else None
+    if out.detail and f.get("said_by") == "orion" and f.get("turn_no") not in clean:
+        out.detail = f"({after}) {out.detail}"
+    got = soft_query(db, f"SELECT words, state, want_id FROM {rel('orion_pursuit')} WHERE pursuit_id = :p", {"p": pid}, out.gaps)
+    if got:
+        words = _clip_detail(" ".join(str(got[0].get("words") or "").split()))
+        state = str(got[0].get("state") or "?").replace("_", " ")
+        out.plain.append(f"A pursuit of Orion's{'' if 1 in clean else f' ({after})'}: \"{words}\".")
+        out.facts += [SkyFactV1(name="what Orion is after", value=words, source="orion_pursuit.words"),
+                      SkyFactV1(name="where it stands now", value=state, source="orion_pursuit.state")]
+        if got[0].get("want_id"):
+            out.facts.append(SkyFactV1(name="the want it serves", value=got[0]["want_id"], source="orion_pursuit.want_id"))
+        out.trail.append(SkyHopV1(ref=None, relation="its pursuit", label=f"{pid}: {state} now (dig pursue show {pid})", source="orion_pursuit"))
+    elif not out.gaps:
+        out.gaps.append(f"pursuit {pid} has no row in orion_pursuit")
+    out.plain.append(_pursuit_words(f))
+    if because:
+        out.facts.append(SkyFactV1(name="because", value=out.detail, source=f"{src}.because"))
+    if f.get("verdict") == "turn_ended":
+        took = f.get("outside_sources")
+        words = "nobody knows, so it counts as marked" if took is None else (", ".join(map(str, took)) if took else "none")
+        out.facts.append(SkyFactV1(name="outside content in that turn", value=words, source=f"{src}.outside_sources"))
+    if f.get("act_id"):
+        out.trail.append(SkyHopV1(ref=None, relation="filed as an act", label=f"act:{f['act_id']} (dig act {f['act_id']})", source=f"{src}.act_id"))
+    return out
+
+
 HOPS: dict[str, Hop] = {
+    "orion_pursuit_moment": pursuit_moment_hop,
     "personality_choice": choice_sitting_hop,
     "gpu_pool_events": gpu_pool_hop,
     "body_change_review_event": body_change_review_hop,
+    "orion_metacog": metacog_hop,
+    "substrate_action_outcomes": action_outcome_hop,
+    "reverie_question": reverie_question_hop,
 }
 
+# Names experiences give as their source that are no table: built from live state, so their words are in the payload.
+SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "prime_look", "regulation", "rest_mode", "self_monitor"})
+# Tables the Hub's login must not read whole: Orion reads integration_measure by named columns only.
+HUB_LEFT_OUT = frozenset({"integration_measure"})
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
 _GENERIC = "the source row by its key plus same-correlation and arc hops answer what it is"
 GENERIC_OK: dict[str, str] = {
@@ -632,6 +768,7 @@ GENERIC_OK: dict[str, str] = {
     "room_arrival": _GENERIC,
     "embodied_action": "source row is embodied_action by action_id (requested/applied/timeline/witness); same-correlation and arc hops cover it",
     "embodied_body_event": "source row is embodied_body_event by event_id (kind, from/to, detail); same-correlation and arc hops cover it",
+    "embodied_roam": "source rows are embodied_roam_segment by roam_id and body_roam_decision by decision_id (the event carries both id lists); same-correlation and arc hops cover it",
     "rest_transition": "the row itself (temporal_self_event) holds the host, the change and who asked",
     "hub_browse": "Hub browse ping (temporal_self_event); same-correlation and arc hops cover it",
     "body_binding": _SNAPSHOT,
@@ -650,14 +787,20 @@ GENERIC_OK: dict[str, str] = {
     "project_step": _GENERIC,
     "rhythm_measure": _GENERIC,
     "finding_bet": _GENERIC,
+    "expectation_result": _GENERIC,
+    "name_told": "the row itself (temporal_self_event) holds the name, camera, visit and belief id; the corr: hop opens the turn that carried it",
+    "name_correction": _GENERIC,
     "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
     "replica_thought": _GENERIC,
     "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",
     "chore": "the row itself (temporal_self_event) holds the issue, the verdict and the act",
     "letter_chore": "the row itself (temporal_self_event) holds the letter date, the verdict, the act and the run",
     "camera_switch": "the row itself (temporal_self_event) holds the camera and whether it was turned off or on",
+    "camera_answer": "the row itself (temporal_self_event) holds the camera, the time of the picture, the question, the answer and the thought that asked",
     "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "integration_measure": _GENERIC,
+    "wonder_sitting": "the row itself (temporal_self_event) holds the sitting outcome; turns, stands, and meetings stay closed to orion_readonly until test 2 is read",
+    "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

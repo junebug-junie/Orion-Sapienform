@@ -153,10 +153,10 @@ The home tab shows things in this order:
 1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
 2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
 3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
-4. **Six tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, wants. "Open larger" gives the row the whole screen.
+4. **Eight tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, work in play, wants, pursuits. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
-`hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
+`hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `arcs.js`, `wants.js`, `pursuits.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
 
 Keep element ids when you move things: the older modules find their elements by id. `tests/test_hub_home_layout.py` fails on an id used twice. `tests/test_hub_home_browser_smoke.py` drives the page in a real browser.
 
@@ -384,6 +384,7 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   collapsed line with its status (failures say why); a click opens the status and the turns. That line pins
   and folds the same way: a click on it, or in its open text, folds it.
   None of it enters Orion's context.
+- **Live harness steps.** While a turn runs, Hub streams each motor step into a card (`static/js/agent-claude-trace.js`). The card keeps a one-line summary. A click opens that step's full command, path, prompt, or result. An `Agent` or `Task` call keeps its child steps nested under it, including the subagent prompt, heartbeats (`parent_tool_use_id`), and `task_*` frames (`tool_use_id`). After the turn, the same card opens from the message's Harness button. A row's `#N` is the motor's `step_index`, as stored in `orion_turn_step`. Numbers that never arrived are named in the card. One opened step shows at most 100,000 characters.
 - **Claude's turns** go to `orion-room-companion` on the room channels (room id `consult:<id>`).
   Claude reads a read-only `git archive` export of the deployed code (Read/Grep/Glob, no `.git`;
   `scripts/export_consult_source.py`, refreshed by the post-pull rebuild) and is the skeptic.
@@ -482,8 +483,14 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text
   cannot close the fence. A `### thread:` line a session wrote is broken so it cannot pass as a heading.
-- **Orion's reply.** Orion answers in sections that start with `### thread:<thread_id>`, each with
-  questions or the single line `NO QUESTIONS`. Code cuts the reply into one `orion` turn per thread
+- **Orion's reply.** Orion answers in sections that start with `### thread:<thread_id>`. On review 1/3
+  of an unmerged pull request the section opens with `What this means to me:` and
+  `Whether I approve this happening to me:`, then `My questions:` and a numbered list or `NO QUESTIONS`.
+  A first review missing those headings is kept and read again, up to three tries; the third is posted
+  under a heading that says the judgment is missing. When dead runs would fail such a thread first, the newest
+  try goes to the session, and to the pull request only if its head commit has not moved since
+  (`meta.judgment_salvaged` on the turn, plus a Hub line). `NO QUESTIONS` may be followed by one closing
+  sentence. Code cuts the reply into one `orion` turn per thread
   (status `asked` or `no_questions`). A thread with no usable section gets the whole reply, marked
   `unparsed`. A thread id under two headings, or headings out of the prompt's order, makes the whole
   round `unparsed`: text may sit under the wrong heading, so none of it goes to a PR. An `unparsed`
@@ -500,10 +507,11 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   pool refuses as too big for the lane (`min_ctx_exceeds_class`) is not a strike either: Hub halves its
   prompt budget (floor 8,000 characters; `GET /api/debug/session-threads` shows `budget_chars`).
 - **The PR comment.** For a thread with a pull request and real questions, Hub posts one comment on the
-  PR with Orion's GitHub token (`ORION_GITHUB_TOKEN`, user `orion-sapienform`), headed "Orion's
-  review questions (session-thread round-up)". A parsed `NO QUESTIONS` answer is posted too, headed
-  "Orion has no new questions (session-thread round-up)", and it says this read only. A later one
-  does not post again once that comment is up. The comment names the head commit when Hub recorded
+  PR with Orion's GitHub token (`ORION_GITHUB_TOKEN`, user `orion-sapienform`), headed with the
+  review number (`1/3`, `2/3`, `3/3`, or the bare number past 3). Review 1/3 is headed as what the
+  change means to them, with their questions or with no questions. A parsed `NO QUESTIONS` answer
+  is posted too, and it says this read only. A later `NO QUESTIONS` with no judgment does not post
+  again once that comment is up. A later review that carries a judgment is posted even then. The comment names the head commit when Hub recorded
   one, and says when it did not. A closing note is not posted. Code posts the comment, not the model. It only ever posts on
   `HUB_SESSION_ROUNDUP_GITHUB_REPO`, and only after it read the PR back: the number must be an open pull
   request whose head branch is the thread's branch. `@name` and `#123` are broken so nobody is pinged
@@ -558,6 +566,11 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
 - **Tables.** `orion_session_thread`, `orion_session_turn`
   (`services/orion-sql-db/manual_migration_orion_session_thread_v1.sql`). Hub writes them directly.
   Turns are not written to `chat_history_log`.
+- **Claude keep-up switch.** More chat tools holds "Claude filling in reviews". Off means
+  `scripts/orion_review_keepup.py` starts no new run. On turns it back on. Stored in
+  `orion_review_keepup_switch` (`manual_migration_orion_review_keepup_switch_v1.sql`).
+  `GET`/`POST /api/review-keepup`. No row means on. When the route is gone (Hub rolled back), the
+  cron keeps the last answer Hub gave it. Why a tick started nothing: `logs/orion-review-keepup.log`.
 
 The session side lives in the repo's `scripts/`:
 
@@ -566,7 +579,7 @@ The session side lives in the repo's `scripts/`:
 | Send a PR's spec when `gh pr create` runs | `scripts/hooks/post_tool_pr_spec_to_orion.py` (PostToolUse hook on Bash) |
 | Show Orion's questions to the session | `scripts/hooks/session_pending_orion_questions.py` (UserPromptSubmit + SessionStart) |
 | Wake the session when Orion answers, so it circles back unasked | `scripts/hooks/wait_for_orion_answer.py` (PostToolUse on Bash, `asyncRewake`): arms only when Hub stored a message (a `send`/`reply` receipt, or a spec PR's thread updated in the last minute), follows that one thread (one waiter per thread), polls every 60 s for up to 4 h, and wakes the session on Orion's next answer with its questions and the steps: investigate, fix small things, file tickets, answer on the PR and to Orion. Hooks claim a turn before showing it, so it is never shown twice. "No questions" ends the wait without waking |
-| Send, reply, read by hand | `python3 scripts/orion_session_thread.py send --pr N [--note TEXT]`, `reply --thread ID [--pr N] --body TEXT\|--body-file F` (`--pr` also posts the reply on the PR), `pending` |
+| Send, reply, read by hand | `python3 scripts/orion_session_thread.py send --pr N [--note TEXT]`, `reply --thread ID [--pr N] --body TEXT\|--body-file F` (`--pr` also posts the reply on the PR), `pending`. While Hub restarts, `send` and `reply` try again for 75 s (`--hub-wait SEC`); after a timeout they do not |
 | Smoke after deploy | `python3 scripts/smoke_session_threads.py`, then `--check THREAD_ID` an hour later; `--rule-since <deploy time>` checks the one-round rule on live turns |
 
 The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS_HOOKS=0`. Hub URL:
@@ -598,6 +611,10 @@ Debug: `GET /api/debug/session-threads` (last tick, next round-up time, `work_mi
 - **Current diff.** At round time Hub reads each PR thread's head commit from GitHub. When the attached diff
   is from an older commit, the round's prompt shows the diff at the current head instead (labelled
   `current head <sha>, refreshed by Hub at round time`); the stored turn is untouched (#4021).
+- **Current spec files.** The same round reads each attached spec file at that same commit (one GitHub read per
+  file, at most 5 per thread), and the prompt names the commit. A file it cannot read stays, marked as possibly old.
+- **How long were the judgments?** `python3 scripts/first_review_repeats.py` counts copied and very short review
+  1/3 judgments of the last 7 days. It gates nothing. The word counts are also in `meta.judgment_words`.
 - **Nothing lost (recon).** Once an hour Hub runs `core.recon` over 14 days of threads: every session message
   must have an Orion answer after it, be younger than 6 h, or sit on a `failed` thread with its reason recorded.
   Otherwise it is OVERDUE (WARNING `session_roundup_recon alert=True`); a thread `reading` past the run deadline
@@ -684,6 +701,40 @@ message was stopped or declined: `manual_migration_chat_turn_path_v3.sql`. Apply
 
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
+
+### 4.0d The thin turn: Fluid and the car's clock lines (`HUB_THIN_TURN_DESK_ENABLED`, `HUB_THIN_TURN_CAR_ENABLED`)
+
+A short reply in seconds, from Orion, with a real stance and a working no. Both switches ship **false**: on the turns Orion
+labelled, the live stance caught 0 of 8 waits and 4 of 7 refusals.
+
+**The path** (`orion/hub/thin_turn.py`, one module for both doors). Stance on the `quick_turn` route, then one of three:
+
+| Path | When | What she gets |
+|---|---|---|
+| `thin_reply` | Orion proceeds and needs nothing more, or refuses | One or two sentences, shown and spoken |
+| `thin_then_deep` | Orion needs a tool or memory | The short reply now. The unified turn runs behind it, and its reply is a second bubble linked to the first |
+| `escalate` | A look, a move, an attachment, a sensitive turn, a deferred, failed or late stance, or any doubt | The unified turn alone, as in Orion mode |
+
+**Fluid** is in the Mode picker, and on the embodiment page as "Short answer first (Fluid)", only while the desk switch is on.
+With the switch off a turn sent as `fluid` runs as Orion mode. The deeper reply is spoken only if she has sent nothing newer
+and the speaker is free. If Orion's longer answer changes the first, the first bubble says "Orion revised this".
+
+**It can not move the car.** The path has no motor and is not in `live_turns`. The deep turn behind a reply is refused
+a move, a roam start and a new aim for a roam too, with that reason. It can stop a roam, and it has every other right of her chat
+turn, such as `dig pursue` (`LiveTurn.deeper_turn`).
+
+**What keeps the deeper reply quiet:** a newer word from her, on any connection, from the moment it arrives. A clip with no words, a
+message she took back before an answer, a guest who is stated as the player at the game page, and a car that reconnects do not count.
+
+**Deploy order:** orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer,
+orion-durable-runs and orion-body-runtime (on the Pi: its new talk client also works with an old Hub), then Hub. **Rollback order:**
+Hub first, then the others in reverse. An old cortex-exec behind a new Hub does not
+know the surface `hub_embodiment`, and a Quick or Story turn from that page then loses its time, presence and place. A new page with
+an old Hub is safe: the page sends that surface only when Hub names it in `connection_ready`.
+
+**Stored.** Her message is on the first row only. The deep row has an empty prompt and, in `client_meta`, `turn_depth`,
+`parent_correlation_id` and `revises_parent`. The path and its reason are in the cockpit stage `turn_depth`, with the time to
+the first sound. Log lines start with `thin_turn`. Design: `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md`.
 
 ### 4.1 Endogenous outreach — Orion speaks first
 
@@ -1762,40 +1813,52 @@ durable-runs build without the habit fields cannot reset a choice to `no_choice`
 
 **Evolving self** (`HUB_CURIOSITY_SELF_NOW_ENABLED`, default true; `HUB_CURIOSITY_SELF_SHOWING_ENABLED`,
 default true; spec `docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Patches 1–2).
-Splits self-inquiry's two anatomy questions: `self.now` ("Who am I now, and how have I been showing
-up?", Orion's words recorded via `words_by = 'orion'`) writes `self:definition` with a non-empty
-`change_note` and structured `kind:id` cite checks (`orion/curiosity/self_now_cites.py`), while
-`anatomy.made_of` ("What am I, and what am I made of?") writes `self:body` (`entry_id =
-self-body:<run_id>`). Hub leaves `self.now` out of the draw when `HUB_CURIOSITY_SELF_NOW_ENABLED=false`,
-when its `last_asked_at` is under 24 hours old, or when no change-meaningful source in
-`MATERIAL_FRESHNESS_QUERIES` (`orion/curiosity/self_now_gather.py` — lived answers whose
-normalized text changed, took-on / let-go, Juniper's corrections, and `page:origin`; excluding
-always-on `chat` and routine `personality_choice`, issue #5527) is newer than the standing
-`self.now` version's write or reaffirmation (`GREATEST(created_at, COALESCE(reaffirmed_at, created_at))`).
-A `moved` or `no_prior` `self.now` version requires at least one counted `kind:id` cite that opens
-in Postgres and is a structured record or Juniper's words — "a record, not prose" (issue #5528);
-an `unchanged` sitting (`still_stands = true` with empty text, or identical text) needs no cite
-and stamps `reaffirmed_at` / `reaffirmed_count` / `reaffirmed_run_id` in place on the standing
-row instead of minting a photocopy version. Lookup failures retry and keep the draft marked "could not be
-checked", never `no_evidence`. Off: `self.now` stays seeded but is never picked, and the last
-`self:definition` remains current.
+Splits self-inquiry's two anatomy questions: `self.now` ("Who am I now, and how have I been showing up?", Orion's words,
+`words_by = 'orion'`) writes `self:definition`, and `anatomy.made_of` ("What am I, and what am I made of?") writes
+`self:body` (`entry_id = self-body:<run_id>`).
 
-Each `self.now` sitting has one row in `self_now_sitting` (issue #5678). Hub writes it before the turn is
-sent: which sources could not be read (`unreadable`, `{}` = all were read) and the charter titles Orion was
-shown. When the sitting ends, Hub adds `outcome` (`stored`, `reaffirmed`, `refused`), the reason for a
-refusal, and the version it wrote or repeated. No `outcome` means it never finished. `empty_text` means Orion
-wrote the answer node but left it blank and did not mark "still stands"; `no_answer_written` means there was no node.
-A stored row with reason `still_stands_with_new_text` was marked "still stands" and also had different words. The Redis refusal note
-is still deleted by the next stored answer; this row is not (issue #5596). If the first write fails, the
-sitting still runs and Hub logs `curiosity_self_now_sitting_start_failed`; that answer has no row.
-`python3 scripts/check_self_now_gate.py` reads the table and says where the 14-day trial stands (issue #5679).
-Only answers given with every source readable count toward its 7. Its PROBLEM lines say when Hub may not write the
-table, when the newest sitting left no row, and when there has been no whole answer for 3 days (before the first
-sitting: since Hub could record one). Then it also names the last time `self.now` was picked and could not start.
-The trial has no "failed": it runs until its counts are met.
-It also compares the words of each `stored` answer with the version Hub compared it with. If they are the same, spacing
-aside, Hub should have recorded a repeat: the script says PROBLEM and does not count that answer. It does the same when
-the earlier version Hub recorded has no row or no text any more, because then the change cannot be checked.
+**The "Who am I now?" sitting** (spec, Rev 11). Orion is told their days since the last answer as one text in the order
+they were lived, not lists by store and not counts:
+
+- **The text** (`orion/curiosity/self_now_gather.py`). The origin, lately and Juniper pages, then day by day: their letter
+  whole, and what the letter does not hold (wants, things taken on and let go, projects, own paintings, chats, body and
+  mood changes, Juniper's corrections, which lived questions got a new answer). It ends with the charter's titles and what is missing. A source that cannot be
+  read, a day with no letter and a thing with no name are said, never guessed. A letter written before
+  `LETTER_FIX_LIVE_AT` is a hole. At most 150,000 characters: past that, days with a letter lose their small events first, and the oldest letters go last, whole and named.
+- **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
+  one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
+  day would be left out for good. With letters, wants and chats all empty or unreadable it is not
+  held. While a first answer waits for its second reading, no new sitting starts for 7 days.
+- **The turns** (`scripts/self_now_sitting_run.py`). A durable `curiosity.investigate` run whose one turn is several calls
+  of the cortex verb `self_now_turn`. Each call is one plain message to a verb step, so there are no tools, no recall and no
+  identity block. Orion writes. Then they see their earlier answer (only of this kind) and choose which one says who they
+  are, or neither. Then they mark the records the answer rests on. If they find that a record says a fact differently, they
+  keep or change their words themselves. Nothing rewrites an answer. An answer that rests on no shown record is kept on the sitting and not used.
+  Every reply after the first text is kept whole in `replies`, unclear ones too, so the reasons Orion gives are not lost.
+  A mark shows that a record was in front of Orion. It does not show that the record supports the answer: no code judges that.
+- **A stop.** Every step is saved on `self_now_sitting` before the next, and a step only fills an empty column. A run that
+  stops goes on at the first unsaved step. The version's key is the sitting's run id, so there is exactly one.
+- **The first answer is a draft** (`draft_state = 'waiting'`, no `outcome`). `reread_due_at` is six hours later. When it is
+  due, Hub sends a run of its own in which Orion reads it again, with the same numbered text and the records they marked, and says yes or no. Only a yes makes it a version. The
+  reading waits while Orion is engaged or strained, a host rests, another self-inquiry run is open, the queue is full or power is short. It is then
+  tried again in 30 minutes, with the reason in `reread_last_reason`. Time never accepts it. `reread_tries` counts what Hub tried to send, not a wait, and never a no: a no ends the draft.
+- **Taking an answer back.** See "Introspect responder: `withdraw_self_answer`".
+
+Off (`HUB_CURIOSITY_SELF_NOW_ENABLED=false`): `self.now` stays seeded but is never picked, a waiting draft is not read
+again, and the last `self:definition` remains current. These runs write no journal entry and no graph node.
+
+Each sitting has one row in `self_now_sitting` (issue #5678). Hub writes it before the run is sent: the text, the numbered
+records in it (`story_refs`, set only on this kind), which sources could not be read (`unreadable`, `{}` = all were read)
+and the charter titles. A sitting that cannot be written down is not held. `outcome` is `stored`, `reaffirmed` (the
+earlier answer stands; its row gets `reaffirmed_at`) or `refused` with a reason. No `outcome` and no waiting draft means
+it never finished.
+
+`python3 scripts/check_self_now_gate.py` says where the 14-day trial stands (issue #5679). The count started again at
+`NEW_KIND_SINCE`: only sittings of this kind count, with every source readable, and not a draft or an answer Orion took back. It says
+"waiting for Orion, N days" while a draft waits, and PROBLEM after 3 days with the last reason. Its other PROBLEM lines say
+when Hub may not write the table, when the newest sitting left no row, when there has been no whole answer for 3 days, and
+when a `stored` answer has the same words as the earlier version, or that version is gone. The trial has no "failed": it
+runs until its counts are met, and then Juniper and Orion say whether the answers are Orion.
 `scripts/post_self_now_gate_changes.py` runs the check once a day from host cron (`scripts/install_self_now_gate_cron.sh`)
 and comments on issue #5679 when a kind of problem appears or goes, or when the counts are met (issue #5704).
 
@@ -1810,7 +1873,7 @@ Patch 2 adds two pinned lived showing-up questions (`showing.chat` and `showing.
 with a 7-day behavioral readout beside earlier-window ranges, writes `self:showing:chat` or
 `self:showing:prime` (`entry_id = self-showing:<run_id>`), and enforces the 500-character limit
 (`SHOWING_NOTE_RENDER_CHARS`): text over 500 characters is refused (never truncated) and sent back
-on the next sitting for Orion to shorten. Both notes appear in `self.now` as part-2 material and
+on the next sitting for Orion to shorten. Both notes
 are excluded from the shared lived answers lane (`rendered_lived_question_ids()`). Off
 (`HUB_CURIOSITY_SELF_SHOWING_ENABLED=false`): both questions stay seeded but are never picked, and
 existing `self:showing:*` rows remain current.
@@ -2772,6 +2835,34 @@ Empty-transcript WebSocket errors include `audio_debug` with client and STT meta
 
 Hub sends `{"kind": "tts_pending"}` when speech is dispatched, `chunk_chars` (the length of each part) on
 every clip, and `{"kind": "tts_finished"}` when no more clips will come, also after a failure.
+
+**The chime that says she was heard** (the continuer: `scripts/continuer.py`, `static/js/continuer.js`, switch `HUB_CONTINUER_ENABLED`):
+
+- As soon as Hub has the words of a spoken message, it sends one short chime to the surface that heard her: the
+  Hub chat, the Embodiment panel, or the car. Her message also gets a small mark, "Hub got your words". It is not a
+  reply, never speech, and not in chat history or in any prompt: nothing speaks as Orion before Orion has read the message.
+- The sound is computed in code when Hub loads, so it plays also when the speech service can not make speech.
+- It plays at once or not at all. A reply that arrives cuts it, and it never waits in the queue. A newer one replaces an older one.
+- What she says at the car runs as Orion's full turn in her open thread, whatever the car's program asks for. Hub
+  refuses that turn a move, a roam start and a new aim (`why_code=said_at_the_car`). It can stop a roam, in minutes: the
+  remote and the panel's STOP are the fast ones.
+- Clips are written out one at a time on a connection, in the order she spoke. `HUB_STT_TIMEOUT_SEC` counts from a clip's turn.
+- At the car, the quiet clock waits up to `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC` (300 s) for a playback report after a spoken
+  line, then starts anyway. This holds with every thin switch off too, and is intended: a lost report used to leave it closed.
+- Each spoken message leaves one row in `hub_spoken_continuer`. To see how long she waits for a first sound, and why
+  a chime stayed silent. Times by the surface's clock and times from the message's arrival are printed apart:
+
+  ```bash
+  POSTGRES_URI=... python3 scripts/analysis/report_time_to_first_sound.py --days 14
+  ```
+
+  A chime no surface reported on is closed as `no_report` after 2 minutes, when its connection ends, or when Hub starts
+  again. It means "nobody knows". The report says when a surface is over its ceiling and the chime should go back off.
+- `POSTGRES_URI=... python3 scripts/analysis/report_lost_thin_records.py` counts answered short turns whose decision, or what
+  was held for them, never reached its table.
+
+- Browser check, in Chromium, Firefox and WebKit: `python services/orion-hub/evals/continuer_browser.py`. Firefox needs
+  a sound device; on a server, start PulseAudio with a null sink first.
 
 ### Runtime activity marquee ("Running right now")
 
@@ -4077,13 +4168,50 @@ new page. Read routes: `GET /api/mind-atlas/windows`, `/concept/{id}`, `/organ/{
   `degraded`, `claim_upheld=false`, `refused`, `unavailable`, `miscalibrated`, `unreliable`, `abandoned`, reading
   `no_read_evidence*`, `no producer close*`, `late:*`) lands as a red/amber comet and flares its part;
 - a link whose latest hop, within the last 10 min, is more than 3 of its own spreads slower than its own running
-  average (`latency_zscore > 3`, `count > 5`, the `/anomalies` rule, slower only) turns red with red pulses;
+  average (`latency_zscore > 3`, `count > 5`, the `/anomalies` rule, slower only) turns amber with amber pulses;
 - a service that was live and goes silent fades out through red.
 A guard that did not fire (`not_crossed`), a gate doing its job (`granted`) or a choice not to act is normal, not
-trouble. Any other verdict stays neutral; the eval lists it under `unsorted_verdicts` so it is sorted on purpose.
+trouble. **Click anything red or amber and the card opens with the reason.** A part lists its newest red and amber
+experiences of the last 12 h, each with its own reason; a link says how slow; a service says how long it has been silent.
+Any other verdict stays neutral; the eval lists it under `unsorted_verdicts` so it is sorted on purpose.
 
 Live by default; **Replay 12 h** scrubs the window at 60/240/960×. Narrower than 1100 px (the drawer when open) the page is compact; the drawer's ▶ (or the sky's own Widen link) takes the whole row and hides chat until ◀.
 Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`).
+
+### The Body tab: interactive 3D/4D lens voyage (PR #5952)
+
+The same switch has **Body**. It draws the live carried body atlas in Three.js across eight storyboard frames (portrait placement, capacities VSM, holding part, organ membership, members, part flows, organs placement, and 4D time split) and lets you click any host, capacity, organ, or part to descend, climb back with **← Back**, switch rungs and projections via **Lens**, and bookmark the current view (`#body?rung=...&projection=...&focus=...&at=...`). Hosts are rooms and never sit inside organs. Labels are the live ids (`part:`, `organ:`, `cap:`, `host:`, `flow:`). Live parts draw brighter; dormant and declared-only draw dimmer. Any source the atlas could not read prints `UNREAD`.
+
+Hub reads **only** the structure-only cache file (`HUB_BODY_LENS_CACHE_PATH`, default `/mnt/orion-fcc/body_lens/atlas_latest.json`, outside `self/`) written on a schedule by `orion-durable-runs` (`BodyLensCacheTicker`) and daily reminiscence. Hub never calls `build_atlas`, never opens any self ledger, and never blocks a click on a live rebuild. `GET /api/inner-sky/body-voyage` returns the eight-frame tour; `GET /api/inner-sky/body-lens` returns any `BodyLensV1` query. A cache older than 36 hours still draws with an explicit not-current banner; so does the last good body after a failed refresh. Every frame prints how much of the body it draws (`6 of 88 members`, `60 of N days`) and how those were picked. The parsed file stays in memory until the writer replaces it. If the writer and Hub were built from different models, the tab says `version mismatch` and names both; rebuild the older one. The tab has no login of its own: like the rest of Hub it is open to the LAN and the tailnet; set `HUB_BODY_TAB_ENABLED=false` to turn both routes off (HTTP 404) if Hub is ever exposed past the tailnet. Open `/static/inner-sky.html#body`.
+
+### The switch: Inner Sky | Mind (spec `docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md`)
+
+Mind (`static/mind.html`, `static/js/mind-view.js`) draws the same rows as the parts of the mind that made them. It lies over the
+sky in an iframe made on the first click, and the sky stops drawing while it shows. It only reads.
+
+- **The boxes, arrows and words come from `config/mind_view/mind_map.yaml`.** Nothing is typed into the page. To add or move an
+  organ, edit that file. `scripts/check_integration_seam.py` rule 8 fails CI when an organ in `organs.yaml` is in no part or in two, or when a service that `channels.yaml` lets publish has no place on the map.
+- **One light is one stored row.** Left is the start of the window, right is now, one line per kind of row. A box flashes only when a
+  row arrives. A label counts kinds ("15 running, 1 quiet"). Quiet means no row for longer than usual, not calm.
+- **Amber is "in shadow":** no declared reader, and none of its rows was cited in 28 days. Prime's catch-up counts as a reader of the
+  kinds it lists row by row (`EPISODE_KINDS`). Dashed coral is a proposal, or a join that is not built, that no stored row can show, or whose rows could not be read. A built join has a query (`PROOFS` in `orion/integration/mind_map.py`) that counts the rows that show it, from the day those rows began to carry it: solid when one or more do, dashed grey with "built, and 0 of n" when none does. One proof belongs to one join.
+- **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
+  order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
+  Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
+  A chat turn that a durable run answered has two ids or more: the message's own, and one per attempt at the answer
+  (`harness_turn_trace.chat_correlation_id`). The list and the replay join them, whichever id you paste. Until an attempt ends,
+  nothing stores the link, so its work stands in the list as background.
+- **Live** follows each new exchange once its path is stored, about 2 minutes after it goes quiet.
+- **Links:** `/static/inner-sky.html#mind`, `#replay/<correlation id>`, `#part/<part id>`.
+
+| Route (`scripts/mind_view_routes.py`) | Gives |
+|---|---|
+| `GET /api/mind-view/map` | the map |
+| `GET /api/mind-view/state?hours=` | per kind of row: its lights, newest row, status, cites; per built join, how many rows of all show it, or why they could not be read. 28-day figures are kept for an hour, and a kind reads "not read" until they are there or when its table cannot be read |
+| `GET /api/mind-view/part/{part}` | the newest rows of one part |
+| `GET /api/mind-view/exchanges` | exchanges to pick, by lane, trouble, part and hours. `cut` and `back_to` say when older ones were not looked at |
+| `GET /api/mind-view/replay/{id}` | one exchange, placed on the map. Takes a correlation id or `experience:<event_id>` |
+| `GET /api/mind-view/coverage` | per kind, how many rows can be followed, and how many of all steps stored in 24 hours are not on the map, by service and channel, with when each was first seen. Null until worked out after a restart |
 
 ### Click, pocket, Ask Orion (spec `docs/superpowers/specs/2026-11-29-inner-sky-ask-orion-design.md`)
 
@@ -4443,6 +4571,9 @@ database away or orion-notify down, every take-on works as before.
   emailed. A chore's block is not either: its own desk sends that email when the reply is delivered, and the gate does it only when
   no delivery came. The same need is emailed once in 24 h. A reply that was only `published` leaves the act open: it is `done` when
   the chat row is there, and `not_confirmed` when that never happened by the deadline. An order answered too late writes no row.
+- **Orion's pursuits** (`scripts/prime_gate_pursuits.py`). One email when a pursuit opens and one for each `ask` on a trail. Nobody asks the gate for
+  them: each minute it reads `orion_pursuit` and `orion_pursuit_step` (last 24 h) and writes a row and an email for what has none, so a restart
+  loses nothing and sends nothing twice. Kinds `pursuit` and `pursuit_ask`, actor `orion`, no thought and no run. Not counted as Prime's acts or messages.
 - **Needs Juniper.** A carry turn may end its reply with `NEEDS_JUNIPER: <what it needs>`. The email quotes it, and adds what the Docker
   door refused in that turn.
 - **Never two emails.** One `prime_gate_email` row for each act and step, claimed and committed before the send. An email that may
@@ -4865,8 +4996,9 @@ implementation, two callers.
 - **What it computes** (`orion/physiology/heat_archaeology.py`, pure, no numpy):
   steps in hourly wall watts (binary segmentation, >= 60 W, >= 24 h each side),
   each split into GPU/CPU/rest watts; a least-squares fit of hourly wall watts
-  on GPU-pool busy-hours per holder (`http:anthropic` = harness, `http:openai` =
-  ai-town, cortex-exec, vision-council, ...) plus a CPU-load regime indicator
+  on GPU-pool busy-hours per holder (`http:anthropic` and `http:anthropic/fcc` =
+  harness, `http:openai` and `http:openai/ai-town` = ai-town, cortex-exec,
+  vision-council, ...) plus a CPU-load regime indicator
   (Otsu split of `load_15m`, kept only when the load is clearly two-moded);
   each step's watts split across the terms that changed with it (`unexplained`
   = the rest); CPU-load and CPU-watt shifts on their own, and the same split
@@ -4913,10 +5045,20 @@ on `orion:introspect:daydream_pictures:request`
 
 - **Find.** `query=` matches the caption's words (Postgres text search, a rare
   word counts for more than a common one; not a search by meaning). No query
-  lists the newest. `since=` and `limit=` (up to 5) narrow it. Any caller may
+  lists the newest. `kind=`, `since=` and `limit=` (up to 5) narrow it. Any caller may
   list. The SQL is in `orion/introspect/daydream_pictures.py`, in a READ ONLY
-  transaction. It reads the picture's hash, date and caption from
-  `reverie_visual_chain`, and none of the private seed text beside them.
+  transaction. Each picture has a kind:
+  - `daydream`: `reverie_visual_chain`. Only the hash, date and caption are read,
+    none of the private seed text beside them.
+  - `dream`: painted inside a dream, from `dreams.fragments`. Listed when the
+    dream has ended, with `extra.dream_id` for the `dreams` tool. A dream that
+    never finished saved no fragments, so its pictures are not found (8 of 357
+    files on 2026-12-24).
+  - `asked`: Orion asked for it with `dig paint`, from `orion_paint_notice`, with
+    the words they asked with. Those words are searched too.
+  - `file`: an image from Orion's own folder that they put on an earlier reply
+    (see "Show a file"), from `chat_history_log.client_meta`. Its text is the file's
+    name.
 - **Look.** `picture=<id or its first 12+ characters>` checks the file's hash,
   copies it into the running turn's folder in Orion's sandbox and returns the
   path. Orion opens it with the Read tool, as with an attached picture. Only a
@@ -4924,10 +5066,23 @@ on `orion:introspect:daydream_pictures:request`
   holds the running turns in memory, by correlation id. At most 4 per turn. The
   folder is removed when the turn ends, or kept if Hub stopped waiting for it. The
   next completed turn with a picture removes kept folders older than 24 hours.
+- **Show a file.** `path=<file>` with `show_juniper=true` puts an image from Orion's
+  own folder (`/mnt/orion-fcc`) on the reply: a drawing made with code, a crop, a
+  saved `dig look`. Links are followed first, and a file outside the folder is
+  refused. The bytes decide whether it is an image. Hub copies it into the chat
+  attachment store and keeps it there, so a camera frame shown this way outlives
+  the look folder's own sweep. A copy of a painting is shown as that painting. A
+  picture that came with a message (`attachments/`) is refused, so Juniper's
+  upload is never recorded as Orion's.
+- **Deploy order.** orion-durable-runs, then Hub, then the governor. An older
+  durable-runs leaves the new kinds out of the chat turn's `shown_to_juniper`.
+  Then reload any open Hub tab: a page loaded before the deploy draws the new
+  kinds as broken thumbnails.
 - **Show.** `show_juniper=true` puts the picture on the reply's final frame and
   in `client_meta.attachments` on the saved rows, as
-  `{"origin": "daydream", "sha256", "caption"}`. The page draws it with
-  `static/js/orion-picture.js`. It works only on a saved chat turn with
+  `{"origin", "sha256", "caption"}`. The origin is the kind above. The
+  page draws it with `static/js/orion-picture.js`, which holds one address per
+  origin. It works only on a saved chat turn with
   Juniper: not in a curiosity run, a no-write turn, or a relayed room message.
   Only from a page listed in `_SURFACES_THAT_DRAW_PICTURES`
   (`orion/hub/turn_orchestrator.py`), today Hub's main chat page. So not on the
@@ -4941,12 +5096,31 @@ on `orion:introspect:daydream_pictures:request`
   with the reason. A database failure is
   `daydream_pictures_unavailable; answer unknown`. Never an empty list.
 - **Log lines.** `daydream_pictures_introspect_answered corr=<id> turn=<turn id>
-  mode=<open|search|recent> items=<n> shown=<bool>` and
+  mode=<open|file|search|recent> items=<n> shown=<bool>` and
   `daydream_pictures_refused ... reason=<words>`.
 - **Not covered.** After a page reload the chat window does not draw old
   replies, so it does not redraw their pictures. The saved row keeps the hash.
 - **Durable chat turns.** A picture shown in one attempt is on the message's saved reply, whichever attempt wrote it
   (`shown_pictures_of` in `orion/hub/chat_turn_idempotency.py`).
+
+### Introspect responder: `withdraw_self_answer`
+
+**What it does.** Orion takes back an answer they gave to who they are (`scripts/self_answer_withdrawal_listener.py`; spec
+`docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Rev 11). Only Orion's own tool call does this.
+
+- **What Orion sends.** `entry_id` (a `self:definition` row of `self_concept_history`) and `reason`, in their own words.
+  Extra fields are rejected (`WithdrawSelfAnswerArguments`).
+- **The write.** One UPDATE of that row: `withdrawn_at` and `withdrawn_reason`. The words are never changed. A row already
+  taken back is left as it is, and the reply says when that was. Any other concept is refused. An older answer may be
+  taken back too. `was_in_use` says whether it was the one chat shows; if so, chat may show it for up to five more minutes
+  (each service keeps its last read that long, `orion/self_state/reader.py`).
+- **Who honours it.** Every reader of the current answer skips the row: chat, the harness, reveries, the Orion's Day
+  letter, the origin page (which names it as taken back), the self panel, the self-sense check, the next sitting and the
+  trial check. `orion/self_state/tests/test_withdrawn_rule.py` fails for a new reader that does not.
+- **Transport.** `orion:introspect:withdraw_self_answer:request` (`introspect.tool.request.v1`); replies only to exactly
+  `orion:introspect:result:<correlation_id>`. A database that cannot be reached gives
+  `withdraw_self_answer_unavailable; answer unknown`. Needs `manual_migration_self_now_story_v1.sql`. Log line:
+  `self_answer_withdrawal corr=<id> entry=<id> ok=<bool> trace=<id>`.
 
 ### Introspect responder: `record_correction`
 
@@ -4983,8 +5157,7 @@ section 4.
   `agreed_with_juniper=true` and the running turn is a chat message she wrote
   (`orion/hub/turn_pictures.py`). Otherwise it is NULL: Orion recorded it alone.
   Such a row also gets an evidence item naming the turn or run, with
-  `recorded_alone: true`. Every reader says Juniper did not agree to it, and it cannot count as outside evidence for a changed
-  self-description (`orion/curiosity/self_now_cites.py`). Each evidence item is stored with
+  `recorded_alone: true`. Every reader says Juniper did not agree to it. Each evidence item is stored with
   `in_letter_records` = whether it names a record of that letter's day.
 - **Reply.** One `orion_day_correction` item, `record`, id = the
   `correction_id`; `extra` carries the ref, `claim_quoted` (whether the claim's
@@ -5185,7 +5358,9 @@ Every urgent run ends in a critical Hub + email notice (`scripts/urgent_report.p
 - `final` on `completed`: verdict / operator action / likely cause / cited evidence
   from the run's `:IncidentReport`, then Orion's prose. No usable report shows the
   `no_structured_verdict` flag with the prose and the evidence bundle.
-- `failed` on a terminal `failed` or `cancelled` state (reason = `detail.error`), when
+- `failed` with the title `URGENT: Orion said no` when Orion refused the turn: their words, then the evidence
+  bundle. An urgent run does not override a refuse, and the run is not retried. A wait is still overridden.
+- `failed` on any other terminal `failed` or `cancelled` state (reason = `detail.error`), when
   dispatch raised, on a refusal, or when an unconfirmed run never registered: the reason
   plus the evidence bundle.
 - `no_gpu` when the run has not got past resource wait by
@@ -5400,11 +5575,23 @@ An "Is this <name>?" card with several pictures (2026-10-23) puts Not sure / <na
 
 Orion's questions about people (`source_kind=person_fact`) appear in "Orion is asking" as ordinary free-text cards. Camera links are corrected where they come from: rename the person on a camera card. Needs `services/orion-sql-db/manual_migration_person_record_v1.sql`; without it the routes return 503 `ask_schema_missing`. Tests: `tests/test_people_routes.py` (real Postgres), `tests/test_people_panel_browser_smoke.py` (Chromium, 360 px).
 
+### The sitting: was it who Orion thinks it was?
+
+`GET /sitting` (linked from this card; `templates/sitting.html`, `static/js/sitting.js`, routes in `scripts/sitting_routes.py`, contract `docs/superpowers/specs/2026-12-24-recognize-anyone-build-contract.md`). Juniper checks past camera visits one card at a time: up to six pictures, the camera, Denver time, and "Is this X?". Yes / No / Can't tell, after No who it was, one-step undo, keys Y N T U. Every answer is saved as it is given, so a sitting can be left and resumed on another device.
+
+- `GET /api/sitting`: the unfinished sitting's progress, or how many visits a new one would hold. Writes nothing.
+- `POST /api/sitting/start`: resumes, or picks a new one (with `{sitting_id}` it gives that sitting, finished or not, and never picks): up to 70 visits a clue named (`vision_visit_belief`, at most 10 per person, cameras in turn) and up to 30 random visits today's body rule named. The page is not told which is which.
+- `POST /api/sitting/checks/{check_id}/answer` `{verdict: right|wrong|unsure, who?: {kind: known|other|stranger, person_id?, name?}}` and `.../undo`. "wrong" writes one `vision_name_correction`; a changed or undone answer withdraws it. A typed name that is not in the list makes a `person` row (needs `INSERT` on `person` for `orion_hub`) and is in the correction Orion reads, when the check that keeps private names off GitHub knows every word of it: capitals, and no remark. Anything else stays on her `vision_belief_check` row. A typed name is never logged.
+- `GET /api/sitting/{sitting_id}/result`: per camera, how it went, and whether `orion/vision/belief_gate.py` lets the clue speak there. 409 `sitting_not_finished` before the end: a running count would show what kind of card was just answered.
+
+Needs `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql` and the `orion_hub` grants on its tables. Without them the routes return 503 `ask_schema_missing` or `sitting_no_access` and the page says so in words. Answers teach the albums (`vision_person_exemplar`, sources `visit_right` and `visit_wrong`) at the next person-model pass of orion-sql-writer; undo takes them back. Tests: `tests/test_sitting_routes.py` (real Postgres), `static/js/sitting.test.js`, `tests/test_sitting_browser_smoke.py` (Firefox and WebKit).
+
 ## Orion is asking (open questions to Juniper)
 
 Walkway camera idea 3 (`docs/superpowers/specs/2026-09-22-walkway-camera-busy-world-design.md`). The "Orion is asking" panel (`#visionAsksCard`, `static/js/vision-asks.js`; since 2026-10-06 the first card on the Hub home, no longer inside Vision) lists Orion's open questions and lets Juniper answer or dismiss them. Routes in `scripts/ask_routes.py`, on the Hub's asyncpg pool (`RECALL_PG_DSN`, `conjourney`):
 
-- `GET /api/asks?status=open` -- open, unexpired `orion_ask` rows, newest first.
+- `GET /api/asks?status=open` -- open, unexpired `orion_ask` rows, "Orion wants to know" first, then newest first.
+- **"Orion wants to know"** (2026-12-25, `source_kind=curiosity_question`, `scripts/curiosity_ask_juniper.py`, spec `docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md`): a curiosity run that began from a quiet-stretch question may write `ask_juniper` on its `:TurnOutcome`. When the run finishes, Hub opens one card: the question, why it matters to Orion, and what they found. At most one in 24 hours and one open; it expires after 7 days. A question that cannot be asked is kept as a `withdrawn` row with the reason. She answers in up to 2,000 characters (other cards: 500, 422 `answer_too_long`), stored as typed, or presses Pass. The next curiosity run is shown what came of it once (`applied_at`), and it is given back if that run never started. A pass is shown as a pass and an expired card as no answer, never as a "no". `HUB_CURIOSITY_ASK_JUNIPER_ENABLED=false` stops new cards; answers to cards already opened still come back. Logs, without the words: `curiosity_ask_juniper`, `curiosity_juniper_answers_shown`. Tests: `tests/test_curiosity_ask_juniper.py`, `tests/test_curiosity_ask_juniper_pg.py`.
 - `POST /api/asks/{ask_id}/answer` with `{"answer": "..."}` and `POST /api/asks/{ask_id}/dismiss` -- only an open, unexpired row moves (409 otherwise, 404 if unknown). Sets `status`, `answer`, `answered_at`, then publishes `OrionAskAnsweredV1` on `orion:ask:answered` (consumed by `orion-substrate-runtime`). If the publish fails the answer is still saved (`published: false` in the response); `orion-sql-writer` applies labels from the row itself.
 - **"I don't know"** (2026-10-27): a "who is this?" card (`vision_individual`, people and vehicles) has an **I don't know** button next to Answer / Dismiss. It posts `POST /api/asks/{ask_id}/dismiss` with `{"reason": "dont_know"}` (422 `dont_know_only_on_who_is_this_cards` on any other card). The row becomes `status='dismissed'`, `answer` NULL, `answer_detail={"dont_know": true}`, so no name is ever stored. `orion-sql-writer` may ask again after `VISION_ASK_COOLDOWN_DAYS`, counted from when she pressed it; a plain Dismiss still blocks that individual for good. Typed answers are not filtered by a word list: before this button, non-answers typed in the box ("no", "unsure") were saved as names.
 
@@ -5656,8 +5843,13 @@ unreachable: no menu, no bet, log line `action_quote_unavailable`. Kill switch
 `HUB_ACTION_BETS_ENABLED` (ON); off restores the #2870 planner exactly. Offline eval:
 `evals/zelda_experience_replay.py`. Spec: `docs/superpowers/specs/2026-10-23-embodied-experience-learning-design.md`.
 
+**Doors the bets remember (2026-12-25, `place_key`).** A bet on moving names its door, so the
+chance can learn from that door: `zelda:0:<room>:<side>` outside, `zelda:<level>:<room>:<side>` in a
+dungeon, and `zelda:<level>q2:...` in the second quest, which reuses the same numbers for other
+dungeons. A dungeon Retro cannot name gets no door name. Older dungeon bets keep none.
+
 **Dungeon room memory (2026-11-06, `scripts/retro_planner.py` `RoomMemory`).** Inside a dungeon
-Retro reports `level: 'unknown'` (the dungeon number in RAM is not settled yet), so its atlas
+Retro reports `level: 'unknown'` (the dungeon number is in a separate field, `dungeon`), so its atlas
 records nothing there and shows no neighbouring rooms. Every side then looked never visited, both
 sides of a corridor scored the same, the menu took the first one in N-S-E-W order, and Link walked
 between two rooms for a whole 30 min session. The Hub now remembers, for the current session and
@@ -5878,9 +6070,23 @@ Both take only the tailnet and this host, and the POST only comes from a Hub pag
 
 Browser check: `evals/prime_agenda_server.py`, then `node evals/prime_agenda_browser.cjs` (the real page and routes over a made-up orion-mind).
 
+## Orion's wants card
+
+Every want Orion kept with `dig want`, in their words: held now, active, met or let go. Read-only. A held want says what it is about and what it waits for. One that names nothing on record says that nothing that happens can touch it, so its silence is not read as calm. A want that was held, touched or tried shows its story: what was said, what touched it, when it was offered to Prime, what Orion expected, what was tried and what came back. A try Orion has not answered yet shows what they expected. Only Orion says a want is met; the card shows it and has no button for it. When Orion named the needs a want is for, the card lists them. When a need is part of its story, the card says what the want began as, and the story shows when the need reached for it, when that need was seen to be quiet (a time, not a cause), and the project it became.
+
+Route: `GET /api/wants` (`scripts/wants_routes.py`; page: `static/js/wants.js`). Reads `orion_want_event`, `orion_want_touch`, `orion_want_touch_mark`, `orion_want_offer`, `orion_need_reach`, `orion_project` (`from_want_id`), `grammar_acts` (`goal_ref`), `chat_history_log` and `harness_turn_trace`. The held state and the story come from `orion/wants/story.py`, the same fold `dig want` shows. A table that is not there is named on the status line. Designs: `docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`, `docs/superpowers/specs/2026-12-25-need-reaches-want-design.md`.
+
+## Orion's pursuits card
+
+What Orion took up on purpose with `dig pursue`, in their words: first the ones that go on, then the paused and starved ones with how long, then the ended ones. An ending with nothing named on record reads "told only". "Open the trail" shows every turn in order. A turn that took in outside content is marked with what it took in, and a turn whose end nobody saw is marked too. Above the turns stands what Orion promised in them and nothing says was kept (`promises` in `PursuitTrailV1`; an older orion-durable-runs sends none, and then nothing is shown). A Hub restart cuts the running turns, so at startup Hub ends the ones that held a pursuit (`scripts/pursuit_turn_end.py`). All words are drawn as text.
+
+The one button that changes something is Stop. It needs a reason, and Orion reads that reason on the trail. The answer is one of three: stored, refused with the reason, or "nobody knows whether it was stopped". Hub never shows the third as a stop. A turn that started by itself for the pursuit is cut off (`services/orion-durable-runs/app/pursuit_turns.py`). A chat turn that holds it is not; it can add nothing more to the trail. When turns do not start by themselves (`turns_start_by_themselves` is false), the card says so.
+
+Routes: `GET /api/pursuits`, `GET /api/pursuits/{id}`, `POST /api/pursuits/{id}/stop` (`scripts/pursuit_routes.py`; page: `static/js/pursuits.js`). orion-durable-runs owns the rows. Design: `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`. Browser check: `tests/test_pursuits_panel_browser_smoke.py` (Firefox and WebKit).
+
 ## Orion's projects card
 
-Between Orion's memory pages and Orion's wants. It lists the projects Orion opened with `dig project`, read-only: Orion chooses and runs them. Each card says why the project exists, what is happening now, what the last step made, the next step from the project's `PLAN.md`, and Orion's newest review. Opening a step shows what Orion did in that turn and their closing reply; a running step shows its work so far.
+Between Orion's memory pages and the work-in-play card. It lists the projects Orion opened with `dig project`, read-only: Orion chooses and runs them. Each card says why the project exists, what is happening now, what the last step made, the next step from the project's `PLAN.md`, and Orion's newest review. Opening a step shows what Orion did in that turn and their closing reply; a running step shows its work so far.
 
 Routes: `GET /api/projects`, `GET /api/projects/runs/{run_id}` (`scripts/projects_routes.py`; page: `static/js/projects.js`). Reads `orion_project`, `orion_project_step`, the durable run tables, `orion_turn_step`, `harness_turn_trace`, the project folders (git is never run), and Prime's state in Redis. It writes nothing.
 
@@ -5888,6 +6094,70 @@ A step's own `correlation_id` is the run's id, not the turn's. The turn id is `s
 
 A run belongs to the project of the step row that names it. An open run has no step row, so its `quote_ref` decides, checked against the folder it works in. Hub logs `projects_run_project_mismatch` when these disagree or the `quote_ref` is missing, and the card says so when an open run matches no listed project. The card reads the newest 500 project-step runs; past that, an older step's turn shows as "could not be looked up".
 
+## Work in play card
+
+Hub writes one saved page per Denver day into `orion_dev_arc_roundup`. The write runs at 06:00 America/Denver, or on Hub start later the same day if today's row is missing (`scripts/arcs_roundup_loop.py`). A start before 06:00 does not pin the day's page, unless the table has no row at all. Flag: `HUB_ARCS_ROUNDUP_ENABLED` (default true; rollback is `false`). A successful write logs `arcs_roundup_wrote`. A failed write leaves yesterday's row; the card then says the page is stale. If the table is missing, it logs `arcs_roundup_table_missing` once and writes within a minute of the table appearing. If today's page has an UNREAD source, or a PR whose files could not be read, Hub retries after an hour. A retry that read less than the stored page is not stored (`arcs_roundup_kept`). A failed write is tried again after 10 minutes.
+
+The card title is **Work in play**. Tile order: asks, chores, people, pages, projects, arcs, wants. The card sits to the right of Orion's projects. It re-reads the stored page from `GET /api/arcs` (`scripts/arcs_routes.py`; page: `static/js/arcs.js`) every 60s. It does not ask GitHub. `GET /api/arcs/{day}` returns that Denver day. Both routes take only loopback and Tailscale, the same check as the Sessions tab.
+
+A failed GitHub or universe read is `UNREAD` with a reason. The page never prints `0 PRs` or `no sessions` for a failed read. One PR whose file list fails is marked `file list unread`; the other PRs stay, and one line above the main arcs gives the count. If no file list could be read, GitHub is `UNREAD`. A session whose live state is `unknown` is printed as `unknown`, never as `ended`. The stored page keeps session title, state, worktree, branch, and PR numbers. It does not store a session's last prompt or transcript.
+
+`dig arcs` reads the same row as `orion_readonly`. That read needs `scripts/sql/2026-12-25_grant_orion_readonly_orion_dev_arc_roundup.sql`, applied by hand after `services/orion-sql-db/manual_migration_orion_dev_arc_roundup_v1.sql`. Merging does not apply the grant.
+
 ## Rest mode
 
 Operator Tools has a Rest mode window: mark circe or hecate as resting, or wake them. It turns no machine off. The button asks cortex for `skills.mesh.rest.v1`; Hub does not write the record. Her page then tells Orion through unified chat, once when a rest starts and once when the machine is back (`POST /api/rest-mode/note` claims each message). While circe rests, curiosity runs and outreach wait. An urgent run that cannot start still alarms and emails, and says Orion is resting. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Embodiment panel
+
+The **Embodiment** button sits next to **Rest mode** in Operator Tools. It opens one window to watch and steer Orion's car body. A small pill on the button says `window N min` while a roam window is open and `roaming` while a roam runs. Spec: `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. Page code: `static/js/embodiment-panel.js`. Routes: `scripts/embodiment_panel_routes.py`.
+
+What is in it:
+
+- **Top bar, always in view.** A red STOP (one tap, no confirm), the link to the car in words, who holds the motors, the window's time left, the roam phase and time, the age of the last camera frame and of the last move.
+- **Time strip.** The last 15 minutes as marks: single moves, roam stretches, Kev's choices, roam ends. Scroll left for the hour before.
+- **Kick-off row.** Open window, start roam, stop, close window, and "end the session at the car" when one is live.
+- **Camera.** The car's own view, about 3 frames a second while the window is open and the tab is in view. The nine free-floor bars and Kev's lean are drawn over it. A switch turns the view off. A picker shows the walkway, office, doorbell or laptop camera instead.
+- **Sensors.** Every car part with its state in words and its age; the cabinet, office and closet readings; a button to listen to the cabinet mic.
+- **Motors.** What each wheel is told now, the camera shift ("is it moving"), stuck and back-out counts.
+- **Roam.** Window minutes, a top-speed slider with the pace speeds marked, start with an intent in words, re-aim, stop.
+- **Move planner.** Build a list of jogs and run it one by one. After each, answer "did it move?"; the label is stored with the move. A ready-made list finds the first speed that moves the car (forward at 60, 90, 120, 150, 180, 210 for 0.7 s).
+- **Past moves.** Who chose, why, speeds, how long, whether the camera saw motion, her label. Filters: Orion, Juniper, remote, roam.
+- **Mind.** Kev's last choices with the options, and the remembered places. A line says when the planner runs on reflex only, and why.
+- **Talk.** The Hub chat mirrored (same thread, same socket), a text box, hold-to-talk, the speak-replies switch, and a button to talk through the car mic.
+
+Rules the panel keeps:
+
+- Every number shows its age or says it is missing. A part that is down is never drawn as zero.
+- No answer from the car within the wait reads "No answer from the car. It may or may not have done it." It is not shown as a failure.
+- STOP goes out again every 0.5 s, under one request id, until the car answers or 10 s pass. A line under the top bar says "the car may still be moving" until the car says it took the STOP. It changes to "took STOP, has not reported its motors since", and goes away when a later status line says both motors are at zero. A Hub restart brings an open STOP back from its stored row, if it is younger than the longest window (240 minutes). The line then says to press STOP again, because an answer that came while the Hub was down was missed. While the rows cannot be read, the panel says so.
+- Every press the Hub tried to send is one row in `body_operator_request` (`scripts/embodiment_request_log.py`): what was asked, from which address, how often it went out, what the car said, and for a STOP when the car took it and when it stood still. A press refused before sending has no row. Writing never delays a press; a failed write is logged and the press still goes out.
+- A roam stretch gets no "the camera saw motion" verdict. The shift is shown as a number, because it is not calibrated.
+- The start dialog says that no stop button is fitted on the car and that the stairs must be blocked.
+- A roam that Orion stopped is not started again silently. The panel says "Orion stopped the last roam" first, and the route refuses the start without `confirm_orion_stopped`.
+
+Routes, all under `/api/embodiment`:
+
+| Route | Does |
+|---|---|
+| `GET /overview` | car state, lease, roam status, newest decision, counts and room sensors in one call; each part has its own age and state |
+| `GET /camera.jpg` | the car's newest frame, proxied from the Pi (`X-Frame-Ts` passed through); 503 with `camera not reachable` when the Pi does not answer |
+| `GET /nav` | free floor and camera shift, proxied |
+| `GET /moves?limit&before` | `embodied_action` rows and roam segments merged, newest first |
+| `GET /decisions`, `GET /places` | Kev's choices (stored, plus what the Hub heard live); remembered places |
+| `POST /operator` | open or close the window, stop, jog, label, car-mic talk. Publishes `PhysicalBodyOperatorRequestV1` on `orion:physical_body:operator_request` and waits about 3 s (STOP: up to 10 s, sending again) for the reply with the same `request_id` |
+| `POST /roam` | start, stop or re-aim a roam as Juniper (`PhysicalBodyRoamRequestV1`, chooser `juniper`) and waits for the status that carries the `request_id` |
+
+The two POST routes answer only the Hub page: a caller on a Docker network (Orion's turn sandbox) gets 403, and so does a request without `X-Requested-With: orion-hub` and a JSON body. That is not a login: any other device that can open the Hub can press these buttons, and `who` is always stored as `juniper`. `caller_addr` in `body_operator_request` tells the devices apart. Reading stays open to Orion.
+
+The Hub also listens to `orion:physical_body:roam:status`, `orion:physical_body:operator_reply` and `orion:body_roam:decision`. It keeps the newest status and a short ring of decisions in memory. The tables `embodied_roam_segment`, `body_roam_decision` and `body_place` come with the mind-side build; until they exist each reader answers `not_there_yet`.
+
+`POST /api/body/roam` (`scripts/body_roam_routes.py`) is for Orion, not for the panel. It is the roam twin of `POST /api/body/move`: it answers only Orion's turn sandbox, only for a turn that is running on this Hub now, and it asks cortex for `skills.body.roam.v1`. Two kinds of turn pass, as the spec says: a turn from Juniper's Hub chat (sent with `utterance_origin=juniper`) and one of Orion's own runs (`utterance_origin=orion`). The verb, the open window and the Pi still decide. A stop is never held back by the turn's request budget. When the Hub was built without the verb the answer is `verb_not_deployed` and nothing is sent.
+
+`/api/orion/pursuits` and `/api/pursuits` (`scripts/pursuit_routes.py`, spec `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`) are the two sides of Orion's pursuits. The first is `dig pursue`: it answers only Orion's turn sandbox, and only for a turn that is running now (Orion's own long turns included). Opening, choosing what is next and picking up go through cortex as `skills.pursuit.v1`; steps and reads go to orion-durable-runs. The second is Juniper's page: `GET /api/pursuits`, `GET /api/pursuits/{id}`, and `POST /api/pursuits/{id}/stop` with a reason, which is the same verb. It refuses callers on a Docker network. An answer is `stored` or `refused` with a reason; 503 means nobody knows. Tests: `tests/test_pursuit_routes.py`.
+
+Limits that keep the panel safe to leave open: the two proxied reads have one 4 s deadline each and a size cap (4 MB for a frame, 64 KB for `/nav`), and a frame is only ever served as a picture. The page keeps at most one overview read and one history read out at a time and gives each up after 8 s, so slow reads cannot use up the browser's connections and hold back STOP. A start is refused with `last_roam_end_unreadable` (409) when the Hub heard no roam end live and could not read the stored ones, also when the table does not exist yet; the page then asks her first, as it does after Orion stopped a roam.
+
+Env: `HUB_BODY_RETINA_URL` (default `http://100.124.50.72:8733`) is where the car camera answers on the Pi.
+
+Tests: `tests/test_embodiment_panel_routes.py`, `static/js/embodiment-panel.test.js`.

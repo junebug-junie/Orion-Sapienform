@@ -470,7 +470,8 @@ def test_an_unsent_run_gives_back_what_it_claimed_and_never_more_than_it_counted
     loop._release_offers, loop._record_investigation, loop._run_brief = _release, _uncounted, _broken
     with pytest.raises(ValueError):
         _carry(loop)
-    assert [k for _, k in released] == [dict(dream=True, corrections=True, focus=True, consults=True)]
+    assert [k for _, k in released] == [
+        dict(dream=True, corrections=True, focus=True, consults=True, answers=True)]
     assert (_spent(loop), loop._last_investigation_monotonic, loop._done_today) == before
 
 

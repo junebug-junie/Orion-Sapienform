@@ -35,6 +35,7 @@ from orion.introspect.brief import (
     POWER_ATTRIBUTION,
     QUEUE_CURIOSITY_FOCUS,
     RECORD_CORRECTION,
+    WITHDRAW_SELF_ANSWER,
 )
 from orion.world_pulse_read.fetch_provenance import fetch_http_error_status
 from orion.world_pulse_read.tools import deterministic_reading_request_id
@@ -56,7 +57,7 @@ INTERNAL_SOURCE_FETCHES_ENV = "HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
 # (outside reading corpus) and must not inflate a self_model census.
 _SELF_MODEL_INTROSPECT_TOOLS = frozenset({
     CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
-    RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS,
+    RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS, WITHDRAW_SELF_ANSWER,
 })
 # Epic 0b receipt census (includes write tools). Do not shrink this for Epic 1.
 SELF_MODEL_INTROSPECT_TOOLS = _SELF_MODEL_INTROSPECT_TOOLS

@@ -16,6 +16,7 @@ Trust rules (enforced here, not left to the model):
   calls (``mcp__orion-reading__*``) are judged by their result: a bare queue
   receipt is Orion's own record; a receipt carrying an earlier read's summary
   or error text taints the turn.
+  A marked pursuit trail taints it too, whichever tool showed it.
 * Fixed fields only: ``- <where> | <action> | ok|failed[: outcome]``. Any other
   line is dropped and counted -- a structure check, not a word list. A leading
   time the model writes is accepted and removed: the model guesses the clock
@@ -33,6 +34,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -105,6 +107,81 @@ _BASH_FETCH = re.compile(
     r"|\bgh\s+(?!auth\b)[a-z]\S*(?:\s+[a-z]\S*)?"
     r"|\bgit\s+(?:pull|fetch|clone)\b"
 )
+
+# What `dig pursue` prints on a pursuit's trail with words that followed outside content, and writes first in its saved file
+# (orion/pursuit/trail.py MARKED_TRAIL). Any tool can bring it in: the command, Read, cat.
+_MARKED_TRAIL = re.compile(r"MARKED TRAIL (pursuit_[0-9a-f]{12})")
+from orion.dig.wiki import SLUG_PATTERN as _WIKI_SLUG
+# The same for a skill page (orion/dig/wiki.py MARKED_PAGE).
+_MARKED_PAGE = re.compile(rf"MARKED PAGE ({_WIKI_SLUG}@\d+)")
+# A page nobody could judge, which Orion asked to read all the same (UNCHECKED_PAGE there). It counts too, under a name of its own: a reader of
+# the turn's record can tell "nobody knew" from "it was outside content".
+_UNCHECKED_PAGE = re.compile(rf"UNCHECKED PAGE ({_WIKI_SLUG}@\d+)")
+
+
+def _marked_words(text: str) -> set[str]:
+    return {f"trail:{x}" for x in _MARKED_TRAIL.findall(text)} | {f"page:{x}" for x in _MARKED_PAGE.findall(text)} | {
+        f"unchecked_page:{x}" for x in _UNCHECKED_PAGE.findall(text)}
+
+
+# A dig says here that it printed a mark. The result a turn sees can be cut (`dig ... | tail`), and then the mark in it is gone.
+_SHOWN_MARK = re.compile(rf"trail:pursuit_[0-9a-f]{{12}}|(?:unchecked_)?page:{_WIKI_SLUG}@\d+")
+
+
+SHOWN_MARKS_KEEP_SEC = 7 * 86400.0
+
+
+def _drop_old_marks(folder: Path) -> None:
+    """A turn takes its own file at its end. One that was killed leaves it, so what is older than any turn goes."""
+    before = time.time() - SHOWN_MARKS_KEEP_SEC
+    try:
+        for path in list(folder.iterdir()):
+            if path.is_file() and path.stat().st_mtime < before:
+                path.unlink(missing_ok=True)
+    except OSError:     # tidying up never decides whether a page is shown
+        logger.warning("dig_old_marks_not_removed", exc_info=True)
+
+
+def _shown_path(correlation_id: str) -> Path | None:
+    if not _SAFE_ID.fullmatch(correlation_id or ""):
+        return None
+    return Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "marks" / correlation_id
+
+
+def keep_shown_marks(text: str, correlation_id: str) -> bool:
+    """Called by dig with what it is about to print. False: a mark could not be kept, so dig must not print the text."""
+    path, words = _shown_path(correlation_id), _marked_words(text)
+    if path is None or not words:
+        return True
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("".join(f"{w}\n" for w in sorted(words)))
+        _drop_old_marks(path.parent)
+    except OSError:
+        logger.warning("dig_shown_mark_not_kept corr=%s", correlation_id, exc_info=True)
+        return False
+    return True
+
+
+def take_shown_marks(correlation_id: str) -> set[str]:
+    """What digs of this turn printed under a mark. The file goes away. One that cannot be read counts as a mark."""
+    path = _shown_path(correlation_id)
+    if path is None:
+        return set()
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        logger.warning("dig_shown_marks_unread corr=%s", correlation_id, exc_info=True)
+        return {"dig_marks_unread"}
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("dig_shown_marks_not_removed corr=%s", correlation_id, exc_info=True)
+    return {line if _SHOWN_MARK.fullmatch(line) else "dig_marks_unread" for line in lines if line}
+
 
 _SUSPICIOUS = (
     re.compile(r"\b(?:curl|wget)\b[^\n]*\|\s*(?:ba|z)?sh\b", re.I),
@@ -236,6 +313,14 @@ class OutsideContent:
     def add(self, reason: str) -> None:
         self._reasons.add(reason)
 
+    def observe_prompt(self, prompt: str) -> None:
+        """A turn that starts with a marked trail in its prompt read it, and no tool result shows that."""
+        self._reasons |= _marked_words(prompt)
+
+    def observe_digs(self, correlation_id: str) -> None:
+        """At the turn's end: marks its digs printed, also when only a part of the output reached the turn."""
+        self._reasons |= take_shown_marks(correlation_id)
+
     def observe(self, step: dict[str, Any]) -> None:
         for block in _blocks(step):
             if block.get("type") == "tool_use":
@@ -252,6 +337,7 @@ class OutsideContent:
                 name = self._pending.pop(str(block.get("tool_use_id") or ""), None)
                 if name is not None and outside_result(name, block.get("content")):
                     self._reasons.add(name)
+                self._reasons |= _marked_words(result_text(block.get("content")))
 
     def reasons(self) -> list[str]:
         return sorted(self._reasons)

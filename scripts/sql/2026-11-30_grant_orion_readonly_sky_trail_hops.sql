@@ -16,12 +16,12 @@
 --                                  unqualified name. Views run with their owner's privileges.
 --   temporal_self_event        already readable through orion_scope.temporal_self_event (no change here).
 --
--- THE MASK IS NOMINAL (found by Orion's review, checked live 2026-11-30 as postgres). Within dispatch_kind =
--- 'self_regulate' (31 rows), frame_dispatch_count = 0 on all 17 randomized_holdback rows and on 0 of the 14
--- dispatched rows, so that column alone recovers the arm. A held-back cooling act is also visible as an act that
--- never ran (no GPU shed). Nobody declared this holdback blind to Orion (the blind-arm rule names the curiosity and
--- dream experiments); hiding `arm` here only follows that rule's "hidden by default". Whether to make it a real blind
--- or expose `arm` waits on Juniper: issue #4039.
+-- ON THE COOLING ACT'S ROWS (dispatch_kind = 'self_regulate') SEVEN COLUMNS ARE NULL (issue #4039). A held-back act sends
+-- nothing and teaches nothing: frame_dispatch_count is 0, surprise_nats is 0, the posterior is the old one, and the next
+-- act's forecast (predicted_delta, so prediction_error too) then tells what the act before it was. Juniper, 2026-12-02:
+-- "keep orion segregated to not pollute the dream or control". Every other act keeps them. The list is by_row in
+-- orion/blind_registry.py. The view step below compares names, so it does not see an old view that still shows them; the
+-- live blind check does (row_mark). An act that never ran is still visible as that.
 --
 -- A column added to substrate_action_outcomes later is NOT in the view until it is added below and this is re-applied
 -- (safe default: new columns stay hidden). tests/test_orion_readonly_sky_trail_grants_sql.py pins the shape.
@@ -50,7 +50,18 @@ GRANT SELECT ON public.temporal_self_arc TO orion_readonly;
 REVOKE ALL ON public.substrate_action_outcomes FROM orion_readonly;
 
 CREATE OR REPLACE VIEW orion_scope.substrate_action_outcomes AS
-SELECT id, dispatch_id, dispatch_frame_id, feedback_frame_id, dispatch_kind, target_id, signal_id, direction, observed_at, created_at, baseline, observed_after, observed_delta, predicted_delta, prediction_error, surprise_nats, posterior_mean, posterior_variance, posterior_n, co_predictors, latency_ms, claim_upheld, baseline_bin, frame_dispatch_count, surprise_kind
+SELECT id,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE dispatch_id END AS dispatch_id, dispatch_frame_id,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE feedback_frame_id END AS feedback_frame_id, dispatch_kind, target_id, signal_id, direction, observed_at, created_at, baseline, observed_after, observed_delta,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE predicted_delta END AS predicted_delta,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE prediction_error END AS prediction_error,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE surprise_nats END AS surprise_nats,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE posterior_mean END AS posterior_mean,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE posterior_variance END AS posterior_variance,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE posterior_n END AS posterior_n,
+       co_predictors, latency_ms, claim_upheld, baseline_bin,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE frame_dispatch_count END AS frame_dispatch_count,
+       surprise_kind
 FROM public.substrate_action_outcomes;
 
 GRANT SELECT ON orion_scope.substrate_action_outcomes TO orion_readonly;

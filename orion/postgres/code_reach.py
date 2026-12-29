@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Iterator
 
@@ -120,6 +121,7 @@ class CodeReach:
     def __init__(self, repo: Path) -> None:
         self.repo = repo
         self._modules: dict[Path, _Module] = {}
+        self._found: dict[tuple[str, Path], _Module | None] = {}
 
     def _load(self, path: Path, root: Path) -> _Module:
         if path not in self._modules:
@@ -127,6 +129,12 @@ class CodeReach:
         return self._modules[path]
 
     def _find(self, module: str, service_root: Path) -> _Module | None:
+        key = (module, service_root)
+        if key not in self._found:
+            self._found[key] = self._look_up(module, service_root)
+        return self._found[key]
+
+    def _look_up(self, module: str, service_root: Path) -> _Module | None:
         head = module.split(".")[0]
         extra = SERVICE_EXTRA_PACKAGES.get(service_root.name, ())
         if head not in ("orion", "app", *extra):
@@ -204,8 +212,12 @@ class CodeReach:
         used: set[str] = set()  # every attribute name reached code uses
         waiting: dict[str, list[tuple[_Module, str, ast.AST, tuple[Path, str]]]] = {}
 
+        # Asked hundreds of thousands of times about a few hundred files.
+        relative = lru_cache(maxsize=None)(lambda path: path.relative_to(self.repo).as_posix())
+        in_service = lru_cache(maxsize=None)(lambda path: path.is_relative_to(service_root))
+
         def label(key: tuple[Path, str]) -> str:
-            rel = key[0].relative_to(self.repo).as_posix()
+            rel = relative(key[0])
             return rel if key[1] == "" else f"{rel}:{key[1]}"
 
         def add(module: _Module, name: str, nodes: list[ast.AST], source: tuple[Path, str] | None) -> None:
@@ -247,7 +259,7 @@ class CodeReach:
                 for owner, full, body, source in waiting.pop(attr, []):
                     add(owner, full, [body], source)
             for target, found in self._uses(module, nodes, service_root):
-                if target.path.is_relative_to(service_root):
+                if in_service(target.path):
                     continue  # app/ files are in whole already
                 for each in (found, *target.on_import):
                     add(target, each, target.defs[each], key)

@@ -109,7 +109,8 @@ def kind_report(rows: Sequence[Mapping[str, Any]], bodies: Mapping[str, Mapping[
             "unreadable_reasons": dict(Counter(e.reason for _, e in seen if not e.readable)),
             "occurred_at": shown[0]["occurred_at"].isoformat() if shown[0] else None,
             "text": shown[1].text if shown[1] else None,
-            "ok": source == "none" or bool(readable)})
+            # A finding is read only with UNDERSTANDING_FINDINGS_ENABLED, and this script does not pass its words.
+            "ok": source in ("none", "finding") or bool(readable)})
     return out
 
 
@@ -289,8 +290,13 @@ def read_standing(conn: Any, previous: Sequence[Any], as_of: datetime) -> dict[s
 
 def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, Any],
            ask: Optional[Callable[[str, str], dict[str, Any]]], say: Callable[[str], None],
-           runs: Optional[list[Run]] = None) -> list[Run]:
+           runs: Optional[list[Run]] = None,
+           concerns_of: Callable[[Mapping[str, Any], datetime], tuple[list[Concern], list[str], bool]] = concerns_at,
+           beside: Optional[Callable[..., None]] = None) -> list[Run]:
     """``ask``: (prompt, correlation id) -> call_gateway's reply. None builds the prompts and asks nothing.
+
+    ``beside``: called after each moment with (run, what build_prompt was given, what the reply was checked with), to ask the same
+    moment in another way. It changes nothing in the chain.
 
     ``runs``: the caller's list, filled as the chain goes, so a chain that stops half way still leaves its runs."""
     registry = load_organs()
@@ -300,22 +306,25 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
     for turn in turns:
         as_of = turn["ingested_at"]
         start = since or as_of - FIRST_WINDOW
-        concerns, held, known = concerns_at(state, as_of)
+        concerns, held, known = concerns_of(state, as_of)
         arcs = [r[4:] for r in held if r.startswith("arc:")]
         subjects = {r["arc_id"]: r["subject_ref"] for r in conn.execute(ARC_SUBJECTS_SQL, {"ids": arcs}).fetchall()} if arcs else {}
         rows = conn.execute(WINDOW_EVENTS_SQL, {"since": start, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)}).fetchall()
         corr = f"understanding-bench-{uuid.uuid4()}"
         got = gather(rows, read_bodies(conn, rows), since=start, as_of=as_of, run_ref=corr, registry=registry, held=held,
                      arc_subjects=subjects)
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous,
-                             standing=read_standing(conn, previous, as_of))
+        asked = {"events": got.events, "as_of": as_of, "concerns": concerns, "previous": previous, "standing": read_standing(conn, previous, as_of)}
+        shown = build_prompt(**asked)
         run = Run(trigger=str(turn["event_id"]), as_of=as_of.isoformat(), outcome="not_asked", correlation_id=corr,
                   prompt_chars=len(shown.prompt), gathered_by_kind=got.gathered_by_kind, concerns=len(concerns),
                   concerns_known=known, previous=len(previous), left=len(previous), prompt=shown.prompt)
         runs.append(run)
         if ask is not None:
-            verified = _ask_and_verify(conn, run, shown, ask, version_id=corr, previous=previous, as_of=as_of,
-                                       concern_ids={c.concern_id for c in concerns})
+            checks = {"version_id": corr, "previous": previous, "as_of": as_of, "concern_ids": {c.concern_id for c in concerns},
+                      "concern_texts": {c.concern_id: c.text for c in concerns}}
+            verified = _ask_and_verify(conn, run, shown, ask, **checks)
+            if beside is not None:
+                beside(run, asked, checks)
             if verified is not None and verified.outcome == "version":
                 previous, since = verified.claims, as_of
             elif verified is not None and verified.dropped:
@@ -347,7 +356,7 @@ def _ask_and_verify(conn: Any, run: Run, shown: PromptInputs, ask: Callable[[str
     except UnderstandingReplyError as exc:
         run.outcome, run.error = "model_error", str(exc)
         return None
-    ids = {i for c in parsed.candidates or () for i in c.event_ids} | {
+    ids = {i for c in (*(parsed.candidates or ()), *parsed.drops) for i in c.event_ids} | {
         cite.event_id for c in checks["previous"] for cite in c.citations}
     rows = conn.execute(EVENTS_BY_ID_SQL, {"ids": sorted(ids)}).fetchall()
     run.outcome, verified, run.new_claims, run.refused_new = judge_reply(

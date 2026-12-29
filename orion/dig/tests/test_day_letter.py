@@ -26,16 +26,16 @@ def letter(chars: int = 21_097) -> str:
 class Psql:
     """Answers like psql --csv, which is why the letter travels as base64 (empty lines are dropped on the way)."""
 
-    def __init__(self, note=None, carry=""):
-        self.note, self.carry, self.sql = note, carry, ""
+    def __init__(self, note=None, carry="", marked=""):
+        self.note, self.carry, self.marked, self.sql = note, carry, marked, ""
 
     def run(self, sql, flags):
         self.sql = sql
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["letter_date", "note_b64", "carry_b64"])
+        w.writerow(["letter_date", "note_b64", "carry_b64", "marked"])
         if self.note is not None:
-            w.writerow([DAY.isoformat(), *(base64.b64encode(t.encode()).decode() for t in (self.note, self.carry))])
+            w.writerow([DAY.isoformat(), *(base64.b64encode(t.encode()).decode() for t in (self.note, self.carry)), self.marked])
         return buf.getvalue(), 0
 
 
@@ -55,6 +55,17 @@ def test_the_parts_join_back_to_the_whole_letter_and_each_fits_one_dig():
     for text in printed:
         assert dig.capped(text.split("\n"), tail=None) == text  # inside the cap: nothing is cut
         assert len(text) <= dig.MAX_CHARS and len(text.split("\n")) <= dig.MAX_LINES
+
+
+def test_a_letter_written_from_a_marked_pursuit_marks_every_turn_that_opens_a_part():
+    from orion.harness.working_notes import outside_content_reasons
+
+    note, pid = letter(9_000), "pursuit_aaaaaaaaaaaa"
+    for k, need in enumerate(day_letter.part_lengths(DAY, note), start=1):
+        said = dig.cmd_day_letter(DAY, str(k), runner=Psql(note, marked=pid))
+        assert dig.capped(said.split("\n"), tail=None) == said and day_letter.received_chars(said) >= need
+        result = {"message": {"content": [{"type": "tool_result", "tool_use_id": "u", "content": said}]}}
+        assert outside_content_reasons([result]) == [f"trail:{pid}"]
 
 
 def test_a_letter_of_many_short_lines_is_split_by_lines():

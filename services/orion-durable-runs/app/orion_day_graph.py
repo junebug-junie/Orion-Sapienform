@@ -120,6 +120,8 @@ class OrionDayState(TypedDict, total=False):
     # Integration patch 4: [experience:]/[act:] refs the letter cited that the organ roundup showed
     # ("valid") or did not ("unknown"). Reported, not enforced.
     note_roundup_refs: dict[str, int]
+    # Reviewed pull requests the writer was shown, and how many the letter cites. Reported, not enforced.
+    note_reviews: dict[str, int]
     # The orion_letter_input rows this letter was shown (correlation ids), and whether that read failed.
     letter_input_ids: list[str]
     letter_inputs_unread: bool
@@ -150,6 +152,16 @@ class LetterCutOff(HarnessStepFailed):
     attempt, never a stored letter (2026-12-21 was stored from "corridors and missed timeouts ...")."""
 
 
+# A try that ran out of room or of its own time, in the words letter_failures keeps. A stalled stream, a call that got no reply or
+# a refused GPU says nothing about length.
+_CUT_RE = re.compile(r"^LetterCutOff\b|^LetterCutShort\b.*(?:context_ceiling|fcc_timeout)|fcc_answer_half_lost|output cap cut|output token (?:limit|maximum)", re.IGNORECASE)
+
+
+def was_cut(failures: list[str] | None) -> bool:
+    """An earlier try at this letter came back cut, so the next one asks for a shorter letter."""
+    return any(_CUT_RE.search(f) for f in failures or [])
+
+
 def slim_brief(brief: dict[str, Any]) -> dict[str, Any]:
     return {k: brief[k] for k in SLIM_BRIEF_KEYS if k in brief}
 
@@ -167,6 +179,14 @@ class OrionDayDeps:
     load_brief: Callable[[dict[str, Any]], Awaitable[OrionDayRunBriefV1]]
     # (the letter day's window_end) -> unused orion_letter_input rows stored before it
     read_letter_inputs: Callable[[datetime], Awaitable[list[dict[str, Any]]]]
+    # (turn id, pursuit ids) -> None: this turn is shown words of these pursuits that may follow outside content
+    mark_pursuits_shown: Callable[[str, list[str]], Awaitable[None]]
+
+
+def marked_pursuits(brief: OrionDayRunBriefV1) -> list[str]:
+    """The pursuits whose marked words are in the letter's record. One left out to fit was not shown."""
+    items = brief.material.pursuits.items if brief.material.pursuits is not None else []
+    return [i.pursuit_id for i in items if i.marked and f"pursuit:{i.pursuit_id}" in brief.llm_view.included_refs]
 
 
 def gate_arc_citations(text: str, brief: OrionDayRunBriefV1) -> tuple[str, DayCitationCheckV1 | None]:
@@ -192,6 +212,18 @@ def roundup_refs(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
     return {"valid": len(cited & shown), "unknown": len(cited - shown)}
 
 
+def reviews_cited(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
+    """How many reviewed pull requests the record held when the turn started, and how many of them the letter names by [pr:], [rb:] or
+    #number (its threads list is not counted). Reported, not enforced. Named means mentioned at least once, not told. When cited is below shown, it cannot
+    tell a letter that skipped reviews from a record that was summarised away in the turn before the letter was written."""
+    # Both replayed letters of 2026-12-24 wrote "#5914", not "[pr:5914]".
+    shown_refs, cited = set(brief.llm_view.included_refs), set(re.findall(r"\b(?:pr:\d+|rb:\d+:\w+)", text or ""))
+    cited |= {f"pr:{n}" for n in re.findall(r"#(\d+)\b", text or "")}
+    shown = [r for r in brief.material.body_change_reviews if r.brief_id in shown_refs]
+    return {"shown": len({r.pr_number for r in shown}),
+            "cited": len({r.pr_number for r in shown if r.brief_id in cited or f"pr:{r.pr_number}" in cited})}
+
+
 def check_note(text: str, brief: OrionDayRunBriefV1) -> dict[str, Any]:
     """The letter part: the floor (a failed attempt below it), then the event and arc gates."""
     if len(text) < MIN_NOTE_CHARS:
@@ -207,6 +239,8 @@ def check_note(text: str, brief: OrionDayRunBriefV1) -> dict[str, Any]:
         out.update(note_md=cleaned, note_arc_citations=check.model_dump(mode="json"))
     if brief.material.organ_roundup is not None:  # integration patch 4: did the letter cite its roundup?
         out["note_roundup_refs"] = roundup_refs(out["note_md"], brief)
+    if brief.material.body_change_reviews:
+        out["note_reviews"] = reviews_cited(out["note_md"], brief)
     return out
 
 
@@ -332,6 +366,7 @@ def finish_detail(state: dict) -> dict[str, Any]:
         "threads_total": len(state.get("threads") or []),
         "carry_forward_refs": dict(state.get("carry_forward_refs") or {}),
         "note_roundup_refs": dict(state.get("note_roundup_refs") or {}),
+        "note_reviews": dict(state.get("note_reviews") or {}),
         "arc_citations": {name: {"label": c.get("label"), "cited": len(c.get("cited_valid") or []),
                                  "rejected": len(c.get("rejected_unknown") or []),
                                  "uncited": c.get("uncited_day_sentences", 0)}
@@ -377,8 +412,13 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
                 unread = True
                 logger.warning("orion_day_letter_inputs_unread run=%s err=%s: %s", held.get("run_id"),
                                type(exc).__name__, exc)
+            if marked := marked_pursuits(brief):
+                try:
+                    await deps.mark_pursuits_shown(correlation_id, marked)
+                except Exception as exc:  # noqa: BLE001 -- the day keeps its letter; the log says the mark did not travel
+                    logger.warning("orion_day_pursuit_mark_not_kept run=%s err=%s: %s", held.get("run_id"), type(exc).__name__, exc)
             record = await run_harness_step(
-                deps.run_turn, held, step_key=LETTER_STEP_KEY, prompt=build_letter_prompt(brief, inputs),
+                deps.run_turn, held, step_key=LETTER_STEP_KEY, prompt=build_letter_prompt(brief, inputs, shorter=was_cut(state.get("letter_failures"))),
                 correlation_id=correlation_id, timeout_sec=turn_timeout,
                 source_tag=ORION_DAY_LETTER_SOURCE_TAG, session_id=ORION_DAY_LETTER_SESSION_ID,
                 retrieval_query=f"my day {brief.letter_date.isoformat()}", require_lookup=False)
@@ -407,7 +447,7 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
             return {**update, "harness_turn_meta": turn_meta}
         except Exception as exc:  # noqa: BLE001 -- refusal, timeout, empty/short letter, transport: the shared policy
             # A failed turn may be the pool's (it took the hold back mid-turn): replay, no attempt.
-            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
+            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"}, exc)
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
             update = await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},

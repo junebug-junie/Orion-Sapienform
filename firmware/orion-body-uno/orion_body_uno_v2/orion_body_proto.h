@@ -11,13 +11,26 @@
 //     stop
 //     m <session_hex8> <seq> <cmd_id> <left> <right> <ttl_ms>
 //   Uno -> Pi
-//     boot orion-body-uno v2.0 proto=2 session=<hex8> reset=<por|ext|wdt|bod|other>
-//     hello proto=2 fw=v2.0 session=<hex8> last_seq=<n> fault=<n> estop=<nf|ok|latched>
+//     boot orion-body-uno v2.2 proto=2 session=<hex8> reset=<por|ext|wdt|bod|other>
+//     hello proto=2 fw=v2.2 session=<hex8> last_seq=<n> fault=<n> estop=<nf|ok|latched>
 //     ok stop
 //     ack m <seq> <cmd_id> <left> <right> <ttl_ms>
 //     nak m <seq> <cmd_id> <parse|no_session|session|estop|replay|range>
 //     t mode=<stop|rc|pi|estop> steer=.. throttle=.. left=.. right=.. seq=<last> session=<hex8> fault=<n> estop=<nf|ok|latched> up=<ms>
+//     s dist=<cm|far|nf> line=<l>,<m>,<r> acc=<x>,<y>,<z>|nf gyr=<x>,<y>,<z>|nf volt=<n> up=<ms> x=<hex2>
 //     err unknown | err overflow
+//
+// The "s" line (v2.2) is what the kit's own sensors read, one per loop, after the
+// "t" line. It is a line of its own so a runtime that does not know it skips it:
+// the "t" line did not change. It only reports. No rule in this file reads it.
+//   dist  the front distance sensor, whole cm. far: nothing within 2 m.
+//         nf: the sensor did not answer (not fitted, unplugged).
+//   line  the three sensors under the nose, left, middle, right: raw 0..1023.
+//         -1: that pin belongs to the E_STOP sense, so it was not read.
+//   acc   milli-g, gyr degrees per second, in the motion chip's own axes.
+//   volt  the raw reading of the kit's battery divider, 0..1023. Not volts.
+//   x     every byte before " x=" xor-ed together. A line that lost a digit on the
+//         wire still looks like a reading; this is how the reader knows.
 //
 // Safety rules enforced here:
 //   * A command must name the current boot session. A reboot (USB reopen
@@ -26,6 +39,10 @@
 //   * Pi motion needs "hello" first for the current session.
 //   * seq must strictly increase within a session (replay / duplicate refused).
 //   * Speeds and TTL are range-checked; out of range is refused, never clamped.
+//     v2.1: the speed cap is the full analogWrite range (255). v2.0 capped at
+//     120, and full stick at 120 barely moved the car (2026-12-25). The Pi
+//     reads the cap from the fw version in the hello reply. The RC sticks
+//     have their own scale, RC_MAX_SPEED (180).
 //   * Commands expire at their TTL; expiry -> stop.
 //   * RC sticks outside the deadzone always win and clear any Pi command.
 //   * E_STOP latched (fitted sense only) -> STBY low, Pi command cleared,
@@ -43,8 +60,15 @@
 namespace obp {
 
 static const int PROTO_VERSION = 2;
-static const char FW_VERSION[] = "v2.0";
-static const int MAX_SPEED = 120;
+static const char FW_VERSION[] = "v2.2";
+// Raw analogWrite value. v2.0 was 120. The Pi runtime keeps 120 for a v2.0 Uno.
+static const int MAX_SPEED = 255;
+// Full RC stick, as a raw analogWrite value. Its own number, not MAX_SPEED:
+// what the Pi may ask for and what the remote gives are set apart.
+// v2.0 was 120, and Juniper reported that full stick "barely moved" the car
+// (2026-12-25), so v2.1 gives 180. UNVERIFIED on the car until it is flashed
+// and driven.
+static const int RC_MAX_SPEED = 180;
 static const long MIN_TTL_MS = 100;
 static const long MAX_TTL_MS = 1000;
 static const int CMD_ID_MAX = 16;
@@ -223,7 +247,7 @@ inline void handle_line(State &s, const char *line_in, uint32_t now_ms, char *ou
 
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-// One control-loop step. steer/throttle are already scaled to +-MAX_SPEED
+// One control-loop step. steer/throttle are already scaled to +-RC_MAX_SPEED
 // with deadzone applied; rc_lost when either pulse is missing/out of range.
 inline void step(State &s, int steer, int throttle, bool rc_lost, uint32_t now_ms) {
   if (rc_lost) { steer = 0; throttle = 0; }
@@ -251,8 +275,8 @@ inline void step(State &s, int steer, int throttle, bool rc_lost, uint32_t now_m
   }
   if (rc_active) {
     clear_pi(s);
-    s.left = clampi(throttle + steer, -MAX_SPEED, MAX_SPEED);
-    s.right = clampi(throttle - steer, -MAX_SPEED, MAX_SPEED);
+    s.left = clampi(throttle + steer, -RC_MAX_SPEED, RC_MAX_SPEED);
+    s.right = clampi(throttle - steer, -RC_MAX_SPEED, RC_MAX_SPEED);
     s.mode = MODE_RC;
     return;
   }
@@ -270,6 +294,62 @@ inline void telemetry(const State &s, uint32_t now_ms, char *out, size_t out_len
            "t mode=%s steer=%d throttle=%d left=%d right=%d seq=%lu session=%08lx fault=%u estop=%s up=%lu",
            mode_word(s.mode), s.steer, s.throttle, s.left, s.right, (unsigned long)s.last_seq,
            (unsigned long)s.session, (unsigned)s.faults, estop_word(s), (unsigned long)now_ms);
+}
+
+// ---- the kit's own sensors (v2.2) ----
+static const int DIST_NOT_FITTED = -2;
+static const int DIST_FAR = -1;
+static const int LINE_NOT_READ = -1;
+static const uint32_t ECHO_MAX_US = 12000;  // about 2 m there and back
+static const uint32_t ECHO_HIGH_MAX_MS = 300;  // a sensor lets go of the line well before this
+
+struct Senses {
+  int dist_cm;     // 0.., DIST_FAR or DIST_NOT_FITTED
+  int line[3];     // left, middle, right
+  bool imu;        // the motion chip answered this time
+  int acc_mg[3];
+  int gyr_dps[3];
+  int volt_raw;
+};
+
+// One ping of the distance sensor. rose: the echo line went high at all. fell: it came
+// back down inside ECHO_MAX_US. A sensor that is there and sees nothing holds the line
+// high for longer than that: far. A line that never rises has no sensor on it.
+inline int dist_from_echo(bool rose, bool fell, uint32_t high_us) {
+  if (!rose) return DIST_NOT_FITTED;
+  if (!fell || high_us > ECHO_MAX_US) return DIST_FAR;
+  return (int)(high_us / 58u);
+}
+
+// The echo line is already high when a ping is due, and has been for high_for_ms. A
+// sensor that saw nothing holds it a while: far. With no sensor on it the pin's
+// pull-up holds it for good: not fitted.
+inline int dist_while_high(uint32_t high_for_ms) {
+  return high_for_ms > ECHO_HIGH_MAX_MS ? DIST_NOT_FITTED : DIST_FAR;
+}
+
+// Raw 16-bit motion chip readings at +-2 g and +-500 degrees per second.
+inline int raw_to_mg(int16_t v) { return (int)(((int32_t)v * 1000) / 16384); }
+inline int raw_to_dps(int16_t v) { return (int)(((int32_t)v * 10) / 655); }
+
+inline void senses_line(const Senses &q, uint32_t now_ms, char *out, size_t out_len) {
+  char dist[8];
+  if (q.dist_cm == DIST_NOT_FITTED) snprintf(dist, sizeof(dist), "nf");
+  else if (q.dist_cm == DIST_FAR) snprintf(dist, sizeof(dist), "far");
+  else snprintf(dist, sizeof(dist), "%d", q.dist_cm);
+  char imu[56];
+  if (q.imu) {
+    snprintf(imu, sizeof(imu), "acc=%d,%d,%d gyr=%d,%d,%d", q.acc_mg[0], q.acc_mg[1], q.acc_mg[2], q.gyr_dps[0],
+             q.gyr_dps[1], q.gyr_dps[2]);
+  } else {
+    snprintf(imu, sizeof(imu), "acc=nf gyr=nf");
+  }
+  snprintf(out, out_len, "s dist=%s line=%d,%d,%d %s volt=%d up=%lu", dist, q.line[0], q.line[1], q.line[2], imu,
+           q.volt_raw, (unsigned long)now_ms);
+  uint8_t x = 0;
+  size_t n = 0;
+  while (out[n]) x ^= (uint8_t)out[n++];
+  snprintf(out + n, out_len - n, " x=%02x", (unsigned)x);
 }
 
 // Serial byte assembler. Returns true when line holds a complete line.

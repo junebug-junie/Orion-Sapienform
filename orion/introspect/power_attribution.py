@@ -57,7 +57,7 @@ group by 1, 2
 
 POOL_BUSY_SQL = """
 with ends as (
-  select e.holder, w.workflow,
+  select e.holder, w.workflow, e.priority,
          e.generated_at as t1,
          e.generated_at - make_interval(secs => e.held_ms / 1000.0) as t0
   from gpu_pool_events e
@@ -68,7 +68,7 @@ with ends as (
   -- Still held at the window's end (no end row at all): counted up to the end, but only when
   -- granted in the last OPEN_LEASE_MAX_H hours, since the pool sometimes never records an end
   -- and an unbounded ghost would read as a days-long hold.
-  select g.holder, w.workflow, g.generated_at as t0,
+  select g.holder, w.workflow, g.priority, g.generated_at as t0,
          least($2::timestamptz, g.generated_at + interval '6 hours') as t1
   from gpu_pool_events g
   left join durable_run_workflow w on g.holder = 'durable-runs:' || w.run_id
@@ -81,11 +81,11 @@ with ends as (
 ), spans as (
   select * from ends union all select * from opens
 )
-select h as hour, holder, workflow,
+select h as hour, holder, workflow, priority,
        sum(extract(epoch from least(t1, h + interval '1 hour') - greatest(t0, h))) / 3600.0 as busy_h
 from spans, generate_series(date_trunc('hour', t0), date_trunc('hour', t1), interval '1 hour') h
 where h >= date_trunc('hour', $1::timestamptz) and h < $2::timestamptz
-group by 1, 2, 3
+group by 1, 2, 3, 4
 """
 
 QUERIES = {"energy_hourly": ENERGY_SQL, "biometrics_hourly": BIOMETRICS_SQL, "pool_busy_hours": POOL_BUSY_SQL}
@@ -136,7 +136,7 @@ def merge_rows(
 def busy_rows(rows: Sequence[Any]) -> list[PoolBusy]:
     out = []
     for r in rows:
-        group, reservation = holder_group(str(r["holder"] or "?"), r["workflow"])
+        group, reservation = holder_group(str(r["holder"] or "?"), r["workflow"], r.get("priority"))
         out.append(PoolBusy(hour=_utc(r["hour"]), group=group, busy_h=float(r["busy_h"]), reservation=reservation))
     return out
 

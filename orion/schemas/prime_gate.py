@@ -25,13 +25,17 @@ PRIME_GATE_CURIOSITY_PATH = "/api/prime/gate/curiosity"
 
 GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "did_not_work", "lost", "stopped",
                     "undecided", "promise_left", "not_confirmed"]
-GateStep = Literal["starting", "waiting", "needs_juniper", "did_not_work", "message"]
+# starting: accepted, and waits for the GPU. working: it has the GPU.
+GateStep = Literal["starting", "waiting", "working", "needs_juniper", "did_not_work", "done", "message"]
 TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER = "take_on", "curiosity_now", "tell_juniper"
 # Not acts: a promise to Juniper that left what Orion holds (one email), and a concern that left with no decision (a row, no email).
 PROMISE, UNDECIDED = "promise", "undecided"
 # A held concern that left with its time run out although Orion had decided: what was chosen could not go. The kind says it, for any
 # reader of the rows; ``reason`` is only for people.
 CHOICE_REFUSED = "choice_refused"
+# Not acts of Prime's: Orion opened a pursuit, or asked Juniper something on its trail. Hub writes both from what is stored already
+# (services/orion-hub/scripts/prime_gate_pursuits.py), so nobody asks the gate for one and neither is in GATE_KINDS.
+PURSUIT, PURSUIT_ASK = "pursuit", "pursuit_ask"
 # What the gate can answer for.
 GATE_KINDS = (TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER)
 GATE_ID_PATTERN = r"^[A-Za-z0-9_.:-]{6,200}$"
@@ -168,5 +172,5 @@ class PrimeGateTodayV1(_Model):
 
 __all__ = ["CHOICE_REFUSED", "CURIOSITY_NOW", "GATE_ID_PATTERN", "GATE_KINDS", "GateState", "GateStep", "PRIME_GATE_CURIOSITY_PATH", "PRIME_GATE_PATH",
            "PRIME_GATE_TODAY_PATH", "PrimeGateAnswerV1", "PrimeGateCuriosityV1", "PrimeGateNoticeV1", "PrimeGateQuestionV1", "PrimeGateRequestV1",
-           "PrimeGateResultV1", "PrimeGateRunNowAskV1", "PrimeGateTodayV1", "PrimeGateWordsV1", "TAKE_ON", "TELL_JUNIPER",
+           "PrimeGateResultV1", "PrimeGateRunNowAskV1", "PrimeGateTodayV1", "PrimeGateWordsV1", "PURSUIT", "PURSUIT_ASK", "TAKE_ON", "TELL_JUNIPER",
            "storable"]

@@ -28,7 +28,9 @@ from app.pool_hold import NO_HOLD
 from orion.curiosity.incident_report import NO_STRUCTURED_VERDICT
 from orion.durable_runs.turn_identity import durable_turn_correlation_id
 from orion.curiosity.journal import MaterialCounts, build_investigation_journal_entry
+from orion.curiosity.self_inquiry import SELF_NOW_QUESTION_ID
 from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.schemas.thought import TURN_REFUSED_PREFIX
 from orion.schemas.durable_run import (
     CURIOSITY_NODES,
     CuriosityRunBriefV1,
@@ -110,6 +112,13 @@ class HarnessTurnFailed(RuntimeError):
     """Raised by `harness_turn` when Hub did not return a usable turn. The
     graph stops here with `harness_turn` still the next node, so the resume
     sweep re-issues it; nothing after it runs on an empty turn."""
+
+
+class HarnessTurnDeclined(HarnessTurnFailed):
+    """Orion chose not to do this turn. Their no is an answer: the run ends and does not ask again
+    (``admitted_graph.is_deterministic`` reads ``never_retry``)."""
+
+    never_retry = True
 
 
 @dataclass
@@ -281,13 +290,26 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
         )
         result, meta = await timed_turn(deps.run_turn, request)
         if not result.ok or not result.text.strip():
-            raise HarnessTurnFailed(result.error or "empty_generation")
+            declined = not result.ok and str(result.error or "").startswith(TURN_REFUSED_PREFIX)
+            raise (HarnessTurnDeclined if declined else HarnessTurnFailed)(result.error or "empty_generation")
         debug = dict(result.debug)
         if state.get("lease"):
             debug.update(turn_correlation_id=request.correlation_id, parent_correlation_id=state["correlation_id"])
         return {"text": result.text, "debug": debug, "attempt": attempt, "harness_turn_meta": meta}
 
     async def read_turn_result(state: CuriosityRunState) -> dict[str, Any]:
+        brief = _brief(state)
+        if brief.line == "wonder":
+            # Wonder sittings store turns/pages/stands in Postgres wonder_* tables, never FalkorDB (section 7).
+            return {
+                "outcome": None,
+                "footprint": None,
+                "hops": [],
+                "evidence_summary": None,
+                "graph_readable": False,
+                "self_definition": None,
+                "lived_answer": None,
+            }
         urgent = is_urgent(state)
         if urgent:
             found = await deps.read_turn_result(state["run_id"], urgent=True)
@@ -325,6 +347,13 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
         if debug.get("draft_salvaged"):
             # An unfinalized draft (never through response repair) is not journaled as a
             # finished investigation; the urgent report carries it, marked UNFINISHED.
+            return {"journal_entry_id": None}
+        if brief.line == "wonder":
+            # Wonder sittings keep pages in wonder_page, never in journal_entries (design sections 7 & 9).
+            return {"journal_entry_id": None}
+        if brief.self_question_id == SELF_NOW_QUESTION_ID:
+            # Orion's answer about who they are is kept on self_now_sitting, and a draft is not theirs yet. The turn's
+            # text is only a status line.
             return {"journal_entry_id": None}
         hops = [(int(n), str(note)) for n, note in (state.get("hops") or [])]
         entry = build_investigation_journal_entry(
@@ -406,7 +435,6 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         str(brief.get("self_question_id") or "").strip()
         or (str(selfdef.get("question_id") or "").strip() if isinstance(selfdef, dict) else "")
     )
-    shown_day_correction_ids = brief.get("shown_day_correction_ids")
     return {
         "line": str(brief.get("line") or "investigate"),
         "self_definition": selfdef,
@@ -415,7 +443,8 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         "reach_out": bool(outcome.get("reach_out")),
         "reach_out_why": str(outcome.get("reach_out_why") or "")[:1000],
         "continue_line": bool(outcome.get("continue_line")),
-        "finding_text": text[:FINDING_TEXT_CAP],
+        # A "Who am I now?" or wonder sitting's text is Hub's status line, never a finding or sitting words.
+        "finding_text": "" if (self_question_id == SELF_NOW_QUESTION_ID or str(brief.get("line") or "") == "wonder") else text[:FINDING_TEXT_CAP],
         "journal_entry_id": state.get("journal_entry_id"),
         "attempts": int(state.get("attempt") or 0),
         # Door-A: when finish kept the run's pool hold, Hub composes under it (GpuLeaseRefV1).
@@ -431,12 +460,6 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         **({"rendered_prior_run_id": rendered_prior} if rendered_prior else {}),
         # Present only when the sitting carried a self-question id (e.g. self.now vs anatomy.made_of).
         **({"self_question_id": self_question_id} if self_question_id else {}),
-        # Present only when a self.now sitting showed orion_day_correction rows.
-        **(
-            {"shown_day_correction_ids": list(shown_day_correction_ids)}
-            if isinstance(shown_day_correction_ids, list) and shown_day_correction_ids
-            else {}
-        ),
     }
 
 

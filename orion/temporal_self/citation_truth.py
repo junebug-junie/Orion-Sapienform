@@ -61,6 +61,10 @@ KIND_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bstrained since\b|\bwas strained (?:\w{3} )?\d{1,2}:\d{2}\b", re.I), "strain"),
     (re.compile(r"\bbinding now ?[:(]|\bwas binding (?:\w{3} )?\d{1,2}:\d{2}\b|\blast read binding at\b|\bbody limits binding:", re.I), "binding"),
     (re.compile(r"\btrack record\b|\b(?:broken|unreliable|miscalibrated) since\b", re.I), "faculty"),
+    (re.compile(r"\bPR reviews?\b|\bReviewed body change on PR #\d+\b", re.I), "review"),
+    (re.compile(r"\bpursuits?\s*(?:\(\d+|[:])", re.I), "pursuit"),
+    (re.compile(r"\b(?:a )?car roams?\b", re.I), "roam"),
+    (re.compile(r"\bcarried work\b", re.I), "carry"),
 )
 _SPAN = r"(?:(?P<h>\d+)\s*h(?:ours?|rs?)?\.?)?\s*(?:(?P<m>\d+)\s*min(?:utes?|s)?\.?)?"
 AGO_RE = re.compile(rf"(?<![\w:])(?:(?P<under>under a minute)|{_SPAN})\s+ago\b", re.I)

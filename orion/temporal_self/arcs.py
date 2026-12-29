@@ -51,9 +51,10 @@ from orion.schemas.temporal_self import (
     TemporalSelfEventV1,
     TemporalSelfStateV1,
 )
+from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.temporal_self.broadcast import BroadcastTickView
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for, day_window
-from orion.temporal_self.sources import VISIT_REF_PREFIX, clip, merge_street_labels
+from orion.temporal_self.sources import LABEL_MAX, VISIT_REF_PREFIX, clip, merge_street_labels
 
 INTERRUPTIONS_CAP = 64
 DAY_LIST_CAP = 256
@@ -81,11 +82,59 @@ PROCESS_KINDS = {
     # Episodes from the street (PR #2763 item 1): one notable outside event, capped per day.
     "street_event": "street",
 }
-# embodied_action / embodied_body_event: body car Phase 4 (spec 2026-12-08 section 4.3, parent section 15.1).
-CONTEXT_KINDS = {"metacog_observation", "memory_episode", "vision_percept", "attention_row",
-                 "embodied_action", "embodied_body_event"}
+# embodied_body_event: body car Phase 4 (spec 2026-12-08 section 4.3, parent section 15.1).
+# embodied_roam and admitted Orion embodied_action fold into roam arcs; non-Orion / rejected embodied_action
+# rows (and all embodied_roam/embodied_action when expanded_arcs_enabled=False) still buffer via _buffer().
+CONTEXT_KINDS = {"metacog_observation", "memory_episode", "vision_percept", "attention_row", "embodied_body_event"}
 CONSTRAINT_KINDS = {"visual_deferral", "gpu_wait"}
 SELF_CHANGE_KINDS = {"action_outcome", "expectation_verdict"}
+
+# Authoritative active-kind dispatch maps matching ``_fold_event`` below (excluding retired reverie_chain /
+# expectation_verdict). Cross-checked against ``config/integration/organs.yaml`` ``chronology:`` by Rule 10
+# of ``scripts/check_integration_seam.py`` so the registry and reducer cannot drift apart.
+ARC_SOURCE_KINDS: dict[str, str] = {
+    "arousal_transition": "strain",
+    "attention_loop_raised": "concern",
+    "attention_loop_verdict": "concern",
+    "body_binding": "binding",
+    "body_change_review": "review",
+    "chat_turn": "conversation",
+    "chore": "carry",
+    "curiosity_run": "curiosity",
+    "dream_cycle": "sleep",
+    "embodied_action": "roam",
+    "embodied_roam": "roam",
+    "faculty_status_changed": "faculty",
+    "field_dominance_run": "interoception",
+    "intention_close": "carry",
+    "letter_chore": "carry",
+    "office_session": "company",
+    "presence_transition": "company",
+    "project_step": "carry",
+    "pursuit_moment": "pursuit",
+    "retro_look": "play",
+    "retro_play": "play",
+    "street_event": "street",
+    "visual_run": "imagery",
+}
+
+# Explicit allowlists for chore / letter_chore verdicts that represent work Orion actually carried.
+# Refusals (refused, verify_refused), bare offers (offered, verify_offered), nothing_to_fix, unclear,
+# still_broken, blocked, and never_ran stay out of "Carried work" (Orion PR #6015 review, round 1).
+CARRY_CHORE_VERDICTS = frozenset({"taken", "review", "done"})
+CARRY_LETTER_CHORE_VERDICTS = frozenset({"taken", "review", "done", "verify_taken", "verified_fixed"})
+# Dedicated merge gap for consecutive admitted Orion car-drive commands (decoupled from
+# ReducerConfig.return_window_sec / TEMPORAL_SELF_RETURN_WINDOW_MIN so attention tuning never
+# silently shifts Orion's car outing count; Orion PR #6015 review, round 3).
+ROAM_DRIVE_MERGE_GAP_SEC = 1800.0
+FOLDED_SOURCE_KINDS: dict[str, str] = {
+    **{k: "context" for k in CONTEXT_KINDS},
+    "consolidation_window_close": "context",
+    **{k: "constraint" for k in CONSTRAINT_KINDS},
+    "action_outcome": "expectation",
+    "dream_hypothesis": "expectation",
+    "expectation_result": "expectation",
+}
 
 
 @dataclass(frozen=True)
@@ -150,6 +199,13 @@ class ReducerConfig:
     # faculty arc with no row for 2.5x that means the organ stopped (flag off, crash): closed
     # source_stale at its last row, so "broken since" is never asserted past the evidence.
     faculty_stale_sec: float = 2.5 * 12 * 3600.0
+    # Pursuit: one that rests (paused or starved) this long with no pick-up closes as return_window_expired, at its last row. 14 days is
+    # the pursuit design's own review time. One that waits never goes stale: the wait is Orion's stored choice, however far off, and
+    # the store is insert-only in this same database, so there is no producer whose silence could mean anything.
+    pursuit_rest_sec: float = 14 * 86400.0
+    # Rollback switch (TEMPORAL_SELF_EXPANDED_ARCS_ENABLED): when False, review/roam/carry arcs and
+    # expectation_result folding stop immediately and embodied_roam/embodied_action fall back to _buffer().
+    expanded_arcs_enabled: bool = True
 
 
 LANE_RULES = {
@@ -189,6 +245,21 @@ LANE_RULES = {
                 "refresh; a change to another notable status closes it and opens the next (process_ended); "
                 "a change to reliable/unknown closes it (process_ended); no row for faculty_stale_sec closes "
                 "it at its last row (source_stale); nothing binds to it by time; spans days"),
+    "pursuit": ("pursuit_moment (this service's own rows), one arc per pursuit, several at once; opens on opened (or on "
+                "picked_up / waiting when none is open); paused or starved suspends it, picked_up or waiting resumes it; "
+                "finished, let_go or stopped closes it (process_ended); resting pursuit_rest_sec with no pick-up closes it at "
+                "its last row (return_window_expired); waiting never goes stale; its moments are points, so it carries no "
+                "dwell; label = Orion's words and what is known about them; an ending that lands late still closes it; nothing binds "
+                "to it by time; spans days"),
+    "review": ("body_change_review (written PR review briefs); one closed arc per pr:<n> per day, merging same-day rounds "
+               "safely even when available_at arrives out of order; nothing binds to it by time"),
+    "roam": ("embodied_roam (one outing per lease_id per day, merging same-lease restarts into segments[]) and admitted Orion "
+             "embodied_action drives (source=orion, status!=rejected, merging same-body commands within ROAM_DRIVE_MERGE_GAP_SEC "
+             "into one outing); born closed (process_ended); human/rejected drives stay buffered as context"),
+    "carry": ("produced intention_close, produced project_step (merged per project:<project_id> within the day), and carried "
+              "chore / letter_chore verdicts (allowlist: taken/review/done, plus verify_taken/verified_fixed for letter_chore; "
+              "refusals, offers, not_produced, nothing_to_fix, unclear, and still_broken are skipped); intention_close is born "
+              "closed with no 4 h stuck-segment warning; nothing binds to it by time"),
 }
 
 
@@ -263,10 +334,15 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # A review brief (code-review body-change Patch 3) is ordered by when its SQL mirror row turned written: a retried
 # run passes the ledger's first written_at back, so the mirror can land after it.
 # A finding is ordered by when its agenda item was first stored: it can wait on the list for as long as Prime is off.
+# A version of the standing picture is dated when its run read the events, and stored after its wait for a model seat.
 # An integration measure is ordered by when its row was stored: a run that finished while the database was away stores later.
+# A told name is ordered by when its turn's own record was stored: only that shows a model read the brief. A name correction that was
+# taken back moves to that time.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
-                                "embodied_action", "embodied_body_event", "body_change_review",
-                                "exploration_finding", "integration_measure", "choice_sitting"})
+                                "embodied_action", "embodied_body_event", "embodied_roam",
+                                "body_change_review", "exploration_finding", "integration_measure", "choice_sitting",
+                                "name_told", "name_correction",
+                                "understanding_version"})
 
 
 def event_available_at(e: TemporalSelfEventV1) -> datetime:
@@ -435,7 +511,7 @@ def _forward_reach(state: TemporalSelfStateV1, arc: TemporalSelfArcV1, cfg: "Red
 # binds to them by time.
 # A street arc is a fact about the outside world: room percepts and Orion's own attention rows in
 # the same seconds are not about it.
-_NO_CONTEXT_KINDS = {"concern", "company", "strain", "street", "binding", "faculty"}
+_NO_CONTEXT_KINDS = {"concern", "company", "strain", "street", "binding", "faculty", "pursuit", "review", "carry"}
 
 
 def _covers(state: TemporalSelfStateV1, arc: TemporalSelfArcV1, at: datetime, cfg: "ReducerConfig") -> bool:
@@ -1012,6 +1088,64 @@ def _fold_faculty(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:
     _extend(arc, max(t, arc.last_seen_at), ref, accrue=True)
 
 
+PURSUIT_ENDS = frozenset({"finished", "let_go", "stopped"})
+PURSUIT_RESTS = frozenset({"paused", "starved"})
+PURSUIT_GOES_ON = frozenset({"opened", "picked_up", "waiting"})
+PURSUIT_NO_WORDS = "a pursuit, open its trail to read its words"     # a moment stored before 2026-12-28 can hold none
+
+
+def _pursuit_label(e: TemporalSelfEventV1) -> str:
+    """How the first turn was judged never changes, and each later moment carries it: the newest one is right."""
+    note = PURSUIT_WORDS_NOTES.get(str(e.payload.get("words_mark")), PURSUIT_WORDS_NOTES["unchecked"])
+    note = f" ({note})" if note else ""
+    return clip(e.payload.get("words") or PURSUIT_NO_WORDS, LABEL_MAX - len(note)) + note
+
+
+def _fold_pursuit(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:
+    """Pursuit: one arc from the moment Orion took it up until they finished it, let it go, or it was stopped.
+
+    The arc's label is what Orion took up, in their words, and then what is known about those words (sources.PURSUIT_WORDS_NOTES). It is
+    read for days with no mark on its reader, so the note is code's and stands last, where no word of the pursuit can cut it off."""
+    assert state.day_id is not None
+    verdict, ref = str(e.payload.get("verdict") or ""), _ref(e)
+    subject = f"pursuit:{e.payload.get('pursuit_id')}"
+    arc = next((a for a in state.arcs.values() if a.kind == "pursuit" and a.subject_ref == subject and a.status != "closed"), None)
+    t = e.occurred_at if arc is None else max(e.occurred_at, arc.last_seen_at)
+    if arc is None:
+        if verdict not in PURSUIT_GOES_ON:
+            return  # its beginning was never folded, and it is not going on: no arc
+        arc = TemporalSelfArcV1(
+            arc_id=arc_id_for(state.day_id, "pursuit", subject, ref), day_id=state.day_id, kind="pursuit", subject_ref=subject,
+            subject_label=PURSUIT_NO_WORDS, began_at=t, last_seen_at=t, status="open",
+            segments=[ArcSegmentV1(began_at=t, ended_at=t)], privacy_class=e.privacy_class,
+        )
+        state.arcs[arc.arc_id] = arc
+        _add_evidence(arc, ref)
+    else:
+        _extend(arc, t, ref, accrue=False)
+    arc.subject_label = _pursuit_label(e)
+    if verdict in PURSUIT_ENDS:
+        _close(arc, "process_ended", t)
+    elif verdict in PURSUIT_RESTS:
+        arc.status = "suspended"
+    elif verdict in PURSUIT_GOES_ON and arc.status == "suspended":
+        arc.status = "open"
+        arc.attention_returns += 1
+
+
+def _close_late_pursuit(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:
+    """An ending that lands after its time was read. Late rows are not folded, but nothing else closes the arc of a pursuit that waits,
+    and an ending is final in the store. So it closes the arc that is still going, whenever it lands. A re-read finds none and does nothing."""
+    if e.source_kind != "pursuit_moment" or e.verdict not in PURSUIT_ENDS:
+        return
+    subject = f"pursuit:{e.payload.get('pursuit_id')}"
+    for arc in state.arcs.values():
+        if arc.kind == "pursuit" and arc.subject_ref == subject and arc.status != "closed":
+            arc.subject_label = _pursuit_label(e)
+            _add_evidence(arc, _ref(e))
+            _close(arc, "process_ended", max(e.occurred_at, arc.last_seen_at))
+
+
 def _fold_process(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
     kind = PROCESS_KINDS[e.source_kind]
     assert state.day_id is not None and e.subject_ref is not None
@@ -1235,7 +1369,221 @@ def _attach_by_ref(state: TemporalSelfStateV1, kind: str, e: TemporalSelfEventV1
             _add_capped(state.awaiting_arc.setdefault(f"{kind}|{ref}", []), e.event_id, CONTEXT_CAP)
 
 
-def _fold_expectation(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:
+def _merge_event_into_arc(arc: TemporalSelfArcV1, e: TemporalSelfEventV1) -> TemporalSelfArcV1:
+    """Merge one event's span, evidence, label, and related_refs into an existing closed same-day arc."""
+    start, end = e.occurred_at, e.ended_at or e.occurred_at
+    ref = _ref(e)
+    if ref in arc.evidence_refs:
+        return arc
+    prev_end = arc.ended_at or arc.last_seen_at
+    arc.began_at = min(arc.began_at, start)
+    arc.ended_at = max(prev_end, end)
+    arc.last_seen_at = max(arc.last_seen_at, end)
+    if end > prev_end:
+        arc.subject_label = e.label
+    if len(arc.segments) < SEGMENTS_CAP:
+        arc.segments.append(ArcSegmentV1(began_at=start, ended_at=end))
+    else:
+        arc.segments_merged += 1
+    union, cur = 0.0, None
+    for s0, s1 in sorted((s.began_at, s.ended_at or s.began_at) for s in arc.segments):
+        if cur is not None and s0 <= cur[1]:
+            cur[1] = max(cur[1], s1)
+            continue
+        if cur is not None:
+            union += _secs(cur[0], cur[1])
+        cur = [s0, s1]
+    arc.cumulative_dwell_sec = union + (_secs(cur[0], cur[1]) if cur else 0.0)
+    arc.attention_returns += 1
+    _add_evidence(arc, ref)
+    for r in e.related_refs:
+        if r and r not in arc.related_refs and len(arc.related_refs) < CORRELATION_CAP:
+            arc.related_refs.append(r)
+    return arc
+
+
+def _merge_day_closed_arc(
+    state: TemporalSelfStateV1,
+    e: TemporalSelfEventV1,
+    *,
+    kind: str,
+    subject: str,
+) -> TemporalSelfArcV1:
+    """Create or merge into one closed per-subject arc for the current local day (used by ``review``,
+    per-lease ``roam``, and carried ``chore`` / ``letter_chore`` under ``carry``). Safe under out-of-order ``available_at`` arrivals."""
+    assert state.day_id is not None
+    start, end = e.occurred_at, e.ended_at or e.occurred_at
+    ref = _ref(e)
+    arc = next(
+        (a for a in state.arcs.values() if a.day_id == state.day_id and a.kind == kind and a.subject_ref == subject),
+        None,
+    )
+    if arc is None:
+        arc = TemporalSelfArcV1(
+            arc_id=arc_id_for(state.day_id, kind, subject, ref),
+            day_id=state.day_id,
+            kind=kind,  # type: ignore[arg-type]
+            subject_ref=subject,
+            subject_label=e.label,
+            began_at=start,
+            ended_at=end,
+            last_seen_at=end,
+            status="closed",
+            closed_reason="process_ended",
+            segments=[ArcSegmentV1(began_at=start, ended_at=end)],
+            cumulative_dwell_sec=max(0.0, _secs(start, end)),
+            related_refs=list(e.related_refs)[:CORRELATION_CAP],
+            privacy_class=e.privacy_class,
+        )
+        _add_evidence(arc, ref)
+        state.arcs[arc.arc_id] = arc
+        return arc
+    return _merge_event_into_arc(arc, e)
+
+
+def _fold_review(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
+    if not cfg.expanded_arcs_enabled:
+        return
+    pr_num = e.payload.get("pr_number")
+    subject = (
+        e.subject_ref
+        if e.subject_ref and e.subject_ref.startswith("pr:")
+        else ("pr:" + str(pr_num) if pr_num is not None else e.event_id)
+    )
+    _merge_day_closed_arc(state, e, kind="review", subject=subject)
+
+
+def _fold_roam(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
+    if not cfg.expanded_arcs_enabled:
+        _buffer(state, e, cfg)
+        return
+    if e.source_kind == "embodied_action":
+        if e.payload.get("source") != "orion" or e.payload.get("status") == "rejected":
+            _buffer(state, e, cfg)
+            return
+    assert state.day_id is not None
+    start, end = e.occurred_at, e.ended_at or e.occurred_at
+    if e.source_kind == "embodied_roam":
+        # One outing per lease_id per day: multiple stuck/RC-takeover restarts under one lease
+        # fold into one roam arc's segments[] instead of inflating the outing count.
+        lease_id = str(e.payload.get("lease_id") or "").strip()
+        if lease_id:
+            subject = "roam:" + lease_id
+        elif e.subject_ref and e.subject_ref.startswith("roam:"):
+            subject = e.subject_ref
+        else:
+            subject = "roam:" + str(e.payload.get("roam_id") or e.source_ref)
+        arc = _merge_day_closed_arc(state, e, kind="roam", subject=subject)
+        _retro_bind(state, arc, start, end + timedelta(microseconds=1))
+        return
+    # Admitted Orion embodied_action commands: merge same-body commands within ROAM_DRIVE_MERGE_GAP_SEC
+    # (30 min, decoupled from attention return_window_sec) into one car-drive outing.
+    body_ref = "body:" + str(e.payload.get("body_id") or "orion-body")
+    window = timedelta(seconds=ROAM_DRIVE_MERGE_GAP_SEC)
+    existing = max(
+        (
+            a for a in state.arcs.values()
+            if a.day_id == state.day_id
+            and a.kind == "roam"
+            and a.subject_ref.startswith("body_drive:")
+            and (body_ref in a.related_refs or not any(r.startswith("body:") for r in a.related_refs))
+            and a.began_at - window <= end
+            and start <= (a.ended_at or a.last_seen_at) + window
+        ),
+        key=lambda a: (a.ended_at or a.last_seen_at, a.arc_id),
+        default=None,
+    )
+    if existing is not None:
+        _merge_event_into_arc(existing, e)
+        _retro_bind(state, existing, start, end + timedelta(microseconds=1))
+        return
+    ref = _ref(e)
+    subject = (
+        e.subject_ref
+        if e.subject_ref and e.subject_ref.startswith("body_drive:")
+        else ("body_drive:" + str(e.source_ref))
+    )
+    arc_id = arc_id_for(state.day_id, "roam", subject, ref)
+    if arc_id in state.arcs:
+        return
+    arc = TemporalSelfArcV1(
+        arc_id=arc_id, day_id=state.day_id, kind="roam", subject_ref=subject,
+        subject_label=e.label, began_at=start, last_seen_at=end, status="open",
+        segments=[ArcSegmentV1(began_at=start, ended_at=end)],
+        cumulative_dwell_sec=max(0.0, _secs(start, end)), related_refs=list(e.related_refs)[:CORRELATION_CAP],
+    )
+    _add_evidence(arc, ref)
+    state.arcs[arc_id] = arc
+    _retro_bind(state, arc, start, end + timedelta(microseconds=1))
+    _close(arc, "process_ended", end)
+
+
+def _fold_carry(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
+    if not cfg.expanded_arcs_enabled:
+        return
+    assert state.day_id is not None
+    if e.source_kind == "chore":
+        if e.verdict not in CARRY_CHORE_VERDICTS:
+            return
+        issue = e.payload.get("issue")
+        subject = (
+            e.subject_ref
+            if e.subject_ref and e.subject_ref.startswith("chore:")
+            else ("chore:" + str(int(issue)) if issue is not None else e.event_id)
+        )
+        _merge_day_closed_arc(state, e, kind="carry", subject=subject)
+        return
+    if e.source_kind == "letter_chore":
+        if e.verdict not in CARRY_LETTER_CHORE_VERDICTS:
+            return
+        day = e.payload.get("day")
+        subject = (
+            e.subject_ref
+            if e.subject_ref and e.subject_ref.startswith("letter_chore:")
+            else ("letter_chore:" + str(day) if day else e.event_id)
+        )
+        _merge_day_closed_arc(state, e, kind="carry", subject=subject)
+        return
+    if e.verdict != "produced":
+        return  # failed / not_produced intention or project steps stay out of "Carried work"
+    if e.source_kind == "project_step":
+        proj = str(e.payload.get("project_id") or "").strip()
+        subject = (
+            "project:" + proj
+            if proj
+            else (
+                e.subject_ref
+                if e.subject_ref and e.subject_ref.startswith(("project:", "project_step:"))
+                else ("project_step:" + str(e.source_ref))
+            )
+        )
+        _merge_day_closed_arc(state, e, kind="carry", subject=subject)
+        return
+    start, end = e.occurred_at, e.ended_at or e.occurred_at
+    ref = _ref(e)
+    concern = e.payload.get("concern_id")
+    subject = (
+        e.subject_ref
+        if e.subject_ref and e.subject_ref.startswith("intention:")
+        else ("intention:" + str(concern) if concern else e.event_id)
+    )
+    arc_id = arc_id_for(state.day_id, "carry", subject, ref)
+    if arc_id in state.arcs:
+        return
+    # No 4 h stuck_segment_sec warning: an expired take-act legitimately spans 72 h.
+    arc = TemporalSelfArcV1(
+        arc_id=arc_id, day_id=state.day_id, kind="carry", subject_ref=subject,
+        subject_label=e.label, began_at=start, ended_at=end, last_seen_at=end,
+        status="closed", closed_reason="process_ended",
+        segments=[ArcSegmentV1(began_at=start, ended_at=end)],
+        cumulative_dwell_sec=max(0.0, _secs(start, end)), related_refs=list(e.related_refs)[:CORRELATION_CAP],
+        privacy_class=e.privacy_class,
+    )
+    _add_evidence(arc, ref)
+    state.arcs[arc_id] = arc
+
+
+def _fold_expectation(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
     if e.source_kind == "dream_hypothesis":
         expires = e.payload.get("expires_at")
         state.expectations[e.event_id] = ExpectationRefV1(
@@ -1243,6 +1591,18 @@ def _fold_expectation(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> Non
             expires_at=datetime.fromisoformat(expires) if expires else None,
         )
         _attach_by_ref(state, "sleep", e)
+        return
+    if e.source_kind == "expectation_result":
+        if not cfg.expanded_arcs_enabled or e.payload.get("act_id") is not None:
+            return  # act-linked expectations are already counted via action_outcome
+        opened = as_utc(e.payload.get("opened_at"))
+        state.expectations[e.event_id] = ExpectationRefV1(
+            event_id=e.event_id, source_kind=e.source_kind,
+            committed_at=opened or e.occurred_at,
+            resolved_at=e.occurred_at, verdict=e.verdict,
+        )
+        # Never added to self_change_event_ids: temporal_core.py renders expectations_resolved_today cleanly by
+        # source_kind/verdict, while self_change_event_ids is graded by _upheld() for acts only.
         return
     if e.source_kind == "expectation_verdict":
         committed = e.payload.get("committed_at")
@@ -1315,10 +1675,18 @@ def _fold_event(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: Reducer
         _fold_binding(state, e)
     elif k == "faculty_status_changed":
         _fold_faculty(state, e)
+    elif k == "pursuit_moment":
+        _fold_pursuit(state, e)
+    elif k == "body_change_review":
+        _fold_review(state, e, cfg)
+    elif k in ("embodied_roam", "embodied_action"):
+        _fold_roam(state, e, cfg)
+    elif k in ("intention_close", "project_step", "chore", "letter_chore"):
+        _fold_carry(state, e, cfg)
     elif k == "office_session":
         _fold_office_session(state, e)
-    elif k in ("dream_hypothesis", "expectation_verdict", "action_outcome"):
-        _fold_expectation(state, e)
+    elif k in ("dream_hypothesis", "expectation_verdict", "action_outcome", "expectation_result"):
+        _fold_expectation(state, e, cfg)
         if k == "action_outcome":
             _buffer(state, e, cfg)
     elif k in CONSTRAINT_KINDS:
@@ -1353,6 +1721,8 @@ def _expire(state: TemporalSelfStateV1, at: datetime, cfg: ReducerConfig) -> Non
             _end_binding(state, arc, "source_stale", arc.last_seen_at)  # unread or producer gone
         if arc.kind == "faculty" and arc.status == "open" and _secs(arc.last_seen_at, at) > cfg.faculty_stale_sec:
             _close(arc, "source_stale", arc.last_seen_at)  # the organ stopped writing keepalives
+        if arc.kind == "pursuit" and arc.status == "suspended" and _secs(arc.last_seen_at, at) > cfg.pursuit_rest_sec:
+            _close(arc, "return_window_expired", arc.last_seen_at)  # rested and was never picked up
 
 
 def _roll_day(state: TemporalSelfStateV1, cfg: ReducerConfig) -> None:
@@ -1370,7 +1740,7 @@ def _roll_day(state: TemporalSelfStateV1, cfg: ReducerConfig) -> None:
     for arc in list(state.arcs.values()):
         if arc.day_id != old_day or arc.status == "closed":
             continue
-        last_row_at = arc.last_seen_at
+        last_row_at, resting = arc.last_seen_at, arc.status
         if arc.kind in ("company", "strain", "binding", "faculty") and arc.status == "open":
             # Still open at midnight (the stale timeout already ran at day_end): going on.
             _extend(arc, max(day_end, arc.last_seen_at), None, accrue=True)
@@ -1428,6 +1798,15 @@ def _roll_day(state: TemporalSelfStateV1, cfg: ReducerConfig) -> None:
                 privacy_class=arc.privacy_class,
             )
             continuations.append(cont)
+        elif arc.kind == "pursuit":
+            continuations.append(TemporalSelfArcV1(
+                arc_id=arc_id_for(next_day, "pursuit", arc.subject_ref, arc.arc_id), day_id=next_day,
+                kind="pursuit", subject_ref=arc.subject_ref, subject_label=arc.subject_label,
+                # last_seen keeps the real last row, so the time it has rested keeps counting from it.
+                began_at=day_end, last_seen_at=last_row_at, status=resting,
+                segments=[ArcSegmentV1(began_at=day_end, ended_at=day_end)],
+                carried_from_previous_day=True, carried_from_arc_id=arc.arc_id, privacy_class=arc.privacy_class,
+            ))
         else:
             state.carry[f"{arc.kind}|{arc.subject_ref}"] = {"arc_id": arc.arc_id, "last_seen": arc.last_seen_at.isoformat()}
     speaking = state.active.get("company")
@@ -1508,6 +1887,8 @@ def fold(
     for key, at, item in items:
         if s.last_key and key <= s.last_key:
             s.skipped_today += 1  # a re-read or a late row: counted, never folded
+            if isinstance(item, TemporalSelfEventV1):
+                _close_late_pursuit(s, item)  # the one thing a late row still does
             continue
         _roll_to(s, at, cfg)
         _expire(s, at, cfg)

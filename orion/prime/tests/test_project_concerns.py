@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timedelta, timezone
+from types import MappingProxyType
 
 from orion.prime.intention import PrimeIntentionDoneV1, PrimeIntentionsStateV1, take_on_refusal
 from orion.prime.project_concerns import (
-    concern_id_for, concern_ids_for, concern_text, end_reused_id_concerns, event_ref_for, finished_ids,
-    open_missing_project_concerns, project_half, project_ids_attempted_today,
+    DEFAULT_ATTEMPTS_PER_DAY, MAX_ATTEMPTS_PER_DAY, STEP_WINDOW, concern_id_for, concern_ids_for, concern_text,
+    end_reused_id_concerns, event_ref_for, finished_ids, open_missing_project_concerns, project_attempts_today,
+    project_half, steps_closed_today,
 )
 from orion.prime.state import CONCERN_TEXT_CAP, MAX_CONCERNS, PrimeConcernV1, PrimeStateV1, close_concern
 
@@ -146,29 +148,139 @@ def test_a_failed_intention_today_blocks_reopen_without_a_step_row():
         taken_at=today, closed_at=today, act_id="act-1",
     )
     intentions = PrimeIntentionsStateV1(done=[done])
-    attempted = project_ids_attempted_today(intentions, [_row()], today)
-    assert attempted == {PID}
+    attempts = project_attempts_today(intentions, [_row()], today)
+    assert attempts == {PID: 1}
     state, added = open_missing_project_concerns(
-        PrimeStateV1(), [_row()], today, attempted_today=attempted)
+        PrimeStateV1(), [_row()], today, attempts_today=attempts)
     assert added == [] and state.concerns == []
     # A later concern id for the same project (the first id already ended) still matches.
     later = concern_id_for(PID, today, {cid})
-    again = project_ids_attempted_today(
+    again = project_attempts_today(
         PrimeIntentionsStateV1(done=[done.model_copy(update={"concern_id": later})]),
         [_row()], today)
-    assert again == {PID}
+    assert again == {PID: 1}
+    # Two finished steps today count twice.
+    two = project_attempts_today(
+        PrimeIntentionsStateV1(done=[done, done.model_copy(update={"concern_id": later})]),
+        [_row()], today)
+    assert two == {PID: 2}
     # Yesterday's failure, and a different source closed today, do not block.
     yesterday = today.replace(day=5)
-    old = project_ids_attempted_today(
+    old = project_attempts_today(
         PrimeIntentionsStateV1(done=[done.model_copy(update={"closed_at": yesterday})]),
         [_row()], today)
-    assert old == set()
-    other = project_ids_attempted_today(
+    assert old == {}
+    other = project_attempts_today(
         PrimeIntentionsStateV1(done=[done.model_copy(update={"source": "turn_promise"})]),
         [_row()], today)
-    assert other == set()
-    free, opened = open_missing_project_concerns(PrimeStateV1(), [_row()], today, attempted_today=old)
+    assert other == {}
+    free, opened = open_missing_project_concerns(PrimeStateV1(), [_row()], today, attempts_today=old)
     assert opened and free.concerns[0].event_ref == f"project:{PID}"
+
+
+def test_the_cap_is_a_number_and_two_lets_a_project_step_twice_a_day():
+    """issue #4524 asked for the number. 2 means a second step the same UTC day; 1 is the old pace."""
+    today = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    one = {**_row(), "recent_step_closed_at": [datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)]}
+    assert steps_closed_today(one, today) == 1
+    assert open_missing_project_concerns(PrimeStateV1(), [one], today, attempts_per_day=2)[1]
+    assert open_missing_project_concerns(PrimeStateV1(), [one], today)[1] == []     # the module's own default
+    assert open_missing_project_concerns(PrimeStateV1(), [one], today,
+                                         attempts_per_day=DEFAULT_ATTEMPTS_PER_DAY)[1] == []
+    two = {**_row(), "recent_step_closed_at": [datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc),
+                                               datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)]}
+    assert steps_closed_today(two, today) == 2
+    assert open_missing_project_concerns(PrimeStateV1(), [two], today, attempts_per_day=2)[1] == []
+    # A row from the bare read (no step table) reports at most one attempt, so a cap of 2 reopens it.
+    bare = {**_row(), "last_step_closed_at": datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)}
+    assert steps_closed_today(bare, today) == 1
+    assert open_missing_project_concerns(PrimeStateV1(), [bare], today, attempts_per_day=2)[1]
+
+
+def test_the_step_lane_counts_only_the_utc_day():
+    today = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    row = {**_row(), "recent_step_closed_at": [datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc),
+                                               datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)]}
+    assert steps_closed_today(row, today) == 1
+    assert open_missing_project_concerns(PrimeStateV1(), [row], today, attempts_per_day=2)[1]
+    # A read that hands back text rather than datetimes still counts.
+    text = {**_row(), "recent_step_closed_at": ["2026-12-06T09:00:00+00:00", "2026-12-06T01:00:00+00:00"]}
+    assert steps_closed_today(text, today) == 2
+    assert open_missing_project_concerns(PrimeStateV1(), [text], today, attempts_per_day=2)[1] == []
+    # The array straight out of a text dump -- "{a,b}", not a list -- still counts both.
+    dumped = {**_row(), "recent_step_closed_at": "{2026-12-06 09:00:00+00,2026-12-06 01:00:00+00}"}
+    assert steps_closed_today(dumped, today) == 2
+    assert open_missing_project_concerns(PrimeStateV1(), [dumped], today, attempts_per_day=2)[1] == []
+    # An empty array is "no step closed yet", not "the read failed".
+    assert steps_closed_today({**_row(), "recent_step_closed_at": "{}"}, today) == 0
+    # A step that never closed is no attempt.
+    assert steps_closed_today({**_row(), "recent_step_closed_at": [None]}, today) == 0
+
+
+def test_the_attempt_count_is_the_largest_lane_never_the_sum():
+    """A step row and the intention that wrote it are ONE attempt: adding the lanes would stop at 1 of 2."""
+    today = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    cid = concern_id_for(PID, NOW, set())
+    row = {**_row(), "recent_step_closed_at": [datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)]}
+    attempts = project_attempts_today(PrimeIntentionsStateV1(done=[_done(cid, today)]), [row], today)
+    assert attempts == {PID: 1}
+    state, added = open_missing_project_concerns(PrimeStateV1(), [row], today, attempts_today=attempts,
+                                                 attempts_per_day=2)
+    assert added and state.concerns[0].event_ref == f"project:{PID}"
+    # Where the lanes disagree, the largest one decides.
+    busy = {**_row(), "recent_step_closed_at": [datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc),
+                                                datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)]}
+    assert open_missing_project_concerns(PrimeStateV1(), [busy], today, attempts_today={},
+                                         attempts_per_day=2)[1] == []
+    # A read-only view of the counts (not a dict) reads the same.
+    mapping = MappingProxyType({PID: 2})
+    assert open_missing_project_concerns(PrimeStateV1(), [_row()], today, attempts_today=mapping,
+                                         attempts_per_day=2)[1] == []
+    # An older caller passing ids, not counts, is one attempt each.
+    assert open_missing_project_concerns(PrimeStateV1(), [_row()], today, attempts_today={PID},
+                                         attempts_per_day=2)[1]
+    assert open_missing_project_concerns(PrimeStateV1(), [_row()], today, attempts_today={PID},
+                                         attempts_per_day=1)[1] == []
+
+
+def test_two_done_rows_sharing_one_concern_id_are_one_attempt():
+    """A carry refused and the carry that followed it share a ``concern_id``: one attempt, not two."""
+    today = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    cid = concern_id_for(PID, NOW, set())
+    refused = _done(cid, today).model_copy(update={"outcome": "not_carried", "note": "carrying one at a time"})
+    carried = _done(cid, today)
+    attempts = project_attempts_today(PrimeIntentionsStateV1(done=[refused, carried]), [_row()], today)
+    assert attempts == {PID: 1}
+    # So a cap of 2 still leaves this project one attempt today; a cap of 1 is spent.
+    assert open_missing_project_concerns(PrimeStateV1(), [_row()], today, attempts_today=attempts,
+                                         attempts_per_day=2)[1]
+    assert open_missing_project_concerns(PrimeStateV1(), [_row()], today, attempts_today=attempts,
+                                         attempts_per_day=1)[1] == []
+
+
+def test_a_settled_concern_is_an_attempt_and_a_declined_one_closes_the_day():
+    """`settled` spent an attempt; `dropped`/`faded` got no answer, so the day is closed at any cap."""
+    today = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    for end, cap, opens in (("settled", 1, False), ("settled", 2, True), ("settled", 3, True),
+                            ("faded", 2, False), ("faded", 6, False), ("dropped", 6, False)):
+        old = _held(PID)
+        state = close_concern(PrimeStateV1(concerns=[old]), old, end=end, now=today, note=end)
+        state = state.model_copy(update={"concerns": [], "waiting": []})
+        added = open_missing_project_concerns(state, [_row()], today, attempts_per_day=cap)[1]
+        assert bool(added) is opens, (end, cap)
+
+
+def test_a_cap_that_cannot_be_read_or_is_out_of_range_never_runs_unbounded():
+    today = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    one = {**_row(), "recent_step_closed_at": [datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)]}
+    for bad in (None, 0, -3, "two", ""):
+        assert open_missing_project_concerns(PrimeStateV1(), [one], today, attempts_per_day=bad)[1] == []
+    # Past the window the step read can see, the count would understate: the cap is held at STEP_WINDOW.
+    six = {**_row(), "recent_step_closed_at": [datetime(2026, 12, 6, h, 0, tzinfo=timezone.utc)
+                                               for h in range(STEP_WINDOW)]}
+    assert MAX_ATTEMPTS_PER_DAY == STEP_WINDOW
+    assert steps_closed_today(six, today) == STEP_WINDOW
+    assert open_missing_project_concerns(PrimeStateV1(), [six], today, attempts_per_day=99)[1] == []
 
 
 # --- issue #5263: an id that was already carried out never comes back ---------------------------------------
@@ -227,9 +339,9 @@ def test_the_live_stuck_concern_is_replaced_on_the_same_tick_and_can_be_taken_on
         state, ended = end_reused_id_concerns(state, now, finished=finished)
         assert ended == [stuck_id] and state.concerns == [] and state.waiting == []
         assert state.concern_record[-1].end == "displaced" and "already carried out" in state.concern_record[-1].note
-        attempted = project_ids_attempted_today(intentions, [_row()], now)
-        assert attempted == set()  # ending it uses up no attempt
-        state, [fresh] = open_missing_project_concerns(state, [_row()], now, attempted_today=attempted,
+        attempts = project_attempts_today(intentions, [_row()], now)
+        assert attempts == {}  # ending it uses up no attempt
+        state, [fresh] = open_missing_project_concerns(state, [_row()], now, attempts_today=attempts,
                                                        used_ids=set(finished))
         assert fresh not in finished and [c.concern_id for c in state.concerns] == [fresh]
         assert take_on_refusal(fresh, state, intentions, now, enabled=True) is None
@@ -252,4 +364,4 @@ def test_an_attempt_under_an_old_id_still_counts_for_the_day():
     assert _old_id(7) in concern_ids_for(PID)
     for cid in (_old_id(7), concern_id_for(PID, today, set())):
         st = PrimeIntentionsStateV1(done=[_done(cid, today)])
-        assert project_ids_attempted_today(st, [_row(), _row("proj_bbbbbbbbbbbb")], today) == {PID}
+        assert project_attempts_today(st, [_row(), _row("proj_bbbbbbbbbbbb")], today) == {PID: 1}

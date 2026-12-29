@@ -259,11 +259,29 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
         people={"ok": True, "people": rows(3, person_id="p{i}", name="[Person]", status="active") + rows(2, person_id="n{i}", name="[Name]", status="not_a_person")
                 + rows(2, person_id="c{i}", name="[Animal]", status="active", role="animal")},
         **{"memory-pages": {"ok": True, "pages": rows(6, slug="s{i}", concept_id="[Page]")}},
+        wiki={"ok": True, "wiki_dir_present": True, "pages": [
+            {"slug": "draft-a", "title": "[Draft A]", "version": 1, "updated_at": "2026-12-27T01:00:00Z", "archived": False, "stale": False, "opens": 1},
+            {"slug": "draft-b", "title": "[Draft B]", "version": 1, "updated_at": "2026-11-01T00:00:00Z", "archived": True, "stale": False, "opens": 0},
+        ]},
+        **{"wiki/draft-a": {"ok": True, "slug": "draft-a", "title": "[Draft A]", "version": 1, "updated_at": "2026-12-27T01:00:00Z",
+                            "archived": False, "stale": False, "opens": 1, "body": "[Draft A body]", "links": [], "missing": [],
+                            "versions": [{"version": 1, "written_at": "2026-12-27T01:00:00Z", "bytes": 40}]}},
         projects={"ok": True, "generated_at": "2026-12-22T12:00:00+00:00", "projects":
                   rows(3, project_id="p{i}", title="[Project]", status="active", plan={"status": "missing"}) + rows(1, project_id="e{i}", title="[Ended]", status="finished", plan={"status": "missing"})},
         wants={"ok": True, "active": 119, "shown_cap": 8, "wants": rows(8, want_id="w{i}", words="[Want]", status="active")},
+        arcs={"ok": True, "day": "2026-12-25", "written_at": "2026-12-25T13:00:00Z", "stale": False, "notes": [],
+              "sources": {"github": {"status": "ok"}, "universe": {"status": "ok"}},
+              "payload": {"day": "2026-12-25",
+                          "main_arcs": [{"spec": "docs/superpowers/specs/a.md", "status": "open", "left": [], "session_running": False},
+                                        {"spec": "docs/superpowers/specs/b.md", "status": "open", "left": [], "session_running": True}],
+                          "arcs": [{"spec": "docs/superpowers/specs/a.md", "status": "open", "session_running": False,
+                                    "prs": [], "sessions": [], "done": [], "left": [], "shared_with": []},
+                                   {"spec": "docs/superpowers/specs/b.md", "status": "open", "session_running": True,
+                                    "prs": [], "sessions": [], "done": [], "left": [], "shared_with": []}],
+                          "no_spec": {"prs": [], "sessions": []}, "unmatched_sessions": [], "cuts": []}},
+        pursuits={"live": rows(2, pursuit_id="q{i}", words="[Pursuit]", state="open"), "resting": rows(1, pursuit_id="r{i}", words="[Pursuit]", state="paused"), "ended": [], "turns_start_by_themselves": False},
     )
-    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "projects": "3", "wants": "119"}
+    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "wiki": "1", "projects": "3", "arcs": "2", "wants": "119", "pursuits": "2"}
     read = "() => Object.fromEntries([...document.querySelectorAll('[data-hub-tile]')].map(t => [t.dataset.hubTile, t.querySelector('[data-hub-tile-count]').textContent]))"
     page.wait_for_timeout(1000)
     assert page.evaluate(read) == want
@@ -272,6 +290,14 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
     page.locator("#projectsList").get_by_text("Ended projects (1)").click()
     page.wait_for_selector('#projectsList [data-project-id="e0"]')
     assert page.evaluate(read) == want
+    page.click('[data-hub-tile="wiki"]')
+    page.wait_for_selector('#wikiDetail [data-wiki-body="draft-a"]')
+    assert page.locator("#wikiCard").is_visible()
+    assert "[Draft A body]" in page.locator("#wikiDetail").inner_text()
+    page.click('[data-hub-tile="arcs"]')
+    page.wait_for_selector('#arcsList [data-arc-id="docs/superpowers/specs/a.md"]')
+    assert page.locator("#arcsCard").is_visible()
+    assert page.locator("#arcsStatus").inner_text().startswith("2 arcs in play.")
     page.close()
 
 
@@ -289,4 +315,79 @@ def test_nothing_lies_over_the_camera_picture(browser, width):
     for part in (".hub-vision-stage h2", ".hub-vision-controls"):
         box = page.locator(part).bounding_box()
         assert box["y"] + box["height"] <= picture["y"], (part, box, picture)
+    page.close()
+
+
+def test_scratch_wiki_shelf_lists_opens_switches_versions_and_shows_archived(browser):
+    hostile = '<img src=x onerror="window.__wikiXss=1">'
+    nested = "emergence-case-studies/draft-a"
+    page, _ = _open(
+        browser, 1440, 1000,
+        wiki={"ok": True, "wiki_dir_present": True, "folders": ["emergence-case-studies"], "pages": [
+            {"slug": nested, "folder": "emergence-case-studies", "title": "[Draft A]", "version": 2,
+             "updated_at": "2026-12-27T02:00:00Z", "archived": False, "stale": False, "opens": 3},
+            {"slug": "draft-b", "folder": "", "title": hostile, "version": 1, "updated_at": "2026-12-27T01:00:00Z",
+             "archived": False, "stale": False, "opens": 1},
+            {"slug": "draft-old", "folder": "", "title": "[Archived Note]", "version": 1, "updated_at": "2026-11-01T00:00:00Z",
+             "archived": True, "stale": False, "opens": 0},
+        ]},
+        **{
+            f"wiki/{nested}": {
+                "ok": True, "slug": nested, "folder": "emergence-case-studies", "title": "[Draft A]", "version": 2,
+                "updated_at": "2026-12-27T02:00:00Z", "archived": False, "stale": False, "opens": 3,
+                "body": "[Draft A v2 body]", "links": ["missing-slug"], "missing": ["missing-slug"],
+                "versions": [
+                    {"version": 1, "written_at": "2026-12-26T02:00:00Z", "bytes": 32},
+                    {"version": 2, "written_at": "2026-12-27T02:00:00Z", "bytes": 48},
+                ],
+            },
+            f"wiki/{nested}/versions/1": {
+                "ok": True, "slug": nested, "folder": "emergence-case-studies", "title": "[Draft A v1]", "version": 1,
+                "updated_at": "2026-12-26T02:00:00Z", "body": "[Draft A v1 older body]",
+                "links": [], "missing": [],
+            },
+            "wiki/draft-b": {
+                "ok": True, "slug": "draft-b", "folder": "", "title": hostile, "version": 1,
+                "updated_at": "2026-12-27T01:00:00Z", "archived": False, "stale": False, "opens": 1,
+                "body": "Body with " + hostile, "links": [nested], "missing": [],
+                "versions": [{"version": 1, "written_at": "2026-12-27T01:00:00Z", "bytes": 40}],
+            },
+            "wiki/draft-old": {
+                "ok": True, "slug": "draft-old", "folder": "", "title": "[Archived Note]", "version": 1,
+                "updated_at": "2026-11-01T00:00:00Z", "archived": True, "stale": False, "opens": 0,
+                "body": "[Archived body text]", "links": [], "missing": [],
+                "versions": [{"version": 1, "written_at": "2026-11-01T00:00:00Z", "bytes": 35}],
+            },
+        },
+    )
+    page.click('[data-hub-tile="wiki"]')
+    page.wait_for_selector(f'#wikiDetail [data-wiki-body="{nested}"]')
+    assert page.locator("#wikiStatus").inner_text() == "2 scratch pages (1 archived)."
+    assert page.locator('#wikiList [data-wiki-folder="emergence-case-studies"]').count() == 1
+    assert page.locator('#wikiList [data-wiki-slug]').count() == 2
+    assert page.locator('#wikiList [data-wiki-slug="draft-old"]').count() == 0
+    assert "[Draft A v2 body]" in page.locator("#wikiDetail").inner_text()
+    assert "emergence-case-studies/" in page.locator("#wikiDetail").inner_text()
+    assert "Missing links: missing-slug" in page.locator("#wikiDetail").inner_text()
+
+    # Switch to v1 of nested page and confirm v1 body + cleared missing links, then back to v2.
+    page.click('#wikiDetail [data-wiki-version="1"]')
+    page.wait_for_function("() => document.getElementById('wikiDetail').innerText.includes('[Draft A v1 older body]')")
+    assert "Missing links: missing-slug" not in page.locator("#wikiDetail").inner_text()
+    page.click('#wikiDetail [data-wiki-version="2"]')
+    page.wait_for_function("() => document.getElementById('wikiDetail').innerText.includes('[Draft A v2 body]')")
+
+    # Open the second page in the list and verify hostile HTML stays literal text.
+    page.click('#wikiList [data-wiki-slug="draft-b"]')
+    page.wait_for_selector('#wikiDetail [data-wiki-body="draft-b"]')
+    assert hostile in page.locator("#wikiDetail").inner_text()
+    assert page.locator("#wikiCard img").count() == 0
+    assert page.evaluate("() => Boolean(window.__wikiXss)") is False
+
+    # Show archived pages and open the archived entry.
+    page.click("#wikiShowArchived")
+    page.wait_for_selector('#wikiList [data-wiki-slug="draft-old"]')
+    page.click('#wikiList [data-wiki-slug="draft-old"]')
+    page.wait_for_selector('#wikiDetail [data-wiki-body="draft-old"]')
+    assert "[Archived body text]" in page.locator("#wikiDetail").inner_text()
     page.close()

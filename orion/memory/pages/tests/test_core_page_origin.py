@@ -274,7 +274,7 @@ def _split_rows(**newest):
 
 def test_the_standing_answer_says_when_i_looked_again_and_kept_it():
     """Issue #5595: an unchanged sitting stamps reaffirmed_at in place, and the page never saw it."""
-    assert "reaffirmed_at" in SELF_DEFINITION_SQL and "greatest(created_at, reaffirmed_at)" in NEWEST_SOURCE_SQL
+    assert "reaffirmed_at" in SELF_DEFINITION_SQL and "greatest(created_at, reaffirmed_at, withdrawn_at)" in NEWEST_SOURCE_SQL
     by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows(reaffirmed_at=_t(12, 9)))}
     assert by_ref["now-2"].label.endswith(
         "(my answer today; I was asked again and kept this answer, last on 2026-12-09 UTC, 2026-12-08 in Denver)")
@@ -286,6 +286,12 @@ def test_the_standing_answer_says_when_i_looked_again_and_kept_it():
     assert sum("my answer today" in s.label for s in by_ref.values()) == 1
     prompt = FOLD_SPEC.prompt(list(by_ref.values()), None)
     assert "last on 2026-12-09" in prompt and "is not a change" in prompt
+
+
+def test_an_answer_i_took_back_is_named_as_taken_back_and_the_one_before_it_stands():
+    by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows(withdrawn_at=_t(12, 9)))}
+    assert by_ref["now-2"].label.endswith("(I took this back on 2026-12-09 UTC, 2026-12-08 in Denver; it is not my answer)")
+    assert "my answer today" in by_ref["now-1"].label and "since replaced" not in by_ref["now-1"].label
 
 
 def test_the_record_line_shows_every_day_the_check_accepts():

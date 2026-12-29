@@ -96,6 +96,8 @@ CONCERN_OUTCOME_FADED_PREFIX = "faded:"
 UNDECIDED_END = "with no decision"
 UNDECIDED_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + UNDECIDED_END
 # Orion did decide in that time, and what they chose was refused.
+# On the note of a thought whose investigation or review was sent, and no answer said that it started (orion/orion_day/whole_self.py reads it).
+UNCONFIRMED = ", no answer that it started,"
 COULD_NOT_END = "and what I chose for it was refused"
 COULD_NOT_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + COULD_NOT_END
 CONCERN_OUTCOME_PREFIXES: tuple[str, ...] = (
@@ -230,6 +232,7 @@ WHO_WORDS: dict[str, str] = {
     "letter": "day letter",
     "intention": "carry turn for something I took on",
     "play": "game sitting",
+    "pursuit": "turn of something I pursue",
 }
 
 # A promise concern's ``text`` opens with this, then the turn's ``WHO_WORDS`` and " (" (``fold_turn_signals``).
@@ -397,16 +400,46 @@ class NeedFiredV1(BaseModel):
 
 
 class PrimeNeedsStateV1(BaseModel):
-    """Guards 1, 4 and 5, persisted inside ``PrimeStateV1.needs``."""
+    """Guards 1, 4, 5 and 6, persisted inside ``PrimeStateV1.needs``."""
 
     model_config = ConfigDict(extra="forbid")
 
     damp: dict[str, NeedDampV1] = Field(default_factory=dict)  # damp key (need name, or horizon:event:<family>) -> last halving
     fired: dict[str, NeedFiredV1] = Field(default_factory=dict)  # need key -> when it last woke Prime
     thoughts_at: list[AwareDatetime] = Field(default_factory=list)  # thought starts in the budget window
+    # Guard 6 (ORION_NEED_REACH_ENABLED). Never in the saved state: other services read that (Hub, orion-durable-runs, orion-prediction) and refuse a key they do not
+    # know, most of them without a sound. orion-mind saves both under NEED_REACH_KEY (``PrimeNeedReachV1``), which nothing else reads.
+    reached: dict[str, AwareDatetime] = Field(default_factory=dict, exclude=True)  # need key -> when this rise of it had its thought; and its offer's key
+    # The offer a silence of Juniper's brought (its event_ref) -> when a message to her went from it. None: no message yet.
+    silence_offers: dict[str, Optional[AwareDatetime]] = Field(default_factory=dict, exclude=True)
 
     def is_empty(self) -> bool:
+        """Of what is saved with the state."""
         return not (self.damp or self.fired or self.thoughts_at)
+
+
+NEED_REACH_KEY = "orion:prime:need_reach"
+
+
+class PrimeNeedReachV1(BaseModel):
+    """Guard 6's memory as orion-mind saves it, beside the state (services/orion-mind/app/prime_loop.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["prime.need_reach.v1"] = "prime.need_reach.v1"
+    reached: dict[str, AwareDatetime] = Field(default_factory=dict)
+    silence_offers: dict[str, Optional[AwareDatetime]] = Field(default_factory=dict)
+
+    @classmethod
+    def of(cls, state: "PrimeStateV1") -> "PrimeNeedReachV1":
+        return cls(reached=state.needs.reached, silence_offers=state.needs.silence_offers)
+
+    def into(self, state: "PrimeStateV1") -> "PrimeStateV1":
+        """``state`` with this memory too. What the state already holds stays, and a message that went is never forgotten."""
+        n = state.needs
+        said = {ref: n.silence_offers.get(ref) or at for ref, at in self.silence_offers.items()}
+        return state.model_copy(update={"needs": n.model_copy(update={
+            "reached": {**self.reached, **n.reached}, "silence_offers": {**said, **{r: at for r, at in n.silence_offers.items() if r not in said}}})})
 
 
 class PrimeStateV1(BaseModel):
@@ -688,6 +721,8 @@ __all__ = [
     "NO_MODEL_FREE_TRIES",
     "NeedDampV1",
     "NeedFiredV1",
+    "NEED_REACH_KEY",
+    "PrimeNeedReachV1",
     "PrimeNeedsStateV1",
     "TryKind",
     "classify_try",

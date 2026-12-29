@@ -205,3 +205,6 @@ orion/person_model/evals/*.local.jsonl
 
 # Graphiti trial: real names for the scorer stay local (privacy gate)
 services/orion-graphiti-adapter/scripts/*.local.json
+
+# CI checks out the emulator core here (.github/workflows/retro-preflight.yml).
+/.retro-core-source/

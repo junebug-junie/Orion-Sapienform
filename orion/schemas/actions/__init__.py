@@ -1,4 +1,4 @@
-from .daily import DailyPulseV1, DailyMetacogV1
+from .daily import DailyPulseV1
 from .mesh_ops import (
     DiskHealthDeviceV1,
     DiskHealthSnapshotV1,
@@ -14,7 +14,6 @@ from .mesh_ops import (
 
 __all__ = [
     "DailyPulseV1",
-    "DailyMetacogV1",
     "MeshNodeStatusV1",
     "MeshStatusSnapshotV1",
     "DiskHealthDeviceV1",

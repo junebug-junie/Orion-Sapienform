@@ -64,6 +64,13 @@ families:
       Orion turning the watch on a person's game off, quiet or on from inside a turn (`dig watch`, orion/dig/watch.py,
       game company patch 2, 2026-11-18). A choice made inside a turn that already won its slot, like orion.look: never
       bids. The act row (verb regulate, Orion's own words as the note) is the record; Hub's Retro gateway reads it.
+  orion.memory_hold:
+    tier: 0
+    priority: perception
+    note: >-
+      Orion keeping a memory from fading, or letting it go, from inside a turn (`dig hold` / `dig letgo`), or saying a mark on one is false
+      (`dig unmark`, orion/dig/holding.py,
+      living memory build 1, 2026-12-25). A choice made inside a turn that already won its slot, like orion.look: never bids.
   orion.look_check:
     tier: 0
     priority: perception
@@ -146,6 +153,16 @@ families:
     priority: background
     deferrable_window_s: 3600
     lanes: [fast, agent, agent-gpu2]
+    placement: one_of
+    weighted: false
+  memory.use_reading:
+    # 2026-12-25, living memory build 1 (docs/superpowers/specs/2026-12-24-living-memory-design.md): one short model call per
+    # finished chat reply, at most 60 a day, never while a turn runs. A measurement: it opens no act and bids nothing, so it
+    # has no history and stays out of the weights, like durable.understanding.
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
+    lanes: [agent]
     placement: one_of
     weighted: false
   self_regulate.shed:
@@ -246,6 +263,16 @@ families:
     placement: one_of
 
   # --- Tier 2: discretionary, the open market. ---
+  durable.pursuit:
+    # 2026-12-26, pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): the next turn of something Orion took up on
+    # purpose (pursuit.turn durable run, run act make:durable.pursuit, services/orion-durable-runs/app/run_acts.py). TIER 2 BY THE
+    # SPEC (question 2, its own recommendation; Juniper said build 2026-12-26): it never pushes out a promise. Its bids BIND (app/run_bids.py): a
+    # held turn waits. After 6 h it asks the pool anyway, and after 24 h with no seat the pursuit is starved. No receptors.
+    tier: 2
+    priority: background
+    deferrable_window_s: 21600
+    lanes: [agent, agent-gpu2, agent-deep]
+    placement: one_of
   durable.letter_chore:
     # 2026-12-23, daily-letter fix (docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md): the
     # carry run of a fix Prime picked from a written daily letter (intention.carry with brief.source letter_chore, run
@@ -332,6 +359,12 @@ families:
     priority: background
     deferrable_window_s: 21600
     lanes: [agent, agent-gpu2]
+    placement: one_of
+  durable.wonder:
+    tier: 2
+    priority: background
+    deferrable_window_s: 21600
+    lanes: [agent]
     placement: one_of
   durable.self_inquiry:
     tier: 2
@@ -527,13 +560,6 @@ families:
   # `physiology:` block (orion/cognition/verbs/*.yaml, Patch C2), so a cortex-orch dispatch bid
   # no longer comes back `unknown_family`. Tier/lanes/window are copied from the verbs, not
   # re-decided here; the window is the smallest any member verb declares. ---
-  actions.daily_metacog:
-    tier: 1
-    priority: system
-    deferrable_window_s: 21600
-    # verbs: daily_metacog_v1
-    lanes: [fast]
-    placement: one_of
   actions.daily_pulse:
     tier: 1
     priority: system
@@ -624,12 +650,45 @@ families:
     lanes: [fast]
     placement: one_of
     hunger_from: want_opened
+  explore.investigation:
+    # One call of an investigation, or of a replicant's review, that Prime asked for (issue #5159, step 7b;
+    # services/orion-durable-runs/app/commission_calls.py). Off by default. TIER 2 IS THE SPEC'S PROPOSAL: a new family's tier is
+    # Juniper's call. Its bids BIND: only funded runs the call, any other answer makes the run wait and bid again. It closes no act of
+    # its own (Prime's act that asked for it closes with its answer), so hunger counts from the want's own open: the end of the last one
+    # that gave an answer. 21600 s: 4 a day.
+    # verbs: investigate_thread, review_finding
+    tier: 2
+    priority: background
+    deferrable_window_s: 21600
+    lanes: [fast, agent, agent-gpu2]
+    placement: one_of
+    hunger_from: want_opened
   attention.win:
     # What just won Orion's attention, offered to Prime (attention winner design 2026-12-15, patch 3;
     # services/orion-durable-runs/app/attention_win_offers.py). The want holds no slot; Prime's thought pays for itself.
     tier: 2
     priority: background
     deferrable_window_s: 7200
+    lanes: []
+    weighted: false
+    event_rank: salience
+  want.touched:
+    # A want Orion holds, offered to Prime because something new touched it or its plan came due (design 2026-12-24-life-of-a-want;
+    # services/orion-durable-runs/app/want_life.py). The want holds no slot; Prime's thought pays for itself. At most one per want in 24 h.
+    # salience: it is one fixed number for this family, so a rank among its own past offers would always read 0.
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
+    lanes: []
+    weighted: false
+    event_rank: salience
+  need.open:
+    # A need of Orion's that rose while no want they hold is named for it, offered to Prime (design 2026-12-25-need-reaches-want;
+    # orion/wants/needs.py; the same loop as want.touched, services/orion-durable-runs/app/want_life.py). A need that brings a want is a
+    # want.touched offer. No slot; Prime's thought pays for itself. At most one a week for each need. Off until ORION_NEED_REACH_ENABLED.
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
     lanes: []
     weighted: false
     event_rank: salience

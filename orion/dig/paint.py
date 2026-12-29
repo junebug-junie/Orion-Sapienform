@@ -1,12 +1,15 @@
 """`paint`: queue a picture from this turn, or copy the newest one into the dig home.
 
 The dig does not call diffusion. Hub queues the run and later sends the picture
-in chat and by email. `paint last` only reads.
+in chat and by email. `paint last` only reads. An ask costs a GPU run and two
+messages, so an argument list that reads as a command flag is answered with the
+usage line instead of queued.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -18,11 +21,18 @@ from orion.dig.body_move import hub_url
 from orion.dig.look import turn_id
 from orion.schemas.dream_carry import clip_image_prompt
 
+#: This file is the only client of the ask. Hub's `accept_paint` queues any prompt that is not empty, so a new
+#: client must refuse stray options itself, or the check has to move to Hub.
 ASK_PATH = "/api/paint"
 LAST_PATH = "/api/paint/last"
 FILE_PATH = "/api/paint/file"
 HTTP_TIMEOUT_SEC = 20.0
 DENVER = ZoneInfo("America/Denver")
+#: The two forms this command takes. Printed when the args are a request for help, or a stray flag.
+USAGE = ('usage: python -P -m orion.dig paint "<words of the picture>"   or   paint last\n'
+         "Quote the whole picture as one argument. Options such as --dig go before `paint`.")
+#: One option on its own: `--name`, `--name=value`, or `-x`. An argument with a space in it is words.
+_OPTION_RE = re.compile(r"--[A-Za-z][\w-]*(=\S*)?|-[A-Za-z]")
 
 Post = Callable[[str, dict, float], Any]
 Get = Callable[[str, float], Any]
@@ -53,6 +63,19 @@ def _get(url: str, timeout: float) -> Any:
 
 def _not_queued(reason: str) -> str:
     return f"not queued: {reason}"
+
+
+def _stray_flag(args: list[str]) -> str:
+    """The first argument that is an option by itself (`--help`, `-h`, `--dig=x`), wherever it stands.
+
+    Live 2026-12-24: `paint --help` asked for a picture prompted `--help`, and it went out in chat
+    and by email. Every argument is checked because an option typed after the words lands in the
+    prompt too: `paint "a cat" --dig 2026-12-25` arrives as `a cat`, `--dig`, `2026-12-25`
+    (`argparse.REMAINDER`). `-5`, `-`, `--`, `---`, `-ish` and `-élan` are words, not options.
+    A sentence quoted as one argument is never refused, whatever it starts with. That is the way to
+    paint such words; `--` is not, because the dig's parser drops a leading one.
+    """
+    return next((word for word in args if _OPTION_RE.fullmatch(word)), "")
 
 
 def render_ask(body: dict[str, Any]) -> str:
@@ -141,6 +164,14 @@ def cmd_paint(
     getter = get or _get
     if args == ["last"]:
         return _last(base, getter, home or Path(env.get("ORION_DIG_HOME") or "/mnt/orion-fcc"))
+    flag = _stray_flag(args)
+    if flag:
+        return "\n".join([
+            _not_queued(f"{flag} reads as a command flag, not the words of a picture"),
+            USAGE,
+        ])
+    if args[:1] == ["help"]:
+        return USAGE
     tid = turn_id(env)
     if not tid:
         return _not_queued("this only works inside a turn")

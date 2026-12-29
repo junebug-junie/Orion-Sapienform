@@ -187,6 +187,10 @@ def guard_local_optimizations():
 # without this the header stops here and llm-gateway's per-call token ledger (llm_call_usage)
 # records every harness call with correlation_id NULL -- live 2026-10-29: 17 of 17 rows.
 CORRELATION_HEADER = "X-Orion-Correlation-Id"
+# FCC rebuilds the upstream request, so the caller's X-Orion-Caller would stop here.
+# Stamp the stable name `fcc` on every gateway hop (issue #4260).
+CALLER_HEADER = "X-Orion-Caller"
+CALLER_NAME = "fcc"
 _CORRELATION_MAX = 128  # llm-gateway clips to the GPU pool lease's turn_correlation_id limit
 _correlation = contextvars.ContextVar("orion_correlation_id", default=None)
 
@@ -218,6 +222,7 @@ def forward_correlation_header():
 
     def with_correlation(self):
         headers = dict(original(self))
+        headers[CALLER_HEADER] = CALLER_NAME
         corr = _correlation.get()
         if corr:
             headers[CORRELATION_HEADER] = corr

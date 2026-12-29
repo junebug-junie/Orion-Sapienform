@@ -126,7 +126,7 @@ class SelfPanelView:
 # than the one Orion is actually using in chat -- review finding, 2026-09-09.
 _HISTORY_SQL = (
     "SELECT version, created_at, content, evidence_refs, produced_by "
-    "FROM self_concept_history WHERE concept_id = $1 "
+    "FROM self_concept_history WHERE concept_id = $1 AND withdrawn_at IS NULL "
     "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT $2"
 )
 _LIVED_ANSWERS_SQL = (

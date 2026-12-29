@@ -95,6 +95,9 @@ class StepPickV1(_Row):
     reason: Optional[str] = Field(default=None, max_length=300)
     served_by: Optional[str] = None
     overridden: Optional[str] = Field(default=None, max_length=300)     # why the look did not do what the model answered
+    # With EXPLORER_WORDS_ENABLED: each ref of the question (the start too) that had no words -> why, never any text. A tied option in
+    # neither list had words, and came after the first PICK_OPTIONS_MAX.
+    withheld: dict[str, str] = Field(default_factory=dict)
 
 
 class ExplorationStepV1(_Row):

@@ -51,6 +51,12 @@ test('isLive uses the server clock and treats a never-seen service as dead', () 
   assert.equal(core.isLive({ last: null }, 1000, 3600), false);
 });
 
+test('graphStaleSince: one fresh service means the recorder works; none means it stopped', () => {
+  assert.equal(core.graphStaleSince([{ last: 100 }, { last: 990 }], 1000, 300), null);
+  assert.equal(core.graphStaleSince([{ last: 100 }, { last: 600 }, { last: null }], 1000, 300), 600);
+  assert.equal(core.graphStaleSince([], 1000, 300), null);
+});
+
 // ---------------------------------------------------------------- pocket
 const item = (n, extra) => ({ ref: 'experience:k:' + n, title: 'thing ' + n, at: 100 + n, severity: 'normal', ...extra });
 
@@ -176,4 +182,57 @@ test('citeText: a code-written arc cite is never shown as the organ\'s own use (
   const arc = { ...model, via: 'arc', by: 'chat' };
   assert.equal(core.citeText(arc), "code linked a memory experience to chat's work (via arc): kept a memory");
   assert.ok(!core.citeText(arc).startsWith('chat used'));
+});
+
+test('drawnWhy: a slow link that recovered before the click still says why it was amber', () => {
+  const drawn = { kind: 'link', sev: 'amber', z: 161.23, last: 5 };
+  assert.match(core.drawnWhy(drawn, 'normal', () => '5:26'), /hop at 5:26 was slow for this link: 161\.2 times its normal spread above its average\. .* no longer slow/);
+  assert.equal(core.drawnWhy(drawn, 'amber', () => 't'), null); // the card explains it itself
+  assert.equal(core.drawnWhy(null, 'normal', () => 't'), null);
+  assert.match(core.drawnWhy({ kind: 'organ', sev: 'amber', last: 5, label: 'timed out' }, 'normal', () => '5:26'), /last problem on the page was at 5:26: timed out/);
+  assert.match(core.drawnWhy({ kind: 'service', sev: 'red' }, 'normal', () => 't'), /an hour without a message/);
+});
+
+test('a pursuit has a colour of its own, clearly apart from every other organ', () => {
+  const lab = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c > 0.04045 ? ((c + 0.055) / 1.055) ** 2.4 : c / 12.92));
+    const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+    const [x, y, z] = [(0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505, 0.2126 * r + 0.7152 * g + 0.0722 * b, (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089].map(f);
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+  };
+  const { pursuit, ...others } = core.ORGAN_COLORS;
+  for (const [organ, colour] of Object.entries(others)) {
+    const a = lab(pursuit), b = lab(colour);
+    assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 40, organ);
+  }
+});
+
+test('every ORGAN_COLORS entry is a distinct #rrggbb hex colour, non-grey, and perceptually separated (all-pairs ΔE >= 16)', () => {
+  const lab = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c > 0.04045 ? ((c + 0.055) / 1.055) ** 2.4 : c / 12.92));
+    const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+    const [x, y, z] = [(0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505, 0.2126 * r + 0.7152 * g + 0.0722 * b, (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089].map(f);
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+  };
+  const seen = new Set();
+  const registered = [];
+  for (const [organ, colour] of Object.entries(core.ORGAN_COLORS)) {
+    assert.match(colour, /^#[0-9a-f]{6}$/i, organ);
+    const key = colour.toLowerCase();
+    assert.equal(seen.has(key), false, 'duplicate colour ' + colour + ' on ' + organ);
+    seen.add(key);
+    if (organ !== 'unregistered') {
+      assert.notEqual(key, '#888888', organ);
+      assert.notEqual(key, '#9aa3c7', organ);
+      registered.push([organ, colour, lab(colour)]);
+    }
+  }
+  for (let i = 0; i < registered.length; i += 1) {
+    for (let j = i + 1; j < registered.length; j += 1) {
+      const [o1, c1, a] = registered[i];
+      const [o2, c2, b] = registered[j];
+      const dE = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      assert.ok(dE >= 16.0, `${o1} (${c1}) and ${o2} (${c2}) are too close: ΔE=${dE.toFixed(1)} < 16.0`);
+    }
+  }
 });

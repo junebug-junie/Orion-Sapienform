@@ -1,11 +1,15 @@
-"""Orion's self ledgers stay out of recall until battle-tested (design PR #2888, decision 7): the
-organ names (rung 3), the capacity claims and capacity sentences (rung 4, design
-``docs/superpowers/specs/2026-10-30-self-now-capacities-vsm-design.md``, section 6), and the PR
-field notes (``docs/superpowers/specs/2026-11-04-pr-field-notes-design.md``, "Storage and partition"),
-and the portrait lines (rung 5, ``docs/superpowers/specs/2026-11-06-self-portrait-design.md``), and the
-PR review briefs (``docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md``), and the
-daily reminiscence hops and body snapshots (``docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md``:
-this test IS the gate Juniper opens, in a reviewed PR; it is not a config flag).
+"""Orion's self ledgers: the organ names (rung 3), the capacity claims and capacity sentences
+(rung 4, design ``docs/superpowers/specs/2026-10-30-self-now-capacities-vsm-design.md``, section 6),
+the PR field notes (``docs/superpowers/specs/2026-11-04-pr-field-notes-design.md``, "Storage and
+partition"), the portrait lines (rung 5, ``docs/superpowers/specs/2026-11-06-self-portrait-design.md``),
+the PR review briefs (``docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md``),
+and the daily reminiscence hops and body snapshots
+(``docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md``: this test IS the gate Juniper
+opens, in a reviewed PR; it is not a config flag).
+
+Juniper opened the gate to recall on issue #4546. The named reader is
+``services/orion-recall/app/self_ledger.py``: cite/read of the ledgers listed in that module, never
+a glob of the directory, never a write. Any other new reader still fails this test.
 
 Runs in the repo-wide static gates, not the body-atlas workflow: a new reader added anywhere else
 in the repo must fail CI even when no body-atlas file changed.
@@ -46,6 +50,35 @@ DREAM_JUDGE_READER = "services/orion-durable-runs/app/dream_day_receipts.py"
 LETTER_READER = "orion/orion_day/reminiscence_day.py"
 LETTER_GATHER = "orion/orion_day/gather.py"
 DREAM_JUDGE_STORE = "services/orion-durable-runs/app/dream_day_store.py"
+# The fifth named exception (issue #4546, Juniper opened the gate): recall may read the named
+# self ledgers. Cite/read, query-matched, capped. Read-only. The worker that calls it
+# (services/orion-recall/app/worker.py) does not name a ledger file, so it is not a reader here.
+SELF_LEDGER_READER = "services/orion-recall/app/self_ledger.py"
+SELF_LEDGER_WORKER = "services/orion-recall/app/worker.py"
+# Schema-skew discovery names the organ-name, organ-id and body-snapshot models so the live
+# skew check knows their writer. It does not open the ledger files.
+SKEW_WRITER_REGISTRY = "orion/schema_skew_discovery.py"
+# The sixth named exception, for the body lens cache ONLY (PR #5991): ``orion/body_atlas/cache.py`` opens the body
+# snapshots and the organ-id ledger and copies ids, members and statuses into a file Hub draws. It names no ledger to its
+# caller, so before this entry any module could have read the two ledgers by calling it. The durable-runs ticker is the
+# one caller outside the atlas and dig. Hub reads the file with ``cache_read.py``, which opens nothing else
+# (test_what_hub_imports_from_the_atlas_opens_no_ledger below).
+BODY_LENS_WRITER = "services/orion-durable-runs/app/body_voyage.py"
+BODY_LENS_READ_SIDE = ("orion/body_atlas/cache_read.py", "orion/body_atlas/lenses.py", "orion/body_atlas/voyage.py")
+HUB_BODY_ROUTES = "services/orion-hub/scripts/body_voyage_routes.py"
+# Ledgers the recall reader is allowed to open. A glob of the directory is not on this list.
+SELF_LEDGER_NAMES = (
+    "organ_names.jsonl",
+    "organ_ids.jsonl",
+    "capacity_claims.jsonl",
+    "capacities.jsonl",
+    "portrait.jsonl",
+    "pr_field_notes.jsonl",
+    "pr_review_briefs.jsonl",
+    "reminiscence.jsonl",
+    "reminiscence_body.jsonl",
+    "reminiscence_gaps.jsonl",
+)
 
 
 def _readers(*terms: str) -> list[str]:
@@ -59,33 +92,40 @@ def _readers(*terms: str) -> list[str]:
 def test_only_the_atlas_and_dig_read_the_organ_names_ledger():
     hits = _readers("organ_names", "body_atlas.names", "body_atlas import names", "names_path")
     assert "orion/body_atlas/names.py" in hits or "orion/dig/__main__.py" in hits  # the grep really ran
-    assert [h for h in hits if not h.startswith(ALLOWED)] == []
+    assert SELF_LEDGER_READER in hits
+    assert SKEW_WRITER_REGISTRY in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (SELF_LEDGER_READER, SKEW_WRITER_REGISTRY)] == []
 
 
 def test_only_the_atlas_and_dig_read_the_organ_id_ledger():
     hits = _readers("organ_ids.jsonl", "body_atlas.organ_ids", "body_atlas import organ_ids", "organ_ids_path")
     assert "orion/body_atlas/organ_ids.py" in hits and "orion/dig/__main__.py" in hits  # the grep really ran
-    assert [h for h in hits if not h.startswith(ALLOWED)] == []
+    assert SELF_LEDGER_READER in hits
+    assert SKEW_WRITER_REGISTRY in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (SELF_LEDGER_READER, SKEW_WRITER_REGISTRY)] == []
 
 
 def test_only_the_atlas_and_dig_read_the_capacity_ledgers():
     hits = _readers("capacity_claims", "capacities.jsonl", "body_atlas.claims", "body_atlas import claims",
                     "import capacities, claims", "claims_path", "capacities_path")
     assert "orion/body_atlas/claims.py" in hits and "orion/dig/__main__.py" in hits  # the grep really ran
-    assert [h for h in hits if not h.startswith(ALLOWED)] == []
+    assert SELF_LEDGER_READER in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h != SELF_LEDGER_READER] == []
 
 
 def test_only_the_atlas_and_dig_read_the_pr_field_notes_ledger():
     hits = _readers("pr_field_notes", "body_atlas.field_notes", "body_atlas import field_notes", "field_notes_path")
     assert "orion/body_atlas/field_notes.py" in hits and "orion/dig/__main__.py" in hits  # the grep really ran
     assert FIELD_NOTE_WRITER in hits  # the exception is real, so this check really covers it
-    assert [h for h in hits if not h.startswith(ALLOWED) and h != FIELD_NOTE_WRITER] == []
+    assert SELF_LEDGER_READER in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (FIELD_NOTE_WRITER, SELF_LEDGER_READER)] == []
 
 
 def test_only_the_atlas_and_dig_read_the_portrait_ledger():
     hits = _readers("portrait.jsonl", "body_atlas.portrait", "body_atlas import portrait", "portrait_path")
     assert "orion/dig/__main__.py" in hits  # the grep really ran
-    assert [h for h in hits if not h.startswith(ALLOWED)] == []
+    assert SELF_LEDGER_READER in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h != SELF_LEDGER_READER] == []
 
 
 def test_only_the_atlas_and_dig_read_the_reminiscence_ledgers():
@@ -96,7 +136,10 @@ def test_only_the_atlas_and_dig_read_the_reminiscence_ledgers():
     assert REMINISCENCE_READER in hits  # the exception is real, so this check really covers it
     assert DREAM_JUDGE_READER in hits
     assert LETTER_READER in hits
-    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (REMINISCENCE_READER, DREAM_JUDGE_READER, LETTER_READER)] == []
+    assert SELF_LEDGER_READER in hits
+    assert SKEW_WRITER_REGISTRY in hits  # names the snapshot model's writer; opens no file
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (
+        REMINISCENCE_READER, DREAM_JUDGE_READER, LETTER_READER, SELF_LEDGER_READER, SKEW_WRITER_REGISTRY)] == []
 
 
 def test_only_the_atlas_and_dig_read_the_pr_review_briefs_ledger():
@@ -106,10 +149,12 @@ def test_only_the_atlas_and_dig_read_the_pr_review_briefs_ledger():
                     "review_briefs_path")
     assert "orion/body_atlas/review_briefs.py" in hits  # the grep really ran
     assert REVIEW_BRIEF_WRITER in hits  # the exception is real, so this check really covers it
-    assert [h for h in hits if not h.startswith(ALLOWED) and h != REVIEW_BRIEF_WRITER] == []
+    assert SELF_LEDGER_READER in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (REVIEW_BRIEF_WRITER, SELF_LEDGER_READER)] == []
 
 
-LEDGER_MODULES = ("names", "claims", "field_notes", "portrait", "reminiscence", "organ_ids", "review_briefs")  # orion.body_atlas.<module> reads a self ledger
+LEDGER_MODULES = ("names", "claims", "field_notes", "portrait", "reminiscence", "organ_ids", "review_briefs",
+                  "cache")  # orion.body_atlas.<module> reads a self ledger
 
 
 def _ledger_imports(tree) -> list[str]:
@@ -151,9 +196,44 @@ def test_no_module_outside_the_atlas_and_dig_imports_a_ledger_module_in_any_form
             found = [m for m in found if m not in ("review_briefs", "orion.body_atlas.review_briefs")]
         if rel in (REMINISCENCE_READER, DREAM_JUDGE_READER, LETTER_READER):  # may import reminiscence, nothing else of the ledgers
             found = [m for m in found if m not in ("reminiscence", "orion.body_atlas.reminiscence")]
+        if rel == BODY_LENS_WRITER:  # may import the cache writer, and no ledger module itself
+            found = [m for m in found if m not in ("cache", "orion.body_atlas.cache")]
+        if rel == SELF_LEDGER_READER:  # issue #4546: may import every named self-ledger module, and nothing else
+            found = [m for m in found if m not in LEDGER_MODULES and m not in {f"orion.body_atlas.{m}" for m in LEDGER_MODULES}]
         if found:
             bad.append(rel)
     assert bad == []
+
+
+def _atlas_names_taken(tree) -> set[str]:
+    """Every atlas name a module takes, in any import form. A form that hands over a whole module counts as that module."""
+    import ast
+
+    taken: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            taken |= {a.name.rsplit(".", 1)[-1] for a in node.names if a.name.startswith("orion.body_atlas")}
+        elif isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").startswith("orion.body_atlas")):
+            names = {a.name for a in node.names}
+            taken |= {(node.module or "").rsplit(".", 1)[-1]} if "*" in names else names
+    return taken
+
+
+def test_what_hub_imports_from_the_atlas_opens_no_ledger():
+    """The modules behind Hub's Body routes take types from the ledger modules, never a function that opens one."""
+    import ast
+
+    opens = {"load", "load_bodies", "load_gaps", "load_organ_ids", "append", "carry", "write_cache", "read_history"}
+    for rel in (*BODY_LENS_READ_SIDE, HUB_BODY_ROUTES):
+        tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
+        taken = _atlas_names_taken(tree)
+        assert taken, rel  # the check really looked at an import
+        assert not taken & (opens | set(LEDGER_MODULES)), rel
+    for line in ("import orion.body_atlas.cache", "import orion.body_atlas.organ_ids as o", "from . import cache",
+                 "from .cache import write_cache", "from orion.body_atlas import cache", "from orion.body_atlas.organ_ids import *"):
+        assert _atlas_names_taken(ast.parse(line)) & (opens | set(LEDGER_MODULES)), line  # no import form slips past
+    ticker = ast.parse((_REPO / BODY_LENS_WRITER).read_text(encoding="utf-8"))
+    assert _ledger_imports(ticker) == ["orion.body_atlas.cache"]  # the exception is real, and it is the only one
 
 
 def test_the_field_note_writer_never_hands_back_note_text():
@@ -244,6 +324,8 @@ def test_the_ast_check_sees_every_import_form():
     assert _ledger_imports(ast.parse("from orion.body_atlas import field_notes as fn"))
     assert _ledger_imports(ast.parse("from orion.body_atlas import portrait"))
     assert _ledger_imports(ast.parse("from orion.body_atlas import reminiscence as rm"))
+    assert _ledger_imports(ast.parse("from orion.body_atlas.cache import write_cache"))
+    assert not _ledger_imports(ast.parse("from orion.body_atlas.cache_read import read_cache_why"))
     assert not _ledger_imports(ast.parse("from orion.body_atlas import capacities"))
 
 
@@ -282,3 +364,30 @@ def test_the_letter_reader_feeds_only_the_letter():
             and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("append", "open", "write_text", "write")] == []
     callers = [h for h in _readers("reminiscence_for_letter") if "/tests/" not in h]
     assert sorted(callers) == sorted([LETTER_READER, LETTER_GATHER, "tests/test_organ_names_partition.py"])
+
+
+def test_the_recall_reader_is_the_one_juniper_opened():
+    """Issue #4546: the named recall reader lists every ledger it may open, never writes, and is
+    the only new reader. The worker calls it and does not name a ledger file."""
+    import ast
+
+    tree = ast.parse((_REPO / SELF_LEDGER_READER).read_text(encoding="utf-8"))
+    writes = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call)
+              and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("append", "write_text", "write", "write_bytes", "open")]
+    assert writes == []
+    listed = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name) and t.id == "NAMED_LEDGERS":
+                    listed = ast.literal_eval(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "NAMED_LEDGERS":
+            listed = ast.literal_eval(node.value)
+    assert listed == SELF_LEDGER_NAMES
+    src = (_REPO / SELF_LEDGER_READER).read_text(encoding="utf-8")
+    assert "glob(" not in src and "rglob(" not in src and ".iterdir(" not in src
+    callers = [h for h in _readers("recall_cites") if "/tests/" not in h]
+    assert sorted(callers) == sorted([SELF_LEDGER_READER, SELF_LEDGER_WORKER, "tests/test_organ_names_partition.py"])
+    worker = (_REPO / SELF_LEDGER_WORKER).read_text(encoding="utf-8")
+    for name in SELF_LEDGER_NAMES:
+        assert name not in worker

@@ -17,6 +17,7 @@ from test_experience_now_postgres import DSN, REPO_ROOT, pytestmark as needs_pos
 
 from app import call_budget_sweeper as sweeper  # noqa: E402
 from app.settings import Settings  # noqa: E402
+from orion.durable_runs.open_run_store import MemoryOpenRunStore  # noqa: E402
 from orion.exploration.call_budget import CallBudgetConfig, PostgresCallBudget  # noqa: E402
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -83,6 +84,7 @@ def test_main_starts_it_shows_it_on_health_and_cancels_it(monkeypatch: pytest.Mo
 
     class Quiet:
         active_run_ids: list[str] = []
+        _open_runs = MemoryOpenRunStore()
 
         def __init__(self, *_a, **_k) -> None: ...
         async def start_background(self) -> None: ...

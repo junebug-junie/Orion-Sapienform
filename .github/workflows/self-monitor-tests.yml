@@ -67,6 +67,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   record:
     runs-on: ubuntu-latest
@@ -129,7 +135,7 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: services/orion-actions/requirements.txt
-      - run: pip install -r services/orion-actions/requirements.txt pytest pytest-asyncio sqlalchemy
+      - run: pip install -r services/orion-actions/requirements.txt pytest pytest-asyncio "sqlalchemy==2.0.*"
       - name: E1 journal gate (orion-actions lifespan, bus faked)
         working-directory: services/orion-actions
         run: python -m pytest -q -p no:cacheprovider tests/test_self_monitor_journal_gate.py tests/test_act_emit.py

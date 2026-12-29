@@ -566,13 +566,13 @@ class RuntimeActivity:
             "turn": self._turn_dict(turn, now) if turn is not None else None,
         }
 
-    def set_source_label(self, source: str, label: str) -> None:
-        """A readable name for a turn's source tag on the marquee (e.g. the PRs a session round-up reviews). Kept for
-        the newest 64 sources."""
+    def set_source_label(self, source: str, label: str, url: str | None = None) -> None:
+        """A readable name for a turn's source tag on the marquee (e.g. the PRs a session round-up reviews), and the Hub page
+        about it (``url``), when it has one. Kept for the newest 64 sources."""
         labels = self.__dict__.setdefault("_source_labels", {})
-        if labels.get(str(source)) == str(label):
+        if labels.get(str(source)) == (str(label), url):
             return
-        labels[str(source)] = str(label)
+        labels[str(source)] = (str(label), url)
         while len(labels) > 64:
             labels.pop(next(iter(labels)))
         self._bump()
@@ -589,7 +589,8 @@ class RuntimeActivity:
             "mode": t.mode,
             "model_label": t.model_label,
             "source": t.source,
-            "label": self.__dict__.get("_source_labels", {}).get(t.source),
+            "label": self.__dict__.get("_source_labels", {}).get(t.source, (None, None))[0],
+            "label_url": self.__dict__.get("_source_labels", {}).get(t.source, (None, None))[1],
             "phase": t.phase,
             "requested_at": _iso(t.requested_at),
             "first_step_at": _iso(t.first_step_at),

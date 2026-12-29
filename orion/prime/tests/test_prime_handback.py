@@ -344,6 +344,12 @@ def test_frame_without_handback_is_unchanged():
     assert "TURNS THAT HANDED BACK" not in frame
 
 
+def test_a_take_on_hands_back_what_it_found_and_not_how_its_reply_opened():
+    final = "Verified the promise turn first, then did the work. Here's the record.\n" + "detail " * 400 + "\nFOUND: The folder is scratch, so nothing was lost."
+    [sig] = _signals(_finalize("c9", final))
+    assert hb.turn_gist("intention", "", sig.final_excerpt) == "The folder is scratch, so nothing was lost."
+
+
 def test_gist_drops_markdown_bold_and_reads_json_replies():
     assert hb.turn_gist("curiosity", "", "**Answer recorded** for run 09b7") == "Answer recorded for run 09b7"
     assert hb.turn_gist("curiosity", "", '```json\n{"what_i_learned": "gaps are the gate"}\n```') == "gaps are the gate"
@@ -404,6 +410,18 @@ def test_a_carry_turn_settles_its_concern_but_its_own_promises_open_no_concern()
     assert turn.opened_concern_id is None and "loop guard" in turn.thread_refused
     assert [c.concern_id for c in state.concerns] == ["d8db9d7b1bba4cf7"] and state.concerns[0].graded == "settled"
     assert turns.turn_concerns_opened_at == [] and turns.no_bet_concern_ids == []
+
+
+def test_a_turn_of_a_pursuit_is_heard_and_its_promise_opens_no_concern_and_its_trail_settles_none():
+    """docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime: the work would go on outside the pursuit's own limits."""
+    held = "d8db9d7b1bba4cf7"
+    state, turns, [turn] = _fold(
+        PrimeStateV1(concerns=[_concern(held, event_ref="turn:a1")]), hb.PrimeTurnsStateV1(),
+        _ingress("s1", "orion_pursuit", f"This turn started by itself.\n> I said so in prime_concern:{held}"),
+        _finalize("s1", "I read the pond log. I'll look at the pump next.", promises=[{"offer": False, "quote": "I'll look at the pump next"}]))
+    assert turn.who == "pursuit" and turn.promise_refs and turn.opened_concern_id is None and "belongs to that pursuit" in turn.thread_refused
+    assert turn.settled_concern_ids == [] and [(c.concern_id, c.graded) for c in state.concerns] == [(held, None)] and not state.waiting
+    assert turns.turn_concerns_opened_at == []
 
 
 def test_a_carry_turn_settles_only_the_concern_its_prompt_starts_with():

@@ -8,6 +8,8 @@ on:
       - 'services/orion-sql-db/**'
       - 'orion/attention/**'
       - 'orion/substrate/attention/goal_context.py'
+      - 'services/orion-substrate-runtime/app/goal_context_listener.py'
+      - 'services/orion-substrate-runtime/tests/test_goal_context_listener.py'
       - 'orion/grammar/act_ledger.py'
       - 'config/goals/**'
       - 'orion/schemas/**'
@@ -24,6 +26,8 @@ on:
       - 'services/orion-sql-db/**'
       - 'orion/attention/**'
       - 'orion/substrate/attention/goal_context.py'
+      - 'services/orion-substrate-runtime/app/goal_context_listener.py'
+      - 'services/orion-substrate-runtime/tests/test_goal_context_listener.py'
       - 'orion/grammar/act_ledger.py'
       - 'config/goals/**'
       - 'orion/schemas/**'
@@ -32,6 +36,12 @@ on:
       - 'orion/autonomy/**'
       - 'config/autonomy/**'
       - '.github/workflows/orion-attention-runtime-tests.yml'
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   attention-focus-runs:
@@ -79,6 +89,8 @@ jobs:
           tests/test_attention_world_first_field_frame.py
           tests/test_attention_frame_rollup.py
           orion/attention/tests/test_goal_verdict.py
+      - name: Goal context listener logs the held priority
+        run: PYTHONPATH=.:services/orion-substrate-runtime python -m pytest -q services/orion-substrate-runtime/tests/test_goal_context_listener.py
       - name: Goal gate (world goals unlock readonly fetch/recall)
         run: >-
           python -m pytest -q orion/autonomy/tests/test_capability_policy.py

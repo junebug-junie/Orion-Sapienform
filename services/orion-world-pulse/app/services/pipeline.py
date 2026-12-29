@@ -554,6 +554,7 @@ def run_world_pulse(
         dry_run=dry,
         max_articles_per_section=settings.world_pulse_curiosity_max_articles_per_section,
         max_sections=settings.world_pulse_curiosity_max_sections,
+        warnings=run.warnings,
     )
     _finalize_digest_aggregates(
         digest=digest,

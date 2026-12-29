@@ -4,13 +4,16 @@
     python3 scripts/check_self_now_gate.py [--json]
 
 Counts sittings in ``self_now_sitting`` through scripts/orion_sql_read.py, so it sees what Orion sees.
-The clock starts at the first marked sitting. Passing takes 14 days and at least 7 whole answers, with both
-changed and unchanged ones among them. A whole answer is one where every source was read. Partly blind
+Only sittings of the new kind count: the ones told as a story (evolving self design, Rev 11). The count was
+restarted from zero with the first of them. The clock starts at that sitting. Passing takes 14 days and at least 7 whole
+answers, with both changed and unchanged ones among them. A whole answer is one where every source was read. Partly blind
 answers are listed by missing source and do not count (Juniper, 2026-12-22). Unmarked, unfinished and
-refused sittings do not count either. This says nothing about how good an answer is.
+refused sittings do not count either, nor does a draft Orion has not said yes to, nor an answer they took back. This says
+nothing about how good an answer is, so passing also needs Juniper and Orion to say the answers are Orion.
 
 PROBLEM lines say when the trial cannot move by itself: Hub may not write the table, the newest sitting left no
-row, or there has been no whole answer for 3 days (before the first sitting: since Hub could record one). Two more are
+row, there has been no whole answer for 3 days (before the first sitting: since one of the new kind was possible), or a
+draft has waited 3 days for Orion to read it again. Two more are
 about answers Hub stored as changed: the words are the same as the earlier version's, or the earlier version Hub
 recorded cannot be read any more. Such answers do not count. NOTE lines explain without calling for a fix.
 There is no FAILED: past day 14 the trial keeps running until its counts are met (Juniper, 2026-12-22).
@@ -45,6 +48,11 @@ NO_WHOLE_ANSWER = timedelta(days=3)
 ROW_FOLLOWS_ASK = timedelta(minutes=10)
 #: Hub's first start with the code that writes the table (PR #5695). An ask before it could leave no row.
 HUB_RECORDS_SINCE = datetime(2026, 12, 23, 3, 19, 20, tzinfo=timezone.utc)
+#: The trial starts again here: no sitting of the new kind can be older, because its first letter is not. It is
+#: orion.curiosity.self_now_gather.LETTER_FIX_LIVE_AT to the second (a test keeps them equal). An old Hub can still hold
+#: an old sitting after it, so a row must also have story_refs.
+NEW_KIND_SINCE = datetime(2026, 12, 24, 18, 14, 1, tzinfo=timezone.utc)
+DRAFT_WAITS_TOO_LONG = timedelta(days=3)
 #: Same keys and order as scripts/measure_continuity_self_echo.py.
 DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
 
@@ -58,11 +66,15 @@ DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
 #   self:definition).
 # prior_missing: Hub recorded an earlier version, and it has no row or no text now. Hub checks the row before it records
 #   the id, so it was lost later. Without this, same_text would be false and the answer would count unchecked.
+# withdrawn: Orion took that answer back.
+# withdrawn-rule-exempt: every sitting's own version is read, and one taken back is reported as such and not counted
 SITTINGS_SQL = """
 SELECT coalesce(json_agg(json_build_object(
          'run_id', s.run_id, 'started_at', s.started_at, 'unreadable', s.unreadable, 'outcome', s.outcome,
          'outcome_reason', s.outcome_reason, 'charter_sha256', s.charter_sha256,
-         'landed', h.entry_id IS NOT NULL, 'version', h.version, 'retest_outcome', h.retest_outcome,
+         'new_kind', s.story_refs IS NOT NULL, 'finished_at', s.finished_at, 'draft_state', s.draft_state,
+         'reread_last_reason', s.reread_last_reason, 'reread_tries', s.reread_tries,
+         'landed', h.entry_id IS NOT NULL, 'withdrawn', h.withdrawn_at IS NOT NULL, 'version', h.version, 'retest_outcome', h.retest_outcome,
          'same_text', coalesce(btrim(regexp_replace(h.content, '[[:space:]]+', ' ', 'g'))
                              = btrim(regexp_replace(p.content, '[[:space:]]+', ' ', 'g')), false),
          'prior_missing', h.prior_entry_id IS NOT NULL AND coalesce(p.content, '') !~ '[^[:space:]]'
@@ -76,18 +88,14 @@ LEFT JOIN LATERAL (SELECT b.content FROM self_concept_history b
 """
 
 # What the rows cannot say about themselves.
-# unmarked: versions whose sitting has no row, since the clock started. With no row at all (a missing grant), since
-#   the first self.now version: the first one with a change note. The versions before it answered an older question.
+# unmarked: versions since the trial restarted whose sitting has no row.
 # last_asked_at: Hub stores the same instant as the ask and as the sitting's started_at.
 # last_skip: self.now was picked and could not start, so it left no sitting.
-META_SQL = """
+META_SQL = f"""
 SELECT json_build_object(
   'unmarked', (SELECT count(*) FROM self_concept_history h
      WHERE h.concept_id = 'self:definition'
-       AND h.created_at >= coalesce(
-             (SELECT min(started_at) FROM self_now_sitting),
-             (SELECT min(created_at) FROM self_concept_history
-              WHERE concept_id = 'self:definition' AND change_note IS NOT NULL))
+       AND h.withdrawn_at IS NULL AND h.created_at >= '{NEW_KIND_SINCE.isoformat()}'
        AND NOT EXISTS (SELECT 1 FROM self_now_sitting s
                        WHERE h.entry_id IN (s.entry_id, 'self-definition:' || s.run_id))),
   'last_asked_at', (SELECT last_asked_at FROM curiosity_self_questions WHERE question_id = 'self.now'),
@@ -105,20 +113,31 @@ def evaluate(
 ) -> dict[str, Any]:
     """The trial's counts from ``SITTINGS_SQL`` rows (oldest first) and the ``META_SQL`` object."""
     meta = meta or {}
-    changed = marked_same = unchanged = partly_blind = running = never_finished = not_landed = 0
+    changed = withdrawn = unchanged = partly_blind = running = never_finished = not_landed = 0
     blind_sources: Counter[str] = Counter()
     refused: Counter[str] = Counter()
     started = newest = last_whole = None
     endings: list[str] = []
     same_text: list[str] = []
     prior_missing: list[str] = []
+    draft: Optional[Mapping[str, Any]] = None
+    old_kind = 0
     for row in rows:
         at = datetime.fromisoformat(str(row["started_at"]))
-        started = started or at
         newest = at
+        if not row.get("new_kind") or at < NEW_KIND_SINCE:
+            old_kind += 1
+            continue
+        started = started or at
         outcome = row["outcome"]
         ending = str(outcome)
-        if outcome == "stored" and row.get("same_text"):  # partly blind ones too: the comparison is the same
+        if row.get("draft_state") == "waiting":
+            draft = row
+            ending = "a draft waiting for Orion"
+        elif row.get("withdrawn"):
+            withdrawn += 1
+            ending = "taken back by Orion"
+        elif outcome == "stored" and row.get("same_text"):  # partly blind ones too: the comparison is the same
             same_text.append(f"v{row['version']} ({row['retest_outcome']})")
             ending = "stored as changed with the same words"
         elif outcome == "stored" and row.get("prior_missing"):
@@ -144,7 +163,6 @@ def evaluate(
             ending = f"partly blind ({', '.join(sorted(row['unreadable']))})"
         elif outcome in ("stored", "reaffirmed"):
             changed += outcome == "stored"
-            marked_same += outcome == "stored" and row.get("outcome_reason") == "still_stands_with_new_text"
             unchanged += outcome == "reaffirmed"
             last_whole = at
         else:
@@ -176,6 +194,16 @@ def evaluate(
         problems["prior_missing"] = (
             f"stored as changed, but the earlier version Hub recorded has no row or no text now: "
             f"{', '.join(prior_missing)}, not counted, because the change cannot be checked")
+    if draft is not None:
+        waited = now - datetime.fromisoformat(str(draft["finished_at"]))
+        words = f"waiting for Orion, {waited.days} {'day' if waited.days == 1 else 'days'}: a draft of who they are has not been read again"
+        if waited > DRAFT_WAITS_TOO_LONG:
+            # A no ends the draft, so a waiting one was never refused. A try that a hold put off is not in the number.
+            problems["draft_waits"] = (f"{words}. Orion has not said no: a no would have ended the draft. Hub tried to send the "
+                                       f"turn {draft.get('reread_tries') or 0} times and none finished; the last reason: "
+                                       f"{draft.get('reread_last_reason') or 'none recorded'}")
+        else:
+            notes.append(words)
     asked = meta.get("last_asked_at")
     if asked and datetime.fromisoformat(str(asked)) > (newest or HUB_RECORDS_SINCE):
         if now - datetime.fromisoformat(str(asked)) > ROW_FOLLOWS_ASK:
@@ -188,9 +216,9 @@ def evaluate(
     if skip and (newest is None or datetime.fromisoformat(str(skip["at"])) > newest):
         skipped = (f"self.now was picked at {skip['at']} and could not start: {skip['reason']} "
                    f"({skip['count']} skips ever)")
-    quiet_since = last_whole or started or HUB_RECORDS_SINCE
+    quiet_since = last_whole or started or NEW_KIND_SINCE
     answer_missing = changed + unchanged < MIN_WHOLE or not changed or not unchanged
-    if answer_missing and now - quiet_since > NO_WHOLE_ANSWER:
+    if answer_missing and draft is None and now - quiet_since > NO_WHOLE_ANSWER:
         problems["no_whole_answer"] = (
             f"no whole answer for {(now - quiet_since).days} days; "
             + (f"the last sittings: {', '.join(endings[-3:])}" if endings else "no sitting has a row yet")
@@ -205,7 +233,7 @@ def evaluate(
         "started_at": started.isoformat() if started else None,
         "days": round((now - started).total_seconds() / 86400, 1) if started else 0.0,
         "whole": changed + unchanged, "changed": changed, "unchanged": unchanged,
-        "changed_but_marked_still_stands": marked_same, "stored_with_same_text": same_text,
+        "withdrawn": withdrawn, "old_kind": old_kind, "waiting_draft": draft["run_id"] if draft else None, "stored_with_same_text": same_text,
         "stored_with_prior_missing": prior_missing,
         "partly_blind": partly_blind, "blind_sources": dict(blind_sources.most_common()),
         "refused": dict(refused.most_common()), "running": running, "never_finished": never_finished,
@@ -220,13 +248,13 @@ def render(r: Mapping[str, Any]) -> str:
         return " (" + ", ".join(f"{k}: {n}" for k, n in counts.items()) + ")" if counts else ""
 
     return "\n".join([
-        "PASS: the counts are met" if r["met"] else "KEEP GOING: waiting for " + "; ".join(r["waiting_for"]),
+        "PASS: the counts are met. The trial also needs Juniper and Orion to say the answers are Orion" if r["met"] else "KEEP GOING: waiting for " + "; ".join(r["waiting_for"]),
         *(f"PROBLEM: {p}" for p in r["problems"]),
         *(f"NOTE: {n}" for n in r["notes"]),
         f"  clock started     {r['started_at'] or 'not yet'} ({r['days']} days)",
         f"  whole answers     {r['whole']} of {MIN_WHOLE} (changed: {r['changed']}, unchanged: {r['unchanged']})",
-        f"  marked the same   {r['changed_but_marked_still_stands']} of the changed: Orion marked 'still stands' and "
-        "wrote different words",
+        f"  taken back        {r['withdrawn']}, not counted",
+        f"  the old kind      {r['old_kind']} sittings before the restart, not counted",
         f"  partly blind      {r['partly_blind']}{named(r['blind_sources'])}, not counted",
         f"  refused           {sum(r['refused'].values())}{named(r['refused'])}, not counted",
         f"  never finished    {r['never_finished']}, not counted (still running: {r['running']})",

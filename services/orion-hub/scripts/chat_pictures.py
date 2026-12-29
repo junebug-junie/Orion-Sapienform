@@ -1,9 +1,10 @@
 """Which of Orion's pictures a chat message shows Juniper (spec 2026-11-29, items 8 and 9).
 
-A message about a daydream carries ``client_meta.attachments``:
+A message with one of Orion's pictures carries ``client_meta.attachments``:
 ``[{"origin": "daydream", "sha256": ..., "caption": ...}]``. The browser builds the image URL
-from the hash (``/api/reverie/visual/image/{sha256}``, the permanent reverie store). No URL is
-stored and none comes from model text.
+from the origin and the hash (static/js/orion-picture.js). ``origin`` says how the picture was made, or that
+it is a file from Orion's folder: PICTURE_ORIGINS in orion/schemas/introspect.py. No URL is stored and
+none comes from model text.
 
 The tray finds the row by ``client_meta.message_id``. Its ``correlation_id`` cannot do it: orion-notify's
 persistence envelope gets a new one, so it never equals the chat row's (0 of 439 live rows, 2026-12-22).
@@ -21,6 +22,8 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from orion.schemas.introspect import PICTURE_ORIGINS
+
 logger = logging.getLogger("orion-hub.chat_pictures")
 
 ORIGIN = "daydream"
@@ -35,16 +38,16 @@ WHERE client_meta->>'message_id' = ANY(:ids)
 """
 
 
-def daydream_picture(sha256: Any, caption: Any = "") -> Optional[Dict[str, str]]:
+def daydream_picture(sha256: Any, caption: Any = "", *, origin: str = ORIGIN) -> Optional[Dict[str, str]]:
     """The one display record, or None when there is no usable hash."""
     sha = str(sha256 or "").strip().lower()
-    if not _SHA.match(sha):
+    if not _SHA.match(sha) or origin not in PICTURE_ORIGINS:
         return None
-    return {"origin": ORIGIN, "sha256": sha, "caption": str(caption or "").strip()}
+    return {"origin": origin, "sha256": sha, "caption": str(caption or "").strip()}
 
 
 def pictures_from_meta(meta: Any) -> List[Dict[str, str]]:
-    """The daydream pictures one stored ``client_meta`` names. Anything else is ignored."""
+    """Orion's pictures that one stored ``client_meta`` names. Anything else is ignored."""
     if isinstance(meta, str):
         try:
             meta = json.loads(meta)
@@ -55,8 +58,8 @@ def pictures_from_meta(meta: Any) -> List[Dict[str, str]]:
     found = []
     items = meta.get("attachments")
     for item in items if isinstance(items, list) else []:
-        if isinstance(item, dict) and item.get("origin") == ORIGIN:
-            picture = daydream_picture(item.get("sha256"), item.get("caption"))
+        if isinstance(item, dict) and item.get("origin") in PICTURE_ORIGINS:
+            picture = daydream_picture(item.get("sha256"), item.get("caption"), origin=item["origin"])
             if picture:
                 found.append(picture)
     return found

@@ -32,6 +32,18 @@ def test_change_and_drop_say_what_happened():
     assert S.orion_want(_row(action="dropped", status="dropped")).label.startswith("I let go of wanting: ")
 
 
+def test_every_act_on_a_want_is_an_experience_with_the_same_words_in_the_now():
+    from typing import get_args
+
+    from orion.schemas.orion_want import WantAction
+    from orion.temporal_self import now
+
+    assert set(S.WANT_ACTION_WORDS) == set(get_args(WantAction)) and now._WANT_WORDS == S.WANT_ACTION_WORDS
+    for action, status in (("held", "active"), ("rested", "active"), ("waiting", "active"), ("met", "met")):
+        e = S.orion_want(_row(action=action, status=status))
+        assert e.verdict == action and e.label == f"{S.WANT_ACTION_WORDS[action]}: build the senses tool"
+
+
 def test_bad_rows_are_not_experience():
     for kw in ({"action": "maybe"}, {"want_id": ""}, {"words": "  "}, {"at": None}, {"event_id": None}):
         assert S.orion_want(_row(**kw)) is None
@@ -63,7 +75,7 @@ def test_long_words_are_cut_at_a_word_end_and_fit_the_now_line():
     from orion.schemas.temporal_self import NOW_LABEL_MAX
 
     words = "I want to hear the street at night and keep a small journal of every sound " * 20  # ~1500 chars
-    for action in ("spoke", "changed", "dropped"):
+    for action in ("spoke", "changed", "dropped", "trying", "still_open"):
         e = S.orion_want(_row(action=action, words=words[:1000],
                               status="dropped" if action == "dropped" else "active"))
         line = now_label("orion_want", e.label, e.verdict, e.payload)
@@ -87,12 +99,14 @@ def test_a_want_act_in_the_window_gets_a_seat_in_a_full_now():
     # other organ is busy and scored, for each reader that is not organ wants itself.
     from datetime import timedelta
 
-    from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
-    from orion.temporal_self.now import build_now
+    from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_PER_ORGAN
+    from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS, build_now
 
     reg = load_organs()
-    emitting = [o for o in reg.organs if reg.kinds_of(o)]
-    assert "wants" in emitting and NOW_MAX_ITEMS >= len(emitting)
+    # A kind held out of every now (SHADOW_NOW_EXCLUDED_KINDS) takes no seat. build_now below runs at the cap the repo ships. An organ added
+    # past that cap fails here, and needs a decision: raise the cap, or leave one out.
+    emitting = [o for o in reg.organs if set(reg.kinds_of(o)) - SHADOW_NOW_EXCLUDED_KINDS]
+    assert "wants" in emitting and NOW_DEFAULT_MAX_ITEMS >= len(emitting) - 1     # a reader never sees its own organ
     rows = []
     for organ in emitting:
         if organ == "wants":

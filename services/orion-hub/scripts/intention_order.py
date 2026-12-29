@@ -111,6 +111,7 @@ from orion.dig.project_plan import (
     stop_block,
 )
 from orion.dig.project_now import read_project_now
+from orion.prime.gate import run_found
 from orion.prime.intention import WAITING_PREFIX, MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
 from orion.prime.intention_sources import letter_chore as letter_adapter
 from orion.prime.intention_sources import letter_verify as check_adapter
@@ -125,6 +126,7 @@ from orion.schemas.intention import (
     INTENTION_CARRY_TAG,
     INTENTION_CARRY_WORKFLOW,
     INTENTION_DELIVER_PATH,
+    INTENTION_READS_FOUND,
     INTENTION_ORDER_PATH,
     IntentionCarryBriefV1,
     IntentionDeliverResultV1,
@@ -459,7 +461,7 @@ class IntentionDesk:
     async def _read_source(self, order: IntentionOrderV1, adapter: Any) -> IntentionSourceV1 | IntentionOrderResultV1:
         """The adapter's source, or the answer that stops an order for a run that does not exist yet."""
         if adapter is own_choice_adapter:
-            row: Any = {"concern_text": order.concern_text}  # nothing to read: Orion looks the source up themselves
+            row: Any = {"concern_text": order.concern_text, "for_need": order.for_need}  # nothing to read: Orion looks the source up themselves
         elif adapter is check_adapter:
             if self._letter_desk is None or self._outreach_provider() is None:
                 return self._result(order, "unavailable", detail="the letter check is not wired in this Hub yet")
@@ -694,6 +696,8 @@ class IntentionDesk:
     async def deliver(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         async with self._lock_for(req.concern_id):
             result = await self._deliver_locked(req)
+        if result.status == "already_delivered" and result.stored:
+            result = result.model_copy(update={"found": await self._found(req.run_id)})
         gate = self._gate_provider() if self._gate_provider is not None else None
         if gate is not None:
             await gate.delivered(req, result)
@@ -701,6 +705,15 @@ class IntentionDesk:
                     req.concern_id, req.run_id, result.status, result.stored, result.pinged, result.ping_reason,
                     (result.detail or "")[:200])
         return result
+
+    async def _found(self, run_id: str) -> Optional[str]:
+        """What the run found, in Orion's words, for Prime and for their event history. Never costs the delivery."""
+        try:
+            run = await self.durable.get_run(run_id)
+            return run_found(str(((run or {}).get("carry") or {}).get("source") or "") or None, run)
+        except Exception as exc:  # noqa: BLE001 -- the reply is in its place either way
+            logger.warning("intention_found_unread run=%s err=%s: %s", run_id, type(exc).__name__, exc)
+            return None
 
     def _deliver_result(self, req: IntentionDeliverV1, status: str, **kw: Any) -> IntentionDeliverResultV1:
         if "detail" in kw and kw["detail"]:
@@ -1489,12 +1502,16 @@ def build_intention_router(desk_provider: Callable[[], Optional[IntentionDesk]])
         return await desk.order(order)
 
     @router.post(INTENTION_DELIVER_PATH, response_model=IntentionDeliverResultV1)
-    async def intention_deliver(req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+    async def intention_deliver(req: IntentionDeliverV1, reads: str = "") -> IntentionDeliverResultV1:
         desk = desk_provider()
         if desk is None:
             return IntentionDeliverResultV1(concern_id=req.concern_id, status="unavailable",
                                             detail="intention_desk_not_ready")
-        return await desk.deliver(req)
+        answer = await desk.deliver(req)
+        if answer.found is not None and reads != INTENTION_READS_FOUND:
+            logger.warning("intention_found_kept_back concern=%s run=%s: this Prime is older and cannot read it", req.concern_id, req.run_id)
+            answer = answer.model_copy(update={"found": None})
+        return answer
 
     return router
 

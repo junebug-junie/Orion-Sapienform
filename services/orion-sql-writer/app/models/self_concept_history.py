@@ -29,6 +29,7 @@ class SelfConceptHistorySQL(Base):
     reaffirmed_run_id = Column(Text, nullable=True)
     # reaffirmed_run_ids (text[]) is written by Hub's raw UPDATE, not by this insert model.
     # The sqlite write-path tests create this table from the model, and ARRAY is Postgres-only.
+    # withdrawn_at and withdrawn_reason are Hub's too: it stamps them when Orion takes an answer back.
 
     __table_args__ = (
         Index("idx_self_concept_history_created_at", "created_at"),

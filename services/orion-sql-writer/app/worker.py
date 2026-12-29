@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
 from orion.schemas.physical_body import PhysicalBodyOutcomeV1, PhysicalBodyStateV1
+from orion.schemas.physical_body_roam import BodyRoamDecisionV1, PhysicalBodyRoamSegmentV1
 
 import asyncio
 import concurrent.futures
@@ -29,6 +30,8 @@ from app.models import (
     TownSimPredictionSQL,
     EmbodiedActionSQL,
     EmbodiedBodyEventSQL,
+    EmbodiedRoamSegmentSQL,
+    BodyRoamDecisionSQL,
     BiometricsTelemetry,
     BiometricsClusterSQL,
     PowerIntentSettledSQL,
@@ -91,10 +94,12 @@ from app.models import (
     WantLedgerSQL,
     OrionDockerCallSQL,
     OrionHostReachCensusSQL,
+    LadderWatchRunSQL,
     OrionProjectSQL,
     OrionProjectIdeaSQL,
     OrionProjectChoiceSQL,
     OrionWantEventSQL,
+    OrionWantTouchMarkSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
@@ -144,6 +149,7 @@ from app.models import (
 )
 from app.harness_turn_trace_persist import upsert_harness_turn_trace
 from app import physical_body_persist
+from app import body_roam_persist
 from app.cockpit_turn_sighting_persist import append_cockpit_hop
 from orion.autonomy.models import ActionOutcomeEmitV1
 from orion.evidence_index import build_evidence_units
@@ -165,11 +171,13 @@ from app.models.orion_project import orion_project_row, prepare_project_write
 from app.models.orion_project_shelf import (
     orion_project_choice_row, orion_project_idea_row, prepare_idea_write,
 )
-from app.models.orion_want import orion_want_event_row
+from app.models.orion_want import orion_want_event_row, orion_want_touch_mark_row
+from app.models.ladder_watch import ladder_watch_run_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
+from orion.schemas.ladder_watch import LadderWatchRunV1
 from orion.schemas.orion_project import OrionProjectV1
 from orion.schemas.orion_project_shelf import OrionProjectChoiceV1, OrionProjectIdeaV1
-from orion.schemas.orion_want import OrionWantEventV1
+from orion.schemas.orion_want import OrionWantEventV1, OrionWantTouchMarkV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
@@ -236,6 +244,7 @@ from orion.schemas.bus_traffic import BUS_TRACT_BATCH_KIND, BusTractBatchV1, Bus
 from orion.schemas.mind_atlas import MIND_ATLAS_BATCH_KIND, MindAtlasBatchV1
 from app.tract_persist import write_tract_batch
 from app.mind_atlas_persist import write_mind_atlas_batch
+from app import living_memory_persist
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.telemetry.dream import DreamRequest, DreamResultV1
@@ -322,6 +331,8 @@ SOCIAL_TURN_STORED_KIND = "social.turn.stored.v1"
 INSERT_ONLY_MODELS = {
     JournalEntrySQL,
     OrionWantEventSQL,  # issue #4693: a change or drop is a new row, never an update
+    OrionWantTouchMarkSQL,  # a second mark on one touch is a new row; the newest counts
+    LadderWatchRunSQL,  # one row per watch run; a redelivery is skipped
     GpuPoolEventSQL,
     GpuPoolStateSQL,
     PhysiologyStateSQL,
@@ -567,6 +578,9 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     # _handle_envelope_body), listed here so route coverage and write-family see them.
     "EmbodiedActionSQL": (EmbodiedActionSQL, PhysicalBodyOutcomeV1),
     "EmbodiedBodyEventSQL": (EmbodiedBodyEventSQL, PhysicalBodyStateV1),
+    # Free roam (2026-12-25): written by app/body_roam_persist.py (inline branches in _handle_envelope_body).
+    "EmbodiedRoamSegmentSQL": (EmbodiedRoamSegmentSQL, PhysicalBodyRoamSegmentV1),
+    "BodyRoamDecisionSQL": (BodyRoamDecisionSQL, BodyRoamDecisionV1),
     "CollapseMirror": (CollapseMirror, CollapseMirrorEntry),
     "MetacogEntry": (MetacogEntry, MetacogEntryV1),
     "RepairPressureAppraisalLog": (RepairPressureAppraisalLog, RepairPressureAppraisalV1),
@@ -640,10 +654,12 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionDockerCallSQL": (OrionDockerCallSQL, DockerDoorCallV1),
     "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
     "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
+    "LadderWatchRunSQL": (LadderWatchRunSQL, LadderWatchRunV1),
     "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
     "OrionProjectIdeaSQL": (OrionProjectIdeaSQL, OrionProjectIdeaV1),
     "OrionProjectChoiceSQL": (OrionProjectChoiceSQL, OrionProjectChoiceV1),
     "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
+    "OrionWantTouchMarkSQL": (OrionWantTouchMarkSQL, OrionWantTouchMarkV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
@@ -2619,10 +2635,12 @@ async def _write(
                 orion_docker_call_row(obj) if sql_model_cls is OrionDockerCallSQL else
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
+                ladder_watch_run_row(obj) if sql_model_cls is LadderWatchRunSQL else
                 orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
                 orion_project_idea_row(obj) if sql_model_cls is OrionProjectIdeaSQL else
                 orion_project_choice_row(obj) if sql_model_cls is OrionProjectChoiceSQL else
                 orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
+                orion_want_touch_mark_row(obj) if sql_model_cls is OrionWantTouchMarkSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.
         if sql_model_cls is OrionTurnStepSQL and data is None:
@@ -2833,7 +2851,8 @@ def _chat_source_platform(client_meta: Any) -> str | None:
 def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None = None) -> str | None:
     """Who opened a turn, or None when the turn is not memory: "juniper" when she wrote a
     prompt; "orion" for a car clock line (turn_origin car_clock) and for Orion's own
-    outreach (client_meta.unsolicited). Other prompt-less rows -- e.g. Claude speaking
+    outreach (client_meta.unsolicited), and for a deeper reply linked to its first one
+    (client_meta.turn_depth + parent_correlation_id). Other prompt-less rows -- e.g. Claude speaking
     in the room (client_meta.room_claude, 18 live rows) -- stay out of memory, as before
     2026-10-09. A clock line is checked before the prompt, so its instruction is never
     counted as something Juniper wrote.
@@ -2853,9 +2872,26 @@ def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | Non
         return "orion"
     if prompt:
         return "juniper"
+    # The raw value, not the parsed one: a JSON-string client_meta is never outreach.
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
         return "orion"
+    # Orion's deeper reply behind a short one: the short reply's row holds her message (orion/hub/turn_depth.py).
+    if isinstance(meta, dict) and meta.get("turn_depth") == "thin_then_deep" and meta.get("parent_correlation_id"):
+        return "orion"
     return None
+
+
+def _memory_turn_parent(client_meta: Any) -> str | None:
+    """The first reply's id, for the row ``_memory_turn_initiator`` takes as a deeper reply."""
+    meta = client_meta
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except Exception:  # noqa: BLE001
+            return None
+    if not isinstance(meta, dict) or meta.get("turn_depth") != "thin_then_deep":
+        return None
+    return str(meta.get("parent_correlation_id") or "") or None
 
 
 def _fetch_chat_turn_for_memory_emit(corr_id: str) -> dict | None:
@@ -2909,6 +2945,7 @@ def _fetch_chat_turn_for_memory_emit(corr_id: str) -> dict | None:
             "session_id": getattr(row, "session_id", None),
             "source_platform": _chat_source_platform(getattr(row, "client_meta", None)),
             "initiated_by": initiated_by,
+            "parent_correlation_id": _memory_turn_parent(getattr(row, "client_meta", None)),
         }
     finally:
         sess.close()
@@ -2942,7 +2979,12 @@ async def _emit_memory_turn_persisted(
         session_id=turn.get("session_id"),
         source_platform=turn.get("source_platform"),
         initiated_by=turn.get("initiated_by") or "juniper",
+        parent_correlation_id=turn.get("parent_correlation_id"),
     )
+    payload = persisted.model_dump(mode="json")
+    if persisted.parent_correlation_id is None:
+        # orion-memory-consolidation refuses a key it does not know (extra="forbid"), so an ordinary turn keeps its shape.
+        payload.pop("parent_correlation_id")
     out_env = parent_env.derive_child(
         kind=MEMORY_TURN_PERSISTED_KIND,
         source=ServiceRef(
@@ -2950,7 +2992,7 @@ async def _emit_memory_turn_persisted(
             version=settings.service_version,
             node=settings.node_name,
         ),
-        payload=persisted.model_dump(mode="json"),
+        payload=payload,
         reply_to=None,
     )
     if str(out_env.correlation_id) != corr or str(out_env.payload.get("correlation_id")) != corr:
@@ -3110,6 +3152,25 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                 payload,
                 str(exc),
             )
+        return
+
+    # Living memory: checked against the stored recall list and the stored reply before it is kept.
+    if env.kind in living_memory_persist.KINDS:
+        try:
+            await asyncio.to_thread(living_memory_persist.write, env.kind, payload)
+        except Exception as exc:
+            logger.exception("living memory write failed kind=%s", env.kind)
+            await asyncio.to_thread(_write_fallback, env.kind, str(env.correlation_id or ""), payload, str(exc))
+        return
+
+    # Free roam (2026-12-25): one planner decision -> body_roam_decision. No ack: the planner keeps no outbox.
+    if env.kind == body_roam_persist.BODY_ROAM_DECISION_KIND:
+        await body_roam_persist.handle_roam_decision_envelope(
+            env,
+            dead_letter=_write_fallback,
+            mark_written=write_health.mark_written,
+            mark_failed=write_health.mark_failed,
+        )
         return
 
     # Body car Phase 4: store, then ack the Pi on orion:physical_body:stored (also on conflict).
@@ -3767,6 +3828,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                                 "prompt": prompt,
                                 "response": response,
                                 "initiated_by": initiated_by,
+                                "parent_correlation_id": _memory_turn_parent(payload.get("client_meta")),
                                 "spark_meta": data_to_process.get("spark_meta")
                                 if isinstance(data_to_process.get("spark_meta"), dict)
                                 else {},

@@ -20,6 +20,8 @@ SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
 _FAKE_CLASSIFIER = """\
 import os, sys
 args = sys.argv[1:]
+if "--plan" in args and os.environ.get("FAKE_TESTS_ONLY"):
+    open(os.environ["ORION_PLAN_TESTS_ONLY_FILE"], "w").write(os.environ["FAKE_TESTS_ONLY"])
 if "--predecessor-block" in args:
     rc = os.environ.get("FAKE_BLOCK_RC", "")
     if rc:
@@ -176,7 +178,7 @@ def _run(
 
     if permission_hook:
         (fake_scripts / "hooks").mkdir()
-        for name in ("install_deploy_permission_gate.py", "hooks/deploy_permission_gate.py"):
+        for name in ("install_deploy_permission_gate.py", "hooks/deploy_permission_gate.py", "hooks/ready_to_pull.py"):
             shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
 
     capture = tmp_path / "safe-build-args.txt"
@@ -1438,11 +1440,22 @@ def test_a_failed_gh_shim_install_never_fails_the_run(tmp_path: Path) -> None:
 # --- PERMISSION_HOOK: the deploy run keeps the "ask Juniper" hook installed (Orion's review of PR #5140) ---------
 
 
+def test_a_log_orion_cannot_get_is_said_and_never_fails_the_run(tmp_path: Path) -> None:
+    completed, _ = _run(tmp_path, plan="", init_git=True, permission_hook=True, stray_file="logs",
+                        env_extra={"ORION_POST_PULL_PERMISSION_HOOK": "1", "CLAUDE_CONFIG_DIR": str(tmp_path / "none")})
+    assert completed.returncode == 0, completed.stderr
+    assert "logs/orion-ready-to-pull.log could not be written" in completed.stderr
+
+
 def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: Path) -> None:
     home = tmp_path / "claude"
     env = {"ORION_POST_PULL_PERMISSION_HOOK": "1", "CLAUDE_CONFIG_DIR": str(home)}
     seen = []
-    for run, setup in (("none", None), ("new", lambda: home.mkdir()), ("again", None),
+
+    def same_checkout() -> None:      # each run here is another repo, and the second hook is registered by its path
+        settings = home / "settings.json"
+        settings.write_text(settings.read_text().replace(f"{tmp_path}/new/", f"{tmp_path}/again/"))
+    for run, setup in (("none", None), ("new", lambda: home.mkdir()), ("again", same_checkout),
                        ("old", lambda: (home / "hooks" / "deploy_permission_gate.py").write_text("old")),
                        ("broken", lambda: (home / "settings.json").write_text("{not json"))):
         if setup:
@@ -1450,7 +1463,12 @@ def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: 
         (tmp_path / run).mkdir()
         completed, _ = _run(tmp_path / run, plan="", init_git=True, permission_hook=True, env_extra=env)
         assert completed.returncode == 0, completed.stderr       # never fails the run
+        # What is not in place is the last thing the run says.
+        assert ("WARNING: the deploy is done, but a Claude hook is not in place" in completed.stderr) is (run == "broken")
         log = (tmp_path / run / "post_pull_rebuild.log").read_text().splitlines()
+        # The same in the folder that Orion can read.
+        (told,) = (tmp_path / run / "repo/logs/orion-ready-to-pull.log").read_text().splitlines()
+        assert "event=deploy_hooks head=" in told and ("installed and current" in told) is (run in ("new", "again", "old")), told
         seen += [ln.split(" ", 3)[3] for ln in log if " PERMISSION_HOOK " in ln]
     assert seen[:4] == ["PERMISSION_HOOK skipped reason=no_claude_on_this_host", "PERMISSION_HOOK installed",
                         "PERMISSION_HOOK ok", "PERMISSION_HOOK installed"]
@@ -1485,6 +1503,25 @@ def test_an_untracked_report_or_evidence_file_is_named_but_does_not_stop_the_run
     [line] = [ln for ln in _log_lines(tmp_path) if "STRAY_DOCS" in ln]
     assert "count=1 files=" in line and stray in line
     assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
+
+
+@pytest.mark.parametrize("plan", ["", "orion-a,build"])
+def test_the_log_names_services_whose_tests_alone_changed(tmp_path: Path, plan: str) -> None:
+    (tmp_path / "repo" / "logs").mkdir(parents=True)
+    completed, _ = _run(tmp_path, plan=plan, init_git=True, env_extra={"FAKE_TESTS_ONLY": "orion-b orion-c"})
+    assert completed.returncode == 0, completed.stderr
+    [line] = [ln for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln]
+    assert (tmp_path / "repo" / "logs" / "orion-deploy-tests-only.log").read_text().splitlines() == [line]
+    assert line.endswith(" TESTS_ONLY not_rebuilt=orion-b orion-c")
+    assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
+
+
+def test_the_tests_only_line_leaves_out_a_service_the_run_adds_itself(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-cortex-exec,build", init_git=True,
+                            env_extra={"FAKE_TESTS_ONLY": "orion-cortex-orch orion-c"})
+    assert completed.returncode == 0, completed.stderr
+    assert "orion-cortex-orch" in [c.split()[0] for c in calls]
+    assert [ln.split(" TESTS_ONLY ")[1] for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln] == ["not_rebuilt=orion-c"]
 
 
 def test_the_log_counts_files_not_folders(tmp_path: Path) -> None:

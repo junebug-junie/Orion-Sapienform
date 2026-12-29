@@ -60,6 +60,52 @@ def test_act_by_id_reads_one_row_and_refuses_a_bad_id_before_querying(monkeypatc
     assert exc.value.status_code == 422 and len(pool.seen) == 2
 
 
+def _read_act(monkeypatch, row):
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")
+    from app import main as app_main
+
+    monkeypatch.setattr(app_main, "_checkpointer_cm", _Pool({ACT: {"act_id": ACT, "verb": "infer", **row}}))
+    return asyncio.run(app_main.act_by_id(ACT))
+
+
+@pytest.mark.parametrize("actor", ["curiosity.replica", "curiosity.replica.answer"])
+def test_the_two_covered_fields_read_the_same_on_every_replica_act(monkeypatch, actor):
+    from orion.refs import KINDS
+
+    stored = [("holdback:treated", "challenge: r | focus f1 | delivered"),
+              ("holdback:control", "challenge: r | focus f1 | held back (control): not shown to Prime"),
+              (None, "answered Prime's focus f1: support (treated, delivered)"), (None, None)]
+    reads = [_read_act(monkeypatch, {"actor": actor, "outcome_value": 1.0, "test_before": t, "outcome_note": n})
+             for t, n in stored]
+    assert all(r == reads[0] for r in reads)
+    assert reads[0]["test_before"] is None and reads[0]["outcome_value"] == 1.0
+    printed = "\n".join(KINDS["act"].render(reads[0]))
+    assert "not shown here while the curiosity replica test is open" in printed
+    assert "why it woke" not in printed  # the fixed sentence never reads as wake data
+    assert not any(word in printed for word in ("treated", "control", "holdback", "test_before"))
+
+
+def test_the_lookup_and_the_database_view_cover_the_same_actors():
+    """The view (orion_scope.grammar_acts) and this route each name the replica's actors. A name added to one
+    and not the other would leave that actor's acts readable on one surface."""
+    import re
+    from pathlib import Path
+
+    from orion.temporal_self.sources import REPLICA_ACTORS
+
+    sql = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql").read_text()
+    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    lists = re.findall(r"\bactor (?:NOT )?IN \(([^)]*)\)", body)
+    assert len(lists) == 2  # one for each covered field
+    assert all(set(re.findall(r"'([^']+)'", names)) == set(REPLICA_ACTORS) for names in lists)
+
+
+@pytest.mark.parametrize("actor", ["prime", "curiosity", "curiosity.replicate", None])
+def test_every_other_act_is_returned_as_stored(monkeypatch, actor):
+    row = {"actor": actor, "test_before": "holdback:control", "outcome_note": "control run 34d7345e36e7 died"}
+    assert _read_act(monkeypatch, row) == {"act_id": ACT, "verb": "infer", **row}
+
+
 def test_arc_by_id_refuses_a_bad_id_before_any_store_read(monkeypatch):
     monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")
     from app import main as app_main

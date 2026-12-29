@@ -20,7 +20,9 @@ services:
       driver: journald
       options:
         tag: "{{.Name}}"
-    image: ${FALKORDB_IMAGE:-falkordb/falkordb:latest}
+    # Pinned here, not in .env, so a version change arrives only by merge and pull, after
+    # scripts/pre_rebuild.sh has copied the data. Going back needs that copy: see README "Version".
+    image: falkordb/falkordb:v4.24.1
     container_name: orion-${NODE_NAME}-falkordb
     restart: unless-stopped
     networks:

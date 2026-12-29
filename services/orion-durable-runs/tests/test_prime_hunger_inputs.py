@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -88,7 +89,7 @@ def test_hunger_inputs_are_a_registered_contract_and_read_only(routes):
     kw = db.calls[0]
     assert "prime_thought" in kw["own_kinds"]
     # B0: one bar, ln 10, and only outcome-surprisal kinds by construction (the rest qualify by payload).
-    assert kw["bar"] == pytest.approx(math.log(10)) and set(kw["outcome_kinds"]) == {"prediction_surprise"}
+    assert kw["bar"] == pytest.approx(math.log(10)) and set(kw["outcome_kinds"]) == {"prediction_surprise", "expectation_result"}
     assert kw["as_of"] - kw["lo"] == timedelta(hours=24) and kw["as_of"] - kw["juniper_lo"] == timedelta(days=30)
     assert db.shown == {}
 
@@ -103,6 +104,9 @@ def test_every_act_source_reads_surprise_kind_as_null_without_the_column():
                       "prime_thought": "grammar_acts", "intention_close": "grammar_acts",
                       "replica_thought": "grammar_acts"}
     for q in QUERIES:
+        if q.kind == "expectation_result":  # it only asks if an act told the same surprise, through to_jsonb: no column, no answer, no error
+            assert re.findall(r"\S*surprise_kind\S*", q.sql) == ["'surprise_kind'"] and "to_jsonb(a) ->> 'surprise_kind'" in q.sql
+            continue
         assert ("surprise_kind" in q.sql) == (q.surprise_kind_from is not None), q.kind
         if q.surprise_kind_from:
             sql = without_surprise_kind(q.sql)
@@ -137,3 +141,93 @@ def test_now_pins_included_rows_first_and_stores_them_as_shown(routes):
     ids = [i["event_id"] for i in r["items"]]
     assert ids == ["chat_turn:c2", "reading_turn:r"]  # pinned first; own organ and unknown ids dropped
     assert db.shown[r["shown_id"]]["event_ids"] == ids  # so a cite of the pinned row is valid
+
+
+def test_a_failed_citing_read_keeps_the_hold_and_the_rest_of_the_hunger_read(routes, monkeypatch, caplog):
+    """Orion's review of PR #5979, question 2: with the act-consequence switch on, a permission error on the citing
+    tables must not take Prime's whole hunger read down."""
+    import logging
+
+    import orion.act_consequence as ac
+
+    main, client, db = routes
+    monkeypatch.setattr(ac, "ACT_CONSEQUENCE_READERS_LIVE", True)
+    plain = db.hunger_inputs
+
+    async def with_an_output_used_act(**kw):
+        rows, skipped, msgs, last = await plain(**kw)
+        held = {"event_id": "action_outcome:used", "source_kind": "action_outcome", "occurred_at": T, "label": None,
+                "verdict": "claim_upheld=true", "surprise_nats": 8.0,
+                "payload_json": {"dispatch_kind": "act:make", "signal_id": "output_used", "target_id": "thought.painting"}}
+        return [held, *rows], skipped, msgs, last
+
+    async def refused(*, as_of):
+        raise PermissionError("permission denied for table act_downstream_use")
+
+    async def cited(*, as_of):
+        return [{"actor": "thought.painting", "citing_organ": o, "path": "experience", "n": n}
+                for o, n in (("chat", 6), ("metacognition", 5), ("dream", 2))], []
+
+    monkeypatch.setattr(db, "hunger_inputs", with_an_output_used_act)
+    caplog.set_level(logging.INFO)
+
+    monkeypatch.setattr(db, "act_citing_and_drops", refused, raising=False)
+    r = client.get("/temporal-self/hunger", params={"organ": "prime"})
+    assert r.status_code == 200
+    ids = [s["event_id"] for s in r.json()["surprises"]]
+    assert "action_outcome:used" not in ids and "prediction_surprise:a" in ids
+    assert "use_drops" not in r.json()
+    assert "temporal_self_hunger_citing_gate_unread" in caplog.text and "permission denied" in caplog.text
+
+    # A failure after the counts were read holds too.
+    import orion.grammar.output_used_families as fam
+
+    def bad_file():
+        raise ValueError("bad yaml")
+
+    monkeypatch.setattr(db, "act_citing_and_drops", cited)
+    with monkeypatch.context() as m:
+        m.setattr(fam, "load_output_used_actors", bad_file)
+        held = client.get("/temporal-self/hunger", params={"organ": "prime"}).json()
+    assert "action_outcome:used" not in [s["event_id"] for s in held["surprises"]]
+
+    ids = [s["event_id"] for s in client.get("/temporal-self/hunger", params={"organ": "prime"}).json()["surprises"]]
+    assert "action_outcome:used" in ids
+    assert "thought.painting=open(organs=3/3" in caplog.text
+    assert "dream.cycle=held(organs=0/3" in caplog.text
+
+
+def test_hunger_route_emits_typed_use_drops(routes, monkeypatch):
+    """A renamed drop key must fail the hunger contract, not become 'no drop needs', and the body feeds compute_needs."""
+    from datetime import datetime, timedelta, timezone
+
+    import orion.act_consequence as ac
+    from orion.prime import hunger as hg
+    from orion.prime.state import PrimeStateV1
+    from orion.schemas.temporal_self import TemporalHungerInputsV1
+
+    main, client, db = routes
+    monkeypatch.setattr(ac, "ACT_CONSEQUENCE_READERS_LIVE", True)
+    closed = datetime.now(timezone.utc) - timedelta(days=1)
+
+    async def cited(*, as_of):
+        citing = [{"actor": "thought.painting", "citing_organ": o, "path": "experience", "n": n}
+                  for o, n in (("chat", 6), ("metacognition", 5), ("dream", 2))]
+        closes = []
+        for i in range(40):
+            week = closed - timedelta(days=8 if i < 20 else 0)
+            used = i < 8 or (20 <= i < 22)
+            closes.append({"actor": "thought.painting", "act_id": f"a{i}", "closed_at": week,
+                           "outcome_value": 1.0 if used else 0.0, "outcome_note": "used" if used else "unused",
+                           "citing_organ": "chat" if used else None})
+        return citing, closes
+
+    monkeypatch.setattr(db, "act_citing_and_drops", cited, raising=False)
+    raw = client.get("/temporal-self/hunger", params={"organ": "prime"}).json()
+    body = TemporalHungerInputsV1.model_validate(raw)
+    assert body.use_drops
+    assert body.use_drops[0].actor == "thought.painting"
+    assert body.use_drops[0].this_week.n >= 1
+    assert "chat" in body.use_drops[0].citing
+    needs = hg.compute_needs(PrimeStateV1(), body.as_of, raw, readers_live=True)
+    assert any(n.ref == "use_drop:thought.painting" and "chat" in n.content for n in needs)

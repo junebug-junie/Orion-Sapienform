@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
@@ -397,6 +398,22 @@ def _run_mind_sync(body: MindRunRequestV1) -> MindRunResultV1:
     # Juniper's turn: Prime does not bid while it runs and discards a thought it overlapped.
     with JUNIPER_TURNS.turn():
         return run_mind(body, **kwargs)
+
+
+class LiveTurnV1(BaseModel):
+    """A turn of Juniper's that starts without a Mind run (orion-thought, INTENT_HEAD_START_ENABLED)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    correlation_id: str = Field(min_length=1, max_length=200)
+    seconds: float = Field(ge=0, le=600)  # 0: its stance is done
+
+
+@app.post("/turns/live")
+async def live_turn(body: LiveTurnV1) -> dict[str, bool]:
+    """Prime yields to it as to one that runs Mind: no bid while it lasts, and a thought it overlapped is discarded."""
+    JUNIPER_TURNS.mark(body.correlation_id, body.seconds)
+    return {"live": body.seconds > 0}
 
 
 @app.post("/v1/mind/run", response_model=MindRunResultV1)

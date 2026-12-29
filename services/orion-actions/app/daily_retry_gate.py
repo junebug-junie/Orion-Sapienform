@@ -1,14 +1,13 @@
-"""Bounded retries for the nightly daily_pulse_v1 / daily_metacog_v1 jobs.
+"""Bounded retries for the daily daily_pulse_v1 job.
 
 Before this, the scheduler loop (every 45s) re-ran a failed daily job on every
 tick until local midnight, because only a success sets the job's done-today
-cursor. A deterministic failure (daily_metacog_prompt_over_limit, 2026-09-03 to
-09-30) therefore ran 230-280 times a night.
+cursor. A deterministic failure therefore ran 230-280 times a night (2026-09-03 to 09-30).
 
 Retries now depend on what kind of failure it was (``classify_daily_failure``):
 
-- deterministic (the same input will fail the same way: prompt over limit,
-  JSON parse/validation, truncated output): at most 3 tries per scheduled local
+- deterministic (the same input will fail the same way: JSON
+  parse/validation, truncated output): at most 3 tries per scheduled local
   date, 10 then 30 minutes apart, then give up for that date;
 - transient (timeouts, GPU pool / gateway capacity refusals, notify down):
   retry every 60 minutes until the local date ends -- an outage at 20:15 should
@@ -55,7 +54,6 @@ DAILY_ATTEMPT_STATE_FILENAME = "daily_attempts.json"
 # errors (30 days to 2026-10-01) and the RuntimeErrors raised in
 # orion-actions' _execute_daily / _run_plan.
 _DETERMINISTIC_MARKERS = (
-    "prompt_over_limit",
     "truncated_generation",
     "daily_json_parse_unavailable",
     "llm output must be a json object",

@@ -144,16 +144,11 @@ async def test_the_door_round_trips_in_real_sql() -> None:
 
 
 @pytest.mark.asyncio
-async def test_self_now_reaffirm_and_lived_freshness_in_real_sql() -> None:
-    """Issue #5527: real PostgreSQL verification of REAFFIRM_SELF_DEFINITION_SQL,
-    LAST_SELF_NOW_VERSION_SQL, NEWEST_SELF_DEFINITION_SQL, SELF_NOW_ENTRY_IDS_SQL,
-    and MATERIAL_FRESHNESS_QUERIES['lived'] (including leading/trailing tabs/newlines)."""
+async def test_self_now_reaffirm_in_real_sql() -> None:
+    """Issue #5527: REAFFIRM_SELF_DEFINITION_SQL and SELF_NOW_ENTRY_IDS_SQL against a real PostgreSQL."""
     asyncpg = pytest.importorskip("asyncpg")
     from datetime import timedelta
     from orion.curiosity.self_now_gather import (
-        LAST_SELF_NOW_VERSION_SQL,
-        MATERIAL_FRESHNESS_QUERIES,
-        NEWEST_SELF_DEFINITION_SQL,
         REAFFIRM_SELF_DEFINITION_SQL,
         SELF_NOW_ENTRY_IDS_SQL,
     )
@@ -180,10 +175,12 @@ async def test_self_now_reaffirm_and_lived_freshness_in_real_sql() -> None:
                 await conn.execute(
                     "CREATE TABLE curiosity_self_questions (question_id text PRIMARY KEY)"
                 )
+                await conn.execute("CREATE TABLE self_now_sitting (run_id text PRIMARY KEY)")
                 for p in (
                     "services/orion-sql-db/manual_migration_evolving_self_patch1_v1.sql",
                     "services/orion-sql-db/manual_migration_evolving_self_reaffirm_v1.sql",
                     "services/orion-sql-db/manual_migration_evolving_self_reaffirm_v1.sql",
+                    "services/orion-sql-db/manual_migration_self_now_story_v1.sql",
                 ):
                     await conn.execute((REPO / p).read_text())
 
@@ -225,12 +222,7 @@ async def test_self_now_reaffirm_and_lived_freshness_in_real_sql() -> None:
                 r3 = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t2, "run-r3", "self-definition:v1")
                 assert (r3[0]["reaffirmed_count"], r3[0]["reaffirmed_at"]) == (3, t3)
 
-                # Watermark & exclusion queries see reaffirmed_at and reaffirmed_run_id.
-                last_row = (await conn.fetch(LAST_SELF_NOW_VERSION_SQL))[0]
-                assert last_row["last_checked_at"] == t3
-                assert last_row["reaffirmed_count"] == 3
-                newest_row = (await conn.fetch(NEWEST_SELF_DEFINITION_SQL, "self:definition", t4))[0]
-                assert (newest_row["reaffirmed_at"], newest_row["reaffirmed_count"]) == (t3, 3)
+                # The exclusion query sees every run that kept it.
                 ex_rows = await conn.fetch(SELF_NOW_ENTRY_IDS_SQL)
                 v1 = next(r for r in ex_rows if r["entry_id"] == "self-definition:v1")
                 assert v1["reaffirmed_run_id"] == "run-r3"
@@ -244,29 +236,10 @@ async def test_self_now_reaffirm_and_lived_freshness_in_real_sql() -> None:
                 )
                 assert await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t4 + timedelta(hours=1), "run-stale", "self-definition:v1") == []
 
-                # Lived freshness query: leading/trailing tabs & newlines + internal whitespace collapse
-                # must NOT trip the gate; a real text change must.
-                lived_sql = dict(MATERIAL_FRESHNESS_QUERIES)["lived"]
-                await conn.execute(
-                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at) "
-                    "VALUES ($1, 'self:lived:q1', 1, $2, 'curiosity_self_inquiry', $3)",
-                    "lived-1", "Hello world.", t1,
-                )
-                assert (await conn.fetchrow(lived_sql))["ts"] == t1
-
-                await conn.execute(
-                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at) "
-                    "VALUES ($1, 'self:lived:q1', 2, $2, 'curiosity_self_inquiry', $3)",
-                    "lived-2", "\n\t  Hello   \n\tworld.\r\n ", t2,
-                )
-                assert (await conn.fetchrow(lived_sql))["ts"] == t1
-
-                await conn.execute(
-                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at) "
-                    "VALUES ($1, 'self:lived:q1', 3, $2, 'curiosity_self_inquiry', $3)",
-                    "lived-3", "Hello changed world.", t3,
-                )
-                assert (await conn.fetchrow(lived_sql))["ts"] == t3
+                # Taking v2 back makes v1 the current one again, and v2 cannot be kept any more.
+                await conn.execute("UPDATE self_concept_history SET withdrawn_at = $1 WHERE entry_id = 'self-definition:v2'", t4)
+                assert await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t4 + timedelta(hours=1), "run-r4", "self-definition:v2") == []
+                assert len(await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t4 + timedelta(hours=1), "run-r4", "self-definition:v1")) == 1
         finally:
             await pool.close()
     finally:

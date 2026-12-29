@@ -57,7 +57,7 @@ PRODUCER_VERSION = "self-sense-eval/0.1.0"
 # uses SQLAlchemy. Same tables, same filters, same ordering.
 SELF_DEFINITION_VERSION_SQL_POSITIONAL = (
     "SELECT version FROM self_concept_history "
-    "WHERE concept_id = $1 AND produced_by = $2 "
+    "WHERE concept_id = $1 AND produced_by = $2 AND withdrawn_at IS NULL "
     "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1"
 )
 SELF_DEFINITION_VERSION_ARGS: tuple[str, str] = (

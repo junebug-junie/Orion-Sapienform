@@ -213,3 +213,14 @@ test("debugModel lists open and ended debug lanes, and the page header names the
   assert.deepEqual(gp.debugModel({ shed: {} }), []);   // a pool from before debug lanes
   assert.deepEqual(gp.debugModel(null), []);
 });
+
+test("a run Orion started is named and linked, and any other holder is shown as it is", () => {
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  const names = { "intention-1": { name: "Carrying out a promise: <b>", url: "/prime/gate/act_1" }, "intention-2": { name: "x", url: "javascript:alert(1)" } };
+  assert.equal(gp.holderHtml("durable-runs:intention-1", names, esc),
+    '<a href="/prime/gate/act_1" target="_blank" rel="noopener" title="durable-runs:intention-1">Carrying out a promise: &lt;b></a>');
+  assert.equal(gp.holderHtml("durable-runs:intention-2", names, esc), "durable-runs:intention-2");
+  assert.equal(gp.holderHtml("durable-runs:constructor", names, esc), "durable-runs:constructor");
+  assert.equal(gp.holderHtml("orion-<hub>", names, esc), "orion-&lt;hub>");
+  assert.equal(gp.holderHtml(null, undefined, esc), "");
+});

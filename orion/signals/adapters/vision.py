@@ -5,6 +5,7 @@ from orion.signals.signal_ids import make_signal_id
 from orion.signals.models import OrionOrganRegistryEntry, OrionSignalV1
 from orion.signals.normalization import NormalizationContext
 from orion.signals.registry import ORGAN_REGISTRY
+from orion.vision.stream_ids import CAR_VIEW_STREAM_IDS
 
 
 class VisionAdapter(OrionSignalAdapter):
@@ -21,6 +22,9 @@ class VisionAdapter(OrionSignalAdapter):
         prior_signals: Dict[str, OrionSignalV1],
         norm_ctx: NormalizationContext,
     ) -> Optional[OrionSignalV1]:
+        inputs = payload.get("inputs")
+        if isinstance(inputs, dict) and inputs.get("stream_id") in CAR_VIEW_STREAM_IDS:
+            return None  # the body car's own view changes because Orion drives: no exogenous signal
         entry = registry.get(self.organ_id) or ORGAN_REGISTRY.get(self.organ_id)
         if entry is None:
             return None

@@ -99,6 +99,7 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # Memory episode distiller (2026-10-02, spec 2026-09-30-memory-episode-redesign):
         # agent class at system priority, its own name so pool telemetry can see it.
         "memory_distill",
+        "wonder",
         # Human-turn twin of metacog (2026-10-06, spec 2026-10-06-thermal-controller-redesign D4):
         # same pool class, interactive priority, so a heat shed never holds a live Hub turn.
         # System-only: see SYSTEM_LLM_ROUTES.
@@ -133,6 +134,9 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # see SYSTEM_LLM_ROUTES and CORTEX_OVERRIDE_SYSTEM_ROUTES.
         "judge",
         "understanding_judge",
+        # An investigation or a review Prime asked for (2026-12-25, issue #5159): the metacog worker at background priority,
+        # in a class of its own that never reaches chat's card. Yields: see BACKGROUND_LLM_ROUTES.
+        "commission",
     }
 )
 
@@ -166,6 +170,7 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "agent-burst",
     "chat-burst",
     "memory_distill",
+    "wonder",
     "metacog_turn",
     "quick_turn",
     "quick_embodied",
@@ -176,6 +181,7 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "retro_watch",
     "judge",
     "understanding_judge",
+    "commission",
 )
 
 if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
@@ -207,7 +213,7 @@ if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
 # ORION_REVERIE_METACOG_BACKGROUND_ENABLED is flipped on, so the unmitigated failure/timeout rate
 # under real load can be observed first.
 # `prime` left this set 2026-11-03 (pool priority system, now in SYSTEM_LLM_ROUTES).
-BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background"})
+BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background", "commission", "wonder"})
 
 if not BACKGROUND_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
     raise RuntimeError(
@@ -230,8 +236,9 @@ if not BACKGROUND_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
 # `_background` lane needing the same guarantee should add itself here explicitly.
 # `metacog_turn` (2026-10-06) is the same worker at interactive pool priority: it must pin too.
 # `metacog_perception` (2026-10-23) is the same worker at perception priority: it must pin too.
+# `commission` (2026-12-25) asks the same worker first: it must pin too.
 METACOG_LLM_ROUTES: FrozenSet[str] = frozenset(
-    {"metacog", "metacog_background", "metacog_turn", "metacog_perception"}
+    {"metacog", "metacog_background", "metacog_turn", "metacog_perception", "commission"}
 )
 
 if not METACOG_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
@@ -297,7 +304,7 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
 #: (services/orion-llm-gateway/app/lane_routes.py) rewrites every agent-lane call without a
 #: hold to `agent`; a route here survives that. `judge` (2026-11-12): without this the 5b
 #: judge off a gpu2-seat hold was rewritten to `agent`, a class that still lists agent-gpu2.
-AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1"})
+AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1", "wonder"})
 
 #: System-only routes cortex-exec still accepts as a caller-supplied `ctx["llm_route"]`.
 #: This is the explicit decision SYSTEM_LLM_ROUTES asks for: Hub (its picker and its raw
@@ -306,7 +313,13 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_
 #: orion-embodiment's town speech arrives at cortex-exec only as this override. `judge`
 #: (2026-11-12): harness finalize's 5b judge reaches cortex-exec only as ctx["llm_route"]
 #: (orion/harness/finalize.py build_finalize_reflect_context).
-CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset({"quick_embodied", "judge", "understanding_judge"})
+# `metacog_perception` (2026-12-25): vision-council scene interpretation reaches
+# cortex-exec as this override. Dropped, the hop would fall through to `quick`.
+# `quick_turn` (2026-12-27): the thin turn (orion/hub/thin_turn.py) names it for its stance and its reply. Dropped here,
+# that stance would run on `chat`, the slow lane the thin turn exists to leave.
+CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn"}
+)
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:
     raise RuntimeError(
@@ -426,6 +439,10 @@ AGENT_ROUTE_FCC_MODEL_LABEL = fcc_model_for_route("agent")
 assert AGENT_ROUTE_FCC_MODEL_LABEL, "'agent' must resolve to a real FCC model label"
 
 
+WONDER_ROUTE = "wonder"
+WONDER_ROUTE_FCC_MODEL_LABEL = f"{FCC_LLAMACPP_MODEL_PREFIX}{WONDER_ROUTE}"
+
+
 def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     """Is `resolved_fcc_model_label` the agent compute lane's model?
 
@@ -443,7 +460,7 @@ def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     2026-09-07: a single shared dispatch queue let one long agent-lane run block a
     real chat turn for its whole duration.
     """
-    return resolved_fcc_model_label == AGENT_ROUTE_FCC_MODEL_LABEL
+    return resolved_fcc_model_label in (AGENT_ROUTE_FCC_MODEL_LABEL, WONDER_ROUTE_FCC_MODEL_LABEL)
 
 
 DEEP_THINKER_ROUTE = "deep.thinker.v1"
@@ -460,8 +477,21 @@ def turn_route_for_model_label(resolved_fcc_model_label: object) -> Optional[str
     live 2026-12-15: deferred after 271 s and 254 s, hecate idle). Takes the fully resolved label,
     like `is_agent_route_model_label`.
     """
+    if resolved_fcc_model_label == WONDER_ROUTE_FCC_MODEL_LABEL:
+        return WONDER_ROUTE
     if is_agent_route_model_label(resolved_fcc_model_label):
         return "agent"
     if resolved_fcc_model_label == DEEP_THINKER_FCC_MODEL_LABEL:
         return DEEP_THINKER_ROUTE
     return None
+
+
+# The thin turn (orion/hub/thin_turn.py) names this route for its stance and its reply. It is no setting: by this name
+# orion-thought and orion-cortex-exec know such a request, skip the slow context, and keep back what they would store as
+# Orion's until Hub has answered with it (orion/cognition/thin_turn_hold.py).
+THIN_STANCE_ROUTE = "quick_turn"
+
+
+def is_thin_turn_route(route: object) -> bool:
+    """The caller asked for the thin turn's route: a stance with a few seconds to answer in."""
+    return isinstance(route, str) and route.strip().lower() == THIN_STANCE_ROUTE

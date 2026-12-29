@@ -5,7 +5,7 @@ docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md §6.3 "Ac
 
 Two routes, both idempotent:
 - physical_body.outcome.v1 -> embodied_action. Upsert by action_id. A timeline entry is added once
-  per (status, observed_at), so an outbox replay adds nothing. status is the latest terminal status
+  per (status, observed_at), and once more per label given to that outcome, so an outbox replay adds nothing. status is the latest terminal status
   once one arrived, else the latest status.
 - physical_body.state.v1 with change_kind -> embodied_body_event (insert, on conflict do nothing).
   A state without change_kind (a heartbeat or a publish-only change) gets no row and no ack.
@@ -27,6 +27,9 @@ A session end arrives as a state row with change_kind "session_ended" and is sto
 change (to_value = the ended reason, detail = lease id, who, moves used, moves max).
 traverse_acts and retry_after_s are message fields only, never columns (MESSAGE_ONLY_FIELDS).
 
+Free roam (2026-12-25): physical_body.roam_segment.v1 is handed to app/body_roam_persist.py, which stores it
+in embodied_roam_segment and acks it here as pbr-<segment_id>.
+
 A payload that does not validate, or an unknown physical_body.* kind, is dead-lettered
 (bus_fallback_log) and acked as rejected {event_id: reason} when an event id can be read, so the Pi
 stops retrying and the reject stays visible. A database error is dead-lettered and NOT acked: the Pi
@@ -45,6 +48,7 @@ from pydantic import ValidationError
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.grammar.body_act_build import TRAVERSE_ACTOR, build_traverse_acts
 from orion.schemas.grammar import ActV1
+from orion.schemas.physical_body_roam import PHYSICAL_BODY_ROAM_SEGMENT_KIND
 from orion.schemas.physical_body import (
     ADMISSION_REASON_PREFIX,
     PHYSICAL_BODY_OUTCOME_KIND,
@@ -184,9 +188,17 @@ def merge_action_row(
     event_id = outcome_event_id(out.action_id, out.status)
     obs = _iso(out.observed_at)
 
+    # One entry per (status, observed_at), and one more for each label given to it. The Pi sends a move's last
+    # outcome again with the label on it, so every label of a move has the same status and observed_at.
     timeline = list(row.get("timeline") or [])
-    if not any(e.get("status") == out.status and e.get("observed_at") == obs for e in timeline):
-        timeline.append({"status": out.status, "reason": out.reason, "observed_at": obs, "event_id": event_id})
+    entry = {"status": out.status, "reason": out.reason, "observed_at": obs, "event_id": event_id}
+    same = ("status", "observed_at")
+    if not _missing(out.human_label):
+        entry |= {"human_label": out.human_label, "label_by": out.label_by,
+                  "labelled_at": _iso(out.labelled_at) if out.labelled_at is not None else None}
+        same += ("human_label", "label_by", "labelled_at")
+    if not any(all(e.get(k) == entry[k] for k in same) for e in timeline):
+        timeline.append(entry)
     timeline.sort(key=lambda e: (e.get("observed_at") or "", e.get("status") or ""))
     row["timeline"] = timeline
 
@@ -206,14 +218,21 @@ def merge_action_row(
         "uno_session": out.uno_session or legacy.get("uno_session"),
         "seq": out.seq if out.seq is not None else legacy.get("seq"),
         "cmd_id": out.command_id,
-        # Phase 6. why rides every outcome row of an Orion move; the session id rides Orion and RC rows;
-        # a label is given once, by a person, at drive time. Kept once known: a later row never blanks them.
+        # Phase 6. why rides every outcome row of an Orion move; the session id rides Orion and RC rows.
+        # Kept once known: a later row never blanks them.
         "why": out.why,
         "orion_session_id": out.orion_session_id,
-        "human_label": out.human_label,
-        "label_by": out.label_by,
         "demo_kind": out.demo_kind,
     }
+    # A label is a person's word, and she may change it: the label given last wins, with who gave it, whatever
+    # order they arrive in. A label with no labelled_at (an older Pi) counts from the move's own time, so it
+    # loses to any label given after the move. Between two such labels of one row the first arrival of each
+    # counts: a replay adds no entry and changes nothing, but neither does going back to the earlier word.
+    # A row with no label never blanks one.
+    if not _missing(out.human_label):
+        labelled = [e for e in timeline if not _missing(e.get("human_label"))]
+        newest = sorted(labelled, key=lambda e: e.get("labelled_at") or e.get("observed_at") or "")[-1]
+        row["human_label"], row["label_by"] = newest["human_label"], newest.get("label_by")
     for key, value in fills.items():
         if _missing(row.get(key)) and not _missing(value):
             row[key] = value
@@ -461,6 +480,7 @@ async def handle_physical_body_envelope(
     insert_event: Callable[[dict[str, Any]], bool] = db_insert_body_event,
     mark_written: Optional[Callable[[bool, Optional[str]], None]] = None,
     mark_failed: Optional[Callable[[Any], None]] = None,
+    store_segment: Optional[Callable[..., bool]] = None,
 ) -> Optional[PhysicalBodyStoredV1]:
     """Store one body envelope and ack it. Returns the ack sent (None when no ack is due)."""
     payload = env.payload
@@ -480,6 +500,13 @@ async def handle_physical_body_envelope(
         await _publish_ack(bus, env, ack, service=service)
         return ack
 
+    if env.kind == PHYSICAL_BODY_ROAM_SEGMENT_KIND:
+        # Free roam (2026-12-25): one stored stretch of driving. Its own module, the same ack channel.
+        from app import body_roam_persist
+
+        return await body_roam_persist.handle_roam_segment_envelope(
+            env, bus=bus, service=service, dead_letter=dead_letter, mark_written=mark_written,
+            mark_failed=mark_failed, **({"store_segment": store_segment} if store_segment is not None else {}))
     if env.kind not in HANDLED_KINDS:
         return await _reject(f"unknown_kind:{env.kind}")
     if not isinstance(payload, dict):

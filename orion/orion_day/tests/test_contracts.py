@@ -71,7 +71,7 @@ def test_request_asks_for_enough_context_for_digest_note_and_carry_forward():
     brief = _brief()
     request = build_orion_day_request(brief)
     need = request.admission.requirements["minimum_context_tokens"]
-    assert need == minimum_context_tokens(brief) == brief.llm_view.approx_tokens + 2000 + 12000 + 13000 + 10000
+    assert need == minimum_context_tokens(brief) == brief.llm_view.approx_tokens + 2000 + 12000 + 16384 + 10000
     # A heavy day (the live 2026-09-29 digest: ~70k estimated tokens) cannot go to the 65,536-token chat card.
     heavy = brief.model_copy(update={"llm_view": brief.llm_view.model_copy(update={"approx_tokens": 69938})})
     assert minimum_context_tokens(heavy) > 65536

@@ -308,7 +308,7 @@ def scan_python(path: Path, tokens: frozenset[str], rel: str) -> list[ConsumerHi
     ]
 
 
-def scan_config(path: Path, tokens: frozenset[str], rel: str) -> list[ConsumerHit]:
+def scan_config(path: Path, tokens: Iterable[str], rel: str) -> list[ConsumerHit]:
     """Plain line scan for metric names in YAML/JSON.
 
     Structured parsing was considered and rejected: these files carry metric
@@ -319,9 +319,15 @@ def scan_config(path: Path, tokens: frozenset[str], rel: str) -> list[ConsumerHi
     hits: list[ConsumerHit] = []
     is_test = _is_test_path(rel)
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return hits
+    # A line cannot hold a token its file does not. Most files hold few of the
+    # hundreds of tokens, and testing every token on every line was most of the scan.
+    tokens = [t for t in tokens if t in text]
+    if not tokens:
+        return hits
+    lines = text.splitlines()
     for lineno, line in enumerate(lines, start=1):
         stripped = line.strip()
         if stripped.startswith("#"):

@@ -69,7 +69,8 @@ from .want_ledger import WantLedgerSQL
 from .orion_record import OrionDockerCallSQL, OrionHostReachCensusSQL, OrionTurnStepSQL
 from .orion_project import OrionProjectSQL
 from .orion_project_shelf import OrionProjectChoiceSQL, OrionProjectIdeaSQL
-from .orion_want import OrionWantEventSQL
+from .orion_want import OrionWantEventSQL, OrionWantTouchMarkSQL
+from .ladder_watch import LadderWatchRunSQL
 from .claude_tool_call_log import ClaudeToolCallLogSQL
 from .llm_call_usage import LlmCallUsageSQL
 from .transport_baseline_hourly import TransportBaselineHourlySQL
@@ -86,6 +87,7 @@ from .social_room_turn import SocialRoomTurnSQL
 from .external_room_message import ExternalRoomMessageSQL
 from .town_sim import TownSimPredictionSQL, TownSimSceneSQL
 from .embodied_body import EmbodiedActionSQL, EmbodiedBodyEventSQL
+from .body_roam import BodyRoamDecisionSQL, EmbodiedRoamSegmentSQL
 from .external_room_participant import ExternalRoomParticipantSQL
 from .endogenous_runtime_record import EndogenousRuntimeRecordSQL
 from .endogenous_runtime_audit import EndogenousRuntimeAuditSQL
@@ -193,10 +195,12 @@ __all__ = [
     "OrionDockerCallSQL",
     "OrionTurnStepSQL",
     "OrionHostReachCensusSQL",
+    "LadderWatchRunSQL",
     "OrionProjectSQL",
     "OrionProjectIdeaSQL",
     "OrionProjectChoiceSQL",
     "OrionWantEventSQL",
+    "OrionWantTouchMarkSQL",
     "ClaudeToolCallLogSQL",
     "LlmCallUsageSQL",
     "TransportBaselineHourlySQL",

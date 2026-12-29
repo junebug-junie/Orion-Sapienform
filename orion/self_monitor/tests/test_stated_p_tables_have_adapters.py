@@ -19,7 +19,7 @@ from orion.self_monitor.collect import SOURCES
 
 ROOT = Path(__file__).resolve().parents[3]
 # Column names that hold a chance or a coverage stated before an outcome (or look like one).
-STATED_P_COLUMNS = frozenset({"p", "predicted", "stated_p", "probability", "coverage", "confidence", "probs",
+STATED_P_COLUMNS = frozenset({"p", "predicted", "stated_p", "stated", "probability", "coverage", "confidence", "probs",
                               "quantiles"})
 
 _CREATE = re.compile(r"CREATE TABLE(?: IF NOT EXISTS)?\s+([\w.\"]+)\s*\((.*?)\)\s*;", re.S | re.I)

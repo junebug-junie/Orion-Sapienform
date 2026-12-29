@@ -38,6 +38,23 @@ def test_stop_before_enter_never_starts_arecord():
     assert spawned == []
 
 
+def test_the_end_of_her_speech_is_the_second_enter_not_the_end_of_arecord(monkeypatch):
+    from app import cli
+
+    now = [100.0]
+
+    class _SlowToEnd(_Proc):
+        def communicate(self, timeout=None):
+            now[0] += 1.5    # arecord hands over its bytes
+            return super().communicate(timeout)
+
+    monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
+    keys = iter(["\n", "\n"])
+    assert _capture_loop(30, stop_check=lambda: False, read_key=lambda: next(keys),
+                         spawn=lambda: _SlowToEnd(b"RIFF" + b"\x00" * 120), clock=lambda: 0)
+    assert cli.LAST_CAPTURE_ENDED == 100.0
+
+
 def test_second_enter_returns_the_wav():
     keys = iter(["\n", "\n"])
     wav = b"RIFF" + b"\x00" * 120

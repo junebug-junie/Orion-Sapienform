@@ -52,7 +52,7 @@ def file_columns(sql: str) -> list[str]:
     m = VIEW_RE.search(body)
     if not m:
         raise SystemExit("view orion_scope.substrate_action_outcomes not found in the grant file")
-    return [c.strip() for c in m.group(1).split(",")]
+    return [c.split()[-1] for c in m.group(1).split(",")]  # "CASE ... END AS name" is name
 
 
 ROLE = "orion_readonly"
@@ -97,6 +97,7 @@ def unlisted(want: list[str], have: set[str]) -> list[str]:
 
 
 # Columns the view must never show live (the blind-arm rule; see the grant file's header).
+# What it must blank on the cooling act's rows only is not visible in names: the blind check reads the rows (row_mark).
 NEVER = ("arm",)
 
 

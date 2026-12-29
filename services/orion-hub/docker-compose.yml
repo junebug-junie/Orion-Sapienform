@@ -31,6 +31,7 @@ services:
       - path: .env
         required: false
     environment:
+      - SERVICE_NAME=hub-retro-gateway
       - RECALL_PG_DSN=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - POSTGRES_URI=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - DATABASE_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
@@ -158,6 +159,8 @@ services:
       # (asyncpg ignores it). Host networking makes the hub look like the Docker
       # gateway (172.18.0.1) by IP; the headroom alarm groups by this name.
       - PGAPPNAME=orion-hub
+      # Embodiment panel: the car camera on the Pi (scripts/embodiment_panel_routes.py).
+      - HUB_BODY_RETINA_URL=${HUB_BODY_RETINA_URL:-http://100.124.50.72:8733}
       # Swing B: same projects root the governor uses (orion/dig/project.py).
       - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       # Writable mount of /mnt/orion-fcc/attachments. Not the sandbox tree.
@@ -169,6 +172,8 @@ services:
       - HUB_CHAT_DURABLE_ENABLED=${HUB_CHAT_DURABLE_ENABLED:-true}
       - HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS=${HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS:-1}
       - HUB_CURIOSITY_DURABLE_RUNS_URL=${HUB_CURIOSITY_DURABLE_RUNS_URL:-http://127.0.0.1:8124}
+      - HUB_BODY_LENS_CACHE_PATH=${HUB_BODY_LENS_CACHE_PATH:-/mnt/orion-fcc/body_lens/atlas_latest.json}
+      - HUB_BODY_TAB_ENABLED=${HUB_BODY_TAB_ENABLED:-true}
       - HUB_MIND_URL=${HUB_MIND_URL-http://127.0.0.1:6611}
       - ENDOGENOUS_OUTREACH_STRAIN_REPORT_ENABLED=${ENDOGENOUS_OUTREACH_STRAIN_REPORT_ENABLED:-true}
       - ENDOGENOUS_OUTREACH_STRAIN_REPORT_MIN_EPISODE_SEC=${ENDOGENOUS_OUTREACH_STRAIN_REPORT_MIN_EPISODE_SEC:-3600}
@@ -184,6 +189,7 @@ services:
       - HUB_CURIOSITY_DREAM_HYPOTHESES_PER_RUN=${HUB_CURIOSITY_DREAM_HYPOTHESES_PER_RUN:-3}
       - HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED=${HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED:-true}
       - HUB_CURIOSITY_FOCUS_ENABLED=${HUB_CURIOSITY_FOCUS_ENABLED:-true}
+      - HUB_CURIOSITY_ASK_JUNIPER_ENABLED=${HUB_CURIOSITY_ASK_JUNIPER_ENABLED:-true}
       - HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE=${HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE:-true}
       # Core service identity
       - PROJECT=${PROJECT}
@@ -290,6 +296,10 @@ services:
       - HUB_AITOWN_ADMIN_KEY=${HUB_AITOWN_ADMIN_KEY:-}
       - HUB_AITOWN_WORLD_ID=${HUB_AITOWN_WORLD_ID:-}
       - HUB_DEV_UNIVERSE_URL=${HUB_DEV_UNIVERSE_URL:-http://100.92.216.81:8790}
+      # Daily work-in-play page (scripts/arcs_roundup_loop.py).
+      - HUB_ARCS_ROUNDUP_ENABLED=${HUB_ARCS_ROUNDUP_ENABLED:-true}
+      - HUB_ARCS_ROUNDUP_TZ=${HUB_ARCS_ROUNDUP_TZ:-America/Denver}
+      - HUB_ARCS_ROUNDUP_HOUR=${HUB_ARCS_ROUNDUP_HOUR:-6}
       - HUB_ATTENTION_TRACKER_ENABLED=${HUB_ATTENTION_TRACKER_ENABLED:-true}
       - SUBSTRATE_TELEMETRY_BASE_URL=${SUBSTRATE_TELEMETRY_BASE_URL:-}
       - SUBSTRATE_TELEMETRY_READ_TOKEN=${SUBSTRATE_TELEMETRY_READ_TOKEN:-}

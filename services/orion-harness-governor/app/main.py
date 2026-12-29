@@ -20,6 +20,7 @@ from .cancel_listener import run_cancel_worker
 from .claude_tools_listener import run_claude_tools_worker
 from .sandbox_sync_loop import run_sandbox_sync_loop
 from .settings import settings
+from .wiki_archive_loop import run_wiki_archive_loop
 
 logging.basicConfig(
     level=logging.INFO,
@@ -147,6 +148,22 @@ async def lifespan(app: FastAPI):
     # Sandbox git sync (issue #4358): here, not in the Hub. Skips itself while a turn holds the lock.
     app.state.sandbox_sync_stop_event = asyncio.Event()
     app.state.sandbox_sync_task = asyncio.create_task(run_sandbox_sync_loop(app.state.sandbox_sync_stop_event))
+    # Scratch wiki archive pass (Swing 3): deterministic, no LLM, ships off until Swing 1 has opens.
+    try:
+        from orion.memory.mesh_edge import wiki_read_probe
+
+        logger.info("%s", wiki_read_probe())
+    except Exception as exc:  # noqa: BLE001 -- startup probe must never block governor boot
+        logger.warning("mesh_edge_wiki_probe readable=0 err=%s", type(exc).__name__)
+    app.state.wiki_archive_stop_event = asyncio.Event()
+    app.state.wiki_archive_task = asyncio.create_task(
+        run_wiki_archive_loop(
+            app.state.wiki_archive_stop_event,
+            is_enabled=settings.orion_wiki_archive_enabled,
+            every_sec=settings.orion_wiki_archive_interval_sec,
+            days=settings.orion_wiki_archive_days,
+        )
+    )
     app.state.heartbeat_chassis = build_heartbeat_chassis()
     try:
         await app.state.heartbeat_chassis.start_background()
@@ -159,6 +176,12 @@ async def lifespan(app: FastAPI):
         logger.warning("system_health_heartbeat_start_failed error=%s", exc)
         app.state.heartbeat_chassis = None
     yield
+    app.state.wiki_archive_stop_event.set()
+    archive_task = getattr(app.state, "wiki_archive_task", None)
+    if archive_task is not None and not archive_task.done():
+        archive_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await archive_task
     app.state.sandbox_sync_stop_event.set()
     sync_task = getattr(app.state, "sandbox_sync_task", None)
     if sync_task is not None and not sync_task.done():
@@ -277,6 +300,8 @@ async def health() -> JSONResponse:
             "claude_tools_alive": (None if not settings.orion_bus_enabled
                                    else _task_alive(getattr(app.state, "claude_tools_task", None))),
             "claude_tools_enabled": settings.claude_tools_enabled,
+            # Wonder sittings (design section 13): Hub refuses to start a sitting until this is true.
+            "wonder_binding": True,
         }
     )
 

@@ -128,6 +128,17 @@ def test_tick_writes_a_real_zero_when_calm_and_the_street_is_visible(listener_up
     assert write["value"] == 0.0 and write["evidence_event_ids"] == []
 
 
+def test_a_car_frame_does_not_make_the_street_visible(listener_up) -> None:
+    """body_car is on the log-only list beside the doorbell, but it is not a street camera."""
+    w = _worker(perception_log_only_stream_ids="doorbell,body_car")
+    w._street_state().frame_seen("body_car", NOW.timestamp())
+    w._street_attention_tick(now=NOW)
+    assert w.writes == []
+    w._street_state().frame_seen("doorbell", NOW.timestamp())
+    w._street_attention_tick(now=NOW)
+    assert [x["value"] for x in w.writes] == [0.0]
+
+
 def test_the_node_returns_to_calm_after_the_hold(listener_up) -> None:
     w = _worker()
     w._street_state().frame_seen("walkway", NOW.timestamp())

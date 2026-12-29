@@ -316,3 +316,14 @@ def test_no_other_kind_waits_here_or_is_waited_for(ref):
     assert it.general_wait(st, st.open[1], T0) is None
     st = taken(taken(it.PrimeIntentionsStateV1(), A, ref, order_status="submitted"), B, "dream_day:1")
     assert it.general_wait(st, st.open[1], T0) is None
+
+
+def test_the_script_that_applies_the_grant_accepts_it():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("apply_grant", REPO / "scripts/apply_orion_readonly_grant.py")
+    door = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(door)
+    _, why, views, granted = door.plain_read(GRANT.read_text())
+    tables = {"public.prime_gate_event": "r", "public.prime_gate_email": "r"}
+    assert why == [] and views == {"public.prime_gate_daily"} and door.live_refusals(views, granted, tables) == []

@@ -31,6 +31,7 @@ from orion.exploration.direction import (AgendaRead, Direction, allowed_options,
 from orion.exploration.findings import Draft, EvidenceNotOpened, Touch
 from orion.exploration.rules import ChainLimits, Start
 from orion.exploration.trail import HUB_OVER, Trail
+from orion.exploration.words import WORDS_MAX, clip
 from orion.refs import ref_kind
 from orion.schemas.agenda import REASON_CAP, REQUEST_REF, AgendaDirectionV1, PrimeAgendaV1
 from orion.schemas.exploration import HIDDEN_WORK_FIELDS as HIDDEN
@@ -59,6 +60,8 @@ LOOK_OUT, MET, OWN_LOOK, ANOTHER_LOOK = "look:", "met:", "met:own_look", "met:an
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
+LOOK_TIME_SPENT = "look_time_spent: this look had"            # its own database time, not a slow database. Says how much was left
+WORDS_SEC = 5.0         # all the reads of one question together, with EXPLORER_WORDS_ENABLED
 PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
 # Presence, activation, why, and why no model may choose a step now (None: it may).
@@ -67,6 +70,14 @@ PresenceNow = Callable[[], Awaitable[tuple[str, str, str, Optional[str]]]]
 AgendaNow = Callable[[], Awaitable[tuple[Optional[str], Optional[str]]]]
 Tell = Callable[[ExplorationFindingV1], Awaitable[None]]
 Pick = Callable[[ExplorationPickRequestV1], Awaitable[ExplorationPickAnswerV1]]
+
+
+class WordsUnread(RuntimeError):
+    """The words of a record could not be read. ``cause``: the name of the database error."""
+
+    def __init__(self, text: str, cause: str) -> None:
+        super().__init__(text)
+        self.cause = cause
 
 
 @dataclass(frozen=True)
@@ -109,6 +120,7 @@ class Coordinator:
         self.tell, self.told, self.tell_error = tell, 0, None
         self.pick, self.picks = pick, {"picked": 0, "stopped": 0, "refused": 0}
         self.pick_refusals: dict[str, int] = {}     # the word before the colon of each reason -> how often, since boot
+        self.pick_unasked: dict[str, int] = {}      # the "unasked" ones by what went wrong: "read_too_slow", or the error's name
         self.pick_held: dict[str, int] = {}         # ties nobody was asked about because of Prime's state: the whole reason -> how often
         self._pick_after: Optional[datetime] = None
         self.proposer = proposer
@@ -622,9 +634,9 @@ class Coordinator:
             await self.store.save_work(work)
             if (self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC
                     and not (self._pick_after and self.now() < self._pick_after)
-                    and not any(s.pick and s.pick.reason == START_WORDLESS for s in work.steps_json) and await self._prime_allows_pick()):
+                    and not any(s.pick and (s.pick.reason or "").startswith(START_WORDLESS) for s in work.steps_json) and await self._prime_allows_pick()):
                 # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
-                step.pick = await self._ask_model(work.start_ref, tied, eyes)
+                step.pick = await self._ask_model(work.start_ref, tied, eyes, words_sec=limits.db_seconds - work.db_seconds)
                 if step.pick.outcome != "refused":
                     ref = step.took = step.pick.model_took
                 if step.pick.outcome == "stopped":
@@ -681,29 +693,58 @@ class Coordinator:
             self.pick_held[why] = self.pick_held.get(why, 0) + 1
         return why is None
 
-    async def _ask_model(self, start: str, tied: list[str], eyes: Readers) -> StepPickV1:
+    async def _things(self, refs: list[str], eyes: Readers, words_sec: float) -> tuple[dict[str, PickThingV1], dict[str, str]]:
+        """What a model may be shown of these, and with the switch on why the others say nothing."""
+        if not self.s.words_enabled:
+            return {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in (await eyes.labels(refs)).items()}, {}
+        words = await eyes.words(refs, limit_sec=min(WORDS_SEC, words_sec))
+        # A read that failed is not a record without words: raised, it is an "unasked" refusal that rests, as a failed label read is.
+        if lost := [w for w in words.values() if (w.why or "").startswith("unread: ")]:
+            worst = next((w for w in lost if w.why == "unread: QueryCanceled"), lost[0])
+            raise WordsUnread(f"{worst.kind} {worst.why}", worst.why.removeprefix("unread: "))
+        return ({r: PickThingV1(ref=r, kind=w.kind, label=clip(f'known only by its name: "{w.text}"', WORDS_MAX) if w.named else w.text)
+                 for r, w in words.items() if w.text},
+                {r: w.why for r, w in words.items() if w.why})
+
+    async def _ask_model(self, start: str, tied: list[str], eyes: Readers, *, words_sec: float) -> StepPickV1:
         """One of several equally good next steps, or stop. Anything that goes wrong is a refusal, and code's step stands."""
         asked = StepPickV1(pick_id=uuid4().hex, options=[], code_took=tied[0], outcome="refused", reason="no_labels: fewer than two have words")
+        reading, words_on = True, self.s.words_enabled
         try:
-            words = await eyes.labels([start, *tied])
-            things = {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in words.items()}
+            things, silent = await self._things([start, *tied], eyes, words_sec) if words_sec > 0 or not words_on else ({}, {})
+            reading = False
             shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
-            if start not in things:
-                asked.reason = START_WORDLESS
+            asked.withheld = silent
+            if words_on and words_sec <= 0:
+                asked.reason = f"{LOOK_TIME_SPENT} 0.00 s left, so no words were read"
+            elif start not in things:
+                asked.reason = START_WORDLESS + (f" ({silent[start]})" if start in silent else "")
             elif len(shown) > 1:
                 asked.options = [o.ref for o in shown]
                 got = await self.pick(ExplorationPickRequestV1(pick_id=asked.pick_id, start=things[start], options=shown))
                 if got.outcome == "picked" and got.ref not in asked.options:
                     raise ValueError("the answer names something that was not an option")
                 asked.outcome, asked.model_took, asked.reason, asked.served_by = got.outcome, got.ref, got.reason, got.served_by
+            elif silent:
+                why = Counter(f"{ref_kind(r)} {silent[r].split(':')[0]}" for r in tied if r in silent)
+                asked.reason = f"{asked.reason} ({', '.join(f'{n} {k}' for k, n in sorted(why.items()))})"[:300]
         except Exception as exc:  # noqa: BLE001
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
+            cause = exc.cause if isinstance(exc, WordsUnread) else type(exc).__name__
+            if reading and (isinstance(exc, TimeoutError) or cause == "QueryCanceled"):     # all the reads together, or one that the server stopped
+                cause = "read_too_slow"
+            if cause == "read_too_slow" and words_on and words_sec < WORDS_SEC:
+                asked.reason = f"{LOOK_TIME_SPENT} {words_sec:.2f} s left, and the words were not read in it"
+            else:
+                self.pick_unasked[cause] = self.pick_unasked.get(cause, 0) + 1
+            # Not "no words": the read or the request failed. No text of a record is in it.
+            logger.warning("explorer_pick_unasked pick_id=%s start=%s reason=%s", asked.pick_id, start, asked.reason)
         # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed
         # on 7 days of looks).
         if asked.outcome == "refused":
             why = str(asked.reason).split(":")[0]
             self.pick_refusals[why] = self.pick_refusals.get(why, 0) + 1
-            if why not in ("no_labels", "start_wordless"):
+            if why not in ("no_labels", "start_wordless", "look_time_spent"):
                 self._pick_after = self.now() + PICK_REST
         self.picks[asked.outcome] += 1
         return asked
@@ -888,7 +929,7 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals), "not_asked": dict(self.pick_held)}, "findings_told": self.told, "tell_error": self.tell_error,
+                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals), "unasked_by_cause": dict(self.pick_unasked), "not_asked": dict(self.pick_held)}, "findings_told": self.told, "tell_error": self.tell_error,
                 "asked_look_error": self.asked_error, "asked_looks_waiting": len(self.asked_waiting),
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}

@@ -217,7 +217,7 @@ def asked_at(item: Item, tz: str | None = None) -> Optional[datetime]:
 
 def swap_lived_lines(bundle_items: List[Dict[str, Any]], local_ids: List[str]) -> set[str]:
     """A continuity bundle's ids with the deployed service's lived lines replaced by the local ones."""
-    kept = {str(i.get("id")) for i in bundle_items if str(i.get("source") or "") != "lived_memory"}
+    kept = {str(i.get("id")) for i in bundle_items if str(i.get("source") or "") not in {"lived_memory", "self_ledger"}}
     return kept | set(local_ids)
 
 

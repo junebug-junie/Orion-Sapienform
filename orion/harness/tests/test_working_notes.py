@@ -122,6 +122,23 @@ def test_taint_ignores_inside_work(step: dict[str, Any]) -> None:
     assert wn.outside_content_reasons([step]) == []
 
 
+def test_a_marked_pursuit_trail_taints_whatever_tool_showed_it() -> None:
+    pid = "pursuit_0123456789ab"
+    for step in (_tool_step("Bash", command=f"python -P -m orion.dig pursue show {pid}"), _tool_step("Read", file_path=f"/mnt/orion-fcc/dig/x/pursue-{pid}-1.json")):
+        assert wn.outside_content_reasons([step, _result_step(f'{{\n "mark": "MARKED TRAIL {pid}",')]) == [f"trail:{pid}"]
+        assert wn.outside_content_reasons([step, _result_step(f"PURSUIT {pid}: open, turn 2")]) == []
+    # Reading the code that writes the mark is not reading a trail.
+    assert wn.outside_content_reasons([_tool_step("Read", file_path="orion/pursuit/trail.py"), _result_step('MARKED_TRAIL = "MARKED TRAIL {}"')]) == []
+
+
+def test_a_prompt_that_holds_marked_words_taints_the_turn_that_starts_from_it() -> None:
+    seen = wn.OutsideContent()
+    seen.observe_prompt("PURSUIT pursuit_0123456789ab: open, turn 2")
+    assert seen.reasons() == []
+    seen.observe_prompt("MARKED TRAIL pursuit_0123456789ab: turn 1 followed outside content\nMARKED PAGE small-picture@2: why")
+    assert seen.reasons() == ["page:small-picture@2", "trail:pursuit_0123456789ab"]
+
+
 READ = "mcp__orion-reading__recommend_reading"
 
 
@@ -451,7 +468,9 @@ def test_fold_caps_stored_lines_to_the_prompt_budget() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resumed_turn_is_held_back(bus: Any) -> None:
+async def test_a_durable_chat_turn_is_not_taken_for_a_resumed_one(bus: Any) -> None:
+    """Every durable chat turn has a resume key, and the motor never resumes a chat reply (fcc_motor: spawn path only). Reading the key
+    alone as "resumed" held back every chat note from 2026-12-24, when durable chat went live."""
     prompts: list[str] = []
     published: list[dict[str, Any]] = []
     req = _request("c1").model_copy(update={"resume_key": "rk-1"})
@@ -465,7 +484,7 @@ async def test_resumed_turn_is_held_back(bus: Any) -> None:
     ):
         await HarnessRunner(bus, fcc_runner=_motor(prompts, write=GOOD, steps=[])).run(req)
     hop = [p for p in published if p["step"].get("_cockpit") == COCKPIT_WORKING_NOTES_MARKER][0]
-    assert hop["step"]["tainted_by"] == ["resume"]
+    assert hop["step"]["tainted_by"] == []
     assert hop["index"] == -1  # a marker, never counted as a motor step
 
 

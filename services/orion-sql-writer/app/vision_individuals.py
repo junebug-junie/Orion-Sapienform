@@ -1370,6 +1370,15 @@ def run_one_individuals_cycle(
             except Exception as exc:
                 summary["person_model_error"] = str(exc)[:200]
                 logger.warning("vision_person_model_failed error=%s", exc)
+        # Every tick, not with the person model: who is at the laptop now must not wait ten minutes.
+        from app.vision_belief import run_beliefs
+
+        try:
+            with engine.begin() as conn:
+                summary.update(run_beliefs(conn, ts, tz))
+        except Exception as exc:
+            summary["beliefs_error"] = str(exc)[:200]
+            logger.warning("vision_belief_failed error=%s", exc)
         with engine.begin() as conn:
             summary["asks_expired"] = conn.execute(text(
                 "UPDATE orion_ask SET status='expired' WHERE status='open' "

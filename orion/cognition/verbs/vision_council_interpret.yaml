@@ -1,0 +1,46 @@
+name: vision_council_interpret
+label: Vision council interpret
+description: >
+  One JSON completion for vision-council scene interpretation. The caller sends its
+  own system and user messages (options.caller_messages_verbatim), the route
+  (metacog_perception), and llm_lane chat, which makes the gateway keep that route.
+  No recall, no identity injection. Pool shed is still the caller's job: a refused
+  gateway block comes back on the step result.
+
+category: ExecutiveControl
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+# 5 s over the gateway budget (COUNCIL_LLM_TIMEOUT_SEC, 90), so exec hears the gateway's own
+# deadline reply. The council's orch wait (98 s) and its own wait (100 s) sit above this.
+timeout_ms: 95000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: vision_council_interpret.j2
+
+plan:
+  - name: llm_vision_council_interpret
+    description: Single JSON completion. Messages come from the caller.
+    order: 0
+    prompt_template: vision_council_interpret.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+physiology:
+  tier: 0
+  family: autonomic
+  lanes: [fast]
+  deferrable_window_s: 0

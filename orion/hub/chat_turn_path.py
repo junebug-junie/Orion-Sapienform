@@ -56,6 +56,7 @@ CHAT_PATH_UNREADABLE = "chat_message_path_unreadable"
 # What a GPU pool refusal says, in the stance's reason and in the harness's error (services/orion-llm-gateway
 # app/pool_placement.py), and the refusals that waiting can not change.
 _NO_GPU_MARKS = ("gpu_pool_unavailable", "gpu_pool_recalled", "GPU pool could not place route", "GPU pool took the lease")
+_POOL_UNREACHABLE_MARKS = ("pool_unreachable", "pool_bus_unavailable", "gpu pool unreachable")
 _NEVER_FITS_MARKS = ("min_ctx_exceeds_class", "replay_payload_too_large", "unknown_class", "operator_only_class")
 
 
@@ -67,6 +68,12 @@ def refused_for_no_gpu(error: Any, *, model_answered: Any = False) -> bool:
     it is a spent attempt. Not a step count: a turn refused at its first call has about 17 (start-up, the CLI's 10 retries)."""
     text = str(error or "")
     return not model_answered and any(mark in text for mark in _NO_GPU_MARKS) and not any(mark in text for mark in _NEVER_FITS_MARKS)
+
+
+def refused_for_pool_unreachable(error: Any) -> bool:
+    """The GPU pool service or its bus could not be reached, as distinct from a busy or shed GPU."""
+    text = str(error or "").lower()
+    return any(mark in text for mark in _POOL_UNREACHABLE_MARKS)
 
 
 _CLAIM_SQL = """

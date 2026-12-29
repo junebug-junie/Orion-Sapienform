@@ -115,6 +115,22 @@ def test_a_shown_painting_is_recorded_by_hash_and_the_caption_stays_out():
     assert chat_turn(_row(attachments=json.dumps([_picture(SHA)]))).payload["shown_to_juniper"] == [{"sha256": SHA}]
 
 
+def test_every_picture_orion_can_show_is_recorded():
+    from orion.schemas.introspect import PICTURE_ORIGINS
+
+    for origin in PICTURE_ORIGINS:
+        assert chat_turn(_row(attachments=[_picture(SHA, origin)])).payload["shown_to_juniper"] == [{"sha256": SHA}]
+
+
+def test_the_day_export_keeps_the_same_origins():
+    from pathlib import Path
+
+    from orion.schemas.introspect import PICTURE_ORIGINS
+
+    sql = (Path(__file__).parents[1] / "evals/export_fixture_day.sql").read_text()
+    assert f"x.a->>'origin' IN ({', '.join(repr(o) for o in PICTURE_ORIGINS)})" in sql
+
+
 def test_junipers_uploads_and_broken_hashes_never_count():
     upload = {"sha256": OTHER, "mime": "image/png", "filename": "me.png", "kind": "image"}
     event = chat_turn(_row(has_prompt=True, attachments=[

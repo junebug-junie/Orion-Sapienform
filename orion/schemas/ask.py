@@ -60,6 +60,10 @@ class OrionAskV1(BaseModel):
     # source_kind="eval_label_review", source_ref="<producer>:<batch_id>" (2026-12-06,
     # voice_mirror:<sample_sha256>): Juniper spot-checks blind habit labels in Hub; answered
     # only through POST /api/asks/{id}/eval-label-review (not /answer or /dismiss).
+    # source_kind="curiosity_question", source_ref="curiosity_run:<run_id>" (2026-12-25, Hub
+    # scripts/curiosity_ask_juniper.py): what a curiosity run wants to know from Juniper. Free text up to 2,000
+    # characters, kept as typed; Hub shows it to a later run once and sets applied_at. status "withdrawn" =
+    # never shown to her, with the reason in answer_detail.not_asked.
     source_kind: str
     source_ref: str
 

@@ -275,6 +275,14 @@ class Settings(BaseSettings):
     RECALL_BELIEF_RENDER_BUDGET: int = Field(
         default=128, validation_alias=AliasChoices("RECALL_BELIEF_RENDER_BUDGET")
     )
+    # Self-ledger recall (app/self_ledger.py, issue #4546). The partition allowlist is the
+    # gate; these keys name the directory and the per-turn line cap. Read-only.
+    RECALL_SELF_LEDGER_DIR: str = Field(
+        default="/mnt/orion-fcc/self", validation_alias=AliasChoices("RECALL_SELF_LEDGER_DIR")
+    )
+    RECALL_SELF_LEDGER_MAX_LINES: int = Field(
+        default=3, validation_alias=AliasChoices("RECALL_SELF_LEDGER_MAX_LINES")
+    )
     # Lived-memory recall (app/lived_memory.py, issue #3533): episode_memory, stance
     # crystallizations and person facts, found by meaning + exact words, reranked by a local
     # cross-encoder, at most RECALL_LIVED_MEMORY_MAX_LINES lines into the chat prompt's
@@ -339,6 +347,10 @@ class Settings(BaseSettings):
     )
     RECALL_LIVED_MEMORY_TIMEZONE: str = Field(
         default="America/Denver", validation_alias=AliasChoices("RECALL_LIVED_MEMORY_TIMEZONE")
+    )
+    # Living memory (app/lived_marks.py): off = marks are recorded in the trace and change no order.
+    RECALL_LIVED_MEMORY_MARKS_STEER: bool = Field(
+        default=False, validation_alias=AliasChoices("RECALL_LIVED_MEMORY_MARKS_STEER")
     )
     # The LLM gateway's bus intake (the rewrite's RPC). Must match orion-llm-gateway's own.
     CHANNEL_LLM_INTAKE: str = Field(

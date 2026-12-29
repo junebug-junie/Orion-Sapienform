@@ -19,6 +19,8 @@ Two parameter styles: the ``*_RECENT_SQL`` pair keeps the plan's SQLAlchemy
 
 from __future__ import annotations
 
+from orion.blind_registry import DREAM_COLUMNS
+
 # dreams.created_at is timestamp WITHOUT time zone written by now() on a UTC server;
 # AT TIME ZONE 'UTC' turns it into the timestamptz it always meant.
 N_OCCURRED = "(d.created_at AT TIME ZONE 'UTC')"
@@ -26,7 +28,7 @@ N_COLS = f"d.id, d.dream_date, d.tldr, d.themes, d.narrative, {N_OCCURRED} AS oc
 H_COLS = "h.hypothesis_id, h.cycle_id, h.claim, h.why, h.offered_at AS occurred_at, h.expires_at"
 HYPOTHESIS_BLIND_WHERE = "h.offered_at IS NOT NULL"
 # Column names that must never be selected from dream_hypothesis / dream_cycle.
-BLIND_FORBIDDEN_COLUMNS = ("arm", "ref_a", "ref_b", "cycle_json")
+BLIND_FORBIDDEN_COLUMNS = DREAM_COLUMNS  # orion/blind_registry.py
 
 _SINCE = "(CAST(:since AS timestamptz) IS NULL OR {col} >= CAST(:since AS timestamptz))"
 

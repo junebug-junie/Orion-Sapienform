@@ -79,7 +79,7 @@ def fetch_observed(client: Any) -> ObservedBus:
         return [r for r in (client.graph_query(cypher) or []) if isinstance(r, dict)]
 
     return ObservedBus(
-        # values may arrive as strings (non-compact replies): int(float()) takes both
+        # values may arrive as strings (FalkorDB sends doubles as text): int(float()) takes both
         publishes=[(str(r["source"]), str(r["channel"]), int(float(r["count"] or 0)), float(r["last_seen"] or 0))
                    for r in rows(_PUBLISH_CYPHER)],
         causal=[(str(r["source"]), str(r["target"]), int(float(r["count"] or 0)), float(r["last_seen"] or 0))
@@ -533,7 +533,24 @@ def _add_body(body: BodyInputs, parts: dict[str, PartV1], flows: dict, link, *, 
         if len(cands) > 1:  # a runner-only process would just repeat its runner fact
             parts[name].facts["work_split"] = ", ".join(
                 f"{t} {share:.0%}" for t, share in _shares(edges, name)[:3])
-    return {k: sorted(v) for k, v in sorted(unmatched.items())}
+    return _sorted_unmatched(unmatched)
+
+
+# Last defence for issue #4596: a None key or value used to crash sorted() with TypeError.
+NONE_UNMATCHED = "(none)"
+
+
+def _unmatched_label(value: object) -> str:
+    if value is None:
+        return NONE_UNMATCHED
+    return value if isinstance(value, str) else str(value)
+
+
+def _sorted_unmatched(unmatched: dict) -> dict[str, list[str]]:
+    labelled: dict[str, set[str]] = defaultdict(set)
+    for key, values in unmatched.items():
+        labelled[_unmatched_label(key)].update(_unmatched_label(v) for v in values)
+    return {k: sorted(v) for k, v in sorted(labelled.items())}
 
 
 def _add_calls(body: BodyInputs, parts: dict[str, PartV1], known: set[str], host_names: list[str], link,

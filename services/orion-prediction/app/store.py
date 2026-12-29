@@ -280,8 +280,8 @@ class PostgresStore:
 
     # --- Family C Experiment 1: the fast lane, Kev and the town (read-only; other services write these) ------
     # Lane: role 'fast', or a QUEUED lease not yet placed whose work class is served first by fast
-    # (config/gpu_pool.yaml classes: fast, metacog). Test: tests/test_town_hold.py pins the class list.
-    FAST_LANE_SQL = "(role = 'fast' OR (role IS NULL AND work_class IN ('fast', 'metacog')))"
+    # (config/gpu_pool.yaml classes: fast, metacog, commission). Test: tests/test_town_hold.py pins the class list.
+    FAST_LANE_SQL = "(role = 'fast' OR (role IS NULL AND work_class IN ('fast', 'metacog', 'commission')))"
 
     def queued_fast_leases(self, older_than_sec: float, priorities: Sequence[str]) -> int:
         """Leases on the fast lane still queued for more than ``older_than_sec`` at one of ``priorities``."""

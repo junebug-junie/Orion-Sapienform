@@ -13,7 +13,9 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from orion.prime import gate
+from orion.prime import hunger as hg
 from orion.prime import intention as it
+from orion.prime.thought import InvestigateMoveV1, PrimeAnswerV1, RequestReviewMoveV1
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionOrderResultV1
 from orion.schemas.prime_gate import (
@@ -104,6 +106,26 @@ class GateSide:
         if words is not None and sent != stored:
             logger.error("prime_gate_words_mismatch gate=%s sent_chars=%d stored_chars=%d", gate_id, sent, stored)
 
+    # --- one silence, one message -----------------------------------------------------------------
+    async def _one_message_for_a_silence(self, answer: PrimeAnswerV1, now: datetime) -> tuple[PrimeAnswerV1, Optional[str]]:
+        """(the answer, what Prime is told). A silence of Juniper's that brought Prime a want, or an open need, leads to one message to her
+        at most (ORION_NEED_REACH_ENABLED; orion/prime/hunger.py), until she writes again. The second is left out. Before that her last
+        message is read once more: she can have written since the last read, and an answer to her must go. In doubt the words go."""
+        if answer.to_juniper is None or not self._gate_on():
+            return answer, None
+        woke = self._thought_need.ref if self._thought_need else None
+        about = hg.silences_acted_on(self.state, answer, woke)
+        said = {ref: at for ref in about if (at := self.state.needs.silence_offers[ref]) is not None}
+        if said:
+            await self._read_hunger_inputs()
+            said = {ref: at for ref, at in said.items() if self._hunger_error is None and hg.silence_goes_on(ref, self._hunger_inputs)}
+        if not said:
+            self.state = hg.note_message(self.state, about, now) if about else self.state
+            return answer, None
+        logger.info("prime_words_kept reason=one_message_for_a_silence offers=%s", ",".join(about))
+        return (answer.model_copy(update={"to_juniper": None}),
+                f"my words to Juniper were not sent: one silence of hers gets one message from what it brought, and that went at {max(said.values()):%Y-%m-%d %H:%M} UTC")
+
     # --- take-ons ---------------------------------------------------------------------------------
     def _concern_name(self, concern_id: Optional[str]) -> Optional[str]:
         text = next((c.text for c in (*self.state.concerns, *reversed(self.state.concern_record)) if c.concern_id == concern_id), None)
@@ -177,6 +199,8 @@ class GateSide:
             concern_id = getattr(refused_move, "concern_id", None)
             concern_id = concern_id[:64] if isinstance(concern_id, str) else None
             why = getattr(refused_move, "why", None) or getattr(refused_move, "reason", None)
+            if isinstance(refused_move, (InvestigateMoveV1, RequestReviewMoveV1)):
+                why = refused_move.question     # all they say about why
             await self._tell_gate(PrimeGateRequestV1(
                 gate_id=gate.refused_id(thought_id), what="refused", kind=str(refused_move.kind)[:40], thought_id=thought_id[:200], act_id=act.act_id,
                 concern_id=concern_id, concern_name=self._concern_name(concern_id),

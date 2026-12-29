@@ -327,3 +327,11 @@ def test_classic_lane_also_routes_through_the_shared_dispatch_function():
     following = source[idx : idx + 400]
     assert "dispatch_tts_reply(" in following
     assert 'lane="classic"' in following
+
+
+def test_a_refuse_is_spoken_in_orions_words_and_a_code_never_is():
+    refuse = {"type": "turn_deferred", "disposition": "refuse", "reason": "No, I will not do that."}
+    assert extract_unified_turn_final_text([refuse]) == "No, I will not do that."
+    assert extract_unified_turn_final_text([{**refuse, "reason": "refuse"}]) is None
+    assert extract_unified_turn_final_text([{**refuse, "reason": "trust_rupture", "boundary_register": True}]) is None
+    assert extract_unified_turn_final_text([{**refuse, "disposition": "defer"}]) is None

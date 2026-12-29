@@ -176,6 +176,9 @@ services:
     data:/home/athena/.claude/projects: {status: decided, why: Read-only bind of the Claude session files of Juniper and her coding agents on athena. Those sessions hold prompts and tool output. Orion's own turn sessions are in the harness-governor volume, not here. Juniper was told passwords can end up in them and kept it., ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
   services/orion-curiosity-peer/docker-compose.yml:curiosity-peer:
     data:/home/athena/.claude/projects: {status: decided, why: Read-only bind of the Claude session files of Juniper and her coding agents on athena. Those sessions hold prompts and tool output. Orion's own turn sessions are in the harness-governor volume, not here. Juniper was told passwords can end up in them and kept it., ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
+  services/orion-recall/docker-compose.yml:recall:
+    data:/mnt/orion-fcc/self: {status: decided, why: 'Read-only bind of Orion''s self ledgers. Issue #4546: Juniper opened the partition gate so recall may cite named ledger lines. Recall never writes them.',
+      ref: '#4546', decided_by: Juniper, decided_on: '2026-12-25'}
   services/orion-durable-runs/docker-compose.yml:durable-runs:
     # Read-only checkout bind (ORION_DIG_NOW_ROOT, :ro, PR #4495, 2026-12-06): kept.
     # .env files in that tree are readable. The door does not emit a reason for a

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Wondering</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --plane: #f9f9f7; --surface: #ffffff; --ink: #0b0b0b; --ink-2: #52514e; --line: #c3c2b7;
+  --accent: #1f5fae; --warn: #b3261e; --ok: #0a7a0a;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --plane: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7; --line: #4a4a46; --accent: #7ab3f5; --warn: #ff9b94; --ok: #79d279; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--plane); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 16px 20px 48px; }
+h1 { font-size: 24px; margin: 4px 0 8px; }
+h2 { font-size: 19px; margin: 24px 0 10px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+h3 { font-size: 16px; margin: 12px 0 6px; }
+.meta { color: var(--ink-2); font-size: 14px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 10px 0; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; margin-right: 6px; }
+.badge.mine { border-color: var(--ok); color: var(--ok); }
+.badge.disputed { border-color: var(--warn); color: var(--warn); }
+.prose { white-space: pre-wrap; margin: 8px 0; }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--accent); }
+.error { color: var(--warn); font-weight: 600; }
+</style>
+</head>
+<body>
+<main id="wonderRoot">
+  <h1>Wondering</h1>
+  <p id="wonderLineState" class="meta">Loading…</p>
+  <p id="wonderError" class="error"></p>
+  <section id="wonderStandsSection"><h2>Positions</h2><div id="wonderStands"></div></section>
+  <section id="wonderPagesSection"><h2>Pages</h2><div id="wonderPages"></div></section>
+  <section id="wonderSittingsSection"><h2>Sittings</h2><div id="wonderSittings"></div></section>
+  <section id="wonderThreadsSection"><h2>Threads</h2><div id="wonderThreads"></div></section>
+</main>
+<script src="/static/js/wonder.js?v={{HUB_UI_ASSET_VERSION}}"></script>
+</body>
+</html>

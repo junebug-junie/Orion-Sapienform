@@ -16,12 +16,20 @@ on:
       - 'services/orion-ai-town/scripts/generate_descriptions.py'
       - 'services/orion-ai-town/cards/**'
       - 'services/orion-ai-town/tests/**'
+      - 'scripts/backup/**'  # writes the backup time pre_rebuild.sh reads
+      - 'tests/test_orion_backup_*.py'
       - 'services/orion-ai-town/README.md'  # holds AITOWN_UPSTREAM_REF
       - 'services/orion-ai-town/.env_example'  # pre_rebuild.sh reads the pin here
       - '.github/workflows/aitown-patch-chain.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   patch-chain:
     runs-on: ubuntu-latest
@@ -46,3 +54,4 @@ jobs:
       - run: python -m pytest -q -rs services/orion-ai-town/tests/test_live_turn_roles_patch.py services/orion-ai-town/tests/test_pre_rebuild.py services/orion-ai-town/tests/test_sim_core.py services/orion-ai-town/tests/test_sim_scenes.py services/orion-ai-town/tests/test_predict_join.py services/orion-ai-town/tests/test_overlay_convex_names.py
         env:
           AITOWN_REQUIRE_TOOLS: '1'
+      - run: PYTHONPATH=. python -m pytest -q tests/test_orion_backup_ai_town.py tests/test_orion_backup_databases.py

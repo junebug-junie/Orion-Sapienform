@@ -11,8 +11,7 @@ What a thread needs to resume (langgraph-checkpoint-postgres 3.1.2, every row he
 
 * its NEWEST checkpoint per ``(thread_id, checkpoint_ns)`` -- ``aget_tuple`` without a
   ``checkpoint_id`` reads ``ORDER BY checkpoint_id DESC LIMIT 1``; durable-runs never reads history
-  (no ``aget_state_history``). The resume sweep does read by ``checkpoint_id``, but only the newest id it
-  has just listed; when that row is gone the thread has moved on, and the next sweep reads its new one. The parent checkpoint is read only for ``v`` < 4 (pending-sends migration);
+  (no ``aget_state_history``). The parent checkpoint is read only for ``v`` < 4 (pending-sends migration);
 * the pending writes of that newest checkpoint (an interrupted or half-done superstep);
 * for each channel, the blob at the version the newest checkpoint names.
 
@@ -28,8 +27,9 @@ Readers of history this relies on there being none of (checked 2026-11-12, repo-
 checkpoint's write); it now falls back to the newest checkpoint's state, which this keeps. No
 durable-runs graph uses a ``DeltaChannel`` (its value is rebuilt by walking parent checkpoints and
 their writes, which this deletes); ``tests/test_checkpoint_prune.py`` fails if one appears.
-This does not delete whole threads: a finished run keeps one checkpoint, so the resume sweep still
-grows with thread count (follow-up: drop terminal threads past DURABLE_RUNS_MAX_AGE_HOURS).
+This does not delete whole threads: a finished run keeps one checkpoint. The hourly ``checkpoint_prune`` log line
+and /health (``checkpoint_prune.last.totals.threads``) are where that count is seen: the resume sweep reads the
+open-run list and no longer counts threads (issue #5903).
 
 Dry run by default; ``scripts/prune_checkpoints.py`` is the operator entry point.
 """

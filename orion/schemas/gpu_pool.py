@@ -186,7 +186,7 @@ class GpuLeaseGrantV1(_OmitUnset):
     model_file: str | None = None  # llama.cpp basename; vLLM exact /v1/models served id
     ctx_per_slot: int | None = None
     served_by: str
-    backend: EngineBackend | None = None   # set only in a debug lane whose test engine is not the role's own
+    backend: EngineBackend | None = None   # set only when the engine is not the role's own: a debug lane's, or a swapped-in model's
 
 
 class GpuLeaseReplyV1(BaseModel):

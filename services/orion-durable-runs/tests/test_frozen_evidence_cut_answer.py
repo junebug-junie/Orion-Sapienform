@@ -13,8 +13,9 @@ from orion.schemas.gpu_pool import GpuLeaseRefV1
 LEASE = GpuLeaseRefV1(lease_id="l", generation=1, role="agent", holder="h")
 
 
-def ask(message):
-    payload = {"content": "", "text": "", "raw": {"error": "upstream_http_5xx", "details": {"reason": "http_502", "message": message}}}
+def ask(message, raw=None):
+    raw = raw or {"error": "upstream_http_5xx", "details": {"reason": "http_502", "message": message}}
+    payload = {"content": "", "text": "", "raw": raw}
 
     async def rpc_request(*_a, **_kw):
         return {"data": b""}
@@ -34,3 +35,9 @@ def ask(message):
 def test_a_cut_answer_is_not_reported_as_a_broken_server(message, says):
     with pytest.raises(RuntimeError, match=says):
         ask(message)
+
+
+@pytest.mark.parametrize("finish, says", [("length", "answer_cut_at_max_tokens:4096"), ("stop", "gateway_empty_text")])
+def test_an_answer_with_no_text_says_whether_it_was_cut(finish, says):
+    with pytest.raises(RuntimeError, match=says):
+        ask("", raw={"choices": [{"finish_reason": finish}]})

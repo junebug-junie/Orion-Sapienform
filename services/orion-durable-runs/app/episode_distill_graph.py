@@ -48,7 +48,7 @@ from orion.memory.episode.distill import (
     template_prompt_version,
     turns_from_state,
 )
-from orion.memory.episode.validate import coverage, date_undated, validate_distillation
+from orion.memory.episode.validate import coverage, date_undated, normalize_referent_key, validate_distillation
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.memory_episode import CLOSE_MISSED_TURN, EpisodeDistillBriefV1
 
@@ -108,6 +108,7 @@ class EpisodeDistillState(TypedDict, total=False):
     # indexes in order, without gaps. None once answer_text holds the whole answer.
     distill_parts: dict[str, Any] | None
     distill_part_count: int | None
+    distill_cut_answers: int | None  # their tokens are in no total: the gateway reports none for a refused answer
     # The version of the template the answer was generated from (stamped at render time). Absent on
     # checkpoints written before this field existed: those were rendered from the unmarked v2 template.
     rendered_prompt_version: str | None
@@ -132,7 +133,8 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
         "downgrades": persisted.get("downgrades"),
         **({"superseded": persisted["superseded"]} if "superseded" in persisted else {}),
         "attempts": int(state.get("attempt") or 0),
-        **({"parts": state["distill_part_count"]} if int(state.get("distill_part_count") or 1) > 1 else {}),
+        **({"parts": state["distill_part_count"], "cut_answers": state.get("distill_cut_answers")}
+           if int(state.get("distill_part_count") or 1) > 1 else {}),
     }
 
 
@@ -144,6 +146,22 @@ def _hold_wait_ms(state: dict[str, Any]) -> int | None:
     except (KeyError, TypeError, ValueError):
         return None
     return max(0, int((end - start).total_seconds() * 1000))
+
+
+def _steps_done(progress: dict[str, Any]) -> int:
+    """Splits made plus parts answered: it only grows, up to twice the number of turns, so it bounds the retries."""
+    parts = progress.get("parts") or [{}]
+    return len(parts) - 1 + sum("text" in p for p in parts)
+
+
+def _keys_in_use(state: dict[str, Any], parts: list[dict[str, Any]]) -> list[str]:
+    """The candidate referent keys, plus the ones the finished parts used: one thing keeps one key across parts."""
+    keys = list(state.get("candidate_referents") or [])
+    for part in parts:
+        answer = parse_distillation(part["text"]) if "text" in part else None
+        for item in [*answer.memories, *answer.questions] if answer else []:
+            keys.extend(k for k in (normalize_referent_key(r.key) for r in item.referents) if k and k not in keys)
+    return keys
 
 
 def _total(values: Iterable[int | None]) -> int | None:
@@ -197,7 +215,7 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         while (i := next((n for n, p in enumerate(parts) if "text" not in p), None)) is not None:
             start, end = parts[i]["start"], parts[i]["end"]
             prompt = render_prompt(episode_id=brief.episode_id, turns=turns[start:end],
-                                   candidate_referents=state.get("candidate_referents") or [])
+                                   candidate_referents=_keys_in_use(state, parts))
             try:
                 answer = await call_llm(prompt, brief=brief, run_id=state["run_id"],
                                         correlation_id=state["correlation_id"], gpu_lease=ref)
@@ -210,6 +228,7 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
                     raise  # one turn can not be split: a bounded attempt
                 mid = start + split_point(turns[start:end])
                 parts[i:i + 1] = [{"start": start, "end": mid}, {"start": mid, "end": end}]
+                progress["cut_answers"] = progress.get("cut_answers", 0) + 1
                 logger.info("episode_distill_split run=%s turns=%s-%s at=%s parts=%s", state["run_id"], start + 1, end,
                             mid + 1, len(parts))
                 continue
@@ -223,6 +242,7 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
                 "usage": {k: _total(p["usage"].get(k) for p in parts) for k in {k for p in parts for k in p["usage"]}},
                 "model": parts[-1]["model"], "llm_latency_ms": _total(p["latency_ms"] for p in parts),
                 "distill_started_at": started, "distill_parts": None, "distill_part_count": len(parts),
+                "distill_cut_answers": progress.get("cut_answers", 0),
                 "attempt": int(state.get("attempt") or 0) + 1}
 
     async def check_operation(state: dict[str, Any]) -> dict[str, Any]:
@@ -276,13 +296,16 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
             replay = await replay_if_requeued(admission, dict(state), {"status": "waiting_resource"})
             if replay is not None:
                 return replay
-            attempt = int(state.get("attempt") or 0) + 1
+            # All parts share one time budget, so a long conversation can run out of it while getting parts done.
+            # Only an attempt that got nowhere counts.
+            moved = _steps_done(progress) > _steps_done(state.get("distill_parts") or {})
+            attempt = int(state.get("attempt") or 0) + (0 if moved else 1)
             error = f"{type(exc).__name__}: {exc}"[:500]
             if attempt >= max(admission.max_attempts, EPISODE_DISTILL_MIN_ATTEMPTS):
                 released = await admission.release(dict(state), "attempt_failed")
                 return {**released, "status": "failed", "attempt": attempt, "last_error": error}
             released = await admission.release(dict(state), "attempt_failed", keep_requeued=True)
-            delay = min(admission.retry_max_seconds, admission.retry_base_seconds * 2 ** (attempt - 1))
+            delay = min(admission.retry_max_seconds, admission.retry_base_seconds * 2 ** max(0, attempt - 1))
             return {**released, "status": "retrying", "attempt": attempt, "last_error": error,
                     "retry_node": None, "retry_at": (admission.now() + timedelta(seconds=delay)).isoformat()}
 

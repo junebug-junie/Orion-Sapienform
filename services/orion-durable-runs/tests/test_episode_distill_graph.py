@@ -22,7 +22,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from test_admitted_graph import CFG, World
-from app.admitted_graph import AdmissionDeps, AnswerCutAtMaxTokens
+from app.admitted_graph import AdmissionDeps, AnswerCutAtMaxTokens, HoldLost, HoldRecalled
 from app.episode_distill_graph import (
     build_episode_distill_graph,
     finish_detail,
@@ -402,7 +402,8 @@ class LimitedDistiller(Distiller):
 
     def __init__(self, world, *, fits, refuses=True, fail_on=()):
         super().__init__(world, [])
-        self.fits, self.refuses, self.fail_on, self.asked = fits, refuses, list(fail_on), []
+        self.fits, self.refuses, self.fail_on = fits, refuses, list(fail_on)
+        self.asked, self.prompts = [], []
 
     async def load(self, brief):
         self.loads += 1
@@ -412,15 +413,16 @@ class LimitedDistiller(Distiller):
         assert gpu_lease.model_dump() == self.world.ref()
         shown = [i for i in range(1, 9) if f"Fact number {i} is" in prompt]
         self.asked.append(shown)
+        self.prompts.append(prompt)
         if len(shown) > self.fits:
             if self.refuses:
                 raise AnswerCutAtMaxTokens("answer_cut_at_max_tokens:8192")
             return {"text": '{"memories": [', "finish_reason": "length", "usage": {}, "model": "m", "latency_ms": 1}
-        if self.fail_on and shown == self.fail_on[0]:
-            self.fail_on.pop(0)
-            raise RuntimeError("gateway_error:boom")
+        if self.fail_on and shown == self.fail_on[0][0]:
+            raise self.fail_on.pop(0)[1]
         memories = [{"purpose": "happened", "voice": "juniper_said", "stakes": "low", "stakes_reason": "none",
                      "statement": f"Juniper said fact number {i} is about the garden gate.",
+                     "referents": [{"key": "place:garden-gate"}],
                      "evidence": [{"turn": f"t{i}", "field": "prompt", "quote": f"Fact number {i} is"}]} for i in shown]
         return {"text": json.dumps({"memories": memories, "questions": []}), "finish_reason": "stop",
                 "usage": {"prompt_tokens": 100, "completion_tokens": 10 * len(shown)}, "model": "m", "latency_ms": 5}
@@ -441,26 +443,73 @@ def test_a_conversation_too_long_for_one_answer_is_split_and_every_turn_is_remem
         assert [m.statement for m in kept["result"].memories] == [
             f"Juniper said fact number {i} is about the garden gate." for i in range(1, 9)]
         assert kept["usage"] == {"prompt_tokens": 400, "completion_tokens": 80} and kept["llm_latency_ms"] == 20
-        assert result["distill_parts"] is None and finish_detail(result)["parts"] == 4
+        assert result["distill_parts"] is None and (finish_detail(result)["parts"], finish_detail(result)["cut_answers"]) == (4, 3)
 
     asyncio.run(run())
 
 
-def test_a_failed_part_is_asked_again_without_asking_for_the_finished_ones():
+@pytest.mark.parametrize("error", [RuntimeError("gateway_error:boom"), TimeoutError(), HoldLost("gone"), HoldRecalled("max_hold")],
+                         ids=lambda e: type(e).__name__)
+def test_a_failed_part_is_asked_again_without_asking_for_the_finished_ones(error):
     async def run():
         world, saver = World(), InMemorySaver()
         world.grant()
         world.release = _regranting_release(world)
-        d = LimitedDistiller(world, fits=4, fail_on=[[5, 6, 7, 8]])
-        await graph(world, saver, d).ainvoke(initial(), CFG)
-        snap = await graph(world, saver, d).aget_state(CFG)
-        assert snap.next == ("retry_wait",) and d.persisted == []
-        assert d.asked == [list(range(1, 9)), [1, 2, 3, 4], [5, 6, 7, 8]]
-        world.now += timedelta(hours=1)
-        result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
+        d = LimitedDistiller(world, fits=4, fail_on=[([5, 6, 7, 8], error)])
+        result = await graph(world, saver, d).ainvoke(initial(), CFG)
+        if not isinstance(error, (HoldLost, HoldRecalled)):  # those replay at once: the fake pool grants again
+            assert (await graph(world, saver, d).aget_state(CFG)).next == ("retry_wait",) and d.persisted == []
+            world.now += timedelta(hours=1)
+            result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
         assert result["status"] == "completed", result.get("last_error")
-        assert d.asked[3:] == [[5, 6, 7, 8]]
+        assert d.asked == [list(range(1, 9)), [1, 2, 3, 4], [5, 6, 7, 8], [5, 6, 7, 8]]
         assert len(d.persisted[0]["result"].memories) == 8
+
+    asyncio.run(run())
+
+
+def test_an_attempt_that_got_parts_done_is_not_counted_against_the_run():
+    """All parts share one time budget. Here it runs out after every answer: more failures than the 4 attempts."""
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        world.release = _regranting_release(world)
+        d = LimitedDistiller(world, fits=1, fail_on=[([i], TimeoutError()) for i in range(2, 9)])
+        result = await graph(world, saver, d).ainvoke(initial(), CFG)
+        for _ in range(7):
+            world.now += timedelta(hours=1)
+            result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
+        assert result["status"] == "completed" and result["attempt"] == 1
+        assert len(d.persisted[0]["result"].memories) == 8
+
+    asyncio.run(run())
+
+
+def test_a_part_that_never_answers_still_ends_the_run():
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        world.release = _regranting_release(world)
+        d = LimitedDistiller(world, fits=4, fail_on=[([5, 6, 7, 8], TimeoutError())] * 50)
+        result = await graph(world, saver, d).ainvoke(initial(), CFG)
+        for _ in range(10):
+            if result["status"] == "failed":
+                break
+            world.now += timedelta(hours=1)
+            result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
+        assert result["status"] == "failed" and result["attempt"] == 4 and d.persisted == []
+
+    asyncio.run(run())
+
+
+def test_a_later_part_is_shown_the_referent_keys_the_earlier_ones_used():
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        d = LimitedDistiller(world, fits=4)
+        await graph(world, saver, d).ainvoke(initial(), CFG)
+        whole, first, second = d.prompts
+        assert "- place:garden-gate" not in whole + first and "- place:garden-gate" in second
 
     asyncio.run(run())
 

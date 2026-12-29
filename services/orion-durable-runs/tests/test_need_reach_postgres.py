@@ -370,10 +370,10 @@ def test_the_loop_is_ready_on_exactly_the_rights_its_role_is_given():
     run(go)
 
 
-def test_the_switch_ships_off():
+def test_the_example_says_on_and_a_host_without_the_line_stays_off():
     service = Path(__file__).resolve().parents[1]
     assert Settings.model_fields["need_reach_enabled"].default is False
-    assert "\nORION_NEED_REACH_ENABLED=false\n" in (service / ".env_example").read_text()
+    assert "\nORION_NEED_REACH_ENABLED=true\n" in (service / ".env_example").read_text()
     assert "ORION_NEED_REACH_ENABLED=${ORION_NEED_REACH_ENABLED:-false}" in (service / "docker-compose.yml").read_text()
 
 

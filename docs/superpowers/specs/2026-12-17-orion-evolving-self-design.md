@@ -23,7 +23,7 @@ Status: approved by Juniper 2026-12-29 (the words, and a draft PR). Orion review
 
 It writes the same `self:body` page. The question tells Orion where to look, and that "some of my parts do not work as one" is an answer. It does not tell them what to conclude.
 
-**A new id, not new words on the old row.** The seed never overwrites a stored row, and an old answer must keep the question it answered. The old row stays in Postgres and code never asks it. No production write is needed.
+**A new id, not new words on the old row.** The seed never overwrites a stored row, and an old answer must keep the question it answered. The old row stays in Postgres and code never asks it. No production write is needed. The new question takes over the old one's place in the queue, so it does not push back a "Who am I now?" sitting during that trial. Any other question in the anatomy family gets neutral wording and no earlier body answer.
 
 **What would show it worked.** Read the first five `anatomy.as_one` answers. It worked if most say what one part did for another, with a case they followed. It failed if most are counts again. Then the page's first look is wrong, not only its question.
 

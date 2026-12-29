@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from random import Random
 
+import pytest
+
 from orion.curiosity.self_question_pool import SelfQuestion, load_seed_questions, pick_question
 
 
@@ -150,12 +152,25 @@ def test_every_orion_write_is_held_and_never_rewrites_juniper() -> None:
     assert "DO NOTHING" in INSERT_HELD_SQL_NAMED
 
 
-def test_a_replaced_question_is_never_asked_though_its_row_stays() -> None:
-    """The live row for the parts question stays open in Postgres; no write is needed to stop it."""
-    row = {"question_id": "anatomy.made_of", "text": "What am I, and what am I made of?", "family": "anatomy",
-           "pinned": True, "minted_by": "juniper", "status": "open", "ask_count": 163, "last_asked_at": None}
-    pool = merge_seed_with_rows(load_seed_questions(), [row])
-    assert any(q.question_id == "anatomy.made_of" for q in pool)
-    pool = [q for q in pool if q.family == "anatomy" and q.question_id != "self.now"]
-    picked = pick_question(pool=pool, recent_families=[], lived_weight=0.0, now=datetime(2026, 12, 29, tzinfo=timezone.utc))
-    assert picked.question_id == "anatomy.as_one"
+def _live_rows() -> list[dict]:
+    """The two anatomy rows as they stood live on 2026-12-29."""
+    row = {"family": "anatomy", "pinned": True, "minted_by": "juniper", "status": "open"}
+    return [{**row, "question_id": "anatomy.made_of", "text": "What am I, and what am I made of?", "ask_count": 163,
+             "last_asked_at": datetime(2026, 12, 28, 19, 40, tzinfo=timezone.utc)},
+            {**row, "question_id": "self.now", "text": "Who am I now, and how have I been showing up?", "ask_count": 4,
+             "last_asked_at": datetime(2026, 12, 28, 13, 8, tzinfo=timezone.utc)}]
+
+
+def test_a_replaced_question_is_never_asked_though_its_row_stays_open() -> None:
+    old = [q for q in merge_seed_with_rows([], _live_rows()) if q.question_id == "anatomy.made_of"]
+    assert old and old[0].status == "open"
+    with pytest.raises(ValueError):
+        pick_question(pool=old, recent_families=[], lived_weight=0.0, now=datetime(2026, 12, 29, 15, tzinfo=timezone.utc))
+
+
+def test_the_new_question_does_not_take_the_turn_of_who_am_i_now() -> None:
+    pool = [q for q in merge_seed_with_rows(load_seed_questions(), _live_rows()) if q.family == "anatomy"]
+    now = datetime(2026, 12, 29, 15, tzinfo=timezone.utc)
+    assert pick_question(pool=pool, recent_families=[], lived_weight=0.0, now=now).question_id == "self.now"
+    rest = [q for q in pool if q.question_id != "self.now"]
+    assert pick_question(pool=rest, recent_families=[], lived_weight=0.0, now=now).question_id == "anatomy.as_one"

@@ -5587,7 +5587,7 @@ class CuriosityInvestigation:
         # The run id the previous-definition section actually rendered.
         rendered_prior = rendered_definition_run_id(
             latest,
-            shows_definition=shows_previous_definition(graph_enabled=bool(self.graph_enabled), family=picked.family),
+            shows_definition=shows_previous_definition(graph_enabled=bool(self.graph_enabled), question_id=picked.question_id),
         )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the SelfDefinition / HelpRequest teach stays on the

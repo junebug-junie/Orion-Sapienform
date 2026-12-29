@@ -1,5 +1,12 @@
 """Self Atlas replacement, Patch A: the records section points at the live dig kit first."""
-from orion.curiosity.self_inquiry import RETIRED_STANDING_QUESTION, STANDING_QUESTION
+from orion.curiosity.self_inquiry import (
+    RETIRED_STANDING_QUESTION,
+    STANDING_QUESTION,
+    LedgerRow,
+    SelfDefinition,
+    body_self_definition_count_cypher,
+    latest_body_self_definition_cypher,
+)
 from orion.curiosity.self_inquiry_prompt import (
     DIG_AS_ONE_COMMANDS,
     DIG_BODY_COMMANDS,
@@ -14,7 +21,7 @@ RUN = "abcd12"
 
 def _q(family: str) -> SelfQuestion:
     return SelfQuestion(
-        question_id="lived.who_matters" if family == "lived" else "anatomy.standing",
+        question_id="lived.who_matters" if family == "lived" else "anatomy.as_one",
         text="Who are the most important people to me, and why?" if family == "lived" else STANDING_QUESTION,
         family=family,
         pinned=False,
@@ -61,11 +68,30 @@ def test_anatomy_run_is_told_to_start_with_its_body() -> None:
 
 def test_the_body_question_starts_from_what_the_parts_did_and_not_from_a_count() -> None:
     """163 sittings started at the map and came back with a parts count (Juniper, 2026-12-29)."""
-    text = _text(question=_q("anatomy"), graph_enabled=True)
-    assert text.index("orion.dig organs <yesterday>") < text.index("orion.dig body   ")
+    # With the ledger and the cameras, as Hub sends them: both sections named the inventory too.
+    text = _text(question=_q("anatomy"), graph_enabled=True, senses=["your office camera"],
+                 ledger=[LedgerRow("self_knowledge_items", 9, "2026-11-01T00:00:00+00:00")])
+    assert "self_knowledge_items" in text and "YOUR EYES" in text
+    assert text.index("orion.dig organs <YYYY-MM-DD, yesterday>") < text.index("orion.dig body   ")
     assert "How many parts you have is not the answer" in text
+    assert 's.text = "<how my body lives as one, in my own words>"' in text and "{words}" not in text
     assert "what you are made of" not in text and "inventory now" not in text
     assert "How many parts you have" not in _text(question=_q("lived"), graph_enabled=True)
+
+
+def test_another_question_about_the_body_is_not_told_it_is_this_one() -> None:
+    other = SelfQuestion("anatomy.reverie.body_change.x", "Why did my left camera go quiet?", "anatomy", False,
+                         "orion", "open", 0, None)
+    text = _text(question=other, graph_enabled=True, definition_count=2,
+                 latest=SelfDefinition("000000aaaaaa", "My eye feeds my memory.", ["x"]))
+    assert "How many parts you have" not in text and "lives as one" not in text
+    assert "My eye feeds my memory." not in text, "the answer to one question is not the one to revise for another"
+    assert RETIRED_STANDING_QUESTION not in text
+
+
+def test_the_answer_to_revise_is_read_only_from_this_question() -> None:
+    for cypher in (latest_body_self_definition_cypher(["abcdef123456"]), body_self_definition_count_cypher()):
+        assert "s.question_id = 'anatomy.as_one'" in cypher
 
 
 def test_the_first_answer_is_not_handed_the_old_question_s_answer() -> None:

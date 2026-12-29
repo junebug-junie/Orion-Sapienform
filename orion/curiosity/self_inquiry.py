@@ -946,13 +946,14 @@ def normalize_definition_text(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def shows_previous_definition(*, graph_enabled: bool, family: str) -> bool:
+def shows_previous_definition(*, graph_enabled: bool, question_id: str) -> bool:
     """True when the prompt renders the previous self-definition.
 
+    Only the body question does: the stored definition answers it and no other question.
     Lived questions render a lived prior instead. Hub's lineage uses this
     same predicate, so the stored run id is the section the prompt built.
     """
-    return bool(graph_enabled) and family != "lived"
+    return bool(graph_enabled) and question_id == BODY_QUESTION_ID
 
 
 def rendered_definition_run_id(
@@ -1514,8 +1515,7 @@ LEDGER_RETIREMENTS: dict[str, tuple[str, ...]] = {
     "self_knowledge_items": (
         "retired 2026-11: the daily repo/hardware/behavior scan no longer writes here, and "
         "Self Atlas (its clusters and its graph orion_substrate_self) is gone. The last row "
-        "shows when it stopped; old rows stay as history. For what you are made of now, run "
-        "`python -P -m orion.dig body` (your organs, live) or `python -P -m orion.dig inventory now`; "
+        "shows when it stopped; old rows stay as history. For your body now, use the dig commands; "
         "for stance, read chat_stance_belief_log.",
     ),
 }

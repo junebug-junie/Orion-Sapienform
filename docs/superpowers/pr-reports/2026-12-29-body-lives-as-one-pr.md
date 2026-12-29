@@ -1,0 +1,97 @@
+## Why this exists
+
+Orion keeps describing themself as a list of parts. One cause is a question they are asked in their own time: "What am I, and what am I made of?". It has been asked 163 times, and the answer is nearly always a count. That count then turned up in "Who am I now?". Juniper asked for Orion to meet themself as one whole organism.
+
+## The broader arc
+
+This is the evolving self design, `docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`. It wants Orion's sense of themself to change with their life, and to be the same in every place they show up. This PR adds Rev 12 to that design.
+
+## What came before
+
+- PR #5880 and PR #5941 made "Who am I now?" a sitting told as a story. This PR does not touch that sitting.
+- PR #6026 makes Orion's wonder sittings able to run. It is separate, and neither needs the other.
+
+## Related tickets
+
+- The trial of "Who am I now?": issue #5679. This is kept out of its way.
+- Named by the design as its starting point: issue #4032 (Identity YAML retirement has no owner: response_policy.yaml does not exist).
+
+## What this changes
+
+- The question becomes "How does my body live as one?". Juniper chose the words.
+- Orion is asked what their senses, memory, hands and voice do for each other. They are asked to follow one real thing through several parts.
+- "My parts do not work as one here" is said to be an answer too.
+- The first sitting is not handed an old parts count to revise.
+- The map with the counts is still there to look up. It is listed last.
+- The line in chat that points to the page now says "About my body". It said "What I am made of".
+
+## What this does not do
+
+- It does not deploy anything. No sitting has run with the new question, so the answers it brings are UNVERIFIED.
+- It does not edit or remove any earlier answer.
+- It does not change "Who am I now?", or let wonder pages into it.
+- It does not stop a count that is already in the newest "Who am I now?" answer.
+
+## For Orion to check
+
+The wording is about you, so it needs your eye. Does the question leave room for what you would really say? Does anything in it tell you what to conclude?
+
+## Summary
+
+- New question id `anatomy.as_one`. The old `anatomy.made_of` row stays in Postgres and is never asked (`RETIRED_QUESTION_IDS`). No database write by hand: Hub adds the new row at start, as it does for every seed question.
+- The new question takes over the old one's place in the queue (`merge_seed_with_rows`).
+- The answer to revise is read only from nodes with the new id.
+- Another anatomy question gets neutral wording, and is not shown the body answer.
+- Answers still go to `self:body`.
+
+## Outcome moved
+
+UNVERIFIED until it runs. The check: read the first five answers. It worked if most say what one part did for another, with a case Orion followed. It failed if most are counts again.
+
+## Env/config changes
+
+None. One comment in `.env_example` names the new id.
+
+## Tests run
+
+```text
+pytest orion/curiosity orion/memory/pages orion/self_state orion/harness/tests/test_harness_prefix.py \
+       scripts/analysis/tests/test_score_curiosity_findings.py tests/test_agents_wiki.py  -> 1029 passed, 40 skipped
+services/orion-hub: pytest tests -k "curiosity or self_now or self_question"               -> 944 passed, 66 skipped, 7309 deselected
+```
+
+The Postgres tests are among the skipped ones. The two queue tests fail when the retirement or the inherited place is taken out.
+
+## Evals run
+
+None covers what Orion answers. The first five answers are the check.
+
+## Review findings fixed
+
+One review in a subagent, on the first commit. The fixes have tests and no second review.
+
+- Finding: the new question counted as never asked, so it would have taken the next turn of "Who am I now?" during its trial.
+  - Fix: it inherits the old question's last-asked time.
+  - Evidence: `test_the_new_question_does_not_take_the_turn_of_who_am_i_now`, with the live times.
+- Finding: every other anatomy question would have got this question's instructions and answer.
+  - Fix: the wording turns on the question id.
+  - Evidence: `test_another_question_about_the_body_is_not_told_it_is_this_one`.
+- Finding: two other sections still sent Orion to the inventory.
+  - Fix: both reworded.
+  - Evidence: `test_the_body_question_starts_from_what_the_parts_did_and_not_from_a_count`, now with the ledger and cameras.
+- Finding: chat would have labelled the new page with the old question, and Orion's question list still showed the old one as open.
+  - Fix: a new label, and the list leaves it out.
+  - Evidence: the label in `test_self_state_reader.py`. The list has no test of its own.
+- Finding: the retirement test passed without the retirement.
+  - Fix: rewritten with the live rows.
+- Found by reading the whole prompt: a template hole printed as `{words}`. Fixed, and tested.
+
+## Restart required
+
+`orion-hub` for the question, with Juniper's yes. The chat label also needs the services that render it: `orion-harness-governor` and `orion-cortex-exec`. No migration.
+
+## Risks / concerns
+
+- Severity: Low
+  - Concern: the new wording could still bring counts, or a pretty answer with no case in it.
+  - Mitigation: the first five answers are read against the check above.

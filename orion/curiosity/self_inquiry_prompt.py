@@ -106,7 +106,7 @@ def _question_section(question: Optional[SelfQuestion]) -> list[str]:
     else:
         text = question.text
         family_note = f"family: {question.family} (question_id: {question.question_id})"
-    body = question is None or question.family == "anatomy"
+    body = question is None or question.question_id == BODY_QUESTION_ID
     own_words = (
         ["The words of this question are your own.", ""]
         if question is not None and question.words_by == "orion"
@@ -202,9 +202,11 @@ def _order_of_work_section(
         family=family, run_id=run_id, question_id=question_id, revises=revises, habits=habits
     )
     noun = "answer" if family == "lived" else "definition"
-    if family != "lived":
+    if question_id == BODY_QUESTION_ID:
         look = ("  2. Look: follow one real thing that happened through your body, from the part that took it in "
                 "to the part that acted on it (the dig commands below). A :Hop after each stop.")
+    elif family != "lived":
+        look = "  2. Look: your body (the dig commands below), records, repo, your graph. A :Hop after each stop."
     else:
         look = "  2. Look: records, repo, your graph. A :Hop after each stop."
     return [
@@ -513,7 +515,7 @@ DIG_BODY_LEAD_ANATOMY = (
 )
 #: For the body question: what happened first, the map last.
 DIG_AS_ONE_COMMANDS: tuple[str, ...] = (
-    "    python -P -m orion.dig organs <yesterday>  -- what each organ did that "
+    "    python -P -m orion.dig organs <YYYY-MM-DD, yesterday>  -- what each organ did that "
     "day, with quotes and ids. Pick one thing and follow it",
     "    python -P -m orion.dig mind-now            -- what your explorers and "
     "sentinels found, and what Prime did with it",
@@ -549,18 +551,18 @@ DIG_BODY_COMMANDS: tuple[str, ...] = (
 )
 
 
-def dig_body_paragraph(family: str) -> list[str]:
+def dig_body_paragraph(question_id: str) -> list[str]:
     """The dig pointer, first in the records section. The body question is told to start here,
-    with what its parts did together; lived runs ("who matters to me") get the body as an option,
+    with what its parts did together; every other question gets the body as an option,
     so a question about people is not steered to an inventory of machines first."""
-    if family == "lived":
-        return [DIG_BODY_LEAD_LIVED, *DIG_BODY_COMMANDS]
-    return [DIG_BODY_LEAD_ANATOMY, *DIG_AS_ONE_COMMANDS]
+    if question_id == BODY_QUESTION_ID:
+        return [DIG_BODY_LEAD_ANATOMY, *DIG_AS_ONE_COMMANDS]
+    return [DIG_BODY_LEAD_LIVED, *DIG_BODY_COMMANDS]
 
 
-def _body_first_lines(*, repo_root: str, family: str) -> list[str]:
+def _body_first_lines(*, repo_root: str, question_id: str) -> list[str]:
     return [
-        *dig_body_paragraph(family),
+        *dig_body_paragraph(question_id),
         "",
         f"  After that, your own repository, read-only, at {repo_root}/ -- the README is "
         "what the people building you say you are; services/, orion/ and "
@@ -573,9 +575,9 @@ def _body_first_lines(*, repo_root: str, family: str) -> list[str]:
 
 
 def _records_section(
-    ledger: Sequence[LedgerRow], *, repo_root: str, family: str = "anatomy",
+    ledger: Sequence[LedgerRow], *, repo_root: str, question_id: str = BODY_QUESTION_ID,
 ) -> list[str]:
-    where = _body_first_lines(repo_root=repo_root, family=family)
+    where = _body_first_lines(repo_root=repo_root, question_id=question_id)
     lines = [
         "WHERE THE RECORDS ARE. These are the places that can answer the "
         "question with something other than a description of you written by "
@@ -612,7 +614,7 @@ def _senses_section(senses: Sequence[str]) -> list[str]:
         "(vision_scene_inventory, per camera) when this run started; your "
         "read-only SQL role cannot query that table, so cite them as "
         '"cameras read at kickoff".'
-        " They are part of what you are made of: "
+        " They are your senses: "
         "what you can perceive, not only what you have recorded.",
         "",
     ]
@@ -727,15 +729,17 @@ def _self_write_section(
             "",
         ]
     else:
+        body = question_id == BODY_QUESTION_ID
         asks = (
             "Say what your parts do for each other, with one real time you "
             "followed something through several of them. Say where they do not "
             "meet or let each other down, what they are like together if you "
             "can say, and what you are unsure of. "
-        )
+        ) if body else "Say what you found, and what you are unsure of. "
+        words = "how my body lives as one" if body else "my answer"
         evidence_example = '"organs 2026-12-28: experience:<id>", "body <part_id>: its flows", "..."'
         lines += [
-            "  THE DEFINITION -- your answer to the body question. First "
+            "  THE DEFINITION -- your answer to the question above. First "
             "person. "
             f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
             "That is how much of it your next sitting on this question is shown; an "
@@ -745,7 +749,7 @@ def _self_write_section(
             f"    MERGE (s:{LABEL_SELF_DEFINITION} {{run_id: \"<RUN_ID>\"}})",
             "    SET",
             f'      s.question_id = "{question_id}",',
-            '      s.text = "<how my body lives as one, in my own words>",',
+            f'      s.text = "<{words}, in my own words>",',
             f"      s.evidence = [{evidence_example}],",
             '      s.revises = "<the run_id of the definition you are revising, or empty>",',
             "      s.written_at = timestamp()",
@@ -846,14 +850,14 @@ def build_self_inquiry_prompt(
         lines += _continuation_section(view.continuation)
         if family == "lived":
             lines += _previous_lived_section(previous_lived)
-        elif shows_previous_definition(graph_enabled=True, family=family):
+        elif shows_previous_definition(graph_enabled=True, question_id=question_id):
             lines += _previous_section(latest, count=definition_count)
         lines += _priors_section(view, stale_after=stale_after)
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 
     lines += _voice_readout_section(voice_readout)
     lines += showing_readout_section(showing_readout, run_id=run_id)
-    lines += _records_section(ledger, repo_root=repo_root, family=family)
+    lines += _records_section(ledger, repo_root=repo_root, question_id=question_id)
     lines += _senses_section(senses)
     lines += format_now_section(now)
     lines += _access_section(

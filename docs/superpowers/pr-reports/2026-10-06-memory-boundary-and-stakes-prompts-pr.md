@@ -5,7 +5,7 @@
 ## Summary
 
 - The judge that decides whether a conversation has ended was asked "BOUNDARY: YES or NO", but nobody told it what a boundary is. It said yes to almost everything, so one evening's chat was cut into several episodes. The prompt now defines it in Juniper's terms: yes means the thread ended or moved to something unrelated; no means a pause, a follow-up, an elaboration, a reaction, a return to the same subject, or small talk inside the thread. (`orion/memory/turn_change_classify.py`, `BOUNDARY_DEFINITION`)
-- The distiller (the step that turns an episode into memories) marked every memory low-stakes, including a family-relationship memory and a fear about the hardware. The prompt now has Juniper's rubric as definitions with examples, and every memory must name its category in `stakes_reason` (`none` when low). Prompt version `memory_episode_distill.v3`.
+- The distiller (the step that turns an episode into memories) marked every memory low-stakes, including one about a relationship and one about a feeling. The prompt now has Juniper's rubric as definitions with examples, and every memory must name its category in `stakes_reason` (`none` when low). Prompt version `memory_episode_distill.v3`.
 - The validator never reads a memory's words to judge stakes. It only checks that `stakes`, `stakes_reason` and `asks_direction` are present and agree. When they disagree it moves the memory toward high (ask Juniper), never toward low, and logs why.
 - Two evals on the live model lanes, scores and counts only: a 30-day boundary re-score, and a stakes before/after on 10 real episodes.
 
@@ -19,8 +19,8 @@
 | turns scoring at least 0.92 | 69.5% | 28.6% |
 | `resumed_thread` turns at least 0.92 (the only place the score decides anything under Rule 3) | 18 of 26 | 4 of 26 |
 | episodes under Rule 3 | 52 (2.17 per active day) | 38 (1.58 per active day) |
-| Chicago session, 2026-10-05 02:55-04:20 UTC (12 turns) | 2 episodes | **1 episode**; every follow-up scores 0.00 |
-| Austin morning, 2026-09-28 | 3 episodes | 2 (the split is at the "Run github compactor" command turn) |
+| Second-trip session, 2026-10-05 02:55-04:20 UTC (12 turns) | 2 episodes | **1 episode**; every follow-up scores 0.00 |
+| Worked-example morning, 2026-09-28 | 3 episodes | 2 (the split is at the "Run github compactor" command turn) |
 
 The score now depends on the content. It is high after long gaps (long_gap: mean 0.71) and on topic shifts (0.41), and low on stance changes inside a thread (0.03) and on short pauses (0.17). Before, every one of those groups averaged above 0.85.
 
@@ -32,7 +32,7 @@ The score now depends on the content. It is high after long gaps (long_gap: mean
 | Old prompt (v2) re-run today on the same lane (9 episodes) | 0 of 55 proposed |
 | New prompt (v3), after validation (10 episodes) | **15 of 69** |
 
-v3 categories: 7 Juniper's feelings, 3 Orion and Juniper's relationship, 2 family/relationships, 2 Orion asking for direction, 1 conclusion about who Juniper is. The two named misses are now high: the sister memories are `family_relationships`, and "scared she busted my inference" is `juniper_feelings`. The consistency check changed one memory, from low to high (`asks_direction` was true).
+v3 categories: 7 Juniper's feelings, 3 Orion and Juniper's relationship, 2 family/relationships, 2 Orion asking for direction, 1 conclusion about who Juniper is. The two named misses are now high: one group is `family_relationships`, the other is `juniper_feelings`. The consistency check changed one memory, from low to high (`asks_direction` was true).
 
 ## Current architecture
 
@@ -96,7 +96,7 @@ python services/orion-memory-consolidation/evals/run_episode_distill_eval.py --r
   -> results/2026-10-06-distill-stakes-before-after-summary.json (numbers above)
 ```
 
-How the boundary wording was chosen, stated plainly. The first wording ("YES only when ... CURRENT does not depend on BASELINE to be understood") overcorrected. It pushed 102 of 105 scores below 0.2, real topic switches included: a heating-and-cooling (HVAC) chat followed 37 minutes later by lab results scored 0.00. With that wording Rule 3 could never split on the judge. I then tried two more phrasings of the same definition on the 29 gap turns. I read each pair myself, locally and without committing any text. The one shipped ("the user has moved on from the BASELINE thread") catches the clear switches (lab results, mowing the lawn, a new question after "off to bed"). It has one false yes (a reply that elaborates on "meow") and one miss (a disk-space thread followed by a heavy family update). These labels are my own judgment on about 26 turns, and the wording was picked on the same data it is scored on. Treat the "after" numbers as optimistic until a fresh month confirms them.
+How the boundary wording was chosen, stated plainly. The first wording ("YES only when ... CURRENT does not depend on BASELINE to be understood") overcorrected. It pushed 102 of 105 scores below 0.2, real topic switches included: a chat about the house followed 37 minutes later by an unrelated topic scored 0.00. With that wording Rule 3 could never split on the judge. I then tried two more phrasings of the same definition on the 29 gap turns. I read each pair myself, locally and without committing any text. The one shipped ("the user has moved on from the BASELINE thread") catches the clear switches (three examples, one a new question after a goodnight). It has one false yes (a reply that only elaborates) and one miss (a disk-space thread followed by a personal update). These labels are my own judgment on about 26 turns, and the wording was picked on the same data it is scored on. Treat the "after" numbers as optimistic until a fresh month confirms them.
 
 ## Docker/build/smoke checks
 
@@ -122,8 +122,8 @@ Rebuild both services together. The validator and the prompt ship in the same im
 
 - **Medium. The boundary wording was tuned on the data it is measured on.** 26 decisive turns, my own labels, three wordings. Mitigation: re-run `run_boundary_prompt_rescore_eval.py` after a few weeks of new turns.
 - **Medium. Single runs.** The two "before" passes differed by one resumed_thread split (17 vs 18), so run-to-run noise exists. The stakes numbers are one run per prompt per episode.
-- **Low. The Chicago phase in this replay differs from the live stamp.** The replay recomputes phase from gaps between turns, so the 03:51 turn (a 17-minute gap) is `short_pause` here, while the live Hub stamped it `resumed_thread`. Either way the new score at 03:51 is 0.00, so the session stays one episode.
-- **Low. Borderline stakes calls remain.** For example, in the Chicago episode, a body detail and a travel complaint stayed low. The rubric is the model's judgment, by design. The validator does not second-guess it.
+- **Low. The second-trip phase in this replay differs from the live stamp.** The replay recomputes phase from gaps between turns, so the 03:51 turn (a 17-minute gap) is `short_pause` here, while the live Hub stamped it `resumed_thread`. Either way the new score at 03:51 is 0.00, so the session stays one episode.
+- **Low. Borderline stakes calls remain.** For example, in the second-trip episode, two small personal details stayed low. The rubric is the model's judgment, by design. The validator does not second-guess it.
 - **Not fixed here, observed during the eval.** From at least 03:30 until 03:50 UTC today (start not pinned), the GPU pool's cooling shed (`rule=cooling shed=cabinet_rising`) left every metacog and quick classify request unserved. The live service logged `memory_classify_degraded` for those turns.
 
 ## PR link

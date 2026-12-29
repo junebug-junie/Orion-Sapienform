@@ -25,8 +25,8 @@ def test_real_memories_are_still_kept():
     assert _report()["named_keepers"] == {
         "trip": "kept",
         "festival": "kept",
-        "labs": "kept",
-        "family": "kept",
+        "redacted_a": "kept",
+        "redacted_b": "kept",
     }
 
 
@@ -57,7 +57,7 @@ def test_the_gate_still_keeps_most_windows():
 
 
 def test_synthetic_keepers_are_all_kept():
-    # Labs and family are redacted in the fixture and cannot be judged junk by
+    # Two named keepers are redacted in the fixture and cannot be judged junk by
     # construction; these synthetic messages are the real over-drop guard.
     synth = _report()["synthetic_keepers"]
     assert len(synth) == len(ev.SYNTHETIC_KEEPERS)

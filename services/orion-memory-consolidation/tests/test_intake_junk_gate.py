@@ -147,7 +147,7 @@ NON_LATIN = ["мама умерла сегодня", "母が亡くなった", "�
 # Finding 2: negations were stopwords, so a short bad day read as filler.
 SHORT_FEELINGS = ["I'm not ok", "not good", "not great", "I'm sad", "rough day", "I can't sleep", "no"]
 # Finding 3: a command followed by real content is also a memory.
-COMMAND_PLUS_CONTENT = ["Do a journal pass about my labs", "run a self review on my divorce"]
+COMMAND_PLUS_CONTENT = ["Do a journal pass about my garden", "run a self review on my divorce"]
 # Finding 4: short questions about real things are kept.
 REAL_QUESTIONS = ["when is the surgery?", "where is mom?", "who is Sarah?", "hey, which queue?"]
 # Still junk after the fixes.

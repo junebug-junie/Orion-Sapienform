@@ -6,7 +6,7 @@
  "note": "Counts only. 'live_stored' = what the deployed shadow distiller (v2) stored in episode_memory. 'v2_proposed' = v2 prompt re-run today on the same lane, stakes as the model proposed them. 'v3_final' = v3 prompt, after the validator's consistency check; 'v3_proposed' = before it. One run per prompt per episode.",
  "episodes": [
   {
-   "name": "austin",
+   "name": "worked_example",
    "live_stored": null,
    "v2_proposed": {
     "low:-": 8

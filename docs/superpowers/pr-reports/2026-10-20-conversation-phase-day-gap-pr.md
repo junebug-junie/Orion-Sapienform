@@ -2,11 +2,11 @@
 
 - A gap of 12-48 hours since Juniper's last message fell through every conversation-phase bucket and was labeled `unknown` with `continuity=continue_directly`, the same framing as "we just talked".
 - `long_gap` now covers up to 48 h. Crossing a local day boundary still lifts it to `next_day`. 48 h and over is `stale_thread` (was strictly over 48 h).
-- The pinned `test_KNOWN_GAP_twelve_to_forty_eight_hours_falls_through_to_unknown` test is turned into the regression guard, plus a test built from the live Lagoon timestamps.
+- The pinned `test_KNOWN_GAP_twelve_to_forty_eight_hours_falls_through_to_unknown` test is turned into the regression guard, plus a test built from the live timestamps.
 
 ## Outcome moved
 
-Live 2026-10-20 04:52Z: Juniper's previous message ("Big day later today at Lagoon") was 45 h earlier (Sun 10-18 01:40 MDT). The situation block told the motor `Conversation phase: unknown; continuity=continue_directly`, and Orion answered "hope Lagoon was magical today" on Monday night. 11 live turns with gaps of 15.0-46.2 h carry the `unknown` stamp in `chat_history_log.spark_meta.conversation_phase`. After this patch those gaps render `next_day`/`long_gap` with `continuity=reorient`, and the `temporal_resume` affordance fires.
+Live 2026-10-20 04:52Z: Juniper's previous message (about a day out) was 45 h earlier (Sun 10-18 01:40 MDT). The situation block told the motor `Conversation phase: unknown; continuity=continue_directly`, and Orion answered on Monday night as if the day out were that day. 11 live turns with gaps of 15.0-46.2 h carry the `unknown` stamp in `chat_history_log.spark_meta.conversation_phase`. After this patch those gaps render `next_day`/`long_gap` with `continuity=reorient`, and the `temporal_resume` affordance fires.
 
 ## Current architecture
 
@@ -79,7 +79,7 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 ## Risks / concerns
 
 - Severity: low
-- Concern: a separate miss on the follow-up turn (05:00Z): with a correct `short_pause` clock, the 35B chat model read "It was eventful" as Monday, not Lagoon. This patch does not address reference resolution.
+- Concern: a separate miss on the follow-up turn (05:00Z): with a correct `short_pause` clock, the 35B chat model read her answer about the day out as being about Monday. This patch does not address reference resolution.
 - Mitigation: reported to Juniper; not patched with rules.
 
 ## PR link

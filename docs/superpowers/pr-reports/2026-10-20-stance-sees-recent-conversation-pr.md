@@ -7,7 +7,7 @@
 
 ## Outcome moved
 
-Live 2026-10-20 05:00Z (corr `98bde7cf`, cockpit `cockpit_turn_sighting`): Juniper wrote "That was on Sunday. Today is Monday :) It was eventful, thanks for asking!" ("it" = Lagoon, Sunday). Stance had only that message and wrote `imperative: "Meet Juniper's Monday update ... acknowledge the 'eventful' nature"`, `mind_work_shape.user_intent: "Juniper is updating the current day and time."`. The motor prompt (cockpit `motor_boot`) held the full timestamped history, including the Lagoon line and a 45 h gap marker, and still replied "Eventful Monday!". With this patch the stance pass reads the same history.
+Live 2026-10-20 05:00Z (corr `98bde7cf`, cockpit `cockpit_turn_sighting`): Juniper corrected the day and answered a question about her Sunday out (restated). Stance had only that message and wrote `imperative: "Meet Juniper's Monday update ..."`, `mind_work_shape.user_intent: "Juniper is updating the current day and time."`. The motor prompt (cockpit `motor_boot`) held the full timestamped history, including the earlier line about it and a 45 h gap marker, and still replied as if it were about Monday. With this patch the stance pass reads the same history.
 
 ## Current architecture
 
@@ -22,7 +22,7 @@ Hub turn orchestrator (`orion/hub/turn_orchestrator.py`), stance prompt template
 - `orion/hub/turn_orchestrator.py`: build `recent_turns` before stance; add `stance_inputs["recent_conversation"]`.
 - `orion/harness/prefix.py`: public `format_recent_turns(..., max_content_chars=None)`.
 - `orion/cognition/prompts/stance_react.j2`: one guidance block, only when history is present.
-- `services/orion-hub/tests/test_turn_orchestrator_stance_recent_conversation.py`: Lagoon-thread regression (timestamps, gap marker, own message stripped, cap applies to stance only).
+- `services/orion-hub/tests/test_turn_orchestrator_stance_recent_conversation.py`: day-out thread regression (timestamps, gap marker, own message stripped, cap applies to stance only).
 - `orion/thought/tests/test_stance_react_prompt_imperative_discipline.py`: template renders history + guidance under StrictUndefined; nothing when absent.
 
 ## Schema / bus / API changes

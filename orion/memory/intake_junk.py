@@ -41,7 +41,7 @@ _FILLER = frozenset(
 )
 
 # Plain English function words. Deliberately small and boring: content words
-# (queue, Austin, labs, mom) are never in here.
+# (queue, Dayton, garden, mom) are never in here.
 _STOPWORDS = frozenset(
     {
         "a", "an", "the", "and", "or", "but", "if", "then", "so", "to", "of",
@@ -198,7 +198,7 @@ def hub_command_workflow(prompt: str) -> str | None:
             extra = prompt_words[:i] + prompt_words[i + len(alias_words) :]
             break
     # The slack may only be politeness ("please", "now", "hey orion"). Any real
-    # content -- "Do a journal pass about my labs" -- makes it a memory too
+    # content -- "Do a journal pass about my garden" -- makes it a memory too
     # (review of PR #2457).
     if len(extra) <= _COMMAND_SLACK_WORDS and not _content_words(extra) and not _has_unjudgeable_letters(prompt):
         return match.workflow_id

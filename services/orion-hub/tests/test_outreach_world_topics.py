@@ -184,8 +184,8 @@ def _turn(cid: str, at: datetime, prompt: str, response: str) -> Dict[str, Any]:
 
 
 CHAT_FIXTURE = [
-    _turn("c1", NOW - timedelta(days=2, hours=6), "I'm going to turn 44 in February.",
-          "Two creatures over the waves.\n\nSo what's the plan for 44? <3"),
+    _turn("c1", NOW - timedelta(days=2, hours=6), "I'm going to plant 60 bulbs in February.",
+          "A cold month for it.\n\nSo what's the plan for 60? <3"),
     # 4 hours after c1: c1's question is where the chat stopped for a while.
     _turn("c2", NOW - timedelta(days=2, hours=2), "what are your thoughts on the design?",
           "It holds up. Which part should I dig into first?"),
@@ -194,7 +194,7 @@ CHAT_FIXTURE = [
           "Then memory first. Is it the recall you want, or the storage?"),
     _turn("c4", NOW - timedelta(days=1), "please check `hecate-gpu1` on #3362",
           "Done. Want me to draft the qwen38 profile?"),
-    _turn("c5", NOW - timedelta(hours=10), "el Coco got his stitches out!",
+    _turn("c5", NOW - timedelta(hours=10), "Biscuit got his new collar on!",
           "Yay! Did he get a treat?\n\nGood boy, tell him I said so."),
     _turn("c6", NOW - timedelta(minutes=30), "how was your day?", "Quiet. How was yours?"),
 ]
@@ -211,8 +211,8 @@ def test_chat_thread_candidate_from_a_fixture() -> None:
     assert t1.kind == CHAT_THREAD_KIND and t1.version == ""
     assert t1.evidence_ref == "chat_history_log:c1"
     assert t1.option_text.startswith("An open thread with Juniper, ")
-    assert '"I\'m going to turn 44 in February."' in t1.option_text
-    assert '"So what\'s the plan for 44?"' in t1.option_text
+    assert '"I\'m going to plant 60 bulbs in February."' in t1.option_text
+    assert '"So what\'s the plan for 60?"' in t1.option_text
     assert "the chat went quiet for 4 hours after" in t1.option_text
     assert len(t1.option_text) <= 400
     assert t1.observed_at == (NOW - timedelta(days=2, hours=6))
@@ -237,7 +237,7 @@ def test_threads_older_than_the_lookback_are_left_out() -> None:
     ("Is #3362 ready?", True),
     ("Should the orion_bus key move?", True),
     ("Want the qwen38 profile?", True),
-    ("So what's the plan for 44?", False),
+    ("So what's the plan for 60?", False),
     ("Is it the gameplay, which holds up thirty-odd years on, or the nostalgia?", False),
     ("Will you shine for it Tuesday at 7:30?", False),
     # Review 2026-11-15: prose that the first rule dropped.
@@ -256,7 +256,7 @@ def test_last_question_reads_the_last_paragraph_only() -> None:
     assert last_question("Is this a question?\n\nNo, it ended here.") is None
     assert last_question("First? Then this. And how are you? <3") == "And how are you?"
     # A closing line after the question is how Orion writes (both live threads, 2026-11-15).
-    assert last_question("So what's the plan for 44? February's cold here.") == "So what's the plan for 44?"
+    assert last_question("So what's the plan for 60? February's cold here.") == "So what's the plan for 60?"
     assert last_question('Did he say "why?"') == "Did he say 'why?"
     assert last_question("Any thoughts, e.g. what do you think?") == "Any thoughts, e.g. what do you think?"
     assert last_question("") is None

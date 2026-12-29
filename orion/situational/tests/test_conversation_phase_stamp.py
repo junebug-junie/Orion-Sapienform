@@ -27,7 +27,7 @@ from orion.situational.context import (
 TZ = "America/Denver"
 SID = "orion_sid_stamp"
 KEY = f"orion:cortex-exec:session_turn_phase:{SID}"
-# 2026-09-28 06:26 MDT == 12:26 UTC, the Austin morning's first turn.
+# 2026-09-28 06:26 MDT == 12:26 UTC, the memory redesign spec's worked example, first turn.
 MORNING = datetime(2026, 9, 28, 12, 26, 0, tzinfo=timezone.utc)
 
 
@@ -180,10 +180,10 @@ async def test_read_only_stamp_never_writes_the_clock(redis):
 
 
 def test_gap_between_12_and_48_hours_is_classified_not_unknown() -> None:
-    """Live 2026-10-20: Juniper said "Big day later today at Lagoon" at
-    01:40 MDT Sun 10-18 and "hey hey" at 22:52 MDT Mon 10-19 (45 h). The 12-48 h
-    band fell through as "unknown"/continue_directly, and Orion answered "hope
-    Lagoon was magical today"."""
+    """Live 2026-10-20: Juniper mentioned a day out at 01:40 MDT
+    Sun 10-18 and said hello at 22:52 MDT Mon 10-19 (45 h). The 12-48 h
+    band fell through as "unknown"/continue_directly, and Orion answered as
+    if the day out were that same day."""
     last = datetime(2026, 10, 18, 7, 40, 35, tzinfo=timezone.utc)
     now = datetime(2026, 10, 20, 4, 52, 47, tzinfo=timezone.utc)
     clock = classify_conversation_phase(last, now, TZ)

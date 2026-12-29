@@ -10,13 +10,13 @@
 
 ## Outcome moved
 
-Incident corr `21c8a610-f852-4af3-a855-c337a30486da` (2026-10-14). Juniper asked for a space story for herself and her 7-year-old son, with presence set to show him in the room. Orion returned a ~2,000-character adult vignette that never gave the child a line and stopped at lift-off.
+Incident corr `21c8a610-f852-4af3-a855-c337a30486da` (2026-10-14). Juniper asked for a story for herself and a child, with presence set to show the child in the room. Orion returned a ~2,000-character adult vignette that never gave the child a line and stopped before the ending.
 
 The raw FCC transcript shows `stop_reason=end_turn` after 450 output tokens, so no length limit was hit. The prompt caused it, in four ways:
 
-1. **The reply rule.** "Never write dialogue, narration ... attributed to the other person" applied to the child the story was about. The text visibly dodges it: *"they would have said, if spacewalks came with subtitles."* The turn was also labeled "Relational/minimal ... Acknowledge and stay present".
+1. **The reply rule.** "Never write dialogue, narration ... attributed to the other person" applied to the child the story was about. The text visibly dodges it. The turn was also labeled "Relational/minimal ... Acknowledge and stay present".
 2. **Presence crashed.** The child's name was saved into `relationship` and `age_band`. `PresenceContextV1` raised, and the hub logged `unified_turn_situation_context_failed` and dropped the whole situation brief. Even on a working turn, the prompt only said `audience_mode=kid_present` and never named anyone.
-3. **Recall missed who he is.** Phase-3 purposeful recall (intent `open_loop`) never ran entity injection, so it returned three unrelated `active_packet` lines. The later reflect recall for the same turn did find the "my son ... 7th birthday" turn.
+3. **Recall missed who the child is.** Phase-3 purposeful recall (intent `open_loop`) never ran entity injection, so it returned three unrelated `active_packet` lines. The later reflect recall for the same turn did find the turn that says who the child is.
 
 ## Current architecture
 
@@ -92,8 +92,7 @@ app-net with the live recall env, running the exact incident message
 (open_loop, purposeful).
   main:   falkor_chat_entity_injected absent; digest = header only
   branch: falkor_chat_entity_injected=4; digest leads with
-          "... We celebrated my son, <child>'s, 7th birthday ..." and
-          "... My son <child> was losing his mind ..."
+          two turns that say who the child is
 End-to-end turn after deploy: UNVERIFIED (not deployed).
 ```
 

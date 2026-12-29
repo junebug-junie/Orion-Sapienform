@@ -46,8 +46,8 @@ def classify_conversation_phase(
         # (the usual "talk again the next evening") fell through as "unknown"
         # with continuity=continue_directly, and the crossed_day override
         # below skips "unknown". Live 2026-10-20: a 45 h gap told the motor to
-        # continue directly, and Orion said "hope Lagoon was magical today"
-        # about a Lagoon day two days earlier.
+        # continue directly, and Orion asked about a day out two days earlier
+        # as if it were that day.
         elif delta_user < 48 * 3600:
             phase = "long_gap"
             continuity = "reorient"

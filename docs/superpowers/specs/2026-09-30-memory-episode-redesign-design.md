@@ -659,7 +659,7 @@ ALTER TABLE curiosity_self_questions
 
 ## Worked example 1: a trip, against the real boundaries
 
-The trip and Juniper's messages about it are made up. The times, gaps, phases, scores and row ids are the real ones. The live evals keep their own names for this day.
+The trip and Juniper's messages about it are made up. The times, gaps, phases, scores and row ids are the real ones.
 
 **Turns** (`chat_history_log`, 2026-09-28; the boundary score shown is the canonical per-turn score):
 
@@ -885,7 +885,7 @@ Evals are label-free. Juniper reads the report if she wants to; she never labels
    - Fix 1: 100% of new chat and outreach turns carry `spark_meta.conversation_phase`;
    - Fix 2: the window score equals the chat-log score for every turn (a test plus a 48 h live check).
    - Rule 3 in shadow (`MEMORY_EPISODE_BOUNDARY_RULE=v2`, compared against legacy on the same turns): report episodes per day, turns per episode, `close_lag_sec` p50/p95, and the over-split rate (consecutive episodes sharing an `event:` referent). The worked-example replay gives one episode, 06:26–09:56.
-2. **Worked-example fixture** (frozen turns, property checks; the live eval checks the same properties with its own words):
+2. **Worked-example fixture** (frozen turns, property checks; the live eval checks the same properties on the stored turns):
    - M1 has an `event:` referent with the alias "dayton";
    - M2 has voice `juniper_said` and a verified quote containing "homebody";
    - F1 has `due_after` ≥ 2026-10-01;

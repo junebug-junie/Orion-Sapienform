@@ -137,10 +137,10 @@ _READ_FIXTURES: list[tuple[str, str, list[str], bool | None, list[str | None]]] 
         json.dumps(
             {
                 "wants_direct_answer": False,
-                "items": [{"phrase": "work travel the next few days", "type": "plan", "question": "Where are you headed?"}],
+                "items": [{"phrase": "choir tour most of this week", "type": "plan", "question": "Where are you headed?"}],
             }
         ),
-        ["work travel the next few days"],
+        ["choir tour most of this week"],
         False,
         ["Where are you headed?"],
     ),

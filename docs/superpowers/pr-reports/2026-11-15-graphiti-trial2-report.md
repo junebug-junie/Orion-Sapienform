@@ -424,7 +424,7 @@ Invalidation can be wrong (spec residual risk). Judge each by hand.
 - [invalid] [removed: private memory] valid_at=2026-08-23T00:00:00+00:00 invalid_at=2026-10-28T05:08:13.696378+00:00 expired_at=2026-11-15T06:22:46.296443+00:00
 - [invalid] [removed: private memory] valid_at=2026-08-27T04:26:11.045015+00:00 invalid_at=2026-11-03T11:39:00+00:00 expired_at=2026-11-15T06:33:11.733375+00:00
 - [invalid] [removed: private memory] valid_at=2026-09-14T17:31:22.537300+00:00 invalid_at=2026-10-05T03:16:47.361757+00:00 expired_at=2026-11-15T03:40:18.944350+00:00
-- [invalid] [subject] -[TRAVELED_TO]-> Austin: "[subject] was in Austin last week." valid_at=2026-09-28T00:00:00+00:00 invalid_at=2026-10-04T00:00:00+00:00 expired_at=2026-11-15T03:36:24.051838+00:00
+- [invalid] [subject] -[TRAVELED_TO]-> [earlier trip city]: "[subject] was in [earlier trip city] last week." valid_at=2026-09-28T00:00:00+00:00 invalid_at=2026-10-04T00:00:00+00:00 expired_at=2026-11-15T03:36:24.051838+00:00
 - [invalid] [subject] -[TRAVELED_TO]-> [trip city]: "[subject] is in [trip city] this week." valid_at=2026-10-05T00:00:00+00:00 invalid_at=2026-10-07T07:30:00+00:00 expired_at=2026-11-15T04:38:45.608152+00:00
 - [invalid] [subject] -[STAYING_IN]-> [trip city]: "[subject] will be in [trip city] till Wednesday." valid_at=2026-10-05T02:55:06.332103+00:00 invalid_at=2026-10-07T07:30:00+00:00 expired_at=2026-11-15T03:34:39.254639+00:00
 - [invalid] [removed: private memory] valid_at=2026-10-05T02:59:28.988004+00:00 invalid_at=2026-10-05T03:16:47.361757+00:00 expired_at=2026-11-15T03:40:18.944354+00:00

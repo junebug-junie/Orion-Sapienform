@@ -7,7 +7,7 @@
 
 What it answers: of the chat windows the intake actually judged in the last 30
 days, how many would the new gate keep, how many would it drop and why, and are
-the real memories (a trip, a festival, the labs result, the family weekend)
+the real memories (a trip, a festival, and two stored only as placeholders)
 still kept? Label-free: "junk" is whatever the new rule drops; Juniper reads the
 kept list if she wants to, she never labels anything.
 
@@ -26,7 +26,7 @@ family or health content. `--refresh` keeps a prompt verbatim only when the
 new gate itself classifies it as a greeting/filler or a Hub command (there is
 nothing in it). The two trip-day keepers are stored as made-up text of the same
 length (STAND_INS). Every other prompt is stored as `[redacted prompt: N chars]`; the
-labs and family keepers are checked by correlation id, never by text.
+two redacted keepers are checked by correlation id, never by text.
 Consequence, stated plainly: a redacted prompt is replayed as non-junk by
 construction, so this fixture cannot catch a FUTURE rule that over-drops
 private content. `--refresh` re-classifies the real text and reports that
@@ -64,16 +64,16 @@ MIN_NOVELTY = 0.35  # orion-memory-consolidation settings defaults
 MIN_SIGNIFICANCE = 0.40
 
 # Real memories the gate must keep, by the chat turn's correlation id. Labels
-# only -- the labs and family text is never written to the repo.
+# only -- the text of the two redacted ones is never written to the repo.
 NAMED_KEEPERS: dict[str, str] = {
     "c15a7a3a-7c56-4982-be70-421ac65e5408": "trip",
     "df63a23c-d397-45a4-a60b-b7bb7fbbf871": "festival",
-    "81bb95de-b559-43ab-8906-241d57972c56": "labs",
-    "5f519ca1-b467-4e26-8ddc-402edad703a9": "family",
+    "81bb95de-b559-43ab-8906-241d57972c56": "redacted_a",
+    "5f519ca1-b467-4e26-8ddc-402edad703a9": "redacted_b",
 }
 # What the named keepers can and cannot prove. Trip and festival hold
 # made-up text of the same length and shape, so the replay judges real sentences;
-# a --refresh judges the live text before it is replaced. Labs and family are
+# a --refresh judges the live text before it is replaced. The other two are
 # redacted placeholders, which the rule can never call junk -- in the fixture
 # they only prove the window was not dropped for some OTHER reason. The real
 # protection for content like theirs is SYNTHETIC_KEEPERS below.
@@ -90,7 +90,7 @@ SYNTHETIC_KEEPERS: dict[str, str] = {
     "I'm not ok": "short_negation",
     "not good": "short_negation",
     "rough day": "short_feeling",
-    "Do a journal pass about my labs": "command_plus_content",
+    "Do a journal pass about my garden": "command_plus_content",
     "run a self review on my divorce": "command_plus_content",
     "when is the surgery?": "short_real_question",
     "where is mom?": "short_real_question",
@@ -331,7 +331,7 @@ def _print(report: dict[str, Any]) -> None:
     print(
         f"Named keepers: {report['named_keepers']} "
         f"(only {', '.join(report['named_keepers_with_text'])} are judged on text; "
-        "labs/family are redacted placeholders)"
+        "the others are redacted placeholders)"
     )
     synth = report["synthetic_keepers"]
     print(f"Synthetic keepers kept: {sum(v == 'kept' for v in synth.values())}/{len(synth)}")

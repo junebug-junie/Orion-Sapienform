@@ -62,11 +62,16 @@ class Kept:
     threads: list[ChatThreadV1] = field(default_factory=list)
 
 
+def template_id(path: Path) -> str:
+    """The git blob id of the file, the same as ``git hash-object``, so ``git cat-file -p`` gives the old template back."""
+    data = path.read_bytes()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 def prompt_version(path: Path) -> str:
-    """Its name and a hash of the file, so a changed prompt can not keep its version."""
-    text = path.read_text(encoding="utf-8")
-    name = re.search(r"prompt_version:\s*(\S+)", text[:200])
-    return f"{name.group(1) if name else path.stem}@{hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}"
+    """Its name and the file's git blob id, so a changed prompt can not keep its version."""
+    name = re.search(r"prompt_version:\s*(\S+)", path.read_text(encoding="utf-8")[:200])
+    return f"{name.group(1) if name else path.stem}@{template_id(path)}"
 
 
 @lru_cache(maxsize=8)
@@ -82,6 +87,11 @@ def render(path: Path, **values: Any) -> str:
 
 def sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def half_sha(text: str) -> Optional[str]:
+    """A half with no text has none, which is not the same as a hash that matches nothing."""
+    return sha(text) if text.strip() else None
 
 
 def when(at: datetime) -> str:
@@ -142,14 +152,14 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) / size if size else 0.0
 
 
-def choose(turn: Turn, recent: Sequence[Turn], states: Mapping[UUID, ThreadState], older: Sequence[tuple[ThreadState, float]], seen_through_seq: int
-           ) -> tuple[KeeperShownV1, LeftOutV1]:
+def choose(turn: Turn, recent: Sequence[Turn], states: Mapping[UUID, ThreadState], older: Sequence[tuple[ThreadState, float]], seen_through_seq: int,
+           tellings: Mapping[UUID, int] = {}) -> tuple[KeeperShownV1, LeftOutV1]:
     open_ones = by_need(s for s in states.values() if s.standing == "open")
     shown = KeeperShownV1(
         recent_turns=[t.turn_id for t in sorted((t for t in recent if t.turn_id != turn.turn_id), key=lambda t: (t.said_at, t.turn_id))[-RECENT_TURNS:]],
         open_threads=[s.thread_id for s in open_ones[:OPEN_SHOWN]],
         older_threads=[FoundThreadV1(thread_id=s.thread_id, rank=n, score=score) for n, (s, score) in enumerate(older[:OLDER_SHOWN], start=1)],
-        seen_through_seq=seen_through_seq)
+        seen_through_seq=seen_through_seq, now=turn.said_at, tellings=dict(tellings))
     return shown, LeftOutV1(open_threads=[s.thread_id for s in open_ones[OPEN_SHOWN:]], older_threads=[s.thread_id for s, _ in older[OLDER_SHOWN:]])
 
 
@@ -200,17 +210,19 @@ def build_input(turn: Turn, turns: Mapping[str, Turn], states: Mapping[UUID, Thr
 def prompt_again(keep: ThreadKeepV1, turns: Mapping[str, Turn], moves: Iterable[ThreadMoveV1], threads: Iterable[ChatThreadV1]) -> str:
     """The prompt this row was answered from, built again out of what was saved."""
     turn = turns[keep.turn_id]
-    seen = [m for m in moves if m.seq is not None and m.seq <= keep.shown.seen_through_seq]
-    return build_input(turn, turns, fold(seen, turn.said_at, threads), keep.shown).prompt
+    if keep.shown is None:
+        raise ValueError("a turn that waits was never asked about")
+    states = fold(list(moves), keep.shown.now or turn.said_at, threads, through_seq=keep.shown.seen_through_seq)
+    return build_input(turn, turns, states, keep.shown).prompt
 
 
 # --- the step ----------------------------------------------------------------------------------
 
 
 def keep_turn(turn: Turn, recent: Sequence[Turn], threads: Mapping[UUID, ThreadState], older: Sequence[tuple[ThreadState, float]], ask: Ask, *,
-              attempt: int = 1, seen_through_seq: int = 0, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> Kept:
+              attempt: int = 1, read_no: int = 1, seen_through_seq: int = 0, tellings: Mapping[UUID, int] = {}, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> Kept:
     """One turn. A refused call raises ``NotAsked``: no row, and no try used up. An answer nobody could read is ``failed``."""
-    shown, left_out = choose(turn, recent, threads, older, seen_through_seq)
+    shown, left_out = choose(turn, recent, threads, older, seen_through_seq, tellings)
     inp = build_input(turn, {t.turn_id: t for t in [*recent, turn]}, threads, shown)
     checked, raw, model, latency = Checked(), None, None, 0
     try:
@@ -223,7 +235,7 @@ def keep_turn(turn: Turn, recent: Sequence[Turn], threads: Mapping[UUID, ThreadS
         raw, model = raw or getattr(exc, "raw", None), model or getattr(exc, "model", None)
         latency = latency or getattr(exc, "latency_ms", 0)      # a call that timed out took its time too
         checked.drop(str(exc) or type(exc).__name__, None)
-    keep = ThreadKeepV1(turn_id=turn.turn_id, outcome=outcome, attempts=attempt, shown=shown, input_sha256=sha(inp.prompt), juniper_sha256=sha(turn.juniper),
-                        orion_sha256=sha(turn.orion), raw_answer=raw, dropped=checked.dropped, left_out=left_out, model=model,
+    keep = ThreadKeepV1(turn_id=turn.turn_id, read_no=read_no, outcome=outcome, attempts=attempt, shown=shown, input_sha256=sha(inp.prompt), asked_at=now(),
+                        juniper_sha256=half_sha(turn.juniper), orion_sha256=half_sha(turn.orion), raw_answer=raw, dropped=checked.dropped, left_out=left_out, model=model,
                         prompt_version=prompt_version(KEEP_PROMPT), latency_ms=latency, finished_at=now())
     return Kept(keep, list(checked.kept), list(checked.threads))

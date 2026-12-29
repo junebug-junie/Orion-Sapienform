@@ -210,6 +210,8 @@ def resolve(ref: RefV1, *, base_url: Optional[str] = None,
         data = get_json(url)
     except urllib.error.HTTPError as exc:
         why = "not found" if exc.code == 404 else f"HTTP {exc.code}"
+        if exc.code == 404 and ref.kind == "act":  # the same words for every such id, so they say nothing about this one
+            why = "not on the act ledger, or not shown while a blind test is open: not found"
         return Resolution(ref, False, error=f"{ref.kind} {ref.id}: {why}")
     except Exception as exc:  # noqa: BLE001 -- unreachable is unresolved, never "fine"
         return Resolution(ref, False, error=f"{ref.kind} {ref.id}: could not read ({type(exc).__name__})")

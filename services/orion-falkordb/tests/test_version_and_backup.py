@@ -27,6 +27,9 @@ case "$*" in
       *) echo "permission denied" >&2; exit 1 ;;
     esac ;;
   *"MODULE LIST") printf 'name\\nvectorset\\nver\\n1\\nname\\ngraph\\nver\\n41811\\npath\\n' ;;
+  *"ACL LIST") [ "$FAKE_LOGINS" = down ] && { echo "Error: no answer"; exit 0; }; printf 'user default on nopass ~* &* +@all\r\nuser orion_explorer on #ab ~g -@all +graph.ro_query\r\n' ;;
+  *"ACL USERS") printf '%s\n' $FAKE_LOGINS_AFTER ;;
+  "exec -i "*users.acl*) [ "$FAKE_LOGINS" != readonly ] || exit 1; cat > "$FAKE_DATA/users.acl" ;;
   *" TIME") printf '100\\n5\\n' ;;
   *" BGSAVE")
     if [ "$(grep -c BGSAVE "$FAKE_LOG")" -le "$FAKE_BUSY" ]; then
@@ -46,7 +49,7 @@ esac
 """
 
 
-def _run(tmp_path: Path, *, state="running", busy=0, saving=0, saved=100, status="ok", data=b"REDIS0013graphs", wait=1):
+def _run(tmp_path: Path, *, logins="", state="running", busy=0, saving=0, saved=100, status="ok", data=b"REDIS0013graphs", wait=1):
     (tmp_path / "bin").mkdir(exist_ok=True)
     fake = tmp_path / "bin" / "docker"
     fake.write_text(FAKE_DOCKER)
@@ -61,7 +64,7 @@ def _run(tmp_path: Path, *, state="running", busy=0, saving=0, saved=100, status
             "FALKORDB_CONTAINER": "fake", "FALKORDB_DATA_DIR": str(tmp_path / "data"),
             "FALKORDB_BACKUP_DIR": str(tmp_path / "backups"), "FALKORDB_SAVE_WAIT_SEC": str(wait),
             "FAKE_LOG": str(tmp_path / "calls"), "FAKE_DATA": str(tmp_path / "data"), "FAKE_STATE": state,
-            "FAKE_LIST": "", "FAKE_BUSY": str(busy), "FAKE_SAVING": str(saving), "FAKE_SAVED": str(saved), "FAKE_STATUS": status,
+            "FAKE_LIST": "", "FAKE_BUSY": str(busy), "FAKE_SAVING": str(saving), "FAKE_SAVED": str(saved), "FAKE_STATUS": status, "FAKE_LOGINS": logins,
         },
     )
     return proc, sorted((tmp_path / "backups").glob("*.rdb"))
@@ -155,7 +158,7 @@ def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
 
 
 def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0, graphs="", started="t2",
-          token="", pin="4.18.11", root=ROOT):
+          token="", pin="4.18.11", root=ROOT, logins=None, after="default orion_explorer orion_curiosity", explorer=""):
     (tmp_path / "bin").mkdir(exist_ok=True)
     fakes = {"docker": FAKE_DOCKER, "curl": '#!/usr/bin/env bash\necho "$*" >> "$FAKE_LOG.curl"\nexit "$FAKE_NOTIFY"\n'}
     for name, body in fakes.items():
@@ -171,12 +174,16 @@ def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7"
     elif marker == "none":
         (backups / "this-restart").write_text("none\tnone\tnone\n")
     (tmp_path / "notify.env").write_text(f"API_TOKEN={token}\n")
+    (tmp_path / "explorer.env").write_text(explorer)
+    if logins is not None:
+        (backups / "this-restart.logins").write_text(logins)
     proc = subprocess.run(
         ["bash", str(root / "scripts" / "post_rebuild.sh")], capture_output=True, text=True, timeout=30,
         env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FALKORDB_CONTAINER": "fake",
              "FALKORDB_BACKUP_DIR": str(backups), "FAKE_LOG": str(tmp_path / "calls"), "FAKE_COUNT": now,
              "FAKE_NOTIFY": str(notify), "FAKE_LIST": graphs, "FAKE_STARTED": started, "FALKORDB_START_WAIT_SEC": "1",
-             "FALKORDB_NOTIFY_ENV": str(tmp_path / "notify.env"), "FALKORDB_PIN": pin},
+             "FALKORDB_NOTIFY_ENV": str(tmp_path / "notify.env"), "FALKORDB_PIN": pin,
+             "FAKE_LOGINS_AFTER": after, "FALKORDB_EXPLORER_ENV": str(tmp_path / "explorer.env")},
     )
     sent = tmp_path / "calls.curl"
     record = json.loads(sent.read_text().split(" -d ", 1)[1]) if sent.exists() else None
@@ -296,3 +303,34 @@ def test_the_test_graph_rule_is_the_atlas_rule():
              "a_tests3", "smoke", "scratch1_b", "orion_substrate", "orion_worldview", "temporal", "graphiti_temporal",
              "orion_latest", "contest", "world", "orion_bus_synapse_damaged_2026_12_24"]
     assert {n for n in names if re.search(rule, n.lower())} == {n for n in names if is_scratch_graph(n)}
+
+
+def test_the_running_logins_are_saved_for_the_restart(tmp_path):
+    proc, _ = _run(tmp_path, wait=5)
+    assert proc.returncode == 0, proc.stderr
+    saved = (tmp_path / "data" / "users.acl").read_text()
+    assert saved == "user default on nopass ~* &* +@all\nuser orion_explorer on #ab ~g -@all +graph.ro_query\n"
+    assert (tmp_path / "backups" / "this-restart.logins").read_text() == "default\norion_explorer\n"
+
+
+@pytest.mark.parametrize("logins", ["down", "readonly"])
+def test_logins_that_cannot_be_saved_stop_the_rebuild(tmp_path, logins):
+    proc, _ = _run(tmp_path, wait=5, logins=logins)
+    assert proc.returncode != 0 and "left as it is" in proc.stderr
+    assert not (tmp_path / "data" / "users.acl").exists() and not (tmp_path / "backups" / "this-restart").exists()
+
+
+@pytest.mark.parametrize("before,after,explorer,gone", [
+    ("default\norion_curiosity\n", "default orion_curiosity", "", None),
+    ("default\norion_curiosity\n", "default", "", "orion_curiosity"),
+    ("default\n", "default", "EXPLORER_FALKORDB_PASSWORD=x\n", "orion_explorer"),  # already gone before this restart
+    ("default\norion_explorer\n", "default", "EXPLORER_FALKORDB_PASSWORD=x\n", "orion_explorer"),
+    ("default\n", "default", "EXPLORER_FALKORDB_PASSWORD=\n", None),  # never set up
+    (None, "default", "", None),
+])
+def test_a_login_that_is_gone_after_the_restart_fails_the_rebuild(tmp_path, before, after, explorer, gone):
+    proc, record = _post(tmp_path, logins=before, after=after, explorer=explorer)
+    assert (proc.returncode == 0) is (gone is None), proc.stdout + proc.stderr
+    assert record["severity"] == ("error" if gone else "info")
+    if gone:
+        assert record["body_text"].startswith(f"LOGIN LOST: {gone}. No graph was lost.")

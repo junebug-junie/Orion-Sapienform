@@ -388,6 +388,16 @@ def capture_falkordb(
     )
     if proc.returncode != 0:
         raise RuntimeError(f"docker cp of dump.rdb failed: {proc.stderr.decode(errors='replace')[:500]}")
+    # The logins (password hashes). Without them a restore brings the graphs back and locks their readers out.
+    # A missing file is a warning, not a failed backup: the graphs above are saved.
+    logins = dest_dir / "users.acl"
+    try:
+        proc = _run(["docker", "cp", f"{container}:{data_dir_in_container}/users.acl", str(logins)], log=log)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.decode(errors="replace")[:200])
+        logins.chmod(0o600)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        log.append(f"WARNING: FalkorDB's logins (users.acl) not copied: {exc}")
 
 
 def container_mount_source(container: str, destination: str, *, log: list[str]) -> Path:

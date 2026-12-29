@@ -198,12 +198,11 @@ Hub makes anywhere near it is `ACL SETUSER`: the grant, not the use.
 
 ### Two operational facts that are easy to get wrong
 
-**The ACL does not survive a FalkorDB restart.** `aclfile` is unset *and*
-immutable at runtime (`CONFIG SET aclfile` → *"can't set immutable config"*), so
-the rule lives only in the running process's memory. Hub therefore re-asserts it
-before **every** run, not just at startup — a restart at any hour would
-otherwise leave the loop degraded until the next Hub deploy, with an absence of
-journal entries as the only symptom. `clearselectors` in that re-assert is
+**Hub sets the ACL again before every run.** Since 2026-12-29 FalkorDB also keeps
+its logins in `users.acl` on its data disk, so a restart no longer drops them
+(issue #5267). Hub's re-assert, before **every** run and not just at startup, is
+what brings a changed password or rule into effect, and `resetpass` in it is what
+makes the old password stop working. `clearselectors` in that re-assert is
 load-bearing: without it, each replay *appends* a duplicate selector (measured:
 1 → 2 → 3, one more per Hub start, forever).
 

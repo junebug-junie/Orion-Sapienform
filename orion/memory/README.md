@@ -57,6 +57,7 @@ different things, and none of them looks like another.
 - **What may leave the house:** the leak guard (`mesh_edge.py`) reads tellings, Orion's reasons, titles, quotes and what the keeper was not
   allowed to keep. While no thread table exists it has nothing to read and refuses nothing. A table that is there and can not be read stops
   every post that leaves the house. How often it stops an innocent one: `orion/memory/evals/thread_words_refusal_eval.py`.
+  The words never expire, so after the switch-on it measures again by itself when they doubled or after 30 days (`scripts/install_thread_words_rate_cron.sh`).
 - **The switch:** `CHAT_THREADS_BLOCK_ENABLED` on the Hub, off until Juniper says yes. Off gives back the prompt without threads.
 
 How the live keeper does: `scripts/chat_threads_report.py` (`page`, `figures`), see `scripts/README.md`.

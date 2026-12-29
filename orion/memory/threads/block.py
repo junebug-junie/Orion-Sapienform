@@ -155,8 +155,19 @@ def unread_block() -> ThreadsBlock:
                         (), "unread")
 
 
+def _places(ranked: Sequence[ThreadState]) -> list[int]:
+    """Who gets a place, first to last, as positions in ``ranked``. Three lines fit whatever their length, so the first three are the
+    three that must be there: the newest question that Juniper owes an answer to (she may be answering it right now), the one that needs
+    Orion most, and the thread touched last (she may just have answered it). A doubt has no age, so without this six old ones would hide both."""
+    asked = [(o.since, -n) for n, s in enumerate(ranked) for o in s.owed if o.by == "juniper" and not o.about_a_telling]
+    first = [-max(asked)[1]] if asked else []
+    last = [max(range(len(ranked)), key=lambda n: (ranked[n].last_touched, -n))] if ranked else []
+    return list(dict.fromkeys([*first, *range(min(1, len(ranked))), *last, *range(len(ranked))]))
+
+
 def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime, *, not_read: int = 0) -> ThreadsBlock:
     """At most 6 threads and 1,200 characters: a doubt first, then what Orion owes, then what is owed to them, then the newest.
+    That is the order on the page. Who gets a place is another matter (``_places``): old doubts must not push out what she talks about now.
     What does not fit is counted on the last line, and so is ``not_read``: older threads that were not looked at for this turn."""
     states = list(states)
     # One question about a telling at a time, the newest. It may sit on a thread that rests.
@@ -179,15 +190,15 @@ def render_block(states: Iterable[ThreadState], kept: Kept, now: datetime, *, no
         said = [x for x in said if x]
         return [f"Not shown: {', '.join(said)}. See them with: recollect list"] if said else []
 
-    lines: list[str] = []
-    ids: list[str] = []
-    for n, state in enumerate(shown_first):
-        line = _line(state, owed(state), now)
-        if n >= BLOCK_THREADS or len("\n".join([first, *lines, line, *last_line(len(shown_first) - n - 1)])) > BLOCK_CHARS:
+    chosen: dict[int, str] = {}      # place on the page -> its line
+    for n in _places(shown_first):
+        more = {**chosen, n: _line(shown_first[n], owed(shown_first[n]), now)}
+        if len(more) > BLOCK_THREADS or len("\n".join([first, *more.values(), *last_line(len(shown_first) - len(more))])) > BLOCK_CHARS:
             break
-        lines.append(line)
-        ids.append(str(state.thread_id))
-    return ThreadsBlock("\n".join([first, *lines, *last_line(len(shown_first) - len(ids))]), tuple(ids), health)
+        chosen = more
+    page = sorted(chosen)
+    return ThreadsBlock("\n".join([first, *(chosen[n] for n in page), *last_line(len(shown_first) - len(page))]),
+                        tuple(str(shown_first[n].thread_id) for n in page), health)
 
 
 __all__ = ["BLOCK_CHARS", "BLOCK_HEAD", "BLOCK_THREADS", "Kept", "READ_BACK", "ThreadsBlock", "kept_from_rows", "render_block", "unread_block"]

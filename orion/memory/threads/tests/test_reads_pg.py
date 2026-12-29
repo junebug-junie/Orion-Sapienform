@@ -296,6 +296,31 @@ def test_a_join_is_one_thread_less_and_a_join_taken_back_is_not():
     _with_db(body)
 
 
+# What waits for Juniper now, behind doubts that nobody ever answered (Orion's second review of PR #6037, question 3).
+@pytest.mark.parametrize("answered", [False, True])
+@pytest.mark.parametrize("long", ["", " and then it went on about one thing and another" * 4])
+def test_what_she_talks_about_now_has_a_place_behind_any_number_of_old_doubts(answered, long):
+    async def body(pool):
+        threads, moves = [], []
+        for n in range(9):
+            threads.append(thread(f"old{n}", f"Old {n}{long}"))
+            moves += [move("opens", f"old{n}", NOW - timedelta(days=30 + n), f"a{n}", f"An invented start{long}"),
+                      move("doubts", f"old{n}", NOW - timedelta(days=20 + n), f"b{n}", f"No, it was {n}{long}")]
+        asked = move("asks", "limp", NOW - timedelta(hours=5), "t1", f"Which leg?{long}", "orion", owed_by="juniper")
+        moves += [move("opens", "limp", NOW - timedelta(hours=6), "t0", f"The dog is limping{long}"), asked]
+        if answered:      # an hour ago, so she owes nothing now
+            moves.append(move("answers", "limp", NOW - timedelta(hours=1), "t2", f"The back left one{long}", responds_to=asked.move_id))
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await save_moves(conn, [*threads, thread("limp", f"The dog's limp{long}")], moves)
+        block = await load_block("c", NOW, pool=pool, timeout_sec=20)
+        assert str(tid("limp")) in block.thread_ids and 3 <= len(block.thread_ids) <= 6 and len(block.text) <= 1200
+        assert ("Which leg?" in block.text) is not answered
+        assert block.text.splitlines()[1].startswith("- Old 0") and f"{10 - len(block.thread_ids)} more open" in block.text      # a doubt still stands first
+
+    _with_db(body)
+
+
 # The tables the guard reads besides those of the threads, with the columns it uses.
 GUARDED = """
 CREATE TABLE self_concept_history (concept_id text, content text);
@@ -356,6 +381,51 @@ def test_the_guard_tells_a_table_that_is_not_there_from_one_it_may_not_read(role
                     await conn.execute(f"ALTER TABLE elsewhere.{t} SET SCHEMA public")
                 await conn.execute("DROP TABLE chat_thread_night")
                 await refused("a set with a hole in it")
+            finally:
+                await conn.execute(f"DROP OWNED BY {name}")
+                await conn.execute(f"DROP ROLE {name}")
+
+    _with_db(body, threads=False, with_dsn=True)
+
+
+def test_each_writer_is_held_exactly_when_something_it_must_not_say_can_not_be_read():
+    """Orion's second review of PR #6037, question 1. Tellings are memories, which the email is checked for too. Titles, quotes and answers are chat
+    words, which only GitHub is. The login gets the columns of the grant file and no more, so the file and the guard can not drift apart."""
+    pytest.importorskip("psycopg2")
+    told, said = "The dog hurt his back leg the day the replies were fixed", "he will not put weight on it"
+
+    def load(dsn):
+        mesh_edge._cache.clear()
+        return mesh_edge.load_guard(dsn)
+
+    async def body(pool, dsn):
+        name = f"orion_readonly_{uuid.uuid4().hex[:8]}"
+        as_role = dsn.replace(dsn.split("//")[1].split("@")[0], f"{name}:t")
+        async with pool.acquire() as conn:
+            await conn.execute(GUARDED)
+            await conn.execute(f"CREATE ROLE {name} LOGIN PASSWORD 't'")
+            try:
+                await conn.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {name}")
+                await conn.execute(MIGRATION.read_text())
+                await conn.execute((SQL.parents[1] / "scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql").read_text().replace("TO orion_readonly", f"TO {name}"))
+                async with conn.transaction():
+                    await save_moves(conn, [thread("limp")], [move("opens", "limp", at(0), "t0", said)])
+                await conn.execute("INSERT INTO chat_thread_telling (thread_id, version, title, gist, story, why_now, created_at) VALUES ($1, 1, 'T', 'G', $2::jsonb, 'first', now())",
+                                   tid("limp"), json.dumps([{"id": "s1", "text": told}]))
+                guard = await asyncio.to_thread(load, as_role)
+                assert guard.find(told) and guard.public_hits(told) and guard.public_hits(said) and not guard.find(said)
+
+                await conn.execute(f"REVOKE ALL ON chat_thread_keep FROM {name}")
+                await conn.execute(f"REVOKE SELECT (raw_answer, dropped) ON chat_thread_keep FROM {name}")
+                guard = await asyncio.to_thread(load, as_role)      # chat words closed: the email goes, checked for the telling, and GitHub is held
+                assert guard.find(told) and not guard.find("Good morning, the build is green")
+                with pytest.raises(mesh_edge.MeshEdgeUnavailable):
+                    guard.public_hits("Good morning, the build is green")
+
+                await conn.execute(f"REVOKE ALL ON chat_thread_telling FROM {name}")
+                await conn.execute(f"REVOKE SELECT (title, gist, story) ON chat_thread_telling FROM {name}")
+                with pytest.raises(mesh_edge.MeshEdgeUnavailable):      # tellings closed: nobody sends
+                    await asyncio.to_thread(load, as_role)
             finally:
                 await conn.execute(f"DROP OWNED BY {name}")
                 await conn.execute(f"DROP ROLE {name}")

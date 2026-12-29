@@ -22,6 +22,9 @@ SQL = ROOT / "services/orion-sql-db"
 
 
 def test_the_columns_come_from_the_grant_file():
+    from orion.memory.mesh_edge import THREAD_TABLES
+
+    assert set(opener.GUARDED) == set(THREAD_TABLES)      # the script opens what the guard reads
     columns = opener.granted_columns()
     assert set(opener.GUARDED) < set(columns) and "chat_thread_outage" in columns and "raw_answer" in columns["chat_thread_keep"]
 

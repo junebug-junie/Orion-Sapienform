@@ -92,7 +92,7 @@ orion-sql-writer                          1690 passed, 572 skipped (they need ot
   chat_thread_fix, with Postgres          12 passed
 orion-memory-consolidation                474 passed, 3 skipped
 Hub: thread turns and abilities catalog   12 passed
-orion-durable-runs: the outage check      36 passed
+orion-durable-runs: the outage check      43 passed (after round 2)
 static gates from .github/workflows       70 of 71 ok
 
 Before that merge:
@@ -135,6 +135,15 @@ How long does the read take? A year of invented moves on a throw-away Postgres 1
 
 The limit is 1 s, so from about three times today's rate the cap and the indexes are both needed. The machine was in use by other work during the reads.
 
+### Metric gate: `thread_sentences_lost` as an alarm
+
+1. Where from: `lost_sentences` in `orion/harness/thread_claims.py`, stored by `orion/harness/finalize.py` after a repair.
+2. Independent: nothing else counts it. It needs a repair, so it can not rise without `response_repair_ran`.
+3. Why it measures this: it counts draft sentences that a shown thread backs and that the sent reply no longer has. It can not tell a true sentence from a false one that sounds like it, and the notice says so.
+4. Live data: **none, UNVERIFIED.** The block has never been on. Its calm value is 0, and it can return there, because the window is the newest 60 messages.
+5. Already there: no other reader was found.
+6. Reversible: one function, one Redis key, one line in `/health`. No table.
+
 ## Docker/build/smoke checks
 
 ```text
@@ -154,6 +163,16 @@ No image was built. The SQL ran against throw-away Postgres 15 with the real mig
 - The order of the deploy was not written down. Fixed below and in both READMEs.
 - Joins were followed one step only, rows with no turn id were counted, and a helper could write `python dig/__main__.py recollect fix`. All fixed, each with a test.
 
+**From Orion's second review of PR #6037:**
+
+- **The guard would have refused everything from the first telling on.** Found while testing question 1. `THREAD_MEMORY_SQL` gave its columns no names, and the guard reads them by name. With no telling and no correction saved, nothing showed it. With one, GitHub, email and the consult would all have been refused. Fixed, and a test now loads the real guard with a telling in the table, as a login with only the columns of the grant file.
+- Tables, grants and the probe were steps in a list. Now they are one command (`scripts/threads_open_reads.py`), and a test holds its table list equal to the guard's.
+- The email and GitHub are held by different failures. That is meant, and now it is one written rule with a test: each writer is held exactly when something it must not say can not be read.
+- A verdict that code lifted silenced the metacog trigger. It fires again, as `alignment_lifted=<what the judge said>`, and counts as evidence and not as a degraded turn. The Hub's step 6b shows it too. The trigger carries how many notes were dropped, never their words.
+- Six old doubts pushed out the thread Juniper is talking about. Three places are now kept: her newest open question, the thread that needs Orion most, and the thread touched last. Tested on real tables with nine old doubts, before and after her answer, with short and long lines.
+- Nobody read `thread_sentences_lost`. Now orion-durable-runs does: 3 of the newest 60 replies send Juniper one notice, at most once a week, with the advice to switch the block off. Nothing switches itself off.
+- The guarded words never expire, and stay so. `thread_words_refusal_eval` measures again by itself when they doubled or after 30 days, and sends a card above 1 in 200.
+
 **From Orion's first review of PR #6037:**
 
 - The leak guard refused every post when the thread tables did not exist. Now that stops nothing. A table that is there and can not be read still stops all, also when its schema is closed to the role. Evidence: `test_the_guard_tells_a_table_that_is_not_there_from_one_it_may_not_read`, as four roles.
@@ -166,14 +185,13 @@ No image was built. The SQL ran against throw-away Postgres 15 with the real mig
 
 ## Before the MERGE: the tables and the read grant (plan, task 8)
 
-The governor's Orion checkout follows main, so the guard in this pull request is live from the merge, before any container is rebuilt. While the tables do not exist it has nothing to read and refuses nothing. From the moment they exist until the grants are applied, it refuses every post of Orion's that leaves the house. So steps 1 to 5 come first, with every switch off:
+The governor's Orion checkout follows main, so the guard in this pull request is live from the merge, before any container is rebuilt. While the tables do not exist it has nothing to read and refuses nothing. From the moment they exist until the grants are applied, it refuses every post of Orion's that leaves the house. So this comes first, with every switch off:
 
-1. Apply `services/orion-sql-db/manual_migration_chat_threads_v1.sql` and then `manual_migration_chat_threads_v2.sql` (five indexes, from this branch). This is a live write and needs Juniper's yes.
-2. Apply the service grants from the registry: orion_hub, orion_sql_writer, orion_durable_runs, orion_memory_consolidation, orion_thought.
-3. Check the tables against the blind list: `python3 scripts/check_orion_readonly_blind_live.py --grants`. Not the full check, which slows the GPU pool.
-4. `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-29_grant_orion_readonly_chat_threads.sql`. Then tell Juniper what Orion can read.
-5. As each of `orion_readonly`, `orion_hub`, `orion_durable_runs` and `orion_thought`, run the guard's query with `LIMIT 0`. All must pass. **Without this the leak guard refuses every write that leaves the house,** because it cannot read the threads.
-6. After the deploy: load the guard on the governor and in Hub, and refuse an invented thread quote in a dry run. No real post.
+1. Pull PR #6036. The pull applies `manual_migration_chat_threads_v1.sql` by itself.
+2. In the primary checkout, one command: `.venv/bin/python scripts/threads_open_reads.py`. It applies the service grants and Orion's read grant (blind check included), then reads as each of `orion_readonly`, `orion_hub`, `orion_durable_runs` and `orion_thought`. It exits 0 only when all four can read every table the guard reads and `orion_read_grant_applied` has the row, so Orion can see that it happened. It is a live write and needs Juniper's yes.
+3. **Exit 0, or this pull request is not merged.**
+4. Tell Juniper what Orion can now read. `manual_migration_chat_threads_v2.sql` (five indexes) comes with this pull request's own pull.
+5. After the deploy: load the guard on the governor and in Hub, and refuse an invented thread quote in a dry run. No real post.
 
 ## Restart required
 
@@ -191,7 +209,7 @@ With the switches off, the deploy changes no prompt. Proof of it: `chat_threads_
 2. She has read the three real days.
 3. `thread_notes_eval` has passed on the live model, and `thread_words_refusal_eval` on the three real days.
 4. `python3 scripts/check_attention_test_reads.py` says that no attention test is open, on that day. If one is, the block waits.
-5. `CHAT_THREADS_BLOCK_ENABLED=true` on orion-hub and orion-durable-runs together. Write the date and time on issue #5350.
+5. `CHAT_THREADS_BLOCK_ENABLED=true` on orion-hub and orion-durable-runs together. Write the date and time on issue #5350. Install the daily check: `scripts/install_thread_words_rate_cron.sh`.
 6. Proof: a receipt on a live turn and on a durable one, and a reply that picks up a thread at least 3 hours old.
 
 **To turn it off:** `CHAT_THREADS_BLOCK_ENABLED=false` on Hub and on orion-durable-runs gives back today's prompt.

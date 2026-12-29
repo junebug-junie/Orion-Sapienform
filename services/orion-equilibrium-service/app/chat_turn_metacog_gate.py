@@ -108,6 +108,10 @@ def evaluate_chat_turn_gate_conditions(
             fired.append("reflection_failed=true")
         elif alignment_verdict and alignment_verdict != "aligned":
             fired.append(f"alignment_verdict={alignment_verdict}")
+        elif lifted := _lifted_verdict(reflection):
+            # The judge objected, and code took the objection back because it rested on a conversation thread alone. Under a name of
+            # its own: silence would hide that the judge objected, and "misaligned" would say that the reply was wrong.
+            fired.append(f"alignment_lifted={lifted}")
         if reflection.get("strain_unresolved") is True:
             fired.append("strain_unresolved=true")
 
@@ -192,6 +196,12 @@ def _judged_verdict(reflection: dict[str, Any]) -> str | None:
     return None if _judge_failed(reflection) else reflection.get("alignment_verdict")
 
 
+def _lifted_verdict(reflection: dict[str, Any]) -> str | None:
+    """What the judge had said, when code changed it to "aligned" (without_thread_objections in orion/harness/finalize.py)."""
+    judged = reflection.get("judge_verdict")
+    return judged if judged and judged != "aligned" and _judged_verdict(reflection) == "aligned" else None
+
+
 def build_chat_turn_metacog_trigger(
     *,
     correlation_id: str,
@@ -243,6 +253,9 @@ def build_chat_turn_metacog_trigger(
             "finalize_degraded_reason": (run_artifact or {}).get("finalize_degraded_reason")
             or ("reflection_failed" if isinstance(reflection, dict) and _judge_failed(reflection) else None),
             "alignment_verdict": _judged_verdict(reflection) if isinstance(reflection, dict) else None,
+            "judge_verdict": _lifted_verdict(reflection) if isinstance(reflection, dict) else None,
+            # How many and not which: a note about a thread can quote it, and a journal entry would outlive a thread that Orion let go.
+            "thread_notes_dropped": len(reflection.get("thread_notes_dropped") or []) if isinstance(reflection, dict) else 0,
             "alignment_notes": reflection.get("alignment_notes") if isinstance(reflection, dict) else None,
             "strain_unresolved": reflection.get("strain_unresolved") if isinstance(reflection, dict) else None,
             "surprise_level": (

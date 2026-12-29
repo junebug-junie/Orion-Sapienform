@@ -571,6 +571,9 @@ def map_chat_turn(reason: str, up: dict[str, Any]) -> EvidenceMapping:
     # Informational: not a failure on its own.
     if alignment == "uncertain":
         informational.append("alignment uncertain")
+    # Code found that the judge's objection rested on a conversation thread alone, so the reply was not degraded by it.
+    if up.get("judge_verdict") and alignment == "aligned":
+        informational.append(f"judge said {up['judge_verdict']}, lifted: it rested on a thread alone")
     if boundary:
         informational.append("boundary register")
     if surprise is not None and any(c.startswith("surprise_level") for c in fired):

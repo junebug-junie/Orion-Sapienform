@@ -88,13 +88,17 @@ GUARD_MEMORY_SQL = (
 # The tables of the conversation threads come from one migration. While none of them exists there are no thread words, so nothing can leak
 # and nothing is refused. Asked of the catalog, in every schema: it lists a table also for a role that may not read it, or may not use its
 # schema. ``to_regclass`` would call that last one missing. One that is there and can not be read refuses, and so does a set with a hole in it.
+#
+# Who is held: **each writer, exactly when something it must not say can not be read.** Tellings and reasons are memories (THREAD_MEMORY_SQL),
+# which nobody outside may be told, so without them the email and the consult are held as well as GitHub. Titles, quotes and raw answers are
+# chat words (THREAD_WORDS_SQL). An email may say what she asked for, and only GitHub is checked for them, so without them only GitHub is held.
 THREAD_TABLES = ("chat_thread", "chat_thread_move", "chat_thread_telling", "chat_thread_keep", "chat_thread_night")
 THREAD_TABLES_SQL = ("SELECT DISTINCT relname::text AS text FROM pg_catalog.pg_class WHERE relkind IN ('r', 'p', 'v', 'm', 'f') AND relname IN ("
                      + ", ".join(f"'{t}'" for t in THREAD_TABLES) + ")")
 THREAD_MEMORY_SQL = (
     # A telling is a memory like the ones above. A cut or let-go thread keeps its rows, so it stays guarded.
-    "SELECT 'thread_telling:' || t.thread_id::text || ':v' || t.version::text, t.title || E'\\n' || t.gist || E'\\n' || "
-    "coalesce((SELECT string_agg(s->>'text', E'\\n') FROM jsonb_array_elements(t.story) s), '') FROM chat_thread_telling t "
+    "SELECT 'thread_telling:' || t.thread_id::text || ':v' || t.version::text AS source, t.title || E'\\n' || t.gist || E'\\n' || "
+    "coalesce((SELECT string_agg(s->>'text', E'\\n') FROM jsonb_array_elements(t.story) s), '') AS text FROM chat_thread_telling t "
     "UNION ALL SELECT 'thread_fix:' || move_id::text, because FROM chat_thread_move WHERE because IS NOT NULL"
 )
 

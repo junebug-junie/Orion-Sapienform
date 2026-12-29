@@ -590,6 +590,48 @@ def test_the_sender_says_taken_only_when_orion_notify_did(monkeypatch, ok, url, 
     assert asyncio.run(send(request)) == (str(request.notification_id) if sent else None)
 
 
+# --- sentences that a repair took out -----------------------------------------------------------
+
+@postgres
+def test_three_replies_that_lost_a_sentence_are_one_notice_a_week():
+    async def reply(w, name, lost=0, **fields):
+        w.at += timedelta(minutes=1)
+        await w.said(name)
+        run = HarnessRunV1(correlation_id=name, final_text=SECRET, finalize_ran=True, step_count=3, grounding_status="grounded", compliance_verdict="completed",
+                           **{"chat_threads_hub": "sent", "chat_threads_sha256": "x", "chat_threads_health": "ok", **fields}).model_dump(mode="json")
+        await w.ran(name, artifact={**run, "reflection": {"alignment_verdict": "aligned", "thread_sentences_lost": lost}})
+
+    async def test(w):
+        await reply(w, "before", 1)      # said before the block was on, so it does not count
+        w.at += timedelta(minutes=1)
+        watch = w.watch(keep=False)
+        await watch.look()
+        await reply(w, "unshown", 1, chat_threads_sha256=None)
+        for i in range(2):
+            await reply(w, f"lost{i}", 2)
+            await reply(w, f"fine{i}")
+        await watch.look()
+        assert watch.health()["sentences"] == {"shown": 4, "lost": 2} and not w.sent
+        await reply(w, "lost2", 1)
+        w.refuse = 1
+        await watch.look()
+        await watch.look()      # refused, so it is sent again
+        await w.watch(keep=False).look()      # another process, or a restart
+        assert [n.event_kind for n in w.sent] == ["chat_threads_sentences_lost"] * 2
+        assert "In 3 of the last 5 replies" in w.sent[-1].body_text and SECRET not in w.sent[-1].body_text and not await w.outages()
+        w.at += timedelta(days=6)
+        await watch.look()
+        assert len(w.sent) == 2
+        w.at += timedelta(days=1, hours=1)
+        await watch.look()
+        assert len(w.sent) == 3
+        off = w.watch(keep=False, block=False)
+        w.at += timedelta(days=5)
+        await off.look()
+        assert len(w.sent) == 3 and off.health()["sentences"] == {"shown": 0, "lost": 0}
+    world(test)
+
+
 # --- the switches -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("key", ["CHAT_THREADS_KEEP_ENABLED", "CHAT_THREADS_BLOCK_ENABLED"])

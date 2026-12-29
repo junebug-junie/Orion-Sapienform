@@ -630,3 +630,33 @@ def test_the_failed_judge_marker_is_a_real_reflection_source():
     from orion.schemas.harness_finalize import REFLECTION_SOURCE_JUDGE_FAILED, FinalizeReflectionV1
     assert REFLECTION_SOURCE_JUDGE_FAILED in get_args(FinalizeReflectionV1.model_fields["reflection_source"].annotation)
     assert REFLECTION_SOURCE_JUDGE_FAILED == _FAILED_JUDGE["reflection_source"]
+
+
+# --- a verdict that code lifted (orion/harness/finalize.py, without_thread_objections) --------------
+
+
+def _lifted(**extra) -> dict:
+    return _run_artifact(reflection={"alignment_verdict": "aligned", "judge_verdict": "misaligned", "alignment_notes": [],
+                                     "thread_notes_dropped": ["thread: he said the green one"], **extra})
+
+
+def _trigger(run):
+    return build_chat_turn_metacog_trigger(correlation_id="c", thought_event=_thought_event(), run_artifact=run, timed_out=False, zen_state="zen", pressure=0.1,
+                                           recall_enabled=False, surprise_threshold=0.7)
+
+
+def test_a_lifted_verdict_still_fires_and_says_what_happened():
+    trigger = _trigger(_lifted())
+    assert trigger.upstream["fired_conditions"] == ["alignment_lifted=misaligned"]
+    assert (trigger.upstream["alignment_verdict"], trigger.upstream["judge_verdict"], trigger.upstream["thread_notes_dropped"]) == ("aligned", "misaligned", 1)
+    assert "green one" not in trigger.model_dump_json()
+
+
+@pytest.mark.parametrize("extra", [{"judge_verdict": None}, {"judge_verdict": "aligned"}])
+def test_a_verdict_the_judge_gave_itself_is_not_a_lift(extra):
+    assert _trigger(_lifted(**extra)) is None
+
+
+def test_a_verdict_that_still_stands_fires_under_its_own_name():
+    trigger = _trigger(_lifted(alignment_verdict="uncertain", judge_verdict=None))
+    assert trigger.upstream["fired_conditions"] == ["alignment_verdict=uncertain"]

@@ -50,7 +50,7 @@ SELECT entry_id, created_at, body FROM journal_entries WHERE source_ref = %(ref)
 # strpos, not LIKE: a key is searched for as it is, whatever characters it holds.
 JOURNAL_AFTER_SQL = """
 SELECT entry_id, created_at, title, body FROM journal_entries
- WHERE created_at > %(after)s AND created_at < %(now)s AND coalesce(source_ref, '') <> %(own)s
+ WHERE created_at > %(after)s AND created_at < %(now)s AND source_ref IS DISTINCT FROM %(own)s
    AND EXISTS (SELECT 1 FROM unnest(%(keys)s::text[]) k WHERE strpos(body, k) > 0)
  ORDER BY created_at LIMIT 12
 """

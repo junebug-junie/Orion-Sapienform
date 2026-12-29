@@ -200,7 +200,7 @@ contracts `orion/schemas/memory_episode.py`, spec `docs/superpowers/specs/2026-0
 - **Hold:** route `memory_distill` (`config/gpu_pool.yaml`: its own class `memory_distill`, roles `[agent]`,
   i.e. the 27B on gpu1 only -- never the gpu2 seat or the lent chat card) at `priority: system`. System runs share a small driver pool (`MAX_CONCURRENT_SYSTEM_DRIVERS=3`, sized for Hub's parallel session round-ups), so a
   distill run is not stuck behind four background turns, and the pool ranks it above background holds.
-- **distill:** ONE direct LLM gateway call (`orion:exec:request:LLMGatewayService`) with `options.gpu_lease`;
+- **distill:** one direct LLM gateway call (more only when an answer is cut at the token limit) (`orion:exec:request:LLMGatewayService`) with `options.gpu_lease`;
   not through cortex-orch (its recall step would mix retrieved memories into the evidence). JSON-object output,
   thinking off. An unparseable answer is a bounded, backed-off attempt.
 - **persist:** releases the hold, validates deterministically (`orion/memory/episode/validate.py`: every quote
@@ -210,10 +210,13 @@ contracts `orion/schemas/memory_episode.py`, spec `docs/superpowers/specs/2026-0
 - **Reconciler** (`app/episode_distill_reconcile.py`, every `MEMORY_EPISODE_RECONCILE_INTERVAL_SEC`): closed
   episodes with no `episode_distill_run` are resubmitted as ordinary durable runs -- the base id for a lost close
   event, `memdistill-<episode>-a<N>` for a failed one older than 1 h, at most `MEMORY_EPISODE_DISTILL_MAX_ATTEMPTS`.
+- **By hand:** `POST /memory/episodes/<episode_id>/distill-again` submits one closed conversation again after those runs are used up,
+  however old it is. It answers with the new run id, and refuses a conversation that has a distill run or one still going.
 - **Nothing live reads these tables.** The daily old-vs-new report (orion-memory-consolidation) does.
 - **Env:** `MEMORY_EPISODE_WRITER_ENABLED` (kill switch), `CHANNEL_MEMORY_EPISODE_CLOSED`,
-  `MEMORY_EPISODE_DISTILL_ROUTE`, `MEMORY_EPISODE_DISTILL_TIMEOUT_SEC` (<= 900), `MEMORY_EPISODE_DISTILL_MAX_TOKENS` (8192; an answer cut
-  there fails as `distill_truncated_at_max_tokens`, or `answer_cut_at_max_tokens` when the gateway refuses it, not as invalid JSON),
+  `MEMORY_EPISODE_DISTILL_ROUTE`, `MEMORY_EPISODE_DISTILL_TIMEOUT_SEC` (<= 900), `MEMORY_EPISODE_DISTILL_MAX_TOKENS` (8192, for each call:
+  a conversation whose answer is cut there is split at a turn boundary and each part is asked on its own; one turn that is still too
+  long fails as `distill_truncated_at_max_tokens`, or `answer_cut_at_max_tokens` when the gateway refuses it, not as invalid JSON),
   `MEMORY_EPISODE_DISTILL_DEADLINE_HOURS` (< 24), `CHANNEL_LLM_INTAKE`.
 - **Deploy order:** apply `manual_migration_episode_memory_v1.sql`; deploy orion-sql-writer (parses
   `DurableRunStateV1` with the new workflow), orion-llm-gateway and orion-gpu-pool (they read the new

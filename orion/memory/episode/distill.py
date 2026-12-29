@@ -179,6 +179,31 @@ def parse_distillation(text: str) -> EpisodeDistillationV1:
     return EpisodeDistillationV1(memories=memories, questions=questions)
 
 
+def split_point(turns: list[EpisodeTurn]) -> int:
+    """Where to cut a conversation in two: the turn boundary that leaves the halves closest in length.
+    Always 1..len-1, so neither half is empty. Needs at least two turns."""
+    if len(turns) < 2:
+        raise ValueError("cannot_split_one_turn")
+    sizes = [len(t.prompt) + len(t.response) for t in turns]
+    total, before, best, best_gap = sum(sizes), 0, 1, None
+    for i in range(1, len(turns)):
+        before += sizes[i - 1]
+        gap = abs(total - 2 * before)
+        if best_gap is None or gap < best_gap:
+            best, best_gap = i, gap
+    return best
+
+
+def merge_answers(texts: list[str]) -> str:
+    """The answers for consecutive parts of one conversation as one answer. One answer is returned as it was
+    written. The validator still checks every quote and drops a statement two parts both made."""
+    if len(texts) == 1:
+        return texts[0]
+    parts = [parse_distillation(t) for t in texts]
+    return EpisodeDistillationV1(memories=[m for p in parts for m in p.memories],
+                                 questions=[q for p in parts for q in p.questions]).model_dump_json()
+
+
 def malformed_item_count(text: str) -> int:
     """How many memory/question items in the raw answer failed the schema (reported, not stored)."""
     try:

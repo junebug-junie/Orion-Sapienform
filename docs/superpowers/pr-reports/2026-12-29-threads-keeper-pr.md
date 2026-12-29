@@ -51,7 +51,7 @@ It shares that card with the memory distiller, curiosity and reading runs, the f
 | The new verb goes in every list the turn judge's verb is in | Not in `_BACKGROUND_VERBS` of cortex-exec | That list moves the call to the model that failed. A test says so |
 | The route Patch 1 passed on, `metacog_background` | `memory_distill` | It did not pass there |
 | A refusal writes `waiting` for the turn | For every turn that is due | The others stand behind it. Without a row, the outage check would call a hot afternoon a fault |
-| - | A call that never reached a model writes no row, stops the round, and shows on `/health` | Otherwise a service that is deployed late would use up three tries on every turn. The third time for one turn does count, so one bad turn can not block the rest |
+| A timeout is a failed try | No answer in 20 s, like any call that never reached a model, writes no row and shows on `/health`. It costs a try only for a turn that fails this way while another turn is answered | Otherwise an outage, or a service deployed late, uses up the tries of every turn, and those rows would hide the outage from the second pull request's check. One bad turn still does not hold up the rest |
 | A turn is ready after 10 minutes | 30 when it has no reply yet | A long reply can take 20 minutes, and an early look costs a second call |
 | `seq` is an identity column | `bigserial` | The migration checker lets only additive statements run by themselves, and refuses GENERATED. No role may update it |
 | `read_no` 2 reads the turn again | Her half is dropped in that read where its thread is known | The model may call the same words another kind of move, and then they would be there twice |
@@ -63,6 +63,7 @@ It shares that card with the memory distiller, curiosity and reading runs, the f
 - Database: `services/orion-sql-db/manual_migration_chat_threads_v1.sql`, `config/integration/postgres_table_writers.yaml`, five role files and Orion's read grant in `scripts/sql/`, `orion/postgres/role_sql.py`
 - The call: `orion/cognition/verbs/chat_thread_keep.yaml`, its stub prompt, `orion/llm/routes.py`, `services/orion-cortex-exec/app/executor.py`, `services/orion-cortex-orch/app/execution_lanes.py`, `config/physiology/families.yaml`, `config/integration/organs.yaml`
 - The worker: `services/orion-memory-consolidation/` (`app/chat_threads.py`, `main.py`, `settings.py`, `.env_example`, compose, requirements, README)
+- The gateway: `services/orion-llm-gateway/app/llm_backend.py`
 - The report: `scripts/chat_threads_report.py`, `scripts/README.md`
 
 ## Schema, bus and env changes
@@ -72,11 +73,44 @@ It shares that card with the memory distiller, curiosity and reading runs, the f
 
 ## Tests
 
-TESTS_HERE
+On the last commit that changes code, with a throw-away Postgres and a scripted model:
+
+- `services/orion-memory-consolidation/tests orion/memory/threads/tests`: 752 passed, 3 skipped. The three need a FalkorDB, which CI has.
+- `services/orion-llm-gateway/tests`: 834 passed. `orion-cortex-orch` lane and seat wait tests: 20 passed.
+- `orion/schemas/tests orion/llm/tests orion/physiology/tests` and the route view: 611 passed.
+- Role, grant and blind list tests: 147 passed, before the review fixes, which do not touch SQL.
+- `orion-cortex-exec/tests`, one file at a time: 30 tests fail, and the same 30 fail on the base branch.
+- Every step of `orion-static-gates.yml` but the ones that need Node: 68 of 68 pass.
+- Seven faults put in on purpose, five of them ones the reviewer found the tests did not see: each makes a test fail.
+
+Not run: any live model, service or database.
 
 ## Review findings fixed
 
-REVIEW_HERE
+The review found one blocker and five things to fix. All six are fixed, with a test each.
+
+- Finding: an answer that was not JSON looked like broken machinery and held up every later turn.
+  - Fix: the gateway now says `answer_refused` in its failure, and the keeper reads that.
+  - Evidence: `test_the_caller_can_tell_that_a_model_answered`, on what the gateway really sends.
+- Finding: an outage used up turns that no model ever saw.
+  - Fix: a turn pays only when another one was answered in the same look.
+  - Evidence: `test_machinery_that_does_not_work_is_not_a_try_and_is_never_silent`, 30 looks.
+- Finding: a GPU pool that is away or misconfigured showed as waiting.
+  - Fix: only hot, busy and over the time are waiting. Anything else is a fault.
+  - Evidence: `test_what_each_answer_means`.
+- Finding: a prompt could not be made again when an earlier turn got its reply later.
+  - Fix: `shown.recent_halves`.
+  - Evidence: `test_a_prompt_can_be_made_again_after_an_earlier_turn_got_its_reply`.
+- Finding: an error of our own before the call held up every turn.
+  - Fix: it is counted for that turn, and the others go on.
+  - Evidence: `test_one_turn_that_never_reaches_a_model_does_not_keep_the_others_waiting`.
+- Finding: the gateway logs up to 1,500 characters of an answer it refuses, and these answers are chat quotes.
+  - Fix: not for this purpose.
+  - Evidence: `test_a_private_answer_is_not_in_the_log`.
+
+Also fixed: taking back the first of two moves left the words in two threads, folding ran on the event loop, and a call could go out after the stop.
+
+Left as it is: reading the saved moves still runs on the event loop. The reviewer measured reading and folding together at 0.06 s for 2,000 moves and 0.85 s for 30,000. A reply that a later attempt replaces is not read again.
 
 ## Order of going live
 
@@ -92,7 +126,8 @@ Each step that touches something live needs Juniper's yes.
 ## Risks and concerns
 
 - Severity: medium. The words of a thread can be read by Orion's role between step 4 and step 5, before a guard stops them from being posted. With the keeper off the tables are empty then. Mitigation: keep the order.
-- Severity: low. A prompt also holds the six turns before its own. If one of those gets its reply later, that prompt can not be made again. `figures` counts them.
+- Severity: low. If the words of a turn are replaced after it was read, a prompt that held them can not be made again. `figures` counts them.
+- Severity: low. An answer that was not JSON is not in the row and not in the log, only that it was so. A turn that our own code falls over on gets no row, shows as `broken`, and drops out after 72 hours.
 - Severity: low. `chat_thread_night.refused`, `chat_thread_keep.raw_answer` and `dropped` hold chat words. The leak guard has to cover them too.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

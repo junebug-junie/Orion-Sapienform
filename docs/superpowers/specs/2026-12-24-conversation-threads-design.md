@@ -51,7 +51,7 @@ Her whole answer: "i want big swings, go".
 
 **What it does not:** any merge, any deploy, making the tables, or switching anything on. She was told that nothing goes live until she has read the three days. The comparison with "one chat is one thread" still stands: if threads are no better on the real days, this is not worth having.
 
-Not asked of her in those words, and chosen by the session: a move with good words and a bad link is kept without the link.
+Also in the plan she said "go" to, as a recommendation above that question and not in the question itself: a move with good words and a bad link is kept without the link, and the pronoun fault in the checker is fixed.
 
 ## Current architecture
 

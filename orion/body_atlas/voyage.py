@@ -17,6 +17,7 @@ from orion.body_atlas.lenses import (
     CAP_IDS,
     CARRIED_CUTOVER_DATE,
     CountV1,
+    DECLARED_ONLY,
     candidates_of,
     capacity_holders,
     flow_id,
@@ -613,6 +614,8 @@ def build_voyage(
                     worded += 1
                     if words.written_at.get(n["id"]):
                         n["facts"]["written_at"] = words.written_at[n["id"]]
+                    if n["id"] in words.declared_only:
+                        n["facts"]["evidence"] = DECLARED_ONLY
             frame["stale"] = [s for s in stale_all if s["id"] in frame_ids]
             frame["unchecked"] = [s for s in unchecked_all if s["id"] in frame_ids]
             frame["unworn_names"] = unworn_rows(words) if frame["rung"] == "organs" else []

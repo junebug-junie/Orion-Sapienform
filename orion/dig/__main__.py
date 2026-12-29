@@ -849,7 +849,8 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
         lines.append("STALE: " + ", ".join(f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']})" for s in lens.stale[:4]))
     if lens.unchecked:
         lines.append("CANNOT BE CHECKED: " + ", ".join(
-            f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']})" for s in lens.unchecked[:6]))
+            f"{s['id']} written {s['written_at'][:10] or 'unknown'} ({s['failed']}; last held {s['last_held'] or 'not on record'})"
+            for s in lens.unchecked[:6]))
     if lens.unworn_names:
         lines.append(f"names no organ wears now ({len(lens.unworn_names)}): " + ", ".join(
             f"\"{u['name']}\" written {u['written_at'][:10]} -> {', '.join(u['parts_now_in']) or 'its parts are in no organ' + (' (' + u['blind'] + ')' if u['blind'] else '')}"
@@ -874,6 +875,7 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
         if lbl and node.facts.get("written_at"):
             lbl += f" written {node.facts['written_at'][:10]}"
         by = f" holds {node.facts['held_by']}" if node.facts.get("held_by") else ""
+        by += f" ({node.facts['evidence']})" if node.facts.get("evidence") else ""
         lines.append(f"  {node.id}{lbl} ({node.kind}){st}{by}")
     if len(lens.nodes) > 18:
         lines.append(f"  ... ({len(lens.nodes) - 18} more nodes in file)")

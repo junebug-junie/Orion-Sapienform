@@ -50,8 +50,8 @@ JOB_TO_CAP = {
 ALLOWED_FACT_KEYS = frozenset({
     "kind", "status", "member_count", "host", "live", "placement", "job", "gap_id",
     # who says a part holds its jobs ("S2 by rule, S5 by Orion's checked claim"); a rule's candidates, which hold
-    # nothing; and when Orion wrote the words the node wears
-    "held_by", "candidates", "written_at",
+    # nothing; when Orion wrote the words the node wears; and that a line rests on a declared list alone
+    "held_by", "candidates", "written_at", "evidence",
 })
 STRENGTH_WORDS = {"rule": "by rule", "confirmed": "confirmed by Juniper", "claimed": "by Orion's checked claim"}
 _STRENGTH_ORDER = ("rule", "confirmed", "claimed", "candidate")
@@ -472,8 +472,14 @@ def stale_rows(words: CachedWordsV1) -> list[dict[str, str]]:
 
 def unchecked_rows(words: CachedWordsV1) -> list[dict[str, str]]:
     """One row per written line whose check failed while a source it may need was not read."""
-    return sorted(({"id": s.id, "failed": s.failed, "written_at": words.written_at.get(s.id, "")}
-                   for s in words.unchecked), key=lambda x: x["id"])
+    def last(ident: str) -> str:
+        held = words.last_held.get(ident)
+        return f"{held.at[:16]}Z, on the atlas read by {held.writer}" if held is not None else ""
+    return sorted(({"id": s.id, "failed": s.failed, "written_at": words.written_at.get(s.id, ""),
+                    "last_held": last(s.id)} for s in words.unchecked), key=lambda x: x["id"])
+
+
+DECLARED_ONLY = "holds, but what runs there is declared, not observed"
 
 
 def unworn_rows(words: CachedWordsV1) -> list[dict[str, Any]]:
@@ -506,6 +512,8 @@ def _apply_words(lens: BodyLensV1, words: CachedWordsV1) -> None:
             node.label = said
             if words.written_at.get(node.id):
                 node.facts["written_at"] = words.written_at[node.id]
+            if node.id in words.declared_only:
+                node.facts["evidence"] = DECLARED_ONLY
             worded = True
             named = named or node.kind == "organ"
     lens.stale = [s for s in stale_rows(words)

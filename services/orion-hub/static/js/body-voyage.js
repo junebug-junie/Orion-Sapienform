@@ -2524,7 +2524,7 @@ if (pane) {
       drawer.append(sw);
     }
     if ((item.unchecked || []).length) {
-      const uw = el('p', 'bav-note', item.unchecked.map((s) => `CANNOT BE CHECKED ${s.id}${writtenOn(s.written_at)}: ${s.failed}`).join(' · '));
+      const uw = el('p', 'bav-note', item.unchecked.map((s) => `CANNOT BE CHECKED ${s.id}${writtenOn(s.written_at)}: ${s.failed}. ${s.last_held ? `It last held at ${s.last_held}` : 'No earlier check is on record'}`).join(' · '));
       uw.style.color = '#f0a642';
       drawer.append(uw);
     }
@@ -2536,6 +2536,7 @@ if (pane) {
     }
     (item.nodes || []).forEach((x) => {
       if (x.facts && x.facts.held_by) drawer.append(el('p', 'bav-note', `${x.id} holds ${x.facts.held_by}`));
+      if (x.facts && x.facts.evidence) drawer.append(el('p', 'bav-note', `${x.id}: ${x.facts.evidence}`));
       if (x.facts && x.facts.candidates) drawer.append(el('p', 'bav-note', `${x.id}: a rule suggests ${x.facts.candidates}, not a holder`));
     });
     const unworn = item.unworn_names || [];

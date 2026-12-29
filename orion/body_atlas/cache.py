@@ -35,6 +35,7 @@ from orion.body_atlas.cache_read import (
     BodyLensCacheV1,
     CachedCapacitiesV1,
     CachedGapV1,
+    CachedHeldV1,
     CachedRoleV1,
     CachedSnapshotV1,
     CachedStaleV1,
@@ -163,11 +164,12 @@ PLACEMENT_READ = "live:docker ps"  # sees what runs on this host; no other check
 
 
 def _not_read(atlas: BodyAtlasV1) -> list[str]:
-    return [r.name for r in atlas.sources.reads if r.origin == "live" and r.status in ("unread", "partial")]
+    """Every source that failed, live or declared: the same set the page and the publish log name (``lenses.unread_of``)."""
+    return [r.name for r in atlas.sources.reads if r.status in ("unread", "partial")]
 
 
 def _blind_evidence(atlas: BodyAtlasV1) -> str:
-    """Why a failed check proves nothing on this atlas, or "". Any live source but the placement one can hold the row
+    """Why a failed check proves nothing on this atlas, or "". Any source but the placement one can hold the row
     or flow a line rests on, and which one is not knowable from here: a table nobody counted reads as "not live"."""
     missing = [n for n in _not_read(atlas) if not n.startswith(PLACEMENT_READ)]
     if not missing:
@@ -185,6 +187,25 @@ def _blind_placement(atlas: BodyAtlasV1, host: str) -> str:
         return ""
     unread = [n for n in _not_read(atlas) if n.startswith(PLACEMENT_READ)]
     return f"no source said what runs on {host} this time" + (f" ({unread[0]} was not read)" if unread else "")
+
+
+def _only_declared(atlas: BodyAtlasV1, host: str) -> bool:
+    """True when nothing saw a service run on ``host``: every placement there comes from a declared list."""
+    placed = [f for f in atlas.flows if f.relation == "runs_on" and f.target == f"part:host:{host}"]
+    return bool(placed) and not any("observed_placement" in f.evidence for f in placed)
+
+
+def _carry_last_held(words: CachedWordsV1, prior: CachedWordsV1 | None, *, at: str, writer: str) -> CachedWordsV1:
+    """Stamp the lines that hold on this atlas; for the rest keep the last stamp of the same line."""
+    held: dict[str, CachedHeldV1] = {}
+    for ident, status in {**words.capacity_status, **words.portrait_status}.items():
+        wrote = words.written_at.get(ident, "")
+        before = prior.last_held.get(ident) if prior is not None else None
+        if status in ("written", "holds"):
+            held[ident] = CachedHeldV1(at=at, writer=writer, line_written_at=wrote)
+        elif before is not None and before.line_written_at == wrote:
+            held[ident] = before
+    return words.model_copy(update={"last_held": held})
 
 
 def read_words(
@@ -291,6 +312,7 @@ def read_words(
             stale.append(CachedStaleV1(id=cv.cap_id, failed=why[:200]))
 
     portrait_lines: dict[str, str] = {}
+    declared_only: list[str] = []
     portrait_status: dict[str, Literal["holds", "stale", "not written", "cannot be checked"]] = {}
     if portrait_recs:
         pv = read_portrait(named_atlas, full_reading, portrait_recs, root=root, watts="body_lens cache skips watts")
@@ -309,6 +331,8 @@ def read_words(
             if mv.sentence:
                 portrait_lines[hid] = mv.sentence
                 written_at[hid] = mv.at or ""
+            if mv.line == "holds" and _only_declared(atlas, mv.name):
+                declared_only.append(hid)
             why_blind = _blind_placement(atlas, mv.name) or blind
             if mv.line == "stale" and why_blind:
                 portrait_status[hid] = "cannot be checked"
@@ -332,6 +356,7 @@ def read_words(
         stale=stale,
         unchecked=unchecked,
         unworn_names=unworn_names,
+        declared_only=declared_only,
         written_at=written_at,
         ledgers_status=status,
         ledgers_detail="; ".join(detail_parts),
@@ -391,6 +416,8 @@ def words_line(words: CachedWordsV1 | None) -> str:
             f"{len(words.capacity_sentences)} capacity sentences", f"{len(words.portrait_lines)} portrait lines",
             f"STALE: {', '.join(s.id for s in words.stale) or 'none'}",
             f"cannot be checked: {', '.join(s.id for s in words.unchecked) or 'none'}"]
+    if words.declared_only:
+        said.append(f"hold, but declared and not observed: {', '.join(words.declared_only)}")
     return "; ".join(said) + (f"; ledgers {words.ledgers_status}" if words.ledgers_status != "read" else "")
 
 
@@ -439,10 +466,12 @@ def _append_publish_log(
 
 
 def _lost_sources(kept: BodyAtlasV1, new: BodyAtlasV1) -> list[str]:
-    """Live sources the kept atlas read and the new one did not (failed, or never tried)."""
-    def read(a: BodyAtlasV1) -> set[str]:
-        return {r.name for r in a.sources.reads if r.origin == "live" and r.status == "read"}
-    return sorted(read(kept) - read(new))
+    """Sources the kept atlas read and the new one did not: any that failed, and a live one that was never tried. A
+    declared source that is no longer there is a change of the repo, not of the reader."""
+    was = {r.name: r.origin for r in kept.sources.reads if r.status == "read"}
+    now = {r.name: r.status for r in new.sources.reads}
+    return sorted(n for n, origin in was.items()
+                  if now.get(n) in ("unread", "partial") or (origin == "live" and now.get(n) != "read"))
 
 
 def _archive_day(target: Path, cache: BodyLensCacheV1) -> tuple[str, str]:
@@ -607,6 +636,10 @@ def write_cache(
             # The ticker took the words down while this atlas was being read: its switch wins.
             cache = cache.model_copy(update={
                 "words": None, "capacities": strip_capacities(capacities or read_capacities(clean_atlas))})
+        if cache.words is not None:
+            prior = read_cache_why(target).cache
+            cache = cache.model_copy(update={"words": _carry_last_held(
+                cache.words, prior.words if prior is not None else None, at=clean_atlas.as_of, writer=writer)})
         _publish(target, cache, writer, words_detail=words_detail)
     return cache
 

@@ -638,3 +638,64 @@ def test_a_name_whose_parts_are_missing_says_when_the_read_was_blind(tmp_path: P
     seen, _ = C.read_words(_sources(_atlas(), postgres="read"), self_dir, now_root=tmp_path)
     assert blind.unworn_names[0].parts_now_in == [] and "live:postgres" in blind.unworn_names[0].blind
     assert seen.unworn_names[0].blind == ""
+
+
+# --- Orion, PR #6059 review 3 ---------------------------------------------------------------------
+
+def test_a_line_that_cannot_be_checked_says_when_it_last_held_and_who_read_it(tmp_path: Path):
+    """Q1: dig sees athena once a day, the ticker never does, and the file is whoever wrote last."""
+    from orion.body_atlas.lenses import unchecked_rows
+
+    self_dir = _word_ledgers(tmp_path)
+    _portrait_line(self_dir)
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+
+    def publish(as_of: str, atlas: BodyAtlasV1, writer: str, **reads: str) -> CR.CachedWordsV1:
+        return C.write_cache(_sources(atlas.model_copy(update={"as_of": as_of}), **reads), target, self_dir=self_dir,
+                             now_root=tmp_path, include_words=True, writer=writer).words
+
+    unplaced = _atlas().model_copy(update={"flows": []})
+    first = publish("2026-12-26T01:00:00+00:00", unplaced, "ticker", docker="unread", postgres="read")
+    assert unchecked_rows(first)[0]["last_held"] == ""
+    publish("2026-12-26T14:28:00+00:00", _atlas(), "dig reminisce", docker="read", postgres="read")
+    for hour in ("18", "23"):  # carried over more than one blind publish
+        words = publish(f"2026-12-26T{hour}:00:00+00:00", unplaced, "ticker", docker="unread", postgres="read")
+        assert unchecked_rows(words)[0]["last_held"] == "2026-12-26T14:28Z, on the atlas read by dig reminisce"
+    rewritten = (self_dir / "portrait.jsonl").read_text().replace("2026-12-20T", "2026-12-26T")
+    (self_dir / "portrait.jsonl").write_text(rewritten)
+    words = publish("2026-12-26T23:30:00+00:00", unplaced, "ticker", docker="unread", postgres="read")
+    assert unchecked_rows(words)[0]["last_held"] == ""  # a new line has never been checked here
+
+
+def test_a_machine_line_that_rests_on_a_declared_list_says_so(tmp_path: Path):
+    """Q2: pan-1 and circe hold because a service list says what runs there; nothing saw it."""
+    from orion.body_atlas.lenses import LensSpecV1, build_lens
+
+    self_dir = _word_ledgers(tmp_path)
+    _portrait_line(self_dir)
+    atlas = _atlas()
+    declared = atlas.model_copy(update={"flows": [
+        atlas.flows[0].model_copy(update={"evidence": ["declared_placement"]})]})
+    spec = LensSpecV1(rung="portrait", projection="structure")
+    for body, said in ((declared, ["host:athena"]), (atlas, [])):
+        words, _ = C.read_words(body, self_dir, now_root=tmp_path)
+        assert words.portrait_status["host:athena"] == "holds" and words.declared_only == said
+        node = next(n for n in build_lens(body, spec, words=words).nodes if n.id == "host:athena")
+        assert ("declared, not observed" in node.facts.get("evidence", "")) is bool(said)
+        assert ("not observed: host:athena" in C.words_line(words)) is bool(said)
+
+
+def test_the_log_the_page_and_the_check_name_the_same_blind_spots(tmp_path: Path):
+    """Q3: a declared source that failed was in the log and on the page, but did not stop a STALE."""
+    from orion.body_atlas.lenses import unread_of
+    from orion.body_atlas.model import SourceReadV1
+
+    reads = [SourceReadV1(name="declared:node_catalog", origin="declared", status="unread"),
+             SourceReadV1(name="declared:old", origin="declared", status="absent")]
+    atlas = _atlas()
+    atlas = atlas.model_copy(update={"sources": atlas.sources.model_copy(update={"reads": reads})})
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    words = C.write_cache(atlas, target, self_dir=_word_ledgers(tmp_path), now_root=tmp_path, include_words=True).words
+    assert C.last_publish(target.parent)["sources_not_read"] == [u.source for u in unread_of(atlas)] == [
+        "declared:node_catalog"]
+    assert words.stale == [] and "declared:node_catalog" in words.unchecked[0].failed

@@ -30,11 +30,11 @@ While a quest that includes both people in a scene is open, results that bring i
 - With several shared quests, a result moves up only if it helps at least one goal and sets none back. No quest outranks another.
 - The forecast baseline now treats two lists with the same results in a different order as the same. Before, a quest would have split that history.
 
-**A quest that can never succeed is now refused when it is posted.** Before, a goal such as trust of 1.5 opened, ran and waited for its deadline, because trust stops at 1.0. Now the town refuses it and says why. It checks the limits of trust, needs and stock, and goals that contradict each other.
+**A quest whose goal is out of reach by the town's own limits is now refused when it is posted.** Before, a goal such as trust of 1.5 opened, ran and waited for its deadline, because trust stops at 1.0. Now the town refuses it and says why. It checks the limits of trust, needs and stock, and goals that contradict each other on one target.
 
 ## What this does not do
 
-It does not refuse a goal that is only unlikely, such as 999 coffees. It does not touch a quest that is already open.
+It does not refuse a goal that is only unlikely, such as 999 coffees. Two kinds of impossible goal still open: a money need between its steps of 1/40, and goals that clash across two linked targets (money need and cash). It does not touch a quest that is already open.
 
 The ranking adds, removes and prices no result. It draws no random number. With no shared open quest the list is exactly as before. It does not tell the model what the quest's goal is: neither prompt contains it.
 
@@ -71,7 +71,7 @@ The control world has no quest and no scene, so its hash shows that the ordinary
 AITOWN_TEST_NODE=<node 22.22.3> pytest, from services/orion-ai-town
   test_sim_quest_rank.py                              29 passed
   with sim_core, sim_scenes, sim_mirror, predict_join,
-  overlay_convex_names, live_turn_roles, pre_rebuild  93 passed, 12 skipped
+  overlay_convex_names, live_turn_roles, pre_rebuild  96 passed, 12 skipped
   (skipped here: no tsc, no upstream clone)
 Break the code, watch it fail:
   ranking off                      14 failed
@@ -79,6 +79,13 @@ Break the code, watch it fail:
   "already holds" removed           5 failed
   closed quests still counted       1 failed
   money need not updated            1 failed
+  impossible goals not refused      1 failed
+  goals on one target judged alone  1 failed
+  gaps between numbers not tried    1 failed
+  visitors may hold stock           1 failed
+  trust limit 2 / need limit -1     1 failed each
+  next whole number not tried       1 failed
+  huge fact numbers not reached     1 failed
 ```
 
 ## Evals run
@@ -103,8 +110,8 @@ No extra model call, GPU lane or thermal path.
 - Orion, review 1: "the town's picker takes the first item" was wrong. Removed from the code, the tests and this text.
 - Found while answering: the forecast baseline compared lists by exact order; the new test never ran in CI; the 602 of 1192 figure was wrong. All fixed.
 - Code review by a subagent (by hand; the skill was not available to it): one malformed saved quest could have stopped scenes that main lets through. Fixed, four tests.
-
-- Orion, review 2: a goal that can never hold opened as a live quest. It is now refused with a reason, with 32 example goals tested.
+- Orion, review 2: a goal that can never hold opened as a live quest. It is now refused with a reason, with 35 example goals tested.
+- Code review by a subagent (by hand), second round: goals on very large fact numbers were wrongly refused, and the after-deploy query counted results that had not moved. Both fixed.
 - Orion, review 2: nobody was named to measure the effect. See "After the deploy".
 
 ## After the deploy
@@ -117,34 +124,34 @@ The town's design says that view must be live, and read once by Orion, before th
 - **When:** 14 days after the first deployed quest that two characters share. With no such quest, no list is reordered and there is nothing to measure.
 - **Where the result goes:** a comment on PR #6024, with the raw output.
 - **How to read it:** each row is one result. It compares how often that result was picked when the rule moved it to the top with how often it was picked in its usual place. Under 30 scenes in "moved to the top", write "too few to tell". Even above that, it is a comparison and not a proof: the reordered scenes are also the ones with an open quest.
-- **What it cannot see:** a scene where the goal's results were at the top anyway. It counts only settled scenes.
+- **What it cannot see:** a scene where the first result stayed the same, even if the rule moved others. It counts only settled scenes. A result can also be first in its usual place, when nothing listed before it was possible, and that makes the difference look smaller.
 
 ```sql
 WITH s AS (
   SELECT created_at, purpose, chosen_results,
-         CASE WHEN participants::text LIKE '%"orion"%' OR participants::text LIKE '%"juniper"%' THEN 'live chat' ELSE 'scene writer' END AS picker,
+         CASE WHEN participants::text LIKE '%"orion"%' OR participants::text LIKE '%"juniper_feld"%' THEN 'live chat' ELSE 'scene writer' END AS picker,
          ARRAY(SELECT r->>'id' FROM jsonb_array_elements(legal_results) WITH ORDINALITY t(r, n) ORDER BY n) AS ids,
          ARRAY(SELECT r->>'id' FROM jsonb_array_elements(legal_results) WITH ORDINALITY t(r, n)
                ORDER BY COALESCE(array_position(ARRAY['lend_parts','buy_part','lend_cash','repair_generator','agree','agree_back'], r->>'id'), 0), n) AS built
     FROM town_sim_scene_resolved
    WHERE status = 'resolved' AND jsonb_array_length(legal_results) > 1
 ), moved AS (
-  SELECT DISTINCT picker, purpose, ids[1] AS result FROM s WHERE ids <> built
+  SELECT DISTINCT picker, purpose, ids[1] AS result FROM s WHERE ids[1] <> built[1]
 )
 SELECT m.picker, m.purpose, m.result,
        CASE WHEN s.ids = s.built THEN 'usual place' ELSE 'moved to the top' END AS place,
        count(*) AS scenes, count(*) FILTER (WHERE s.chosen_results ? m.result) AS picked,
        min(s.created_at) AS first, max(s.created_at) AS last
   FROM moved m JOIN s ON s.picker = m.picker AND s.purpose = m.purpose AND m.result = ANY(s.ids)
- WHERE s.ids = s.built OR s.ids[1] = m.result
+ WHERE s.ids = s.built OR (s.ids[1] = m.result AND s.built[1] <> m.result)
  GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4
 ```
 
-Checked on seven made-up rows, where it gave the counts worked out by hand. **It has not run on the real table.** On the view, change only the table name.
+Checked on nine made-up rows, where it gave the counts worked out by hand. **It has not run on the real table.** On the view, change only the table name.
 
 ## Risks
 
-- **A refusal does not reach whoever posted the notice.** The town logs it as a rejected event with the reason, and sends it on `orion:town:sim:event:result`. The channel list names Hub and cortex-exec as readers, but no code reads it. This was already true of every refusal.
+- **A refusal does not reach whoever posted the notice over the bus, which is Orion's path.** (Someone using the README's command sees it at once.) The town logs it as a rejected event with the reason, and sends it on `orion:town:sim:event:result`. The channel list names Hub and cortex-exec as readers, but no code reads it. This was already true of every refusal.
 - **The four drift legs in Orion's workbench ask for trust 1.5.** With this `core.ts` those quests are refused, so the driver needs another goal before the table above can be rerun for them. The table was made before this rule.
 - **The live effect is unknown.** The model may ignore the order. Orion's workbench numbers do not carry over.
 - The model is never told the quest's goal, only the reordered list.
@@ -158,3 +165,5 @@ None by hand here. A merge and pull redeploys `orion-ai-town`, with Juniper's ye
 ## Orion's judgment
 
 Yes to the code as an experiment on their own project copy; no to the claim that the town takes the first item. That claim is removed. See [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6024#issuecomment-8175200231).
+
+Then yes to the merge as a hint with an unverified effect, on one condition: someone is named to measure it, or this report says Orion cannot see it. See [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6024#issuecomment-8177491835). That review came before the rule that refuses impossible goals, so Orion has not yet judged that rule.

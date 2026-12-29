@@ -524,7 +524,7 @@ function normCondition(s: State, raw: unknown): Condition {
   return c;
 }
 
-// Refuse a goal no state of this town can meet, such as trust >= 1.5 when trust stops at 1.
+// Refuse a goal outside what its target can hold, such as trust >= 1.5 when trust stops at 1.
 // Conditions on one target are judged together, so >= 0.8 with < 0.2 is refused too. This
 // asks only whether the values exist, never whether the residents are likely to get there.
 // It runs when the quest is posted. A quest that is already open is left alone.
@@ -534,12 +534,14 @@ function checkGoalPossible(s: State, goal: Condition[]) {
   for (const key of keys(groups)) {
     const { values, rule } = valuesToTry(s, groups[key]);
     check(values.some((v) => groups[key].every((c) => holds(v, c))),
-      `quest goal can never hold: ${key} ${groups[key].map((c) => `${c.cmp} ${String(c.value)}`).join(' and ')} (${rule})`);
+      `quest goal can never hold: ${key} ${groups[key].map((c) => `${c.cmp} ${String(c.value).slice(0, 40)}`).join(' and ')} (${rule})`);
   }
 }
 
 // Values that decide whether conditions on one target can hold together. A comparison only
 // changes its answer at the number it names, so those numbers and the gaps beside them are enough.
+// Money need moves in steps of 1/MONEY_COMFORT and follows cash; neither is checked here, so
+// such a goal opens even when it cannot hold.
 function valuesToTry(s: State, conditions: Condition[]): { values: Value[]; rule: string } {
   const { kind, target } = conditions[0];
   const wanted = conditions.map((c) => c.value);
@@ -556,11 +558,11 @@ function valuesToTry(s: State, conditions: Condition[]): { values: Value[]; rule
       rule: 'stock is a whole number, 0 or more',
     };
   }
-  // A fact can be set to any value, so its range only has to reach past every number named.
+  // A fact can be set to any number there is.
   const [lo, hi] = kind === 'trust' ? [-1, 1] : kind === 'need' ? [0, 1]
-    : [Math.min(0, ...nums) - 1, Math.max(0, ...nums) + 1];
+    : [-Number.MAX_VALUE, Number.MAX_VALUE];
   const edges = [lo, hi, ...nums.filter((n) => n > lo && n < hi)].sort((a, b) => a - b);
-  const values: Value[] = edges.concat(edges.slice(1).map((n, i) => (n + edges[i]) / 2));
+  const values: Value[] = edges.concat(edges.slice(1).map((n, i) => n / 2 + edges[i] / 2));
   if (kind !== 'fact') return { values, rule: `${kind} stays between ${lo} and ${hi}` };
   // The last one is a text that no condition names.
   return { values: values.concat(wanted, `${wanted.join('')}~`), rule: 'no single value fits, and only numbers have an order' };

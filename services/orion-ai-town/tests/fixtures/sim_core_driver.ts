@@ -205,6 +205,7 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
     stock_visitor: post(['stock', 'orion.parts', '>=', 1]),
     fact_order_on_text: post(['fact', 'generator.fixed', '>=', 'yes']),
     fact_two_values: post(['fact', 'generator.fixed', '==', true], ['fact', 'generator.fixed', '==', false]),
+    long_text: post(['fact', 'a.b', '==', 'x'.repeat(400)], ['fact', 'a.b', '==', 'y'.repeat(400)]),
     one_of_two: post(['trust', T, '>=', 0.4], ['need', 'cam_lin.rest', '>', 1]),
   };
   out.possible = {
@@ -223,6 +224,8 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
     stock_visitor_none: post(['stock', 'orion.parts', '==', 0]),
     fact_new: post(['fact', 'bridge.open', '==', true]),
     fact_number: post(['fact', 'bridge.height', '>', 1e6]),
+    fact_huge: post(['fact', 'a.b', '>', 1e16]),
+    fact_huge_negative: post(['fact', 'a.b', '<', -1e16]),
     fact_not_these: post(['fact', 'generator.fixed', '!=', true], ['fact', 'generator.fixed', '!=', false]),
   };
 }

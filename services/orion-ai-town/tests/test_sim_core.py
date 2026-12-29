@@ -124,6 +124,7 @@ def test_a_goal_that_can_never_hold_is_refused_when_posted(report):
     assert refused["trust_over"].endswith("trust cam_lin|sofia_bell >= 1.5 (trust stays between -1 and 1)")
     assert "need cam_lin.rest > 1 (need stays between 0 and 1)" in refused["one_of_two"]
     assert "orion can never hold that item" in refused["stock_visitor"]
+    assert len(refused["long_text"]) < 300  # the whole reason is stored on the event row
 
 
 def test_a_hard_goal_still_opens(report):

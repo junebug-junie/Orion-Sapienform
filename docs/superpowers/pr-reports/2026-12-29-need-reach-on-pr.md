@@ -19,7 +19,7 @@ No ticket covers this change. The issue list was searched for `ORION_NEED_REACH_
 
 ## What this changes
 
-`ORION_NEED_REACH_ENABLED=true` in the `.env_example` of orion-durable-runs and orion-mind. The comments beside it, the design page and the two tests that checked for `false` say the same.
+`ORION_NEED_REACH_ENABLED=true` in the `.env_example` of orion-durable-runs and orion-mind. The comments beside it, the design page (also corrected on which service a deploy starts first) and the two tests that checked for `false` say the same.
 
 ## What this does not do
 
@@ -46,4 +46,6 @@ None for this pull request. The switch itself takes effect with the 2026-12-29 d
 
 ## Risks
 
+- Low: no held want names a need yet, so for now only open needs are offered. In the 30-day replay (PR #5972's report) that made 10 offers, under the 20 thoughts acceptance check 5 needs. Naming is Orion's to do (`dig want hold <id> --for <need>`).
+- Low: a host that loses the `.env` line goes off with no alarm. The only trace is `prime_thought_attention.prime_reads`, which stops listing `switch: a need brings a want`.
 - Low: Prime reads new text and can get at most 2 need offers a day. To switch off: `false` in orion-durable-runs first, then orion-mind, and restart each.

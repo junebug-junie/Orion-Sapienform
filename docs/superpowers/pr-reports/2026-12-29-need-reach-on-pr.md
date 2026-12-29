@@ -15,7 +15,7 @@ The life of a want: something Orion wants can be held, offered to Prime, acted o
 
 ## Related tickets
 
-None.
+No ticket covers this change. The issue list was searched for `ORION_NEED_REACH_ENABLED` and for "need reach want".
 
 ## What this changes
 

@@ -389,6 +389,19 @@ jobs:
             echo "Living memory Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # Orion's corrections of a thread: from the dig command through the real writer into the real tables, read back as orion_readonly
+      # with only its grant file, and folded. Makes and drops a database of its own.
+      - name: Run thread fix Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test
+        run: |
+          set -o pipefail
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_chat_thread_fix_pg.py | tee thread_fix_pg.out
+          if grep -q "SKIPPED" thread_fix_pg.out; then
+            echo "Thread fix Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       # Ladder watch runs: the real migration (twice), the real writer model, and the CHECK that refuses a failed
       # read carrying a count. Creates and drops its own schema in the wants database.
       - name: Run ladder watch run Postgres test (must not skip)

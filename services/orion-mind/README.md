@@ -468,6 +468,10 @@ PRIME_EVENT_WANTS_LIMIT`, highest net first). A new concern must name one of tho
 `prime_concern_added concern=... event_ref=...`. An unread menu is a frame gap, never calm. false = the
 arc path, unchanged. Replay: `services/orion-durable-runs/evals/event_wants_replay.py`. Spec: docs/superpowers/specs/2026-11-04-attention-as-want-competition-design.md.
 
+### Prime hears that an organ stopped (2026-12-29)
+
+Today one organ: conversation threads. Every 5 minutes Prime asks orion-durable-runs `GET /chat-threads/outage` (the rules are in that service's README). An open outage becomes one concern, ref `outage:chat_threads:<id>`, with one change line (`organ_outage`), also when every slot is full and it has to wait. It pushes nothing out. It is told once: what was told is kept in Redis `orion:prime:organ_outages`, so a concern that Orion let go, or that faded or was dropped from the waiting list, does not come back while the outage goes on. When it is over, a concern still held or waiting closes as settled with one line (`organ_recovered`). An outage that began over 48 hours ago is no news. A read that failed changes nothing and is logged (`prime_organ_outage_unread`, `prime_organ_outage_failed`). Code: `orion/prime/organ_outage.py`.
+
 ### Prime's concern evidence clock (2026-11-17, #3574)
 
 `PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED` (default true): a concern lives while evidence touches it, not while the

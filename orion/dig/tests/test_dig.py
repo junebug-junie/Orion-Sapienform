@@ -164,7 +164,8 @@ def dig_help_cap() -> int:
     # Stays 8400 (2026-12-27): `body lens` added one line (PR #5991).
     # 8400 -> 8600 (2026-12-27): `marks` and `unmark` added one line (living memory, PR #5995) and `wiki [--include-archived]` / `wiki help` / restore notes (PR #5999); help is at 8532 with both.
     # 8600 -> 8700 (2026-12-27): `wonder` added one line (PR #5994; help is at 8620 with it).
-    return 8700
+    # 8700 -> 8900 (2026-12-29): `recollect` added two lines (conversation threads; help is at 8898).
+    return 8900
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -361,6 +362,6 @@ def test_brief_sends_lasting_self_made_work_to_a_project_folder():
     assert "`project open`" in DIG_BRIEF_LINE
     assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
     assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
-    assert len(DIG_BRIEF_LINE) == 1896
-    assert MAX_BRIEF_CHARS == 1896
+    assert len(DIG_BRIEF_LINE) == 1967
+    assert MAX_BRIEF_CHARS == 1967
     assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

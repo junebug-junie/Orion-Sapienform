@@ -74,6 +74,8 @@ integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasu
 _integration_clock_task: asyncio.Task | None = None
 living_memory: Any = None
 _living_memory_task: asyncio.Task | None = None
+chat_threads_watch: Any = None  # app.chat_threads_watch.ChatThreadsWatch: are conversation threads still kept and shown
+_chat_threads_watch_task: asyncio.Task | None = None
 understanding: Any = None   # app.understanding_shadow.UnderstandingShadow while UNDERSTANDING_SHADOW_ENABLED (issue #5159)
 experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while the service is enabled
 _experience_graph_task: asyncio.Task | None = None
@@ -917,7 +919,7 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, body_lens_cache, _body_lens_cache_task, dream_day, _dream_day_task, thread_night, _thread_night_task, understanding
     global integration_clock, _integration_clock_task
-    global living_memory, _living_memory_task
+    global living_memory, _living_memory_task, chat_threads_watch, _chat_threads_watch_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
     global want_life, _want_life_task
@@ -1206,6 +1208,13 @@ async def lifespan(app: FastAPI):
                 living_memory = LivingMemoryReader(pool=admission.pool, ask=runner.verb_payload, publish=publisher(runner._publish),
                                                    lookback_days=_settings.living_memory_lookback_days)
                 _living_memory_task = asyncio.create_task(living_memory.run_forever(_stop), name="living-memory")
+            # Conversation threads: it always runs. A part that is switched off is no outage, and only a look can close one that was open.
+            from app.chat_threads_watch import ChatThreadsWatch, notify_sender
+
+            chat_threads_watch = ChatThreadsWatch(
+                pool=admission.pool, redis_getter=lambda: rpc_bus.redis, send=notify_sender(_settings), source=_settings.service_name,
+                keep_on=_settings.chat_threads_keep_enabled, block_on=_settings.chat_threads_block_enabled)
+            _chat_threads_watch_task = asyncio.create_task(chat_threads_watch.run_forever(_stop), name="chat-threads-watch")
             if _settings.understanding_shadow_enabled:
                 from app.understanding_shadow import UnderstandingShadow, hub_notifier
 
@@ -1410,6 +1419,9 @@ async def lifespan(app: FastAPI):
             _integration_clock_task.cancel()
         if _living_memory_task is not None:
             _living_memory_task.cancel()
+        if _chat_threads_watch_task is not None:
+            _chat_threads_watch_task.cancel()
+            await asyncio.gather(_chat_threads_watch_task, return_exceptions=True)
         if understanding is not None:
             await understanding.close()
             understanding = None
@@ -1499,6 +1511,8 @@ from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
 from app.pursuit_routes import build_pursuit_router
 app.include_router(build_pursuit_router(lambda: pursuits))
+from app.chat_threads_watch import build_chat_threads_router
+app.include_router(build_chat_threads_router(lambda: chat_threads_watch))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
 from app.expecting_threads import build_expecting_router
@@ -1547,6 +1561,8 @@ async def health() -> dict[str, Any]:
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         "living_memory": living_memory.health() if living_memory is not None else None,
+        # Conversation threads: when they were last checked, and whether that look failed. The outage is at GET /chat-threads/outage.
+        "chat_threads_watch": chat_threads_watch.health() if chat_threads_watch is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
         "act_links_sync": act_links_sync.health() if act_links_sync is not None else None,

@@ -2778,6 +2778,23 @@ turns (`services/orion-mind/app/prime_loop.py`).
   `PRIME_PERSONALITY_LINE_ENABLED=false`. Ships false for now (2026-11-13): the live choice-built labels still
   read as noise; it turns on once a label fix lands. The Prime choice producer stays on.
 
+### Conversation threads in every turn of Juniper's
+
+With each of Juniper's own turns, typed or spoken, Orion sees a short block of the subjects that are still open between them: what
+is owed and by whom, and what is in doubt. A guest, a relayed room, the car, a consult and Orion's own turns get none.
+
+- **How:** `orion/hub/chat_threads.py` reads the thread tables and the saved chat, `orion/memory/threads/block.py` renders at most 6
+  threads and 1,200 characters. No model writes it. What does not fit is counted on the last line.
+- **Broken does not look quiet:** the first line always says how far the messages were read. A read that fails, or takes over one
+  second, gives a block that says the threads could not be read. The log line is `chat_threads_unread`.
+- **Receipt:** the governor looks for the block in the finished prompt and stores the thread ids, a hash and the health word in
+  `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). orion-durable-runs watches those.
+- **The last check** reads the block as notes of its own that can back a sentence and never count against one.
+- **Kill switch:** `CHAT_THREADS_BLOCK_ENABLED=false`, here and on orion-durable-runs.
+- **Deploy order:** the migration and the grants, orion-sql-writer, orion-cortex-exec (the prompts of the last check), the governor, Hub, then
+  orion-mind and orion-durable-runs. An older governor drops the block without an error. On orion-durable-runs, keep
+  `CHAT_THREADS_KEEP_ENABLED=false` until the keeper runs.
+
 ## Draft-first chat replies (spec L8)
 
 `HUB_UNIFIED_DRAFT_FIRST_ENABLED=true` (default): on Unified Chat turns the

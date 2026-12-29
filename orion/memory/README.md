@@ -28,8 +28,8 @@ A thread is one subject, followed through every message that touched it. One mes
 moves (opens, adds, asks, answers, decides and so on). Moves are only ever added, and what a thread is now is worked out from
 them each time. The design is `docs/superpowers/specs/2026-12-24-conversation-threads-design.md`.
 
-The keeper runs in `orion-memory-consolidation` (`app/chat_threads.py`, see its README). Nobody reads the threads yet: showing them to
-Orion comes later, and so does the night pass. `chat_thread_telling`, `chat_thread_night` and `chat_thread_outage` stay empty until then.
+The keeper runs in `orion-memory-consolidation` (`app/chat_threads.py`, see its README). The Hub shows the open ones to Orion (below),
+and `orion-durable-runs` keeps `chat_thread_outage`. The night pass comes later: `chat_thread_telling` and `chat_thread_night` stay empty until then.
 
 | Part | What it does | Test |
 |---|---|---|
@@ -40,6 +40,22 @@ Orion comes later, and so does the night pass. `chat_thread_telling`, `chat_thre
 | `keeper.py`, `night.py` | One small question to a local model after each turn; a second look and a telling at night | `test_keeper_and_night.py` |
 | `embed.py` | The embedding server that finds older threads by meaning. When it is away the search goes by words | `test_review_findings.py` |
 | `replay.py`, `score.py`, `page.py`, `private.py` | Runs old days in memory, scores the invented day, builds the private page | `test_replay_score_page.py` |
+
+### What Orion sees of them
+
+With each of Juniper's turns the Hub reads the threads (`orion/hub/chat_threads.py`) and `threads/block.py` makes a block of at most
+6 threads and 1,200 characters: what is in doubt first, then what Orion owes, then what is owed to them, then the newest. Its first line
+says how well the memory itself works. "Not read yet", "waiting for a cool machine", "could not be read" and "no open threads" are four
+different things, and none of them looks like another.
+
+- **Who gets one:** a turn typed or spoken by Juniper on a page of the Hub. A guest, the car, a room, a consult and Orion's own turns get none.
+- **The receipt:** the record of the turn holds `chat_thread_ids`, `chat_threads_sha256` and `chat_threads_health`, made from the finished
+  prompt. No receipt means Orion was not shown the threads. A resumed session claims none.
+- **The last check** of a reply reads the block as notes of its own. They can back a sentence. They never count against one, in the
+  prompt and again in code (`without_thread_objections` in `orion/harness/finalize.py`).
+- **What may leave the house:** the leak guard (`mesh_edge.py`) reads tellings, Orion's reasons, titles, quotes and what the keeper was not
+  allowed to keep.
+- **The switch:** `CHAT_THREADS_BLOCK_ENABLED` on the Hub. Off gives back the prompt without threads.
 
 How the live keeper does: `scripts/chat_threads_report.py` (`page`, `figures`), see `scripts/README.md`.
 

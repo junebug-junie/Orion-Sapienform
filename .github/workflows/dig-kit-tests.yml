@@ -11,6 +11,9 @@ on:
       - "orion/dev_arcs/**"                               # grouping, gather, and render for `dig arcs`
       - "orion/wants/**"                                  # the life of a want: dig want hold / the story
       - "orion/schemas/orion_want.py"                     # dig want (issue #4693)
+      - "orion/memory/threads/**"                         # dig recollect
+      - "orion/schemas/chat_thread.py"
+      - "orion/fcc/mesh_edge_hook.py"                     # a helper can not fix a thread
       - "orion/schemas/tests/test_orion_want_schema.py"
       - "orion/harness/operator_brief.py"                 # the keep-a-want offer on emergence turns
       - "orion/harness/tests/test_keep_want_offer.py"
@@ -64,6 +67,9 @@ on:
       - "orion/dev_arcs/**"                               # grouping, gather, and render for `dig arcs`
       - "orion/wants/**"                                  # the life of a want: dig want hold / the story
       - "orion/schemas/orion_want.py"                     # dig want (issue #4693)
+      - "orion/memory/threads/**"                         # dig recollect
+      - "orion/schemas/chat_thread.py"
+      - "orion/fcc/mesh_edge_hook.py"                     # a helper can not fix a thread
       - "orion/schemas/tests/test_orion_want_schema.py"
       - "orion/harness/operator_brief.py"                 # the keep-a-want offer on emergence turns
       - "orion/harness/tests/test_keep_want_offer.py"
@@ -137,7 +143,7 @@ jobs:
           python-version: "3.12"
           cache-dependency-path: requirements-dev.txt
       - name: Dig kit + shared inventory (includes test_digs.py, `dig digs`)
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests orion/dev_arcs/tests orion/wants/tests
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests orion/dev_arcs/tests orion/wants/tests orion/fcc/tests/test_helper_recollect_refusal.py
       - name: Play ledger grant shape (named columns, no write)
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_prediction_action_bet_grant_sql.py
       - name: Self-report turns check their own record first, with the same tools as any chat turn

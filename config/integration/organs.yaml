@@ -208,8 +208,10 @@ organs:
     workflows: [memory.episode_distill, memory.thread_night, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
     # Living memory build 1 (2026-12-25): a hold (dig hold / letgo) and a void of a false mark (dig unmark) are Orion's choices, filed as the act orion.memory_hold. A use
     # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
-    # memory.threads (2026-12-29) sorts a chat turn that is already chat's experience (chat_turn). It adds none of its own. The night (thread_night) and recall read them.
-    channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void"]
+    # memory.threads (2026-12-29) sorts a chat turn that is already chat's experience (chat_turn). It adds none of its own. Hub shows the open ones to Orion in Juniper's own chat turns. The night (thread_night) and recall read them.
+    channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void", "orion:dig:recollect"]
+    # orion:dig:recollect (2026-12-29): Orion corrects a conversation thread (dig recollect fix). It corrects a record, like dig want:touch;
+    # it is no experience of its own, so it has no temporal source.
     # pr.review_brief (code-review body-change Patch 1, 2026-12-05): memory owns the workflow. Durable-runs
     # writes the dig ledger and the SQL mirror (body_change_review_event). Patch 3 (2026-12-09): the chronicle reads
     # written mirror rows as temporal source body_change_review. Brief-specific read-back (decisions 17/29/31): a

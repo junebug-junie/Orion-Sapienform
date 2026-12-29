@@ -685,6 +685,7 @@ def build_finalize_reflect_context(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
     situation_notes: str | None = None,
+    thread_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
     allow_thinking: bool = True,
@@ -711,6 +712,9 @@ def build_finalize_reflect_context(
         # actually said. 11-03: notes said "Rowan usually comes around 11:39", the
         # draft said "Rowan right on her usual 11:39", and 5b had nothing to check it with.
         "situation_notes": _clip_situation_notes(situation_notes),
+        # The conversation threads Orion was shown (HarnessRunRequestV1.chat_threads_block). Apart from the notes above, which are used as
+        # proof against a sentence: a thread can be wrong, so it may back a sentence and never count against one.
+        "thread_notes": (thread_notes or "").strip(),
         # Epic 3: stance marked this turn as an invitation to speak a want or
         # form. The judge then stops grading an uncited want as ungrounded, and
         # keeps grading a claimed reading/check against tool_execution.
@@ -771,6 +775,7 @@ def build_finalize_reflect_plan_request(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
     situation_notes: str | None = None,
+    thread_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
     allow_thinking: bool = True,
@@ -794,7 +799,7 @@ def build_finalize_reflect_plan_request(
             grammar_receipts=grammar_receipts,
             gpu_lease=gpu_lease,
             fcc_model_label=fcc_model_label,
-            situation_notes=situation_notes,
+            situation_notes=situation_notes, thread_notes=thread_notes,
             pending_offers=pending_offers,
             open_promises=open_promises,
             allow_thinking=allow_thinking,
@@ -837,6 +842,34 @@ def extract_finalize_reflection_payload(result: dict[str, Any]) -> dict[str, Any
     raise ValueError("harness_finalize_reflect exec result missing reflection payload")
 
 
+# How harness_finalize_reflect.j2 asks the judge to start a note about the threads.
+THREAD_NOTE_PREFIX = "thread:"
+
+
+def without_thread_objections(reflection: FinalizeReflectionV1, *, correlation_id: str) -> FinalizeReflectionV1:
+    """A thread never counts against a sentence. The judge is told so, and a prompt is not a guarantee: a note it marks as being about
+    the threads is taken out before the repair can act on it, and a verdict that rests on nothing else is lifted. Counted on every turn
+    where a verdict names a thread, by turn id and never with the words.
+
+    An unsupported claim stays one under either mark: "the camera saw her" is not backed because a thread names her. And a verdict that
+    asks for a look (``recommended_tool``) rests on more than the threads, so it is not lifted."""
+    notes, others, about = list(reflection.alignment_notes or []), [], 0
+    for note in notes:
+        said = str(note).strip()
+        if not said.lower().startswith(THREAD_NOTE_PREFIX):
+            others.append(note)
+            continue
+        about += 1
+        if has_unsupported_claim_note(rest := said[len(THREAD_NOTE_PREFIX):].strip()):
+            others.append(rest)
+    if not about:
+        return reflection
+    lifted = reflection.alignment_verdict != "aligned" and not others and not str(reflection.recommended_tool or "").strip()
+    logger.info("finalize_thread_notes corr=%s verdict=%s notes=%d of=%d lifted=%s", correlation_id, reflection.alignment_verdict, about,
+                len(notes), str(lifted).lower())
+    return reflection.model_copy(update={"alignment_notes": others, **({"alignment_verdict": "aligned"} if lifted else {})})
+
+
 async def run_finalize_reflection(
     *,
     correlation_id: str,
@@ -850,6 +883,7 @@ async def run_finalize_reflection(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
     situation_notes: str | None = None,
+    thread_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
     heard_message: str | None = None,
@@ -888,7 +922,7 @@ async def run_finalize_reflection(
             grammar_receipts=grammar_receipts,
             gpu_lease=gpu_lease,
             fcc_model_label=fcc_model_label,
-            situation_notes=situation_notes,
+            situation_notes=situation_notes, thread_notes=thread_notes,
             pending_offers=pending_offers,
             open_promises=open_promises,
             allow_thinking=allow_thinking,
@@ -963,6 +997,8 @@ async def run_finalize_reflection(
             open_promises=open_promises or [],
             correlation_id=correlation_id,
         ).reflection
+        if thread_notes:
+            reflection = without_thread_objections(reflection, correlation_id=correlation_id)
     except Exception as exc:
         degraded = maybe_quick_lane_verdict(
             correlation_id=correlation_id,
@@ -1036,6 +1072,7 @@ async def maybe_run_finalize_tool_retry(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
     situation_notes: str | None = None,
+    thread_notes: str | None = None,
     deadline_monotonic: float | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
@@ -1209,7 +1246,7 @@ async def maybe_run_finalize_tool_retry(
             cortex_client=cortex_client,
             gpu_lease=gpu_lease,
             fcc_model_label=fcc_model_label,
-            situation_notes=situation_notes,
+            situation_notes=situation_notes, thread_notes=thread_notes,
             pending_offers=pending_offers,
             open_promises=open_promises,
             heard_message=heard_message,
@@ -1338,6 +1375,7 @@ def build_response_repair_context(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
     situation_notes: str | None = None,
+    thread_notes: str | None = None,
     max_tokens: int | None = None,
 ) -> dict[str, Any]:
     route = resolve_finalize_llm_lane(
@@ -1351,6 +1389,8 @@ def build_response_repair_context(
         # claim needs the facts, not only "this was wrong" (eval 11-03: without
         # them the repair kept the invented name story around a removed arrival).
         "situation_notes": _clip_situation_notes(situation_notes),
+        # Only that there were threads, never what they say: a rewrite would take a wrong one for a fact.
+        "threads_were_shown": bool((thread_notes or "").strip()),
         "grammar_receipts": grammar_receipt_summaries(grammar_receipts),
         "tool_execution": format_tool_execution_digest(grammar_receipts),
         "user_message": user_message,
@@ -1380,6 +1420,7 @@ def build_response_repair_plan_request(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
     situation_notes: str | None = None,
+    thread_notes: str | None = None,
     max_tokens: int | None = None,
 ) -> PlanExecutionRequest:
     plan = build_plan_for_verb("orion_response_repair", mode="brain")
@@ -1398,7 +1439,7 @@ def build_response_repair_plan_request(
             grammar_receipts=grammar_receipts,
             gpu_lease=gpu_lease,
             fcc_model_label=fcc_model_label,
-            situation_notes=situation_notes,
+            situation_notes=situation_notes, thread_notes=thread_notes,
             max_tokens=max_tokens,
         ),
     )
@@ -1516,6 +1557,7 @@ async def run_orion_response_repair(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
     situation_notes: str | None = None,
+    thread_notes: str | None = None,
     deadline_monotonic: float | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Orion capability: minimal post-reflection response repair.
@@ -1536,7 +1578,7 @@ async def run_orion_response_repair(
         grammar_receipts=grammar_receipts,
         gpu_lease=gpu_lease,
         fcc_model_label=fcc_model_label,
-        situation_notes=situation_notes,
+        situation_notes=situation_notes, thread_notes=thread_notes,
         max_tokens=response_repair_max_tokens(draft_text, seconds_left=seconds_left),
     )
     exec_result = await cortex_client(plan_request)
@@ -1741,6 +1783,7 @@ async def _recheck_unsupported_claim_repair(
     gpu_lease: GpuLeaseRefV1 | None,
     fcc_model_label: str | None,
     situation_notes: str,
+    thread_notes: str | None = None,
     voice_contract: AnswerContract | dict[str, Any] | None,
     first_reflection: FinalizeReflectionV1,
     deadline_monotonic: float | None = None,
@@ -1766,7 +1809,7 @@ async def _recheck_unsupported_claim_repair(
                 correlation_id=correlation_id, repaired_text=repaired_text, thought=thought,
                 substrate_appraisal=substrate_appraisal, repair_overlay=repair_overlay,
                 user_message=user_message, grammar_receipts=grammar_receipts, cortex_client=cortex_client,
-                gpu_lease=gpu_lease, fcc_model_label=fcc_model_label, situation_notes=situation_notes,
+                gpu_lease=gpu_lease, fcc_model_label=fcc_model_label, situation_notes=situation_notes, thread_notes=thread_notes,
                 voice_contract=voice_contract, first_reflection=first_reflection,
                 deadline_monotonic=deadline_monotonic,
             )
@@ -1788,6 +1831,7 @@ async def _recheck_and_maybe_repair(
     gpu_lease: GpuLeaseRefV1 | None,
     fcc_model_label: str | None,
     situation_notes: str,
+    thread_notes: str | None = None,
     voice_contract: AnswerContract | dict[str, Any] | None,
     first_reflection: FinalizeReflectionV1,
     deadline_monotonic: float | None = None,
@@ -1803,7 +1847,7 @@ async def _recheck_and_maybe_repair(
         cortex_client=cortex_client,
         gpu_lease=gpu_lease,
         fcc_model_label=fcc_model_label,
-        situation_notes=situation_notes,
+        situation_notes=situation_notes, thread_notes=thread_notes,
     )
     if recheck.reflection_source == "degraded_llm_failure_fallback":
         # run_finalize_reflection degrades instead of raising; that is not a pass.
@@ -1829,7 +1873,7 @@ async def _recheck_and_maybe_repair(
         cortex_client=cortex_client,
         gpu_lease=gpu_lease,
         fcc_model_label=fcc_model_label,
-        situation_notes=situation_notes,
+        situation_notes=situation_notes, thread_notes=thread_notes,
         deadline_monotonic=deadline_monotonic,
     )
     if not second.strip():
@@ -2087,6 +2131,7 @@ async def run_harness_finalize_chain(
     gpu_lease: GpuLeaseRefV1 | None = None,
     fcc_model_label: str | None = None,
     situation_notes: str | None = None,
+    thread_notes: str | None = None,
     cut_short: bool = False,
     deadline_monotonic: float | None = None,
     pending_offers: list[str] | None = None,
@@ -2145,7 +2190,7 @@ async def run_harness_finalize_chain(
         cortex_client=cortex_client,
         gpu_lease=gpu_lease,
         fcc_model_label=fcc_model_label,
-        situation_notes=situation_notes,
+        situation_notes=situation_notes, thread_notes=thread_notes,
         # Intention ledger D1: what the judge may mark kept / accepted (judge only, never the motor).
         pending_offers=pending_offers,
         open_promises=open_promises,
@@ -2180,7 +2225,7 @@ async def run_harness_finalize_chain(
                 bus=bus,
                 grammar_channel=grammar_channel,
                 grammar_publish_fn=grammar_publish_fn,
-                situation_notes=situation_notes,
+                situation_notes=situation_notes, thread_notes=thread_notes,
                 deadline_monotonic=deadline_monotonic,
                 pending_offers=pending_offers,
                 open_promises=open_promises,
@@ -2256,7 +2301,7 @@ async def run_harness_finalize_chain(
                 cortex_client=cortex_client,
                 gpu_lease=gpu_lease,
                 fcc_model_label=fcc_model_label,
-                situation_notes=situation_notes,
+                situation_notes=situation_notes, thread_notes=thread_notes,
                 deadline_monotonic=deadline_monotonic,
             )
             kept = voice_meta.get("repair_kept_draft")
@@ -2276,7 +2321,7 @@ async def run_harness_finalize_chain(
                     cortex_client=cortex_client,
                     gpu_lease=gpu_lease,
                     fcc_model_label=fcc_model_label,
-                    situation_notes=situation_notes,
+                    situation_notes=situation_notes, thread_notes=thread_notes,
                     voice_contract=voice_contract,
                     first_reflection=reflection,
                     deadline_monotonic=deadline_monotonic,

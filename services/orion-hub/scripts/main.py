@@ -73,6 +73,7 @@ from scripts.body_move_routes import router as body_move_router
 from scripts.paint_routes import make_paint_notice_loop, router as paint_router
 from scripts.unanswered_chat import UnansweredChatLoop
 from scripts.personality_routes import page_router as personality_page_router, router as personality_router
+from orion.hub.chat_threads import use_pool as use_threads_pool
 from orion.hub.runtime_activity import get_runtime_activity
 import scripts.api_routes as api_routes_runtime
 from scripts.substrate_store_warm import (
@@ -2172,6 +2173,9 @@ async def startup_event():
     else:
         app.state.memory_pg_pool = None
         logger.info("memory_pg_pool_skipped reason=RECALL_PG_DSN_unset")
+
+    # The threads Orion sees with each of Juniper's turns are read from the same pool (looked up on each read: it can come later).
+    use_threads_pool(lambda: getattr(app.state, "memory_pg_pool", None))
 
     pool_ok = getattr(app.state, "memory_pg_pool", None) is not None
     dsn_configured = bool(dsn)

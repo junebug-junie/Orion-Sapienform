@@ -1745,9 +1745,8 @@ class CuriosityInvestigation:
         """Re-apply Orion's FalkorDB grant. Stores and returns the failure, if any.
 
         Run at startup AND immediately before every real run, not just at
-        startup: `aclfile` is unset and immutable on this FalkorDB, so the rule
-        lives only in the running process's memory and a restart at any hour
-        silently removes Orion's access. A startup-only assert would leave the
+        startup: if FalkorDB ever starts without its saved logins, Orion's access
+        is gone without a sign. A startup-only assert would leave the
         loop degraded until the next Hub deploy. One round trip per four hours
         is not a cost worth optimising against that. See orion/curiosity/acl.py.
         """

@@ -147,3 +147,15 @@ def test_the_flag_ships_on_and_the_saved_state_gains_no_field():
     assert "PRIME_CATCHUP_ENABLED=true" in (root / ".env_example").read_text()
     assert "${PRIME_CATCHUP_ENABLED:-true}" in (root / "docker-compose.yml").read_text()
     assert not [f for f in PrimeStateV1.model_fields if "stretch" in f or "catchup" in f or "episode" in f]
+
+
+def test_every_catch_up_read_says_which_newer_kinds_this_build_knows():
+    from urllib.parse import parse_qs, urlsplit
+
+    from orion.temporal_self.catchup import ASKED_FOR_KINDS
+
+    rt = rt_with(catch_page(), now_page=now_page())
+    asyncio.run(rt.tick())
+    assert catch_urls(rt)
+    for url in catch_urls(rt):
+        assert set(parse_qs(urlsplit(url).query)["knows"][0].split(",")) == ASKED_FOR_KINDS

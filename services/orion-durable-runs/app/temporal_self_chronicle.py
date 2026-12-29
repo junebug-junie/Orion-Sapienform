@@ -50,8 +50,8 @@ LATE_PROBE_SEC = 1800.0       # rows written up to 30 min after their window was
 # available time is not folded again, but it still goes to the store, whose INSERT_EVENT_SQL revision branch decides
 # whether the words changed. Every other kind keeps the moved-row guard (dropped, counted in moved_total).
 # choice_sitting (issue #5348): a pick stored after its sitting was, so the sitting is whole now.
-# name_correction: Juniper took a correction back, and the stored words must not go on saying the name was wrong.
-REVISABLE_KINDS = frozenset({"embodied_action", "choice_sitting", "name_correction"})
+# name_correction, who_told: Juniper took back what she said, and the stored words must not go on saying it.
+REVISABLE_KINDS = frozenset({"embodied_action", "choice_sitting", "name_correction", "who_told"})
 LATE_PROBE_OVERRIDES = {
     # episode_memory needs none: it is read by its write time and folds when it lands (#3400).
     # A visual attempt reads `active` until it finishes; `abandoned` lands a median 5,398 s
@@ -65,6 +65,8 @@ LATE_PROBE_OVERRIDES = {
     "rhythm_measure": 26 * 3600.0,
     # A lost ending would leave a pursuit's arc open for good (orion/temporal_self/arcs.py _close_late_pursuit).
     "pursuit_moment": 26 * 3600.0,
+    # Juniper told Orion who somebody was. No later row says it again, so an outage or a missing right must not cost the moment.
+    "who_told": 14 * 86400.0,
 }
 # Stop starting new windows after this much wall time in one step (first-boot backfill then
 # spans several steps instead of holding the regulate thread).

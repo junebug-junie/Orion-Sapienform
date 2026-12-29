@@ -1073,23 +1073,79 @@ def desired_exemplars(conn, tz: ZoneInfo, picture_same: bool = True) -> Tuple[Li
 def _visit_answer_rows(conn, names: Dict[str, str]) -> List[dict]:
     """Her answers in the sitting: "right" says every picture of that visit is the person; "wrong" says none is, and all are
     whoever she picked from the list. Taken back or changed, the rows are no longer implied and the reconcile revokes them.
-    A typed name with no person row teaches only the "not": it is on vision_belief_check alone, and an album name is told to Orion."""
+    A typed name with no person row teaches only the "not": it is on vision_belief_check alone, and an album name is told to Orion.
+    A card answered picture by picture is read in ``_picture_answer_rows``, never as a whole. A picture's own answer beats what another
+    card or its group says of it."""
     from sqlalchemy import text
 
     if not conn.execute(text("SELECT to_regclass('vision_belief_check') IS NOT NULL")).scalar():
         return []
-    rows: List[dict] = []
+    rows, by_picture, settled = _picture_answer_rows(conn, names)
     for check_id, verdict, said, true, crop_id in conn.execute(text(
             "SELECT k.check_id, k.verdict, btrim(k.said_label), btrim(n.true_label), c.crop_id FROM vision_belief_check k "
             "JOIN vision_crop_observation c ON c.crop_id = ANY(k.crop_ids) "
             "LEFT JOIN vision_name_correction n ON n.check_id = k.check_id AND n.withdrawn_at IS NULL "
             "WHERE k.verdict IN ('right', 'wrong') ORDER BY k.answered_at, k.check_id, c.crop_id")).fetchall():
+        if crop_id in settled or check_id in by_picture:
+            continue
         is_person = said if verdict == "right" else true
         for person, polarity, source in ((is_person, 1, VISIT_RIGHT_SOURCE), (said if verdict == "wrong" else None, -1, VISIT_WRONG_SOURCE)):
             if person:
                 rows.append({"person": names.get(person.casefold(), person), "crop_id": crop_id, "polarity": polarity,
                              "source": source, "ask_id": check_id})
     return rows
+
+
+# One row per picture she answered: by itself, or with its whole "Who is this?" card. Newest last, and by itself after with its card.
+# ``others``: the names it is a "no" for when she says somebody else: of every answered card that showed it, and of its group.
+_PICTURE_ANSWERS_SQL = """
+WITH answered AS (
+  SELECT a.card_id, a.crop_id, a.answer, a.true_label, a.answered_at, true AS alone FROM vision_picture_answer a
+  WHERE EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.check_id = a.card_id AND k.verdict IS NOT NULL)
+     OR EXISTS (SELECT 1 FROM vision_who_card w WHERE w.card_id = a.card_id AND w.answer IS NOT NULL)
+  UNION ALL
+  SELECT w.card_id, u.crop_id, w.answer, w.true_label, w.answered_at, false FROM vision_who_card w CROSS JOIN LATERAL unnest(w.crop_ids) AS u(crop_id)
+  WHERE w.answer IN ('named', 'stranger')
+    AND NOT EXISTS (SELECT 1 FROM vision_picture_answer a WHERE a.card_id = w.card_id AND a.crop_id = u.crop_id)
+)
+SELECT a.card_id, a.crop_id, a.answer, btrim(a.true_label),
+       ARRAY(SELECT btrim(k.said_label) FROM vision_belief_check k WHERE a.crop_id = ANY(k.crop_ids) AND k.verdict IS NOT NULL
+             UNION SELECT btrim(i.label) FROM vision_individual i WHERE i.individual_id = c.individual_id AND i.kind = ANY(:kinds)
+                   AND btrim(i.label) <> '' ORDER BY 1) AS others
+FROM answered a JOIN vision_crop_observation c USING (crop_id)
+ORDER BY a.alone, a.answered_at, a.card_id, a.crop_id
+"""
+
+
+def _picture_answer_rows(conn, names: Dict[str, str]) -> Tuple[List[dict], AbstractSet[str], AbstractSet[str]]:
+    """(album rows, cards she answered picture by picture, pictures whose answer says who it is or that it is a stranger).
+    One picture has one answer: her newest. "Can't tell" says nothing. The verdict of a card answered picture by picture is for the
+    gate only: a long visit has pictures the card did not show her, and those learn nothing from it."""
+    from sqlalchemy import text
+
+    from app.vision_belief import kept_names, may_read, person_names
+    from orion.memory.mesh_edge import PERSON_NAMES_SQL
+    from orion.privacy.public_text import name_hashes, wholly_known
+
+    if not may_read(conn, "vision_picture_answer", "vision_who_card"):
+        return [], frozenset(), frozenset()
+    answers = conn.execute(text(_PICTURE_ANSWERS_SQL), {"kinds": list(PEOPLE_KINDS)}).fetchall()
+    newest = {crop_id: (card_id, answer, true, others) for card_id, crop_id, answer, true, others in answers if answer != "unsure"}
+    kept, people = kept_names(conn), person_names(conn)
+    words = name_hashes(r[0] for r in conn.execute(text(PERSON_NAMES_SQL))) if people else frozenset()
+    who = lambda label: kept.get(label.casefold(), label).strip().casefold()  # noqa: E731
+    rows: List[dict] = []
+    for crop_id, (card_id, answer, true, others) in newest.items():
+        if answer == "named" and not true:
+            continue
+        # The Hub's rule for what Orion may read of a typed name (sitting_routes._who_it_was): any other name teaches only the "not".
+        if answer == "named" and true.casefold() in people and wholly_known(true, words):
+            rows.append({"person": names.get(true.casefold(), true), "crop_id": crop_id, "polarity": 1, "source": VISIT_RIGHT_SOURCE, "ask_id": card_id})
+        for other in others:
+            if answer == "stranger" or who(other) != who(true):
+                rows.append({"person": names.get(other.casefold(), other), "crop_id": crop_id, "polarity": -1, "source": VISIT_WRONG_SOURCE,
+                             "ask_id": card_id})
+    return rows, frozenset(r[0] for r in answers), frozenset(newest)
 
 
 def picture_same_exemplars(verdicts: Iterable[Tuple[Optional[str], ...]],

@@ -279,9 +279,29 @@ def test_the_bounce_carries_the_questions_at_the_end_and_names_a_cut():
     body = WITHHELD + "\n" + "x" * 5000 + "\n8. Is the last question here?"
     note = core.unposted_review_note([_gated(1, body=body)])
     assert note.endswith("8. Is the last question here?") and "Hub cut this" not in note
-    long = body + "y" * core.PR_COMMENT_MAX_CHARS
+    long = WITHHELD + "y" * core.PR_COMMENT_MAX_CHARS + "\n8. Is the last question here?"
     note = core.unposted_review_note([_gated(1, body=long)])
     assert f"{core.PR_COMMENT_MAX_CHARS} of {len(long)} characters kept" in note
+    assert "The guard reads my own path" in note and note.endswith("8. Is the last question here?")
+
+
+def test_the_bounce_says_what_can_and_cannot_stop_the_rewrite():
+    """Orion, PR #6046 r2 Q3."""
+    note = core.unposted_review_note([_gated(1)])
+    assert f"a comment holds {core.PR_COMMENT_MAX_CHARS} characters" in note and "This rewrite is free once" in note
+    # True: a long rewrite is cut, not refused.
+    comment = core.pr_comment_body(thread_id="t", questions="1. " + "x" * (core.PR_COMMENT_MAX_CHARS * 2) + "?")
+    assert f"{core.PR_COMMENT_MAX_CHARS} of" in comment
+
+
+def test_an_unnumbered_review_and_a_withheld_one_both_supersede_an_older_try():
+    """Orion, PR #6046 r2 Q4: "Orion gave a review" is the predicate, not ``reviews_recorded > 0``. The two differ only
+    for a refunded draft; a review from before the numbering counts for both."""
+    tried = {"speaker": "orion", "body": "old try", "meta": {"requeued": True, core.JUDGMENT_MISSING_META: True}}
+    assert core.held_first_review_try([tried]) is tried
+    unnumbered = {"speaker": "orion", "body": "1. Why?", "pr_comment_url": None, "meta": {}}
+    assert core.reviews_recorded([tried, unnumbered]) == 1 and core.held_first_review_try([tried, unnumbered]) is None
+    assert core.reviews_recorded([tried, _gated(1)]) == 0 and core.held_first_review_try([tried, _gated(1)]) is None
 
 
 @pytest.mark.parametrize("mode", BOTH)
@@ -312,14 +332,15 @@ def test_a_withheld_review_supersedes_an_older_try_without_headings(mode, monkey
 
 
 def test_a_tight_prompt_cuts_the_carried_draft_instead_of_leaving_the_thread_out():
-    note = core.unposted_review_note([_gated(1, body=WITHHELD + "x" * 11000)])
+    note = core.unposted_review_note([_gated(1, body=WITHHELD + "x" * 11000 + "\n8. Is the last question here?")])
     thread = {"thread_id": "t1", "title": "t", "pr_number": 9, "pr_state": "open", "review_number": 1,
               "first_review": True, "privacy_stop_note": note}
     new = [{"speaker": "session", "body": "answers", "meta": {}, "turn_id": "a"}]
     fits = core.select_for_prompt([(thread, new, [])], budget_chars=100000)
     assert note in fits.sections[0][1]
     tight = core.select_for_prompt([(thread, new, [])], budget_chars=14000)
-    assert tight.thread_ids == ["t1"] and "Hub cut this note here" in tight.sections[0][1]
+    assert tight.thread_ids == ["t1"] and "Hub cut the middle of this note here" in tight.sections[0][1]
+    assert note[:120] in tight.sections[0][1] and "8. Is the last question here?" in tight.sections[0][1]
 
 
 def test_a_rewrite_stopped_for_another_cause_is_the_one_the_note_names():
@@ -696,6 +717,7 @@ def test_a_privacy_stop_returns_the_round_and_the_next_comment_names_the_gap(mod
         assert "Review 1/3 was not posted here (mesh_edge_leak:1)" in comment
         assert f"session_thread_review_withheld thread={tid} pr=43 review=1 why=mesh_edge_leak:1 refunded=True" in caplog.text
         assert f"thread={tid} pr=43 review=1 note_chars=" in caplog.text and "session_thread_review_bounced" in caplog.text
+        assert f"cut=False budget={w.loop.budget_chars} threads_budget=" in caplog.text
         assert JUDGED_QUESTIONS.split("\n")[1] not in caplog.text   # a line in the log, never the words
 
     run(mode, monkeypatch, scenario)

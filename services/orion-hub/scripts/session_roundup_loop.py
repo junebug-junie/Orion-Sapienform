@@ -2492,9 +2492,14 @@ class SessionRoundupLoop:
         for c in cands:
             # Orion, PR #6046 r1 Q6: the bounce leaves a line, never the words.
             note = str(c[0].get("privacy_stop_note") or "")
-            if note and note[:120] in sections.get(c[0]["thread_id"], ""):   # a tight prompt cuts its end
-                logger.info("session_thread_review_bounced roundup=%s thread=%s pr=%s review=%s note_chars=%s", roundup_id,
-                            c[0]["thread_id"], c[0].get("pr_number"), c[0].get("review_number"), len(note))
+            section = sections.get(c[0]["thread_id"], "")
+            if note and note[:120] in section:
+                # cut: a tight prompt took the note's middle. The budgets say why (r2 Q2): budget is the number the last
+                # session_roundup_budget_shrunk line named, threads_budget is what carried work left of it.
+                logger.info("session_thread_review_bounced roundup=%s thread=%s pr=%s review=%s note_chars=%s cut=%s "
+                            "budget=%s threads_budget=%s", roundup_id, c[0]["thread_id"], c[0].get("pr_number"),
+                            c[0].get("review_number"), len(note), note not in section, self.budget_chars,
+                            self.budget_chars - carry_chars)
         heads = _diff_heads(cands)
         requested = any(c[0].get("review_request") for c in cands if c[0]["thread_id"] in chosen_ids)
         self._round_heads[roundup_id] = {tid: heads[tid] for tid in selection.thread_ids if tid in heads}

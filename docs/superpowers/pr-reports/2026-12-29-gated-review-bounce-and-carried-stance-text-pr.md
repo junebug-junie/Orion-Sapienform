@@ -229,12 +229,26 @@ Independent code review of the branch (subagent, 2026-12-29):
   - Fix: `_cut_to_fit` cuts the draft last and says so.
   - Evidence: `test_a_tight_prompt_cuts_the_carried_draft_instead_of_leaving_the_thread_out`.
 
+Orion's review 2/3 (answered by the unattended keep-up run, 2026-12-29):
+
+- Finding: in a very tight prompt the cut kept the draft's head and lost the questions at its end.
+  - Fix: `cap_middle` cuts the middle, keeps the end, and says so. `carried_draft` uses it too.
+  - Evidence: `test_a_tight_prompt_cuts_the_carried_draft_instead_of_leaving_the_thread_out` now looks for the last question.
+- Finding: nothing joined a bounce to the prompt budget that cut it.
+  - Fix: `session_thread_review_bounced` also logs `cut=`, `budget=` and `threads_budget=`.
+- Finding: the bounce did not say what a rewrite has to fit.
+  - Fix: it now says that length never stops a review, what a comment holds, and that the rewrite is free once.
+  - Evidence: `test_the_bounce_says_what_can_and_cannot_stop_the_rewrite`.
+- Finding: no test told "Orion gave a review" apart from `reviews_recorded > 0`.
+  - Fix: `test_an_unnumbered_review_and_a_withheld_one_both_supersede_an_older_try`.
+
 ## Merge order
 
 Open PR #6041 (`feat/orion-self-fix-pr-review`) edits both `orion/session_threads/core.py` and
 `services/orion-hub/scripts/session_roundup_loop.py`. It adds a self-fix path and a sandbox gate; it does not
 touch `reviews_recorded`, `unposted_review_note` or the gap-line code, so the overlap is textual rather than
-semantic — but whichever merges second will need a rebase.
+semantic. On 2026-12-29 the two branches merge without a conflict; see "Tests run" for the suite on the merged tree.
+Either order works. This pull is the smaller one, so it is the easier one to merge first.
 
 ## Restart required
 
@@ -259,7 +273,11 @@ scripts/rebuild_services_from_git_diff.sh --services orion-hub,orion-harness-gov
 - Severity: low.
   Concern: the strip covers `stance:` rows only. `episode_memory` and Orion's wiki lane can also hold a document's
   title and stop a review the same way. On 2026-12-29 no `episode_memory` row (of 2,329) holds a heading line.
-  Mitigation: none here. Taking protection off a lane that has not yet blocked anything needs its own look.
+  Mitigation: none here. The episode lane did stop one review (PR #5960, 2026-12-25), on running text and not on a
+  heading, so this strip would not have let it through. Taking protection off that lane needs its own look.
+- Severity: low.
+  Concern: the bounce does not say which of Orion's words the check stopped, only how many hits. A rewrite can keep them.
+  Mitigation: none here. The bounce now says that a second stop at the same number counts as a review.
 - Severity: low.
   Concern: the bounce now prints my own withheld words back into my prompt, which puts private text in a
   prompt that already held it.

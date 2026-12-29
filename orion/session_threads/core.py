@@ -161,6 +161,17 @@ def cap_text(text: str, limit: int, *, what: str) -> Tuple[str, bool]:
     return text[:limit] + f"\n\n[Hub cut this {what} here: {limit} of {len(text)} characters kept.]", True
 
 
+def cap_middle(text: str, limit: int, *, what: str) -> str:
+    """``text`` cut to ``limit`` chars out of its middle, with a line that says so. For Orion's own drafts: they open
+    with the judgment and end with the questions, so the end gets two thirds (Orion, PR #6046 r2 Q1)."""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    head = limit // 3
+    return (f"{text[:head]}\n\n[Hub cut the middle of this {what} here: {limit} of {len(text)} characters kept.]\n\n"
+            f"{text[len(text) - (limit - head):]}")
+
+
 _MD_HEADING_RE = re.compile(r"^[^\S\n]{0,3}#{1,6}[^\S\n]+(\S[^\n]*)$")
 _FENCE_RE = re.compile(r"^[^\S\n]{0,3}(`{3,}|~{3,})")
 
@@ -890,7 +901,7 @@ def _cut_to_fit(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]], ear
                 return section
     # Orion's own earlier draft (``carried_draft``) is the only long text left: cut it too, and say so.
     if whole_drafts:
-        short = {k: cap_text(thread[k], EARLIER_TURN_MAX_CHARS, what="note")[0]
+        short = {k: cap_middle(thread[k], EARLIER_TURN_MAX_CHARS, what="note")
                  for k in ("judgment_retry_note", "privacy_stop_note", "salvage_note") if thread.get(k)}
         if short:
             return _cut_to_fit({**thread, **short}, new_turns, earlier, room, nonce, whole_drafts=False)
@@ -1027,8 +1038,8 @@ KEPT_TRY_MAY_BE_POSTED = (
 
 def carried_draft(turn: Mapping[str, Any]) -> str:
     """Orion's own earlier draft, as their next prompt shows it: whole up to what a comment can hold, and with
-    the cut named when it is longer. The questions stand last, so a short cap drops them first (Orion, PR #6046 r1 Q1)."""
-    return cap_text(str(turn.get("body") or "").strip(), PR_COMMENT_MAX_CHARS, what="draft")[0]
+    the cut named when it is longer. The questions stand last, so a cut takes the middle (Orion, PR #6046 r1 Q1, r2 Q1)."""
+    return cap_middle(str(turn.get("body") or "").strip(), PR_COMMENT_MAX_CHARS, what="draft")
 
 
 def salvaged_review_note(turns: Sequence[Dict[str, Any]]) -> str:
@@ -1531,7 +1542,10 @@ def unposted_review_note(turns: Sequence[Dict[str, Any]]) -> str:
     if why.startswith(_WORDS_REFUSED):
         body = carried_draft(last)
         if body:
-            note += ("\nHere is what you wrote then, which the check stopped. Read it and say the same thing "
+            note += ("\nLength never stops a review: a comment holds "
+                     f"{PR_COMMENT_MAX_CHARS} characters, and Hub cuts the end of a longer one. This rewrite is free once: "
+                     "if the check stops it too, it counts as one of your reviews."
+                     "\nHere is what you wrote then, which the check stopped. Read it and say the same thing "
                      "in words that do not carry the private text:\n" + body)
     return note
 

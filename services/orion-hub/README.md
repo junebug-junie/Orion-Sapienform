@@ -2788,8 +2788,8 @@ is owed and by whom, and what is in doubt. A guest, a relayed room, the car, a c
   second, gives a block that says the threads could not be read. The log line is `chat_threads_unread`.
 - **What is read:** the 120 threads spoken of last in the last 90 days, and, whatever their age, up to 30 with a doubt and 10 with a question
   about a telling that nothing has answered, with every thread joined to them. The others are counted on the last line ("512 older"). With a
-  year of invented moves this took about 0.1 s, also at ten times today's rate. It needs the indexes of
-  `manual_migration_chat_threads_v2.sql`: without them, three times today's rate took 0.9 to 1.1 s, and the limit is 1 s. Over 6,000 moves in one
+  year of invented moves this took 0.08 to 0.15 s at today's rate and 0.3 to 0.4 s at ten times that. It needs the indexes of
+  `manual_migration_chat_threads_v2.sql`: without them, three times today's rate took 1.0 to 1.1 s, and the limit is 1 s. Over 6,000 moves in one
   read gives the block that says "could not be read", never a state worked out from half a thread.
 - **Receipt:** the governor looks for the block in the finished prompt and stores the thread ids, a hash and the health word in
   `harness_turn_trace.run_artifact` (`chat_thread_ids`, `chat_threads_sha256`, `chat_threads_health`). Beside it stands what the Hub did,

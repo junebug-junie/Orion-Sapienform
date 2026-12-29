@@ -115,6 +115,26 @@ SELECT ref, max(at) AS at FROM (
   UNION ALL SELECT start_ref, started_at FROM exploration_work WHERE mode <> 'check' AND started_at > %(lo)s AND finished_at IS NOT NULL) x
  WHERE ref = ANY(%(refs)s) AND at > %(lo)s GROUP BY ref
 """
+# The starts that still owe the graph look which failed while the graph login was gone (issue #6025): a graph look of this service's that
+# ended failed for one of the outage's reasons, with no graph look of theirs that ran and did not fail after it. A memory look from the same
+# start is not a graph look, and a refused row says nothing about the graph, so neither settles a debt. A start already written off is out
+# for good, which is what makes the repair safe to run again after a restart.
+GRAPH_DEBT = """
+WITH fails AS (SELECT start_ref, max(requested_at) AS last_fail FROM exploration_work
+                WHERE kind = 'explorer' AND mode <> 'check' AND domain = 'graph' AND state = 'failed'
+                  AND reason LIKE ANY(%(why)s) AND requested_at > %(lo)s GROUP BY start_ref),
+     -- A try counts when the graph could be read: one that failed again for the outage's own reason says nothing about the start.
+     asks AS (SELECT start_ref, count(*) FILTER (WHERE state IN ('done', 'stopped')
+                                                OR (state = 'failed' AND NOT reason LIKE ANY(%(why)s))) AS tries,
+                     max(requested_at) AS last_ask
+                FROM exploration_work WHERE kind = 'explorer' AND starts_with(asked_by, %(by)s) GROUP BY start_ref)
+SELECT f.start_ref, f.last_fail, coalesce(a.tries, 0) AS tries, a.last_ask
+  FROM fails f LEFT JOIN asks a USING (start_ref)
+ WHERE NOT EXISTS (SELECT 1 FROM exploration_work o WHERE o.start_ref = f.start_ref AND o.kind = 'explorer' AND o.domain = 'graph'
+                     AND o.state IN ('done', 'stopped') AND o.requested_at > f.last_fail)
+   AND NOT EXISTS (SELECT 1 FROM exploration_work w WHERE w.start_ref = f.start_ref AND starts_with(w.reason, %(off)s))
+ ORDER BY f.last_fail
+"""
 NOT_MADE_YET = {"UndefinedTable", "InsufficientPrivilege"}   # scout_look before its migration or its grant
 
 
@@ -270,6 +290,12 @@ class Store:
         """Where the looks start that wait or run now, however long ago they were asked for."""
         rows = await self._do("SELECT DISTINCT start_ref FROM exploration_work WHERE state = ANY(%(line)s) AND kind = 'explorer' AND mode <> 'check'", {"line": list(IN_LINE)})
         return {r["start_ref"] for r in rows}
+
+    async def graph_debt(self, since: datetime, reasons: list[str], asked_by: str, written_off: str) -> list[dict[str, Any]]:
+        """Starts that still owe the graph look which failed while the graph login was gone (issue #6025), oldest failure first.
+        ``reasons``: LIKE patterns of that outage; ``asked_by``: the prefix of the looks this repair asks for; ``written_off``: how a
+        start recorded untested on purpose says so. One read, no write."""
+        return await self._do(GRAPH_DEBT, {"lo": since, "why": reasons, "by": asked_by, "off": written_off})
 
     async def last_looks(self, since: datetime) -> dict[str, datetime]:
         """When each domain was last looked at from a start the coordinator chose. A request or a check is not that. None since: due."""

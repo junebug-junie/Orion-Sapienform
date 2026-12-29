@@ -52,6 +52,7 @@ LOOKS_FOLLOWED = 5
 THINGS_CHECKED = 3
 TELL_SEC = 2.0
 NAMED_KEPT = timedelta(minutes=5)   # how long "no newer record names it" is believed before it is read again, in database time
+DEBT_EVERY = timedelta(hours=1)     # how often the list of starts that owe a graph look is read (issue #6025): as often as the starts
 NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text column can not hold, as JSON writes it
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
 # What is kept about an answer's preferred thing: "look:<work_id>" while its look is out, then how it was opened ("met:own_look": the look
@@ -131,6 +132,10 @@ class Coordinator:
         self.visited: dict[str, datetime] = {}
         self.cost: dict[str, float] = {}
         self._starts_at: Optional[datetime] = None
+        self._debt: list[rules.DebtStart] = []          # starts that owe a graph look, as of the last read (issue #6025)
+        self._debt_at: Optional[datetime] = None
+        self.graph_debt: Optional[dict[str, int]] = None    # how the debt stood on the last pass; None: never read
+        self.graph_debt_error: Optional[str] = None
         self._running: dict[str, tuple[ExplorationWorkV1, asyncio.Task]] = {}
         self._last_pass: Optional[datetime] = None
         self._checked_last = False
@@ -186,11 +191,11 @@ class Coordinator:
             await self.proposer.run(now)
         started = 0
         while free > 0 and left >= self.s.look_db_seconds:
-            # What Prime asked for; then what was started goes on; then where an answer says to look first; then a domain past its
-            # 24 h; then what earlier work asked for; then the draw.
+            # What Prime asked for; then what was started goes on; then where an answer says to look first; then the graph look a start
+            # still owes from the outage (#6025); then a domain past its 24 h; then what earlier work asked for; then the draw.
             await self.read_agenda()
             work = (await self.store.next_in_line(prime=True) or await self.store.next_in_line(started=True) or await self._preferred(now)
-                    or await self._due(now) or await self.store.next_in_line() or await self._next_check(now)
+                    or await self._graph_debt(now) or await self._due(now) or await self.store.next_in_line() or await self._next_check(now)
                     or await self._draw(now, activation))
             if work is None:
                 self.last["idle"] = self.last["idle"] or "everything was looked at and has not changed since"
@@ -472,6 +477,60 @@ class Coordinator:
         if ask:
             self._opened |= await self.store.opened_at(ask, min(ask.values()))
         return {r: self._opened[r] for r in wished if r in self._opened}
+
+    # --- a graph look that died with the login (issue #6025) -----------------------------------------------------------------------
+
+    async def _debt_rows(self, now: datetime) -> list[rules.DebtStart]:
+        """The starts that still owe a graph look, oldest failure first. Read once an hour, like the starts."""
+        if self._debt_at is None or now - self._debt_at >= DEBT_EVERY:
+            got = await self.store.graph_debt(now - rules.DEBT_OVER, [f"%{r}%" for r in rules.OUTAGE_REASONS], rules.GRAPH_DEBT_REF,
+                                              rules.UNTESTED)
+            self._debt = [rules.DebtStart(ref=r["start_ref"], tries=int(r["tries"]), last_fail_at=r["last_fail"], last_ask_at=r["last_ask"])
+                          for r in got]
+            self._debt_at, self.graph_debt_error = now, None
+        return self._debt
+
+    def _debt_asked(self, ref: str, now: datetime) -> None:
+        """This pass asked for one: the list held in memory says so until it is read again, so one start is not asked for twice an hour."""
+        self._debt = [replace(d, last_ask_at=now) if d.ref == ref else d for d in self._debt]
+
+    async def _graph_debt(self, now: datetime) -> Optional[ExplorationWorkV1]:
+        """A start whose graph look failed while the graph login was gone gets one, and stops owing (issue #6025).
+
+        The daily rules already favour such a start and can bring it up; that is not a guarantee, and 43 of them had not been looked at
+        again five days after the login came back. So: one owed look a pass, oldest failure first, each start tried again a day after the
+        last try. After ``DEBT_TRIES`` tries the start is written off in its own row as untested on purpose, which is what ends the debt
+        when a record can not be opened at all. Nothing is written off while the newest graph read fails: that would write a start off
+        twice for the same broken login, and FalkorDB forgets the user when it restarts (issue #5267)."""
+        if not self.s.graph_debt_enabled:
+            return None
+        # A debt look is a graph look: while the newest read fails, paying the debt would only spend tries on the outage itself, and
+        # FalkorDB forgets the user when it restarts (issue #5267). "not read yet" proves no login either, so it waits too: the daily
+        # rules still run a graph look, and that is what makes the first read.
+        if self.readers.graph is None or (state := self.readers.graph_state()) != "ok":
+            self.graph_debt_error = f"the graph can not be read: {self.readers.graph_state()}"
+            return None
+        try:
+            rows = await self._debt_rows(now)
+        except Exception as exc:  # noqa: BLE001 -- a repair that can not be read holds up no other look
+            why = f"{type(exc).__name__}: {str(exc)[:200]}"
+            if why != self.graph_debt_error:
+                logger.warning("graph_debt_not_read boot=%s err=%s", self._boot, why)
+            self.graph_debt_error = why
+            return None
+        look, off = rules.debt_plan(rows, now)
+        self.graph_debt = {"owing": len(rows), "tried_now": len(look), "out_of_tries": len(off)}
+        if off:
+            d, why_not = off[0], f"{rules.UNTESTED}: {rules.DEBT_TRIES} graph looks failed with the graph readable (#6025)"[:REASON_CAP]
+        elif look:
+            d, why_not = look[0], None
+        else:
+            return None
+        self._debt_asked(d.ref, now)
+        logger.info("graph_debt boot=%s start=%s tries=%d written_off=%s", self._boot, d.ref, d.tries, why_not is not None)
+        return await self._open_chain(ExplorationRequestV1(start_ref=d.ref, why=f"the graph look owed since {d.last_fail_at:%Y-%m-%d} (#6025)"),
+                                      now, root_kind="thing", domain="graph", mode="request", asked_by=rules.GRAPH_DEBT_REF + d.ref,
+                                      why_not=why_not)
 
     async def _due(self, now: datetime) -> Optional[ExplorationWorkV1]:
         await self._load_starts(now)
@@ -932,6 +991,7 @@ class Coordinator:
                 "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals), "unasked_by_cause": dict(self.pick_unasked), "not_asked": dict(self.pick_held)}, "findings_told": self.told, "tell_error": self.tell_error,
                 "asked_look_error": self.asked_error, "asked_looks_waiting": len(self.asked_waiting),
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
+                "graph_debt": self.graph_debt, "graph_debt_error": self.graph_debt_error,      # starts that still owe a graph look (#6025)
                 "possible_links_error": self.proposer.last_error if self.proposer else None}
 
     def _agenda_health(self) -> dict[str, Any]:

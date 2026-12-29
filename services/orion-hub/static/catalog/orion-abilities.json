@@ -348,6 +348,16 @@
           "source": "orion/dig/__main__.py:cmd_reminisce; orion/body_atlas/reminiscence.py"
         },
         {
+          "id": "look-back",
+          "title": "Was it worth doing?",
+          "description": "Once a day Orion is asked about a few of their own acts from 3 to 10 days ago: was it worth doing, what changed, and what they would do differently. Here they read back what they answered. They can also name one act a day that they want to be asked about.",
+          "message": "What did you say the last time you looked back at things you had done, and do you still see it that way?",
+          "hint": "(dig: `python -P -m orion.dig look-back`)",
+          "keywords": ["worth", "look back", "acts", "differently", "judge"],
+          "covers": {"dig": ["look-back"]},
+          "source": "orion/dig/look_back.py; orion/look_back/core.py"
+        },
+        {
           "id": "days",
           "title": "What those days were like",
           "description": "Orion reads their own record of a stretch of days (from 2026-07-23, when their records start): journal entries, Hub chats and Temporal Self arcs, with ids they can cite.",

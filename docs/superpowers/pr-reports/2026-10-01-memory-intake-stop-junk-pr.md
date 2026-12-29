@@ -37,7 +37,7 @@ Replay of 30 days of real chat intake windows (`services/orion-memory-consolidat
   - a greeting in front of real news: "hi, my son was diagnosed today".
 
   All 13 are kept.
-- **The spec's live check of "0 new active rows under 40 characters"** would still not pass: 13 kept rows have a short summary, for example "sleepy", "meow", "another test", "[a short line about her mood]", "hey, which queue?". The rule keeps short statements and any question with a real topic in it, following Juniper's "over-index on remembering". If Juniper wants these gone, Stage 1's writer is the place to do it.
+- **The spec's live check of "0 new active rows under 40 characters"** would still not pass: 13 kept rows have a short summary, for example "sleepy", "meow", "another test", "[a short line from her]", "hey, which queue?". The rule keeps short statements and any question with a real topic in it, following Juniper's "over-index on remembering". If Juniper wants these gone, Stage 1's writer is the place to do it.
 - **The novelty and significance floors no longer decide anything.** After the junk check, every window with at least one non-junk prompt is proposed. The floors in `consolidation_gate.py` only choose which reason is recorded on the row. Whether a real window deserves a memory is now the Stage 1 writer's job; a note to that effect is in the gate code and in the spec's Stage 1 section.
 - The spec's ~96% repair figure counted grammar atoms. The replay's 75.7% counts turns that have an appraisal row. Both measure the same defect.
 

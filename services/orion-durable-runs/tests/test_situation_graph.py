@@ -64,7 +64,7 @@ def follow_up(**kw):
 
 
 def test_trip_without_end_date_is_only_recent_never_whereabouts():
-    """Live check 2026-10-07: "[an evening out] at the [bar] during the [trip city] trip" (private detail redacted; told on
+    """Live check 2026-10-07: "[something she did] at the [place] during the [trip city] trip" (private detail redacted; told on
     10-05, happened a week earlier) became whereabouts under a newest-place rule. Without
     Juniper's own end date a place memory is recent, not where she is."""
     f = facts_from_rows([trip()], T0 + timedelta(hours=44), TTL)

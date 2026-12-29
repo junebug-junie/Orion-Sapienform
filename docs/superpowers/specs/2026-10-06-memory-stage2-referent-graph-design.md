@@ -103,7 +103,7 @@ It runs in shadow next to today's recall. It replaces the old recall only when m
 | `person:team-member-1` | participant 2 |
 | `place:hotel` | location 2 |
 | `project:circe` | about 2 |
-| `concept:space`, `person:orion`, `person:boss`, `place:[trip city 2]`, `place:bar`, `project:orion-camera` | 1 each |
+| `concept:space`, `person:orion`, `person:boss`, `place:[trip city 2]`, `place:[place]`, `project:orion-camera` | 1 each |
 
 What this shows:
 - Roles are free text (7 values).
@@ -122,7 +122,7 @@ What this shows:
 | `event:[film]-viewing` | "[the film]" | Yes |
 | `event:[trip city]-[event]` | "[trip city] team", "[event]" | "[event]" yes |
 | `person:boss` | "my boss" | Yes, but relative to the speaker |
-| `place:bar` | "[bar]" | Yes |
+| `place:[place]` | "[place]" | Yes |
 | `project:orion-camera` | "camera", "autonomous robot" | Yes, but "autonomous robot" is a different future thing |
 | `event:[trip city 2]-[event]` (question only) | [two words for it] | Generic words |
 
@@ -190,7 +190,7 @@ For comparison, one bounded Cypher query (focal → latest 6 evidence nodes) run
 
 ### Other stores that mention referents (live counts)
 
-| Source | Hecate | Inspur | [team member 1] | [bar] | [hotel] |
+| Source | Hecate | Inspur | [team member 1] | [place] | [hotel] |
 |---|---|---|---|---|---|
 | `substrate_reverie_thought` | **180** (first 10-04 02:10, 41 min after Juniper's message) | 1 | 0 | 0 | 0 |
 | `journal_entries`, non-metacog | 6 | 3 | 2 | 2 | 2 |
@@ -432,7 +432,7 @@ The memory's own `episode_memory_referent` row and the Falkor edge record the sa
 
 **Projection.** An accepted assertion is projected as a semantic edge with `edge_role=semantic_projection`, `assertion_id` and `assertion_revision`, which is #2497's rule. This gives the neighborhood something real to walk:
 - [team member 1] ↔ [trip city] [event] ↔ [boss];
-- [team member 1] ↔ [bar];
+- [team member 1] ↔ [place];
 - Hecate ↔ Circe.
 
 Other predicates (`part_of`, `causes`, `subtype_of`) are out of scope. They stay with #2497's reviewed reading pipeline.
@@ -625,7 +625,7 @@ Under that policy, memories about health, family or relationships, feelings, and
 3. **Theory:** inverse document frequency (Spärck Jones 1972), over Orion's own memories.
 4. **Live data:**
    - Juniper has 8 referent rows across the 25 memories, so idf ≈ 1.0, but it is forced to 0 as a self referent.
-   - Hecate (5 of 25) ≈ 1.4; [bar] (1 of 25) ≈ 2.5.
+   - Hecate (5 of 25) ≈ 1.4; [place] (1 of 25) ≈ 2.5.
    - With no referent the sum is 0 and recall abstains, a real rest state.
 5. **Existing mechanism:** #2413's df table.
 6. **Reversibility:** `RECALL_PCR_MEMORY_MODE=legacy`.

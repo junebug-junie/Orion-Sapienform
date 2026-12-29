@@ -18,7 +18,7 @@ non-differentiating `["dialogue"]`, and -- worse -- unconditionally renders
 every row's text as `f"User: {prompt}\nOrion: {response}"`, regardless of
 source. For an ai-town row, `prompt` is an NPC's line, not Juniper's --
 labeling it "User:" is a factually false claim baked directly into what
-reaches the model. Confirmed live: a hub reply about "[a health matter]" (private detail redacted) bled
+reaches the model. Confirmed live: a hub reply about "[a private matter]" (private detail redacted) bled
 into an ai-town-sourced row and vice versa -- this is bidirectional, not just
 ai-town-into-hub.
 

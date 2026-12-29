@@ -21,7 +21,7 @@ Please read these and say **lame or not**, and what to change. Leave the issue o
 **What curiosity found.** Explored. Continue note: lane:agent-deep is priced at 0 on thousands of want decisions while the pool barely names that role anymore.
 
 ### 4. Far memory — 2026-12-03 — dug, operational
-**Question.** Did Juniper's [something she had tried] actually help with her [health matter], and does that affect how I approach checking in on her [health matter]? (private detail redacted)
+**Question.** Did Juniper's [something she had tried] actually help with [a private matter], and does that affect how I approach checking in on [a private matter]? (private detail redacted)
 **What curiosity found.** Operational. Continue: which code reads episode_memory.due_after for follow_up rows? 129 of 131 sit past due and nothing closes them.
 
 ### 5. Far memory — 2026-12-03 — dug, operational

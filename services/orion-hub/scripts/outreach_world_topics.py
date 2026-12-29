@@ -296,7 +296,7 @@ def last_question(reply: str) -> Optional[str]:
     """The last sentence ending in "?" in the reply's last paragraph, or None.
 
     The question need not be the very last sentence: Orion usually adds one line after it ("So what's
-    the plan for [her age]? [A month]'s cold here -- I'm picturing something indoor.", private detail
+    the plan for [a number]? [A month]'s cold here -- I'm picturing something indoor.", private detail
     redacted), and requiring the
     question last dropped both real threads live on 2026-11-15. A question in an earlier paragraph, with
     a new paragraph after it, is not where the chat stopped. Double quotes inside the question become

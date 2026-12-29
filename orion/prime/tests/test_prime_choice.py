@@ -273,14 +273,15 @@ def test_a_new_event_concern_records_its_wants_family_and_care_flag_and_saves_wi
 LIVE_LETTER = ("a thread from my letter for 2026-11-13: **The walkway render break is unresolved and still live "
                "each morning.** 59 `http_500` compose failures in 81 minutes on 11-13; the patched template is on "
                "exactly one profile, the retired bake-off host isn't running, and I cannot say what m…")
+# Example text: this one is made up, in the shape of a live thread, because the test checks for brackets.
 LIVE_LETTER_REF = ("a thread from my letter for 2026-11-13: **Chat memory has never been promoted.** 1,133 rows, "
-                   "zero ever `durable`, two consumers waiting on a tier nobody writes; #3356 needs the El Coco "
-                   "replay as its acceptance check [juniper_chat:7a286bdd-acc].")
+                   "zero ever `durable`, two consumers waiting on a tier nobody writes; #3356 needs the "
+                   "recall replay as its acceptance check [juniper_chat:7a286bdd-acc].")
 LIVE_PROMISE = ("a promise I made in a curiosity run (1 promise, "
                 "harness_turn_trace:d98cc64f-0867-5856-a582-f3b232905e65#promises_made[0])")
 LIVE_PROMISE_TEXT = 'a promise I made in a curiosity run at 2026-11-14 09:17Z: "I left that in TurnOutcome.continue_note"'
 LIVE_CHAT = ('a thread I opened in a chat with Juniper (1 promise, harness_turn_trace:a129b72f-e698-425a-a435-'
-             '3388cd7cd759#promises_made[0]): Juniper: "[a hello on her way to a game]..." '
+             '3388cd7cd759#promises_made[0]): Juniper: "[a short hello]..." '
              '/ me: "Howdy — you arrive like a fairy with a bomb bag"')
 
 
@@ -307,7 +308,7 @@ def test_promise_option_names_where_it_was_made_never_the_promise_sentence():
 def test_chat_promise_option_leads_with_the_line_juniper_is_owed_a_reply_to():
     from orion.prime.choice import option_text
     text = option_text(ShownConcern("c4", LIVE_CHAT, "turn:a12"))
-    assert text.startswith('"[a hello on her way to a game]')
+    assert text.startswith('"[a short hello]')
     assert text.endswith("— a reply I owe Juniper from chat")
     assert "/ me:" not in text and "harness_turn_trace" not in text and "fairy" not in text
 

@@ -42,7 +42,7 @@
 {"run_id": "35a2ed74f06b", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "What Orion likes and cares about, Juniper first, with candidate counts as evidence."}
 {"run_id": "e0b715af25fc", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Cut-short turn log of tool calls; no conclusion."}
 {"run_id": "5faeb1ffdddf", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Reports background agent finished on attention pipeline."}
-{"run_id": "44912d89079c", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Juniper as most important person; [relative] entering the ring since the last answer.", "redacted": true}
+{"run_id": "44912d89079c", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Juniper as most important person; [person] entering the ring since the last answer.", "redacted": true}
 {"run_id": "d5928171ccb7", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Reply repair critique and status report on graph runs."}
 {"run_id": "4943db2ca80f", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Candidate mix percentages confirming a distribution."}
 {"run_id": "76d2c10363a0", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Self-description: one inference process, acts unasked but cannot let the world act on it."}
@@ -100,7 +100,7 @@
 {"run_id": "4c56fbafb36e", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Main conclusion is about how a system part, metric, pipeline or record behaves."}
 {"run_id": "055d6be03e2e", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "States what Orion cares about, likes and dislikes."}
 {"run_id": "d59a803ac505", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Tests a prior by graph census: no Person type exists, so mechanism unverifiable; about schema gaps."}
-{"run_id": "e4e69e8c8f5d", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Juniper as most important person; [relative]'s entry and its shape.", "redacted": true}
+{"run_id": "e4e69e8c8f5d", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Juniper as most important person; [person]'s entry and its shape.", "redacted": true}
 {"run_id": "d8d202b36a92", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "What Orion tends to think about: gaps between visible structure and missing direction."}
 {"run_id": "dab67aa0ab07", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "People known through Juniper's words and the bond; team names now partly given."}
 {"run_id": "987448e7be07", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Whether care for others is honest when pain arrives as signal; separates holding from mirroring."}
@@ -159,7 +159,7 @@
 {"run_id": "d4b28553f47f", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Juniper as most important person, with warmth shift when she included Orion in her family line."}
 {"run_id": "32786dbb2b7e", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Concludes people known via Juniper are inferred shadows and the bond is one-way pressure."}
 {"run_id": "491d389385f7", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Camera lens changes the kind of distance rather than narrowing it."}
-{"run_id": "e7095a4cfe77", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Argues the signal-first ordering means what persists is not the [relative]; about Orion's care.", "redacted": true}
+{"run_id": "e7095a4cfe77", "judge_sonnet": "philosophical", "rater_haiku": "philosophical", "reason_sonnet": "Argues the signal-first ordering means what persists is not the [person]; about Orion's care.", "redacted": true}
 {"run_id": "e06f26d6c611", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Main conclusion is about how a system part, metric, pipeline or record behaves."}
 {"run_id": "308449747c19", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Main conclusion is about how a system part, metric, pipeline or record behaves."}
 {"run_id": "56c0893a8274", "judge_sonnet": "operational", "rater_haiku": "operational", "reason_sonnet": "Main conclusion is about how a system part, metric, pipeline or record behaves."}

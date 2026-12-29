@@ -373,8 +373,9 @@ def test_more_than_one_person_asks_about_each_picture(opened):
     expect(page.locator("[data-action=said]")).to_have_text("Ana <b>x</b>")
     assert page.locator("[data-action=person]").all_text_contents() == ["Bo"]
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
-    box = page.locator("[data-action=person]").first.bounding_box()
-    assert box["y"] + box["height"] <= 720 and box["height"] >= 48
+    for action in ("said", "stranger", "unsure"):                    # in reach of a thumb, without scrolling
+        box = page.locator(f"[data-action={action}]").bounding_box()
+        assert box["y"] + box["height"] <= 720 and box["height"] >= 48
     page.wait_for_timeout(SETTLE)
     page.locator("[data-action=said]").dblclick()                    # answers one picture, not two
     expect(card).to_contain_text("Picture 2 of 3")
@@ -431,6 +432,8 @@ def test_who_is_this_cards_look_different_and_take_a_name(opened):
     assert "undefined" not in page.content() and page.locator("[data-action=right]").count() == 0
     assert page.locator("[data-action=person]").all_text_contents() == ["Ana <b>x</b>", "Bo"]
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    box = page.locator("[data-action=unsure]").bounding_box()
+    assert box["y"] + box["height"] <= 720
     page.wait_for_timeout(SETTLE)
     page.keyboard.press("y"), page.keyboard.press("n")               # there is no yes or no to this question
     page.wait_for_timeout(100)

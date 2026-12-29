@@ -316,14 +316,22 @@
       }, "mixed");
     }
 
-    // The names, a box for a new one, and "I don't know them". ``give`` gets who it is.
-    function whoButtons(said, note, give) {
+    // The names, a box for a new one, and "I don't know them". ``give`` gets who it is. With ``unsure``: "can't tell" too, and both are
+    // in reach of her thumb, before the box.
+    function whoButtons(said, note, give, unsure) {
       const box = el(doc, "div");
       const names = el(doc, "div", "names");
       otherPeople(people, said).forEach(function (p) {
         names.appendChild(button("", p.name, function () { give({ kind: "known", person_id: p.person_id }); }, "person"));
       });
       box.appendChild(names);
+      const stranger = button("wide", "I don't know them", function () { give({ kind: "stranger" }); }, "stranger");
+      if (unsure) {
+        const row = el(doc, "div", "two");
+        row.appendChild(stranger);
+        row.appendChild(button("wide", "Can't tell", unsure, "unsure"));
+        box.appendChild(row);
+      }
       const form = el(doc, "form", "typed");
       const input = el(doc, "input");
       input.type = "text";
@@ -342,7 +350,7 @@
       });
       box.appendChild(form);
       box.appendChild(el(doc, "p", "quiet", note));
-      box.appendChild(button("wide", "I don't know them", function () { give({ kind: "stranger" }); }, "stranger"));
+      if (!unsure) box.appendChild(stranger);
       return box;
     }
 
@@ -355,8 +363,7 @@
     }
 
     function whoAnswers(c) {
-      const box = whoButtons("", NEW_NAME, function (who) { answer("who", who); });
-      box.appendChild(button("wide", "Can't tell", function () { act("unsure"); }, "unsure"));
+      const box = whoButtons("", NEW_NAME, function (who) { answer("who", who); }, function () { act("unsure"); });
       const more = moreThanOne(c);
       if (more) box.appendChild(more);
       return box;
@@ -378,8 +385,7 @@
       box.appendChild(q);
       box.appendChild(el(doc, "p", "quiet", "Picture " + (each.at + 1) + " of " + each.pictures.length + ". " + c.camera + ", " + c.when));
       const said = c.who ? null : button("wide", c.name, function () { inPicture({ kind: "said" }); }, "said");
-      const rest = whoButtons(c.name, NEW_NAME, inPicture);
-      rest.appendChild(button("wide", "Can't tell", function () { inPicture({ kind: "unsure" }); }, "unsure"));
+      const rest = whoButtons(c.name, NEW_NAME, inPicture, function () { inPicture({ kind: "unsure" }); });
       rest.appendChild(button("wide", "Back", back, "back"));
       show(head(), box, errorLine(), said, rest);
       q.focus({ preventScroll: true });

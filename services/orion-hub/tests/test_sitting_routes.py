@@ -825,6 +825,7 @@ def test_one_name_per_picture_and_what_it_makes_of_the_card() -> None:
         assert (await client.post(f"/api/sitting/checks/{cid}/undo")).json()["answered"] == 0
         assert await now() == ((None, None), [], [])
         await _answer(client, cid, "mixed", **_each(card, "said", *["p-bo"] * 5))
+        assert await now() == (("unsure", None), [], [("named", "Annie")] + [("named", "Bo")] * 5)
         await _answer(client, cid, "right")
         assert await now() == (("right", "Annie"), [], [])
         await _answer(client, cid, "mixed", **_each(card, *["unsure"] * 6))               # the same as "can't tell"

@@ -37,7 +37,11 @@ from orion.temporal_self.stance_cue import binding_words, span_words, strain_cau
 TOP_ATTENTION = 5
 MAX_CURIOSITY_LINES = 10
 MAX_IMMUNE_LINES = 5
-MAX_FACULTY_ITEMS = 6
+MAX_STRAIN_ITEMS = 2
+MAX_BINDING_ITEMS = 2
+MAX_THREAD_ITEMS = 2
+MAX_FACULTY_ITEMS = 2
+FACULTY_SEVERITY = {"broken": 3, "unreliable": 2, "miscalibrated": 1}
 PLAY_LINE_ITEMS = 2
 IMMUNE_KIND_WORDS = {"constant": "constant", "floor_locked": "floor-locked", "replayed": "replayed",
                      "decayed_to_zero": "decayed to zero"}
@@ -127,6 +131,9 @@ def render_closed_day_block(
 
     # (priority, line). Lower priority number survives the cap longer; lines keep their order.
     lines: list[tuple[int, str]] = []
+    # List groups whose heading packs atomically with its first bullet and preserves rank order.
+    group_heading: dict[str, int] = {}
+    line_group: dict[int, str] = {}
     closed_local = day.closed_at.astimezone(tz).strftime("%Y-%m-%d %H:%M")
     kinds = Counter(a.kind for a in arcs)
     # Each room camera keeps its own company stretch, so one sit-down can be two (issue #5770).
@@ -157,6 +164,7 @@ def render_closed_day_block(
     # record only when that exact line survived the cap.
     group_totals: dict[str, tuple[str, dict[str, Any]]] = {}
     if ranked:
+        group_heading["attention"] = len(lines)
         lines.append((1, "Attention, most time first:"))
         for i, group in enumerate(ranked[:TOP_ATTENTION]):
             longest = max(group, key=lambda a: (a.cumulative_dwell_sec, a.arc_id))
@@ -172,33 +180,74 @@ def render_closed_day_block(
             if len(group) > 1:
                 group_totals[longest.subject_ref] = (line, {
                     "arcs": len(group), "cumulative_dwell_sec": round(sum(a.cumulative_dwell_sec for a in group), 3)})
+            line_group[len(lines)] = "attention"
             lines.append((2 + i, line))
 
     runs = [a for a in arcs if a.kind == "curiosity"]
     if runs:
-        lines.append((2, f"Curiosity runs ({len(runs)}):"))
+        group_heading["curiosity"] = len(lines)
+        lines.append((4, f"Curiosity runs ({len(runs)}):"))
         for i, a in enumerate(runs[:MAX_CURIOSITY_LINES]):
             took = span_words(((a.ended_at or a.last_seen_at) - a.began_at).total_seconds())
             doubt = f" ({'; '.join(a.warnings)})" if a.warnings else ""
             start = clock(a, a.began_at)
+            line_group[len(lines)] = "curiosity"
             lines.append((4 + i, f"- {start}, {took}{doubt} {ref(a, start)}."))
         if len(runs) > MAX_CURIOSITY_LINES:
-            lines.append((4, f"- and {len(runs) - MAX_CURIOSITY_LINES} more {day_ref}."))
+            line_group[len(lines)] = "curiosity"
+            lines.append((4 + MAX_CURIOSITY_LINES, f"- and {len(runs) - MAX_CURIOSITY_LINES} more {day_ref}."))
 
     strains = [a for a in arcs if a.kind == "strain"]
     if strains:
+        top_strains = sorted(
+            strains,
+            key=lambda a: (
+                a.closed_reason == "day_boundary",
+                ((a.ended_at or a.last_seen_at) - (a.episode_began_at or a.began_at)).total_seconds(),
+                a.arc_id,
+            ),
+            reverse=True,
+        )[:MAX_STRAIN_ITEMS]
+        shown_strains = sorted(top_strains, key=lambda a: (a.episode_began_at or a.began_at, a.arc_id))
         parts = []
-        for a in strains:
+        for a in shown_strains:
             start = clock(a, a.episode_began_at or a.began_at)
             causes = strain_cause_text(a.subject_label)
             end = "still strained at midnight" if a.closed_reason == "day_boundary" else f"to {clock(a, a.ended_at)}"
             parts.append(f"{start} {end}{f' ({causes})' if causes else ''} {ref(a, start)}")
-        lines.append((2, "Strained: " + "; ".join(parts) + "."))
+        more = f"; and {len(strains) - len(shown_strains)} more {day_ref}" if len(strains) > len(shown_strains) else ""
+        lines.append((2, "Strained: " + "; ".join(parts) + more + "."))
 
     bindings = [a for a in arcs if a.kind == "binding" and a.binding is not None]
     if bindings:
+        ranked_bindings = sorted(
+            bindings,
+            key=lambda a: (
+                a.closed_reason == "day_boundary",
+                ((a.ended_at or a.last_seen_at) - (a.episode_began_at or a.began_at)).total_seconds(),
+                a.arc_id,
+            ),
+            reverse=True,
+        )
+        picked_bindings: list[TemporalSelfArcV1] = []
+        seen_constraints: set[str] = set()
+        for a in ranked_bindings:
+            constraint = a.binding.constraint
+            if constraint not in seen_constraints:
+                picked_bindings.append(a)
+                seen_constraints.add(constraint)
+                if len(picked_bindings) == MAX_BINDING_ITEMS:
+                    break
+        if len(picked_bindings) < MAX_BINDING_ITEMS:
+            picked_ids = {a.arc_id for a in picked_bindings}
+            for a in ranked_bindings:
+                if a.arc_id not in picked_ids:
+                    picked_bindings.append(a)
+                    if len(picked_bindings) == MAX_BINDING_ITEMS:
+                        break
+        shown_bindings = sorted(picked_bindings, key=lambda a: (a.episode_began_at or a.began_at, a.arc_id))
         parts = []
-        for a in bindings:
+        for a in shown_bindings:
             start = clock(a, a.episode_began_at or a.began_at)
             if a.closed_reason == "day_boundary":
                 end = "still binding at midnight"
@@ -207,7 +256,9 @@ def render_closed_day_block(
             else:
                 end = f"to {clock(a, a.ended_at)}"
             parts.append(f"{binding_words(a.binding, short=True)} {start} {end} {ref(a, start)}")
-        lines.append((2, "Body limits binding: " + "; ".join(parts) + "."))
+        more = (f"; and {len(bindings) - len(shown_bindings)} more {day_ref}"
+                if len(bindings) > len(shown_bindings) else "")
+        lines.append((2, "Body limits binding: " + "; ".join(parts) + more + "."))
 
     sleeps = [a for a in arcs if a.kind == "sleep"]
     if sleeps:
@@ -237,11 +288,18 @@ def render_closed_day_block(
     # cited to the day record and named as missing, never dropped silently.
     orphans = [t for t in frame.open_threads if t.arc_id and t.arc_id not in by_id]
     if threads or orphans:
+        top_threads = sorted(
+            threads,
+            key=lambda a: (a.closed_reason == "day_boundary", a.attention_returns, a.last_seen_at, a.arc_id),
+            reverse=True,
+        )[:MAX_THREAD_ITEMS]
+        shown_threads = sorted(top_threads, key=lambda a: (a.began_at, a.arc_id))
         parts = [f"{a.subject_label.strip() or a.subject_ref}, {_plural(a.attention_returns, 'return')}, "
-                 f"{a.closed_reason or a.status} {ref(a, a.subject_label.strip())}" for a in threads]
+                 f"{a.closed_reason or a.status} {ref(a, a.subject_label.strip())}" for a in shown_threads]
         parts += [f"{t.subject_label.strip() or t.subject_ref}, open at close, arc {t.arc_id} not in the day record "
                   f"{day_ref}" for t in orphans]
-        lines.append((3, "Conversation threads: " + "; ".join(parts) + "."))
+        more = f"; and {len(threads) - len(shown_threads)} more {day_ref}" if len(threads) > len(shown_threads) else ""
+        lines.append((3, "Conversation threads: " + "; ".join(parts) + more + "."))
 
     # One line for the play of the day: each session's own deterministic label (who played, which game,
     # how long). A person's sitting names the person as the player; nothing here credits Orion with it.
@@ -268,11 +326,21 @@ def render_closed_day_block(
 
     # Self-monitor patch 2: the stretches a faculty spent broken, unreliable or miscalibrated. Priority 3,
     # with expectations: what Orion attended to and did (1-2) survives the cap first.
-    faculties = sorted((a for a in arcs if a.kind == "faculty"),
-                       key=lambda a: (a.episode_began_at or a.began_at, a.arc_id))
+    faculties = [a for a in arcs if a.kind == "faculty"]
     if faculties:
+        top_faculties = sorted(
+            faculties,
+            key=lambda a: (
+                a.closed_reason == "day_boundary",
+                FACULTY_SEVERITY.get(a.subject_label.rsplit(" ", 1)[-1], 0),
+                ((a.ended_at or a.last_seen_at) - (a.episode_began_at or a.began_at)).total_seconds(),
+                a.arc_id,
+            ),
+            reverse=True,
+        )[:MAX_FACULTY_ITEMS]
+        shown_faculties = sorted(top_faculties, key=lambda a: (a.episode_began_at or a.began_at, a.arc_id))
         parts = []
-        for a in faculties[:MAX_FACULTY_ITEMS]:
+        for a in shown_faculties:
             start = clock(a, a.episode_began_at or a.began_at)
             end = "still so at midnight" if a.closed_reason == "day_boundary" else f"to {clock(a, a.ended_at)}"
             if a.closed_reason == "source_stale":
@@ -284,7 +352,8 @@ def render_closed_day_block(
             shown = (faculty, plain_name(faculty)) if faculty else ()
             parts.append(f"{faculty_arc_words(a.subject_ref, a.subject_label)} from {start} {end} "
                          f"{ref(a, a.subject_label, *shown)}")
-        more = f"; and {len(faculties) - MAX_FACULTY_ITEMS} more {day_ref}" if len(faculties) > MAX_FACULTY_ITEMS else ""
+        more = (f"; and {len(faculties) - len(shown_faculties)} more {day_ref}"
+                if len(faculties) > len(shown_faculties) else "")
         lines.append((3, "Track record: " + "; ".join(parts) + more + "."))
 
     # Priority 3 (with expectations and threads): a run of stuck gauges must not evict what Orion
@@ -324,19 +393,54 @@ def render_closed_day_block(
     _compact_work_line("review", "PR reviews", 3)
     _compact_work_line("carry", "Carried work", 3)
 
-    kept = list(lines)
-    dropped = 0
-    while len("\n".join(t for _, t in kept)) > max_chars and len(kept) > 1:
-        worst = max(range(len(kept)), key=lambda i: (kept[i][0], i))
-        kept.pop(worst)
-        dropped += 1
-    if dropped:
-        note = f"({dropped} lower-priority line{'s' if dropped != 1 else ''} left out to fit) {day_ref}"
-        while len("\n".join([t for _, t in kept] + [note])) > max_chars and len(kept) > 1:
-            kept.pop(max(range(len(kept)), key=lambda i: (kept[i][0], i)))
-            dropped += 1
-            note = f"({dropped} lower-priority lines left out to fit) {day_ref}"
-        kept.append((0, note))
+    if len("\n".join(t for _, t in lines)) <= max_chars:
+        kept = list(lines)
+        dropped = 0
+    else:
+        # Priority-first packing: keep lines in (priority, original_index) order whenever they fit
+        # alongside the footer note. Oversized standalone lines can be skipped within their own
+        # priority tier so smaller same-priority lines fit, without letting strictly lower-priority
+        # lines jump over an unkept summary line. List headings pack atomically with their first
+        # bullet and preserve rank order (never leaving holes or an orphan "- and N more" line).
+        def _note(n: int) -> str:
+            return f"({n} line{'s' if n != 1 else ''} left out to fit) {day_ref}"
+
+        heading_indices = set(group_heading.values())
+        order = sorted(range(len(lines)), key=lambda i: (lines[i][0], i))
+        kept_idx: set[int] = {0}
+        used = len(lines[0][1])
+        stopped_groups: set[str] = set()
+        first_skipped_tier: int | None = None
+        for idx in order:
+            if idx == 0 or idx in heading_indices:
+                continue
+            prio = lines[idx][0]
+            if first_skipped_tier is not None and prio > first_skipped_tier:
+                break
+            grp = line_group.get(idx)
+            if grp is not None and grp in stopped_groups:
+                continue
+            if grp is not None and group_heading[grp] not in kept_idx:
+                to_add = [group_heading[grp], idx]
+            else:
+                to_add = [idx]
+            add_len = sum(1 + len(lines[i][1]) for i in to_add)
+            rem = max(1, len(lines) - (len(kept_idx) + len(to_add)))
+            footer_len = 1 + len(_note(rem))
+            if used + add_len + footer_len <= max_chars:
+                kept_idx.update(to_add)
+                used += add_len
+            elif grp is not None:
+                stopped_groups.add(grp)
+            elif first_skipped_tier is None:
+                first_skipped_tier = prio
+        kept = [lines[i] for i in sorted(kept_idx)]
+        dropped = len(lines) - len(kept)
+        if dropped:
+            while len("\n".join([t for _, t in kept] + [_note(dropped)])) > max_chars and len(kept) > 1:
+                kept.pop(max(range(len(kept)), key=lambda i: (kept[i][0], i)))
+                dropped += 1
+            kept.append((0, _note(dropped)))
     text = "\n".join(t for _, t in kept)[:max_chars]
 
     shown = {a_id for a_id in cited if f"[arc:{a_id}]" in text}

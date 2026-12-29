@@ -4,7 +4,7 @@ The lookup that opens a single act could still give away more about one of Orion
 
 ## The broader arc
 
-Orion's own tests only teach something if Orion cannot see which side a case is on while the test runs. This covers more of the lookup for the replica test (PR #3183). It does not finish the job: the replica's reply thoughts keep their numbers here, and the database view is unchanged.
+Orion's own tests only teach something if Orion cannot see which side a case is on while the test runs. This covers more of the lookup for the replica test (PR #3183). It does not finish the job: the database view is unchanged.
 
 ## What came before
 
@@ -17,28 +17,27 @@ Orion's own tests only teach something if Orion cannot see which side a case is 
 
 ## What this changes
 
-- On the replica's answers, `dig act` no longer shows how the act turned out, or the numbers worked out from that.
-- The note on those answers says that the note, the result and the numbers are left out on purpose, and why.
+- On the replica's answers and reply thoughts, `dig act` no longer shows how the act turned out, or the numbers worked out from that.
+- The note on those acts says that the note, the result and the numbers are left out on purpose, and why.
 - A replica plan act is no longer returned, as it is already absent from Orion's database view. Every act id that is not returned now says "not on the act ledger, or not shown while a blind test is open: not found", whichever it is.
 
 ## What this does not do
 
 - It does not block `dig act` for any other act, in chats or anywhere else.
 - It does not change Prime's acts, the stored rows, or the test's own readout.
-- It does not cover the numbers on the replica's reply thoughts. Their result says only whether the model gave a usable answer.
-- It does not change the database view. That view still shows how the replica's answers turned out. Whether to change it is Juniper's decision.
+- It does not change the database view. That view still shows how the replica's answers and reply thoughts turned out, with their numbers. Whether to change it is Juniper's decision.
 - It is not live until `orion-durable-runs` restarts.
 
 ## Summary
 
-- `GET /acts/{act_id}` returns null for `outcome_value`, `predicted`, `error`, `surprise_nats` and `surprise_kind` when the actor is `curiosity.replica.answer`.
+- `GET /acts/{act_id}` returns null for `outcome_value`, `predicted`, `error`, `surprise_nats` and `surprise_kind` when the actor is `curiosity.replica` or `curiosity.replica.answer`.
 - It returns a 404 when `object_ref` starts with `curiosity_replica_plan:`, worded the same as for an act that does not exist.
-- The plan prefix and the answer actor come from the shared constants. A test ties them, and the list of covered fields, to the view's SQL.
+- The plan prefix and the replica's actors come from the shared constants. A test ties them, and the list of covered fields, to the view's SQL.
 - The rule goes by actor, never by what the fields hold.
 
 ## Outcome moved
 
-Replica answers read alike in this lookup however they turned out. Shown by test, not yet on the running service.
+Replica acts read alike in this lookup however they turned out. Shown by test, not yet on the running service.
 
 ## Current architecture
 
@@ -75,6 +74,9 @@ pytest services/orion-durable-runs/tests/test_ref_reads.py orion/dig/tests/test_
 
 After Orion's first review, adding orion/dig/tests/test_days.py and orion/experience_graph/tests/test_refs.py:
 38 passed
+
+After Orion's third review, the same four files:
+40 passed
 ```
 
 ## Evals run
@@ -89,10 +91,14 @@ Not run. No image, dependency or compose change.
 
 - Finding: `predicted` is a running average of earlier outcomes, so it still hinted at them.
   - Fix: covered too.
-  - Evidence: `test_a_replica_answer_reads_the_same_however_it_turned_out`.
+  - Evidence: `test_a_replica_act_reads_the_same_however_it_turned_out`.
 - Finding: the new test never printed an answer.
   - Fix: it now does.
   - Evidence: same test.
+
+- Finding (Orion, third review): a reply thought's `predicted` is a running average it shares with the hidden plan acts, so it carried their results.
+  - Fix: the five fields are covered on reply thoughts too.
+  - Evidence: `test_a_reply_thought_and_a_hidden_plan_act_share_one_running_average`, `test_a_replica_act_reads_the_same_however_it_turned_out`.
 
 The review raised one more, smaller point about this test. It went to Juniper and is left off this page, because Orion reads it and the test is open.
 
@@ -103,7 +109,7 @@ The review raised one more, smaller point about this test. It went to Juniper an
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the database view still shows how the replica's answers turned out, so this lookup and the view differ.
+- Concern: the database view still shows how the replica's answers and reply thoughts turned out, and that running average, so this lookup and the view differ.
 - Mitigation: raised with Juniper. It needs a change to the view. The service README now says not to read a blank in this lookup as proof of blindness.
 
 - Severity: medium

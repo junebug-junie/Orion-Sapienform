@@ -85,20 +85,29 @@ def test_the_two_covered_fields_read_the_same_on_every_replica_act(monkeypatch, 
     assert not any(word in printed for word in ("treated", "control", "holdback", "test_before"))
 
 
-def test_a_replica_answer_reads_the_same_however_it_turned_out(monkeypatch):
+@pytest.mark.parametrize("actor", ["curiosity.replica", "curiosity.replica.answer"])
+def test_a_replica_act_reads_the_same_however_it_turned_out(monkeypatch, actor):
+    """Reply thoughts too: their ``predicted`` is a running average they share with the hidden plan acts."""
     from orion.refs import KINDS
 
     numbers = [(1.0, 0.9, 0.1, 0.105, "surprisal"), (0.0, 0.9, -0.9, 2.303, "surprisal"), (0.0, None, None, None, None),
                (None,) * 5]
     keys = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
-    row = {"actor": "curiosity.replica.answer", "outcome_source": "producer", "closed_at": datetime(2026, 12, 16, tzinfo=timezone.utc)}
+    row = {"actor": actor, "outcome_source": "producer", "closed_at": datetime(2026, 12, 16, tzinfo=timezone.utc)}
     reads = [_read_act(monkeypatch, {**row, **dict(zip(keys, n))}) for n in numbers]
     assert all(r == reads[0] for r in reads)
     assert all(reads[0][k] is None for k in keys)
     printed = "\n".join(KINDS["act"].render(reads[0]))
     assert "outcome None" in printed and "not shown here while the curiosity replica test is open" in printed
-    reply = _read_act(monkeypatch, {"actor": "curiosity.replica", "outcome_value": 0.0, "error": -0.9})
-    assert (reply["outcome_value"], reply["error"]) == (0.0, -0.9)  # its reply thoughts keep their result
+
+
+def test_a_reply_thought_and_a_hidden_plan_act_share_one_running_average():
+    """Why the numbers are covered on reply thoughts: the act ledger averages by (verb, actor, signal)."""
+    from orion.curiosity.replica.answers import reply_act
+    from orion.curiosity.replica.state import plan_act
+
+    cells = {(a.verb, a.actor, a.expect.signal_id) for a in (reply_act("t1", horizon_sec=60.0), plan_act("t2", "r1"))}
+    assert len(cells) == 1
 
 
 def test_a_replica_plan_act_is_not_found_and_reads_like_a_missing_one(monkeypatch):
@@ -126,7 +135,7 @@ def test_the_lookup_and_the_database_view_cover_the_same_actors():
     assert len(lists) == 2  # one for each covered field
     assert all(set(re.findall(r"'([^']+)'", names)) == set(REPLICA_ACTORS) for names in lists)
 
-    from app.main import REPLICA_ANSWER_COVERED
+    from app.main import REPLICA_COVERED
     from orion.curiosity.replica.state import PLAN_REF_PREFIX
     from orion.grammar.act_links import BLIND_GATE_REPLICA_PLAN_PREFIX
     from orion.schemas.curiosity_replica import ANSWER_ACTOR
@@ -137,7 +146,7 @@ def test_the_lookup_and_the_database_view_cover_the_same_actors():
     # them, or a field added to one side only, fails here and has to be written down.
     in_view = set(re.findall(r"\bEND AS (\w+)", body))
     assert in_view == {"test_before", "outcome_note"}
-    assert set(REPLICA_ANSWER_COVERED) - in_view == {"outcome_value", "predicted", "error", "surprise_nats", "surprise_kind"}
+    assert set(REPLICA_COVERED) - in_view == {"outcome_value", "predicted", "error", "surprise_nats", "surprise_kind"}
 
 
 @pytest.mark.parametrize("actor", ["prime", "curiosity", "curiosity.replicate", None])

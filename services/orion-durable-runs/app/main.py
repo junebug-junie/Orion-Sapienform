@@ -2584,28 +2584,25 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
 """
 # Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so the
 # covered fields read the same for each side of that blind test (issue #4858).
-REPLICA_NOTE_HIDDEN = "not shown here while the curiosity replica test is open"
-# The same on its answers, where the numbers are covered too, so an empty number is not taken for a missing one.
-REPLICA_ANSWER_NOTE_HIDDEN = "this note, how it turned out and its numbers are " + REPLICA_NOTE_HIDDEN
-# How the act turned out, and the numbers worked out from it (``predicted`` is a running average of earlier
-# outcomes): covered on the replica's answers.
-REPLICA_ANSWER_COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
+# The numbers are covered too, and the note says so, so an empty number is not taken for a missing one.
+REPLICA_NOTE_HIDDEN = ("this note, how it turned out and its numbers are not shown here while the curiosity replica "
+                       "test is open")
+# How the act turned out, and the numbers worked out from it. ``predicted`` is a running average of earlier
+# outcomes by actor, verb and signal, and the replica's reply thoughts share that average with its hidden plan
+# acts (orion/grammar/act_ledger.py ``_load_posterior``), so it is covered on every replica act, not only answers.
+REPLICA_COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
 
 
 def _blind_replica_act(row: dict) -> dict:
     """The row with ``test_before`` and ``outcome_note`` covered when the act is the curiosity replica's, and
-    ``REPLICA_ANSWER_COVERED`` too when it is one of its answers.
+    ``REPLICA_COVERED`` with them.
     By actor alone, never by what the fields hold: a rule that covered only some rows would itself tell them
     apart. Every other actor's row is returned as stored."""
-    from orion.schemas.curiosity_replica import ANSWER_ACTOR
     from orion.temporal_self.sources import REPLICA_ACTORS
 
     if row.get("actor") not in REPLICA_ACTORS:
         return row
-    covered = {**row, "test_before": None, "outcome_note": REPLICA_NOTE_HIDDEN}
-    if row["actor"] == ANSWER_ACTOR:
-        covered.update(dict.fromkeys(REPLICA_ANSWER_COVERED), outcome_note=REPLICA_ANSWER_NOTE_HIDDEN)
-    return covered
+    return {**row, **dict.fromkeys(REPLICA_COVERED), "test_before": None, "outcome_note": REPLICA_NOTE_HIDDEN}
 
 
 @app.get("/acts/{act_id}")

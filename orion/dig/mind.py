@@ -19,7 +19,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from orion.exploration.rules import UNTESTED
+from orion.exploration.rules import OPENED_ITS_START, UNTESTED
 from orion.prime import agenda_view as av
 from orion.schemas.agenda import PrimeAgendaV1
 
@@ -45,8 +45,8 @@ NOW_SQL = """SELECT kind, domain, start_ref, state, waiting_on FROM orion_scope.
 UNLOOKED_SQL = f"""SELECT start_ref, reason, count(*) OVER () AS n, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
   FROM (SELECT DISTINCT ON (start_ref) start_ref, reason, requested_at FROM orion_scope.exploration_work
          WHERE state = 'refused' AND starts_with(reason, '{UNTESTED}') ORDER BY start_ref, requested_at DESC) u
- WHERE NOT EXISTS (SELECT 1 FROM orion_scope.exploration_work o WHERE o.start_ref = u.start_ref AND o.domain = 'graph'
-                     AND o.requested_at > u.requested_at AND (o.state = 'done' OR o.start_ref = ANY(o.opened_refs)))
+ WHERE NOT EXISTS (SELECT 1 FROM orion_scope.exploration_work o WHERE o.start_ref = u.start_ref AND o.requested_at > u.requested_at
+                     AND {OPENED_ITS_START})
  ORDER BY requested_at DESC LIMIT 3"""
 SENTINEL_SQL = """SELECT status, count(*) AS n, count(DISTINCT region_id) AS regions,
        to_char(max(read_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last

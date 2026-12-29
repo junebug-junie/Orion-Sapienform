@@ -194,3 +194,22 @@ def test_health_says_the_graph_login_is_gone_and_since_when(monkeypatch):
     assert r.graph_state() == f"failing since {NOW.replace(microsecond=0).isoformat()}: PermissionError: invalid username-password pair"
     r.graph_read.update(error=None, since=None)
     assert r.graph_state() == "ok"
+
+
+@pytest.mark.parametrize("answer", ["WRONGPASS invalid username-password pair or user is disabled.", "NOAUTH Authentication required."])
+def test_what_a_lost_login_stores_is_what_the_debt_looks_for(answer):
+    """From what FalkorDB answers to the reason in the row, with nothing faked between (issue #6025). Other words, and nothing would be owed."""
+    from redis._parsers.base import BaseParser
+
+    from orion.exploration.rules import OUTAGE_REASONS
+
+    class NoRows(Readers):
+        async def rows(self, sql, **kw):
+            return []
+
+    def refused(*_, **__):
+        raise BaseParser.parse_error(answer)
+    got = asyncio.run(NoRows(None, graph=SimpleNamespace(graph_query=refused)).open("referent:referent-1", domain="graph"))
+    assert got.status == "unavailable" and OUTAGE_REASONS[0] in got.reason
+    none = asyncio.run(NoRows(None, graph=None).open("referent:referent-1", domain="graph"))
+    assert none.status == "unavailable" and OUTAGE_REASONS[1] in none.reason

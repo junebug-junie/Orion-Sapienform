@@ -13,7 +13,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Collection, Iterable, Mapping, Optional, Sequence, get_args
+from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
 
 from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import Domain, ExplorationRequestV1, ExplorationWorkV1
@@ -49,11 +49,18 @@ MODE_TEST_TOO_SHORT = "mode_test_window_closes_too_early"
 # only what came after a start's newest one can pay it, count as a try, or write it off.
 GRAPH_DEBT_REF = "graph_debt:"          # asked_by of a look that pays back one lost to the outage, then the start's own ref
 DEBT_TRIES = 3                         # looks that did not open it, all after its newest login failure; then it is written off
-DEBT_OVER = timedelta(days=21)         # a start the agenda still rules out this long after its failure is written off, by that reason
-DEBT_SPACING = timedelta(hours=2)      # between two looks of this repair: at most 12 a day, so coverage and the draw keep their turns
+DEBT_OVER = timedelta(days=21)         # a start the agenda rules out is written off this long after its failure and the newest answer about it, by that reason
+DEBT_SPACING = timedelta(hours=2)      # between two looks of this repair, and between two write-offs: at most 12 a day of each
 UNTESTED = "untested_on_purpose"       # how a written-off start says so, at the front of its row's reason. orion/dig/mind.py reads it
+# A row ``o`` of the ledger is a graph look that opened its start. The debt (orion-explorer store.GRAPH_DEBT) and mind-now both go by this one.
+# It leaves ``mode`` out, because mind-now never asks how a look was picked. The debt adds that a check pays nothing. For mind-now a check that
+# opened the start did look there.
+OPENED_ITS_START = ("(o.kind = 'explorer' AND o.domain = 'graph' "
+                    "AND (o.state = 'done' OR (o.state IN ('stopped', 'failed') AND o.start_ref = ANY(o.opened_refs))))")
 # The failures this debt is made of: the read never happened because the login was gone (issue #5267). A graph look that failed for any
-# other reason is not debt: the ordinary rules already try an unread start again the next day.
+# other reason is not debt: the ordinary rules already try an unread start again the next day. The first is redis' own name for a login that
+# is gone or has a wrong password. The second is a service that was started without the login's settings. A test holds both to what the reader
+# stores, and /health counts the graph looks that failed for another reason, so a login failure in new words does not pass for "nothing owed".
 OUTAGE_REASONS: tuple[str, ...] = ("AuthenticationError", "the read-only graph user is not set")
 
 
@@ -180,18 +187,21 @@ def full_pass_days(starts: int, looks_per_day: float) -> Optional[float]:
     return round(starts / looks_per_day, 1) if looks_per_day > 0 else None
 
 
-def debt_plan(owing: Iterable[DebtStart], now: datetime, *, ruled_out: Collection[str] = ()) -> tuple[list[DebtStart], list[tuple[DebtStart, str]]]:
+def debt_plan(owing: Iterable[DebtStart], now: datetime, *, ruled_out: Mapping[str, datetime] = {}) -> tuple[list[DebtStart], list[tuple[DebtStart, str]]]:
     """``(look, write_off)``: of the starts that owe a graph look, which may get one now, and which end here with the reason to store.
 
-    The oldest failure goes first. ``ruled_out``: the starts an answer on the agenda keeps the graph looks away from. They are not looked at.
-    They go on owing, so a lifted answer brings the look back, and are written off once DEBT_OVER has passed. A start this repair asked
+    The oldest failure goes first. ``ruled_out``: the starts an answer on the agenda keeps the graph looks away from, and when the newest
+    answer about each was given. They are not looked at. They go on owing, so a lifted answer brings the look back, and are written off once
+    DEBT_OVER has passed since the failure and since that answer, so a new answer never ends a debt at once. A start this repair asked
     for inside REPEAT_WINDOW waits its turn: asking again would only store a ``repeat:`` row."""
     look, off = [], []
     for d in sorted(owing, key=lambda d: d.last_fail_at):
         failed = f"{d.last_fail_at:%Y-%m-%d}"
         if d.ref in ruled_out:
-            if now - d.last_fail_at >= DEBT_OVER:
-                off.append((d, f"{UNTESTED}: an answer on the agenda rules it out, {DEBT_OVER.days} days after the login failure of {failed} (#6025)"))
+            said = ruled_out[d.ref]
+            if now - max(d.last_fail_at, said) >= DEBT_OVER:
+                off.append((d, f"{UNTESTED}: the answer of {said:%Y-%m-%d %H:%M}Z on the agenda rules it out, and so it stood for {DEBT_OVER.days} days, "
+                               f"after the login failure of {failed} (#6025)"))
         elif d.last_ask_at is not None and now - d.last_ask_at < REPEAT_WINDOW:
             continue
         elif d.tries >= DEBT_TRIES:
@@ -252,6 +262,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DEBT_OVER", "DEBT_SPACING", "DEBT_TRIES", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "DebtStart", "GRAPH_DEBT_REF", "ONLY_PRIME_INVESTIGATES", "OUTAGE_REASONS", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "UNTESTED", "db_time_left", "debt_plan", "draw_mode", "due_domains",
+    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DEBT_OVER", "DEBT_SPACING", "DEBT_TRIES", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "DebtStart", "GRAPH_DEBT_REF", "ONLY_PRIME_INVESTIGATES", "OPENED_ITS_START", "OUTAGE_REASONS", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "UNTESTED", "db_time_left", "debt_plan", "draw_mode", "due_domains",
     "full_pass_days", "held_down", "mode_shares", "pick_refusal", "pick_start", "public_work", "waited", "why_refused",
 ]

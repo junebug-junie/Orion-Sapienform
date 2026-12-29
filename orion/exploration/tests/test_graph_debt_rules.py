@@ -43,6 +43,14 @@ def test_no_start_stops_owing_because_time_went_by():
 
 def test_a_start_the_agenda_rules_out_is_not_looked_at_and_gets_a_receipt_after_21_days():
     rows = [owe("referent:old", failed_days_ago=21), owe("referent:new", failed_days_ago=20.9)]
-    look, off = debt_plan(rows, NOW, ruled_out={"referent:old", "referent:new"})
+    look, off = debt_plan(rows, NOW, ruled_out={"referent:old": NOW - timedelta(days=30), "referent:new": NOW - timedelta(days=30)})
     assert look == [] and [d.ref for d, _ in off] == ["referent:old"]
-    assert off[0][1] == f"{UNTESTED}: an answer on the agenda rules it out, 21 days after the login failure of 2026-12-08 (#6025)"
+    assert off[0][1] == (f"{UNTESTED}: the answer of 2026-11-29 12:00Z on the agenda rules it out, and so it stood for 21 days, "
+                         "after the login failure of 2026-12-08 (#6025)")
+
+
+def test_an_answer_given_late_does_not_end_a_debt_at_once():
+    row = [owe("referent:a", failed_days_ago=60)]
+    assert debt_plan(row, NOW, ruled_out={"referent:a": NOW}) == ([], [])
+    assert debt_plan(row, NOW, ruled_out={"referent:a": NOW - timedelta(days=20.9)}) == ([], [])
+    assert len(debt_plan(row, NOW, ruled_out={"referent:a": NOW - timedelta(days=21)})[1]) == 1

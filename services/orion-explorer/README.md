@@ -13,12 +13,13 @@ without a guarantee. So there is a debt pass, before the 24 h rule: one owed gra
 start tried again a day after its last try. It goes by the agenda like the daily look does: a start that an answer rules out is not looked
 at. It leaves alone a start that any rule looked at in the last 24 h.
 A start stops owing in two ways, and each is a stored row. A graph look opened it. Or it was written off: one `refused` row whose reason starts
-with `untested_on_purpose:`, after 3 debt looks that failed, or when the agenda rules it out and the failure is 21 days old. Time
-alone ends nothing. Only what came after a start's newest login failure counts, so a second outage makes a new debt, also for a start that
+with `untested_on_purpose:`, after 3 debt looks that failed, or when the agenda ruled it out for 21 days, counted from the newest answer about it or from the
+failure if that is later. The reason holds the time of that answer. At most one write-off every 2 h. Time alone ends nothing. Only what came after a start's newest login failure counts, so a second outage makes a new debt, also for a start that
 was written off before. A debt look is stored as `mode = 'request'` and `asked_by = 'graph_debt:<start>'`, so it counts in no comparison of modes.
 While `/health`'s `graph` line is not `ok`, nothing of this runs: a look would only fail on the login again. `/health` `graph_debt` has
 `owing`, `free_now`, `ruled_out` (by the agenda), `to_write_off`, `written_off` (receipts since the beginning), and what the repair takes from the other rules:
-`debt_looks_24h` (with the looks they asked for) of `all_looks_24h`. The ledger part is read once an hour. `graph_debt_error` says why nothing runs. The digs command `mind-now` counts the starts that were
+`debt_looks_24h` (with the looks they asked for) of `all_looks_24h`. `other_graph_failures_24h` counts graph looks that failed for a reason the debt does not know: when it
+rises while `owing` stays 0, a lost login may read differently now (`OUTAGE_REASONS` in `orion/exploration/rules.py`). The ledger part is read once an hour. `graph_debt_error` says why nothing runs. The digs command `mind-now` counts the starts that were
 written off and are unlooked still, and names the newest 3. The switch is `EXPLORER_GRAPH_DEBT_ENABLED` (ships `true`).
 
 Design: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 9. Issue #5157, tasks C6 to C12, and issue #5158, tasks D2 and D7.

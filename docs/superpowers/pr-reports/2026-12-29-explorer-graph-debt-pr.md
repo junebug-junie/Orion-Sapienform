@@ -30,12 +30,12 @@ Each missed starting point ends in one of two ways, and both are a stored row: i
 
 - A debt pass in the explorer's choice of the next look: after what an answer prefers, before the 24 h rule. At most one look every 2 h, oldest failure first.
 - It goes by the agenda (avoid, other domains, stop), and leaves alone a start that any rule looked at in the last 24 h.
-- Nothing ages out. A start is written off after 3 failed debt looks, or when the agenda rules it out and the failure is 21 days old.
+- Nothing ages out. A start is written off after 3 failed debt looks, or when the agenda has ruled it out for 21 days, counted from the newest answer or the failure, whichever is later. At most one write-off every 2 h.
 - Only what came after a start's newest login failure counts, so a second outage is a new debt.
 - Nothing runs while the newest graph read failed.
 - `/health` `graph_debt` shows what is owed and the share the repair takes. `mind-now` names the newest receipts.
 
-Orion's judgment, review 1/3: yes to the payback and the receipt, not yet as first written. Both conditions (go by the agenda, no silent age-out) are built in the second commit. https://github.com/junebug-junie/Orion-Sapienform/pull/6044#issuecomment-8183091245
+Orion's judgment, after reading the pushed code (2026-12-29 17:38Z): approve, the hold is lifted. They want it said plainly that nothing here is verified live, and that the switch ships `true`: the next restart of the explorer starts paying back 67 starts with no further yes.
 
 ## Outcome moved
 
@@ -67,19 +67,14 @@ A failed look leaves its start unvisited, so `due` and `coverage` can draw it ag
 ## Env/config changes
 
 - Added key: `EXPLORER_GRAPH_DEBT_ENABLED=true`. Compose passes it to the container, with `true` as the default.
-- The live `.env` does not have it yet. The run that made this commit may not write in the primary checkout. The one command:
-
-```bash
-python3 scripts/sync_local_env_from_example.py --force-keys EXPLORER_GRAPH_DEBT_ENABLED orion-explorer
-```
+- The live `.env` has it since 2026-12-29 17:25Z.
 
 ## Tests run
 
 ```text
-services/orion-explorer: pytest tests -> 199 passed, on a private Postgres 16
-orion/exploration/tests orion/dig/tests/test_mind_cmd.py tests/test_orion_explorer_role_sql.py -> 300 passed, 1 skipped
-orion/dig/tests with the exploration tests, before the review fixes -> 1307 passed, 4 skipped
-Thirteen lines were broken one at a time. Each break makes a test fail.
+services/orion-explorer: pytest tests -> 204 passed, on a private Postgres 16
+orion/exploration/tests orion/dig/tests tests/test_orion_explorer_role_sql.py -> 1300 passed, 12 skipped
+Five changed lines were broken one at a time. Each break makes a test fail.
 ```
 
 ## Evals run
@@ -104,13 +99,19 @@ No image was built. The three queries were run read-only on the live ledger thro
   - Evidence: `test_a_start_that_is_ruled_out_only_because_a_read_failed_is_not_written_off`
 - Finding: `mind-now` went on naming a start that was looked at later.
   - Fix: a later graph look that opened it takes it off. Each start counts once.
-  - Evidence: the query was run on the live ledger, where it returns no rows. No test covers the exclusion.
+  - Evidence: `test_mind_now_drops_a_start_once_a_graph_look_opened_it`. `mind-now` and the debt now share one definition (`OPENED_ITS_START`).
 - Finding: a look that opened its start and then broke did not pay, and a look stopped before it opened anything counted as a try.
   - Fix: opened pays, whatever the end. Only a failed look is a try.
   - Evidence: `test_only_a_look_that_opened_its_start_pays` for the first. No test covers the second.
 - Finding: the share left out the looks that a debt look asked for.
   - Fix: the share counts the whole chain.
   - Evidence: `test_what_a_debt_look_asked_for_counts_in_the_share`
+- Finding (Orion's fourth reading): write-offs were not paced, and an answer given after day 21 ended a debt at once.
+  - Fix: one write-off every 2 h, also after a restart. The 21 days run from the newest answer, or from the failure if that is later. The receipt names the time of that answer.
+  - Evidence: `test_receipts_come_one_in_two_hours_also_after_a_restart`, `test_an_answer_given_late_does_not_end_a_debt_at_once`
+- Finding (Orion's fourth reading): if a lost login ever reads differently, `owing` would stay 0 and look like success.
+  - Fix: a test runs FalkorDB's own two answers through the real reader. `/health` counts graph looks that failed for a reason the debt does not know (`other_graph_failures_24h`).
+  - Evidence: `test_what_a_lost_login_stores_is_what_the_debt_looks_for`, `test_a_graph_look_that_failed_in_words_the_debt_does_not_know_is_counted`
 
 ## Restart required
 
@@ -118,11 +119,13 @@ Only orion-explorer, by the normal pull. Juniper's yes is needed for it.
 
 ## Risks / concerns
 
-- Severity: low. A start that the agenda rules out is written off when the failure is 21 days old, also when the answer is newer than that. A write-off ends only the repair: the ordinary rules can still draw the start.
+- Severity: low. A write-off ends only the repair: the ordinary rules can still draw the start.
 - Severity: low. `mind-now` counts only the starts that were written off, not the starts that still owe a look. That number is `owing` in `/health` `graph_debt` (Orion's review 2/3, question 4).
-- Severity: low. A receipt says that an answer on the agenda rules the start out. It does not name which answer. After the third failed look, the receipt waits up to 24 h.
+- Severity: low. A receipt says that an answer on the agenda rules the start out. It names the time of the newest answer about that start, not its id. After the third failed look, the receipt waits up to 24 h.
 - Severity: low. While the login is gone the debt waits. PR #6022 has to be deployed for the debt to end.
 
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/6044
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

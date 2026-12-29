@@ -137,6 +137,7 @@ class Coordinator:
         self._debt_at: Optional[datetime] = None
         self._debt_share: dict[str, int] = {}
         self._debt_look_at: Optional[datetime] = None       # the newest look of this repair
+        self._debt_off_at: Optional[datetime] = None        # its newest write-off
         self.graph_debt: Optional[dict[str, int]] = None    # how the debt stood when a look could last be chosen; None: never read
         self.graph_debt_error: Optional[str] = None
         self._running: dict[str, tuple[ExplorationWorkV1, asyncio.Task]] = {}
@@ -489,22 +490,25 @@ class Coordinator:
         """The starts that still owe a graph look, and the share this repair took. Read once an hour, like the starts."""
         if self._debt_at is None or now - self._debt_at >= DEBT_EVERY:
             got = await self.store.graph_debt(rules.OUTAGE_REASONS, rules.GRAPH_DEBT_REF, rules.UNTESTED)
-            share = await self.store.graph_debt_share(now - DAY, rules.GRAPH_DEBT_REF, rules.UNTESTED)
-            self._debt_look_at = share.pop("last_look")
+            share = await self.store.graph_debt_share(now - DAY, rules.OUTAGE_REASONS, rules.GRAPH_DEBT_REF, rules.UNTESTED)
+            self._debt_look_at, self._debt_off_at = share.pop("last_look"), share.pop("last_write_off")
             self._debt = [rules.DebtStart(ref=r["start_ref"], tries=int(r["tries"]), last_fail_at=r["last_fail"], last_ask_at=r["last_ask"],
                                           last_reason=r["last_reason"]) for r in got]
             self._debt_share, self._debt_at = share, now
         return self._debt
 
-    async def _graph_ruled_out(self, refs: Sequence[str], now: datetime) -> set[str]:
-        """Which of these an answer on the agenda keeps a graph look away from: the rule the daily look and the draw go by, and a stop."""
+    async def _graph_ruled_out(self, refs: Sequence[str], now: datetime) -> dict[str, datetime]:
+        """Which of these an answer on the agenda keeps a graph look away from: the rule the daily look and the draw go by, and a stop. With
+        each, when the newest answer about it was given."""
         free = {s.ref for s in await self._free_starts([Start(r, "graph", now, now) for r in refs])}
-        return {r for r in refs if r not in free or direction_for(self.agenda.agenda, look_names(r)).stop}
+        agenda = self.agenda.agenda
+        out = [r for r in refs if r not in free or direction_for(agenda, look_names(r)).stop]
+        return {r: max(d.at for d in agenda.directions if look_names(r) & set(d.applies_to)) for r in out}
 
     async def _graph_debt(self, now: datetime) -> Optional[ExplorationWorkV1]:
         """A start whose graph look failed while the graph login was gone gets one, or is written off in its own row (issue #6025).
 
-        One look every DEBT_SPACING, oldest failure first, never from a start the agenda rules out, and never from one that was looked at or
+        One look and one write-off every DEBT_SPACING, oldest failure first, never from a start the agenda rules out, and never from one that was looked at or
         asked for in the last day. Nothing happens while the newest graph read fails: a look would only spend itself on the login. "not read
         yet" proves no login either, so it waits too, and the daily graph look makes the first read."""
         if not self.s.graph_debt_enabled:
@@ -514,7 +518,7 @@ class Coordinator:
             return None
         try:
             rows = await self._debt_rows(now)
-            ruled_out = await self._graph_ruled_out([d.ref for d in rows], now) if rows else set()
+            ruled_out = await self._graph_ruled_out([d.ref for d in rows], now) if rows else {}
             look, off = rules.debt_plan(rows, now, ruled_out=ruled_out)
             if self._named_lost:    # ruled out only because a read failed: enough to leave a start alone, not to end its debt
                 off = [(d, why) for d, why in off if d.ref not in ruled_out]
@@ -530,8 +534,9 @@ class Coordinator:
             return None
         self.graph_debt_error = None
         self.graph_debt = {"owing": len(rows), "free_now": len(look), "ruled_out": len(ruled_out), "to_write_off": len(off), **self._debt_share}
-        if off:     # one a pass. It starts nothing, so the pass goes on
+        if off and (self._debt_off_at is None or now - self._debt_off_at >= rules.DEBT_SPACING):     # it starts nothing, so the pass goes on
             d, why_not = off[0]
+            self._debt_off_at = now
             self._debt = [x for x in self._debt if x.ref != d.ref]
             await self._debt_chain(d, now, why_not)
         if not look or (self._debt_look_at is not None and now - self._debt_look_at < rules.DEBT_SPACING):

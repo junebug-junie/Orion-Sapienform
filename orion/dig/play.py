@@ -33,7 +33,7 @@ LIVE_TIMEOUT_SEC = 15.0
 LIVE_KEYS = ("skills", "shadow_verdict", "world_model_shadow")
 
 _SETTLED = "result IN ('success', 'failure')"
-_PLAY_BODY = "body <> 'mind'"
+_PLAY_BODY = "body NOT IN ('mind', 'car')"
 _NEWEST = "ORDER BY settled_at DESC NULLS LAST, bet_id DESC"
 _HAS_SHADOW = "jsonb_typeof(shadow->'p') = 'number'"
 

@@ -461,6 +461,7 @@ def her_yes(rel: str, pr: str = "", blob: str = "") -> tuple[str, str]:
 
 #: The file was applied, and Orion may now read something blind. psql exits 1, 2 or 3 when it fails, so not one of those.
 OPEN_AFTER_COMMIT = 4
+NOTHING_NEW_AFTER_COMMIT = "NOTHING_NEW_AFTER_COMMIT"      # the log line of a look that ran and found nothing
 #: The file was applied, and the look after the commit could not be done. Nobody knows yet.
 NOT_CHECKED_AFTER_COMMIT = 5
 
@@ -668,6 +669,8 @@ def main(argv: list[str] | None = None) -> int:
             return OPEN_AFTER_COMMIT
         if after:      # true, and not this file's doing: the live check owns it
             print(f"note: readable before this file as well, so not opened by it: {', '.join(sorted(after))}", file=sys.stderr)
+        # Without this line a run that was killed before its look reads the same as a run that looked and found nothing.
+        _log_line(f"{NOTHING_NEW_AFTER_COMMIT} file={rel} blob={blob[:12]}")
     return proc.returncode
 
 

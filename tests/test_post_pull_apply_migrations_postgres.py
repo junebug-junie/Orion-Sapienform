@@ -765,6 +765,7 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         good = ("BEGIN;\nCREATE VIEW public.pp_probe_v AS SELECT id FROM public.pp_probe_keep;\n"
                 "GRANT SELECT ON public.pp_probe_v TO orion_readonly;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;\nCOMMIT;\n")
         assert apply(good) == 0 and reads("pp_probe_v") and reads("pp_probe_keep")
+        assert [ln.split()[1] for ln in log.read_text().splitlines()] == ["GRANTED", door.NOTHING_NEW_AFTER_COMMIT]      # the look ran, and says so
         rel = "scripts/sql/9_grant_orion_readonly_pp.sql"
         assert recorded()[before:] == [(rel, door._local_blob(hub.repo / rel), "standing_yes")]
         # A column read is not taken away by a file that does not give it back.
@@ -794,7 +795,7 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
                 return door.main([str(hub.repo / rel), "--ask-juniper", "--pr", "7"])
         assert unmerged("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- not merged\n") == 0
         assert recorded()[-1] == (rel, door._local_blob(hub.repo / rel), "juniper_prompt")
-        assert "not merged yet, pull request #7" in log.read_text().splitlines()[-1]
+        assert "not merged yet, pull request #7" in log.read_text().splitlines()[-2]
         assert unmerged("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;\n") not in (0, door.OPEN_AFTER_COMMIT)
         assert not reads("pp_probe_a")
         opens = ("CREATE FUNCTION public.pp_open() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
@@ -847,7 +848,7 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
             assert apply("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- unread") == door.NOT_CHECKED_AFTER_COMMIT == 5
             assert "DID NOT RUN" in (said := capfd.readouterr().err) and "MAY NOW READ SOMETHING BLIND" not in said
         _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly; DELETE FROM orion_read_grant_applied WHERE approved_by = 'standing_yes' AND applied_at > (SELECT min(applied_at) FROM orion_read_grant_applied WHERE approved_by = 'juniper_prompt')")
-        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-7]))
+        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-8]))
         # A whole table opens every later column too, so not even her yes does it. One that was whole already stays.
         for whole in ("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;",
                       "GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_keep TO orion_readonly'; END $$;",
@@ -866,7 +867,7 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         _q(pg, "REVOKE SELECT ON pp_probe_keep FROM orion_readonly")
         lines = log.read_text().splitlines()
         assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt", "juniper_prompt", "juniper_prompt"]
-        lines = [ln for ln in lines if "not merged yet" not in ln]      # that one was looked at above
+        lines = [ln for ln in lines if "not merged yet" not in ln and door.NOTHING_NEW_AFTER_COMMIT not in ln]      # those were looked at above
         assert len(lines) == 3 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes to the prompt: lets the reader role in too'")
     finally:
         _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old; DROP SCHEMA IF EXISTS pp_other CASCADE")

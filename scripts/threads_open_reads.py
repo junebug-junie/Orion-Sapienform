@@ -14,7 +14,7 @@ refuses every outward post of Orion's. So this has to pass after the pull of PR 
    orion_read_grant_applied that Orion can read.
 4. As each login that runs the guard, with that login's own search path: every column the grant names, LIMIT 0. A grant that was reported and does not work fails here.
 5. No alarm of that grant is open. When it said that something blind may be readable now, or that nobody could look, a second run would find
-   working reads and a row. So the alarm stands until a scheduled blind check that is newer than it said ok.
+   working reads and a row. So the alarm stands until a blind check that began after it said ok. A grant whose own look never finished counts as an alarm.
 
 Run it on the primary checkout, on the host with the database. It reads no row and prints no word of a chat.
 """
@@ -23,7 +23,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -41,6 +41,9 @@ SERVICES = ("orion-hub", "orion-sql-writer", "orion-durable-runs", "orion-memory
 # What the guard reads (THREAD_TABLES in orion/memory/mesh_edge.py, from PR #6037 on), and the logins it runs as. The governor's is orion_readonly.
 GUARDED = ("chat_thread", "chat_thread_move", "chat_thread_telling", "chat_thread_keep", "chat_thread_night")
 READER = "orion_readonly"
+# A BLIND_GATE line has the time its check ended. The longest check may run 25 minutes (`timeout 1500` in rebuild_services_from_git_diff.sh), so one that
+# ended sooner than this after an alarm may have looked before the grant.
+LONGEST_CHECK = timedelta(minutes=30)
 LOGINS = (READER, "orion_hub", "orion_durable_runs", "orion_thought")
 _PATH_SQL = """
 SELECT split_part(s, '=', 2) FROM pg_db_role_setting d CROSS JOIN LATERAL unnest(d.setconfig) s JOIN pg_roles r ON r.oid = d.setrole
@@ -106,12 +109,14 @@ def _lines(env: str, name: str) -> list[str]:
 def alarm_open() -> str:
     """The alarm of Orion's grant that nothing has answered yet, or "". From the two logs the tools write themselves."""
     mine = [x for x in _lines("ORION_APPLIED_GRANTS_LOG", "applied_grants.log") if f"file={GRANT} " in x]
-    alarm = next((x for x in reversed(mine) if " OPEN_AFTER_COMMIT " in x or " NOT_CHECKED_AFTER_COMMIT " in x), "")
-    if not alarm:
+    # GRANTED is written before the look after the commit. With no line after it, that look never finished.
+    said = [(x.split()[0], x.split()[1], after) for x, after in zip(mine, [*mine[1:], ""])]
+    since, name = next(((at, what if what != "GRANTED" else "GRANTED, and its look after the commit never finished,") for at, what, after in reversed(said)
+                        if what in ("OPEN_AFTER_COMMIT", "NOT_CHECKED_AFTER_COMMIT") or what == "GRANTED" and "_AFTER_COMMIT " not in after), ("", ""))
+    if not since:
         return ""
-    since, name = alarm.split()[:2]
     for m in filter(None, map(orion_grant.GATE_LINE.match, _lines("ORION_REBUILD_LOG", "post_pull_rebuild.log"))):
-        if m["rest"].startswith("ok") and datetime.fromisoformat(m["at"].replace("Z", "+00:00")) > datetime.fromisoformat(since):
+        if m["rest"].startswith("ok") and datetime.fromisoformat(m["at"].replace("Z", "+00:00")) > datetime.fromisoformat(since) + LONGEST_CHECK:
             return ""
     return f"{name} at {since}"
 
@@ -142,7 +147,7 @@ def run(*, check: bool, connect: Callable[[], Any] = open_connection, grant_serv
         if no_row := receipt_missing(conn):
             say("FAILED receipt: orion_read_grant_applied has no row for the grant, so Orion can not see that it happened")
         if alarm := alarm_open():
-            say(f"FAILED alarm: Orion's grant said {alarm}, and no blind check since then was ok. Tell Juniper, and look at ~/.orion/applied_grants.log")
+            say(f"FAILED alarm: Orion's grant said {alarm}, and no blind check that surely began after it was ok. Tell Juniper, and look at ~/.orion/applied_grants.log")
         if failed or no_row or alarm:
             say("NOT READY: do not merge PR #6037")
             return 1

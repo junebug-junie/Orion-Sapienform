@@ -103,11 +103,24 @@ def test_it_is_ready_only_when_every_login_can_read_and_orion_can_see_that_it_ha
         log.write_text(f"2027-01-01T11:00:00+00:00 GRANTED orion_readonly host=h file={opener.GRANT} blob=x\n2027-01-01T11:00:05+00:00 {alarm} file={opener.GRANT} blob=x what='y'\n")
         assert go() == 1 and any(alarm in s for s in said) and go(check=True) == 1
         with checks.open("a") as f:
+            f.write("2027-01-01T11:20:00Z post_pull BLIND_GATE ok findings=0\n")      # it may have begun before the grant
+        assert go(check=True) == 1
+        with checks.open("a") as f:
             f.write("2027-01-01T12:00:00Z post_pull BLIND_GATE failed kinds=label_readable\n")
         assert go(check=True) == 1
         with checks.open("a") as f:
             f.write("2027-01-01T14:00:00Z post_pull BLIND_GATE ok findings=0\n")
         assert go(check=True) == 0
+
+    # A run that was killed between the grant and its look left only GRANTED. A look that found nothing says so.
+    granted = f"2027-01-01T15:00:00+00:00 GRANTED orion_readonly host=h file={opener.GRANT} blob=x\n"
+    log.write_text(granted)
+    assert go(check=True) == 1 and any("never finished" in s for s in said)
+    log.write_text(granted + f"2027-01-01T15:00:05+00:00 {opener.orion_grant.NOTHING_NEW_AFTER_COMMIT} file={opener.GRANT} blob=x\n")
+    assert go(check=True) == 0
+    log.write_text(log.read_text() + granted)      # a second grant, killed in its turn
+    assert go(check=True) == 1
+    log.unlink()
 
     run_sql(f"REVOKE SELECT (raw_answer) ON chat_thread_keep FROM {logins['orion_readonly']}")
     assert go(check=True) == 1 and sum("FAILED read" in s for s in said) == 1      # one column is enough

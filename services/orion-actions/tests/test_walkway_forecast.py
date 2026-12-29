@@ -216,6 +216,11 @@ def test_the_act_note_says_how_whole_the_night_was() -> None:
 
     assert note(_busy_day_rows(92)) == "seed=whole rows=92/92"
     assert note(_busy_day_rows(600)) == "seed=row_ids_dropped_rows_capped_names_counted rows=100/600"
+    # the last tier has no rows of its own: it gives the day's totals, never "rows=0/600".
+    long_rows = [_exp(f"s:{i}", "the " + "thing " * 300 + str(i), 360 + i, status="met") for i in range(599)]
+    pending = _exp("s:last", "the " + "thing " * 300 + "last", 1000, status="pending")
+    assert note([*long_rows, pending]) == (
+        "seed=per_row_detail_dropped_prose_fitted day_graded=599 day_not_scored_yet=1")
     forecast = wf.build_walkway_trigger("walkway_forecast", {"for_date": "2026-09-25"}, stream_id="walkway")
     assert wf.grade_seed_note(forecast) == ""
 
@@ -225,18 +230,22 @@ def test_the_act_note_says_how_whole_the_night_was() -> None:
 SMALLEST_SEAT_TOKENS, REPLY_TOKENS, CHARS_PER_TOKEN = 32_768, 8_000, 2.0
 
 
-def _render_compose(seed: dict, digest: str) -> str:
+def _render_template(trigger: dict, summary: str, digest: str) -> str:
     """The prompt as cortex-exec renders it: same template file, same environment."""
     from pathlib import Path
 
     from orion.cognition.prompt_render import prompt_environment
 
     path = Path(wf.__file__).resolve().parents[3] / "orion/cognition/prompts/journal_compose_prompt.j2"
-    trig = wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway")
     return prompt_environment().from_string(path.read_text()).render(
-        metadata={"journal_trigger": trig.model_dump(mode="json"), "journal_mode": "digest"},
-        raw_user_text=trig.summary, memory_digest=digest,
+        metadata={"journal_trigger": trigger, "journal_mode": "digest"},
+        raw_user_text=summary, memory_digest=digest,
     )
+
+
+def _render_compose(seed: dict, digest: str) -> str:
+    trig = wf.build_walkway_trigger("walkway_grade", seed, stream_id="walkway")
+    return _render_template(trig.model_dump(mode="json"), trig.summary, digest)
 
 
 def test_the_rendered_grade_prompt_fits_the_smallest_seat() -> None:
@@ -244,8 +253,30 @@ def test_the_rendered_grade_prompt_fits_the_smallest_seat() -> None:
     worst = {"kind": "walkway_grade", "for_date": "2026-09-25", "lines": [], "pad": ""}
     worst["pad"] = "x" * (GRADE_SEED_MAX_CHARS - len(json.dumps(worst, sort_keys=True)))
     assert len(json.dumps(worst, sort_keys=True)) == GRADE_SEED_MAX_CHARS
-    prompt = _render_compose(worst, digest="d" * 3_000)
-    assert len(prompt) / CHARS_PER_TOKEN + REPLY_TOKENS <= SMALLEST_SEAT_TOKENS
+    # recall's digest has no character cap (word budget only): however long, the prompt fits.
+    for digest_chars in (3_000, 4_000, 100_000):
+        prompt = _render_compose(worst, digest="d" * digest_chars)
+        assert len(prompt) / CHARS_PER_TOKEN + REPLY_TOKENS <= SMALLEST_SEAT_TOKENS
+    assert "Memory digest (cut to fit" in prompt
+
+
+def test_a_digest_that_fits_is_not_cut() -> None:
+    """The largest night of 2026-12-14..28 (37,300 characters) with twice the largest digest measured."""
+    seed = {"kind": "walkway_grade", "for_date": "2026-09-25", "pad": "x" * 37_200}
+    digest = "Recent context: " + "d" * 5_200
+    prompt = _render_compose(seed, digest=digest)
+    assert f"\nMemory digest: {digest}" in prompt and "cut to fit" not in prompt
+
+
+def test_another_journal_kind_keeps_its_seed_and_whole_digest() -> None:
+    """The template is shared: only the second copy of the seed goes for the other kinds."""
+    trigger = {"trigger_kind": "notify_summary", "source_kind": "scheduler", "source_ref": "ref-7",
+               "summary": "A summary.", "prompt_seed": "SEED-ONCE " + "s" * 50_000}
+    prompt = _render_template(trigger, "A summary.", "d" * 60_000)
+    assert prompt.count("SEED-ONCE") == 1 and "\nPrompt seed: SEED-ONCE" in prompt
+    assert '"source_ref": "ref-7"' in prompt and '"summary": "A summary."' in prompt
+    assert "\nMemory digest: " + "d" * 60_000 in prompt
+    assert "In a grade seed" not in prompt and "cut to fit" not in prompt
 
 
 def test_the_compose_prompt_prints_the_seed_once() -> None:

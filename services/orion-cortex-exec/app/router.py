@@ -461,13 +461,20 @@ def _empty_structured_output_reason(steps: List[StepExecutionResult], final_text
     success, the text is refused here as non-JSON, and the cause was lost: every failed
     walkway_grade act of 2026-12-22..29 said only "empty_runtime_terminal_output". Here the
     text is already known to be unusable, so the gateway's own name for the failure is right.
+
+    Only the last gateway reply can be the cause, and only when its text is the gateway's own
+    "[Error: ...]" or nothing. Prose the model wrote is an unparseable answer, whatever
+    ``raw.error`` says, and an earlier call's error is not why the last one was refused.
     """
-    for step in reversed(steps):
-        for payload in (step.result or {}).values():
-            if isinstance(payload, dict):
-                named = gateway_error_step_failure({**payload, "content": "", "text": ""})
-                if named:
-                    return named
+    replies = [p for step in steps for p in (step.result or {}).values()
+               if isinstance(p, dict) and isinstance(p.get("raw"), dict)]
+    if replies:
+        last = replies[-1]
+        texts = [str(last.get(key) or "").strip() for key in ("content", "text")]
+        if all(not text or text.startswith("[Error:") for text in texts):
+            named = gateway_error_step_failure({**last, "content": "", "text": ""})
+            if named:
+                return named
     if final_text_diag.get("structured_output_rejected"):
         return f"structured_output_unparseable:finish_reason={final_text_diag.get('provider_finish_reason') or 'unknown'}"
     return "empty_runtime_terminal_output"

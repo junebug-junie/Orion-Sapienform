@@ -195,6 +195,21 @@ def test_walkway_grade_act_says_how_whole_its_seed_was(tmp_path, monkeypatch):
     assert events[-1]["act"]["outcome"]["note"].endswith(" seed=whole rows=92/92")
 
 
+def test_a_failed_walkway_grade_act_also_says_how_whole_its_seed_was(tmp_path, monkeypatch):
+    """The tier separates "still overflowing" from "trimmed and still refused", and it has to
+    survive the 200-character cut of a long error; so does the error's own name."""
+    monkeypatch.setattr(actions_main, "grade_seed_note", lambda trigger: "seed=whole rows=92/92")
+
+    async def body(app):
+        await app.state.bus_handler(_journal_env())
+
+    error = {"message": "context_overflow: request (33107 tokens) exceeds the available context size", "details": "x" * 900}
+    events = asyncio.run(_Harness(orch_payload={"ok": False, "error": error}).run(tmp_path, body))
+    note = events[-1]["act"]["outcome"]["note"]
+    assert events[-1]["act"]["outcome"]["value"] == 0.0 and note.startswith("raised:RuntimeError:")
+    assert "context_overflow: request (33107 tokens)" in note and note.endswith(" seed=whole rows=92/92")
+
+
 def test_journal_compose_failure_closes_zero(tmp_path):
     async def body(app):
         await app.state.bus_handler(_journal_env())

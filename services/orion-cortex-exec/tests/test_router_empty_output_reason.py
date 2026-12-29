@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.router import PlanRunner
+from app.router import PlanRunner, _empty_structured_output_reason
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.schemas.cortex.schemas import (
     ExecutionPlan,
@@ -62,6 +62,23 @@ def test_an_unusable_structured_reply_names_its_cause(monkeypatch, reply, error)
     out = _run(monkeypatch, reply)
     assert out.status == "fail" and not out.final_text
     assert out.error == error
+
+
+def _step(name: str, reply: dict) -> StepExecutionResult:
+    return StepExecutionResult(status="success", verb_name="journal.compose", step_name=name, order=0,
+                               result={"LLMGatewayService": reply}, latency_ms=1, node="n", logs=[], error=None)
+
+
+@pytest.mark.parametrize("replies", [
+    # the model answered in prose and raw still carries an error from another try
+    [{"content": "I wrote prose, not JSON.", "raw": {"error": "context_overflow"}}],
+    # an earlier call overflowed; the last one answered in prose
+    [OVERFLOW_REPLY, {"content": "I wrote prose, not JSON.", "raw": {}}],
+])
+def test_a_stale_gateway_error_is_not_named_as_the_cause(replies):
+    steps = [_step(f"s{i}", reply) for i, reply in enumerate(replies)]
+    diag = {"structured_output_rejected": True, "provider_finish_reason": "stop"}
+    assert _empty_structured_output_reason(steps, diag) == "structured_output_unparseable:finish_reason=stop"
 
 
 def test_a_usable_structured_reply_has_no_error(monkeypatch):

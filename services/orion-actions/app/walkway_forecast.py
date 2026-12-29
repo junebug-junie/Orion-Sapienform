@@ -87,13 +87,15 @@ MAX_LINES = 12
 
 # The grade seed carries one item per expectation the day made, so its size
 # follows the street. The smallest seat journal.compose can land on (circe
-# `fast`) holds 32,768 tokens for the prompt AND the reply, and the verb asks
-# for 8,000 of reply. Measured by rebuilding the nights of 2026-12-14..28 from
+# `fast`) holds 32,768 tokens for the prompt AND the reply, and cortex-exec asks
+# for 8,000 of reply (LLM_CHAT_GENERAL_MAX_TOKENS, executor.py
+# "general_max_tokens_journal_compose"). The seat does not reserve them: a longer
+# prompt still runs, with less room to answer. Measured by rebuilding the nights of 2026-12-14..28 from
 # their rows and dividing by the tokens the seats counted: 2.23-2.28 characters
 # per token for the whole prompt, about 2.1 for the seed alone (hex names like
 # "vehicle #1b9205" tokenise badly). At a cautious 2.0, the 24,768 tokens left
-# for the prompt are 49,500 characters. The template's own text and the memory
-# digest take under 8,000 of those, and the template prints the seed once.
+# for the prompt are 49,500 characters. The template's own text takes under 5,000
+# of those and prints the seed once; it holds seed plus memory digest to 44,000.
 # 40,000 fits, and is above every one of those nights (30,133-37,672), so a
 # night like them is not trimmed at all.
 GRADE_SEED_MAX_CHARS = 40_000
@@ -444,14 +446,18 @@ def grade_seed_note(trigger: Any) -> str:
     """How whole the night's seed was, for the act's outcome note ("" for other kinds).
 
     ``seed=whole rows=92/92``, or ``seed=<seed_trimmed> rows=200/600``: rows with
-    their own detail in the seed, over rows the day had.
+    their own detail in the seed, over rows the day had. The last tier has no rows
+    of its own, so it gives the day's totals: ``day_graded=600 day_not_scored_yet=0``.
     """
     if getattr(trigger, "trigger_kind", None) != "walkway_grade":
         return ""
     try:
         seed = json.loads(trigger.prompt_seed or "")
-        kept = len(seed.get("graded") or []) + len(seed.get("not_scored_yet") or [])
-        return f"seed={seed.get('seed_trimmed') or 'whole'} rows={kept}/{seed['graded_rows'] + seed['not_scored_yet_rows']}"
+        tier = seed.get("seed_trimmed") or "whole"
+        if "graded" not in seed:
+            return f"seed={tier} day_graded={seed['graded_rows']} day_not_scored_yet={seed['not_scored_yet_rows']}"
+        kept = len(seed["graded"]) + len(seed["not_scored_yet"])
+        return f"seed={tier} rows={kept}/{seed['graded_rows'] + seed['not_scored_yet_rows']}"
     except (ValueError, KeyError, TypeError, AttributeError):
         return "seed=unreadable"
 

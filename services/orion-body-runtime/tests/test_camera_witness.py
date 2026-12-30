@@ -123,6 +123,11 @@ def test_uncalibrated_pair_attaches_numbers_and_null(rig):
     assert out["witness"]["peak_strength"] == 0.9 and out["witness"]["anchor"] == "applied_at"
     (_, _, body), = fake.witness_calls()
     assert body["action_id"] == "a-1"
+    # before cutoff = the applied time on the runtime's clock; ended after it
+    assert body["applied_at"] == out["witness"]["anchor_at"] and body["ended_at"] > body["applied_at"]
+    # The outcome's time is the drive's end, not when the witness answered.
+    from datetime import datetime
+    assert datetime.fromisoformat(out["observed_at"]).timestamp() == pytest.approx(body["ended_at"])
 
 
 def test_the_pair_sent_to_retina_is_all_past_never_a_planned_end(rig):
@@ -135,15 +140,11 @@ def test_the_pair_sent_to_retina_is_all_past_never_a_planned_end(rig):
     (_, _, body), = fake.witness_calls()
     assert body["applied_at"] < body["ended_at"] <= clock.wall()
     assert clock.wall() - body["applied_at"] <= 1.5, "both stamps are this drive, not a plan for one"
-    # The pin that brackets the drive is sent before /witness, and its `at` is past too.
-    pins = [c[2] for c in fake.calls if c[1].endswith("/witness/pin")]
-    assert pins and all(p["at"] <= clock.wall() for p in pins)
-    assert [p for p in pins if p["action_id"] == "a-1"], "this drive pins its before frame"
-    # before cutoff = the applied time on the runtime's clock; ended after it
-    assert body["applied_at"] == out["witness"]["anchor_at"] and body["ended_at"] > body["applied_at"]
-    # The outcome's time is the drive's end, not when the witness answered.
-    from datetime import datetime
-    assert datetime.fromisoformat(out["observed_at"]).timestamp() == pytest.approx(body["ended_at"])
+    # This drive runs under a hub lease, and only an Orion-sourced move pins its before
+    # frame (`if pd.req.source == "orion"`, runtime.py:322), so no /witness/pin goes out
+    # here: Retina takes the before frame from the ring. That is the drive with no estimate
+    # of its own — the one the guard answers `late_pair` / `missing=no_estimate` for.
+    assert [c for c in fake.calls if c[1].endswith("/witness/pin")] == []
 
 
 def test_witnessed_true_is_attached(rig):

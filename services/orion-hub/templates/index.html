@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/css/runtime-activity.css?v={{HUB_UI_ASSET_VERSION}}" />
   <link rel="stylesheet" href="/static/css/orion-abilities.css?v={{HUB_UI_ASSET_VERSION}}" />
   <link rel="stylesheet" href="/static/css/hub-home.css?v={{HUB_UI_ASSET_VERSION}}" />
+  <link rel="stylesheet" href="/static/css/sitting.css?v={{HUB_UI_ASSET_VERSION}}" />
 </head>
 <body class="bg-black text-gray-200 flex items-center justify-center min-h-screen p-4 md:p-6" data-toast-seconds="{{NOTIFY_TOAST_SECONDS}}" data-ui-version="{{HUB_UI_ASSET_VERSION}}">
   <div
@@ -384,6 +385,13 @@
         <div id="scheduleInventoryStatus" class="text-xs text-gray-500">Loading…</div>
         <div id="scheduleInventoryList" class="space-y-2 max-h-80 overflow-y-auto text-xs"></div>
       </div>
+      </div>
+    </div>
+    <!-- The sitting: static/js/sitting.js fills it when it opens, static/css/sitting.css dresses it. -->
+    <div id="hubPopSitting" class="hub-pop" role="dialog" aria-modal="true" aria-label="Who was it?" hidden>
+      <div class="hub-pop__panel" tabindex="-1">
+        <div class="hub-pop__head"><h2>Who was it?</h2><button type="button" class="hub-button" data-hub-pop-close>Close</button></div>
+        <div id="sittingRoot"><p>Loading…</p></div>
       </div>
     </div>
     <div id="hubPopPulse" class="hub-pop hub-pop--wide" role="dialog" aria-modal="true" aria-label="Daily World Pulse" hidden>
@@ -784,13 +792,14 @@
       </div>
       </div>
 
-      <!-- Eight tiles, one open deck (2026-12-22, tidier home; arcs 2026-12-25, pursuits 2026-12-26). The cards and their ids are the old ones; hub-home.js
+      <!-- Ten tiles, one open deck (2026-12-22, tidier home; arcs 2026-12-25, pursuits 2026-12-26, the sitting 2026-12-29). The cards and their ids are the old ones; hub-home.js
            picks the deck and fills each tile from what the card's own module wrote. --> 
       <section id="hubDecks" class="hub-decks" aria-label="Orion's cards">
         <div class="hub-tiles">
           <button type="button" class="hub-tile" data-hub-tile="asks" aria-pressed="true"><span class="hub-tile__top"><span>Orion is asking</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">waiting</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="chores" aria-pressed="false"><span class="hub-tile__top"><span>Chores</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">open</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="people" aria-pressed="false"><span class="hub-tile__top"><span>People Orion knows</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">by name</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="sitting" aria-pressed="false"><span class="hub-tile__top"><span>Who was it?</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">to check</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="pages" aria-pressed="false"><span class="hub-tile__top"><span>Orion's memory pages</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">pages</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="wiki" aria-pressed="false"><span class="hub-tile__top"><span>Orion's scratch wiki</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">drafts</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="projects" aria-pressed="false"><span class="hub-tile__top"><span>Orion's projects</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">active</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
@@ -841,11 +850,20 @@
           <h2 class="text-xl font-bold text-white inline">People Orion knows</h2>
           <span id="peopleStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
-        <!-- The sitting (scripts/sitting_routes.py): past camera visits, one card at a time, was it who Orion thinks it was. -->
-        <a id="sittingLink" href="/sitting" class="inline-block text-sm text-sky-300 underline">Check who Orion saw: one card at a time</a>
         <!-- Issue #5753: saved pictures of people nobody named, by camera, with delete. Wired by static/js/saved-pictures.js. -->
         <div id="unnamedPeople" class="space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
         <div id="peopleList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </div>
+<!-- Who was it? The sitting (scripts/sitting_routes.py): past camera visits, one card at a time, was it who Orion thinks it was.
+           The button opens #hubPopSitting. Wired by static/js/sitting.js; hub-home.js opens and closes the pop-up. -->
+<div id="sittingCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="flex items-center justify-between gap-3">
+          <h2 class="text-xl font-bold text-white">Who was it?</h2>
+          <button type="button" id="sittingOpen" class="text-sm px-3 py-1 rounded-lg bg-gray-800 text-white border border-gray-600"
+                  data-hub-pop-open="hubPopSitting" aria-haspopup="dialog" aria-controls="hubPopSitting">Start</button>
+        </div>
+        <p id="sittingStatus" class="text-xs text-gray-400">Loading…</p>
+        <p class="text-[11px] text-gray-500">Check who Orion saw on the cameras, one card at a time. Orion says no name from a camera until your checks show that the names there are right. Every answer is saved at once, so you can stop and go on later, on your phone too.</p>
       </div>
 <!-- Orion's memory pages (issue #3588): every version of page:juniper, page:origin,
            page:lately and page:anchor from GET /api/memory-pages (scripts/memory_page_routes.py),
@@ -5386,6 +5404,7 @@
   <script src="/static/js/chat-markdown.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chat-attachments.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-home.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/sitting.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-ekg-drawer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/turn-timer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/turn-tracker.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

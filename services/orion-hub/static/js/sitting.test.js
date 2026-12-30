@@ -42,3 +42,11 @@ test('visits without a name are announced after the others, or alone', () => {
   assert.equal(sitting.introText({ ready: 60, named_visits: 60, goal: 60, who: 0 }), 'There are 60 visits to check.');
   assert.equal(sitting.whoLine({ named: 3, stranger: 1, mixed: 0, unsure: 2 }), "you named 3, 1 you don't know, 0 with more than one person, 2 can't tell");
 });
+
+test('the line on the Hub starts with the number that is left, for the tile', () => {
+  assert.equal(sitting.statusLine({ open: { answered: 14, total: 51 } }), '37 left to check. You have done 14 of 51.');
+  assert.equal(sitting.statusLine({ ready: 31, who: 0 }), '31 to check.');
+  assert.equal(sitting.statusLine({ ready: 31, who: 10 }), '31 to check, and up to 10 with no name yet.');
+  assert.equal(sitting.statusLine({ ready: 0, who: 4 }), '4 at most, all with no name yet.');
+  assert.equal(sitting.statusLine({ ready: 0 }), '0 to check right now.');
+});

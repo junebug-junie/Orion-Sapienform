@@ -1,5 +1,6 @@
 (function (global) {
-  // The sitting: past camera visits, one card at a time, "Is this X?" (templates/sitting.html, scripts/sitting_routes.py).
+  // The sitting: past camera visits, one card at a time, "Is this X?" (scripts/sitting_routes.py). It lives in the Hub home's
+  // "Who was it?" pop-up (templates/index.html, #hubPopSitting); templates/sitting.html is the same thing on a page of its own.
   // Every answer is saved as it is given, so she can close the page and go on later, on another device too.
   // Names come from the database: textContent only, never innerHTML.
 
@@ -47,6 +48,16 @@
     return "There " + (state.ready === 1 ? "is " : "are ") + visits(state.ready) + " to check." + few + (who ? " After them come " + who : "");
   }
 
+  // The line on the Hub's card. Its first number is the tile's number (hub-home.js), so it is what is left to check.
+  function statusLine(state) {
+    if (state.open) {
+      return (state.open.total - state.open.answered) + " left to check. You have done " + state.open.answered + " of " + state.open.total + ".";
+    }
+    const who = state.who || 0;
+    if (state.ready) return state.ready + " to check" + (who ? ", and up to " + who + " with no name yet." : ".");
+    return who ? who + " at most, all with no name yet." : "0 to check right now.";
+  }
+
   function answeredKeys(cards) {
     return cards.map(function (c) { return c.answered ? 1 : 0; }).join("");
   }
@@ -76,8 +87,11 @@
     return node;
   }
 
-  function mount(doc, fetchFn) {
+  // ``pop``: the Hub pop-up it is in, or nothing on its own page. Closed, it answers to no key and asks the server nothing.
+  function mount(doc, fetchFn, pop) {
     const root = doc.getElementById("sittingRoot");
+    const panel = pop && pop.querySelector(".hub-pop__panel");
+    function shown() { return !pop || !pop.hidden; }
     let cards = [], people = [], sitting = null, at = -1, busy = false, done = false, shownAt = 0, error = null;
     let picking = "";       // "": the card itself, "who": who it was instead, "each": one picture after the other
     let each = null;        // while picking "each": {pictures, answers, at}
@@ -96,7 +110,8 @@
     function show() {
       while (root.firstChild) root.removeChild(root.firstChild);
       for (let i = 0; i < arguments.length; i++) if (arguments[i]) root.appendChild(arguments[i]);
-      global.scrollTo(0, 0);
+      if (panel) panel.scrollTop = 0;
+      else global.scrollTo(0, 0);
     }
 
     function say(text) {
@@ -151,20 +166,20 @@
       try {
         state = await call("/api/sitting");
       } catch (e) {
-        show(el(doc, "h1", "", "Who was it?"), errorLine(), button("wide", "Try again", intro, "retry"));
+        show(el(doc, "h1", "title", "Who was it?"), errorLine(), button("wide", "Try again", intro, "retry"));
         say(e.message);
         return;
       }
       const canStart = state.open || state.ready || state.who;
       show(
-        el(doc, "h1", "", "Who was it?"),
+        el(doc, "h1", "title", "Who was it?"),
         el(doc, "p", "", "This checks if Orion recognizes people correctly. You see some pictures from one visit and the name Orion would have said. Say if it is right."),
         el(doc, "p", "", "Nothing Orion hears changes until a camera has passed. If Orion already used a wrong name, they are told that it was wrong."),
         el(doc, "p", "", "Some cards check the way Orion does it today, by the body, and do not help a camera pass. Which ones is not shown, so that it cannot sway you. At the end you see how both ways did."),
         el(doc, "p", "", introText(state)),
         el(doc, "p", "quiet", "“Can't tell” is a good answer too. Every answer is saved at once, so you can stop at any time and go on later, on your phone as well."),
         errorLine(),
-        canStart ? button("wide yes", state.open ? "Go on" : "Start", function () {
+        canStart ? button("wide go", state.open ? "Go on" : "Start", function () {
           run(function () { return start(state.open && state.open.sitting_id); });
         }, "start") : null,
         !state.open && state.last_sitting ? button("wide", "How it went last time", function () {
@@ -491,7 +506,7 @@
       } catch (e) {
         if (e.detail === "sitting_not_finished") {
           show(el(doc, "h1", "", "One card is open again."), errorLine(),
-            button("wide yes", "Go on", function () { run(function () { return start(sittingId); }); }, "start"));
+            button("wide go", "Go on", function () { run(function () { return start(sittingId); }); }, "start"));
           say(e.message);
           return;
         }
@@ -539,30 +554,78 @@
         parts.push(button("wide", "Look again at " + visits(r.look_again.length) + " you couldn't tell", function () { lookAgain(sittingId, r.look_again); }, "again"));
       }
       if (lastAgain || (ran && sitting.last_answered)) parts.push(button("wide", "Undo my last answer", undo, "undo"));
-      const home = el(doc, "a", "", "Back to the Hub");
-      home.href = "/";
-      parts.push(home);
+      if (pop) {
+        const close = el(doc, "button", "wide", "Close");
+        close.type = "button";
+        close.setAttribute("data-hub-pop-close", "");      // hub-home.js closes it
+        parts.push(close);
+      } else {
+        const home = el(doc, "a", "", "Back to the Hub");
+        home.href = "/";
+        parts.push(home);
+      }
       show.apply(null, parts);
     }
 
     doc.addEventListener("visibilitychange", function () {
-      if (doc.visibilityState === "visible") catchUp();
+      if (doc.visibilityState === "visible" && shown()) catchUp();
     });
 
     doc.addEventListener("keydown", function (e) {
-      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!shown() || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || "")) return;
       if (e.key === "Escape" && picking) return back();
       const action = KEYS[String(e.key).toLowerCase()];
       if (action) act(action);
     });
 
-    return intro();
+    // Opened again: the card she left is still there. From the start or the end page she gets a fresh start page.
+    function reopen() {
+      if (busy) return;
+      if (at < 0) return intro();
+      return catchUp();
+    }
+
+    return pop ? { reopen: reopen } : intro();
   }
 
-  const api = { thumbUrl: thumbUrl, problem: problem, introText: introText, nextCard: nextCard, otherPeople: otherPeople,
+  // The Hub home: the card's line, and the sitting itself once its pop-up opens. hub-home.js opens and closes the pop-up.
+  function mountHub(doc, win, fetchFn) {
+    const pop = doc.getElementById("hubPopSitting"), status = doc.getElementById("sittingStatus"), go = doc.getElementById("sittingOpen");
+    let ui = null;
+    async function refresh() {
+      let line, label = "Start";
+      try {
+        const resp = await fetchFn("/api/sitting", {});
+        const state = await resp.json();
+        if (!resp.ok || !state.ok) line = "Could not load this. " + problem(state.detail);
+        else {
+          line = statusLine(state);
+          label = state.open ? "Go on" : state.ready || state.who ? "Start" : "Open";
+        }
+      } catch (_e) {
+        line = "Could not load this. The Hub did not answer.";
+        label = "Open";
+      }
+      status.textContent = line;
+      go.textContent = label;
+    }
+    new win.MutationObserver(function () {
+      if (pop.hidden) return refresh();
+      if (!ui) ui = mount(doc, fetchFn, pop);
+      ui.reopen();
+    }).observe(pop, { attributes: true, attributeFilter: ["hidden"] });
+    // She may have gone on with it on her phone.
+    doc.addEventListener("visibilitychange", function () { if (doc.visibilityState === "visible" && pop.hidden) refresh(); });
+    return refresh();
+  }
+
+  const api = { statusLine: statusLine, thumbUrl: thumbUrl, problem: problem, introText: introText, nextCard: nextCard, otherPeople: otherPeople,
                 countLine: countLine, whoLine: whoLine, mount: mount };
   global.OrionSitting = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  if (typeof document !== "undefined") mount(document, global.fetch.bind(global));
+  if (typeof document === "undefined") return;
+  const get = global.fetch.bind(global);
+  if (document.getElementById("hubPopSitting")) mountHub(document, global, get);
+  else mount(document, get);
 })(typeof window !== "undefined" ? window : globalThis);

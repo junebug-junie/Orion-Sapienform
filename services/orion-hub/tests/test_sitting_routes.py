@@ -46,12 +46,16 @@ def thumb(n: int) -> str:
 
 # --- pure ----------------------------------------------------------------------------------------------
 
-def test_the_page_and_routes_are_on_the_hub_and_linked_from_people() -> None:
+def test_the_page_and_routes_are_on_the_hub_and_open_from_its_own_tile() -> None:
     main = (HUB_ROOT / "scripts" / "main.py").read_text()
     assert "from scripts.sitting_routes import router as sitting_router" in main and "app.include_router(sitting_router)" in main
     index = (HUB_ROOT / "templates" / "index.html").read_text()
-    assert index.index('id="peopleCard"') < index.index('id="sittingLink" href="/sitting"') < index.index('id="peopleList"')
+    assert index.index('id="peopleCard"') < index.index('id="sittingCard"') < index.index('data-hub-pop-open="hubPopSitting"')
+    assert 'id="hubPopSitting" class="hub-pop"' in index and 'src="/static/js/sitting.js?v={{HUB_UI_ASSET_VERSION}}"' in index
     page = (HUB_ROOT / "templates" / "sitting.html").read_text()
+    for html in (index, page):      # one style for both
+        assert 'href="/static/css/sitting.css?v={{HUB_UI_ASSET_VERSION}}"' in html
+    assert "<style" not in page and (HUB_ROOT / "static/css/sitting.css").is_file()
     assert 'src="/static/js/sitting.js?v={{HUB_UI_ASSET_VERSION}}"' in page and (HUB_ROOT / "static/js/sitting.js").is_file()
 
 
@@ -126,7 +130,7 @@ def test_sitting_js_cases_pass_under_node() -> None:
         pytest.skip("node not on PATH -- sitting.test.js was NOT executed")
     got = subprocess.run([node, "--test", "--test-reporter=tap", str(HUB_ROOT / "static/js/sitting.test.js")],
                          capture_output=True, text=True, timeout=60)
-    assert got.returncode == 0 and "# fail 0" in got.stdout and "# pass 7" in got.stdout, got.stdout + got.stderr
+    assert got.returncode == 0 and "# fail 0" in got.stdout and "# pass 8" in got.stdout, got.stdout + got.stderr
 
 
 # --- real Postgres -------------------------------------------------------------------------------------

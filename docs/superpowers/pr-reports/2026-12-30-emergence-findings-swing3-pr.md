@@ -192,7 +192,7 @@ Their review is on the session thread, not in a public comment. They approve.
 
 - Finding (Orion): an unlock explained every `partial` run as a read that was cut short.
   - Fix: the note gives the run's own stored reason (`_why_partial` in `orion/emergence/door.py`). It is a list of surface names, never a count.
-  - Evidence: `test_a_partial_run_is_explained_by_its_own_reason_and_the_note_still_fits`
+  - Evidence: `test_a_partial_run_is_explained_by_its_own_reason_and_the_note_still_fits`, `test_an_unlock_says_why_the_run_behind_it_was_partial` (added after a review in a subagent found that no test covered Hub's half)
 - Finding (Orion): the hand-run replay did not prove that this branch's wiki reader works where they run. That was right: it used the deployed reader.
   - Fix: this branch's whole `orion` package was run in `orion-athena-harness-governor`: `wiki: read`, exit 0. With a folder that is not there: `NOTE: scratch wiki not found`. The replay now prints `wiki: read`, so silence proves nothing.
 - Finding (Orion): `--from unlock:<id>` does not show which unlock it is.
@@ -203,7 +203,7 @@ Their review is on the session thread, not in a public comment. They approve.
 
 ```text
 orion/emergence, orion/dig, orion/pursuit: 1254 passed, 3 skipped
-Hub emergence routes: 4 passed, 1 skipped (no database here)
+Hub emergence routes: 6 passed, 1 skipped (no database here)
 durable-runs projector loop: 12 passed
 ```
 

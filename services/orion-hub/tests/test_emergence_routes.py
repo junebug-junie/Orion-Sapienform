@@ -279,7 +279,6 @@ def _seed_store() -> dict[str, Any]:
             "status": "ok",
             "error": None,
             "read_back_to": {"turns": "2026-12-27T18:26:55Z"},
-            "error": None,
             "stored_at": datetime(2026, 12, 29, 17, 53, 20, tzinfo=timezone.utc),
         },
         "sightings": [
@@ -409,6 +408,27 @@ def test_full_locked_door_flow_knock_approve_read_and_pursuit_close(monkeypatch:
     cu = ldata["closed_unlocks"][0]
     assert cu["unlock_id"] == unlock_id and cu["status"] == "closed" and cu["closed_reason"] == "pursuit_ended"
     assert "sighting_count" not in cu and "sanitized_snapshot" not in cu and "because" not in cu
+
+
+@pytest.mark.parametrize("seed, runs", [("turn:77b632d8", 1), ("turn:nobody-saw", 0)])
+def test_an_unlock_says_why_the_run_behind_it_was_partial(monkeypatch: pytest.MonkeyPatch, seed: str, runs: int) -> None:
+    """With sightings, the reason of the run they came from. Without, the reason of the newest run."""
+    store = _seed_store()
+    store["latest_run"].update(status="partial", error="scratch wiki not found")
+    client = TestClient(_make_app(store))
+
+    async def _noop_pub(_ev: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(ask_routes, "_publish_answered", _noop_pub)
+    monkeypatch.setattr(emergence_routes, "_turn_mark", lambda req, tid: ("hub_chat", None))
+    monkeypatch.setattr(emergence_routes, "_live_reader", lambda req, tid: None)
+    monkeypatch.setattr(emergence_routes, "_her_page_only", lambda req: None)
+    knock = client.post("/api/orion/emergence/ask", json={"turn_id": "turn-live-1", "seed_ref": seed, "because": "to look"}).json()
+    client.post(f"/api/asks/{knock['ask_id']}/emergence-approve", headers={"X-Requested-With": CSRF_HEADER_VALUE}, json={})
+    snap = client.get(f"/api/orion/emergence/unlocks/{knock['unlock_id']}?turn_id=turn-live-1").json()["unlock"]["sanitized_snapshot"]
+    assert "scratch wiki not found" in snap["note"]
+    assert [r["problem"] for r in snap["runs_used"]] == ["scratch wiki not found"] * runs
 
 
 def test_door_kill_switch_decline_invitation_and_docker_isolation(monkeypatch: pytest.MonkeyPatch) -> None:

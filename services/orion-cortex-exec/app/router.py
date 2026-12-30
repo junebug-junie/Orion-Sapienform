@@ -94,6 +94,8 @@ def _structured_output_expected(verb_name: str | None) -> bool:
         "memory_graph_suggest",
         "stance_react",
         "harness_finalize_reflect",
+        "quick_ack",
+        "quick_mutter",
         "substrate.inspect",
         "substrate.summarize",
         "substrate.observe",

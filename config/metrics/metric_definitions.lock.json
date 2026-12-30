@@ -1,13 +1,14 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 791,
+  "metric_count": 793,
   "_last_change": {
-    "change_count": 4,
-    "high_severity_count": 3,
+    "change_count": 5,
+    "high_severity_count": 2,
     "changes": [
       "high   removed metric://bus_channel/orion-hub/orion:thin_turn:kept",
       "high   removed metric://bus_channel/orion-hub/orion:thought:artifact",
-      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:exec:request:chat (all_producers: ['orion-cortex-orch', 'orion-hub'] -> ['orion-cortex-orch'])",
+      "medium added metric://bus_channel/orion-harness-governor/orion:harness:run:interject:result:*",
+      "medium added metric://bus_channel/orion-hub/orion:harness:run:interject",
       "medium added metric://bus_channel/orion-thought/orion:thought:artifact"
     ]
   },
@@ -1204,7 +1205,8 @@
     "metric://bus_channel/orion-cortex-orch/orion:cortex:exec:request:chat": {
       "schema_id": "CortexExecRequestPayload",
       "all_producers": [
-        "orion-cortex-orch"
+        "orion-cortex-orch",
+        "orion-hub"
       ],
       "declared_consumers": [
         "orion-cortex-exec"
@@ -2214,6 +2216,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:harness:run:interject:result:*": {
+      "schema_id": "HarnessRunInterjectResultV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:harness:run:result:*": {
       "schema_id": "HarnessRunV1",
       "all_producers": [
@@ -2619,6 +2632,17 @@
       ],
       "declared_consumers": [
         "orion-gpu-pool"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-hub/orion:harness:run:interject": {
+      "schema_id": "HarnessRunInterjectV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-harness-governor"
       ],
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

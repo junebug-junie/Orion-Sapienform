@@ -93,11 +93,17 @@ class LaneMessage:
     # A voice message only: her words being written out, started when it came off the socket and not when its lane is
     # free. Behind a long turn she would otherwise not learn for minutes that she was heard.
     hearing: Optional["asyncio.Task[Any]"] = None
-    # The chat id a voice message gets when it is heard. It becomes ``correlation_id`` when its lane starts it: the
+    # The chat id a message gets when it comes in: a voice message when it is heard, a typed one for Orion at once. It becomes ``correlation_id`` when its lane starts it: the
     # cockpit looks for turns that run by that one. Stop knows both.
     turn_id: Optional[str] = None
     # A voice message only: what she said, once it is written out and shown.
     words: Optional[str] = None
+    # The quick ack to it (orion/hub/quick_ack.py): the call, and what it said once it is on the page.
+    ack: Optional["asyncio.Task[Any]"] = None
+    ack_line: Optional[str] = None
+    # While it waits (scripts/interjections.py): the running turn it was offered to, and the turn whose reply answers it.
+    offered_to: Optional[str] = None
+    answered_in: Optional[str] = None
 
 
 @dataclass(eq=False)
@@ -341,6 +347,8 @@ class ConnectionLanes:
                     "client_turn_id": message.client_turn_id,
                     "correlation_id": message.correlation_id,
                     "stopped": message.stopped,
+                    # Another turn read it while it ran and answered it too: this one had no turn.
+                    **({"answered_in": message.answered_in} if message.answered_in else {}),
                 }
             )
         except Exception:  # noqa: BLE001 -- a page that left does not need telling

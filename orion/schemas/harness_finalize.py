@@ -252,8 +252,11 @@ class FinalizeReflectionV1(BaseModel):
 
     # Only when Orion already said something to this message (HarnessRunRequestV1.first_reply): does this reply take back or change
     # something the short one said? The judge's own answer. None: not asked, or the judge did not answer. Never guessed
-    # from the two texts. Hub stores it as chat_history_log.client_meta.revises_parent.
+    # from the two texts.
     revises_first_reply: bool | None = None
+    # Does this reply give Juniper anything that the short one did not? False: Hub shows a small note in place of a second
+    # bubble and speaks nothing. None: not asked or not answered, and the reply is shown as always.
+    adds_to_first_reply: bool | None = None
 
 
 class HarnessVerdictMoleculeV1(BaseModel):

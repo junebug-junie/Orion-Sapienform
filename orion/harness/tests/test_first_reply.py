@@ -6,7 +6,7 @@ import json
 import pytest
 
 from orion.harness.finalize import (
-    FIRST_REPLY_FIELD, build_finalize_reflect_context, finalize_reflect_json_schema, finalize_reflect_model_fields,
+    FIRST_REPLY_FIELDS, build_finalize_reflect_context, finalize_reflect_json_schema, finalize_reflect_model_fields,
     maybe_quick_lane_verdict, run_finalize_reflection,
 )
 from orion.harness.prompt_build import build_harness_prompt
@@ -28,10 +28,11 @@ def test_the_motor_reads_what_it_already_said():
 
 
 def test_the_judge_is_asked_only_behind_a_first_reply():
-    assert FIRST_REPLY_FIELD not in finalize_reflect_model_fields()
-    assert FIRST_REPLY_FIELD not in finalize_reflect_json_schema()["properties"]
+    assert not set(FIRST_REPLY_FIELDS) & set(finalize_reflect_model_fields())
+    assert not set(FIRST_REPLY_FIELDS) & set(finalize_reflect_json_schema()["properties"])
     schema = finalize_reflect_json_schema(first_reply=True)
-    assert schema["properties"][FIRST_REPLY_FIELD] == {"type": "boolean"} and FIRST_REPLY_FIELD in schema["required"]
+    for name in FIRST_REPLY_FIELDS:
+        assert schema["properties"][name] == {"type": "boolean"} and name in schema["required"]
     base = dict(correlation_id="c", draft_text="Bench one.", thought=make_thought(), substrate_appraisal=make_appraisal(),
                 repair_overlay=make_repair_overlay(), user_message="which bench?")
     asked = _render(build_finalize_reflect_context(**base, first_reply=FIRST))

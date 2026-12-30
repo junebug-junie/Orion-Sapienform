@@ -169,10 +169,11 @@ channels:
     stability: "experimental"
     since: "2026-01-08"
 
+  # orion-hub: the quick_ack and quick_mutter verbs (orion/hub/quick_ack.py).
   - name: "orion:cortex:exec:request:chat"
     kind: "request"
     schema_id: "CortexExecRequestPayload"
-    producer_services: ["orion-cortex-orch"]
+    producer_services: ["orion-cortex-orch", "orion-hub"]
     consumer_services: ["orion-cortex-exec"]
     single_consumer: true
     stability: "experimental"

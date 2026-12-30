@@ -549,10 +549,10 @@ def compile_harness_prefix(
         parts.append(f"User message: {user_message.strip()}")
         if first_reply:
             parts.append(
-                "You already gave this short reply to this message, in your own voice, a moment ago:\n"
+                "On autopilot, half listening and before you had read this message, you already said:\n"
                 f"<first_reply>\n{first_reply.strip()}\n</first_reply>\n"
-                "This turn is the deeper reply to the same message. Do not say the short reply again. "
-                "If what you find now changes what you said there, say so plainly."
+                "You had not thought about it, looked at anything or done anything yet. Now you turn around properly. Do not "
+                "say it again. If it claimed, promised or got something wrong, own that in your own words and put it right."
             )
         parts.append(HARNESS_STANCE_GUIDANCE_HEADER)
     parts.extend(stance_lines)

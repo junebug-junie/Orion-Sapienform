@@ -75,6 +75,8 @@ from scripts.presence_session import inject_session_presence
 from scripts import chat_turn_affect
 from scripts import durable_chat_delivery
 from scripts import explore_talk
+from scripts import interjections
+from scripts.pr_review_claim_chat import match_pr_review_claim
 from scripts.continuer import continuers, speech_end_of, spoken_surface
 from scripts.substrate_effect_pipeline import run_substrate_effect_pipeline
 from scripts.repair_pressure_wiring import attach_repair_pressure_contract
@@ -85,6 +87,8 @@ from orion.schemas.situation import SurfaceContextV1
 from orion.schemas.thought import refusal_words
 from orion.schemas.tts import TTSRequestPayload, TTSResultPayload, STTRequestPayload, STTResultPayload
 from orion.cognition.verb_activation import is_active
+from orion.hub import quick_ack
+from orion.hub.runtime_activity import get_runtime_activity
 
 logger = logging.getLogger("orion-hub.ws")
 
@@ -163,6 +167,9 @@ async def cancel_turns_for_connection(
         await cancel_in_flight_turn(bus=bus, correlation_id=corr, kind=kind, reason=reason)
 
     stopped = await lanes.stop(_cancel, correlation_id=correlation_id, client_turn_id=client_turn_id)
+    for message in stopped:
+        if message.offered_to:
+            _keep_task(asyncio.create_task(interjections.withdraw(message, bus=bus, settings=settings)))
     for message in unjoined:
         if message in stopped:
             await durable_chat_delivery.stop_unjoined(message.resume, bus=bus, **_durable_chat_stores())
@@ -186,7 +193,8 @@ class _BrowserPage:
 def _restored_line(history: List[Dict[str, Any]], brief: Any) -> Optional[Dict[str, Any]]:
     """Her message as _rehydrate_connection_history put it back: its row is saved, so its reply is in the list too."""
     for item in history:
-        if item.get("role") == "user" and str(item.get("content") or "").strip() == brief.message.strip():
+        said = str(item.get("content") or "").strip()    # a message its turn read while it ran stands under it (interjections.py)
+        if item.get("role") == "user" and (said == brief.message.strip() or said.startswith(brief.message.strip() + "\n\n")):
             with contextlib.suppress(ValueError):
                 if abs((datetime.fromisoformat(str(item.get("ts"))) - brief.sent_at).total_seconds()) < 2:
                     return item
@@ -725,6 +733,11 @@ def extract_unified_turn_final_text(frames: list[dict]) -> Optional[str]:
     return refusal_words(frames[-1]) or None if frames else None
 
 
+def nothing_to_add(frames: list[dict]) -> bool:
+    """The judge said that the quick ack was enough: the page shows a small note, and nothing is spoken."""
+    return any(f.get("type") == "final" and f.get("adds_to_first_reply") is False for f in frames)
+
+
 # Strong references to fire-and-forget TTS synthesis tasks. Review finding,
 # 2026-08-27: asyncio holds only a WEAK reference to a running task -- both
 # TTS dispatch call sites below discard create_task's return value, which is
@@ -1022,6 +1035,7 @@ async def run_tts_remote(
     correlation_id: str = "-",
     session_id: str = "-",
     bus: Any = None,
+    aside: Optional[str] = None,
 ):
     """Synthesize `text` and push audio onto `queue` for the browser.
 
@@ -1031,6 +1045,9 @@ async def run_tts_remote(
     `handleTtsFields` already pushes every `audio_response` onto its own
     `audioQueue` and `playAudio`'s `onended` drains it in order, so N
     sequential messages play as one continuous reply.
+
+    ``aside`` ("ack" or "mutter", orion/hub/quick_ack.py) rides on every part: the page drops a mutter that would
+    have to wait for another voice, and never takes one for the reply.
 
     Set HUB_TTS_STREAM_ENABLED=false to fall back to one synthesis of the
     whole reply (the pre-2026-09-02 behavior).
@@ -1080,7 +1097,11 @@ async def run_tts_remote(
                 )
                 if not result:
                     return
+                if aside and "tts_error" in result:
+                    return    # it is on the page; a voice that failed on a small line is not worth a warning there
                 msg = {**result, "state": "speaking" if "audio_response" in result else "idle"}
+                if aside:
+                    msg["aside"] = aside
                 # Chunk position rides the frame so a device report can say WHICH part
                 # of the reply it covers (review round 3: one spoken reply is several
                 # chunks, and per-chunk rows alone cannot answer "did she hear the
@@ -1269,8 +1290,9 @@ async def websocket_endpoint(websocket: WebSocket):
             message.history_item = her_item
         page = TurnSocket(websocket, correlation_id=chat_id)
         try:
-            frames = await durable_chat_delivery.rejoin(
-                brief, bus=bus, page=_BrowserPage(page, biometrics_cache), **_durable_chat_stores())
+            with _muttering(chat_id, brief.message, spoken=False, session_id=brief.session_id):
+                frames = await durable_chat_delivery.rejoin(
+                    brief, bus=bus, page=_BrowserPage(page, biometrics_cache), **_durable_chat_stores())
         finally:
             lane.active_turn.update(correlation_id=None, kind=None)
             message.can_stop = False
@@ -1278,12 +1300,101 @@ async def websocket_endpoint(websocket: WebSocket):
         reply_text = extract_unified_turn_final_text(frames)
         if reply_text:
             message.stopped = False
-            if page.open:
+            later = interjections.answered_with(frames, lane.waiting, chat_id=chat_id)
+            if later and not restored:
+                her_item["content"] = "\n\n".join([her_item["content"], *later])
+            if page.open and not nothing_to_add(frames):
                 dispatch_tts_reply(text=reply_text, disable_tts=brief.disable_tts, tts_client=tts_client, tts_q=tts_q,
                                    correlation_id=chat_id, session_id=brief.session_id, lane=brief.mode, bus=bus)
         if not restored:
             message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
             trim_history_window(history, turns)
+
+    def _is_orion_chat(data: Dict[str, Any]) -> bool:
+        """A message of hers that Orion's full turn answers. Not the game page (it can be a guest) and not a rest note."""
+        surface = data.get("surface_context")
+        return bool(
+            settings.ORION_UNIFIED_TURN_ENABLED and settings.ORION_HARNESS_GOVERNOR_ENABLED
+            and str(data.get("mode") or "").strip().lower() in ("orion", "agent")
+            and not (isinstance(surface, dict) and surface.get("surface") == "retro") and not rest_note_meta(data))
+
+    def _start_beside(message: LaneMessage, words: str, *, spoken: bool) -> None:
+        """What runs beside the lane from the moment her words are known: the quick ack, and the offer to a running turn."""
+        if not words.strip() or not _is_orion_chat(message.data):
+            return
+        if settings.HUB_QUICK_ACK_ENABLED:
+            message.ack = _keep_task(asyncio.create_task(_quick_ack(message, words, spoken=spoken)))
+        if settings.HUB_INTERJECT_ENABLED and not message.data.get("attachments") and match_pr_review_claim(words) is None:
+            _keep_task(asyncio.create_task(interjections.offer(
+                message, words, joins=_joins, bus=rpc_bus or bus, settings=settings,
+                lane_of=lambda m: next((ln for ln in lanes.lanes.values() if m is ln.current or m in ln.waiting), None))))
+
+    def _joins(running: LaneMessage, waiting: LaneMessage) -> bool:
+        def kind(m: LaneMessage) -> tuple:
+            return (str(m.data.get("session_id") or ""), str(m.data.get("mode") or "").strip().lower(),
+                    bool(m.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)))
+        return not running.stopped and not running.answered and _is_orion_chat(running.data) and kind(running) == kind(waiting)
+
+    def _say_aside(line: str, aside: str, *, session_id: Any) -> None:
+        if tts_client is not None:
+            _keep_task(asyncio.create_task(run_tts_remote(
+                line, tts_client, tts_q, correlation_id=quick_ack.speech_id(), session_id=str(session_id or "-"), aside=aside)))
+
+    async def _quick_ack(message: LaneMessage, words: str, *, spoken: bool) -> None:
+        """One line on autopilot, beside the turn and never in front of it (orion/hub/quick_ack.py). Never raises."""
+        chat_id, data = str(message.turn_id), message.data
+        try:
+            line = await quick_ack.ack_line(
+                user_message=words, before=quick_ack.before_lines([m for m in history if m.get("turn_id") != chat_id]),
+                doing=get_runtime_activity().doing_now(), message_id=chat_id, bus=rpc_bus or bus, settings=settings)
+            if not line or message.closed or message.stopped or message.answered:
+                return
+            message.ack_line = line
+            await quick_ack.keep_ack(bus, chat_id, line)
+            await TurnSocket(websocket, correlation_id=chat_id).send_json(
+                {"kind": "quick_ack", "correlation_id": chat_id, "client_turn_id": message.client_turn_id, "text": line})
+            if spoken and not data.get("disable_tts", False):
+                message.replied = True    # no chime after it
+                _say_aside(line, "ack", session_id=data.get("session_id"))
+        except Exception:  # noqa: BLE001
+            logger.warning("quick_ack_failed corr=%s", chat_id, exc_info=True)
+
+    async def _mutter(chat_id: str, words: str, *, spoken: bool, session_id: Any) -> None:
+        """About once a minute, one line about the step Orion is on. Only when there are new steps. Ends with its turn."""
+        said: List[str] = []
+        seen: Dict[str, int] = {}
+        page = TurnSocket(websocket, correlation_id=chat_id)
+        while True:
+            await asyncio.sleep(float(settings.HUB_QUICK_MUTTER_EVERY_SEC))
+            try:
+                attempt = durable_chat_delivery.running_attempt(chat_id) or chat_id
+                count, steps = get_runtime_activity().work_of(attempt)
+                if count <= seen.get(attempt, 0) or not page.open:
+                    continue
+                seen[attempt] = count
+                line = await quick_ack.mutter_line(
+                    user_message=words, steps=steps, said=said[-3:], message_id=chat_id, bus=rpc_bus or bus, settings=settings)
+                if not line or line in said:
+                    continue
+                said.append(line)
+                await quick_ack.keep_mutter(bus, chat_id, line)
+                await page.send_json({"kind": "quick_mutter", "correlation_id": chat_id, "text": line})
+                speech = _SPEECH_LOCKS.get(tts_q)
+                if spoken and not (speech is not None and speech.locked()) and not (
+                        explore_talk.is_car_socket(connection_id) and explore_talk.car_is_speaking()):
+                    _say_aside(line, "mutter", session_id=session_id)
+            except Exception:  # noqa: BLE001 -- the turn goes on
+                logger.warning("quick_mutter_failed corr=%s", chat_id, exc_info=True)
+
+    @contextlib.contextmanager
+    def _muttering(chat_id: str, words: str, *, spoken: bool, session_id: Any) -> Any:
+        on = settings.HUB_QUICK_ACK_ENABLED and float(settings.HUB_QUICK_MUTTER_EVERY_SEC) > 0
+        task = asyncio.create_task(_mutter(chat_id, words, spoken=spoken, session_id=session_id)) if on else None
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
 
     one_clip_at_a_time = asyncio.Lock()    # first come, first served
 
@@ -1378,6 +1489,7 @@ async def websocket_endpoint(websocket: WebSocket):
             {"transcript": transcript, "is_text_input": False, "client_turn_id": message.client_turn_id},
             cache=biometrics_cache,
         ))
+        _start_beside(message, transcript, spoken=True)
         if settings.HUB_CONTINUER_ENABLED:
             _keep_task(asyncio.create_task(_acknowledge(
                 message, page=page, ticket=ticket, is_car=is_car, received_at=received_at, heard_at=heard_at)))
@@ -1414,6 +1526,8 @@ async def websocket_endpoint(websocket: WebSocket):
             if message.resume is not None:
                 await _rejoin_turn(lane, message)
                 continue
+            if message.answered_in:
+                continue    # the turn before it read it and answered both: the page is told by turn_closed
             data = message.data
             # Every frame of this turn goes through here: a page that left must not end the turn before its
             # transcript is answered or its reply is saved.
@@ -1795,6 +1909,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 # (issue #4932: gates POST /api/body/move).
                 outside_docker = not is_docker_network_caller(getattr(websocket.client, "host", None))
                 durable_frames: Optional[List[Dict[str, Any]]] = None
+                mutters = _muttering(trace_id, transcript, spoken=not is_text_input and not disable_tts, session_id=session_id) \
+                    if _is_orion_chat(data) else contextlib.nullcontext()
+                mutters.__enter__()
                 try:
                     brief = None
                     if _durable_chat_applies(data=data, bus=bus, speaker=retro_origin, connection_id=connection_id,
@@ -1838,6 +1955,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             user_sent_at=message.received_at,
                         )
                 finally:
+                    mutters.__exit__(None, None, None)
                     active_turn["correlation_id"] = None
                     active_turn["kind"] = None
                     message.can_stop = False
@@ -1905,6 +2023,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     orion_final_text = extract_unified_turn_final_text(orion_turn_frames)
                     _orion_will_tts = dispatch_tts_reply(
                         text=orion_final_text,
+                        extra_gate=not nothing_to_add(orion_turn_frames),
                         disable_tts=disable_tts,
                         tts_client=tts_client,
                         tts_q=tts_q,
@@ -1918,6 +2037,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 reply_text = extract_unified_turn_final_text(orion_turn_frames)
                 if reply_text:  # A Stop that came too late: the whole reply is on her page.
                     message.stopped = False
+                    later = interjections.answered_with(orion_turn_frames, lane.waiting, chat_id=trace_id)
+                    if later:    # as its saved row
+                        her_item["content"] = "\n\n".join([her_item["content"], *later])
                 # Orion's reply joins history (see append_live_assistant_reply).
                 message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
                 trim_history_window(history, turns)
@@ -2792,7 +2914,9 @@ async def websocket_endpoint(websocket: WebSocket):
             if (str(data.get("audio_origin") or "").strip() == "car"
                     or explore_talk.is_car_socket(connection_id)):
                 if str(data.get("type") or "").strip() == "playback_done":
-                    if continuers.is_id(data.get("correlation_id")):
+                    if quick_ack.is_speech_id(data.get("correlation_id")):
+                        pass    # an ack or a mutter: no part of a reply, so it starts no quiet
+                    elif continuers.is_id(data.get("correlation_id")):
                         # Not a part of a reply: it starts no quiet and closes no line.
                         continuers.report(connection_id, data, from_car=True)
                     elif explore_talk.is_car_socket(connection_id):
@@ -2940,6 +3064,9 @@ async def websocket_endpoint(websocket: WebSocket):
             )
             if data.get("audio") and not (data.get("text_input") or data.get("text") or data.get("content")):
                 message.hearing = _keep_task(asyncio.create_task(_hear(message)))
+            elif _is_orion_chat(data):
+                message.turn_id = str(uuid.uuid4())
+                _start_beside(message, str(data.get("text_input") or data.get("text") or data.get("content") or ""), spoken=False)
 
     except WebSocketDisconnect:
         logger.info("Client disconnected.")

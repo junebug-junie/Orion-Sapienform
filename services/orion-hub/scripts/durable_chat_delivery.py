@@ -146,6 +146,12 @@ async def message_for(chat_id: str, session_id: str) -> AsyncIterator[ChatMessag
             _MESSAGES.pop(chat_id, None)
 
 
+def running_attempt(chat_id: str) -> Optional[str]:
+    """The turn id of the attempt that answers this message now, or None when it is not a durable one."""
+    message = _MESSAGES.get(chat_id)
+    return message.attempt_id if message is not None else None
+
+
 class AttemptPage:
     """The socket one attempt writes to (``run_unified_turn``)."""
 

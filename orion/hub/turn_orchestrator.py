@@ -149,7 +149,7 @@ def recent_turns_before(
 
 
 def build_stance_inputs(
-    *, user_message: str, utterance_origin: str | None, turn_origin: str | None, first_reply: str | None = None,
+    *, user_message: str, utterance_origin: str | None, turn_origin: str | None,
 ) -> dict[str, Any]:
     """What the stance reads beside the turn."""
     inputs: dict[str, Any] = {"user_message": user_message}
@@ -157,8 +157,6 @@ def build_stance_inputs(
         inputs["utterance_origin"] = utterance_origin
     if turn_origin:
         inputs["turn_origin"] = turn_origin    # car_clock / car_voice / typed; a browser turn has none
-    if first_reply:
-        inputs["first_reply"] = first_reply
     return inputs
 
 
@@ -640,6 +638,7 @@ def _success_frames(
             }
         )
     final_text = _with_overflow_hint(run.final_text) or run.final_text
+    interjections = list(getattr(run, "interjections", None) or [])
     final_frame: dict[str, Any] = {
         "type": "final",
         "correlation_id": correlation_id,
@@ -656,6 +655,12 @@ def _success_frames(
         # legs on either side of this one.
         "harness_fcc_elapsed_sec": run.fcc_elapsed_sec,
     }
+    if interjections:
+        # Messages of hers that this reply answers too. Hub starts no turn for them (scripts/interjections.py).
+        final_frame["interjections"] = [m.model_dump(mode="json") for m in interjections]
+    elif run.reflection is not None and getattr(run.reflection, "adds_to_first_reply", None) is False:
+        # The judge says that the quick ack was enough. The page shows a small note, and nothing is spoken.
+        final_frame["adds_to_first_reply"] = False
     if run.self_definition_entry_id:
         final_frame["self_definition_entry_id"] = run.self_definition_entry_id
     if run.self_definition_hydrated_version is not None:
@@ -1464,11 +1469,6 @@ async def _execute_unified_turn_body(
         keep_chat_turn_fact, shown_pictures_of,
     )
 
-    # What Orion already said to this message, before this turn. Kept under the message's own id, so every attempt reads it.
-    first_reply = None
-    if utterance_origin == "juniper":
-        first_reply = await chat_turn_fact(
-            bus, fact=FACT_FIRST_REPLY, chat_correlation_id=persist_correlation_id or correlation_id)
     heard_before = bool(persist_correlation_id) and await chat_turn_effect_done(
         bus, effect=EFFECT_HEARD_TURN, chat_correlation_id=persist_correlation_id)
     if heard_before:
@@ -1629,10 +1629,9 @@ async def _execute_unified_turn_body(
     stance_view = (stance_view_message or stored_user_message or "").strip()    # a chat retry: judge her message
     stance_user_message = appraisal or stance_view or user_message
     # Every stance_inputs key is rendered into the stance prompt (services/orion-thought "stance_react.j2 renders every
-    # stance_inputs key"), so a clock line reaches stance as Orion's own speaking, not as her request, and what
-    # Orion already said to this same message reaches it too.
+    # stance_inputs key"), so a clock line reaches stance as Orion's own speaking, not as her request.
     stance_inputs = build_stance_inputs(
-        user_message=stance_user_message, utterance_origin=utterance_origin, turn_origin=turn_origin, first_reply=first_reply)
+        user_message=stance_user_message, utterance_origin=utterance_origin, turn_origin=turn_origin)
     if appraisal:
         # The task the motor gets, as the stance may read it (the stance view when one
         # was given). stance_inputs["user_message"] must match
@@ -2008,6 +2007,12 @@ async def _execute_unified_turn_body(
 
         promise_view = await promise_view_for_turn(session_id, persist_correlation_id or correlation_id)
         _promise_turn_mark("viewed", correlation_id)
+    # What Orion said to this message on autopilot (orion/hub/quick_ack.py). Read here and not at the start: the line comes
+    # some seconds after the turn began. Kept under the message's own id, so every attempt reads it.
+    first_reply = None
+    if utterance_origin == "juniper":
+        first_reply = await chat_turn_fact(
+            bus, fact=FACT_FIRST_REPLY, chat_correlation_id=persist_correlation_id or correlation_id)
     harness_req = HarnessRunRequestV1(
         gpu_lease=payload.get("gpu_lease"),
         resume_key=payload.get("resume_key"),
@@ -2423,6 +2428,7 @@ async def _publish_unified_turn_chat_history(
         claim_chat_turn_effect,
         keep_chat_turn_fact,
     )
+    from orion.hub.quick_ack import quick_ack_meta
     from scripts.chat_history import (
         build_chat_history_envelope,
         build_chat_turn_envelope,
@@ -2477,7 +2483,13 @@ async def _publish_unified_turn_chat_history(
         if persist_correlation_id else {}
     )
     persisted_user_message = user_message if stored_user_message is None else stored_user_message
-    stored_prompt = "" if clock_line else persisted_user_message
+    # What she said while the turn ran and Orion read in it: one row, her messages under each other.
+    later = [] if clock_line else list(getattr(run, "interjections", None) or [])
+    asked_in_all = "\n\n".join([persisted_user_message, *(m.text for m in later)])
+    client_meta = {**(client_meta or {}), **await quick_ack_meta(bus, persist_id)}
+    if later:
+        client_meta["interjections"] = [m.model_dump(mode="json", exclude={"text"}) for m in later]
+    stored_prompt = "" if clock_line else asked_in_all
     envelopes = []
     if not clock_line:
         envelopes.append(
@@ -2496,6 +2508,14 @@ async def _publish_unified_turn_chat_history(
                 **reply_writer,
             )
         )
+    for message in later:
+        # Its own line in the message log. Under this turn's id, so that no row without a reply is made for it.
+        envelopes.append(
+            build_chat_history_envelope(
+                content=message.text, role="user", session_id=session, correlation_id=persist_id,
+                speaker=str(user_id or "user"), tags=[mode_tag], message_id=f"{message.id}:user",
+                memory_status="accepted", memory_tier="ephemeral", client_meta=dict(client_meta) if client_meta else None,
+                timestamp=message.said_at, **reply_writer))
     envelopes.append(
         build_chat_history_envelope(
             content=response_text,

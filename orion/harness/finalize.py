@@ -543,7 +543,7 @@ FINALIZE_REFLECT_MODEL_FIELDS: tuple[str, ...] = (
     *PROMISE_FIELDS,
 )
 # Asked only when Orion already said something to this message (HarnessRunRequestV1.first_reply).
-FIRST_REPLY_FIELD = "revises_first_reply"
+FIRST_REPLY_FIELDS = ("revises_first_reply", "adds_to_first_reply")
 FINALIZE_REFLECT_HARNESS_FIELDS: dict[str, Any] = {
     "schema_version": "finalize.reflection.v1",
     "reflection_source": "substrate_informed_pass",
@@ -577,7 +577,7 @@ def finalize_reflect_model_fields(promise_ledger: bool | None = None, *, first_r
         promise_ledger = promise_ledger_enabled()
     fields = (FINALIZE_REFLECT_MODEL_FIELDS if promise_ledger
               else tuple(f for f in FINALIZE_REFLECT_MODEL_FIELDS if f not in PROMISE_FIELDS))
-    return (*fields, FIRST_REPLY_FIELD) if first_reply else fields
+    return (*fields, *FIRST_REPLY_FIELDS) if first_reply else fields
 
 
 def finalize_reflect_user_turn(promise_ledger: bool | None = None, *, first_reply: bool = False) -> str:
@@ -639,7 +639,8 @@ def finalize_reflect_json_schema(promise_ledger: bool | None = None, *, first_re
     props = FinalizeReflectionV1.model_json_schema()["properties"]
     fields = finalize_reflect_model_fields(promise_ledger, first_reply=first_reply)
     if first_reply:
-        props[FIRST_REPLY_FIELD] = {"type": "boolean"}    # it must answer; None is for a judge that was not asked
+        for name in FIRST_REPLY_FIELDS:
+            props[name] = {"type": "boolean"}    # it must answer; None is for a judge that was not asked
     return {
         "type": "object",
         "properties": {
@@ -932,8 +933,11 @@ async def run_finalize_reflection(
             # Provenance is the harness's too: an LLM verdict is never a
             # fallback or a quick-gate verdict, whatever the model wrote.
             raw_payload.update(FINALIZE_REFLECT_HARNESS_FIELDS)
-            if not first_reply or not isinstance(raw_payload.get(FIRST_REPLY_FIELD), bool):
-                raw_payload[FIRST_REPLY_FIELD] = None    # not asked, or not a yes or no
+            for name in FIRST_REPLY_FIELDS:
+                if not first_reply or not isinstance(raw_payload.get(name), bool):
+                    raw_payload[name] = None    # not asked, or not a yes or no
+            if raw_payload["revises_first_reply"]:
+                raw_payload["adds_to_first_reply"] = True    # a correction is always hers to read
         return parse_finalize_reflection_payload(raw_payload), exec_result
 
     # Outside the try: a request that cannot be built is our bug and must raise, not read as a verdict.
@@ -970,7 +974,7 @@ async def run_finalize_reflection(
             substrate_appraisal=substrate_appraisal,
             repair_overlay=overlay,
             user_message=user_message if heard_message is None else heard_message,
-        )    # no first_reply: the judge failed, so revises_first_reply stays None (not known)
+        )    # no first_reply: the judge failed, so both first-reply fields stay None (not known)
         if degraded is not None:
             logger.warning(
                 "harness_finalize_reflect_llm_failed_using_quick_lane corr=%s err=%s",

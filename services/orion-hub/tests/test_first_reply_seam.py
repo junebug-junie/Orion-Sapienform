@@ -1,4 +1,4 @@
-"""What Orion already said to a message reaches the full turn that answers it: the stance and the reply writer both read it."""
+"""What Orion already said to a message reaches the writer of the full reply, and not the stance (2026-12-29-quick-ack-design.md)."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -35,7 +35,7 @@ async def _turn(*, said="On my way, looking.", origin="juniper", **ids):
 async def test_the_full_turn_reads_what_was_said_to_the_same_message(ids):
     out = await _turn(**ids)
     assert out.run.first_reply == "On my way, looking."
-    assert out.stance.stance_inputs["first_reply"] == "On my way, looking."
+    assert "first_reply" not in out.stance.stance_inputs
 
 
 @pytest.mark.asyncio

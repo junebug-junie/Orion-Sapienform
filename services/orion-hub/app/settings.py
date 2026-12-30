@@ -1991,6 +1991,13 @@ class Settings(BaseSettings):
     # A continuer that could not start within this time of its arrival is dropped. A late one would sound like an answer.
     HUB_CONTINUER_PLAY_WITHIN_SEC: float = Field(default=3.0, gt=0.0, alias="HUB_CONTINUER_PLAY_WITHIN_SEC")
 
+    # One line at once from the small model, before the full turn has read the message (orion/hub/quick_ack.py), and a
+    # mutter about the running step every so many seconds. 0 seconds: no mutters.
+    HUB_QUICK_ACK_ENABLED: bool = Field(default=True, alias="HUB_QUICK_ACK_ENABLED")
+    HUB_QUICK_MUTTER_EVERY_SEC: float = Field(default=60.0, ge=0.0, alias="HUB_QUICK_MUTTER_EVERY_SEC")
+    # A message she sends while her turn runs is offered to that turn (scripts/interjections.py). Off: it waits, as before.
+    HUB_INTERJECT_ENABLED: bool = Field(default=True, alias="HUB_INTERJECT_ENABLED")
+
     # --- Hub Prompt Context (UI-side rolling history) ---
     # Number of *turns* (user+assistant pairs) to include as inline context
     HUB_CONTEXT_TURNS: int = Field(default=12, alias="HUB_CONTEXT_TURNS")
@@ -2381,6 +2388,10 @@ class Settings(BaseSettings):
     CHANNEL_HARNESS_RUN_CANCEL: str = Field(
         default="orion:harness:run:cancel",
         alias="CHANNEL_HARNESS_RUN_CANCEL",
+    )
+    CHANNEL_HARNESS_RUN_INTERJECT: str = Field(
+        default="orion:harness:run:interject",
+        alias="CHANNEL_HARNESS_RUN_INTERJECT",
     )
     CHANNEL_HARNESS_RUN_DRAFT_PREVIEW: str = Field(
         default="orion:harness:run:draft_preview",

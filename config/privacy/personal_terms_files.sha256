@@ -1,0 +1,16 @@
+# Like personal_terms.sha256, for words that Orion's own words must not lose: only tracked files (scripts/check_personal_terms.py)
+# and coding sessions' posts and pushes (scripts/hooks/public_text_gate.py) are held to this list. The main list also cleans
+# Orion's town memory, dig notes and wiki, where a town character's name has to stay whole.
+5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700
+# Kept on purpose (issue #6033): AI Town's name table and its tests, and package authorship.
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 config/person_model/people.yaml
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 docs/superpowers/plans/2026-08-29-aitown-cast-cull-and-town-continuity.md
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 orion/cognition/pyproject.toml
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 orion/tests/test_town_cast.py
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 orion/town_cast.py
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 pyproject.toml
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 services/orion-ai-town/*
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 services/orion-embodiment/tests/test_worker_conversation_memory.py
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 services/orion-social-memory/tests/test_social_memory_service.py
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 services/orion-social-memory/tests/test_town_continuity.py
+allow 5f235bb1a2f6b7ae53c7f603dc47c5b822430e48db29a07d4acbfb967909b700 tests/test_town_continuity_schema.py

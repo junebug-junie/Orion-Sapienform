@@ -61,6 +61,7 @@ _WORD = re.compile(rf"(?:[^\s'\"\\]|\\.|{_QUOTED})+", re.DOTALL)
 _AS_WRITTEN = re.compile(rf"'[^']*'|\\.|(\"(?:\\.|[^\"\\])*\")", re.DOTALL)   # what the shell leaves alone; group 1 it does not
 _PASSES_TEXT_ON = re.compile(r"\b(?:echo|printf|cat|tee)\b")
 _BEFORE_GIT = re.compile(r"\b(?:rtk(?:\s+proxy)?|while|until)\s+")
+FILES_LIST = Path("config") / "privacy" / "personal_terms_files.sha256"
 RULE = "GitHub is public. "
 MOST_RUNS = 60     # runs of eight words looked up on origin/main for one text
 
@@ -163,7 +164,7 @@ def text_calls(command: str) -> List[Call]:
             nested = not typed or not _CLOSED.fullmatch(text[:start])
             group, verb = edge._gh_words(m, text) if m else ("curl", "")
             call = Call(text[start:end], start if typed else -1, nested, group, verb)
-            if m and (not edge.is_github_write("gh " + call.text) or group == "api" and _GRAPHQL_READ.match(call.text)):
+            if m and (group not in edge._GH_KNOWN_GROUPS or not edge.is_github_write("gh " + call.text) or group == "api" and _GRAPHQL_READ.match(call.text)):
                 continue
             if not m and not (edge._CURL_WRITE.search(call.text) or "$" in call.text):
                 continue
@@ -240,6 +241,16 @@ def push_unchecked(command: str) -> bool:
     return off and pushes
 
 
+def listed() -> tuple[set[str], list[tuple[str, str]]]:
+    """(hashes, allow) of both lists of private words: the one Orion's posts are held to, and the one for files."""
+    from orion.privacy.personal_terms import load_denylist
+    from orion.privacy.public_text import load_terms
+
+    hashes, allow = load_terms()
+    more, more_allow = load_denylist(ROOT / FILES_LIST)
+    return hashes | more, allow + more_allow
+
+
 def loaded(guard_loader: Optional[Callable[[], Any]] = None) -> Any:
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
 
@@ -254,7 +265,6 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     """The refusal for this Bash call, or None."""
     from orion.fcc import mesh_edge_hook as edge
     from orion.memory.mesh_edge import MeshEdgeUnavailable
-    from orion.privacy.public_text import load_hashes
 
     command = str((payload.get("tool_input") or {}).get("command") or "")
     if push_unchecked(command):
@@ -281,7 +291,7 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
         guard = loaded(guard_loader)
     except MeshEdgeUnavailable as exc:
         return f"could not be checked for private words ({exc}). {RULE}Try again when the database answers"
-    return judge(parts, guard, load_hashes(), public)
+    return judge(parts, guard, listed()[0], public)
 
 
 def _known_here(sha: str) -> List[str]:
@@ -294,14 +304,13 @@ def decide_push(remote: str, url: str, refs: Sequence[Sequence[str]], *, guard_l
     """The refusal for what git is about to send, or None. Runs in the repo that pushes."""
     from orion.memory.mesh_edge import MeshEdgeUnavailable
     from orion.privacy import pre_push
-    from orion.privacy.public_text import load_terms
 
     refs = [r for r in refs if len(r) == 4 and r[1].strip("0")]     # a delete publishes nothing
     if not refs or not pre_push.is_public(url):
         return None
     try:
         guard = loaded(guard_loader)
-        hashes, allow = load_terms()
+        hashes, allow = listed()
         found = pre_push.names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url)
         if found:
             return (f"holds a private name or contact detail in {'; '.join(found[:8])}. {RULE}Say who it is without the name, and "

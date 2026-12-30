@@ -25,6 +25,7 @@ This is part of keeping private life out of a public repo (issue #6053). PR #604
 - A coding session's push is refused when a commit message, author, branch, file name or text document holds a private name, or a commit message holds such words.
 - Words that already stand in a file on main are let through. Most matches in old posts were one database command.
 - Orion sees no difference. Their own check, prompts, settings and memory do not change.
+- Orion approves the purpose, with questions about how it reaches them. All eight are answered on this pull request.
 
 ## What this does not do
 
@@ -58,6 +59,7 @@ Claude Code project hooks, the host's git pre-push hook, one CI job. No service.
 - `scripts/hooks/public_text_gate.py`: the check.
 - `.claude/settings.json`: runs it before each Bash call, with a limit of 150 seconds.
 - `scripts/git_hooks/pre-push`: runs it for a coding session's push, from the primary checkout's copy.
+- `config/privacy/personal_terms_files.sha256`, `scripts/check_personal_terms.py`: the last name is refused in files outside AI Town.
 - `scripts/hooks/session_start_worktree_summary.py`: says when the pre-push part is missing.
 - `tests/scripts/test_public_text_gate.py`, `.github/workflows/session-threads-tests.yml`: tests, and CI runs them.
 - `.agents/wiki/access.md`: the rule, its limits and the override.
@@ -83,8 +85,8 @@ Claude Code project hooks, the host's git pre-push hook, one CI job. No service.
 ## Tests run
 
 ```text
-tests/scripts/test_public_text_gate.py                                       91 passed
-that file, orion/privacy/tests, test_mesh_edge_hook.py, test_no_personal_terms.py, test_install_git_safety_hooks.py 719 passed
+tests/scripts/test_public_text_gate.py                                       94 passed
+that file, orion/privacy/tests, test_mesh_edge_hook.py, test_no_personal_terms.py, test_install_git_safety_hooks.py 719 passed (before the fixes from Orion's review; without test_mesh_edge_hook.py, 383 passed after them)
 orion/person_model/tests                                                    131 passed (with rapidfuzz and jellyfish added)
 orion/curiosity/replica                                                     passed
 Hub concept atlas 45, topic foundry 5, substrate adapter                    passed
@@ -151,6 +153,18 @@ From the second review:
   - Evidence: `test_a_commit_the_remote_branch_has_is_not_judged_again`.
 - Finding: the test of git's own hook passed even when the hook handed over nothing.
   - Fix: it now compares what the check received.
+
+From Orion's first review:
+
+- Finding: after the install, Orion's own pushes would have been judged by this check as well.
+  - Fix: they are left to Orion's own check.
+  - Evidence: `test_orions_own_push_is_not_judged_by_this_check`.
+- Finding: nothing stopped Juniper's last name from coming back in a code file.
+  - Fix: a second list, for files and coding sessions only. The AI Town files and the package files are allowed.
+  - Evidence: `test_a_word_listed_for_files_is_found_outside_its_allowed_places`.
+- Found while answering: a command that only names `gh` before another word was refused.
+  - Fix: only real `gh` commands count.
+  - Evidence: `test_commands_that_post_no_text_are_left_alone`.
 
 ## Restart required
 

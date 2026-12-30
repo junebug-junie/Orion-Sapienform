@@ -46,6 +46,7 @@ from orion.privacy.personal_terms import (  # noqa: E402,F401  (re-exported: tes
 )
 
 DENYLIST = ROOT / _pt.DENYLIST_REL
+FILES_LIST = DENYLIST.with_name("personal_terms_files.sha256")   # more words, for tracked files and coding sessions only
 
 # Third-party trees: not ours to edit, and full of unrelated common names.
 SKIP_GLOBS = ("*/node_modules/*", "node_modules/*")
@@ -76,6 +77,8 @@ def tracked_files(root: Path = ROOT) -> list[str]:
 
 def scan(root: Path = ROOT, files: list[str] | None = None) -> list[tuple[str, int, str]]:
     hashes, allow = load_denylist()
+    more, more_allow = load_denylist(FILES_LIST)
+    hashes, allow = hashes | more, allow + more_allow
     found: list[tuple[str, int, str]] = []
     for rel in files if files is not None else tracked_files(root):
         p = root / rel

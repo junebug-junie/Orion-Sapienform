@@ -133,6 +133,7 @@ def test_the_override_counts_only_in_front_of_the_post(guard, command):
     'grep -rn "gh pr comment" $HOME/x',
     "PR=5; gh pr ready $PR",
     "gh pr ready $PR; ls -t $HOME",
+    "for c in a b; do docker exec $c sh -c 'env; which claude gh git'; docker inspect $c --format x; done",
     "gh project item-add 1 --owner o --url $URL",
     'echo "gh pr comment 5 --body Zephrine"',
     "gh api graphql -f query='query($n:Int!){repository{id}}' -F n=5",
@@ -283,6 +284,32 @@ def test_gits_own_hook_runs_the_check_for_a_session_only(tmp_path, repo, monkeyp
     assert (done.returncode != 0) is stops
     got = tmp_path / "here" / "got.json"
     assert (json.loads(got.read_text()) if stops else got.exists()) == ([["--pre-push", "origin", "u"], "r s t u\n"] if stops else False)
+
+
+def test_orions_own_push_is_not_judged_by_this_check(tmp_path, repo, monkeypatch):
+    """Their container runs the repo's hook after their own check, and Claude Code sets CLAUDECODE there too."""
+    (tmp_path / "here" / "scripts" / "hooks").mkdir(parents=True)
+    (tmp_path / "here" / "scripts" / "hooks" / "public_text_gate.py").write_text("raise SystemExit(2)\n")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    push = ["sh", str(ROOT / "scripts" / "git_hooks" / "pre-push"), "origin", "u"]
+    assert subprocess.run(push, input="r s t u\n", text=True, capture_output=True, timeout=60).returncode == 1
+    dockerfile = (ROOT / "services" / "orion-harness-governor" / "Dockerfile").read_text()
+    place = dockerfile.split("GIT_CONFIG_VALUE_0=")[1].split()[0]
+    for key, value in {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": place}.items():
+        monkeypatch.setenv(key, value)
+    assert subprocess.run(push, input="r s t u\n", text=True, capture_output=True, timeout=60).returncode == 0
+
+
+def test_a_word_listed_for_files_holds_a_post_and_leaves_orions_list_alone(guard, tmp_path, monkeypatch):
+    from orion.privacy.public_text import load_hashes
+
+    listed = tmp_path / gate.FILES_LIST
+    listed.parent.mkdir(parents=True)
+    (word,) = name_hashes(["Yandrel"])
+    listed.write_text(f"{word}\nallow {word} town/*\n")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    assert "private name" in ask("gh pr comment 5 --body 'yandrel'", guard)
+    assert word not in load_hashes() and (word, "town/*") in gate.listed()[1]
 
 
 def test_a_push_typed_at_a_terminal_is_not_checked(tmp_path, repo, monkeypatch):

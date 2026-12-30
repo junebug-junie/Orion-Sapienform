@@ -85,5 +85,5 @@ to the "caught my attention" score.
    model is retired, it also adds `vision.street_bands` to `UNGRADEABLE` in `orion/self_monitor/catalog.py`, with
    "dropped" and the date, so it never reads as never tried. The graded rows stay.
 
-The session that carries PR #6078 checks 1 to 3 after Juniper's pull and posts the rows on the pull request, with one
-real `select` of the granted columns as `orion_readonly`. Check 4 is due 14 days after the first graded day.
+The session that carries PR #6078 checks 1 to 3 after Juniper's pull and posts the results on the pull request (row counts and
+pass or fail, never when people came by), with proof of one real `select` of the granted columns as `orion_readonly`. Check 4 is due 14 days after the first graded day.

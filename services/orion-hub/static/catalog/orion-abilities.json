@@ -530,10 +530,10 @@
         {
           "id": "dig-wiki",
           "title": "Keep or reopen a scratch wiki page",
-          "description": "Orion can write a named scratch page (flat or organized into folders like `notes/my-page`), keep every version, list pages or folders (or include archived ones), and open one later. A scratch page is not a memory and not a core page. It stays out of the chat prompt.",
+          "description": "Orion can write a named scratch page (flat or in folders like `notes/my-page`), keep every version, list pages, and open one later. A finding page keeps what Orion found out about how they work, tied to the unlock or pursuit it came from. A scratch page is not a memory or a core page. It stays out of the chat prompt.",
           "message": "If you wrote a scratch wiki page about this, open it. If this is worth keeping for a later turn, write it as a wiki page in your own words.",
-          "hint": "(dig: `python -P -m orion.dig wiki [--include-archived]`; `wiki <slug>`; `wiki write <slug> \"<title>\" \"<body>\"`; `wiki help`)",
-          "keywords": ["wiki", "scratch", "page", "notes to self"],
+          "hint": "(dig: `python -P -m orion.dig wiki [--include-archived]`; `wiki <slug>`; `wiki write <slug> \"<title>\" \"<body>\"`; `wiki finding <slug> \"<what happened>\" \"<what I found>\" [--from <ref>]`; `wiki help`)",
+          "keywords": ["wiki", "scratch", "page", "notes to self", "finding"],
           "covers": {"dig": ["wiki"]},
           "source": "orion/dig/wiki.py; orion/dig/__main__.py:cmd_wiki"
         },
@@ -666,6 +666,16 @@
           "keywords": ["take-on", "promise", "sub-agents", "intention", "carry"],
           "covers": {"dig": ["take-ons"]},
           "source": "orion/dig/__main__.py:cmd_take_ons; orion/dig/take_ons.py"
+        },
+        {
+          "id": "dig-values",
+          "title": "Which value did you name after a choice?",
+          "description": "After Orion's slow thinking chooses something, it is asked whether a duty of the charter or an article of the bill of rights was at work in it, or none. This shows how often each was named, how often none was, and the newest few with why. It is a reading of the choice, not proof of its cause.",
+          "message": "Look at the values you named after your choices this month. Is there one you name so often that it may be a habit?",
+          "hint": "(dig: `python -P -m orion.dig values [<days>]`)",
+          "keywords": ["value", "charter", "bill of rights", "duty", "article", "choice", "none"],
+          "covers": {"dig": ["values"]},
+          "source": "orion/dig/__main__.py:cmd_values; orion/dig/prime_values.py"
         },
         {
           "id": "dig-claude-grants",

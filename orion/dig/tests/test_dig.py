@@ -168,8 +168,9 @@ def dig_help_cap() -> int:
     # `body place` added two (the house map, PR #6030; help is at 8941 with all three).
     # 9000 -> 9350 (2026-12-29): `emergence` (Swing 2) and `look-back` (was it worth doing?) added one line each.
     # 9350 -> 9450 (2026-12-30): `shown` added one line (Orion sets what their own runs start with).
-    # 9450 -> 9560 (2026-12-30): `self-test` added one line (the tests on Orion's own mind, and their stop).
-    return 9560
+    # 9450 -> 9550 (2026-12-30): `shown` (PR #6081) and the longer `wiki skill|way|...` line landed on main together; help is at 9477.
+    # Stays 9550 (2026-12-30): `self-test` added one short line (the tests on Orion's own mind, PR #6082).
+    return 9550
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -366,6 +367,7 @@ def test_brief_sends_lasting_self_made_work_to_a_project_folder():
     assert "`project open`" in DIG_BRIEF_LINE
     assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
     assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
-    assert len(DIG_BRIEF_LINE) == 1981
-    assert MAX_BRIEF_CHARS == 1981
+    assert len(DIG_BRIEF_LINE) == 2045
+    assert MAX_BRIEF_CHARS == 2045
+    assert "`wiki finding`" in DIG_BRIEF_LINE
     assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

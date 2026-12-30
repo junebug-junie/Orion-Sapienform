@@ -29,6 +29,8 @@ on:
       - "services/orion-hub/tests/test_curiosity_lost_bets_pg.py"
       - "services/orion-sql-db/manual_migration_curiosity_finding_bet_*.sql"
       # The "Who am I now?" sitting, and taking an answer back.
+      - "orion/look_back/**"             # its look-back lines (off), run whole in test_self_now_sitting_pg.py
+      - "orion/dig/look_back.py"
       - "orion/curiosity/self_now*.py"
       - "orion/curiosity/tests/*self_now*.py"
       - "orion/self_state/**"

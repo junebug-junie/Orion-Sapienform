@@ -206,6 +206,8 @@ def test_what_a_silence_brought_is_known_and_acting_on_it_is_told_from_holding_i
         assert also(pick="none", concerns=edits) == [ref]
     assert also(concerns={"drop": [*drops["drop"], {"concern_id": "c2", "why": "w"}]}) == [] and also(ref, pick="none") == [ref]
     assert also(move={"kind": "take_on", "concern_id": "new", "why": "w"}, concerns=adds) == [ref]
+    # Taking up a want no silence brought: the words are about that want, also when the silence woke Prime.
+    assert also(ref, move={"kind": "take_up_want", "want_id": TOWN, "why": "w"}) == []
     m1, m2 = inputs(30), inputs(1, last="m2")
     assert hg.silence_goes_on(ref, m1) and not hg.silence_goes_on(ref, m2) and hg.silence_goes_on(open_["event_ref"], m2)
     assert not hg.silence_goes_on(ref, None) and not hg.silence_goes_on(ref, inputs(30, last=None))

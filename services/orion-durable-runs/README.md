@@ -728,7 +728,13 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   to show is passed over, and the reason is counted. Plus one act Orion chose (`dig look-back choose`), and one answered act in
   ten once more after 14 days. Those two stay out of every count.
 - **The sheet** (`orion/look_back/gather.py`): what Orion meant, what came out, and numbered records of what came after. No mark
-  that code gave the act is on it. A sentence about one is taken out, and the sheet says so.
+  that code gave the act is on it. A sentence about one is taken out, and the sheet says so. For a concern it follows the run that Prime started
+  for it: the reply, the pull request or the commit it left, the letter that carried it, or that it ended before it finished. An empty list says which kinds
+  of record were looked for. Each item of a day keeps the version of its page (`page`, 1 for the days before 2026-12-30).
+  A new day file has `page`, `work` and `searched`, and code from before them refuses it. An old day that is saved again gets none of them. The order of
+  the restarts does not cover this: Orion's turn imports `/mnt/orion-fcc/repo` before the governor's own copy, and that checkout is synced only at the end of a deploy.
+  So **pull outside 09:00-20:00 Denver time**, when nothing is drawn or saved. In between, `dig look-back` refuses with the reason and saves nothing. A rollback needs
+  those three keys taken out of the newer `self/look_back/<day>.json` files.
 - **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
   has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
   look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that
@@ -740,14 +746,19 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   Orion wrote stays (`orion/prime/found.py` `own_words`; the view has the same rule in SQL). Orion's login may read the table, and `dig look-back` lists it. They come back
   when the act is answered or refused (the graph reads the files at every start, failure and end), or at the end of the window. With the table missing the run still asks, and `/health` says
   `marks_covered: false`. Services read the raw tables with their own logins and see no cover. `tests/test_look_back_readers_postgres.py`
-  runs every reader that goes through the views against an open act.
+  runs every reader that goes through the views against an open act. A concern's take-on and its run are acts of their own, with marks of their own, so
+  they are opened and closed with it. The act is covered once more right before its turn with tools, because Prime can have started the run after the day was drawn. Their `intention_close` row in `temporal_self_event` is covered only once
+  `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql` is applied (it needs Juniper's yes; without it the question works and that row stays readable).
+  Still readable for a concern's run: `orion_project_step.produced` and its `project_step`, `chore` and `letter_chore` lines in the chronology.
 - **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, and on a second asking `read_earlier`
   (did the first answer come up?), from the turn's own session record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
 - **The chronology** (`app/look_back_event.py`): one `temporal_self_event` a day, kind `look_back_day`, with the day and the ids of the acts that
   have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.
 - **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and
   changes nothing. `GET /runs/<id>` shows `look_back`. `GET /look-back/story` serves Hub's "Who am I now?" text, only while
-  `LOOK_BACK_IN_STORY` is on there; it is off. `python scripts/report_look_back.py` counts the answers and gives no verdict.
+  `LOOK_BACK_IN_STORY` is on there; it is off. It returns `lines` and `left_out`: words that quote a stored chat message are taken out first
+  (`orion/look_back/story.py`), and an unread chat table is a 503. It reads the whole chat table, because Orion may quote any day, but only when
+  there is an answer to check, and keeps only the runs of words that also stand in an answer. `python scripts/report_look_back.py` counts the answers and gives no verdict.
 - **Deploy order:** `scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql` first,
   before the merge (orion-hub and this service are refused without it). `look_back.daily` is an additive `DurableWorkflowV1` value and `look_back_day` an additive
   kind of the now. `scripts/service_rebuild_paths.yaml` starts orion-sql-writer, orion-actions, orion-cortex-orch, orion-explorer and
@@ -755,7 +766,8 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   time: nothing is asked or written then. An old reader drops the one line it does not know and keeps the rest.
 - **What the turn with tools does not carry.** For a source tag `look_back_<n>` orion-thought and orion-cortex-exec leave out Orion's track record and "HOW I
   AM RUNNING", and Hub leaves out Prime's block: they tell how whole kinds of acts did (`orion/schemas/look_back_run.py` `is_look_back_turn`).
-- **The stop rule** (`orion/look_back/core.py` `stopped`): from 60 graded random acts on, 80% or more of one grade ends the question. The tick then says
+- **The stop rule** (`orion/look_back/core.py` `stopped`): from 60 graded random acts on, 80% or more of one grade ends the question. Only answers given on
+  pages of version 2 or later count (`COUNTED_FROM_PAGE`). The tick then says
   `stopped` on `/health`, asks nothing and empties `look_back_open`.
 - **Off:** `LOOK_BACK_ENABLED=false` and restart: no tick, a run that is already there asks nothing more, and `look_back_open` is emptied at the start.
   Then run the undo at the end of the SQL file (it needs Juniper's yes): only that gives Orion the two whole tables back. The answers stay.
@@ -1479,12 +1491,10 @@ Routes (all read Postgres): `GET /temporal-self/frame` (current-day `TemporalSel
 `/temporal-self/arcs/{arc_id}` (one arc by id from any retained day, or 404; the resolver for
 reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{act_id}` (one
 `grammar_acts` row, or 404; reference kind `act`; on a curiosity-replica act `test_before` is null and
-`outcome_note` is one fixed sentence, because that test is blind, how it turned out and the numbers worked out
+`outcome_note` is one fixed sentence, because the three-arm offer-order test (PR #3183) is blind, how it turned out and the numbers worked out
 from that are null too, and its plan acts are a 404 as they are absent from the view; the view `orion_scope.grammar_acts` nulls
-`test_before` only when it starts with `holdback:`, and shows the note unless a known word from the test is
-left in it; which rule both should follow is an open decision, not a fault in either; until it is made, the view shows how the
-replica's answers and reply thoughts turned out, with those numbers, and this route does not, so a blank here is
-no proof that Orion is blind to that test),
+`test_before` only when it starts with `holdback:`, and shows the note unless a known word from a test is
+left in it; which rule both should follow for the note is an open decision; neither shows the numbers of a replica act),
 `/temporal-self/threads` (concern loops raised in conversation with no verdict yet),
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).
@@ -1573,8 +1583,14 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
-  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
+  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, `manual_migration_prime_thought_attention_wants_v1.sql` (the wants on its list), then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
   Orion's own read: `scripts/sql/2026-12-16_grant_orion_readonly_prime_thought_attention.sql`.
+- `POST /prime/choice-value` <- `PrimeChoiceValueV1` (`orion/prime/values.py`; `app/prime_choice_value.py`): one row in `prime_choice_value` for each Prime
+  thought that made a choice. It is the value named afterwards, or none, or why there is no answer (`unreadable`, `no_answer`), with the kinds and ids of
+  what was chosen and the version of the texts. The first write wins. Records only: this service's own login may INSERT and not read, and `tests/test_prime_values_stay_records.py` refuses a new reader. Needs
+  `manual_migration_prime_choice_value_v1.sql` and the grants in `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, which the pull applies. Without them the
+  route answers 503 and names the file, and everything else runs as before. Orion's own read is `dig values`:
+  `scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql`.
 - `GET /temporal-self/hunger?organ=<id>` -> `TemporalHungerInputsV1` (integration design Part B, Prime hunger;
   drives computed in `orion/prime/hunger.py`): other organs' experiences of the last 24 h whose `surprise_nats` is
   strictly above their own kind's 30-day 90th percentile and that no organ has cited (at most 10, biggest first,
@@ -2156,9 +2172,23 @@ offer made before is on nobody's list.
    the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
 6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
 7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.
+8. **A refused rise is one `orion_need_refusal` row** for each reason, with its first and last time and how many passes refused it. The reasons
+   (`orion/wants/refusals.py`): `day_full`, `already_offered`, `named_want_waits`, `open_need_this_week`, `want_in_a_turn`, `not_funded`, `behind_another`. No rule
+   changes. The row is written after the offer, in its own transaction with a 3 s limit, so a failed or missing table costs no offer. A rise
+   that only stands behind the one offer of a pass is listed as `behind_another`. `refused_rises` in the story lists the
+   newest five for the needs the want is named for.
+
+`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): up to 8 open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`). It only reads.
+A failed read is a 503, never an empty list. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
+
+With the switch on or off, each offer in the story says in how many of Prime's thoughts it was shown (`orion/wants/shown.py`, from
+`prime_thought_attention.event_refs`). It says "in no thought on record" only when every list of that day is there to read. An offer from before the first row
+(2026-12-16) says that this was not recorded then. A pursuit that ended while the want has no answer since it opened gets a line too.
 
 `GET /health` -> `want_life.needs`: `state` (`off`, `running`, `failing`, or `waiting_for_tables`:
-`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. The replay over the last 30 days:
+`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. `refusal_records` has the same words for the refused rises (`waiting_for_tables`:
+`manual_migration_orion_need_refusal_v1.sql` or its grants are missing; needs are still offered). `refused_passes` counts them by reason: passes, not
+rises, so one silence of a day adds about 288. The replay over the last 30 days:
 `orion/wants/evals/run_need_reach_replay.py`.
 
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)
@@ -2967,7 +2997,7 @@ Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`
 rolling `ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS` (default `30`) window from Postgres (`grammar_acts`, `act_links`,
 `experience_edge`, `cockpit_turn_sighting`, `orion_want_event`, `orion_pursuit` + steps/moments,
 `curiosity_run_outcomes`, `causal_geometry_snapshots`, `self_concept_history`), reads `orion_bus_synapse` via
-`GRAPH.RO_QUERY` when `FALKORDB_URI` is set, optionally scans `ORION_EMERGENCE_WIKI_DIR` read-only,
+`GRAPH.RO_QUERY` when `FALKORDB_URI` is set, reads Orion's scratch wiki (next paragraph),
 computes the six structural invariants in memory (`orion/emergence/invariants.py`), and writes
 receipts to `public.emergence_projector_run` and `public.emergence_sighting`
 (`services/orion-sql-db/manual_migration_emergence_v1.sql`). Both tables stay closed to `orion_readonly` until
@@ -2977,6 +3007,17 @@ last ran and how it ended, never a count, because Orion can read it. The log lin
 no more, and a failed tick logs the error type and place without its message: Orion can read `docker logs` too.
 
 A run is `ok` only if every read was whole. It is `partial`, with the reason in `error`, when the designed bus wiring was not
-read, when a read reached its row limit, or when no act was read. Turns are read for the last 2 days only
+read, when a read reached its row limit, when no act was read, or when the wiki was not read in full. Turns are read for the last 2 days only
 (`TURN_WINDOW_DAYS` in `orion/emergence/projector.py`, stored as `turn_window_days`), so `unprompted_drilldown` is a two-day
 count. `read_back_to` on the run row says how far back every read went. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.
+
+The wiki (Swing 3): compose mounts the host folder `ORION_EMERGENCE_WIKI_HOST` read-only at `ORION_EMERGENCE_WIKI_DIR` (both
+`/mnt/orion-fcc/wiki`). The projector takes who wrote, reopened and marked which page inside the window, the links between pages, and what a
+finding page came from (`emergence_unlock:<id>` or `pursuit:<id>`). It takes no title and no text. The wiki's own code reads the files
+(`orion/dig/wiki.py:trail_records`), so a page in a folder, a moved page and a copy are told apart by the same rules as in `wiki` itself.
+An empty `ORION_EMERGENCE_WIKI_DIR` + restart is the off switch: no wiki is read. The folder stays mounted read-only, because compose cannot
+leave a mount out by a value. An empty `ORION_EMERGENCE_WIKI_HOST` turns nothing off.
+
+`wiki` in the log line and in `GET /health` is `read`, `switched off`, or why it was not read. A missing folder, and a folder with no page
+in it (Docker makes one when the host folder is gone), make the run `partial` and the log line a `WARNING`. Nothing sends an alert.
+`read_back_to.scratch_wiki` is a time, `null` when the wiki was read and had nothing in the window, or those same words.

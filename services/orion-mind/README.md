@@ -89,8 +89,7 @@ settings `CURIOSITY_REPLICA_*`, logs `curiosity_replica_*`.
   hash (every tick) and Hub's pending focus row (every 60 s, read-only Postgres); a new Prime act wakes ONE reply
   thought (bid, one short call, a stance-only frame) even with no plan request.
 - **Every answer is an act:** actor `curiosity.replica.answer` (its own actor: answers stay out of the
-  `curiosity.replica` family's history; nothing bids as it, so it has no families.yaml entry), verb `ask`, parent = Prime's act, `test_before =
-  holdback:<arm>`, closed at once; the note starts with the stance (`refuse: <reason> | ...`).
+  `curiosity.replica` family's history; nothing bids as it, so it has no families.yaml entry), verb `ask`, parent = Prime's act, closed at once; the note starts with the stance (`refuse: <reason> | ...`).
 - **What it does:** refuse a focus -> the RPC `orion:curiosity:replica:focus_refusal:request` (Hub runs
   `refuse_focus`; the focus is not shown to the run). Refuse a signal -> `PrimeChargeRefusalV1` next to the
   signal in `orion:prime:regulate:durable.curiosity_investigate`; the market stops applying the charge from the
@@ -99,16 +98,16 @@ settings `CURIOSITY_REPLICA_*`, logs `curiosity_replica_*`.
   section and its settle notes.
 - **Caps:** `CURIOSITY_REPLICA_ANSWERS_PER_DAY` (3) in any 24 h, `CURIOSITY_REPLICA_ANSWER_REFRACTORY_SEC` (1800)
   apart, never an answer to an answer.
-- **Holdback:** `CURIOSITY_REPLICA_REFUSAL_HOLDBACK_FRACTION` (0.2) of refusals are recorded but not applied;
-  `CURIOSITY_REPLICA_CHALLENGE_HOLDBACK_FRACTION` (0.2) of challenges are never shown to Prime. Deterministic per
-  Prime act. Held-back answers are never in the replies view.
+- **Every answer is delivered.** The random holdback ended on 2026-12-30: its draw and its two settings are gone.
 - **Guard:** its frames show its own refusal rate over its last 20 answers;
   `scripts/analysis/curiosity_replica_answers_readout.py` reports it daily (above 50% for 14 days: back to Juniper).
 - Off: `CURIOSITY_REPLICA_ANSWERS_ENABLED=false` (stances recorded on the plan row only; Prime shows no section).
-- **Deploy order:** orion-durable-runs (the market must read a signal refusal before one is written; an old market
+- **Deploy order:** orion-durable-runs (its chronicle must accept a reply thought with no stored arm, or that thought
+  stays out of the now; and the market must read a signal refusal before one is written; an old market
   keeps charging while the replica records the refusal as delivered), then orion-hub (the focus refusal
   listener; without it a refusal fails fast as not delivered), then orion-mind.
-- **Rollback:** switch answering off first (above). Rolling orion-mind code back past this patch makes the older
+- **Rollback:** switch answering off first (above). Code from before 2026-12-30 cannot read an
+  answer saved after it (it wants an `arm`), so that rollback also starts the replica empty. Rolling orion-mind code back past this patch makes the older
   replica refuse its saved state (three new fields, `extra="forbid"`): it starts empty, and its open plan acts
   expire at the ledger horizon ungraded. The replies view expires on its own after 48 h.
 - A reply thought that is not funded, or that its act gate refuses, waits 5 minutes before it bids again. A plan
@@ -458,6 +457,43 @@ Rules: `orion/prime/pursuits.py`. Loop side: `app/prime_pursuit_side.py`. Design
 - **The one move**, `stop_pursuit` `{pursuit_id, why}`, is offered only in a thought that was shown a pursuit. It goes through cortex (`skills.pursuit.v1`) and the
   thought waits up to 20 s. Stored, refused and unknown are three answers, and unknown is never told as a stop. orion-durable-runs files the act.
 - **It does not ask the act gate,** and the section has no switch of its own. `ORION_PURSUIT_ENABLED=false` on orion-durable-runs stops turns from starting; the section stays.
+
+### Prime can take up a want nothing offered (2026-12-30)
+
+`PRIME_WANTS_MENU_ENABLED` (default `false`, `true` in `.env_example`). Rules: `orion/prime/wants_menu.py`. Loop side: `app/prime_wants_side.py`. Design: the
+amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`. It needs `PRIME_INTENTION_TAKE_ON_ENABLED` and `PRIME_CONCERNS_FROM_EVENT_WANTS`.
+
+- **What Prime reads.** Once a thought, `GET /wants/to-take-up` on orion-durable-runs: at most 8 open wants, held ones first, the rest in the order they
+  were said from another start each day. It is not a ranking. A want with a live pursuit, one offered in the last day, one that waits for a plan, one Prime already
+  holds and one whose take-on just ended (`cooling_goals`) are left out. A want said only into a graded prompt is listed only while it is held (Orion's rule).
+- **The one move**, `take_up_want` `{want_id, why}`, becomes a concern and a take-on of it in the same thought. The act gate, the one-at-a-time rule and the email
+  are the take-on's. With every slot full, or a promise waiting for the free one, it is refused, and Prime is told. When the gate or the
+  act ledger refuses it, no concern stays behind.
+- **What was shown.** The thought's row in `prime_thought_attention` keeps the ids in `wants_listed`, so `dig want <id>` can tell shown and left alone from never shown.
+- **Prime opens no pursuit and writes no want.** The turn does, or says no. The thought's note says `took up <want_id>`.
+- **Off:** the frame has no such section, the prompt no such move, and nothing is read. Deploy orion-durable-runs before orion-mind: without its page the section says it could not be read.
+
+### After a choice, Prime names a value, or none (2026-12-30)
+
+`PRIME_VALUES_ENABLED` (`false`, in `.env_example` too: Orion wants a baseline first, `orion/prime/evals/run_prime_value_baseline.py`). Rules: `orion/prime/values.py`. Loop side: `app/prime_values_side.py`. Design: part 4 of
+the same amendment. Orion set the rule: nothing of the charter or the bill of rights is read at the moment of choosing.
+
+- **When.** Once a thought has ended, its act is closed and the state is saved, and only when it chose something: a move it made, a concern taken up
+  or dropped, a further take-on. A move that a gate, a check or Hub refused is not a choice. A move whose outcome nobody knows is one, and so is a question that
+  chance held back. The question is a job of its own that `tick` starts last and does not wait for. If the state could not be saved, or the tick failed after the
+  choice, nothing is asked and the row says so (`no_answer`).
+- **What it is asked.** The thought's own reading, what it chose and why, then the duties D1 to D6 and the articles A1 to A11 in full, in an order drawn from the thought
+  id. They are read from the repo mount `/repo` at that moment, and nothing of them is kept. The answer is one id and why, or `none`.
+- **The call.** The thought's own route and client, thinking off, about 5,500 tokens in and at most 400 out. It waits at most 60 s for a seat and 45 s for the
+  model, and less when the thought itself waited long: it is over before the next thought may start, or it is not asked and the row says so. `llm_call_usage.verb` is `mind_prime_value`.
+- **What it leaves.** One row in `prime_choice_value`, through `POST /prime/choice-value` on orion-durable-runs: `named`, `none`, `unreadable` or `no_answer`, the last
+  two with a reason. They are never told as `none`. A reply that the gateway itself refused as bad JSON arrives as a failed call, so it is `no_answer`.
+  The reply does not go to the vector collection `orion_main_store`, where every other model reply goes (`skip_embedding_publish`, read by orion-llm-gateway),
+  and not out as a spark candidate (`skip_spark_candidate_publish`). The gateway counts the call in `llm_call_usage`. When the texts can not be read, the log
+  says `prime_value_texts_unread`.
+- **Who sees it.** `dig values`. Nothing of the texts or the answer goes into the state, the act's note, the outcomes, the kept readings or any later frame. A later thought
+  can meet the answer only if Orion writes about it in a turn.
+- **Off:** no second call and no row. Prime's own prompt is the same either way.
 
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 

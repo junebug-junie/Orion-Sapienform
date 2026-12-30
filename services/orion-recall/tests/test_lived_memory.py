@@ -538,6 +538,32 @@ def test_index_pass_deletes_docs_whose_record_is_no_longer_servable(monkeypatch)
     assert "deleted" not in calls
 
 
+@pytest.mark.parametrize("name,own", [("orion_lived_memory", True), ("orion_lived_memory_v2", True), ("orion_main_store", False), ("orion_chat", False),
+                                      ("orion_lived_memoryx", False), ("", False)])
+def test_the_index_never_runs_on_a_collection_that_is_not_its_own(monkeypatch, name, own):
+    """It deletes every id it does not know, so in a shared collection it would empty it."""
+    asked = []
+
+    async def noted(*_a, **_k):
+        asked.append(1)
+        return []
+
+    monkeypatch.setattr(lm, "fetch_live_records", noted)
+    monkeypatch.setattr(lm, "delete_ids", noted)
+    assert lm.owns_collection(name) is own
+    if not own:
+        with pytest.raises(ValueError, match="not a collection"):
+            asyncio.run(lm.run_index_pass(None, SearchConfig("http://chroma", "http://embed", name, 0.0), client=None, bus=None, source=None, batch=5))
+        assert asked == []
+
+
+def test_recall_does_not_start_lived_memory_on_a_shared_collection(monkeypatch, caplog):
+    from app import main
+
+    monkeypatch.setattr(main.settings, "RECALL_LIVED_MEMORY_COLLECTION", "orion_main_store")
+    assert main._start_lived_memory(None, None, None) is None and "not_its_own_collection" in caplog.text
+
+
 def test_worker_skips_lived_memory_past_the_deadline():
     from app import worker
     from orion.core.contracts.recall import MemoryBundleV1, MemoryBundleStatsV1, RecallQueryV1

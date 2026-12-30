@@ -59,7 +59,12 @@ class Store:
             return json.dumps(new if self.ready else old) + "\n", 0
         if "SELECT 1 AS stored" in sql:
             return ('{"stored":1}\n' if any(f"'{r}'" in sql for r in self.records) else ""), 0
-        table = re.search(r"FROM (orion_want_touch_mark|orion_want_touch|orion_want_offer|orion_need_reach|grammar_acts|orion_project)\b", sql)
+        for other in ("prime_thought_attention", "orion_need_refusal"):
+            if other in sql:
+                if other in self.denied:
+                    return f'ERROR:  relation "{other}" does not exist', 1
+                return "".join(json.dumps(r) + "\n" for r in getattr(self, f"_{other}")(sql)), 0
+        table = re.search(r"FROM (orion_want_touch_mark|orion_want_touch|orion_want_offer|orion_need_reach|grammar_acts|orion_project|orion_pursuit)\b", sql)
         if table and table.group(1) in self.denied:
             return f'ERROR:  relation "{table.group(1)}" does not exist', 1
         if table:
@@ -109,6 +114,20 @@ class Store:
         else:
             raise AssertionError(f"unexpected SQL: {sql[:200]}")
         return "".join(json.dumps(r) + "\n" for r in rows), 0
+
+    def _prime_thought_attention(self, sql: str) -> list[dict]:
+        """What shown_sql answers (the SQL itself runs in test_need_refusal_postgres.py of orion-durable-runs)."""
+        thoughts, out = self.life.get("prime_thought_attention", []), []
+        for row_id, ref, at in re.findall(r"\('([^']+)', '([^']+)', '([^']+)'::timestamptz\)", sql):
+            at = datetime.fromisoformat(at)
+            out.append({"id": row_id, "seen": sum(ref in (t["event_refs"] or ()) for t in thoughts),
+                        "no_list": sum(t["event_refs"] is None and at <= t["thought_at"] < at + timedelta(days=1) for t in thoughts),
+                        "before_records": not thoughts or at < min(t["thought_at"] for t in thoughts)})
+        return out
+
+    def _orion_need_refusal(self, sql: str) -> list[dict]:
+        rows = [r for r in self.life.get("orion_need_refusal", []) if f"'{r['need']}'" in sql]
+        return [{**r, "of_all": len(rows)} for r in rows][:W.REFUSALS_SHOWN]
 
 
 def _kw(store, turn=CHAT_TURN, at=T):

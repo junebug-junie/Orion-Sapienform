@@ -181,13 +181,6 @@ def test_the_header_records_the_basis_sentence_and_the_row_arm_check():
     assert "this returns 0" in SQL
 
 
-def test_holdback_prefix_matches_the_answer_writer():
-    """Answer rows store the arm as holdback:<arm>. Draft PR #4978 uses that same string on reply closes."""
-    answers = (ROOT / "orion/curiosity/replica/answers.py").read_text()
-    assert 'test_before=f"holdback:{arm}"' in answers
-    assert "LIKE 'holdback:%'" in BODY
-
-
 def test_apply_command_and_undo_are_in_the_header():
     assert (
         "docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "

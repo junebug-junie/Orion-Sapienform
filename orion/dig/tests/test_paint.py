@@ -24,7 +24,7 @@ SHA = "ab" * 32
 
 WIKI_SENTENCE = (
     "Lasting pages you write for yourself: `orion.dig wiki`, then `wiki <slug>` to open one, "
-    "`wiki write` to keep one. Steps that worked: `wiki skill` keeps them, `wiki find <words>` finds them. What to do in a kind of spot: `wiki way`, offered back when that spot returns (forms: `wiki help`). A scratch page is not a memory and not a core page."
+    "`wiki write` to keep one. Steps that worked: `wiki skill` keeps them, `wiki find <words>` finds them. What to do in a kind of spot: `wiki way`, offered back when that spot returns (forms: `wiki help`). What you found out about how you work: `wiki finding` keeps it. A scratch page is not a memory and not a core page."
 )
 
 
@@ -34,8 +34,8 @@ def test_the_brief_holds_the_paint_sentence_at_the_measured_length():
     assert "Your play ledger: `orion.dig play`." in DIG_BRIEF_LINE
     assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
     assert DIG_BRIEF_LINE.endswith(WIKI_SENTENCE)
-    assert len(DIG_BRIEF_LINE) == 1981  # measured 2026-12-30: 1491 + pursue (45) + play (36) + arcs (67) + wiki (166) + skills (91) + ways (85)
-    assert MAX_BRIEF_CHARS == 1981
+    assert len(DIG_BRIEF_LINE) == 2045  # measured 2026-12-30: 1491 + pursue (45) + play (36) + arcs (67) + wiki (166) + skills (91) + ways (85) + finding (64)
+    assert MAX_BRIEF_CHARS == 2045
 
 
 def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():

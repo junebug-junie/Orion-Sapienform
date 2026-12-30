@@ -91,6 +91,7 @@ from orion.memory.lived_memory import (
     fetch_valid_during,
     index_doc,
     split_doc_id,
+    COLLECTION,
 )
 
 from .lived_entities import EntityIndex, load_entities
@@ -1769,6 +1770,11 @@ class LivedIndexPass:
     removed: int = 0
 
 
+def owns_collection(name: str) -> bool:
+    """The index may only run on a collection that is its own: ``orion_lived_memory``, or a later version of it (``orion_lived_memory_v2``)."""
+    return name == COLLECTION or name.startswith(f"{COLLECTION}_")
+
+
 async def run_index_pass(pool: Any, cfg: SearchConfig, *, client: httpx.AsyncClient, bus: Any, source: Any,
                          batch: int) -> LivedIndexPass:
     """Make the index mirror what may be served: embed and upsert live records Chroma lacks or
@@ -1776,6 +1782,8 @@ async def run_index_pass(pool: Any, cfg: SearchConfig, *, client: httpx.AsyncCli
     (superseded, rejected, removed, an expired follow-up). Postgres keeps every row; only the index
     entry, and the private text copied into it, goes. Serving re-gates every hit anyway. A memory
     past its stated end date is still served (labelled), so it stays indexed."""
+    if not owns_collection(cfg.collection):
+        raise ValueError(f"{cfg.collection} is not a collection of the lived-memory index, and this pass deletes what it does not know")
     recs = await fetch_live_records(pool, include_ended=True)
     docs = [index_doc(r) for r in recs]
     result: IndexPass = await index_docs(docs, cfg, client=client, bus=bus, source=source,

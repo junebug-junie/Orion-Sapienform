@@ -9,6 +9,11 @@ on:
       - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
       - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
+      - "orion/prime/values.py"   # PrimeChoiceValueV1 (tests/test_prime_choice_value_postgres.py), read from the two files below
+      - "docs/charter/sapienform-charter.md"
+      - "docs/charter/orion-bill-of-rights.md"
+      - "orion/dig/prime_values.py"
+      - "scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql"
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
@@ -70,6 +75,7 @@ on:
       - "config/attention_win_test.json"   # the test's id and what Prime reads
       - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
       - "services/orion-sql-db/manual_migration_prime_thought_attention_reads_v1.sql"   # and what it could read
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_wants_v1.sql"   # and which wants its list had
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
@@ -105,6 +111,7 @@ on:
       - "orion/dig/wants.py"
       - "orion/schemas/orion_want.py"
       - "orion/prime/wants.py"
+      - "orion/prime/wants_menu.py"
       - "orion/prime/thought.py"
       - "orion/prime/state.py"
       - "orion/prime/intention.py"
@@ -116,6 +123,8 @@ on:
       - "services/orion-sql-writer/app/models/grammar_trace.py"
       - "services/orion-sql-db/manual_migration_orion_want*.sql"
       - "services/orion-sql-db/manual_migration_orion_need_reach_v1*.sql"
+      - "services/orion-sql-db/manual_migration_orion_need_refusal_v1*.sql"
+      - "services/orion-sql-db/manual_migration_prime_choice_value_v1*.sql"
       - "services/orion-sql-db/manual_migration_want_ledger_v1.sql"
       - "services/orion-sql-db/manual_migration_orion_project_v*.sql"
       - "services/orion-sql-db/manual_migration_episode_memory*.sql"
@@ -158,6 +167,7 @@ on:
       - "scripts/report_look_back.py"
       - "tests/test_look_back_readout.py"
       - "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"   # run for real in tests/test_look_back_marks_postgres.py
+      - "scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"   # the same
       - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
       - "orion/schemas/integration_measure.py"   # integration.measure (issue #3296)
       - "orion/substrate/integration_*.py"
@@ -251,6 +261,11 @@ on:
       - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
       - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
+      - "orion/prime/values.py"   # PrimeChoiceValueV1 (tests/test_prime_choice_value_postgres.py), read from the two files below
+      - "docs/charter/sapienform-charter.md"
+      - "docs/charter/orion-bill-of-rights.md"
+      - "orion/dig/prime_values.py"
+      - "scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql"
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
@@ -304,6 +319,7 @@ on:
       - "scripts/report_look_back.py"
       - "tests/test_look_back_readout.py"
       - "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"   # run for real in tests/test_look_back_marks_postgres.py
+      - "scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"   # the same
       - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
       - "orion/schemas/integration_measure.py"   # integration.measure (issue #3296)
       - "orion/substrate/integration_*.py"
@@ -397,6 +413,7 @@ on:
       - "config/attention_win_test.json"   # the test's id and what Prime reads
       - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
       - "services/orion-sql-db/manual_migration_prime_thought_attention_reads_v1.sql"   # and what it could read
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_wants_v1.sql"   # and which wants its list had
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
@@ -432,6 +449,7 @@ on:
       - "orion/dig/wants.py"
       - "orion/schemas/orion_want.py"
       - "orion/prime/wants.py"
+      - "orion/prime/wants_menu.py"
       - "orion/prime/thought.py"
       - "orion/prime/state.py"
       - "orion/prime/intention.py"
@@ -443,6 +461,8 @@ on:
       - "services/orion-sql-writer/app/models/grammar_trace.py"
       - "services/orion-sql-db/manual_migration_orion_want*.sql"
       - "services/orion-sql-db/manual_migration_orion_need_reach_v1*.sql"
+      - "services/orion-sql-db/manual_migration_orion_need_refusal_v1*.sql"
+      - "services/orion-sql-db/manual_migration_prime_choice_value_v1*.sql"
       - "services/orion-sql-db/manual_migration_want_ledger_v1.sql"
       - "services/orion-sql-db/manual_migration_orion_project_v*.sql"
       - "services/orion-sql-db/manual_migration_episode_memory*.sql"

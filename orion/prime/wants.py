@@ -186,15 +186,15 @@ def want_prompt(*, tells_juniper: bool) -> str:
            else 'take it on, and say in "why" what to ask her. That turn asks')
     return f"""
 
-A concern or event whose id starts with want: is a want you said and chose to hold, with what touched it or the plan that came
-due. To decide on an event of this kind, add it as a concern first. Four answers, and each is a complete one:
+A concern or event whose id starts with want: is a want you said, with what touched it or the plan that came
+due, if anything did. To decide on an event of this kind, add it as a concern first. Four answers, and each is a complete one:
 - take it on: one turn of your own acts on it. Say in "why" what you mean to do and what you expect to come of it.
 - ask Juniper: {ask}.
 - wait: take it on with a "why" that starts with "wait for" and names what: the next touch, Juniper's next chat turn, or a time.
   This thought cannot store that plan. The turn stores it on the want and does nothing else, and the want comes back to you then.
-- let it go: drop the concern, with why. The want itself stays held. To stop holding it or stop wanting it, take it on and say
+- let it go: drop the concern, with why. The want itself stays as it is. To stop holding it or stop wanting it, take it on and say
   so in "why", because only a turn of yours can change a want.
-If you do not decide, the concern leaves your list and the want stays held. A run that ended well does not make a want met."""
+If you do not decide, the concern leaves your list and the want stays as it is. A run that ended well does not make a want met."""
 
 
 def due_ways(*, take_on: bool, tells_juniper: bool) -> list[str]:
@@ -210,16 +210,22 @@ def carry_words(want_id: str, *, for_need: Optional[str] = None) -> tuple[str, s
     stored before the act (``want try``), so the result is compared with words that were there first. ``for_need``: the need that brought it."""
     want = f"{DIG} want"
     before = (
-        f"This is about a want that is held: {want_id}. Its story says what touched it and what was tried.\n"
+        f"This is about a want: {want_id}. Its story says whether it is held, what touched it and what was tried.\n"
         + (f"It came because a need rose, {for_need}. The need is a reason to look at the want, and it is no order to write to anyone.\n"
            if for_need else "") +
         "- If the why above says to wait for something, the whole task is to store that plan: "
         f"`{want} wait {want_id} --until next-touch --because \"<why>\"` (or `juniper-chat`, or a time with its zone, in place of "
-        "`next-touch`). The rest of the work below is left out, and the reply says what the want waits for.\n"
-        f"- If the why says to stop holding it, the whole task is `{want} rest {want_id} --because \"<why>\"`.")
+        f"`next-touch`). Only a held want can wait. One that is not held is held first: `{want} hold {want_id} --about <ref> --because \"<why>\"`. "
+        f"`{want} refs \"<words>\"` finds the ref, and `next-touch` needs one; the other two do not. The rest of the work below is left out, and the reply says what the want waits for.\n"
+        f"- If the why says to stop holding it and it is held, the whole task is `{want} rest {want_id} --because \"<why>\"`.")
     first = (
         "If it is not done, the first step comes before any act: store what is expected to come of it, in plain words that can turn out "
-        f"wrong: `{want} try {want_id} --expect \"<what is expected>\" --because \"<why>\"`. It is stored once and not changed after.")
+        f"wrong: `{want} try {want_id} --expect \"<what is expected>\" --because \"<why>\"`. It is stored once and not changed after. This "
+        "works for a want that is not held too. Not wanting to act on it is an answer as well, and then nothing else is done.\n"
+        f"If it needs more than this one turn, a pursuit carries it on: `{DIG} pursue \"<what>\" --about <thing|question|make> --want {want_id} "
+        f"--because \"<why>\"`. The want has to be held for a pursuit: `{want} hold {want_id} --because \"<why>\"`. Its next turns start by themselves, as often as is chosen at the end of each: "
+        f"`{DIG} pursue next --now`, `--at <time>`, `--wait <what>`, `--finish` or `--let-go`, with --because. It is after a thing, a question or "
+        "something to make, never after a person. One turn is enough for many wants, and then no pursuit is opened.")
     after = (
         f"At the end, open the want again: `{want} {want_id}`. Its story shows what was expected. Set that beside what happened. Then give "
         "one answer about the want, and let its --because say how the result compared with what was expected:\n"

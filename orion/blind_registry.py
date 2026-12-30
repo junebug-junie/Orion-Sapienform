@@ -64,15 +64,9 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {"curiosity_offer_decisions": ("arm", "arm_propensities", "value_arm_propensity"),
          "temporal_self_event": ("payload_json.arm",),
          "personality_choice": ("situation", "chosen_market_rank")},
-        {},
-        "Which order the offers came in (PR #3183). A self-inquiry run's 'arm' is the line's name, not an arm.",
-    ),
-    Experiment(
-        "curiosity_replica_answers",
-        ("orion/curiosity/replica/answers.py:draw_answer_arm",),
-        {},
         {"grammar_acts": ("test_before", "outcome_note")},
-        "Whether the replica's answer reached Prime. The view blanks both columns on the replica's own rows (issue #4858).",
+        "Which order the offers came in (PR #3183). A self-inquiry run's 'arm' is the line's name, not an arm. The replica's plan "
+        "acts are absent from the grammar_acts view (issue #4858), so the table stays closed.",
     ),
     Experiment(
         "cooling_act",
@@ -395,7 +389,6 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
     "arm_for": ("orion/fcc/turn_end_review_hook.py:decide", "services/orion-durable-runs/app/cooling_act.py:CoolingAct._act"),
     "control_pairs": ("services/orion-dream/app/cycle.py:run_cycle_once",),
     "design_switchback": ("services/orion-prediction/app/effects.py:Effects.design_experiment",),
-    "draw_answer_arm": ("services/orion-mind/app/replica_loop.py:ReplicaRuntime._deliver",),
     "draw_side": ("services/orion-hub/scripts/juniper_guess.py:ask_the_stranger",),
     "draw_arm": ("services/orion-durable-runs/app/attention_win_offers.py:AttentionWinOffers.__init__",
                  "services/orion-mind/app/prime_loop.py:PrimeRuntime._question_arm",

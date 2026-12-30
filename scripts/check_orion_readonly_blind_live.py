@@ -130,7 +130,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # Orion's own play ledger, named columns (PR #5977). Forward: a missing apply fails here.
                ROOT / "scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql",
                # Code's marks on an act, covered while Orion looks back at it, and the per-act use row as a view. Forward.
-               ROOT / "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql")
+               ROOT / "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql",
+               # The same cover for the chronology's row of a concern's run. After the file above, which sets that view without it.
+               ROOT / "scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.

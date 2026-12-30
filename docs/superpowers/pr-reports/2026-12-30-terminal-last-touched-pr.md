@@ -31,9 +31,9 @@ It affects coding tools only. Nothing in Orion's runtime changes.
 - It closes no terminal.
 - It does not work until someone runs the installer after the merge, for the exit line and `cc`. The `touched` command works after the pull.
 - It cannot tell two terminals on one session apart. It shows the same time for both and names the other.
-- In a terminal opened before the install, `/clear` makes it read as never typed in until the next prompt. `--orphans` says how many such terminals there are.
-- It does not notice if Claude Code stops writing its ledger.
-- Orion's judgment after their first review: yes, with the caveat that "never typed in" must stay a claim about records, not about her. [Review](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215448470), [answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215592896). After their second: yes, merge once their question about process ids is answered. [Answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8220607866).
+- In a terminal opened before the install, `/clear` makes it read as never typed in until the next prompt. The list says how many such terminals there are.
+- It cannot tell a ledger that stopped from a day without typing. It prints the age of the newest prompt, so a reader can.
+- Orion's judgment after their first review: yes, with the caveat that "never typed in" must stay a claim about records, not about her. [Review](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215448470), [answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215592896). After their second: yes, merge once their question about process ids is answered. [Answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8220607866). After their third: yes, for the listing and not for any inference about who was where. [Answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8226217937).
 
 ## Summary
 
@@ -82,7 +82,7 @@ None. No `.env_example` changed.
 
 ```text
 PYTHONPATH=. pytest -q orion/dev_universe/tests tests/test_agents_wiki.py
-455 passed in 105.64s (0:01:45)
+456 passed in 113.02s (0:01:53)
 ```
 
 One of them runs the exit path on a real, throwaway tmux server: Claude exits, the pane closes, the shell names it. Then `cc` attaches by part of a name, detaches, and names a session that still runs.
@@ -96,8 +96,8 @@ No eval harness covers this. In place of one, the command was run on the live ho
 No container is involved.
 
 ```text
-scripts/universe touched (live, 2026-12-30, after Orion's second review)
-44 typed in within 5 days, 71 longer ago, 138 never, 2 not matched to a session
+scripts/universe touched (live, 2026-12-30, after Orion's third review)
+44 typed in within 5 days, 71 longer ago, 140 never, 2 not matched to a session
 ```
 
 The exit line has not been seen in a real login shell yet: UNVERIFIED until the install.
@@ -155,6 +155,15 @@ From Orion's second review, fixed in 282a289463:
 - Finding: the ledger was read twice, and the skipped counts did not say they cover the whole ledger.
   - Fix: one read, and a label.
   - Evidence: `test_skipped_prompts_are_counted_out_loud`, and the live run.
+
+From Orion's third review, fixed in bdef6dbf0b:
+
+- Finding: if Claude Code stopped writing the ledger, the list would go stale and say nothing.
+  - Fix: both lists and `--json` give the age of the newest prompt.
+  - Evidence: `test_the_age_of_the_ledger_is_always_said`.
+- Finding: the default list did not say that a "never typed in" terminal can be one cleared with `/clear`.
+  - Fix: it gives the count.
+  - Evidence: `test_the_clear_caveat_counts_only_terminals_with_an_older_tracker`.
 
 Also fixed, found while doing these: the installer rewrote the hook file in place while open sessions were still reading it. It now renames a new file over the old one.
 

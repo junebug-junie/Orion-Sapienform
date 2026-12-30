@@ -1201,6 +1201,8 @@ async def _reply_and_artifact(
     for name in ("prime_block_dropped_lines", "prime_block_dropped_concerns", "prime_block_cut_concerns"):
         if getattr(run, name) is None:
             setattr(run, name, getattr(request, name, None))
+    if request is not None and run.earlier_lines_told is None:
+        run.earlier_lines_told = len(getattr(request, "earlier_lines", None) or [])
     # Which chat message a durable attempt answered (issue #5655), failed and refused attempts included.
     if request is not None and run.chat_correlation_id is None:
         run.chat_correlation_id = getattr(request, "chat_correlation_id", None)

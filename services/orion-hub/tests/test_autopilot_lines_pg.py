@@ -100,7 +100,7 @@ def test_a_stopped_turn_comes_back_once(world):
     assert world.tell("other", session_id="thread-2") == []
     assert world.tell("beside") == [], "one turn settles it"
     assert len(world.tell("m2")) == 1, "a second attempt of the same message is told too"
-    world.lines.answered(["m2"], answered_in="m2", session_id=S, settled=None)
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=True)
     assert world.rows() == [("m1", "I will remind you at four.", None, "stopped", None, "told_later", "m2")]
     assert world.tell("m3") == []
 
@@ -129,8 +129,44 @@ def test_a_reply_that_did_not_know_of_the_line_leaves_it_for_the_next_turn(world
     world.lines.answered(["read"], answered_in="read", session_id=S)    # the lane's end, after the save: closed is closed
     assert dict(world.rows("message_id, settled")) == {"late": "unseen", "read": "reply"}
     assert [(e.line, e.turn_end) for e in world.tell("next")] == [("late", "answered")]
-    world.lines.answered(["next"], answered_in="next", session_id=S)
+    world.lines.answered(["next"], answered_in="next", session_id=S, told=1, told_settled=True)
     assert dict(world.rows("message_id, settled"))["late"] == "told_later" and world.tell("after") == []
+
+
+@pytest.mark.parametrize("told, judge, settled, comes_back", [
+    (1, True, "told_later", False), (1, False, "told_open", False), (1, None, "told_unknown", False),
+    (0, None, None, True),    # an older governor: the motor was never told
+])
+def test_only_the_judge_says_that_a_later_reply_settled_it(world, told, judge, settled, comes_back):
+    world.ack("m1")
+    world.lines.ended("m1", "stopped")
+    assert len(world.tell("m2")) == 1
+    world.lines.answered(["m2"], answered_in="m2", session_id=S, told=told, told_settled=judge)
+    world.lines.answered(["m2"], answered_in="m2", session_id=S)    # the lane's end
+    assert world.rows("settled") == [(settled,)]
+    assert bool(world.tell("m3")) is comes_back
+
+
+def test_the_judges_answer_outranks_a_sweep_that_saw_the_reply_first(world):
+    world.ack("old")
+    world.lines.ended("old", "failed")
+    world.ack("m1")
+    assert len(world.tell("m1")) == 1
+    world.do("insert into chat_history_log (correlation_id, prompt, response) values ('m1', 'q', 'a')")
+    world.do("update chat_autopilot_line set said_at = now() - interval '11 minutes' where message_id = 'm1'")
+    world.sweep()
+    assert dict(world.rows("message_id, settled")) == {"old": "told_unknown", "m1": "unknown"}
+    world.lines.answered(["m1"], answered_in="m1", session_id=S, seen=["m1"], settled=False, told=1, told_settled=False)
+    assert dict(world.rows("message_id, settled")) == {"old": "told_open", "m1": "open"}
+
+
+def test_one_bad_row_costs_that_row_and_not_the_others(caplog):
+    at = datetime(2026, 12, 30, tzinfo=timezone.utc)
+    lines = AutopilotLines()
+    lines._run = lambda *_a: [{"line": "bad", "said_at": at, "turn_end": "declined", "her_message": None},
+                              {"line": "good", "said_at": at, "turn_end": "stopped", "her_message": None}]
+    assert [e.line for e in asyncio.run(lines.to_settle(session_id=S, message_id="m"))] == ["good"]
+    assert "autopilot_line_not_told" in caplog.text
 
 
 def _started(world, ago: timedelta):
@@ -146,7 +182,7 @@ def test_after_a_new_start_the_next_message_hears_of_it_within_a_minute_or_two(w
     assert [e.turn_end for e in world.tell("m3")] == ["failed"]
 
 
-@pytest.mark.parametrize("saved, comes_back, settled", [(True, False, "told_later"), (False, True, None)])
+@pytest.mark.parametrize("saved, comes_back, settled", [(True, False, "told_unknown"), (False, True, None)])
 def test_a_start_in_the_middle_of_the_turn_that_was_told(world, saved, comes_back, settled):
     world.ack("m1")
     world.lines.ended("m1", "failed")
@@ -175,7 +211,7 @@ def test_at_most_five_at_once_oldest_first_and_the_rest_later(world):
         world.ack(f"m{n}", line=f"line {n}")
         world.lines.ended(f"m{n}", "failed")
     assert [e.line for e in world.tell("next")] == [f"line {n}" for n in range(5)]
-    world.lines.answered(["next"], answered_in="next", session_id=S, settled=None)
+    world.lines.answered(["next"], answered_in="next", session_id=S, told=5, told_settled=True)
     assert [e.line for e in world.tell("after")] == ["line 5", "line 6"]
 
 
@@ -275,7 +311,7 @@ def test_hub_writes_it_with_its_own_login_and_orion_reads_it(engine, caplog):
         world.lines.ended("m1", "failed")
         world.sweep()
         assert len(world.tell("m2")) == 1
-        world.lines.answered(["m2"], answered_in="m2", session_id=S, settled=None)
+        world.lines.answered(["m2"], answered_in="m2", session_id=S, told=1, told_settled=True)
         world.lines._thread.submit(lambda: None).result()
         assert "autopilot_lines" not in caplog.text
         with as_orion.connect() as conn:

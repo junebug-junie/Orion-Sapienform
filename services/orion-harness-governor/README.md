@@ -211,8 +211,9 @@ The turn is also told what the quick ack said (`HarnessRunRequestV1.first_reply`
 revises it or adds to it (`revises_first_reply`, `adds_to_first_reply`), and whether anything it promised or claimed is left
 standing (`settles_first_reply`). `HarnessRunRequestV1.earlier_lines` are quick acks from before that no reply settled: the motor
 is told to settle them, and the judge reads them so that taking one back is grounded. Deploy in this
-order: this service, orion-cortex-exec, Hub. An older governor drops the key without a word, and Hub then marks the lines as told
-when the reply comes, so they are lost.
+order: this service, orion-cortex-exec, Hub. The governor sends back how many lines the motor
+was told of (`earlier_lines_told`). An older one sends nothing, and Hub then gives the lines to the next turn. The judge says if
+the reply settled them (`settles_earlier_lines`).
 
 ```bash
 docker logs orion-athena-harness-governor 2>&1 | grep "interject "

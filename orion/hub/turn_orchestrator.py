@@ -2613,7 +2613,9 @@ async def _publish_unified_turn_chat_history(
     autopilot_lines.answered(
         [persist_id, *(m.id for m in later)], answered_in=persist_id, session_id=session_id,
         seen=[*([persist_id] if knew_first_reply or not saved_now else []), *(m.id for m in later if m.ack)],
-        settled=getattr(run.reflection, "settles_first_reply", None) if saved_now else None)
+        settled=getattr(run.reflection, "settles_first_reply", None) if saved_now else None,
+        told=(run.earlier_lines_told or 0) if saved_now else None,
+        told_settled=getattr(run.reflection, "settles_earlier_lines", None))
 
     # 2026-08-14: the third, raw-dict legacy publish to `chat_history_channel`
     # was deleted here (the WS twin of the one in

@@ -66,7 +66,7 @@ def test_a_reply_that_answers_two_messages_is_one_row_with_both(monkeypatch, dur
     (item,) = meta["interjections"]
     assert item == {"id": LATER.id, "said_at": LATER.said_at, "prompt_start": 14, "prompt_chars": 17}
     assert turn.prompt[item["prompt_start"]:][:item["prompt_chars"]] == "and the blue one?"
-    assert ANSWERED == [([CHAT, LATER.id], {"answered_in": CHAT, "session_id": "sess-1", "seen": [LATER.id], "settled": None})]
+    assert ANSWERED == [([CHAT, LATER.id], {"answered_in": CHAT, "session_id": "sess-1", "seen": [LATER.id], "settled": None, "told": 0, "told_settled": None})]
     assert "blue one" not in str(meta), "her words stand in the row, once"
 
 
@@ -74,6 +74,14 @@ def test_a_reply_that_answers_two_messages_is_one_row_with_both(monkeypatch, dur
 def test_only_a_line_the_turn_knew_of_can_be_settled_by_its_reply(monkeypatch, knew, ack, seen):
     _save(monkeypatch, _run(LATER.model_copy(update={"ack": ack}), settles=True), knew_first_reply=knew)
     assert [kw["seen"] for _, kw in ANSWERED] == [seen]
+
+
+@pytest.mark.parametrize("told, told_settled", [(2, True), (2, False), (2, None), (None, None)])
+def test_the_saved_reply_says_what_became_of_the_lines_from_before(monkeypatch, told, told_settled):
+    run = _run()
+    run.earlier_lines_told, run.reflection.settles_earlier_lines = told, told_settled
+    _save(monkeypatch, run)
+    assert [(kw["told"], kw["told_settled"]) for _, kw in ANSWERED] == [(told or 0, told_settled)]
 
 
 def test_a_third_message_is_found_in_the_prompt_too(monkeypatch):

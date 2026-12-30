@@ -32,17 +32,22 @@ UPDATE chat_autopilot_line SET turn_end = :turn_end, ended_at = now() WHERE mess
 """
 # The turn that was told of an earlier line died too, so nobody settled it: the next one is told.
 _TELL_AGAIN_SQL = """
-UPDATE chat_autopilot_line SET told_in = NULL, told_at = NULL WHERE told_in = :message_id AND settled IS DISTINCT FROM 'told_later'
+UPDATE chat_autopilot_line SET told_in = NULL, told_at = NULL WHERE told_in = :message_id AND coalesce(settled, '') NOT IN ('told_later', 'told_open', 'told_unknown')
 """
 # A reply that is saved outranks an end that was written while it was still on its way.
 _ANSWERED_SQL = """
 UPDATE chat_autopilot_line SET turn_end = 'answered', ended_at = now(), answered_in = :answered_in,
   session_id = coalesce(session_id, :session_id),
   settled = CASE WHEN kind = 'ack' AND line IS NOT NULL
-    THEN coalesce(settled, CASE WHEN message_id = ANY(CAST(:seen AS text[])) THEN :settled ELSE 'unseen' END) END
-WHERE message_id = ANY(:message_ids) AND turn_end IS DISTINCT FROM 'answered'
+    THEN coalesce(nullif(settled, 'unknown'), CASE WHEN message_id = ANY(CAST(:seen AS text[])) THEN :settled ELSE 'unseen' END) END
+WHERE message_id = ANY(:message_ids) AND (turn_end IS DISTINCT FROM 'answered'
+  OR (settled = 'unknown' AND message_id = ANY(CAST(:seen AS text[]))))    -- the sweep saw the saved reply before the judge's answer came
 """
-_TOLD_LATER_SQL = "UPDATE chat_autopilot_line SET settled = 'told_later' WHERE told_in = :answered_in"
+# The turn that was told of an earlier line answered. That alone settles nothing: the judge says it.
+_TOLD_LATER_SQL = """
+UPDATE chat_autopilot_line SET settled = :told WHERE told_in = :answered_in
+  AND coalesce(settled, '') NOT IN ('told_later', 'told_open')
+"""
 # A line comes back when its turn died or was put off, when the judge said that its reply left something of it standing, or when
 # that reply was written without knowing of it. Not after a no of Orion's (declined): that is an answer.
 _TELL_SQL = """
@@ -78,12 +83,13 @@ WHERE a.line_id = e.line_id AND e.how IS NOT NULL
 """
 # The same for the turn that was told of an earlier line. It may have no line of its own, so its own rows alone do not say it.
 _SWEEP_TOLD_LATER_SQL = """
-UPDATE chat_autopilot_line t SET settled = 'told_later' WHERE t.told_in IS NOT NULL AND t.settled IS DISTINCT FROM 'told_later'
+UPDATE chat_autopilot_line t SET settled = 'told_unknown'
+WHERE t.told_in IS NOT NULL AND coalesce(t.settled, '') NOT IN ('told_later', 'told_open', 'told_unknown')
   AND EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = t.told_in AND btrim(coalesce(c.response, '')) <> '')
 """
 _SWEEP_TOLD_SQL = """
 UPDATE chat_autopilot_line t SET told_in = NULL, told_at = NULL
-WHERE t.told_in IS NOT NULL AND t.settled IS DISTINCT FROM 'told_later' AND (
+WHERE t.told_in IS NOT NULL AND coalesce(t.settled, '') NOT IN ('told_later', 'told_open', 'told_unknown') AND (
   EXISTS (SELECT 1 FROM chat_autopilot_line d WHERE d.message_id = t.told_in AND d.turn_end <> 'answered')
   OR EXISTS (SELECT 1 FROM chat_turn_path p WHERE p.chat_correlation_id = t.told_in
              AND (p.closed_reason IN ('stopped', 'declined') OR p.unanswered_at IS NOT NULL))
@@ -149,12 +155,16 @@ class AutopilotLines:
         self._thread.submit(self._run, (_TELL_AGAIN_SQL, {"message_id": message_id}))
 
     def answered(self, message_ids: Sequence[str], *, answered_in: str, session_id: Any, seen: Sequence[str] = (),
-                 settled: Optional[bool] = None) -> None:
+                 settled: Optional[bool] = None, told: Optional[int] = None, told_settled: Optional[bool] = None) -> None:
         """A reply came. ``seen``: the messages whose quick ack its turn knew of. ``settled``: what the judge said about those, None
-        when no judge gave an answer. A line that is already closed as answered stays as it is."""
+        when no judge gave an answer. A line that is already closed as answered stays as it is. ``told``: how many earlier lines the
+        governor put in front of the motor, and ``told_settled`` what the judge said of them. With 0 nobody was told, so they go back."""
+        later = () if told is None else ((_TOLD_LATER_SQL, {
+            "answered_in": answered_in, "told": "told_unknown" if told_settled is None else "told_later" if told_settled else "told_open",
+        }),) if told else ((_TELL_AGAIN_SQL, {"message_id": answered_in}),)
         self._thread.submit(self._run, (_ANSWERED_SQL, {
             "message_ids": list(message_ids), "answered_in": answered_in, "session_id": str(session_id) if session_id else None,
-            "seen": list(seen), "settled": "unknown" if settled is None else "reply" if settled else "open"}), (_TOLD_LATER_SQL, {"answered_in": answered_in}))
+            "seen": list(seen), "settled": "unknown" if settled is None else "reply" if settled else "open"}), *later)
 
     async def to_settle(self, *, session_id: Any, message_id: str) -> list[HarnessEarlierLineV1]:
         """The earlier lines in this thread that no reply settled. From here on they belong to this message's turn."""
@@ -165,7 +175,13 @@ class AutopilotLines:
             "her_max": HER_MESSAGE_MAX_CHARS}))
         try:
             rows = await asyncio.wait_for(asyncio.wrap_future(asked), timeout=READ_WAIT_SEC)
-            return [HarnessEarlierLineV1.model_validate(r) for r in sorted(rows or [], key=lambda r: r["said_at"])]
+            lines = []
+            for row in sorted(rows or [], key=lambda r: r["said_at"]):
+                try:
+                    lines.append(HarnessEarlierLineV1.model_validate(row))
+                except ValueError as exc:    # one bad row costs that row, not the others
+                    logger.warning("autopilot_line_not_told message=%s turn_end=%s err=%s", message_id, row.get("turn_end"), type(exc).__name__)
+            return lines
         except Exception as exc:  # noqa: BLE001 -- the next turn is told
             logger.warning("autopilot_lines_not_read message=%s err=%s", message_id, type(exc).__name__)
             self._thread.submit(self._run, (_TELL_AGAIN_SQL, {"message_id": message_id}))

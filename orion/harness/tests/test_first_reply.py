@@ -103,6 +103,7 @@ def test_the_judge_reads_the_earlier_lines_so_that_taking_one_back_is_grounded()
                 repair_overlay=make_repair_overlay(), user_message="which bench?")
     asked = _render(build_finalize_reflect_context(**base, earlier_lines=EARLIER))
     assert "EARLIER LINES" in asked and "I will remind you at four." in asked and "settles_first_reply" not in asked
+    assert "- settles_earlier_lines: boolean" in asked and "Orion was told to settle these" in asked
     assert "EARLIER LINES" not in _render(build_finalize_reflect_context(**base))
 
 
@@ -124,6 +125,22 @@ async def test_the_judge_says_if_anything_of_the_first_reply_still_stands(settle
         substrate_appraisal=make_appraisal(surprise_level=0.5), repair_overlay=make_repair_overlay(),
         user_message="which bench?", cortex_client=judge, first_reply=first, earlier_lines=earlier)
     assert (reflection.settles_first_reply, reflection.adds_to_first_reply) == (kept, adds)
+
+
+@pytest.mark.parametrize("answer, earlier, kept", [(True, EARLIER, True), (False, EARLIER, False), ("maybe", EARLIER, None), (True, [], None)])
+@pytest.mark.asyncio
+async def test_the_judge_says_if_the_lines_from_before_are_settled_also_on_a_calm_turn(answer, earlier, kept):
+    asked = []
+
+    async def judge(req):
+        asked.append(req.context["structured_output_schema"]["required"])
+        return {"final_text": json.dumps({**GOOD_JUDGEMENT, "settles_earlier_lines": answer})}
+
+    reflection, _, _ = await run_finalize_reflection(
+        correlation_id="c", draft_text="Bench one.", thought=make_thought(), substrate_appraisal=make_appraisal(surprise_level=0.0),
+        repair_overlay=make_repair_overlay(), user_message="which bench?", cortex_client=judge, earlier_lines=earlier)
+    assert reflection.settles_earlier_lines is kept
+    assert ["settles_earlier_lines" in keys for keys in asked] == ([True] if earlier else [])
 
 
 def test_the_request_takes_no_more_lines_than_hub_sends():

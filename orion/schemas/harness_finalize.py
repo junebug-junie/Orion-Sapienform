@@ -265,6 +265,8 @@ class FinalizeReflectionV1(BaseModel):
     # something still stands, so the reply is always shown whole and the next turn in the thread is told of the line
     # (docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md). None: not asked or not answered.
     settles_first_reply: bool | None = None
+    # The same question about the lines from before in this thread (HarnessRunRequestV1.earlier_lines), all together.
+    settles_earlier_lines: bool | None = None
 
 
 class HarnessVerdictMoleculeV1(BaseModel):
@@ -408,7 +410,7 @@ class HarnessRunRequestV1(BaseModel):
     # so an older governor drops it: deploy the governor before Hub.
     first_reply: str | None = Field(default=None, max_length=FIRST_REPLY_MAX_CHARS)
     # Autopilot lines from earlier in this thread that no reply settled (Hub: scripts/autopilot_lines.py). The motor settles them, and
-    # the 5b judge reads them so that taking one back reads as grounded. An older governor drops the key: deploy it before Hub.
+    # the 5b judge reads them so that taking one back reads as grounded. An older governor drops the key and does not send earlier_lines_told.
     earlier_lines: list[HarnessEarlierLineV1] = Field(default_factory=list, max_length=HARNESS_EARLIER_LINES_MAX)
     # Which Hub chat mode ("orion" or "agent") initiated this run --
     # threaded through so orion-harness-governor's own grammar trace
@@ -630,6 +632,9 @@ class HarnessRunV1(BaseModel):
     prime_block_dropped_lines: int | None = None
     prime_block_dropped_concerns: int | None = None
     prime_block_cut_concerns: int | None = None
+    # How many HarnessRunRequestV1.earlier_lines the motor's prompt held. None: a governor that does not know the field, so nobody
+    # was told, and Hub gives the lines back to the next turn.
+    earlier_lines_told: int | None = None
     # HarnessRunRequestV1.chat_correlation_id, copied by the governor in the same place. Stored in
     # harness_turn_trace.chat_correlation_id, so one query from the message id finds every attempt.
     chat_correlation_id: str | None = None

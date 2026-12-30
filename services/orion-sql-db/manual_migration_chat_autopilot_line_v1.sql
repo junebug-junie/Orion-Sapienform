@@ -29,9 +29,10 @@ create table if not exists chat_autopilot_line (
     -- The message whose reply answered this one. Another id than message_id when it was read by a turn that already ran.
     answered_in text,
     -- Acks with words only. 'reply': the judge says that the reply settled it. 'open': the judge says that something of it still
-    -- stands. 'unseen': the reply was written without knowing of the line. 'unknown': answered, and no judge said. 'told_later': a
-    -- later turn was told of it, and its reply reached her.
-    settled text check (settled in ('reply', 'open', 'unseen', 'unknown', 'told_later')),
+    -- stands. 'unseen': the reply was written without knowing of the line. 'unknown': answered, and no judge said. The next
+    -- three: a later turn was told of it and answered. 'told_later': the judge says that this reply settled it. 'told_open': the
+    -- judge says that it did not. 'told_unknown': no judge said.
+    settled text check (settled in ('reply', 'open', 'unseen', 'unknown', 'told_later', 'told_open', 'told_unknown')),
     -- The later message whose turn was told of this line, and when. Empty again when that turn dies.
     told_in text,
     told_at timestamptz,

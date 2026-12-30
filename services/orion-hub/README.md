@@ -153,7 +153,7 @@ The home tab shows things in this order:
 1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
 2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
 3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
-4. **Eight tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, work in play, wants, pursuits. "Open larger" gives the row the whole screen.
+4. **Tiles over one row of cards:** Orion's questions, chores, people, memory pages, scratch wiki, projects, work in play, wants, what Orion is shown (only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
 `hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `arcs.js`, `wants.js`, `pursuits.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
@@ -6122,6 +6122,18 @@ Browser check: `evals/prime_agenda_server.py`, then `node evals/prime_agenda_bro
 Every want Orion kept with `dig want`, in their words: held now, active, met or let go. Read-only. A held want says what it is about and what it waits for. One that names nothing on record says that nothing that happens can touch it, so its silence is not read as calm. A want that was held, touched or tried shows its story: what was said, what touched it, when it was offered to Prime, what Orion expected, what was tried and what came back. A try Orion has not answered yet shows what they expected. Only Orion says a want is met; the card shows it and has no button for it. When Orion named the needs a want is for, the card lists them. When a need is part of its story, the card says what the want began as, and the story shows when the need reached for it, when that need was seen to be quiet (a time, not a cause), and the project it became.
 
 Route: `GET /api/wants` (`scripts/wants_routes.py`; page: `static/js/wants.js`). Reads `orion_want_event`, `orion_want_touch`, `orion_want_touch_mark`, `orion_want_offer`, `orion_need_reach`, `orion_project` (`from_want_id`), `grammar_acts` (`goal_ref`), `chat_history_log` and `harness_turn_trace`. The held state and the story come from `orion/wants/story.py`, the same fold `dig want` shows. A table that is not there is named on the status line. Designs: `docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`, `docs/superpowers/specs/2026-12-25-need-reaches-want-design.md`.
+
+## What Orion is shown (card)
+
+Orion chooses what they are shown at the start of their own curiosity and self-inquiry runs: their earlier notes and the feed of what the other organs lived, each normal, short or off. They set it with `dig shown` and give a reason. The card shows what is changed now, the reason, since when, what happened since, past changes, and what always stays. It has no control: to change something, ask Orion.
+
+- Switch: `HUB_CURIOSITY_SHOWN_CHOICE_ENABLED` (default false). Off: no read, no copy, both prompts are the usual ones, and the tile is hidden.
+- Path: the act (actor `orion.shown_choice`) is copied into `orion_shown_choice` every minute and before each run (`scripts/shown_desk.py`). A run that a choice changed is one row in `orion_shown_run`.
+- A run whose choices cannot be read is a usual run, and its prompt says nothing about them. Log: `shown_choice_unreadable`.
+- The feed set to short needs an orion-durable-runs that knows `limit` on `/temporal-self/now`. With an older one the feed is as usual and the prompt says so.
+- Never changed: the sittings of the issue #5679 trial, and the naming, voice, showing and urgent ones.
+
+Route: `GET /api/shown` (`scripts/shown_routes.py`; page: `static/js/shown.js`). The settings are data: `config/curiosity/shown_settings.yaml`. Design: `docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md`. Browser test: `tests/test_shown_panel_browser_smoke.py` (Firefox, and WebKit at phone width).
 
 ## Orion's pursuits card
 

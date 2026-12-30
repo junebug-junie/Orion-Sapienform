@@ -1524,6 +1524,15 @@ services:
     - name: public.orion_review_keepup_switch
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/review_keepup_routes.py
+    # What Orion set for the start of their own runs, and the runs a choice changed (dig shown).
+    - name: public.orion_shown_choice
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/shown_desk.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_shown_run
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/shown_desk.py
+      primary_basis: migration REQUIRED-BY
     - name: public.person
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/people_routes.py
@@ -2884,6 +2893,7 @@ services:
     - public.journal_entries
     - public.memory_crystallization_history
     - public.memory_crystallizations
+    - public.orion_shown_choice
     - public.person
     - public.person_fact
     - public.prediction_turn_self_bet

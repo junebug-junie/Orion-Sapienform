@@ -153,7 +153,8 @@ def card_body(rows: list[Mapping[str, Any]], choices: Mapping[str, S.Choice], si
     current = [{"setting": sid, "label": settings.settings[sid].label, "level": c.level, "why": c.why,
                 "since": c.since.isoformat(),
                 "means": settings.settings[sid].card[c.level] if c.changed else "",
-                "since_then": list(since.get(sid, []))} for sid, c in choices.items()]
+                "since_then": list(since.get(sid, []))}
+               for sid, c in sorted(choices.items(), key=lambda kv: not kv[1].changed)]      # what is changed now comes first
     history = [{"choice_id": str(r.get("choice_id") or ""), "setting": str(r.get("setting") or ""),
                 "label": settings.settings[r["setting"]].label if r.get("setting") in settings.settings else str(r.get("setting") or ""),
                 "level": str(r.get("level") or ""), "why": r.get("why"), "at": _iso(r.get("set_at"))}

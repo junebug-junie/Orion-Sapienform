@@ -1,0 +1,96 @@
+"""`dig shown`: a choice is one act that reads back as the same choice, and the command never claims more than was read.
+Made-up words only."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+import orion.dig.__main__ as dig
+from orion.curiosity import shown as S
+from orion.dig import shown as sh
+
+T = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+
+
+def _act(events) -> dict:
+    """What the grammar writer makes of the two events, as far as the copy reads it."""
+    act, done = events[0].act, events[1].act
+    return {"act_id": act.act_id, "object_ref": act.object_ref, "test_before": act.test_before, "outcome_note": done.outcome.note,
+            "session_id": "c1", "set_at": T, "actor": act.actor, "verb": act.verb}
+
+
+@pytest.mark.parametrize("level,why", [("off", "made-up: a reason, with a colon"), ("short", "made-up reason"), ("normal", None)])
+def test_a_choice_comes_back_out_of_its_act_as_the_same_choice(level, why):
+    sent = []
+    lines, entry = sh.set_choice("feed", level, why, publish=sent.extend, now=T, session_id="c1")
+    act = _act(sent)
+    assert act["actor"] == S.CHOICE_ACTOR and act["verb"] == "regulate"
+    assert S.choice_from_act(act) == (f"act:{entry['act_id']}", "feed", level, why, entry["act_id"], "c1", T)
+    assert not any("in force" in t for t in lines)
+
+
+def test_a_choice_that_did_not_reach_the_ledger_is_an_error_not_a_choice():
+    def down(_events):
+        raise RuntimeError("bus down")
+
+    with pytest.raises(sh.ShownError, match="nothing changed"):
+        sh.set_choice("feed", "off", "made-up reason", publish=down, now=T, session_id="c1")
+
+
+def test_what_is_refused():
+    for args in (["set", "feed"], ["set", "feed", "loud"], ["feed", "off"], ["undo"], ["--why", "x"], ["set", "feed", "off", "extra"]):
+        with pytest.raises(sh.ShownError):
+            sh.parse(args)
+    for setting, level, why in (("beliefs", "off", "made up"), ("promises", "off", "made up"), ("feed", "off", None), ("feed", "off", "ab"),
+                                ("feed", "off", "x" * 201)):
+        with pytest.raises(sh.ShownError):
+            sh.set_choice(setting, level, why, publish=lambda e: pytest.fail("filed a refused choice"), now=T, session_id="c1")
+
+
+def test_parse_and_undo_needs_no_reason():
+    assert sh.parse([]) == {"action": "status"}
+    assert sh.parse(["set", "feed", "off", "--why", "two", "words"]) == {"action": "set", "setting": "feed", "level": "off", "why": "two words"}
+    assert sh.parse(["undo", "feed"]) == {"action": "set", "setting": "feed", "level": "normal", "why": None}
+
+
+def _rows(choices, waiting=(), since=()):
+    def rows(sql):
+        if "FROM grammar_acts" in sql:
+            return list(waiting)
+        if sql == S.CHOICE_ROWS_SQL:
+            return list(choices)
+        if isinstance(since, Exception):
+            raise since
+        return list(since)
+    return rows
+
+
+ROW = {"choice_id": "act:1", "setting": "feed", "level": "off", "why": "made-up reason", "set_at": T}
+
+
+def test_status_says_what_holds_and_what_hub_has_not_copied():
+    waiting = {"act_id": "act_2", "object_ref": "shown:earlier_notes", "test_before": "shown:short", "outcome_note": "shown earlier_notes short: made up",
+               "session_id": "c", "set_at": T}
+    text = "\n".join(sh.status(rows=_rows([ROW], [waiting]))[0])
+    assert "feed (the feed of what the other organs lived): off since 2026-12-30 12:00. Your reason: made-up reason" in text
+    assert "earlier_notes (earlier notes): normal, never changed" in text
+    assert "not in force yet: earlier_notes short" in text and "no run has started with it yet" in text
+
+
+def test_status_with_an_unread_table_never_says_normal():
+    def boom(_sql):
+        raise RuntimeError("relation does not exist")
+
+    text = "\n".join(sh.status(rows=boom)[0])
+    assert "UNREAD" in text and "never changed" not in text and "Always there" in text
+    text = "\n".join(sh.status(rows=_rows([ROW], since=RuntimeError("x")))[0])
+    assert "off since" in text and "What happened since could not be read" in text
+
+
+def test_with_many_changes_only_the_list_of_changes_is_cut():
+    many = [{**ROW, "choice_id": f"act:{i}", "setting": s, "level": lv, "why": "made up " * 24} for i in range(6)
+            for s in ("feed", "earlier_notes") for lv in ("short", "off")]
+    lines, _ = sh.status(rows=_rows(many))
+    text = dig.capped(lines, tail="full result: x")
+    assert "Always there, whatever you set" in text and "Change it: shown set" in text and "Runs that never change" in text

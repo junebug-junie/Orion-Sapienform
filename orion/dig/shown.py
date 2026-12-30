@@ -111,7 +111,7 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
         payload["choices"] = stored
     except RuntimeError as exc:
         payload["choices_error"] = str(exc)[:300]
-        lines.append(f"  your choices could not be read ({str(exc)[:200]}), so this cannot say what is in force")
+        lines.append(f"  your choices: UNREAD ({str(exc)[:200]}), so this cannot say what is in force")
     force = S.choices_in_force(stored or [], settings)
     for sid, setting in settings.settings.items():
         c = force.get(sid)
@@ -141,14 +141,14 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
             lines.append(f"  not in force yet: {w[1]} {w[2]}, filed {_at(w[6].isoformat())}. Hub has not copied it. If this "
                          "stays for more than a few minutes, Hub is not reading these choices, and your runs are as usual.")
         payload["waiting"] = [list(map(str, w)) for w in waiting]
-        if stored:
-            lines.append("Your changes, newest first:")
-            lines += [f"  {_at(r.get('set_at'))} {r.get('setting')} {r.get('level')}" + (f": {r['why']}" if r.get("why") else "")
-                      for r in list(reversed(stored))[:HISTORY_SHOWN]]
     lines.append("Always there, whatever you set: " + "; ".join(settings.always_stay) + ".")
     lines.append("Runs that never change: " + ", ".join(settings.untouched_questions)
                  + ", and the voice, showing, naming and urgent ones.")
     lines.append('Change it: shown set <setting> normal|short|off --why "<your words>"  |  shown undo <setting>')
+    if stored:                       # last: a command prints at most 4,000 characters, and this is the part that can grow
+        lines.append("Your changes, newest first:")
+        lines += [f"  {_at(r.get('set_at'))} {r.get('setting')} {r.get('level')}" + (f": {r['why']}" if r.get("why") else "")
+                  for r in list(reversed(stored))[:HISTORY_SHOWN]]
     return lines, payload
 
 

@@ -287,6 +287,17 @@ def test_every_read_has_a_row_limit_that_is_checked() -> None:
     assert set(_ROW_LIMITS) == set(_TIME_COLUMN)
 
 
+def test_a_wiki_that_was_not_read_is_named_even_when_every_row_limit_was_reached() -> None:
+    """An unlock's note shows only the start of the reason, so the long list of row limits comes last."""
+    from app.emergence_projector_loop import _ROW_LIMITS, run_problems
+    from orion.emergence.door import build_unlock_snapshot
+
+    problem = "; ".join(run_problems({name: [{}] * limit for name, limit in _ROW_LIMITS.items()}, None, "scratch wiki not read in full"))
+    assert problem.startswith("scratch wiki not read in full; designed bus wiring not read; row limit reached: ")
+    assert "scratch wiki not read in full" in build_unlock_snapshot("turn:w", [], projector_status="partial", projector_problem=problem).note
+    assert "...." in build_unlock_snapshot("turn:w", [], projector_status="partial", projector_problem=problem).note  # cut, and it says so
+
+
 @pytest.mark.asyncio
 async def test_the_log_carries_no_closed_count(caplog: pytest.LogCaptureFixture) -> None:
     # Orion can read this service's log with `docker logs`. It gets what GET /health gets.

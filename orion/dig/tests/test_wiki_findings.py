@@ -48,6 +48,12 @@ def test_a_finding_is_kept_with_what_it_came_from(world, capsys, marks, looked_u
     assert FOUND in run(capsys, "wiki", "asks/twice")[1]
 
 
+def test_a_finding_says_which_pursuit_its_unlock_was_asked_for(world, capsys, marks, looked_up):
+    looked_up["hub"]["unlock"]["pursuit_id"] = PURSUIT
+    out = run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND, "--from", f"unlock:{UNLOCK}")[1]
+    assert f"looked up just now, opened around turn:seed-1, for {PURSUIT}" in out
+
+
 def test_a_finding_without_from_says_that_nothing_is_named(world, capsys, marks, looked_up):
     assert "from: nothing named" in run(capsys, "wiki", "finding", "twice", HAPPENED, FOUND)[1]
     assert (wiki_dir(world) / "twice.md").read_text().splitlines()[0].endswith(" kind:finding")

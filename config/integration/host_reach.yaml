@@ -188,7 +188,7 @@ services:
     # not emit fails the gate as stale. Only Juniper marks an entry decided. The
     # compose comment on that volume is the record.
     data:/mnt/orion-fcc/repo: {status: decided, why: 'Read-only bind of the FCC sandbox repo. A memory folder, so the registry names it.', ref: '#5173', decided_by: Juniper, decided_on: '2026-12-15'}
-    data:/mnt/orion-fcc/wiki: {status: decided, why: 'Read-only bind of Orion''s scratch wiki, so the emergence projector can see the findings Orion writes there. It never writes to the wiki.', ref: '#6071', decided_by: Juniper, decided_on: '2026-12-30'}
+    data:/mnt/orion-fcc/wiki: {status: decided, why: 'Read-only bind of Orion''s scratch wiki, so the emergence projector can see the findings Orion writes there. It reads the whole folder, stores page names and links but never the text of a page, and never writes to the wiki. Juniper said yes on 2026-12-30 at 06:02 UTC in the coding session that built PR #6071, when it asked if orion-durable-runs may read the wiki folder, read-only.', ref: '#6071', decided_by: Juniper, decided_on: '2026-12-30'}
   services/orion-hardware-watch/docker-compose.yml:hardware-watch:
     docker_root:/mnt/docker: {status: decided, why: Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-prediction/docker-compose.yml:prediction:

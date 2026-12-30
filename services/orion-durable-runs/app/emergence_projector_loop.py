@@ -326,21 +326,20 @@ def run_problems(rows: Mapping[str, list[Any]], bus_rows: Optional[list[Any]], w
     """Why a run must not be stored as ``ok``. Empty: every read was whole and there were acts to score.
 
     Row limits are compared, not ``read_back_to``: a quiet surface also starts later than the window, and that is no fault.
-    Surface names only, never a count: Orion can read this on GET /health.
+    Surface names only, never a count: Orion can read this on GET /health. The list of row limits is last, because it can be long and an
+    unlock's note shows only the start (``_why_partial`` in orion/emergence/door.py).
     """
-    problems = []
+    problems = [wiki_problem] if wiki_problem else []
     if not bus_rows:
         # Without the designed wiring, wired links look unwired.
         problems.append("designed bus wiring not read" if bus_rows is None else "designed bus wiring is empty")
     cut = [name for name, limit in _ROW_LIMITS.items() if len(rows.get(name, ())) >= limit]
     if bus_rows and len(bus_rows) >= BUS_WIRING_LIMIT:
         cut.append("designed bus wiring")
-    if cut:
-        problems.append("row limit reached: " + ", ".join(cut))
     if not rows.get("grammar_acts"):
         problems.append("no act was read")  # about 8,800 in a normal window, so none means the read is broken
-    if wiki_problem:
-        problems.append(wiki_problem)
+    if cut:
+        problems.append("row limit reached: " + ", ".join(cut))
     return problems
 
 

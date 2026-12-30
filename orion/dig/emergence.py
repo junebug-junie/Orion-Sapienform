@@ -97,7 +97,7 @@ def _require_turn(environ: Optional[dict[str, str]] = None) -> str:
 
 
 def look_for_unlock(unlock_id: str, *, call: Optional[Call] = None, environ: Optional[dict[str, str]] = None) -> tuple[str, str]:
-    """(readable | closed | not_there | could_not_check, why; for a readable one, the ref it was opened around). Only Hub's own answer about this unlock is an answer:
+    """(readable | closed | not_there | could_not_check, why; for a readable one, the ref it was opened around, and the pursuit Orion named when they asked for it). Only Hub's own answer about this unlock is an answer:
     a dead Hub, a switched-off door or a turn Hub does not know says nothing about the unlock."""
     try:
         url = f"{hub_url(environ).rstrip('/')}{ORION_EMERGENCE_PATH}/unlocks/{unlock_id}?turn_id={urllib.parse.quote(_require_turn(environ))}"
@@ -110,7 +110,8 @@ def look_for_unlock(unlock_id: str, *, call: Optional[Call] = None, environ: Opt
         return "could_not_check", str(exc)
     unlock = data.get("unlock") if isinstance(data, dict) else None
     if isinstance(unlock, dict) and unlock.get("unlock_id") == unlock_id and unlock.get("status") == "open":
-        return "readable", str(unlock.get("seed_ref") or "")
+        pursuit = unlock.get("pursuit_id")
+        return "readable", str(unlock.get("seed_ref") or "") + (f", for {pursuit}" if pursuit else "")
     return "could_not_check", "Hub's answer is not about this unlock"
 
 

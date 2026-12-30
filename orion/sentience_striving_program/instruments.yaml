@@ -802,6 +802,9 @@ instruments:
         recorded_at: 2026-12-29
         note: >-
           Re-run `python -P -m orion.emergence.replay --days 30` whenever projector surface mappings change.
+          Caveat since PR #6071: `wiki finding` prints a ready `pursue note` line. The `--ref` in it makes no edge and is not scored.
+          The step is scored: it joins the pursuit to the turn, and the turn to the page it wrote. So a sighting that passes through
+          such a step is weak evidence of something unprompted. The `from:` of a finding is not scored either.
       - id: emergence_projector_has_recent_run
         question: >-
           Has the periodic projector stored at least one ok run in the last 24 hours? Needs

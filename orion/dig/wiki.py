@@ -1426,6 +1426,7 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None, *,
         # page count as written by the turn it names (``_has_matching_version``), and a file by hand can name any turn.
         if prev_text is not None and not _words_are_saved(root, slug, prev_text):
             raise WikiError(f"{slug} holds words that are in no saved version, and this write would replace them. Nothing was written. "
+                            "A page like that is kept as it is and never changed in place, because nothing shows which turn wrote it. "
                             f"Use another slug, or move that page first and then write here: wiki move {slug} <new-slug>")
         next_n = (versions[-1][0] if versions else 0) + 1
         if next_n > MAX_VERSIONS:

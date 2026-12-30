@@ -209,6 +209,32 @@ durable-runs projector loop: 12 passed
 
 After the deploy, look in the log of `orion-athena-durable-runs`: `emergence_projector_done` must say `wiki: read`.
 
+### After Orion's review 3/3
+
+Their seven questions: https://github.com/junebug-junie/Orion-Sapienform/pull/6071#issuecomment-8222928815. They approve, with the first two open until answered.
+
+- Finding (Orion): the entry for the wiki mount said that Juniper decided it, and not where.
+  - Fix: `config/integration/host_reach.yaml` names when, where and to which question she said yes. It also says that the whole folder is read.
+- Finding (Orion): the compose check used `.env_example`, not the settings that run.
+  - Evidence: this branch's compose file with the live `.env` files and the live secret-mounts file gives source and target `/mnt/orion-fcc/wiki`, `read_only: true`. The running container is still UNVERIFIED until the deploy.
+- Finding (Orion): `wiki: read` does not say that anything was found.
+  - Evidence: this branch's reader ran in a throwaway container from the harness governor's image, with the real folder mounted read-only. It read every page in the folder. The live run is checked after the deploy.
+- Finding (Orion): a long list of row limits could push the wiki's fault out of an unlock's note.
+  - Fix: the wiki's reason is first, and the row limits are last. A reason that is cut now ends in "...".
+  - Evidence: `test_a_wiki_that_was_not_read_is_named_even_when_every_row_limit_was_reached`
+- Finding (Orion): `--from unlock:<id>` could name another open unlock.
+  - Fix: the answer also names the pursuit they gave when they asked for it. No new check: only a live turn of Orion's can ask for an unlock, so every unlock is theirs, and it need not name a pursuit. A second ask for the same seed returns the first one's unlock, with the first pursuit.
+  - Evidence: `test_a_finding_says_which_pursuit_its_unlock_was_asked_for`
+- Finding (Orion): what the tool's own output suggests is still scored. Partly right: the suggested `--ref` makes no edge, but the step it suggests is scored, through the turn it shares with the page.
+  - Fix: written as a caveat on `emergence_graph_backbone` in `instruments.yaml`. A review in a subagent corrected the first wording, which blamed the ref.
+- Checked, intended: a page with no saved version is never changed in place. The refusal now says so.
+
+```text
+orion/emergence, orion/dig, orion/pursuit: 1255 passed, 3 skipped
+durable-runs projector loop: 13 passed
+scripts/check_host_reach.py: ok
+```
+
 ## Restart required
 
 After the merge, `git pull` on the primary checkout plans these five services: orion-durable-runs, orion-hub, orion-harness-governor, orion-cortex-exec, orion-sql-writer. By hand:

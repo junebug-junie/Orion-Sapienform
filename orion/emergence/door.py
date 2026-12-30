@@ -260,7 +260,8 @@ def _is_blanked_text(text: str) -> bool:
 
 def _why_partial(problem: Any) -> str:
     """The run's own reason, in the words ``run_problems`` stored: names of surfaces, never a count."""
-    return str(problem or "").strip()[:200] or "its reason was not stored"
+    text = str(problem or "").strip()
+    return (text if len(text) <= 200 else text[:197] + "...") or "its reason was not stored"
 
 
 def build_unlock_snapshot(

@@ -1,8 +1,8 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
 -- After a choice, a value is named, or none (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, amendment of 2026-12-30, part 4).
 --
--- prime_choice_value: one row for each Prime thought that made a choice. The question is asked after the choice was stored, and no later thought is
--- shown the answer. A value named afterwards is a reading of the choice, and no proof of its cause.
+-- prime_choice_value: one row for each Prime thought that made a choice. The question is asked after the choice was stored, and nothing gives the
+-- answer to a later thought unless Orion writes about it in a turn. A value named afterwards is a reading of the choice, and no proof of its cause.
 --   status: named (value_id and why), none (a full answer), unreadable (an id that was not shown, or no JSON), no_answer (never asked, or the call
 --           failed). The last two have a reason, and are never counted as none.
 --   chose: kinds and ids of what the thought chose, none of its words.

@@ -23,6 +23,7 @@ TABLE_NAMES = (
     "wonder_page",
     "wonder_stand",
     "wonder_meeting",
+    "wonder_rival",
     "wonder_line_state",
     "orion_want_event",
     "orion_day_letter",

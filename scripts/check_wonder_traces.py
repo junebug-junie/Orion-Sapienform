@@ -61,6 +61,16 @@ def fetch_sitting_from_hub(hub_url: str, sitting_id: str) -> dict[str, Any]:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def rival_words(dsn: str, sitting_id: str) -> dict[str, Any]:
+    """The rivals of the position this sitting took (wonders test 2). They are not Orion's words, and Orion may not meet them either."""
+    import psycopg
+
+    with psycopg.connect(dsn) as conn:
+        rows = conn.execute("SELECT r.holds, r.because, r.so FROM wonder_rival r JOIN wonder_stand s USING (stand_id, version) "
+                            "WHERE s.sitting_id = %s", (sitting_id,)).fetchall()
+    return {"stands": [dict(zip(("holds", "because", "so"), row)) for row in rows]}
+
+
 def scan_postgres(dsn: str, needles: Sequence[str]) -> dict[str, dict[str, int]]:
     import psycopg
 
@@ -107,6 +117,10 @@ def main(argv=None) -> int:
     needles = extract_needles(sitting)
     surfaces: dict[str, dict[str, int]] = {}
     if args.dsn:
+        try:
+            needles += extract_needles(rival_words(args.dsn, args.sitting_id))
+        except Exception:  # noqa: BLE001 -- counted as an error below, so a login that can not read them never reads as clean
+            surfaces["rivals_read"] = {"rows": -1, "rows_with_a_word": -1}
         surfaces.update(scan_postgres(args.dsn, needles))
     for path in args.log_file:
         lines = open(path, encoding="utf-8", errors="ignore").read().splitlines()

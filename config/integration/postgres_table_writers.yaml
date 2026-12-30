@@ -1625,6 +1625,9 @@ services:
     - name: public.wonder_meeting
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/curiosity/wonder_sitting.py
+    - name: public.wonder_rival
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/wonder_rivals.py
     - name: public.wonder_line_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/curiosity/wonder_sitting.py

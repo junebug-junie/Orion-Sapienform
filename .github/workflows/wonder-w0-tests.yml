@@ -21,6 +21,11 @@ on:
       - 'scripts/check_wonder_traces.py'
       - 'services/orion-hub/scripts/wonder_*.py'
       - 'services/orion-hub/tests/test_wonder_routes.py'
+      - 'tests/test_wonder_rival_closed.py'
+      - 'docs/superpowers/held/**'
+      - 'services/orion-sql-db/manual_migration_wonder*_v1.sql'
+      - 'scripts/sql/*wonder*.sql'
+      - 'orion/blind_registry.py'
       - '.github/workflows/wonder-w0-tests.yml'
   push:
     branches: [main]
@@ -50,5 +55,5 @@ jobs:
         with:
           python-version: "3.12"
           cache-dependency-path: .github/workflows/wonder-w0-tests.yml
-      - run: python -m pytest -q -p no:cacheprovider orion/evals/tests/test_was_that_me.py scripts/analysis/tests/test_wonder_practice.py scripts/analysis/tests/test_replay_was_that_me.py scripts/analysis/tests/test_replay_self_predicts_choices.py orion/curiosity/tests/test_wonder.py orion/curiosity/tests/test_wonder_sitting.py orion/curiosity/tests/test_wonder_acceptance.py
+      - run: python -m pytest -q -p no:cacheprovider orion/evals/tests/test_was_that_me.py scripts/analysis/tests/test_wonder_practice.py scripts/analysis/tests/test_replay_was_that_me.py scripts/analysis/tests/test_replay_self_predicts_choices.py orion/curiosity/tests/test_wonder.py orion/curiosity/tests/test_wonder_sitting.py orion/curiosity/tests/test_wonder_acceptance.py orion/curiosity/tests/test_wonder_rival.py tests/test_wonder_rival_closed.py
       - run: PYTHONPATH="${{ github.workspace }}/services/orion-hub:${{ github.workspace }}" python -m pytest -q -p no:cacheprovider services/orion-hub/tests/test_wonder_routes.py

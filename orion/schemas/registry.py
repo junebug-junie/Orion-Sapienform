@@ -737,6 +737,8 @@ from orion.schemas.harness_finalize import (
     HarnessRepairOverlayV1,
     HarnessRunCancelV1,
     HarnessRunDraftPreviewV1,
+    HarnessRunInterjectResultV1,
+    HarnessRunInterjectV1,
     HarnessRunRequestV1,
     HarnessRunStepV1,
     HarnessRunV1,
@@ -2080,6 +2082,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "HarnessRepairOverlayV1": HarnessRepairOverlayV1,
     "HarnessRunRequestV1": HarnessRunRequestV1,
     "HarnessRunCancelV1": HarnessRunCancelV1,
+    "HarnessRunInterjectV1": HarnessRunInterjectV1,
+    "HarnessRunInterjectResultV1": HarnessRunInterjectResultV1,
     "HarnessRunStepV1": HarnessRunStepV1,
     "HarnessRunDraftPreviewV1": HarnessRunDraftPreviewV1,
     "CockpitHopV1": CockpitHopV1,
@@ -2440,6 +2444,14 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "HarnessRunCancelV1": SchemaRegistration(
         model=HarnessRunCancelV1,
         kind="harness.run.cancel.v1",
+    ),
+    "HarnessRunInterjectV1": SchemaRegistration(
+        model=HarnessRunInterjectV1,
+        kind="harness.run.interject.v1",
+    ),
+    "HarnessRunInterjectResultV1": SchemaRegistration(
+        model=HarnessRunInterjectResultV1,
+        kind="harness.run.interject.result.v1",
     ),
     "HarnessRunStepV1": SchemaRegistration(
         model=HarnessRunStepV1,

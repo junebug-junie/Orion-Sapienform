@@ -512,6 +512,40 @@ class HarnessRunCancelV1(BaseModel):
     reason: str = "client_disconnect"
 
 
+class HarnessInterjectionV1(BaseModel):
+    """One message Juniper sent while a turn ran (docs/superpowers/specs/2026-12-29-quick-ack-design.md, part 4)."""
+
+    id: str = Field(..., min_length=1, max_length=128)
+    text: str = Field(..., min_length=1)
+    said_at: str | None = None
+    # What the small model already said to this message, on autopilot.
+    ack: str | None = Field(default=None, max_length=2000)
+
+
+class HarnessRunInterjectV1(BaseModel):
+    """Hub asks the governor to put a message where the running turn reads it at its next step, or to take it back."""
+
+    schema_version: Literal["harness.run.interject.v1"] = "harness.run.interject.v1"
+    # The chat message the running turn answers. A durable attempt has another turn id; this one stays the same.
+    chat_correlation_id: str = Field(..., min_length=1)
+    op: Literal["put", "withdraw"]
+    message_id: str = Field(..., min_length=1, max_length=128)
+    # Set for "put".
+    message: HarnessInterjectionV1 | None = None
+
+
+class HarnessRunInterjectResultV1(BaseModel):
+    """put: accepted = the turn will be offered it. That it was READ is only known from HarnessRunV1.interjections.
+    withdraw: accepted = the turn will not read it."""
+
+    schema_version: Literal["harness.run.interject.result.v1"] = "harness.run.interject.result.v1"
+    chat_correlation_id: str
+    message_id: str
+    accepted: bool
+    # not_started: no turn has a mailbox under this id (yet). closed: the turn reads nothing more. too_late: read already.
+    reason: Literal["not_started", "closed", "too_late", "invalid", "error"] | None = None
+
+
 class HarnessRunStepV1(BaseModel):
     schema_version: Literal["harness.run.step.v1"] = "harness.run.step.v1"
     correlation_id: str
@@ -689,3 +723,6 @@ class HarnessRunV1(BaseModel):
     # lane}, failed turns included, but not one a governor restart cut or one refused before the CLI starts. window_known false = the pool gave no window and the governor's own ceiling was used.
     # None on every other turn. Query run_artifact->'reply_cap'->>'cap'.
     reply_cap: dict[str, Any] | None = None
+    # Messages Juniper sent while this turn ran and that Orion read in it (orion/fcc/interject.py), in the order she said them.
+    # Hub gives them no turn of their own when this run has an answer. Empty also from a governor that predates the field.
+    interjections: list[HarnessInterjectionV1] = Field(default_factory=list)

@@ -3895,6 +3895,26 @@ channels:
     stability: "experimental"
     since: "2026-07-10"
 
+  - name: "orion:harness:run:interject"
+    kind: "request"
+    schema_id: "HarnessRunInterjectV1"
+    message_kind: "harness.run.interject.v1"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-harness-governor"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-30"
+    description: "A message Juniper sent while a chat turn runs. The governor puts it where the running motor's hook reads it at the next step. The reply says whether that turn can still be offered it; whether it was read is in HarnessRunV1.interjections."
+
+  - name: "orion:harness:run:interject:result:*"
+    kind: "result"
+    schema_id: "HarnessRunInterjectResultV1"
+    message_kind: "harness.run.interject.result.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-30"
+
   - name: "orion:harness:run:result:*"
     kind: "result"
     schema_id: "HarnessRunV1"

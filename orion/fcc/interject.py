@@ -46,12 +46,12 @@ def _safe(value: Any) -> str:
     return name
 
 
-def _chat_dir(chat_id: str, root: Path) -> Path:
-    return root / SUBDIR / "chats" / _safe(chat_id)
+def _chat_dir(chat_id: str, root: Optional[Path]) -> Path:
+    return (root or DEFAULT_STATE_DIR) / SUBDIR / "chats" / _safe(chat_id)
 
 
-def _turn_file(turn_id: str, root: Path) -> Path:
-    return root / SUBDIR / "turns" / _safe(turn_id)
+def _turn_file(turn_id: str, root: Optional[Path]) -> Path:
+    return (root or DEFAULT_STATE_DIR) / SUBDIR / "turns" / _safe(turn_id)
 
 
 def _write(path: Path, text: str) -> None:
@@ -66,7 +66,7 @@ def _write(path: Path, text: str) -> None:
 
 # --- the governor's side ---------------------------------------------------------------------------
 
-def open_mailbox(turn_id: str, chat_id: str, *, root: Path = DEFAULT_STATE_DIR) -> None:
+def open_mailbox(turn_id: str, chat_id: str, *, root: Optional[Path] = None) -> None:
     """The turn starts. An earlier attempt at the same chat message may have been killed after it read something: that is
     offered again."""
     box = _chat_dir(chat_id, root)
@@ -83,7 +83,7 @@ def open_mailbox(turn_id: str, chat_id: str, *, root: Path = DEFAULT_STATE_DIR) 
     _prune(root)
 
 
-def put(chat_id: str, message: dict[str, Any], *, root: Path = DEFAULT_STATE_DIR) -> bool:
+def put(chat_id: str, message: dict[str, Any], *, root: Optional[Path] = None) -> bool:
     """Offer one message ({"id", "text", "said_at", "ack"}). False: this turn reads nothing any more."""
     box, name = _chat_dir(chat_id, root), f"{_safe(message['id'])}.json"
     if (box / "taken" / name).exists():
@@ -95,7 +95,7 @@ def put(chat_id: str, message: dict[str, Any], *, root: Path = DEFAULT_STATE_DIR
     return True
 
 
-def withdraw(chat_id: str, message_id: str, *, root: Path = DEFAULT_STATE_DIR) -> bool:
+def withdraw(chat_id: str, message_id: str, *, root: Optional[Path] = None) -> bool:
     """She took it back. False: the turn has read it already, or never had it."""
     try:
         (_chat_dir(chat_id, root) / "open" / f"{_safe(message_id)}.json").unlink()
@@ -104,7 +104,15 @@ def withdraw(chat_id: str, message_id: str, *, root: Path = DEFAULT_STATE_DIR) -
         return False
 
 
-def close(chat_id: str, *, root: Path = DEFAULT_STATE_DIR) -> None:
+def status(chat_id: str, message_id: Optional[str] = None, *, root: Optional[Path] = None) -> str:
+    """"taken" (the turn has read that message), "open", "closed", or "absent": no turn has a mailbox under this id."""
+    box = _chat_dir(chat_id, root)
+    if message_id and (box / "taken" / f"{_safe(message_id)}.json").exists():
+        return "taken"
+    return "open" if (box / "open").is_dir() else "closed" if (box / "closed").is_dir() else "absent"
+
+
+def close(chat_id: str, *, root: Optional[Path] = None) -> None:
     box = _chat_dir(chat_id, root)
     try:
         os.rename(box / "open", box / "closed")
@@ -112,12 +120,12 @@ def close(chat_id: str, *, root: Path = DEFAULT_STATE_DIR) -> None:
         pass    # closed already, or never opened
 
 
-def taken_messages(chat_id: str, *, root: Path = DEFAULT_STATE_DIR) -> list[dict[str, Any]]:
+def taken_messages(chat_id: str, *, root: Optional[Path] = None) -> list[dict[str, Any]]:
     """What the turn has read, in the order she said it."""
     return _read_all(_chat_dir(chat_id, root) / "taken")
 
 
-def forget(turn_id: str, chat_id: str, *, root: Path = DEFAULT_STATE_DIR) -> None:
+def forget(turn_id: str, chat_id: str, *, root: Optional[Path] = None) -> None:
     """The turn is over and answered."""
     try:
         _turn_file(turn_id, root).unlink(missing_ok=True)
@@ -138,9 +146,10 @@ def _read_all(folder: Path) -> list[dict[str, Any]]:
     return sorted(out, key=lambda m: str(m.get("said_at") or ""))
 
 
-def _prune(root: Path) -> None:
+def _prune(root: Optional[Path]) -> None:
     """A turn that was killed and never tried again leaves its folder. Her words do not stay there."""
     oldest = time.time() - KEEP_SEC
+    root = root or DEFAULT_STATE_DIR
     for path in [*(root / SUBDIR / "chats").glob("*"), *(root / SUBDIR / "turns").glob("*")]:
         try:
             if path.stat().st_mtime < oldest:
@@ -174,7 +183,7 @@ def _env_file_value(path: Optional[str], key: str) -> Optional[str]:
     return value
 
 
-def chat_of_turn(env: Optional[dict] = None, *, root: Path = DEFAULT_STATE_DIR) -> Optional[str]:
+def chat_of_turn(env: Optional[dict] = None, *, root: Optional[Path] = None) -> Optional[str]:
     """The chat message this motor answers, or None when its turn has no mailbox."""
     env = dict(os.environ) if env is None else env
     turn_id = str(env.get(CORRELATION_ENV) or "").strip() or _env_file_value(env.get("CLAUDE_ENV_FILE"), CORRELATION_ENV)
@@ -186,7 +195,7 @@ def chat_of_turn(env: Optional[dict] = None, *, root: Path = DEFAULT_STATE_DIR) 
         return None
 
 
-def take(chat_id: str, *, root: Path = DEFAULT_STATE_DIR, late: bool = False) -> list[dict[str, Any]]:
+def take(chat_id: str, *, root: Optional[Path] = None, late: bool = False) -> list[dict[str, Any]]:
     """What she said since the last step. Each message is given out once."""
     box = _chat_dir(chat_id, root)
     out = []
@@ -205,7 +214,7 @@ def take(chat_id: str, *, root: Path = DEFAULT_STATE_DIR, late: bool = False) ->
     return out
 
 
-def was_late(chat_id: str, *, root: Path = DEFAULT_STATE_DIR) -> bool:
+def was_late(chat_id: str, *, root: Optional[Path] = None) -> bool:
     """The Stop hook has already held this turn for a message of hers, so its next stop is still the first one to review."""
     try:
         return (_chat_dir(chat_id, root) / "late").exists()

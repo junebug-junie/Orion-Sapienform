@@ -21,6 +21,7 @@ Reads go through ``orion_readonly`` (scripts/sql/2026-12-30_grant_orion_readonly
 """
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
@@ -77,6 +78,10 @@ def choice_act_events(*, setting: str, level: str, why: Optional[str], now: date
                         act_closed_event(act, produced=True, note=note[:500], at=now, **common)]
 
 
+FOR_GOOD = (f"While this is off, runs on the questions that never change, and voice and showing runs, still read the feed, and what they read does not come up "
+            f"again. So most of what arrives in that time will not come back when you turn it on, and nothing older than {S.FEED_REACH_DAYS} days does. "
+            "It stays stored for some months, and you can look it up in temporal_self_event.")
+_UNITS = {"last_runs": "runs", "feed": "moments", "previous_answer": "characters", "continue_note": "characters"}
 NOT_READING = "Hub is not reading these choices now, so your runs are as usual, whatever is set here."
 
 
@@ -133,6 +138,8 @@ def set_choice(setting: str, level: str, why: Optional[str], *, until: Optional[
     if level != S.NORMAL:
         lines.append(f"It ends by itself at {S.end_text(end)}. A run that starts from then on is as usual." if end else
                      "It has no end date: it stands until you change it.")
+    if (setting, level) == ("feed", S.OFF):
+        lines.append(FOR_GOOD)
     if level == S.NORMAL and words and words != " ".join(str(why).split()):
         lines.append(f"Your reason was longer than {S.WHY_MAX} characters, so only its start is kept.")
     if entry.get("act_error") and words:       # the open reached the ledger, the close with the words did not
@@ -169,6 +176,31 @@ def describe(setting: str) -> tuple[list[str], dict]:
     return lines, {"setting": setting, "levels": {lv: [t.text for t in s.text[lv]] for lv in s.text}}
 
 
+def _took_away(choice: S.Choice, runs: Optional[Sequence[dict]], rows: Rows) -> list[str]:
+    """How much a choice takes away. For a feed that is off, that is not known: the runs it changes do not read it. What is known is
+    where it starts again: runs this setting never changes still read the feed, and move that place forward."""
+    sid, level = choice.setting, choice.level
+    if level == S.MORE:
+        return []
+    if (sid, level) == ("feed", S.OFF):
+        try:
+            at = S._utc((rows(S.FEED_READ_SQL) or [{}])[0].get("at"))
+        except RuntimeError:
+            return ["Where the feed starts when you turn it on again could not be read."]
+        if at is None:
+            return ["No finished run has read the feed yet."]
+        return [f"How many moments it leaves out is not known: the runs it changes do not read the feed. If you turned it on now, it would start at {_at(at.isoformat())} UTC, "
+                f"where the last run that read it stopped, or {S.FEED_REACH_DAYS} days back if that is later. Runs this setting never changes still read it. What came before that place does not come up again."]
+    if runs is None:
+        return ["How much it took away could not be read."]
+    for r in runs:
+        levels, less = (json.loads(v) if isinstance(v, str) else v or {} for v in (r.get("levels"), r.get("left_out")))
+        at = S._utc(r.get("shown_at"))
+        if levels.get(sid) == level and less.get(sid) is not None and at is not None and at >= choice.since:
+            return [f"In the last run it changed ({_at(r.get('shown_at'))}), it left out {less[sid]} {_UNITS[sid]}."]
+    return []
+
+
 def status(*, rows: Rows) -> tuple[list[str], dict]:
     """The settings, the choices in force, what happened since, the newest changes, and what always stays."""
     settings = S.load_settings()
@@ -188,6 +220,12 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
         lines.append(f"  your choices: UNREAD ({str(exc)[:200]}), so this cannot say what is in force")
     force = S.choices_in_force(stored or [], settings)
     after: list[str] = []
+    changed_runs: Optional[list[dict]] = None
+    if any(c.changed for c in force.values()):
+        try:
+            changed_runs = payload["left_out"] = rows(S.LEFT_OUT_SQL)
+        except RuntimeError as exc:
+            payload["left_out_error"] = str(exc)[:300]
     for sid, setting in settings.settings.items():
         c, levels = force.get(sid), ", ".join(setting.levels)
         if stored is None:
@@ -200,6 +238,7 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
                          + ("" if reading or not c.changed else " YOUR CHOICE IS NOT IN FORCE NOW: Hub is not reading it." if reading is False else
                             " Whether it is in force now could not be checked."))
             if c.changed:
+                lines += [f"      {t}" for t in _took_away(c, changed_runs, rows)]
                 try:
                     since = S.what_happened_since(rows(S.since_sql(c, settings)), settings)
                 except RuntimeError as exc:
@@ -226,6 +265,14 @@ def status(*, rows: Rows) -> tuple[list[str], dict]:
                  + ", and the voice, showing, naming and urgent ones.")
     # Last what can grow: a command prints at most 4,000 characters. The whole of it is in the file.
     if after:
+        try:
+            long = (rows(S.long_runs_sql(settings)) or [{}])[0]
+            runs, longer = int(long.get("runs") or 0), int(long.get("longer") or 0)
+            lines.append(f"  Runs of the last 30 days that took longer than the {settings.run_hours} hours this count allows for: {longer} of {runs} with a row and a finding record."
+                         + (" So a run just before a choice can be on the wrong side of it." if longer else ""))
+        except RuntimeError as exc:
+            payload["long_runs_error"] = str(exc)[:300]
+            lines.append(f"  Whether any run took longer than the {settings.run_hours} hours this count allows for could not be read.")
         lines += ["What happened since you set them:", *after]
     payload["lines"] = lines
     if stored:

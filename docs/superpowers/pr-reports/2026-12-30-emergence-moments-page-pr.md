@@ -177,10 +177,15 @@ Review 3/3 is on this pull request. They approve the page and the wiring rule, o
 - They asked who takes the reading from before. It was taken on 2026-12-30: main and this branch, 30 days, same rows, minutes apart. The numbers are on the host, off GitHub.
 - They asked for a check that the list of acts that name an object is complete.
   - Fix: every kind on another surface now has an answer (`WIRED_ACT_OBJECTS`, `CHOSEN_ACT_OBJECTS`). A kind on neither is not credited to Orion, and the log names it. All kinds stored so far are judged.
+  - A code review found kinds the code can write that are not stored yet, such as Orion holding a memory. They are judged now too.
   - Evidence: `test_only_an_act_whose_object_orion_picked_is_a_find_and_a_kind_nobody_judged_is_named_in_the_log`
 - They asked if a hidden want should hide a pursuit. Yes when the pursuit serves it, but it also hid a story that only named it beside another want.
-  - Fix: a story with several wants is hidden only when each is hidden, or by its own key.
-  - Evidence: `test_a_hidden_want_hides_the_pursuit_that_serves_it_but_not_a_story_that_only_names_it`
+  - Fix: a story with several wants is hidden only when each is hidden.
+  - A code review found that this did not hold for what the page sends. The page stored only the story's key, which is one pursuit's id. So hiding
+    one want's story could still hide another's, and a hidden story could come back when its key changed.
+  - Fix: the page stores every want and pursuit in the story, and the key does not decide.
+  - Evidence: `test_a_hidden_want_hides_the_pursuit_that_serves_it_but_not_a_story_that_only_names_it`,
+    `test_what_the_page_hides_does_not_reach_another_wants_story_however_the_ids_sort`, `test_a_hidden_story_stays_hidden_when_its_key_changes`
 
 ## Restart required
 

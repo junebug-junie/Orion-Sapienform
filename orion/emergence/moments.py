@@ -389,16 +389,12 @@ def build_moments(
     for one in (*(f"want:{w}" for w in folded), *(f"pursuit:{p}" for p in by_pid), *(f"wiki:{s}" for s in pages)):
         members[root(one)].add(one)
 
-    def parts_of(mine: Iterable[str]) -> list[set[str]]:
-        """One set for each want in the story, with the pursuits that serve it. A pursuit that serves none goes with the wants it names.
-        With no want at all, each pursuit is a part."""
+    def parts_of(mine: set[str]) -> list[set[str]]:
+        """One set for each want in the story, with the pursuits that serve it. A pursuit that serves no want here is a part by itself."""
         parts = {m: {m} for m in mine if m.startswith("want:")}
-        if not parts:
-            return [{m} for m in mine if m.startswith("pursuit:")]
-        for m in mine:
-            serves = f"want:{by_pid[m[8:]].get('want_id')}" if m.startswith("pursuit:") else ""
-            if serves in parts:
-                parts[serves].add(m)
+        for m in (m for m in mine if m.startswith("pursuit:")):
+            serves = f"want:{by_pid[m[8:]].get('want_id')}"
+            parts.setdefault(serves if serves in mine else m, set()).add(m)
         return list(parts.values())
 
     def key_of_pursuit(pid: str) -> str:
@@ -443,18 +439,20 @@ def build_moments(
     def add(key: str, group: str, *, title: Any, about: str, trail: list[dict[str, Any]], held: list[Mapping[str, Any]], why: str,
             began_in: Optional[Mapping[str, str]], ended: str, seeds: Iterable[str], marks: Iterable[str] = (), why_words: Any = None,
             also: Iterable[str] = (), parts: Iterable[set[str]] = (), one_turn: bool = False) -> dict[str, Any]:
-        trail, seeds = sorted(trail, key=lambda i: i["at"] or "9999"), list(seeds)
+        trail, seeds, parts = sorted(trail, key=lambda i: i["at"] or "9999"), list(seeds), list(parts)
         names = {key, *also, *seeds}
         # Juniper judged one thing, not a larger story that a step later joined it to. So a page hides itself only, and a story made of
-        # several ``parts`` is hidden when she hid it by its own key, or hid every part. A want and the pursuits that serve it are one part.
+        # ``parts`` is hidden only when each part is. Its key does not decide: that is the first name by its letters, and it changes when
+        # a new pursuit joins. So hiding stores every name in ``hide_as``, and a part is hidden by any one of its names.
+        hide_as = set().union(*parts) or {key}
         hid = {n for n in hidden & names if n == key or not n.startswith("wiki:")}
-        if key not in hidden and not all(part & hidden for part in parts):
+        if not all(part & hidden for part in parts):
             hid = set()
         story = {
             "key": key, "group": group, "title": clean(title, 280) or "No words were kept for this one", "about": about,
             "reason": clean(why_words, 400), "one_turn": one_turn, "marks": list(marks), "why_here": why,
             "prompted": dict(began_in or who_prompted(None)), "ended": ended, "trail": trail, "held": list(held),
-            "seed_ref": _seed(list(held), seeds), "names": sorted(names), "hidden": bool(hid), "hidden_as": sorted(hid),
+            "seed_ref": _seed(list(held), seeds), "names": sorted(names), "hide_as": sorted(hide_as), "hidden": bool(hid), "hidden_as": sorted(hid),
         }
         stories.append(story)
         for t in {x.partition(":")[2] for i in trail for x in i["refs"] if x.startswith("turn:")}:

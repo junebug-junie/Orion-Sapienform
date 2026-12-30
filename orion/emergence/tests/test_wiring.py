@@ -5,6 +5,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 from orion.emergence.invariants import find_cross_surface_bridges, find_self_modeling_cycles, find_topology_divergences
 from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
 from orion.emergence.projector import (
@@ -83,13 +85,18 @@ def test_each_rule_names_a_link_its_writer_really_writes() -> None:
     held = blocks["held"]
     assert "'chat_turn:' || w.turn_corr" in held and "unnest(q.seed_refs)" in held and "unnest(d.memory_ids)" in held
     act_emit, answers = "services/orion-hub/scripts/act_emit.py", "orion/curiosity/replica/answers.py"
-    where = {"vision.ask": "orion/grammar/camera_ask_acts.py", "claude_tools:consent:": "orion/prime/consent.py", "orion_day_letter:": "orion/prime/day_letter.py",
-             "hub.retro_coplay": act_emit, "hub.retro_leisure": act_emit, "hub.world_pulse_read": act_emit, "curiosity.replica.answer": answers,
-             "orion.look": "orion/dig/look.py", "orion.look_check": "orion/dig/look.py"}
+    # The file that builds the act, then the file with the name it takes from elsewhere.
+    where = {"vision.ask": "orion/grammar/camera_ask_acts.py", "claude_tools:consent:": "orion/prime/consent.py", "steer:": "orion/prime/agenda_acts.py",
+             "orion_day_letter:": "orion/prime/day_letter.py orion/prime/acts.py", "camera:": "orion/prime/look.py",
+             "hub.retro_coplay": act_emit, "hub.retro_leisure": act_emit, "hub.world_pulse_read": act_emit,
+             "curiosity.replica.answer": f"{answers} orion/schemas/curiosity_replica.py",
+             "orion.look": "orion/dig/look.py", "orion.look_check": "orion/dig/look.py", "orion.watch_choice": "orion/dig/watch.py orion/retro/watch.py",
+             "orion.memory_hold": "orion/dig/holding.py orion/schemas/living_memory.py",
+             "topic_foundry.run": "services/orion-topic-foundry/app/services/act_emit.py"}
     for actor, verb, prefix in (*WIRED_ACT_OBJECTS, *CHOSEN_ACT_OBJECTS):
         path = where.get(actor) or where[prefix]
-        src = (ROOT / path).read_text(encoding="utf-8")
-        assert f'"{verb}"' in src, (path, verb)
+        src = "".join((ROOT / p).read_text(encoding="utf-8") for p in path.split())
+        assert f'"{actor}"' in src and f'"{verb}"' in src, (path, actor, verb)
         assert prefix == "file:" or prefix.split(":")[0] in src, (path, prefix)
 
 
@@ -142,6 +149,24 @@ def test_only_an_act_whose_object_orion_picked_is_a_find_and_a_kind_nobody_judge
     assert {s.path_refs for s in find_topology_divergences(g)} == {("act:a2", "camera:office")}
     assert [r.getMessage() for r in caplog.records] == ["emergence_act_object_unlisted kinds=['new.organ/look/camera']"]
     assert not {r[:3] for r in WIRED_ACT_OBJECTS} & {r[:3] for r in CHOSEN_ACT_OBJECTS}
+
+
+@pytest.mark.parametrize("actor, verb, obj, orions", [
+    ("vision.ask", "ask", "orion_ask:1", False), ("prime", "infer", "claude_tools:consent:1", False), ("prime", "make", "orion_day_letter:1", False),
+    ("hub.retro_coplay", "play", "retro_session:1", False), ("hub.retro_leisure", "play", "retro_session:1", False),
+    ("hub.world_pulse_read", "look", "file:///a", False), ("curiosity.replica.answer", "ask", "curiosity_focus:1", False),
+    ("curiosity.replica.answer", "ask", "prime_signal:1", False), ("orion.watch_choice", "regulate", "retro_sitting:1", False),
+    ("prime", "look", "steer:stop:1", False), ("topic_foundry.run", "maintain", "topic_foundry_run:1", False),
+    ("orion.look", "look", "camera:office", True), ("orion.look_check", "infer", "vision_record:1", True),
+    ("orion.memory_hold", "regulate", "episode_memory:1", True), ("orion.memory_hold", "regulate", "stance:1", True),
+    ("orion.memory_hold", "regulate", "person_fact:1", True), ("orion.watch_choice", "regulate", "retro_game:1", True),
+    ("prime", "look", "camera:office", True),
+])
+def test_each_act_that_names_a_thing_on_another_surface_has_the_answer_we_gave_it(caplog, actor: str, verb: str, obj: str, orions: bool) -> None:
+    g = EmergenceGraph()
+    project_grammar_acts(g, [{"act_id": "a", "actor": actor, "verb": verb, "object_ref": obj}])
+    assert bool(find_topology_divergences(g)) is orions and not caplog.records
+    assert sum((actor, verb) == (a, v) and obj.startswith(p) for a, v, p in (*WIRED_ACT_OBJECTS, *CHOSEN_ACT_OBJECTS)) == 1
 
 
 def test_leaving_wiring_out_does_not_change_how_rare_the_other_pairs_are() -> None:

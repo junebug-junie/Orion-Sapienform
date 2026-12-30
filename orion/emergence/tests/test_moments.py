@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from orion.emergence.moments import GROUPS, KINDS, ORDER_RULE, build_moments, clean, merge_routine, refs_to_read, who_prompted
 
 BROWSER = {"source": "chat", "surface_context": {"surface": "hub_desktop"}}
@@ -65,16 +67,16 @@ def test_two_pursuits_opened_in_one_turn_stay_two_stories() -> None:
     assert {s["key"] for s in out["stories"]} == {"pursuit:a", "pursuit:b"}
 
 
-def test_a_want_named_by_a_step_joins_that_pursuit_and_hiding_either_name_hides_the_story() -> None:
+def test_a_want_named_by_a_step_joins_that_pursuit_and_the_story_is_hidden_when_both_are() -> None:
     kw: dict[str, Any] = dict(
         want_events=[_want("w", "2026-12-01T00:00:00Z")], pursuits=[_pursuit("p", "2026-12-02T00:00:00Z")],
         steps=[_step("s", "p", "2026-12-02T02:00:00Z", refs=["orion_want:w-2026-12-01T00:00:00Z"])])
     seen = [_s("diachronic_reach", "pursuit:p", "pursuit_step:s")]
     assert [s["title"] for s in build_moments(seen, **kw)["stories"]] == ["I want to learn the names of birds"]
-    for name in ("want:w", "pursuit:p"):
-        out = build_moments(seen, hidden=[name, "want:other"], **kw)
-        # Marked, not removed. The name it was hidden under comes back, so showing it again clears that one.
-        assert [(s["hidden"], s["hidden_as"]) for s in out["stories"]] == [(True, [name])]
+    for hidden, left in ((["want:w"], False), (["pursuit:p"], False), (["want:w", "pursuit:p"], True)):
+        out = build_moments(seen, hidden=[*hidden, "want:other"], **kw)
+        # Marked, not removed. The names it was hidden under come back, so showing it again clears those.
+        assert [(s["hidden"], s["hidden_as"], s["hide_as"]) for s in out["stories"]] == [(left, sorted(hidden) if left else [], ["pursuit:p", "want:w"])]
 
 
 def test_the_order_is_the_rule_the_page_states() -> None:
@@ -254,19 +256,56 @@ def test_a_hidden_page_does_not_hide_a_larger_story_it_becomes_part_of_and_is_hi
     assert "wiki:birds" in cited[0]["names"]
 
 
+def _told(hidden: list[str], *pursuits: dict[str, Any], names: tuple[str, str] | None = None, wants: str = "ab") -> dict[str, dict[str, Any]]:
+    """Stories by key. ``names``: a step of this pursuit names this want."""
+    said = [_want(w, f"2026-12-01T0{i}:00:00Z") for i, w in enumerate(wants)]
+    steps = [_step("s1", names[0], "2026-12-05T00:00:00Z", turn="t3", refs=[f"orion_want:{names[1]}-2026-12-01T00:00:00Z"])] if names else []
+    seen = [_s("diachronic_reach", f"pursuit:{p['pursuit_id']}", f"turn:{p['pursuit_id']}") for p in pursuits]
+    return {s["key"]: s for s in build_moments(seen, want_events=said, pursuits=pursuits, steps=steps, hidden=hidden)["stories"]}
+
+
+def _for(pid: str, want: str | None) -> dict[str, Any]:
+    return _pursuit(pid, "2026-12-03T00:00:00Z", want=want)
+
+
 def test_a_hidden_want_hides_the_pursuit_that_serves_it_but_not_a_story_that_only_names_it() -> None:
     """A want and its pursuit are one thing going on. A step of another pursuit naming the want joins the stories, and Juniper did not judge that one."""
-    wants = [_want("a", "2026-12-01T00:00:00Z"), _want("b", "2026-12-01T01:00:00Z")]
+    def told(hidden: list[str], names: tuple[str, str] | None = ("p", "a")) -> list[tuple[str, bool, list[str]]]:
+        return [(k, s["hidden"], s["hidden_as"]) for k, s in _told(hidden, _for("p", "b"), names=names).items()]
 
-    def told(hidden: list[str], *refs: str) -> list[tuple[str, bool, list[str]]]:
-        pursuits = [_pursuit("p", "2026-12-03T00:00:00Z", want="b")]
-        steps = [{"pursuit_id": "p", "step_id": "s1", "kind": "note", "turn_id": "t3", "at": "2026-12-03T02:00:00Z", "refs": list(refs)}]
-        seen = [_s("diachronic_reach", "pursuit:p", "turn:t3")]
-        return [(s["key"], s["hidden"], s["hidden_as"]) for s in build_moments(seen, want_events=wants, pursuits=pursuits, steps=steps, hidden=hidden)["stories"]]
+    assert told(["want:b"], None) == [("pursuit:p", True, ["want:b"])]
+    assert told(["want:a"]) == told(["want:b"]) == told(["pursuit:p"]) == [("pursuit:p", False, [])]
+    assert told(["want:a", "want:b"]) == [("pursuit:p", True, ["want:a", "want:b"])]
+    assert told(["want:a", "pursuit:p"]) == [("pursuit:p", True, ["pursuit:p", "want:a"])]  # want b is hidden through its pursuit
+    # A pursuit that serves no want it can be read with is a part by itself.
+    for want in (None, "unread"):
+        assert [s["hidden"] for s in _told(["want:a"], _for("p", want), names=("p", "a"), wants="a").values()] == [False]
 
-    names_a = "orion_want:a-2026-12-01T00:00:00Z"
-    assert told(["want:b"]) == [("pursuit:p", True, ["want:b"])]
-    assert told(["want:a"], names_a) == [("pursuit:p", False, [])]
-    assert told(["want:b"], names_a) == [("pursuit:p", False, [])]
-    assert told(["want:a", "want:b"], names_a) == [("pursuit:p", True, ["want:a", "want:b"])]
-    assert told(["pursuit:p"], names_a) == [("pursuit:p", True, ["pursuit:p"])]
+
+@pytest.mark.parametrize("pid", ["p1", "p9"])
+def test_what_the_page_hides_does_not_reach_another_wants_story_however_the_ids_sort(pid: str) -> None:
+    """The page sends ``hide_as``. The story of want a is hidden, then a step of the other want's pursuit names want a."""
+    hide = _told([], _for(pid, "a"), _for("p5", "b"))[f"pursuit:{pid}"]["hide_as"]
+    assert hide == [f"pursuit:{pid}", "want:a"]
+    assert {k: s["hidden"] for k, s in _told(hide, _for(pid, "a"), _for("p5", "b")).items()} == {f"pursuit:{pid}": True, "pursuit:p5": False}
+    assert [s["hidden"] for s in _told(hide, _for(pid, "a"), _for("p5", "b"), names=("p5", "a")).values()] == [False]
+
+
+def test_a_hidden_story_stays_hidden_when_its_key_changes() -> None:
+    joined = _told([], _for("p5", "b"), names=("p5", "a"))
+    hide = joined["pursuit:p5"]["hide_as"]
+    assert hide == ["pursuit:p5", "want:a", "want:b"]
+    # A new pursuit of the same want sorts first, and is the key now.
+    later = _told(hide, _for("p5", "b"), _for("p1", "b"), names=("p5", "a"))
+    assert {k: (s["hidden"], s["hidden_as"]) for k, s in later.items()} == {"pursuit:p1": (True, hide)}
+    # The pursuit is not read any more: the want stands alone.
+    alone = build_moments([_s("diachronic_reach", "want:b", "turn:x")], hidden=hide, want_events=[
+        _want("b", "2026-12-01T00:00:00Z"), _want("b", "2026-12-01T02:00:00Z", action="held")])["stories"]
+    assert [(s["key"], s["hidden"]) for s in alone] == [("want:b", True)]
+
+
+def test_hiding_a_story_does_not_judge_the_pages_it_names() -> None:
+    [story] = build_moments([_s("diachronic_reach", "pursuit:p", "turn:t5")], pursuits=[_for("p", None)], steps=[
+        _step("s1", "p", "2026-12-05T00:00:00Z", refs=["page:birds@v1"])],
+        pages={"birds": {"title": "Birds", "body": "a list", "updated_at": "2026-12-01T00:05:00Z", "turn_id": "t1", "versions": []}})["stories"]
+    assert "wiki:birds" in story["names"] and story["hide_as"] == ["pursuit:p"]

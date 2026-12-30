@@ -5541,7 +5541,8 @@ ended. It opens with what the page is and what Juniper can do there. It replaces
   and a new sighting kind without one fails a test.
 - **Ask Orion about this** posts to `/api/emergence/invitations`, as before, with a plain note that can be edited. Orion may decline.
 - **Not interesting** posts `{"keys": [...], "hidden"}` to `/api/emergence/moments/hide`. It writes `emergence_moment_hidden`
-  (`manual_migration_emergence_moment_hidden_v1.sql`), and it can be undone on the page. It hides the story for her only: it changes no count,
+  (`manual_migration_emergence_moment_hidden_v1.sql`), and it can be undone on the page. The page sends every want and pursuit in the story (`hide_as`), because the story's key changes
+  when a new pursuit joins. A story with several wants stays hidden only while each is hidden. It hides the story for her only: it changes no count,
   and no route or read of Orion's carries it. Without the table or its grant the page still loads and says that hiding is not available yet.
 - **Reads.** `GET /api/emergence/moments` reads by id only what the sightings name, with row limits and an 8 s limit per statement
   (`scripts/emergence_moments.py`). Blind rows are left out, and every stored word goes through the same unblinding as an unlock.

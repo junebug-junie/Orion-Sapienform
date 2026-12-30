@@ -145,10 +145,10 @@
   }
 
   async function setHidden(story, hidden, flash) {
-    const res = await post("/api/emergence/moments/hide", { keys: hidden ? [story.key] : story.hidden_as, hidden });
+    const res = await post("/api/emergence/moments/hide", { keys: hidden ? story.hide_as : story.hidden_as, hidden });
     if (!res.ok) { flash(errorText(res.code, res.detail), true); return; }
     story.hidden = hidden;
-    story.hidden_as = hidden ? [story.key] : [];
+    story.hidden_as = hidden ? story.hide_as : [];
     render();
   }
 

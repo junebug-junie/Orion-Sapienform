@@ -90,8 +90,8 @@ class EmergenceInvitationCreateBody(BaseModel):
 class EmergenceHideBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # One story can go by several names: a want, and the pursuit it became. Hiding stores one; showing it again clears them all.
-    keys: list[Annotated[str, Field(pattern=r"^(want|orion_want|pursuit|question|reverie_question|wiki|turn):\S{1,200}$")]] = Field(min_length=1, max_length=50)
+    # One story can go by several names: a want, and the pursuit it became. Hiding stores them all, because its key can change.
+    keys: list[Annotated[str, Field(pattern=r"^(want|orion_want|pursuit|question|reverie_question|wiki|turn):\S{1,200}$")]] = Field(min_length=1, max_length=500)
     hidden: bool = True
 
 

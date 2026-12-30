@@ -456,7 +456,7 @@ WRITTEN_BY_SQL = (
 )
 # (actor, verb, start of object_ref), for acts whose object is on another surface. Each kind has one answer, here or in
 # CHOSEN_ACT_OBJECTS. One that is on neither list is not a find either, and the log names it: see act_object_wiring.
-# Wired: the act names the card, call, letter, session or page it is itself about, or a question it was handed.
+# Wired: the act names the card, call, letter, session or page it is itself about, or a question it was handed, or its own work.
 WIRED_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ("vision.ask", "ask", "orion_ask:"),             # orion/grammar/camera_ask_acts.py
     ("prime", "infer", "claude_tools:consent:"),     # orion/prime/consent.py
@@ -466,11 +466,19 @@ WIRED_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ("hub.world_pulse_read", "look", "file:"),       # services/orion-hub/scripts/act_emit.py, the page being read, like a web address
     ("curiosity.replica.answer", "ask", "curiosity_focus:"),  # orion/curiosity/replica/answers.py, the question it was handed
     ("curiosity.replica.answer", "ask", "prime_signal:"),     # orion/curiosity/replica/answers.py, the signal it was handed
+    ("orion.watch_choice", "regulate", "retro_sitting:"),  # orion/dig/watch.py, the sitting that is open now
+    ("prime", "look", "steer:"),                     # orion/prime/agenda_acts.py, the change to Prime's own work
+    ("topic_foundry.run", "maintain", "topic_foundry_run:"),  # services/orion-topic-foundry/app/services/act_emit.py, its own run
 )
 # Orion picked the object, so the link can be a find.
 CHOSEN_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ("orion.look", "look", "camera:"),               # orion/dig/look.py, which camera to look through
     ("orion.look_check", "infer", "vision_record:"),  # orion/dig/look.py, which record to check against the look
+    ("orion.memory_hold", "regulate", "episode_memory:"),  # orion/dig/holding.py, which memory to hold, let go or call false
+    ("orion.memory_hold", "regulate", "stance:"),    # orion/dig/holding.py
+    ("orion.memory_hold", "regulate", "person_fact:"),  # orion/dig/holding.py
+    ("orion.watch_choice", "regulate", "retro_game:"),  # orion/dig/watch.py, which game to watch or not
+    ("prime", "look", "camera:"),                    # orion/prime/look.py, which camera to look through
 )
 
 

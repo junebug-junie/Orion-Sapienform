@@ -33,6 +33,7 @@ def _feed(**more: Any) -> dict[str, Any]:
          s("cross_surface_bridge", "prime_thought:a", "day_letter:b")],
         want_events=[want(0, "spoke", "2026-12-01T00:00:00Z", HOSTILE), want(0, "held", "2026-12-20T00:00:00Z", HOSTILE),
                      *(want(n, a, f"2026-12-0{n}T0{h}:00:00Z", f"small want {n}") for n in range(1, 8) for h, a in enumerate(("spoke", "held")))],
+        pursuits=[{"pursuit_id": "p1", "want_id": "w1", "words": "small pursuit", "why": "", "state": "open", "opened_at": "2026-12-02T00:00:00Z", "opened_turn_id": "t9"}],
         turns={"t0": {"source": "chat", "surface_context": {"surface": "hub_desktop"}}})
     return {"ok": True, "door_enabled": True, **told, "groups": GROUPS, "kinds": KINDS, "order_rule": ORDER_RULE, "answer_hours": 72, "hide_ready": True,
             "wiki_readable": True, "cut_by": [], "newest_failed": None, "invitations": [], "unlocks": [],
@@ -144,6 +145,16 @@ def test_moments_page_browser_smoke(engine: str, scenario: str) -> None:
             page.get_by_role("button", name="Show it again").click()
             page.wait_for_selector('.story[data-key="want:w0"]')
             assert posts[-1][1] == {"keys": ["want:w0"], "hidden": False}
+            # A want and its pursuit are one story: the page sends both names, and takes both back.
+            small = page.locator('.story[data-key="pursuit:p1"]')
+            if not small.count():
+                carried.get_by_role("button", name="more stories").click()
+            small.get_by_role("button", name="Not interesting").click()
+            page.wait_for_function("document.getElementById('mHiddenCount').textContent === '(1)'")
+            assert posts[-1][1] == {"keys": ["pursuit:p1", "want:w1"], "hidden": True}
+            page.get_by_role("button", name="Show it again").click()
+            page.wait_for_function("document.getElementById('mHiddenCount').textContent !== '(1)'")
+            assert posts[-1][1] == {"keys": ["pursuit:p1", "want:w1"], "hidden": False}
 
         page.locator("summary", has_text="Routine links").click()
         page.locator("#mRoutine summary").first.click()

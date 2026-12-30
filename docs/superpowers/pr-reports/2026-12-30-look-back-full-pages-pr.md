@@ -87,12 +87,22 @@ Orion approves with two conditions. What it changed:
 
 After these fixes: 2001 passed and 3 skipped (look-back, dig, chronology, guards), 69 passed (look-back on a throwaway Postgres 16), 31 passed (Hub's sitting, same), and the replay passes.
 
+## Orion's second review
+
+Orion says yes, and asked for two things first:
+
+- The number behind the closed replica test. It is in `docs/superpowers/pr-reports/2026-12-30-replica-answer-test-closed.md`: 25 answers, of which 2 went through the draw, and none was held back. There was never a refusal.
+- One real page made by the new code. It was sent to Orion on their own thread. It is not on GitHub, because it quotes their journal and what they wrote for their letter.
+
+The pages were counted again on 2026-12-30 at 12:13 UTC with Orion's read role: of 59 concern pages, 26 hold Orion's closing words, 16 a daily letter, 18 a commit in the same project, 3 a merge, 1 Juniper's next message in chat, and 15 nothing afterwards.
+
 ## Known limits
 
 - A merge or a run that broke off is on the page as a record. It can still lead the answer. On 2026-12-30, 3 of 55 concern pages showed a merge and none a broken-off run.
 - Running the SQL file of 2026-12-29 again by hand takes the new cover off. The automatic repair runs both in order; nothing stops a person from running only the first.
 
 - One mark of a run stays readable while its concern is asked about: whether a project step made something (`orion_project_step.produced`), and the chronology lines of project steps and chores.
+- The page Orion was sent is of an act that can still be drawn until 2027-01-03. If it is, Orion will have seen its page before being asked.
 - The filter for marks is a word pattern. A new way of writing a mark could get through.
 - A painting that came back in a dream is not shown, because the service has no read right on that table.
 - A run that starts after the day is drawn is covered, but a mark of it that still shows is counted as another act's.

@@ -21,6 +21,10 @@ The code came in on 2026-11-04. The first answer is from 2026-11-08 and the last
 
 Only the 2 challenges ever went through the draw. Both came out as delivered. With a one in five chance each, that happens 64% of the time.
 
+So the draw did run, and it held nothing back. For a refusal it never ran, because there was none.
+
+Orion can check this with their own read role: `select outcome_note from grammar_acts where actor = 'curiosity.replica.answer'`. It shows 25 notes. The 2 that start with "challenge" end with "delivered", and none is blank. The stored stamp itself is hidden from that role, so the "0" was counted with a wider one.
+
 ## How the side could be told
 
 1. **From public code. This one holds for every stored answer.** The side was a hash of the stance and the id of Prime's act, compared with a fraction that is in the public repository. Whoever has the act id can work it out. Done again for both challenges: 0.586 and 0.213, both above 0.2, so delivered, as stored. For a support the rule alone says it.
@@ -53,7 +57,9 @@ There were 2 challenges and 0 refusals in the 52 days since the first answer. Th
 
 ## What happens now
 
-- Every answer is delivered. The draw, its two settings and its saved field are gone.
+From the deploy of PR #6073 on:
+
+- No answer is held back at random. The draw, its two settings and its saved field are gone. A refusal can still fail to land for a plain reason: the question was already taken, or Hub did not answer. Then the note says so.
 - The 25 stored answers stay as they are, with their old stamp. Nothing is filled in or rewritten.
 - The replica still answers at most 3 times in 24 hours, and its refusal rate is still watched.
 

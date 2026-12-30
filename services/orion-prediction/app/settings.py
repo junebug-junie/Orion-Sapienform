@@ -98,6 +98,10 @@ class Settings(BaseSettings):
     # 7-day calm check passes). false = kill switch: no loop, the node ages to absent, never calm.
     street_rhythm_events_enabled: bool = Field(True, alias="PREDICTION_STREET_RHYTHM_EVENTS_ENABLED")
     street_rhythm_tick_sec: float = Field(60.0, ge=10, alias="PREDICTION_STREET_RHYTHM_TICK_SEC")
+    # The walkway by parts of the day (app/street_bands.py), on the same tick: state tomorrow's five bands for
+    # people, dogs and the mail truck, grade them after. false = no new rows; the nightly journal then carries
+    # only named subjects.
+    street_bands_enabled: bool = Field(True, alias="PREDICTION_STREET_BANDS_ENABLED")
 
     # Organ sentinels (app/scouts/, issue #5157): one loop forecasts how many rows each kind of chronicle event should leave in
     # 6 hours, looks, and grades itself into scout_look. At most 60 looks a day, no model call. Prime's presence off (or not

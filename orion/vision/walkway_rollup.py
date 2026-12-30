@@ -1301,7 +1301,7 @@ _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 _WORD_RE = re.compile(r"[a-z]+")
 
 
-def _strip_calendar(text: str) -> str:
+def strip_calendar(text: str) -> str:
     for rx in (_ISO_WEEK_RE, _ISO_RE, _TIME_RE, _DAY_MONTH_RE, _YEAR_RE):
         text = rx.sub(" ", text)
     return text
@@ -1328,7 +1328,7 @@ def allowed_numbers(facts: Any) -> set[float]:
             out.add(round(float(v), 1))
         elif isinstance(v, str):
             if key == "lines":
-                for m in _NUM_RE.findall(_strip_calendar(v)):
+                for m in _NUM_RE.findall(strip_calendar(v)):
                     out.add(round(float(m), 1))
         elif isinstance(v, Mapping):
             for k, x in v.items():
@@ -1369,7 +1369,7 @@ def unsupported_numbers(prose: str, facts: Any) -> list[str]:
     allowed = allowed_numbers(facts)
     times = allowed_times(facts)
     bad: list[str] = [t for t in sorted(_times(text)) if t not in times]
-    stripped = _strip_calendar(text)
+    stripped = strip_calendar(text)
     for m in _NUM_RE.findall(stripped):
         if round(float(m), 1) not in allowed:
             bad.append(m)
@@ -1385,7 +1385,7 @@ def unsupported_numbers(prose: str, facts: Any) -> list[str]:
 # people is refused even when the number is in the facts (it is the top of the range).
 _PEOPLE_NOUN = r"(?:people|persons?|passers-?by|pedestrians|walkers)"
 _COUNT_WORD = "|".join(sorted((w for w in _NUMBER_WORDS if w != "twice"), key=len, reverse=True))
-_BARE_PEOPLE_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:[a-z-]+\s+)?{_PEOPLE_NOUN}\b", re.IGNORECASE)
+_BARE_PEOPLE_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:(?!percent\b)[a-z-]+\s+)?{_PEOPLE_NOUN}\b", re.IGNORECASE)
 # A range word right before the number ("at most 79 people"), or the low end of a pair right
 # before it ("at least 5, at most 79 people", "between 5 and 79", "2 to 5 people"), or a range
 # word right after it ("79 people at most"). Anything further away belongs to another phrase.
@@ -1396,7 +1396,7 @@ _RANGE_AFTER_RE = re.compile(r"^\s*(?:at most|or fewer|or less|at the most)\b", 
 
 
 def _bare(regex: "re.Pattern[str]", prose: str) -> list[str]:
-    text = _strip_calendar(prose or "")
+    text = strip_calendar(prose or "")
     out: list[str] = []
     for m in regex.finditer(text):
         if not (_RANGE_BEFORE_RE.search(text[max(0, m.start() - 40):m.start()])
@@ -1414,7 +1414,7 @@ def bare_people_counts(prose: str) -> list[str]:
 # "dog" / "dogs" for each other living kind the rollup counts.
 _LIVING_NOUN = "(?:" + "|".join([_PEOPLE_NOUN[3:-1]] + [
     rf"{re.escape(KIND_SINGULAR[k])}s?|{re.escape(KIND_PLURAL[k])}" for k in RANGE_KINDS if k != "person"]) + ")"
-_BARE_LIVING_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:[a-z-]+\s+)?{_LIVING_NOUN}\b", re.IGNORECASE)
+_BARE_LIVING_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:(?!percent\b)[a-z-]+\s+)?{_LIVING_NOUN}\b", re.IGNORECASE)
 
 
 def bare_living_counts(prose: str) -> list[str]:

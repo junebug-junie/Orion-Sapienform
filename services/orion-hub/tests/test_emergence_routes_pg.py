@@ -50,6 +50,7 @@ MIGRATIONS = [
     REPO / "services/orion-sql-db/manual_migration_emergence_v1.sql",
     REPO / "services/orion-sql-db/manual_migration_emergence_unlock_v1.sql",
     REPO / "services/orion-sql-db/manual_migration_emergence_sighting_path_refs_index.sql",
+    REPO / "services/orion-sql-db/manual_migration_emergence_moment_hidden_v1.sql",
 ]
 
 
@@ -190,7 +191,7 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
                 httpx.AsyncClient(transport=juniper_transport, base_url="http://testserver") as juniper_client,
             ):
                 # 0. Real guard checks: Docker refused on Juniper routes; Host refused on Orion routes.
-                assert (await orion_client.get("/api/emergence/telescope")).status_code == 403
+                assert (await orion_client.get("/api/emergence/moments")).status_code == 403
                 assert (await juniper_client.get("/api/orion/emergence/unlocks?turn_id=turn-pg-live")).status_code == 403
 
                 # 1. Real ALLOW path: live Hub chat turn from Docker IP knocks -> Host Juniper approves with CSRF.
@@ -395,4 +396,98 @@ async def test_locked_door_real_postgres_lifecycle_guards_closed_items_and_beyon
             await pool.close()
     finally:
         await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        await admin.close()
+
+
+async def test_the_moments_feed_and_hiding_on_real_postgres() -> None:
+    """The page's own SQL, with every table it reads. Only the newest good run's rows are told. Words are made up."""
+    asyncpg = pytest.importorskip("asyncpg")
+    from scripts import emergence_moments, emergence_routes
+    from scripts.rest_mode_routes import CSRF_HEADER_VALUE
+
+    schema = "emergence_moments_pg_" + uuid4().hex[:10]
+    admin = await asyncpg.connect(DSN)
+    await admin.execute(f'CREATE SCHEMA "{schema}"')
+    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2, server_settings={"search_path": schema})
+    try:
+        async with pool.acquire() as conn:
+            await _setup_schema(conn)
+            await conn.execute("""
+                ALTER TABLE orion_pursuit ADD words text, ADD why text, ADD opened_turn_id text, ADD want_id text, ADD opened_at timestamptz;
+                CREATE TABLE orion_pursuit_step (step_id text, pursuit_id text, turn_id text, kind text, words text, because text, expected text,
+                    result text, refs text[], closed_as text, outcome text, at timestamptz);
+                CREATE TABLE orion_pursuit_moment (moment_id text, pursuit_id text, turn_id text, verdict text, said_by text, because text,
+                    self_started boolean, at timestamptz);
+                CREATE TABLE orion_want_event (event_id text, want_id text, action text, words text, because text, status text, at timestamptz,
+                    stored_at timestamptz, turn_corr text, supersedes_event_id text, also_supersedes text[], wait_for text, from_need text);
+                CREATE TABLE reverie_question (question_id text, question text, why text, outcome jsonb, created_at timestamptz, outcome_at timestamptz);
+                CREATE TABLE cockpit_turn_sighting (correlation_id text, seq int, stage text, ts timestamptz, raw jsonb);
+                CREATE TABLE chat_history_log (id text, correlation_id text, reply_turn_id text, prompt text, response text, created_at timestamp);
+                INSERT INTO emergence_projector_run (run_id, window_days, turn_window_days, node_count, edge_count, designed_edge_count,
+                    observed_edge_count, total_episodes, routine_zero_episodes, routine_zero_ratio, status, stored_at)
+                SELECT r, 30, 2, 1, 1, 1, 0, 1, 1, 1.0, s, now() - make_interval(hours => h)
+                FROM (VALUES ('old', 'ok', 3), ('good', 'partial', 2), ('bad', 'error', 1)) v(r, s, h);
+                INSERT INTO emergence_sighting (sighting_id, run_id, invariant, seed_ref, path_refs, observed_at, scaffolding_account, surplus_summary) VALUES
+                    ('s1', 'good', 'diachronic_reach', 'pursuit:p', ARRAY['pursuit:p', 'pursuit_step:s'], now(), 'setup', 'found'),
+                    ('s2', 'good', 'unprompted_drilldown', 'turn:look', ARRAY['turn:look', 'table:bird_log'], now(), 'setup', 'found'),
+                    ('s3', 'good', 'self_modeling_cycle', 'curiosity_run:r', ARRAY['curiosity_run:r', 'reverie_question:q', 'curiosity_run:r'], now(), 'setup', 'found'),
+                    ('gone', 'old', 'topology_divergence', 'orion_want:e', ARRAY['orion_want:e', 'chat_turn:c'], now(), 'setup', 'found');
+                INSERT INTO orion_pursuit (pursuit_id, state, words, why, opened_turn_id, want_id, opened_at)
+                    VALUES ('p', 'finished', 'make the bird list', 'to name them', 't1', 'w', now() - interval '3 days');
+                INSERT INTO orion_pursuit_step (step_id, pursuit_id, turn_id, kind, words, refs, at) VALUES ('s', 'p', 't1', 'note', 'ten names', '{}', now());
+                INSERT INTO orion_want_event (event_id, want_id, action, words, because, status, at, stored_at, turn_corr)
+                    VALUES ('e', 'w', 'spoke', 'I want to name birds', 'they come by', 'active', now() - interval '4 days', now() - interval '4 days', 't0');
+                INSERT INTO reverie_question VALUES ('q', 'Do birds rest?', 'I never see it', '{"continue_note": "At noon."}', now() - interval '5 hours', now());
+                INSERT INTO cockpit_turn_sighting VALUES ('t0', 0, 'ingress', now(), '{"source": "endogenous_outreach"}'),
+                    ('look', 0, 'ingress', now(), '{"source": "chat", "surface_context": {"surface": "hub_desktop"}}');
+                INSERT INTO chat_history_log VALUES ('c1', 'look', NULL, 'How many birds?', 'Ten so far.', now() AT TIME ZONE 'UTC');
+            """)
+        app = FastAPI()
+        app.state.memory_pg_pool = pool
+        app.include_router(emergence_routes.router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_with_client_ip(app, "127.0.0.1")), base_url="http://testserver") as client:
+            feed = (await client.get("/api/emergence/moments")).json()
+            told = {s["key"]: s for s in feed["stories"]}
+            assert list(told) == ["pursuit:p", "question:q", "turn:look"] and feed["routine"] == []
+            assert told["pursuit:p"]["title"] == "I want to name birds" and told["pursuit:p"]["prompted"]["key"] == "orion"
+            assert told["turn:look"]["prompted"]["key"] == "juniper" and told["turn:look"]["trail"][-1]["words"] == "Ten so far."
+            assert told["question:q"]["trail"][1]["words"] == "At noon."
+            assert feed["run"]["run_id"] == "good" and feed["newest_failed"]["status"] == "error" and feed["hide_ready"] is True
+
+            headers = {"X-Requested-With": CSRF_HEADER_VALUE}
+
+            async def hidden() -> dict[str, bool]:
+                return {s["key"]: s["hidden"] for s in (await client.get("/api/emergence/moments")).json()["stories"]}
+
+            for _ in range(2):  # twice: hiding a hidden story is no error
+                assert (await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["pursuit:p"]})).status_code == 200
+            assert await hidden() == {"pursuit:p": True, "question:q": False, "turn:look": False}
+            await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["pursuit:p"], "hidden": False})
+            assert not any((await hidden()).values())
+            await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["pursuit:p"]})
+            assert (await hidden())["pursuit:p"] is True
+            # Every hide is kept: the press that changed nothing added no row, and hiding again did not touch the first time.
+            kept = await admin.fetch(f'SELECT hidden_at, shown_again_at FROM "{schema}".emergence_moment_hidden WHERE story_key = \'pursuit:p\' ORDER BY hidden_at')
+            assert len(kept) == 2 and kept[0]["hidden_at"] < kept[0]["shown_again_at"] < kept[1]["hidden_at"] and kept[1]["shown_again_at"] is None
+            # Hidden earlier as the want alone: the story shows under the pursuit's name, and its feed says which names to clear.
+            await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": ["want:w"]})
+            story = next(s for s in (await client.get("/api/emergence/moments")).json()["stories"] if s["key"] == "pursuit:p")
+            assert story["hidden_as"] == ["pursuit:p", "want:w"]
+            await client.post("/api/emergence/moments/hide", headers=headers, json={"keys": story["hidden_as"], "hidden": False})
+            assert not any((await hidden()).values())
+            # The table without Hub's grant: the page loads, and says it can not hide.
+            role = "moments_nogrant_" + uuid4().hex[:8]
+            await admin.execute(f'CREATE ROLE {role}; GRANT USAGE ON SCHEMA "{schema}" TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA "{schema}" TO {role}')
+            try:
+                async with pool.acquire() as conn:
+                    assert await emergence_moments.hide_ready(conn) is True
+                    async with conn.transaction():
+                        await conn.execute(f"SET LOCAL ROLE {role}")
+                        assert await emergence_moments.hide_ready(conn) is False
+            finally:
+                await admin.execute(f'DROP OWNED BY {role}; DROP ROLE {role}')
+            assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".emergence_sighting') == 4
+    finally:
+        await pool.close()
+        await admin.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
         await admin.close()

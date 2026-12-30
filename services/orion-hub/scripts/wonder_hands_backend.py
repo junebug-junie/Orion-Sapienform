@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from orion.curiosity.wonder import HANDS_PER_SITTING
 from orion.curiosity.wonder_tension import format_readable_choice
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
+from orion.dig.days import CORRECTED_SQL, CORRECTED_WORDS
 from orion.dig.look import CAMERA_WORDS, LIVE_MAX_AGE_SEC, frames_dir
 from orion.schemas.orion_want import ORION_WANT_CHANNEL, ORION_WANT_KIND, OrionWantEventV1, new_want_id
 from orion.schemas.wonder import WonderHandRequestV1, WonderHandResponseV1
@@ -286,7 +287,7 @@ async def execute_wonder_hand(
         if row is None:
             try:
                 row = await pool.fetchrow(
-                    "SELECT 'journal:' || entry_id::text AS src, created_at AS at, body AS body "
+                    f"SELECT 'journal:' || entry_id::text AS src, created_at AS at, body AS body, {CORRECTED_SQL} AS corrected "
                     "FROM journal_entries WHERE body ILIKE $1 ORDER BY created_at DESC LIMIT 1",
                     like,
                 )
@@ -294,6 +295,8 @@ async def execute_wonder_hand(
                 row = None
         if row:
             words = under_mark(scrub(str(row["body"] or "")), mark_of_row(row))
+            if row.get("corrected"):   # only the journal read selects it
+                words = f"(This entry is {CORRECTED_WORDS}.)\n{words}"
             day = _day(row.get("at") or now)
             source = str(row["src"] or "")
 

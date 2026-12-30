@@ -2042,7 +2042,9 @@ class BiometricsSubstrateWorker:
             error=reading.value,
             now=now,
             reducer_key=REDUCER_KEY,
-            evidence_event_ids=[f"vision_percept_expectation:{eid}" for eid in reading.expectation_ids],
+            evidence_event_ids=[
+                # A band's id already names its table (street_band_forecast:<id>, orion-prediction store.py).
+                eid if ":" in eid else f"vision_percept_expectation:{eid}" for eid in reading.expectation_ids],
         )
         state.bump("node_writes_total" if written else "node_write_skipped_total")
         return bool(written)

@@ -1385,7 +1385,7 @@ def unsupported_numbers(prose: str, facts: Any) -> list[str]:
 # people is refused even when the number is in the facts (it is the top of the range).
 _PEOPLE_NOUN = r"(?:people|persons?|passers-?by|pedestrians|walkers)"
 _COUNT_WORD = "|".join(sorted((w for w in _NUMBER_WORDS if w != "twice"), key=len, reverse=True))
-_BARE_PEOPLE_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:[a-z-]+\s+)?{_PEOPLE_NOUN}\b", re.IGNORECASE)
+_BARE_PEOPLE_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:(?!percent\b)[a-z-]+\s+)?{_PEOPLE_NOUN}\b", re.IGNORECASE)
 # A range word right before the number ("at most 79 people"), or the low end of a pair right
 # before it ("at least 5, at most 79 people", "between 5 and 79", "2 to 5 people"), or a range
 # word right after it ("79 people at most"). Anything further away belongs to another phrase.
@@ -1414,7 +1414,7 @@ def bare_people_counts(prose: str) -> list[str]:
 # "dog" / "dogs" for each other living kind the rollup counts.
 _LIVING_NOUN = "(?:" + "|".join([_PEOPLE_NOUN[3:-1]] + [
     rf"{re.escape(KIND_SINGULAR[k])}s?|{re.escape(KIND_PLURAL[k])}" for k in RANGE_KINDS if k != "person"]) + ")"
-_BARE_LIVING_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:[a-z-]+\s+)?{_LIVING_NOUN}\b", re.IGNORECASE)
+_BARE_LIVING_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:(?!percent\b)[a-z-]+\s+)?{_LIVING_NOUN}\b", re.IGNORECASE)
 
 
 def bare_living_counts(prose: str) -> list[str]:

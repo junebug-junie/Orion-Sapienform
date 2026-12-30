@@ -41,7 +41,7 @@ COIN_LOW, COIN_HIGH = 40, 60
 MOVED_POINTS = 3
 
 RULE = ("Each chance is about at least one arrival in that part of the day. 'Times' counts arrivals after a gap, "
-        "not heads: say 'someone came by N times', never a number of people.")
+        "not heads: say 'someone came by N times', never a number of people. 'No one' means no one new arrived.")
 
 
 def _percent(p: Any) -> int:

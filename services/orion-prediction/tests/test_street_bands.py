@@ -211,6 +211,42 @@ def test_a_band_the_camera_slept_through_is_unscorable():
     assert {r["status"] for r in store.rows.values() if r["band_start"] == 15} == {"unscorable"}
 
 
+def test_a_grade_that_cannot_be_written_does_not_cost_tomorrow_its_forecast():
+    live, store, clock = _live(local(DAY, 12))
+    live.tick()
+
+    def broken(*_a, **_k):
+        raise RuntimeError("no write")
+    store.score_street_band = broken
+    clock["now"] = local(DAY, 22, 10)
+    with pytest.raises(RuntimeError):                                         # still shown in /health
+        live.tick()
+    assert sum(r["local_date"] == DAY + timedelta(days=1) for r in store.rows.values()) == 15
+
+
+def test_bands_start_on_a_later_pass_when_the_table_arrives_late(monkeypatch):
+    import asyncio
+
+    from app import main
+
+    class S:
+        there = False
+
+        def check_schema(self, _tables):
+            if not self.there:
+                raise RuntimeError("no table")
+    store, rhythm = S(), sr.StreetRhythmLive(None)
+    monkeypatch.setattr(main, "_store", store)
+    monkeypatch.setattr(main, "street_bands", None)
+    monkeypatch.setattr(main, "street_rhythm", rhythm)
+    monkeypatch.setattr(main, "_last_street_bands", {"at": None, "ok": None, "error": None})
+    asyncio.run(main._start_street_bands())
+    assert main.street_bands is None and "no table" in main._last_street_bands["error"] and not rhythm.bands
+    store.there = True
+    asyncio.run(main._start_street_bands())
+    assert isinstance(main.street_bands, StreetBands) and rhythm.bands
+
+
 # --- the surprise, and the real table -------------------------------------------------------------------
 
 
@@ -235,6 +271,17 @@ def test_a_graded_band_becomes_a_street_surprise_only_when_bands_run():
     assert ev.subject_kind == "band" and ev.happened is False and ev.excess > 0 and ev.key_age_days is None
     assert on.tick() == 0
     assert sr.StreetRhythmLive(S(), clock=lambda: local(DAY, 15, 11)).tick() == 0
+
+
+def test_unreadable_bands_do_not_silence_the_named_subjects():
+    class S:
+        def street_rhythm_outcomes(self, since):
+            return [_band_row(expectation_id="named", subject_key="label:mail truck")]
+
+        def street_band_outcomes(self, since):
+            raise RuntimeError("timeout")
+    live = sr.StreetRhythmLive(S(), bands=True, clock=lambda: local(DAY, 15, 11))
+    assert live.tick() == 1 and live.counts["bands_read_failed"] == 1 and "timeout" in live.last["bands_error"]
 
 
 DSN = os.environ.get("ORION_SCOUT_TEST_DSN")
@@ -266,6 +313,10 @@ def test_state_grade_and_surprise_on_a_real_table():
         for m in (0, 1, 2, 3, 7, 60):
             c.execute("UPDATE vision_scene_inventory SET counts = '{\"person\": 2}' WHERE observed_at = %s",
                       (local(DAY, 16) + timedelta(minutes=m),))
+        # The detector joins two names into one key; a word inside another word does not count.
+        for hh, key in ((16, "vehicle mail truck"), (17, "hotdog")):
+            c.execute("UPDATE vision_scene_inventory SET counts = jsonb_build_object(%s::text, 1) WHERE observed_at = %s",
+                      (key, local(DAY, hh, 30)))
     clock = {"now": local(DAY, 12)}
     store = PostgresStore(f"{DSN}?options=-csearch_path%3D{schema}")
     try:
@@ -277,7 +328,7 @@ def test_state_grade_and_surprise_on_a_real_table():
         rows = {r["subject"]: r for r in store._all("SELECT * FROM street_band_forecast WHERE band_start = 15")}
         assert rows["person"]["status"] == "met" and rows["person"]["actual_count"] == 2
         assert rows["person"]["coverage"] == pytest.approx(1.0) and rows["person"]["in_range"] is False
-        assert rows["dog"]["status"] == "missed"
+        assert rows["dog"]["status"] == "missed" and rows["mail truck"]["actual_count"] == 1
         surprise = sr.StreetRhythmLive(store, bands=True, clock=lambda: clock["now"])
         assert surprise.tick() == 3
         assert {e["subject_key"] for e in surprise.take_pending_events()} == {"band:person", "band:dog", "band:mail truck"}

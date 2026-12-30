@@ -41,6 +41,19 @@ entries go through `journal.compose` as today.
 - Dangerous failure: calling a dark camera a quiet street. A band watched under 80 % is `unscorable`.
 - Off switch: `PREDICTION_STREET_BANDS_ENABLED=false`; the journal then carries only named subjects.
 
+## What else goes quiet
+
+About 98 % of the rows in `vision_percept_expectation` were unnamed cars or `label:` kinds (716 of 734 in 7 days). So:
+
+- The camera's "look harder" key (`orion:vision:expect:walkway`) is set far less often. It was open 88 % of the time.
+- The rhythm line in Orion's live situation loses the mail truck, and dream replay loses most walkway items.
+- **Risk:** the 28 days of history were partly watched at the faster rate that key turns on. Slower watching could see
+  fewer short visits, and the chances would then be too high until the history rolls over. After the deploy, compare
+  arrivals per band before and after, for a week.
+
+If the bands cannot be read at night, both entries wait and the read is tried three times. After that they go out
+without the bands. The entry never says "not enough days" about the street as a whole.
+
 ## Not in it
 
 No weekday or weekend split (the hourly test showed no clear gain), no weather, no night, no doorbell camera, no change

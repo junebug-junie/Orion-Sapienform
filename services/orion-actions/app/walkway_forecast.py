@@ -7,7 +7,7 @@ scores each one `met` / `missed` / `unscorable` once its window closes. This
 module turns those rows into two journal triggers a night:
 
   Since 2026-12-30 both also carry the parts of the day (walkway_bands.py), and
-  the per-subject rows are named things only: a car nobody has named is left out.
+  a car nobody has named is left out of the per-subject rows.
 
   walkway_grade     what was expected today and what happened, in the old reverie
                     vocabulary (met -> confirmed, missed -> disconfirmed,
@@ -34,7 +34,8 @@ bans. So:
 
   * table missing / DSN unset / query failed  -> no entry, reason logged.
   * no expectations and no bands for today     -> no grade entry.
-  * bands could not be read                   -> the entries go out without them.
+  * bands could not be read                   -> both entries wait and the read is
+    tried again (MAX_READ_ATTEMPTS); after the last try they go out without them.
   * no sightings at all in the last 14 days   -> no forecast entry. The camera
     is not producing; "I do not have enough days yet" would be a claim about a
     street nobody is watching.
@@ -119,10 +120,10 @@ _EXPECTATION_COLUMNS = (
     "status, emitted_at, scored_at"
 )
 
-# Named people, dogs and cars only. An unnamed car's label is "vehicle #" and the first six characters of its
+# Everything but a car nobody has named. An unnamed car's label is "vehicle #" and the first six characters of its
 # id (individual_display_label, orion-sql-writer); the reducer no longer states those, but rows it stated
 # before 2026-12-30 are still in the table. %% because psycopg2 reads % as a parameter.
-_NAMED_SUBJECT = """subject_key LIKE 'individual:%%'
+_NOT_AN_UNNAMED_CAR = """subject_key LIKE 'individual:%%'
   AND subject_label IS DISTINCT FROM 'vehicle #' || substr(subject_key, 12, 6)"""
 
 # Latest expectation per subject that applies to tomorrow's kind of day.
@@ -132,7 +133,7 @@ FROM vision_percept_expectation
 WHERE stream_id = %(stream_id)s
   AND day_kind IN (%(day_kind)s, 'any')
   AND emitted_at > now() - make_interval(days => %(fresh_days)s)
-  AND {_NAMED_SUBJECT}
+  AND {_NOT_AN_UNNAMED_CAR}
 ORDER BY subject_key, emitted_at DESC
 """
 
@@ -141,7 +142,7 @@ SELECT {_EXPECTATION_COLUMNS}
 FROM vision_percept_expectation
 WHERE stream_id = %(stream_id)s
   AND window_start >= %(day_start)s AND window_start < %(day_end)s
-  AND {_NAMED_SUBJECT}
+  AND {_NOT_AN_UNNAMED_CAR}
 ORDER BY window_start
 """
 
@@ -154,7 +155,7 @@ FROM vision_percept_expectation
 WHERE stream_id = %(stream_id)s
   AND status IN ('met', 'missed', 'unscorable')
   AND window_start > now() - make_interval(days => %(days)s)
-  AND {_NAMED_SUBJECT}
+  AND {_NOT_AN_UNNAMED_CAR}
 GROUP BY subject_key
 ORDER BY subject_key
 """
@@ -292,8 +293,8 @@ def build_forecast_seed(
             "enough_days": False,
             "expectations_below_support": below_support,
             "lines": [
-                f"Tomorrow on the walkway I do not have enough days yet to expect "
-                f"anything. My camera watched the street on {days_watched} of the last "
+                f"I do not have enough days yet to expect anyone or anything in particular "
+                f"on the walkway tomorrow. My camera watched the street on {days_watched} of the last "
                 f"{WATCH_LOOKBACK_DAYS} days, and a prediction needs the same thing "
                 f"to come back on at least {min_support_days} different days."
             ],
@@ -765,7 +766,7 @@ def _dedupe_key(kind: str, stream_id: str, for_date: str, node: str) -> str:
 async def _read_bands(
     dsn: str | None, *, stream_id: str, today: date, tomorrow: date, skips: list[str]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """(tomorrow's part, today's part). A failed read is named in ``skips`` and blocks no entry."""
+    """(tomorrow's part, today's part). A failed read is named in ``skips``."""
     rows = await fetch_rows(
         dsn, walkway_bands.BANDS_SQL, {"stream_id": stream_id, "today": today, "tomorrow": tomorrow},
         label="walkway_bands")
@@ -795,12 +796,16 @@ async def collect_walkway_jobs(
     min_support_days: int,
     node: str,
     night: date | None = None,
+    last_read_try: bool = False,
 ) -> tuple[list[WalkwayJournalJob], list[str]]:
     """Read, build, and return (jobs to dispatch, skip reasons). Never raises.
 
     ``night`` is the local date the entries are about. It defaults to the local
     date of ``now_utc``; the scheduler passes it so a night still open after
     local midnight keeps reading its own day, not the new one.
+
+    When the parts of the day cannot be read, the grade and the forecast wait for the next
+    try. On ``last_read_try`` they are built without them.
     """
     skips: list[str] = []
     jobs: list[WalkwayJournalJob] = []
@@ -852,6 +857,8 @@ async def collect_walkway_jobs(
         # there is nothing more to try tonight (the rollup jobs above stand).
         return jobs, skips + ["expectations_unreadable"]
     band_forecast, band_grade = await _read_bands(dsn, stream_id=stream_id, today=today, tomorrow=tomorrow, skips=skips)
+    if "bands_unreadable" in skips and not last_read_try:
+        return jobs, skips
     if grade_rows or band_grade:
         calibration = await fetch_rows(
             dsn, CALIBRATION_SQL,
@@ -917,7 +924,7 @@ def jobs_summary(jobs: Sequence[WalkwayJournalJob]) -> str:
 # 45-second loop until midnight.
 MAX_READ_ATTEMPTS = 3
 READ_FAILURE_SKIPS = frozenset({"expectations_unreadable", "forecast_unreadable", "collect_failed",
-                                "rollup_unreadable"})
+                                "rollup_unreadable", "bands_unreadable"})
 
 
 # A failed compose is retried at most this many times a night, with these waits

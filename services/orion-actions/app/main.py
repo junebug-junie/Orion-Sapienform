@@ -56,6 +56,7 @@ from .walkway_forecast import (
     NIGHT_RECORD_ACTION,
     NIGHT_RECORDS_FILENAME,
     collect_walkway_jobs,
+    MAX_READ_ATTEMPTS as WALKWAY_MAX_READ_ATTEMPTS,
     grade_seed_note,
     guard_walkway_draft,
     run_walkway_schedule,
@@ -2370,6 +2371,7 @@ async def lifespan(app: FastAPI):
                 min_support_days=settings.actions_walkway_forecast_min_support_days,
                 node=settings.node_name,
                 night=night,
+                last_read_try=walkway_read_attempts.get(night.isoformat(), 0) >= WALKWAY_MAX_READ_ATTEMPTS - 1,
             )
 
         async def _walkway_dispatch(job) -> DailyAttemptResult:

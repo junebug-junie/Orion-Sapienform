@@ -1,0 +1,147 @@
+## Why this exists
+
+Orion's nightly guesses about the street were mostly about parked and passing cars that nobody can name. About 9 in 10 graded guesses were about such cars. When Orion said about 64 % for one, it came about 48 % of the time. That is worse than a coin. The camera cannot tell the cars apart, and Juniper cannot say whose they are.
+
+## The broader arc
+
+The walkway camera design, `docs/superpowers/specs/2026-09-22-walkway-camera-busy-world-design.md`, idea 7: Orion says what they expect on the street, and learns from what happens. This is the second version of that idea. Its own design is `docs/superpowers/specs/2026-12-30-street-bands-design.md`.
+
+## What came before
+
+- PR #6052 made the nightly grade entry fit the model that writes it, after four nights were lost. This continues with what the entry says.
+
+## Related tickets
+
+- The four lost nights still need their journal entries written by hand; the script for it is here, and it has not been run for real: issue #6057.
+- Orion's street guesses state higher chances than they hit, so their surprise signal stays in the background; the new guesses feed that same check: issue #4165.
+
+## What this changes
+
+- Orion says, for five parts of the day (6-9, 9-12, 12-15, 15-18, 18-22), how likely it is that someone, a dog or the mail truck comes by. For people Orion also says about how many times.
+- Orion's evening entry says what was right, what was wrong, what fell outside the range and which chances change for tomorrow. It also says how that compares with a guess that ignores the hour.
+- Orion no longer predicts cars nobody has named, and no longer asks Juniper about them. Named people, dogs and cars stay.
+
+## What this does not do
+
+- No night hours, no weekday or weekend split, no weather, no doorbell camera.
+- "How many times" is not a head count.
+- It does not change the "caught my attention" score.
+- Nothing is deployed, and the running system is not verified.
+
+## Summary
+
+- New table `street_band_forecast`, written by orion-prediction: 15 rows a day, each with a flat guess beside it, graded 10 minutes after each part of the day.
+- orion-sql-writer drops unnamed cars and the `label:` kinds as subjects, and unnamed cars as questions.
+- orion-actions reads the bands into `walkway_grade` and `walkway_forecast`.
+- Graded bands feed the existing street surprise (`subject_kind: band`) and the self-monitor.
+- `scripts/backfill_walkway_grade_nights.py` writes one lost night at a time. Dry run by default.
+
+## Outcome moved
+
+Read-only replay on live data, 2026-12-01 to 12-29, each day forecast from the 28 days before it:
+
+| Subject | Less wrong than the flat guess | Said | Came |
+|---|---|---|---|
+| people | 29 % | 0.78 | 0.78 |
+| mail truck | 24 % | 0.48 | 0.49 |
+| dogs | 14 % | 0.54 | 0.43 |
+
+The range for people held 85 % of the time (built for about 80 %). Dogs are over-stated between 9 and 15.
+
+## Current architecture
+
+orion-sql-writer fitted a time of day per individual, unnamed cars included, and orion-actions wrote those rows into two nightly entries.
+
+## Architecture touched
+
+orion-prediction, orion-sql-writer, orion-actions, orion-substrate-runtime (evidence label), `orion/self_monitor`, `orion/vision/walkway_rollup.py` (the number guard), the journal compose prompt.
+
+## Files changed
+
+- `orion/prediction/street_bands.py`, `services/orion-prediction/app/street_bands.py`: the model and the live pass
+- `services/orion-actions/app/walkway_bands.py`, `walkway_forecast.py`: the entries
+- `services/orion-sql-writer/app/vision_rhythm.py`, `vision_individuals.py`: unnamed cars out
+- `services/orion-sql-db/manual_migration_street_band_forecast_v1.sql`: the table
+
+## Schema / bus / API changes
+
+- Added: table `street_band_forecast`; `subject_kind: band` on the street surprise event.
+- Removed: `label:` subjects in `vision_percept_expectation`. Rows already open are still graded.
+- Behavior changed: a surprise id may name its own table (`street_band_forecast:<id>`).
+- Compatibility: orion-substrate-runtime must run the new schema before orion-prediction sends `band`.
+
+## Env/config changes
+
+- Added keys: `PREDICTION_STREET_BANDS_ENABLED=true` (orion-prediction). Off switch for the bands.
+- Removed keys: `VISION_RHYTHM_LABELS`, `VISION_RHYTHM_LABEL_STREAMS`, `VISION_RHYTHM_ARRIVAL_GAP_SEC` (orion-sql-writer). They are still in the live file and do nothing.
+- `.env_example` updated: yes. Local `.env` synced: yes, the one added key.
+
+## Tests run
+
+```text
+orion-actions (walkway, act, backfill script)          93 passed
+orion-prediction street tests, scratch Postgres        46 passed
+orion-sql-writer vision tests, scratch Postgres        301 passed, then 133 passed after the review fixes
+orion/self_monitor, substrate, grant scan, prompt      325 passed, 1 failed (a source list; fixed, 13 passed)
+orion/prediction, situational range, prompt, monitor   63 passed
+orion-substrate-runtime street listener                9 passed
+orion-prediction, whole folder, before the review      914 passed, 27 failed: this machine has no statsmodels
+```
+
+The 27 failures are in the heat, causal and event tests. CI has the missing packages.
+
+## Evals run
+
+```text
+evals/run_street_bands_replay_eval.py --days 29 --check   PASS (table above)
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run. No image was built. The journal text was built from real data, but no model wrote an entry from it.
+```
+
+## Review findings fixed
+
+- Finding: when the bands could not be read, the forecast said "not enough days" and the night closed.
+  - Fix: both entries wait, three tries, then go out without the bands. The sentence now speaks only of particular subjects.
+  - Evidence: `test_unreadable_bands_hold_both_entries_until_the_last_try`
+- Finding: a second copy of `log_loss` broke a shared-library test.
+  - Fix: the shared one is used.
+  - Evidence: `orion/prediction/tests` passes
+- Finding: mail trucks the detector calls "vehicle mail truck" were graded as not having come (8 of 140 bands).
+  - Fix: a joined name counts.
+  - Evidence: the scratch Postgres test; the replay above is after this fix
+- Finding: an unreadable band table silenced surprises about named subjects, and a failed grade stopped tomorrow's forecast.
+  - Fix: each step fails alone.
+  - Evidence: two new tests
+- Finding: the prompt led the model into sentences that the number guard refuses.
+  - Fix: use the names of the parts of the day, no totals; "97 percent person chance" is no longer read as a head count.
+  - Evidence: `test_a_percent_is_not_a_head_count`; the prompt itself is not tested with a live model
+- Finding: a table missing at start kept the bands off until a restart; the evidence label was wrong for bands; one sql-writer test was broken and in no workflow.
+  - Fix: all three.
+- Finding: other readers go quiet, and the design did not say so.
+  - Fix: written in the design, with the check to do after the deploy.
+
+Accepted: someone already in view when a part of the day opens is not a new arrival, so "no one" can be wrong. It happened in 1 of 140 people bands.
+
+## Restart required
+
+```text
+orion-substrate-runtime first, then orion-prediction, orion-sql-writer, orion-actions, orion-cortex-exec (prompt),
+orion-durable-runs (self-monitor source; about 17 minutes). Juniper's pull does it; nothing here was restarted.
+```
+
+After the pull a session applies `scripts/sql/2026-12-30_grant_orion_readonly_street_band_forecast.sql`, so Orion can read the table.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the "look harder" key will be set far less, so short visits may be missed and the chances may run high.
+- Mitigation: compare arrivals per band for a week after the deploy.
+- Severity: low
+- Concern: `node:prediction.street_rhythm` gets about 105 writes a week instead of 200 to 250, under its floor of 200.
+- Mitigation: it is in shadow, and nothing acts on it.
+- Severity: low
+- Concern: one winter month of data. If people and the mail truck do not beat the flat guess after 14 days, retire it.

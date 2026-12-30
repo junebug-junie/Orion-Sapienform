@@ -211,8 +211,26 @@ async def _publish_street_rhythm() -> int:
     return sent
 
 
+async def _start_street_bands() -> None:
+    """A missing table stops the bands only (logged, in /health), never the service. Tried again every pass."""
+    global street_bands
+    try:
+        await asyncio.to_thread(_store.check_schema, STREET_BAND_TABLES)
+    except Exception as exc:  # noqa: BLE001
+        error = f"not started: {type(exc).__name__}: {exc}"[:300]
+        if _last_street_bands["error"] != error:   # once, not every pass
+            logger.error("street_bands_not_started %s: %s", type(exc).__name__, exc)
+        _last_street_bands.update(at=datetime.now(timezone.utc), ok=False, error=error)
+        return
+    street_bands = StreetBands(_store)
+    if street_rhythm is not None:
+        street_rhythm.bands = True
+
+
 async def _street_rhythm_forever() -> None:
     while not _stop.is_set():
+        if street_bands is None and _settings.street_bands_enabled:
+            await _start_street_bands()
         if street_bands is not None:   # first, so a band graded in this pass is published in this pass
             try:
                 await asyncio.to_thread(street_bands.tick)
@@ -399,7 +417,7 @@ async def _tick_forever() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global street_rhythm, street_bands, scouts, mind_expectations
+    global street_rhythm, scouts, mind_expectations
     global finding_bets, answer_checks
     global experiment_queue, _queue_error
     global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus, _rest
@@ -556,18 +574,9 @@ async def lifespan(app: FastAPI):
         _tasks.extend([asyncio.create_task(_scouts_forever()), asyncio.create_task(_presence_listen_forever())])
     if mind_expectations is not None:
         _tasks.append(asyncio.create_task(_mind_expectations_forever()))
-    if _settings.street_bands_enabled:
-        # A missing table stops the bands only (logged, in /health), never the service.
-        try:
-            await asyncio.to_thread(_store.check_schema, STREET_BAND_TABLES)
-            street_bands = StreetBands(_store)
-        except Exception as exc:  # noqa: BLE001
-            _last_street_bands.update(at=datetime.now(timezone.utc), ok=False,
-                                      error=f"not started: {type(exc).__name__}: {exc}"[:300])
-            logger.error("street_bands_not_started %s: %s", type(exc).__name__, exc)
     if _settings.street_rhythm_events_enabled:
-        street_rhythm = StreetRhythmLive(_store, bands=street_bands is not None)
-    if street_rhythm is not None or street_bands is not None:
+        street_rhythm = StreetRhythmLive(_store)
+    if street_rhythm is not None or _settings.street_bands_enabled:
         _tasks.append(asyncio.create_task(_street_rhythm_forever()))
     try:
         yield

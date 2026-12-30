@@ -25,6 +25,7 @@ SERVICE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SERVICE), str(SERVICE.parents[1])]
 
 from orion.prediction import street_bands as sb  # noqa: E402
+from orion.prediction.surprisal import log_loss  # noqa: E402
 
 MUST_BEAT_FLAT = ("person", "mail truck")
 
@@ -51,8 +52,8 @@ def report(rows: list[dict]) -> dict:
             print(f"{subject}: nothing graded")
             continue
         met = [r["status"] == "met" for r in graded]
-        ll = statistics.fmean(sb.log_loss(r["p"], m) for r, m in zip(graded, met))
-        flat = statistics.fmean(sb.log_loss(r["flat_p"], m) for r, m in zip(graded, met))
+        ll = statistics.fmean(log_loss(r["p"], m, sb.P_MIN) for r, m in zip(graded, met))
+        flat = statistics.fmean(log_loss(r["flat_p"], m, sb.P_MIN) for r, m in zip(graded, met))
         ranged = [r["in_range"] for r in mine if r["in_range"] is not None]
         res[subject] = {"n": len(graded), "log_loss": ll, "flat_log_loss": flat, "less_wrong": 1.0 - ll / flat,
                         "said": statistics.fmean(r["p"] for r in graded), "came": statistics.fmean(met),

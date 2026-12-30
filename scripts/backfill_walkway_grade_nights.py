@@ -10,6 +10,7 @@ orion-actions already accepts (orion:actions:trigger:journal.v1): it composes, c
 - The night is graded as it was stated then: unnamed cars included, no parts of the day (neither rule existed yet).
 - Hit rates count the 14 days up to that night, not up to today.
 - The entry says it is written late. ``created_at`` stays the true writing time.
+- Only nights up to 2026-12-29: a later one also has parts of the day, which this does not read.
 - A night that already has an entry is refused. One night per run: while this act's record is failing the
   self-monitor gate allows one new try per 6 hours, so leave the 6 hours before 05:30 UTC to the nightly run.
 """
@@ -33,6 +34,7 @@ from orion.journaler import JournalTriggerV1  # noqa: E402
 from scripts.orion_sql_read import argv, check  # noqa: E402
 
 STREAM, TZ = "walkway", ZoneInfo("America/Denver")
+LAST_NIGHT = date(2026, 12, 29)
 CHANNEL, KIND = "orion:actions:trigger:journal.v1", "orion.actions.trigger.journal.v1"
 
 
@@ -102,6 +104,8 @@ def main() -> int:
         ap.error("--write takes exactly one night")
     if args.write and not os.environ.get("ORION_BUS_URL"):
         ap.error("--write needs ORION_BUS_URL")
+    if max(args.nights) > LAST_NIGHT:
+        ap.error(f"only nights up to {LAST_NIGHT}: later ones also have parts of the day")
     for night in args.nights:
         ref = f"walkway_grade:{STREAM}:{night.isoformat()}"
         have = read(f"SELECT entry_id, created_at FROM journal_entries WHERE source_ref = '{ref}'")

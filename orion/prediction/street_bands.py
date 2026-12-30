@@ -20,6 +20,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from orion.prediction.surprisal import log_loss
+
 STREAM_ID = "walkway"
 LOCAL_TZ = "America/Denver"
 MODEL = "band_rate_28d_v1"
@@ -131,16 +133,11 @@ def in_range(count: int, coverage: float, low: Optional[int], high: Optional[int
     return low <= count <= high
 
 
-def log_loss(p: float, happened: bool) -> float:
-    q = clamp(p)
-    return -math.log(q if happened else 1.0 - q)
-
-
 def skill(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
     """How much less wrong than the flat guess, over graded rows. None under ``SKILL_MIN_N`` rows."""
     graded = [r for r in rows if r.get("status") in ("met", "missed")]
     if len(graded) < SKILL_MIN_N:
         return None
-    mine = sum(log_loss(float(r["p"]), r["status"] == "met") for r in graded)
-    flat = sum(log_loss(float(r["flat_p"]), r["status"] == "met") for r in graded)
+    mine = sum(log_loss(float(r["p"]), r["status"] == "met", P_MIN) for r in graded)
+    flat = sum(log_loss(float(r["flat_p"]), r["status"] == "met", P_MIN) for r in graded)
     return {"n": len(graded), "percent_better_than_flat": round(100.0 * (1.0 - mine / flat))}

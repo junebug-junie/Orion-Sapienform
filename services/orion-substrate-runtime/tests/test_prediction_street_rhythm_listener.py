@@ -94,3 +94,9 @@ def test_health_status_reports_shadow_and_the_window():
     st = w.prediction_street_rhythm_status()
     assert st["enabled"] is True and st["shadow"] is True
     assert st["node"]["n"] == 1 and st["node"]["value"] == 1.0
+
+
+def test_a_band_is_evidence_under_its_own_table():
+    w = _worker()
+    w._process_prediction_street_rhythm(_payload(expectation_id="street_band_forecast:b1"), now=NOW)
+    assert w.writes[0]["evidence_event_ids"] == ["street_band_forecast:b1"]

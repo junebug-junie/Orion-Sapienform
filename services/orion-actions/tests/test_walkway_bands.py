@@ -127,13 +127,13 @@ def test_a_trimmed_grade_keeps_the_band_lines_and_the_note_counts_them() -> None
     assert note.endswith(" bands=6")
 
 
-def _collect(monkeypatch, tables):
+def _collect(monkeypatch, tables, **kw):
     async def fetch(dsn, sql, params, *, label):
         return tables.get(label)
     monkeypatch.setattr(wf, "fetch_rows", fetch)
     return asyncio.run(wf.collect_walkway_jobs(
         dsn="x", stream_id="walkway", tz_name="America/Denver", now_utc=datetime(2026, 12, 31, 5, 30, tzinfo=timezone.utc),
-        min_support_days=5, node="athena"))
+        min_support_days=5, node="athena", **kw))
 
 
 BASE = {"walkway_rollup_day": [], "walkway_grade": [], "walkway_calibration": [], "walkway_forecast": [],
@@ -147,12 +147,33 @@ def test_both_entries_are_written_from_bands_alone(monkeypatch) -> None:
     assert "do not have enough days" not in jobs[1].trigger.prompt_seed
 
 
-def test_unreadable_or_odd_bands_block_no_entry(monkeypatch) -> None:
-    named = [{"subject_key": "individual:d1", "subject_label": "the black dog", "peak_minute": 460, "status": "met"}]
-    for bands, why in ((None, "bands_unreadable"), ([{"local_date": TODAY}], "bands_unusable")):
-        jobs, skips = _collect(monkeypatch, {**BASE, "walkway_grade": named, "walkway_bands": bands})
-        assert [j.trigger.trigger_kind for j in jobs] == ["walkway_grade", "walkway_forecast"]
-        assert why in skips and not wf.READ_FAILURE_SKIPS.intersection(skips)
+NAMED = [{"subject_key": "individual:d1", "subject_label": "the black dog", "peak_minute": 460, "status": "met"}]
+
+
+def test_unreadable_bands_hold_both_entries_until_the_last_try(monkeypatch) -> None:
+    tables = {**BASE, "walkway_grade": NAMED, "walkway_bands": None}
+    jobs, skips = _collect(monkeypatch, tables)
+    assert jobs == [] and "bands_unreadable" in skips and wf.READ_FAILURE_SKIPS.intersection(skips)
+    jobs, skips = _collect(monkeypatch, tables, last_read_try=True)
+    assert [j.trigger.trigger_kind for j in jobs] == ["walkway_grade", "walkway_forecast"] and "bands_unreadable" in skips
+    # Fourteen watched days and no named subject: it may not say that it knows too little of the street as a whole.
+    assert "anyone or anything in particular" in jobs[1].trigger.prompt_seed
+
+
+def test_the_scheduler_passes_the_last_try_after_two_failed_reads() -> None:
+    from pathlib import Path
+    src = (Path(wf.__file__).parent / "main.py").read_text()
+    assert "last_read_try=walkway_read_attempts.get(night.isoformat(), 0) >= WALKWAY_MAX_READ_ATTEMPTS - 1" in src
+
+
+def test_odd_band_rows_cost_only_the_bands(monkeypatch) -> None:
+    jobs, skips = _collect(monkeypatch, {**BASE, "walkway_grade": NAMED, "walkway_bands": [{"local_date": TODAY}]})
+    assert len(jobs) == 2 and "bands_unusable" in skips
+
+
+def test_a_percent_is_not_a_head_count() -> None:
+    assert bare_living_counts("My 97 percent person chance held.") == []
+    assert bare_living_counts("I saw 7 quiet people.") == ["7 quiet people"]
 
 
 def test_the_prompt_tells_orion_what_a_chance_is() -> None:

@@ -47,7 +47,16 @@ class StreetBands:
 
     def tick(self) -> dict[str, int]:
         now = self._clock()
-        done = {"scored": self._score_due(now), "issued": self._issue(now)}
+        done, failed = {}, None
+        # Apart: a grade that cannot be written must not cost tomorrow its forecast, nor the reverse.
+        for name, step in (("scored", self._score_due), ("issued", self._issue)):
+            try:
+                done[name] = step(now)
+            except Exception as exc:  # noqa: BLE001 -- raised below, after the other step had its turn
+                logger.exception("street_bands_step_failed step=%s", name)
+                failed = failed or exc
+        if failed is not None:
+            raise failed
         if any(done.values()) or not self.last:
             self.last = {"at": now.isoformat(), **done}
         return done

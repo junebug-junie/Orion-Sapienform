@@ -1243,11 +1243,13 @@ class PostgresStore:
     def street_arrivals(self, stream_id: str, label: str, since: datetime, until: datetime,
                         gap_sec: float) -> list[datetime]:
         """First moments ``label`` is in view after ``gap_sec`` without it. The read starts one gap early, so
-        something already in view at ``since`` is not an arrival."""
+        something already in view at ``since`` is not an arrival. The detector sometimes joins two names into one
+        key ("vehicle mail truck"), so ``label`` counts when its words are in the key."""
         rows = self._read_only(
             "SELECT observed_at FROM (SELECT observed_at, lag(observed_at) OVER (ORDER BY observed_at) AS prev "
             "FROM vision_scene_inventory WHERE stream_id = %s AND observed_at >= %s AND observed_at < %s "
-            "AND COALESCE((counts->>%s)::numeric, 0) > 0) q "
+            "AND EXISTS (SELECT 1 FROM jsonb_each_text(counts) c WHERE strpos(' ' || c.key || ' ', ' ' || %s || ' ') > 0 "
+            "AND c.value::numeric > 0)) q "
             "WHERE observed_at >= %s AND (prev IS NULL OR observed_at - prev > make_interval(secs => %s)) "
             "ORDER BY observed_at",
             (stream_id, since - timedelta(seconds=gap_sec), until, label, since, gap_sec), STREET_BANDS_READ_TIMEOUT_MS)

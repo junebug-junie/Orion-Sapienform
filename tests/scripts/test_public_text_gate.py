@@ -111,42 +111,102 @@ def test_no_database_holds_a_post_and_nothing_else():
 
 def test_the_override_lets_one_command_out(guard):
     assert ask(f"{gate.OVERRIDE}=1 gh issue comment 5 --body '{CHAT}'", guard) is None
-    assert ask(f"gh issue comment 5 --body '{gate.OVERRIDE}=1x {CHAT}'", guard)
+    assert ask(f"cd /somewhere && {gate.OVERRIDE}=1 gh issue comment 5 --body '{CHAT}'", guard) is None
+
+
+@pytest.mark.parametrize("command", [
+    f"gh pr comment 5 --body-file - <<'EOF'\n{gate.OVERRIDE}=1 gh pr create\nZephrine\nEOF",
+    f"{gate.OVERRIDE}=1 ls; gh pr comment 5 --body 'Zephrine'",
+    f"{gate.OVERRIDE}=1 gh pr view 5; gh pr comment 5 --body 'Zephrine'",
+])
+def test_the_override_counts_only_in_front_of_the_post(guard, command):
+    assert "private name" in ask(command, guard)
+
+
+@pytest.mark.parametrize("command", [
+    'echo "--- gh state --- $(date)"',
+    'grep -rn "gh pr comment" $HOME/x',
+    "PR=5; gh pr ready $PR",
+    "gh api graphql -f query='query($n:Int!){repository{id}}' -F n=5",
+    "git commit -m \"$(cat <<'EOF'\nfix: the gh shim\nEOF\n)\"",
+])
+def test_commands_that_post_no_text_are_left_alone(command):
+    assert gate.decide({"tool_input": {"command": command}}, guard_loader=lambda: pytest.fail("loaded")) is None
+
+
+@pytest.mark.parametrize("command", [
+    "gh api -X PATCH repos/o/r/pulls/5 -fbody='Zephrine'",
+    "gh pr close 5 -c 'Zephrine'",
+    "gh issue create --title 'Zephrine' --body x",
+    "gh pr comment 5 --body-file - <<'EOF'\nZephrine\nEOF",
+    "gh api graphql -f query='mutation{a}' -f body='Zephrine'",
+])
+def test_each_way_to_post_is_read(guard, command):
+    assert "private name" in ask(command, guard)
+
+
+def test_text_from_commits_and_a_push_that_skips_the_check_are_held(guard):
+    assert "--fill" in ask("gh pr create --draft --fill --head other", guard)
+    assert "skips the check" in ask("git push --no-verify origin work", guard)
 
 
 @pytest.fixture
-def repo(tmp_path):
-    def run(*args, cwd):
-        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
-                       env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b.invalid",
-                            "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@b.invalid"})
+def repo(tmp_path, monkeypatch):
+    for key, value in {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b.invalid",
+                       "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@b.invalid"}.items():
+        monkeypatch.setenv(key, value)
+    here = tmp_path / "here"
 
-    far, here = tmp_path / "far.git", tmp_path / "here"
-    run("init", "-q", "--bare", str(far), cwd=tmp_path)
-    run("init", "-q", "-b", "work", str(here), cwd=tmp_path)
-    run("remote", "add", "origin", str(far), cwd=here)
+    def run(*args):
+        return subprocess.run(["git", *args], cwd=here if here.exists() else tmp_path, check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(message, push=False):
-        run("commit", "-q", "--allow-empty", "--no-verify", "-m", message, cwd=here)
-        if push:
-            run("push", "-q", "--no-verify", "origin", "work", cwd=here)
-
-    return here, commit
+    run("init", "-q", "-b", "work", str(here))
+    run("commit", "-q", "--allow-empty", "-m", "Zephrine is in an old, public message")
+    run("remote", "add", "origin", "https://github.invalid/o/r.git")
+    run("update-ref", "refs/remotes/origin/work", "HEAD")
+    monkeypatch.chdir(here)
+    return run
 
 
-def test_a_push_is_judged_by_its_new_commit_messages(guard, repo):
-    here, commit = repo
-    commit("Zephrine is in an old message", push=True)
-    commit("fix: a plain message")
-    assert ask("git push origin work", guard, cwd=here) is None
-    commit("fix: Zephrine at the door")
-    assert "commit message" in ask("git push origin work", guard, cwd=here)
-    assert "commit message" in ask(f"cd {here} && git push", guard, cwd="/")
-    assert "commit message" in ask(f"git -C {here} push -u origin work", guard, cwd="/")
+def pushed(run, ref, guard, public=lambda found: set()):
+    return gate.decide_push("origin", "https://github.invalid/o/r.git", [[ref, run("rev-parse", ref), "refs/heads/x", "0" * 40]],
+                            guard_loader=lambda: guard, public=public)
 
 
-def test_a_push_from_no_repo_is_held(guard, tmp_path):
-    assert "could not be read" in ask("git push", guard, cwd=tmp_path)
+def test_a_push_is_judged_by_what_it_sends(guard, repo):
+    repo("commit", "-q", "--allow-empty", "-m", "fix: a plain message")
+    assert pushed(repo, "refs/heads/work", guard) is None
+    repo("checkout", "-q", "-b", "other")
+    repo("commit", "-q", "--allow-empty", "-m", f"fix: {CHAT}")
+    repo("checkout", "-q", "work")
+    assert pushed(repo, "refs/heads/work", guard) is None          # what is checked out does not matter
+    assert "Juniper's chat" in pushed(repo, "refs/heads/other", guard)
+    assert pushed(repo, "refs/heads/other", guard, public=set) is None
+    repo("commit", "-q", "--allow-empty", "-m", "fix: Zephrine at the door")
+    said = pushed(repo, "refs/heads/work", guard)
+    assert "message of commit" in said and "Zephrine" not in said
+
+
+def test_a_push_without_a_database_is_held_and_a_delete_is_not(repo):
+    def broken():
+        raise MeshEdgeUnavailable("the database did not answer")
+
+    sha = repo("rev-parse", "HEAD")
+    url = "https://github.invalid/o/r.git"
+    assert "did not answer" in gate.decide_push("origin", url, [["r", sha, "refs/heads/x", "0" * 40]], guard_loader=broken)
+    assert gate.decide_push("origin", url, [["(delete)", "0" * 40, "refs/heads/x", sha]], guard_loader=broken) is None
+
+
+@pytest.mark.parametrize("session, stops", [("1", True), ("", False)])
+def test_gits_own_hook_runs_the_check_for_a_session_only(tmp_path, repo, monkeypatch, session, stops):
+    """The real pre-push script, in a repo whose check says no."""
+    (tmp_path / "here" / "scripts" / "hooks").mkdir(parents=True)
+    (tmp_path / "here" / "scripts" / "hooks" / "public_text_gate.py").write_text(
+        "import sys\nassert sys.argv[1:] == ['--pre-push', 'origin', 'u'] and sys.stdin.read().split()[0] == 'r'\nraise SystemExit(2)\n")
+    monkeypatch.setenv("CLAUDECODE", session)
+    done = subprocess.run(["sh", str(ROOT / "scripts" / "git_hooks" / "pre-push"), "origin", "u"], input="r s t u\n", text=True,
+                          capture_output=True, timeout=60)
+    assert (done.returncode != 0) is stops
 
 
 def test_the_hook_process_lets_other_commands_through():

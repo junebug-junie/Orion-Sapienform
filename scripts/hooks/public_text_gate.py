@@ -12,16 +12,21 @@ commands with the same parser and looks for the same things:
 One difference: words that already stand in a file on origin/main are let through. They are public, and most matches in real
 posts were a database command that Juniper once pasted into chat.
 
-For "git push" it reads the messages of the commits that no origin branch has. File contents are CI's job
-(scripts/check_personal_terms.py).
+Two ways in, both for coding sessions only:
 
-Held as well: text this hook cannot read before the command runs, and any post while the database does not answer. A command
-that is no GitHub write or push is never held.
+- as a Claude Code hook on Bash, for gh posts;
+- as "--pre-push <remote> <url>" from git's own pre-push hook (scripts/git_hooks/pre-push), which knows exactly what is sent,
+  whatever command started the push. It reads commit messages, authors, branch, tag and file names, and Markdown and text files
+  for names, and commit messages for words from chat and memory. CI reads the other files (scripts/check_personal_terms.py).
 
-Not seen: a post made by a script file or a program, short or reworded private text, what Juniper types to a coding session,
-and words she took back with "Forget this" (only Hub can answer that, and each question uses up Orion's daily allowance).
+Held as well: text this hook cannot read before the command runs, and any post or push while the database does not answer. A
+command that is no GitHub write is never held.
 
-Override, Juniper's call only: ORION_ALLOW_PUBLIC_TEXT=1 gh ...
+Not seen: a post made by a script file, a program or a GitHub MCP tool; short or reworded private text; chat words in a pushed
+file; what Juniper types to a coding session; and words she took back with "Forget this" (only Hub can answer that, and each
+question uses up Orion's daily allowance).
+
+Override, Juniper's call only: ORION_ALLOW_PUBLIC_TEXT=1 gh ... (or git push ...)
 """
 from __future__ import annotations
 
@@ -41,35 +46,20 @@ MARKER = "[orion-public-text]"
 OVERRIDE = "ORION_ALLOW_PUBLIC_TEXT"
 CHILD = "ORION_PUBLIC_TEXT_CHILD"
 HOST_DSN = "postgresql://postgres:postgres@localhost:55432/conjourney"
-_OVERRIDE = re.compile(rf"(?:^|[;&|\n]|\benv\s)\s*{OVERRIDE}=1\s")
-_PUSH = re.compile(r"(?:^|[\s;&|(])git\b((?:\s+-C\s+\S+|\s+-c\s+\S+)*)\s+push\b")
-_DRY = re.compile(r"\s(?:--dry-run|-n|--delete|-d)\b")
+# Only as a prefix of the command itself (a "cd" may stand before it): text inside a post can name the variable too.
+_OVERRIDE = re.compile(rf"\s*(?:cd\s+[^\s;&|]+\s*&&\s*)?{OVERRIDE}=1\s+gh\s")
+_SECOND_CALL = re.compile(r"(?:[;&|]|\n)\s*(?:\w+=\S*\s+)*gh\s")
+# What makes a call carry text. "gh pr ready $PR", or a printed line that names gh, carries none.
+_CARRIES = re.compile(r"(?:\bgh(?:\.real)?\b|\bcurl\b).*?\s(?:-[A-Za-z]*[bFtcnfdT]|(?:--(?:body|title|comment|notes|subject|desc|description|field|raw-field"
+                      r"|input|data|json|form|upload|fill|name|reason)[\w-]*)(?=[\s=@'\"]|$))|\bgh\s+(?:gist|release)\b", re.DOTALL)
+_FILL = re.compile(r"\bgh\s+pr\s+create\b[^\n;|]*\s(?:--fill[\w-]*|-f)(?=\s|$)")
+_GRAPHQL_READ = re.compile(r"\bgh\s+api\s+graphql\b(?!.*\bmutation\b).*\bquery=\s*['\"]?\s*(?:query\b|\{)", re.DOTALL)
 RULE = "GitHub is public. "
 MOST_RUNS = 60     # runs of eight words looked up on origin/main for one text
 
 
 def git(cwd: Optional[str], *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd or None, capture_output=True, text=True, errors="replace", timeout=40)
-
-
-def push_messages(command: str, cwd: Optional[str]) -> Optional[str]:
-    """The messages a "git push" in this command would publish, "" for none, None when they cannot be read."""
-    out: List[str] = []
-    for m in _PUSH.finditer(command):
-        if _DRY.search(re.split(r"[;&|\n]", command[m.end():], maxsplit=1)[0]):
-            continue
-        at = re.findall(r"-C\s+(\S+)", m.group(1))
-        cd = re.findall(r"(?:^|[;&|(\n])\s*cd\s+([^\s;&|]+)", command[:m.start()])
-        where = (at or cd or [""])[-1].strip("'\"")
-        folder = os.path.join(cwd or os.getcwd(), os.path.expanduser(where)) if where else cwd
-        try:
-            got = git(folder, "log", "HEAD", "--not", "--remotes=origin", "--format=%B")
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if got.returncode:
-            return None
-        out.append(got.stdout)
-    return "\n".join(out)
 
 
 def runs(guard: Any, text: str) -> List[str]:
@@ -120,48 +110,74 @@ def judge(parts: Dict[str, str], guard: Any, hashes: set[str], public: Callable[
     return None
 
 
+def loaded(guard_loader: Optional[Callable[[], Any]] = None) -> Any:
+    from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
+
+    guard = (guard_loader or load_guard)()
+    if guard.chat is None or guard.chat_unread:
+        raise MeshEdgeUnavailable(guard.chat_unread or "the chat words were not loaded")
+    return guard
+
+
 def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]] = None,
            public: Callable[[Sequence[str]], set[str]] = already_public) -> Optional[str]:
     """The refusal for this Bash call, or None."""
     from orion.fcc import mesh_edge_hook as edge
-
-    command = str((payload.get("tool_input") or {}).get("command") or "")
-    cwd = payload.get("cwd") or None
-    write, push = edge.is_github_write(command), bool(_PUSH.search(command))
-    if not (write or push) or _OVERRIDE.search(command):
-        return None
-    parts: Dict[str, str] = {}
-    if write:
-        if edge.hidden_body(command):
-            return ("builds its text when it runs ($(...), backticks or a variable), so it cannot be read first. "
-                    f"{RULE}Write the text to a file in one command, then pass that file with --body-file <full path> in the next")
-        parts["the command"] = command
-        files, unread = edge.body_files(command, cwd)
-        for name, path in files:
-            body = edge._read_whole(path)
-            if body is None:
-                unread.append(name)
-            parts[name] = body or ""
-        if unread:
-            return (f"takes its text from {', '.join(unread[:5])}, which could not be read (missing, over 1 MB, piped in, or "
-                    f"changed by the same command). {RULE}Write the file in one command, then post it in the next")
-    if push:
-        messages = push_messages(command, cwd)
-        if messages is None:
-            return f"publishes commits whose messages could not be read. {RULE}Run git push from inside the worktree"
-        parts["a commit message"] = messages
-    if not any(p.strip() for p in parts.values()):
-        return None
-    from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
+    from orion.memory.mesh_edge import MeshEdgeUnavailable
     from orion.privacy.public_text import load_hashes
 
+    command = str((payload.get("tool_input") or {}).get("command") or "")
+    if edge.push_skips_check(command):
+        return f"is a push that skips the check (--no-verify or core.hooksPath). {RULE}Push without that"
+    if not edge.is_github_write(command) or _GRAPHQL_READ.search(command) or not _CARRIES.search(command):
+        return None
+    waived = _OVERRIDE.match(command)
+    if waived and not _SECOND_CALL.search(command, waived.end()):
+        return None
+    if _FILL.search(command):
+        return f"takes its text from commit messages (--fill), which this check does not see. {RULE}Use --title and --body-file"
+    if edge.hidden_body(command):
+        return ("builds its text when it runs ($(...), backticks or a variable), so it cannot be read first. "
+                f"{RULE}Write the text to a file in one command, then pass that file with --body-file <full path> in the next")
+    parts = {"the command": command}
+    files, unread = edge.body_files(command, payload.get("cwd") or None)
+    for name, path in files:
+        body = edge._read_whole(path)
+        if body is None:
+            unread.append(name)
+        parts[name] = body or ""
+    if unread:
+        return (f"takes its text from {', '.join(unread[:5])}, which could not be read (missing, over 1 MB, piped in, or "
+                f"changed by the same command). {RULE}Write the file in one command, then post it in the next")
     try:
-        guard = (guard_loader or load_guard)()
-        if guard.chat is None or guard.chat_unread:
-            raise MeshEdgeUnavailable(guard.chat_unread or "the chat words were not loaded")
+        guard = loaded(guard_loader)
     except MeshEdgeUnavailable as exc:
         return f"could not be checked for private words ({exc}). {RULE}Try again when the database answers"
     return judge(parts, guard, load_hashes(), public)
+
+
+def decide_push(remote: str, url: str, refs: Sequence[Sequence[str]], *, guard_loader: Optional[Callable[[], Any]] = None,
+                public: Callable[[Sequence[str]], set[str]] = already_public) -> Optional[str]:
+    """The refusal for what git is about to send, or None. Runs in the repo that pushes."""
+    from orion.memory.mesh_edge import MeshEdgeUnavailable
+    from orion.privacy import pre_push
+    from orion.privacy.public_text import load_terms
+
+    refs = [r for r in refs if len(r) == 4 and r[1].strip("0")]     # a delete publishes nothing
+    if not refs or not pre_push.is_public(url):
+        return None
+    try:
+        guard = loaded(guard_loader)
+        hashes, allow = load_terms()
+        found = pre_push.names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url)
+        if found:
+            return (f"holds a private name or contact detail in {'; '.join(found[:8])}. {RULE}Say who it is without the name, and "
+                    "change the commit that holds it: a later commit still publishes the old one")
+        have = pre_push._public_refs(remote, url)
+        messages = "\n".join(pre_push._git("log", "--encoding=UTF-8", "--format=%B", r[1], "--not", *have) for r in refs)
+    except (MeshEdgeUnavailable, pre_push.Unreadable) as exc:
+        return f"could not be checked for private words ({exc}). {RULE}Try again when the database answers"
+    return judge({"a commit message": messages}, guard, hashes, public)
 
 
 def _python_with_driver() -> Optional[str]:
@@ -174,30 +190,37 @@ def _python_with_driver() -> Optional[str]:
     return str(path) if common and path.exists() else None
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    push = args[:1] == ["--pre-push"]
     raw = sys.stdin.read()
-    try:
-        payload = json.loads(raw)
-        command = str((payload.get("tool_input") or {}).get("command") or "")
-    except (ValueError, AttributeError):
-        return 0
-    if payload.get("tool_name") != "Bash" or not re.search(r"\bgh\b|github|\bpush\b", command):
-        return 0
+    payload: Dict[str, Any] = {}
+    if push:
+        if os.environ.get(OVERRIDE) == "1" or not raw.strip():
+            return 0
+    else:
+        try:
+            payload = json.loads(raw)
+            command = str((payload.get("tool_input") or {}).get("command") or "")
+        except (ValueError, AttributeError):
+            return 0
+        if payload.get("tool_name") != "Bash" or not re.search(r"\bgh\b|github|\bpush\b", command):
+            return 0
     os.environ.setdefault("ORION_MESH_EDGE_PG_DSN", HOST_DSN)
     try:
         import psycopg2  # noqa: F401
     except ImportError:
         other = None if os.environ.get(CHILD) else _python_with_driver()
         if other:
-            return subprocess.run([other, "-B", __file__], input=raw, text=True, env={**os.environ, CHILD: "1"}).returncode
+            return subprocess.run([other, "-B", __file__, *args], input=raw, text=True, env={**os.environ, CHILD: "1"}).returncode
     try:
-        why = decide(payload)
-    except Exception as exc:  # noqa: BLE001 -- only a GitHub write or push gets this far with a chance to raise
+        why = decide_push(*(args[1:] + ["", ""])[:2], [line.split() for line in raw.splitlines()]) if push else decide(payload)
+    except Exception as exc:  # noqa: BLE001 -- held: only a GitHub write or a push gets far enough to raise
         why = f"could not be checked for private words ({type(exc).__name__}). {RULE}Tell Juniper that this check is broken"
     if not why:
         return 0
-    print(f"{MARKER} Refused: this GitHub post or push {why}. Override, Juniper's call only: {OVERRIDE}=1 in front of the command.",
-          file=sys.stderr)
+    print(f"{MARKER} Refused: this GitHub {'push' if push else 'post'} {why}. Override, Juniper's call only: {OVERRIDE}=1 in front "
+          "of the command.", file=sys.stderr)
     return 2
 
 

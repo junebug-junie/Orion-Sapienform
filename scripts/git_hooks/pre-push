@@ -15,6 +15,17 @@
 #
 # POSIX sh only -- no bashisms.
 
+REFS=$(cat)
+
+# A coding session's push: private names and chat words (issue #6053). The primary checkout's copy runs, so an old worktree is
+# checked too. Anything but a clean answer stops the push. Juniper's own terminal is not checked.
+if [ "$CLAUDECODE" = "1" ]; then
+    GATE="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/../scripts/hooks/public_text_gate.py"
+    if [ -f "$GATE" ] && command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' "$REFS" | python3 "$GATE" --pre-push "$1" "$2" || exit 1
+    fi
+fi
+
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 SCRIPT="$REPO_ROOT/scripts/sync_local_env_from_example.py"
 [ -f "$SCRIPT" ] || exit 0
@@ -31,7 +42,9 @@ while read -r _local_ref local_sha _remote_ref _remote_sha; do
     if git diff --name-only "$base" "$local_sha" | grep -q '\.env_example$'; then
         NEEDS_CHECK=1
     fi
-done
+done <<EOF
+$REFS
+EOF
 [ "$NEEDS_CHECK" = "1" ] || exit 0
 
 echo "[orion pre-push] this push changes an .env_example; running the env check." >&2

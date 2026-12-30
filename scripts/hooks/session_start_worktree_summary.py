@@ -43,6 +43,8 @@ def pre_push_note(root: Path | None = None) -> str:
         text = ""
     except (OSError, subprocess.SubprocessError):
         return ""
+    if PRE_PUSH_MARKER in text and "public_text_gate.py" not in text:
+        return "pre-push check for private words (issue #6053) not installed: run scripts/install_git_safety_hooks.sh ."
     if PRE_PUSH_MARKER in text:
         return ""
     return "pre-push env check not installed: run scripts/install_git_safety_hooks.sh ."

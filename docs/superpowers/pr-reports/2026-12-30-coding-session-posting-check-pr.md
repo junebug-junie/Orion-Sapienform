@@ -1,0 +1,144 @@
+# Coding sessions' GitHub posts are checked for private words before they go out
+
+## Why this exists
+
+Private details kept reaching this public repo through pull requests, comments and commit messages written by coding sessions. Orion's own posts pass a check first. Coding sessions had none.
+
+## The broader arc
+
+This is part of keeping private life out of a public repo (issue #6053). PR #6047 and PR #6065 cleaned the files. This stops the same thing from happening again in posts and pushes.
+
+## What came before
+
+- PR #5871 built the check for what Orion writes. This uses the same word lists and the same command reader.
+- PR #6047 replaced private text in test examples and old documents.
+- PR #6065 did the same for the last two example files.
+
+## Related tickets
+
+- Whether public pull request and issue text holds private words, and what to do about it: issue #6053. The count is done and Juniper said on 2026-12-30 to clean it up. This is the check she agreed to. The ticket stays open until the old versions of edited posts are deleted.
+- Which example files still need cleaning, including Juniper's last name: issue #6033. This takes the last name out of 13 files. The AI Town files and two package files keep it.
+
+## What this changes
+
+- A coding session's GitHub post is refused when it holds a private name, or words from Juniper's chat, her card answers or Orion's memories. The session is told what matched and how to rewrite it.
+- A coding session's push is refused when a commit message, author, branch, file name or text document holds a private name, or a commit message holds such words.
+- Words that already stand in a file on main are let through. Most matches in old posts were one database command.
+- Orion sees no difference. Their own check, prompts, settings and memory do not change.
+
+## What this does not do
+
+- It does not see what Juniper types to a coding session, reworded text, short quotes, chat words inside a pushed file, or a post made by a script or a GitHub MCP tool.
+- It does not know the words Juniper took back with "Forget this". Only Hub can answer that, and each question would use up Orion's daily allowance.
+- It does not clean anything that is already public. That was done by hand, and old versions still have to be deleted on GitHub.
+- It does not check Juniper's own terminal.
+- It does not rewrite git history.
+
+## Summary
+
+- New `scripts/hooks/public_text_gate.py`, used by a Claude Code hook for `gh` posts and by git's pre-push hook for pushes.
+- Both refuse when the database does not answer, and when the text cannot be read before the command runs.
+- Session start says so when the pre-push part is not installed.
+- Juniper's last name is out of 13 tests and documents. One count in a replica example row lost a surname, so its stored digest changed.
+
+## Outcome moved
+
+Replayed over 3,931 real posts by coding sessions and Juniper since 2026-12-10: 8 would have been held. At least 4 of those quote private text. The slowest took 4 seconds.
+
+## Current architecture
+
+`orion/fcc/mesh_edge_hook.py` and `orion/privacy/pre_push.py` guard Orion's containers only. Coding sessions on the host had the draft and brief checks, and an env check on push.
+
+## Architecture touched
+
+Claude Code project hooks, the host's git pre-push hook, one CI job. No service.
+
+## Files changed
+
+- `scripts/hooks/public_text_gate.py`: the check.
+- `.claude/settings.json`: runs it before each Bash call, with a limit of 150 seconds.
+- `scripts/git_hooks/pre-push`: runs it for a coding session's push, from the primary checkout's copy.
+- `scripts/hooks/session_start_worktree_summary.py`: says when the pre-push part is missing.
+- `tests/scripts/test_public_text_gate.py`, `.github/workflows/session-threads-tests.yml`: tests, and CI runs them.
+- `.agents/wiki/access.md`: the rule, its limits and the override.
+- 13 tests and documents, plus one digest: the last name.
+
+## Schema / bus / API changes
+
+- Added: none.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: a coding session's post or push can be refused. Override, Juniper's call only: `ORION_ALLOW_PUBLIC_TEXT=1`.
+- Compatibility notes: text built when the command runs, such as `--body "$(cat ...)"`, and `gh pr create --fill` are refused. About 6% of recent `gh` writes were built that way. Use `--body-file`.
+
+## Env/config changes
+
+- Added keys: none in any service. `ORION_ALLOW_PUBLIC_TEXT` is read from the command only.
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: not needed.
+- local `.env` synced: not needed.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+tests/scripts/test_public_text_gate.py + test_install_git_safety_hooks.py    50 passed
+orion/privacy/tests, test_mesh_edge_hook.py, test_no_personal_terms.py and others 664 passed (before the review fixes)
+orion/person_model/tests                                                    131 passed (with rapidfuzz and jellyfish added)
+orion/curiosity/replica                                                     passed
+Hub concept atlas 45, topic foundry 5, substrate adapter                    passed
+```
+
+## Evals run
+
+```text
+Replay over 3,931 real posts: 8 held, slowest 4.1 s. Its script is not in the repo, because it reads private data.
+Live, against the real database: a clean post passes in 6 s, a post with a chat quote is refused in 5 s, this branch's push check passes in 5 s.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not needed. No service or image changes.
+```
+
+## Review findings fixed
+
+A review in a subagent found eight problems. The fixes have tests. No second review was run after them.
+
+- Finding: a commit and a push in one command, a push of another branch, and some spellings of `git push` were not checked.
+  - Fix: pushes are now checked by git's own pre-push hook, which knows what is sent.
+  - Evidence: `test_a_push_is_judged_by_what_it_sends`, `test_gits_own_hook_runs_the_check_for_a_session_only`.
+- Finding: the override worked from inside a post's text.
+  - Fix: it counts only in front of the post itself.
+  - Evidence: `test_the_override_counts_only_in_front_of_the_post`.
+- Finding: harmless commands that name `gh` were refused.
+  - Fix: a command that carries no text is left alone.
+  - Evidence: `test_commands_that_post_no_text_are_left_alone`.
+- Finding: `gh pr create --fill` published unread text.
+  - Fix: it is refused.
+  - Evidence: `test_text_from_commits_and_a_push_that_skips_the_check_are_held`.
+- Finding: the documents claimed more than the code did.
+  - Fix: the limits are listed in the script and the wiki.
+- Found while testing: one long post took 160 seconds, longer than the hook may run, and then it would have gone out.
+  - Fix: the repo is searched once per kind of text, and not at all for a very long copy.
+  - Evidence: `test_the_repo_is_searched_once_for_each_kind_of_text`; the same post now takes 12 seconds.
+
+## Restart required
+
+No service restart. After the merge and the next pull on the primary checkout, install the pre-push part once:
+
+```bash
+scripts/install_git_safety_hooks.sh .
+```
+
+Worktrees made before the merge get the post check only after they merge main.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: while the database is down, coding sessions cannot post or push.
+- Mitigation: the refusal says why, and Juniper can waive it for one command.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -40,8 +40,6 @@ def _sql_writer_initiator():
     ("hi", None), ("", None), ("  ", {"unsolicited": True}), ("", {"unsolicited": True}),
     ("", {"unsolicited": "true"}), ("hi", {"room_claude": {"prompt": "x"}}), ("", '{"unsolicited": true}'),
     ("hi", '{"room_claude": true}'), (None, {}), ("hi", "not json"),
-    ("", {"turn_depth": "thin_then_deep", "parent_correlation_id": "p"}), ("", {"turn_depth": "thin_then_deep"}),
-    ("hi", {"turn_depth": "thin_reply"}),
 ])
 def test_initiator_rule_matches_sql_writer(prompt, meta):
     assert B.memory_turn_initiator(prompt, meta) == _sql_writer_initiator()((prompt or "").strip(), meta)  # its caller strips

@@ -311,8 +311,9 @@ def test_every_turns_settings_carry_the_stop_hook(monkeypatch):
     assert s["hooks"]["PreToolUse"]                       # the existing hooks are still there
 
 
-def test_mode_off_removes_the_stop_hook(monkeypatch):
-    assert "Stop" not in _settings(monkeypatch, "off")["hooks"]
+def test_mode_off_keeps_the_stop_hook_for_her_late_message(monkeypatch):
+    # The hook also reads what Juniper said while the turn ran. With the mode off it reviews nothing (decide: mode_off).
+    assert len(_settings(monkeypatch, "off")["hooks"]["Stop"]) == 1
 
 
 def test_the_cli_final_message_wins_over_the_transcript_walk(tmp_path):

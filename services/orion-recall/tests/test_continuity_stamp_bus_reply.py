@@ -484,27 +484,3 @@ def test_governor_warning_lines_count_docker_logs_or_report_unavailable(monkeypa
     assert set(mod._governor_warning_lines("2026-12-08T14:37", None, "gov").values()) == {"unavailable"}
     monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **kw: _sp.CompletedProcess(cmd, 1, "", "denied"))
     assert set(mod._governor_warning_lines("2026-12-08T14:37", None, "gov").values()) == {"unavailable"}
-
-
-def test_a_caller_with_seconds_can_leave_lived_memory_out(monkeypatch):
-    """The thin turn's hint (orion/hub/thin_turn.py). Any other continuity recall reads lived memory as before."""
-    from orion.core.contracts.recall import RecallQueryV1
-
-    worker = _wire(monkeypatch, falkor_calls=[])
-    monkeypatch.setattr(worker.settings, "RECALL_LIVED_MEMORY_ENABLED", True)
-    started = []
-
-    def _start(*_a, **_kw):
-        started.append(1)
-        return None
-
-    monkeypatch.setattr(worker, "_start_lived_recall", _start)
-
-    def _recall(**hints):
-        q = RecallQueryV1(fragment="did it stall", profile="chat.continuity.v1", recall_phase="continuity", session_id="s", **hints)
-        asyncio.run(worker.process_recall(q, corr_id=str(uuid4())))
-
-    _recall(task_hints={"skip_lived_memory": True})
-    assert started == []
-    _recall()
-    assert started == [1]

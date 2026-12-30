@@ -1,0 +1,38 @@
+name: quick_ack
+label: Quick ack
+description: >
+  One short line at once to a message of Juniper's, on autopilot, before the full turn has read it.
+  No stance, no recall, no tools. Caller: orion/hub/quick_ack.py. Route quick_turn (the small fast model).
+
+category: ExecutiveControl
+priority: high
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+# As long as Hub waits (quick_ack.WAIT_SEC). A later line is worth nothing.
+timeout_ms: 5000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: quick_ack.j2
+
+steps:
+  - name: llm_quick_ack
+    order: 0
+    services: [LLMGatewayService]
+    prompt_template: quick_ack.j2
+    requires_gpu: true
+
+# Tier 0 never bids: it is part of a chat turn of Juniper's.
+physiology:
+  tier: 0
+  family: turn
+  lanes: [fast]
+  deferrable_window_s: 0

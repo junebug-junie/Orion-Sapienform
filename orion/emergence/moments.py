@@ -433,11 +433,13 @@ def build_moments(
             also: Iterable[str] = (), one_turn: bool = False) -> dict[str, Any]:
         trail, seeds = sorted(trail, key=lambda i: i["at"] or "9999"), list(seeds)
         names = {key, *also, *seeds}
+        # A hidden page hides itself only: Juniper did not judge the larger story that a step later joined it to.
+        hid = {n for n in hidden & names if n == key or not n.startswith("wiki:")}
         story = {
             "key": key, "group": group, "title": clean(title, 280) or "No words were kept for this one", "about": about,
             "reason": clean(why_words, 400), "one_turn": one_turn, "marks": list(marks), "why_here": why,
             "prompted": dict(began_in or who_prompted(None)), "ended": ended, "trail": trail, "held": list(held),
-            "seed_ref": _seed(list(held), seeds), "names": sorted(names), "hidden": bool(hidden & names), "hidden_as": sorted(hidden & names),
+            "seed_ref": _seed(list(held), seeds), "names": sorted(names), "hidden": bool(hid), "hidden_as": sorted(hid),
         }
         stories.append(story)
         for t in {x.partition(":")[2] for i in trail for x in i["refs"] if x.startswith("turn:")}:

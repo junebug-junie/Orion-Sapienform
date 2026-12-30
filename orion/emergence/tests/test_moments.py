@@ -246,3 +246,9 @@ def test_a_hidden_page_does_not_hide_a_larger_story_it_becomes_part_of_and_is_hi
         _want("w", "2026-12-01T00:00:00Z"), _want("w", "2026-12-01T02:00:00Z", action="held")])["stories"]
     assert [(s["key"], s["hidden"]) for s in alone] == [("wiki:birds", True)]
     assert [(s["key"], s["hidden"]) for s in joined] == [("want:w", False)]
+    # The other way a page joins: a step of a pursuit names it.
+    cited = build_moments([*seen, _s("diachronic_reach", "pursuit:p", "turn:t5")], **kw,
+                          pursuits=[{"pursuit_id": "p", "words": "Learn the birds", "opened_at": "2026-12-02T00:00:00Z"}],
+                          steps=[{"pursuit_id": "p", "step_id": "s1", "kind": "note", "at": "2026-12-02T01:00:00Z", "refs": ["page:birds@v1"]}])["stories"]
+    assert [(s["key"], s["hidden"], s["hidden_as"]) for s in cited] == [("pursuit:p", False, [])]
+    assert "wiki:birds" in cited[0]["names"]

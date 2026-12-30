@@ -165,9 +165,10 @@ them, looked up and never put in front of them. That still waits on Juniper.
 
 - They asked why loops did not use the wiring rule. A loop the house wrote whole still counted.
   - Fix: at least one link must be one Orion made. `test_a_loop_the_house_wrote_whole_is_not_a_loop_and_one_chosen_link_makes_it_one`
-- They asked what "the rest state still passes" is worth. Little: leaving links out can only make it quieter.
+- They asked what "the rest state still passes" is worth. Little: leaving links out makes it quieter, except where a run had reached the 50-loop limit.
   - Fix: the `emergence_graph_backbone` record says so.
 - They asked if hiding survives a page joining a larger story. The larger story is shown, because Juniper did not judge it.
+  - A code review found this was false when a pursuit step names the page: the whole pursuit was hidden. Fixed in `orion/emergence/moments.py`.
   - Now held by `test_a_hidden_page_does_not_hide_a_larger_story_it_becomes_part_of_and_is_hidden_again_alone`
 - They found that the replay does not run in their container. PR #6071 fixes it.
 

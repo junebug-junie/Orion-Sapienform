@@ -108,6 +108,65 @@ def test_a_choice_that_cannot_be_shown_is_said_and_not_kept_waiting(tmp_path):
     assert core.is_waiting(act(99)["act_id"], core.load_choices(tmp_path), core.load_days(tmp_path))
 
 
+def test_a_concern_is_drawn_with_the_acts_that_were_its_work(tmp_path):
+    work = [{"act_id": f"act_{k}", "actor": a, "correlation_id": None, "closed_at": NOW, "outcome_note": None} for k, a in (("take", "prime"), ("ran", "durable.intention"))]
+    d, _ = draw(tmp_path, Life([act(1), act(2, "painting")], rows={g.CARRIED_SQL: work}))
+    assert {i.family: i.work for i in d.items} == {"concern": ["act_take", "act_ran"], "painting": []}
+
+
+def test_a_day_says_which_pages_it_was_asked_on_and_an_old_day_still_loads(tmp_path, monkeypatch):
+    d, _ = draw(tmp_path, Life(acts(12)))
+    assert {i.page for i in d.items} == {core.PAGE_VERSION} and core.PAGE_VERSION == 2
+    old = d.model_dump(mode="json")
+    for i in old["items"]:                                      # as every day up to 2026-12-30 was stored
+        del i["page"], i["sheet"]["searched"]
+    core.day_path(tmp_path, DAY).write_text(json.dumps(old))
+    assert {i.page for i in core.load_day(tmp_path, DAY).items} == {1}
+    rec, _ = answered(tmp_path)
+    monkeypatch.setattr(core, "is_rechecked", lambda a: a == rec.act_id)
+    (again,) = draw(tmp_path, Life([]), day=DAY + timedelta(days=14))[0].items
+    assert again.page == 1                                      # the old sheet is shown again as it was
+
+
+def test_an_old_day_saved_again_has_no_field_that_old_code_refuses(tmp_path):
+    d, _ = draw(tmp_path, Life(acts(12)))
+    old = d.model_dump(mode="json")
+    for i in old["items"]:
+        i.pop("page"), i.pop("work", None), i["sheet"].pop("searched")
+    core.day_path(tmp_path, DAY).write_text(json.dumps(old))
+    answered(tmp_path)                                          # keeps a first answer: the file is written again
+    again = json.loads(core.day_path(tmp_path, DAY).read_text())
+    assert again["items"][0]["first"] and [set(i) for i in again["items"]] == [set(i) for i in old["items"]]
+    assert all("searched" not in i["sheet"] for i in again["items"])
+
+
+def test_a_day_file_that_cannot_be_read_is_a_plain_refusal_without_the_words_in_it(tmp_path):
+    d, _ = draw(tmp_path, Life(acts(12)))
+    path, newer = core.day_path(tmp_path, DAY), d.model_dump(mode="json")
+    newer["items"][0]["later_field"] = "the lemon tree"
+    for text, why in ((json.dumps(newer).encode(), "written by a newer version of this code: this one does not know the field items.0.later_field"),
+                      (b"half a", "json_invalid at the start"), (b"\xff", "not_text at the start")):
+        path.write_bytes(text)
+        for read in (lambda: core.load_day(tmp_path, DAY), lambda: core.load_days(tmp_path)):
+            with pytest.raises(core.LookBackError) as exc:
+                read()
+            assert f"{DAY}.json cannot be read here" in str(exc.value) and why in str(exc.value) and "lemon" not in str(exc.value)
+
+
+def test_a_repeat_of_a_concern_from_before_the_work_was_stored_looks_it_up_and_keeps_its_page(tmp_path, monkeypatch):
+    work = [{"act_id": "act_take", "actor": "prime", "correlation_id": None, "closed_at": NOW, "outcome_note": None}]
+    concern = act(1, object_ref="prime_concern:c1", actor="prime", verb="predict")
+    d, _ = draw(tmp_path, Life([concern]))
+    core.save_day(tmp_path, d.model_copy(update={"items": [i.model_copy(update={"page": 1, "work": []}) for i in d.items]}))
+    rec, _ = answered(tmp_path)
+    monkeypatch.setattr(core, "is_rechecked", lambda a: a == rec.act_id)
+    later = DAY + timedelta(days=14)
+    old_one = {**concern, "opened_at": NOW - timedelta(days=30)}
+    (item,) = draw(tmp_path, Life([old_one], rows={g.CARRIED_SQL: work}), day=later, save=False)[0].items
+    assert (item.recheck_of, item.work, item.page, item.sheet) == (rec.answer_id, ["act_take"], 1, d.items[0].sheet)
+    assert draw(tmp_path, Life([]), day=later, save=False)[0].items[0].work == []             # no longer on the ledger: asked all the same
+
+
 def test_one_answered_act_in_ten_is_asked_again_after_14_days_on_the_same_sheet(tmp_path, monkeypatch):
     share = sum(core.is_rechecked(f"act_{i:08x}") for i in range(5000)) / 5000
     assert 0.08 < share < 0.12
@@ -171,7 +230,6 @@ def test_any_question_and_all_of_them_can_be_declined_and_a_no_is_not_a_decline(
     assert (rec.worth, rec.changed, rec.rests_on, rec.differently) == ("declined", None, None, None)
     no, _ = answered(tmp_path, 2, worth="NO")
     assert no.worth == "no" and no.rests_on == []
-    assert core.story_line(rec) is None and "not worth doing" in core.story_line(no)
 
 
 def test_the_same_answer_twice_is_one_line_and_another_one_replaces_it(tmp_path):

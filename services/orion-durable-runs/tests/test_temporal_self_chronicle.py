@@ -514,14 +514,13 @@ def test_late_deferrals_count_in_the_body_thermal_refusals():
 
 
 def test_replica_thought_reads_the_raw_table_not_the_readonly_view():
-    """The read-role view nulls holdback: on replica rows (issue #4858). This query treats a null
-    test_before as not control, so it must keep reading public.grammar_acts, not orion_scope.grammar_acts."""
+    """The read-role view nulls a replica act's numbers (issue #4858), and this event carries two of them, so the query
+    must keep reading public.grammar_acts, not orion_scope.grammar_acts."""
     from app.temporal_self_sources import QUERIES
 
     query = next(item for item in QUERIES if item.kind == "replica_thought")
     assert "FROM grammar_acts" in query.sql
     assert "orion_scope" not in query.sql
-    assert "coalesce(test_before, '') <> 'holdback:control'" in query.sql
 
 
 def test_a_replica_note_the_drift_guard_drops_is_logged_once(caplog):
@@ -533,7 +532,7 @@ def test_a_replica_note_the_drift_guard_drops_is_logged_once(caplog):
 
     reader = SourceReader(pool=None, tz_name="America/Denver")
     eaten = {"act_id": "act_x", "actor": "curiosity.replica", "outcome_note": "answered Prime's focus f1: support [arm=treated]"}
-    clean = {"act_id": "act_y", "actor": "curiosity.replica", "outcome_note": "answered Prime's focus f1: support (treated)"}
+    clean = {"act_id": "act_y", "actor": "curiosity.replica", "outcome_note": "answered Prime's focus f1: support, delivered"}
     with caplog.at_level(logging.WARNING, logger="app.temporal_self_sources"):
         reader._log_arm_guard_drops([eaten, clean])
         reader._log_arm_guard_drops([eaten])

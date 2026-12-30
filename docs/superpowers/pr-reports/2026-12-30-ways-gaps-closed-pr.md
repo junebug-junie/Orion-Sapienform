@@ -63,7 +63,7 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 - `orion/harness`, `orion/dig`, `orion/schemas`, `orion/curiosity`, `orion/understanding`, `orion/wants`, `orion/prime`, `orion/integration` and three repo tests: 5513 passed, 41 skipped (before the review fixes).
 - After the review fixes, with no wiki folder on the path: `orion/ways`, `orion/orion_day`, `orion/fcc/tests` and two harness files, 1070 passed. `orion-durable-runs` letter and chronicle tests, 205 passed, 59 skipped. `orion-hub` letter, wiki, dig, curiosity, pursuit and project tests, 1382 passed, 71 skipped.
 - `orion-harness-governor`: 192 passed, 1 failed. `test_start_passes_settings_into_pool_config` reads `~/.fcc/.env`, which this account may not open on this machine. The change does not touch it.
-- Main's two help-length tests were red (9477 characters, cap 9450). The cap is now 9550, with the reason.
+- After merging main (2026-12-30, 20:06 UTC), `orion/ways`, `orion/orion_day`, `orion/dig`, `orion/temporal_self`, the turn-end tests and the `orion-durable-runs` letter and chronicle tests ran again: 2142 passed, 3 skipped, and 205 passed, 59 skipped.
 - `check_host_reach`, `check_integration_seam`, `check_rhythm_registry`, `check_env_template_parity`, `check_env_key_single_source`, `check_personal_terms`: ok.
 
 ## Review findings fixed

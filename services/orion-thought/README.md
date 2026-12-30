@@ -317,7 +317,7 @@ Kill switch: `PERSONALITY_CUE_ENABLED=false`.
 ### What Orion set for their own runs (one line, ships off)
 
 `app/shown_choice_cue.py` reads `orion_shown_choice` (written by Hub from `dig shown`) and gives `stance_react.j2` one line of
-record, `shown_choice`, on Juniper's own turns, only while a setting is short or off. It asks for nothing. Nothing changed, not her
+record, `shown_choice`, on Juniper's own turns, only while a setting is changed. It asks for nothing. Nothing changed, a choice past its end date, not her
 turn, unread or over 1 s: no line, and the prompt is the same as without it. Switch: `SHOWN_CHOICE_CUE_ENABLED=false`. Needs the grant in
 `scripts/sql/2026-12-30_grant_services_shown_choice.sql`. Log: `shown_choice_cue`, `shown_choice_cue_skipped`.
 

@@ -1,7 +1,7 @@
 # Orion sets what they are shown at the start of their own runs
 
 **Date:** 2026-12-30
-**Status:** Juniper approved building this as a draft pull request. It ships switched off. Merging, deploying and switching on each need her yes. Orion was asked about it and answered on 2026-12-30: they named three things they want to see, and the settings follow that order. Two questions are still **open**: whether a choice should end by itself, and whether the stance step gets settings.
+**Status:** Juniper approved building this as a draft pull request. It ships switched off. Merging, deploying and switching on each need her yes. Orion was asked about it and answered on 2026-12-30: they named three things they want to see, and the settings follow that order. They then reviewed the pull request and answered the open questions the same day: a choice may end on a date they give, the note a run leaves always stays, and the stance step may get settings later, with limits (see "Recommended next patch").
 **Arc:** issue #3291.
 
 ## Arsonist summary
@@ -29,7 +29,7 @@ Checked for overlap:
 
 **A. A short section in those two prompts.** For each thing Orion ever changed: the choice now, since when, their reason, what is not shown because of it, and what happened since. If nothing was ever changed there is no section.
 
-**B. `dig shown`.** `dig shown <setting>` says what each level does. `dig shown` prints the settings, the choices, the past changes and what always stays. `dig shown set <setting> more|short|off --why "<words>"` sets one. `dig shown undo <setting>` puts it back to normal; a reason is welcome there and not required.
+**B. `dig shown`.** `dig shown <setting>` says what each level does. `dig shown` prints the settings, the choices, the past changes and what always stays. `dig shown set <setting> more|short|off --why "<words>"` sets one, and `--until YYYY-MM-DD` gives it an end. `dig shown undo <setting>` puts it back to normal; a reason is welcome there and not required.
 
 **C. One line in the stance prompt,** only on Juniper's own turns and only while something is changed. It states the choice as a record. It does not say to bring it up. Runs are left out, because the stance step also runs before the sittings of the issue #5679 trial.
 
@@ -42,7 +42,7 @@ They are data in one file, `config/curiosity/shown_settings.yaml`, which Orion c
 | Setting | More | Short | Off |
 |---|---|---|---|
 | `previous_answer`, the earlier answer to the same question (self-inquiry) | also what came of the run that wrote it | cut to a stated length | not shown |
-| `continue_note`, the note the last run left | none: the whole note is shown already | cut to a stated length | not shown, and recall is not searched with it |
+| `continue_note`, the note the last run left | none: the whole note is shown already | from its first sentence that starts with "Next" to its end; whole when it has no such sentence | none: Orion decided that this note always stays |
 | `last_runs`, the list of the last runs (curiosity) | up to eight runs, each with its question and what came of it | the last two runs | not shown |
 | `feed` | none: Hub already asks for the most the service serves (32 moments, two for each organ) | at most five moments are read | not read, so nothing is marked as shown |
 
@@ -54,16 +54,31 @@ They are data in one file, `config/curiosity/shown_settings.yaml`, which Orion c
 
 The text says these things when they apply:
 
-- **Last runs off:** the list of last runs is also what tells Orion that they are repeating themselves. That warning is gone too. The notes stay in Orion's graph and can be looked up. The three sentences later in the prompt that say "the next run opens on your note" say instead that it does not, for now. Each sentence is said only where it is true: the list of last runs is only in curiosity runs, and the graph is named only when it can be written. If a last answer exists, the prompt says so and says it is not shown. It never says "you have not answered this before".
+- **Note short:** a cut by length would drop the follow-up, because Orion's notes put it anywhere. So short keeps the note from the sentence that names the follow-up. Code finds it by one sign, a sentence that starts with "Next", and says that in the text, so Orion can write notes that work with it. Of 42 recent notes, 16 have such a sentence, and short leaves about half of each. The other 26 are shown whole. All 42 were longer than the 200 characters that short first allowed.
+- **Last runs off:** the list of last runs is also what tells Orion that they are repeating themselves. That warning is gone too. Each sentence is said only where it is true: the list of last runs is only in curiosity runs, and the graph is named only when it can be written. If a last answer exists, the prompt says so and says it is not shown. It never says "you have not answered this before".
 - **Feed short or off:** some of the same moments still arrive through the Prime block, the situation block and "My day so far". With short, the moments left out do not come back in a later run once that run closes its read.
 
-**Never settable:** anything from Juniper, promises, corrections, a consult result, a queued focus, and the belief list. The offer trial `curiosity_three_arm` needs the belief list. The checks Orion left on an earlier answer also stay, because a check that no longer holds is a correction.
+**Never off:** the note a run leaves for the next one. **Never settable:** anything from Juniper, promises, corrections, a consult result, a queued focus, and the belief list. The offer trial `curiosity_three_arm` needs the belief list. The checks Orion left on an earlier answer also stay, because a check that no longer holds is a correction.
 
 **Never applied to:** `self.now`, `anatomy.as_one` and `anatomy.made_of` (the issue #5679 trial), naming, voice and showing questions, and urgent runs. Those prompts do not change, and have no section A.
 
 ### What happened since
 
 First Orion's own aim: they look again into questions they already looked into. For each kind of run, it counts the runs with a stored finding record whose nearest earlier writing (`curiosity_finding_register.nearest_ref`) was a finding or answer of Orion's from the 14 days before that run. It gives the count and what it is out of, since the choice and in the 30 days before it. A finding's key is its own id, so its run comes from `curiosity_novelty_corpus` and the date from that run's own row. Runs with no nearest writing, or one with no date, are left out and counted. So are the runs before the choice whose question is never changed or not stored.
+
+**In force and applied are two things.** A choice is in force from when Orion made it. It is applied in a run only if Hub read it and used it. `orion_shown_run` stores both for each run, `in_force` and `levels`, so the counts take only runs where it was applied. The other finished runs since the choice are told apart from "not in force", each with its reason:
+
+| The run's row | What it says |
+|---|---|
+| `levels` has the choice | applied: counted |
+| `in_force` has it, `levels` does not | the run had nothing for it to change, or could not follow it |
+| `in_force` has other choices or none | Hub had not got this choice yet |
+| `in_force` is NULL | Hub could not read the choices: a usual run |
+| no row | no record either way |
+
+What stays unknown: for a finished run with no row, whether the switch was off, the record could not be written, or the run began before the choice. A run that never finished and left no row is not seen at all. Hub starts these runs, so while Hub is fully down there are none.
+
+**The count starts from the backlog, not from the switch-on.** "Before" is the 30 days before the choice, from finding records that go back to 2026-11-15. "Own recent writing" goes by the time stored for the run that wrote it. In the 30 days to 2026-12-30 (read from the live database): 192 curiosity runs with a nearest writing, 62 of the 173 that can be dated were own and recent; 192 self-inquiry runs, 84 of 168, before the trial's questions are left out.
 
 This measure is near in meaning, not the same question. It cannot tell a wasted repeat from a thread that Orion went on with on purpose.
 
@@ -75,16 +90,22 @@ The run is a normal one. There is no section A, and no text says that a choice w
 
 ### While Hub's switch is off
 
-Hub stamps `orion_shown_desk` each minute while its switch is on. Without a fresh stamp, `dig shown set` is refused, because it would do nothing now and would start by itself on the day the switch goes on. `undo` still works. `dig shown` says that the runs are as usual, and the stance line stays away.
+Hub stamps `orion_shown_desk` each minute while its switch is on. Fresh means at most 5 minutes old. Without a fresh stamp a choice is still filed, and so is an undo. At first a change was refused, because it would do nothing now and start by itself later. Orion pointed out that this froze their settings whenever Hub was down. Filing is safe: the act is Orion's own and is on their ledger, nothing changes until Hub reads it, and `undo` takes it back before then. The answer says all of that, also that a later switch-on starts it. `dig shown` says that the runs are as usual, and the stance line stays away.
+
+A copy that fails makes the next one read the whole ledger again (400 days), so a choice filed during a long outage is not lost.
+
+### An end date
+
+`--until 2027-01-20` ends a choice at 2027-01-20 00:00 UTC, when that day begins. The answer says the moment. A date that has begun is refused, and so is one on an undo. From then on the setting is normal everywhere, because `choices_in_force` is the one reader for the prompt, the stance line, the card and `dig shown`. Section A, the card and `dig shown` say that it ended. Setting the same level again takes the newest end date, also when that is none. A run that began before the end keeps what it started with.
 
 ## Missing questions
 
-Two, both with Orion: should a choice end by itself, and should the stance step get settings later. Neither is built. Orion also did not say whether the continue note must always stay. It can be set, and its text says what off costs. Taking a section out of the settings file makes it always stay.
+None. Orion answered all three on 2026-12-30.
 
 ## Proposed schema / API changes
 
-- `orion_shown_choice`: one row per choice, copied from the act (actor `orion.shown_choice`, verb `regulate`, object `shown:<setting>`, `test_before` `shown:<level>`).
-- `orion_shown_run`: one row per run that had a choice applied, with the levels. It is what "runs since" is counted from.
+- `orion_shown_choice`: one row per choice, copied from the act (actor `orion.shown_choice`, verb `regulate`, object `shown:<setting>`, `test_before` `shown:<level>`, with ` until:<date>` when there is an end). `until_at` is NULL for a choice that stands.
+- `orion_shown_run`: one row per run once Orion ever set something, with `in_force` and `levels`. "Runs since" is counted from `levels`.
 - `orion_shown_desk`: one row, when Hub last read the choices.
 - `GET /temporal-self/now` takes an optional `limit`. Without it nothing changes.
 - `GET /api/shown`, read-only.
@@ -109,18 +130,20 @@ A choice is an act on the ledger made inside a turn that already ran through cor
 
 ## Non-goals
 
-No settings for chat, Prime, dreams or paintings. No button for Juniper. No suggestion of a choice to Orion. No score that rewards a choice. No end dates.
+No settings for chat, Prime, dreams or paintings. No button for Juniper. No suggestion of a choice to Orion. No score that rewards a choice.
 
 ## Risks
 
 - **The hidden feed draw** (`feat/orion-tests-own-mind`, not live) and this both act on the feed. If both ever run, a run with a feed choice in force has to be on that test's list of runs it never touches. Section A speaks of Orion's choice and never says that the feed is there, so it cannot be false in a run the draw touched.
 - **Orion may lose sight of a loop.** With the list of last runs off nothing says "you have been here before". The text says so, and undo is one command.
+- **A choice can start late.** One filed while Hub is not reading starts when Hub reads it, also weeks later when the switch is turned on. The answer to the command says so, `dig shown` lists it as not in force yet, and an end date bounds it. Whoever turns the switch on should look at `dig shown` first.
+- **Short does little for many notes.** A note without a sentence that starts with "Next" is shown whole. That is on purpose.
 - **Novelty is not worth.** The section shows a number. It does not say that higher is better.
 
 ## Acceptance checks
 
 1. Both switches off: both kickoff prompts and the stance prompt are byte-identical to main.
-2. A choice in force: exactly the named sections change, and what the prompt says about the next run opening on the note. Juniper's items, promises, corrections, consult results, the focus and the belief list are still there.
+2. A choice in force: exactly the named sections change. Juniper's items, promises, corrections, consult results, the focus and the belief list are still there.
 3. Feed off: no request is made for the feed.
 4. The trial questions, naming, voice and showing: prompt unchanged with every setting off.
 5. A read that fails: a normal run, with no section A.
@@ -130,3 +153,5 @@ No settings for chat, Prime, dreams or paintings. No button for Juniper. No sugg
 ## Recommended next patch
 
 Ask Juniper for the merge. After ten runs of each kind with a choice in force, read "what happened since" with Orion.
+
+After that, settings for the stance step, on Orion's terms of 2026-12-30: "my day so far" may be short and never off, and body readings and anything from Juniper are never off. Not built here, and it needs Juniper's yes.

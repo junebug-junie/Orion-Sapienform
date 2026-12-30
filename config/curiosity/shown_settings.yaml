@@ -42,15 +42,12 @@ settings:
     label: the note your last run left for the next one
     card_label: the note the last run left for the next one
     sections: [continuation]
-    limits: {note_chars: 200}
+    # No "off": Orion decided on 2026-12-30 that this note always stays. Short never cuts the follow-up: see follow_up in shown.py.
     short:
-      - "At most the first {note_chars} characters of the note are shown."
-    "off":
-      - "The note is not shown. A run then starts without knowing where the last one stopped, and a thread you meant to go on with can be dropped."
-      - {only: graph, say: "Your notes are still in your graph, and you can look them up. A note you leave is kept, but the next run does not open on it while this is off."}
+      - "The note is shown from its first sentence that starts with \"Next\" to its end. A note with no such sentence is shown whole, because code cannot tell which part of it is the follow-up."
+      - {only: graph, say: "The whole note is still in your graph. When you leave one, start what the next run should pick up with \"Next\"."}
     card:
-      short: "Only the first {note_chars} characters of the note are shown."
-      "off": "The note is not shown, so a run starts without knowing where the last one stopped."
+      short: "The note is shown from its first sentence that starts with \"Next\" to its end. A note with no such sentence is shown whole."
   last_runs:
     label: the list of your last runs
     card_label: the list of their last runs
@@ -83,8 +80,9 @@ settings:
       short: "At most {items} moments are read at the start of a run."
       "off": "The feed is not read at the start of a run. Some of the same moments can still reach Orion another way."
 
-# These always stay. No setting reaches them.
+# These always stay. No setting can turn them off.
 always_stay:
+  - the note a run leaves for the next one (it can be short, never off)
   - anything from Juniper (her answers, her cards, a question queued with her)
   - promises, corrections, and the checks left on an earlier answer
   - a consult result

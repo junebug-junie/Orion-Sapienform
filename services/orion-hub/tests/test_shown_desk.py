@@ -71,11 +71,56 @@ def test_a_choice_changes_the_run_and_a_run_it_changed_is_written_down():
     shown = asyncio.run(desk.for_run("r1"))
     assert shown.levels == {"feed": "off"} and "no run has started with it yet" in _text(shown)
     asyncio.run(desk.record_run("r1", "investigate", shown))
-    assert conn.writes == [(D.STAMP_SQL, ()), (D.RUN_SQL, ("r1", "investigate", json.dumps({"feed": "off"})))]
+    off = json.dumps({"feed": "off"})
+    assert conn.writes == [(D.STAMP_SQL, ()), (D.RUN_SQL, ("r1", "investigate", off, off))]
     asyncio.run(desk.record_run("r2", "investigate", None))
     asyncio.run(desk.record_run("r3", "investigate", S.run_shown(S.choices_in_force([ROW, {**ROW, "choice_id": "act:2", "level": "normal",
                                                                                         "set_at": T + timedelta(hours=1)}]), {})))
-    assert len(conn.writes) == 2                       # a normal run is not a run "with it"
+    # back to normal: nothing in force and nothing applied, which is not the same as no row
+    assert conn.writes[2:] == [(D.RUN_SQL, ("r3", "investigate", "{}", "{}"))]
+
+
+def test_a_run_whose_choices_could_not_be_read_is_written_as_unread_not_as_not_in_force():
+    conn = _Conn([ROW], fail=("rows",))
+    desk = _desk(conn)
+    assert asyncio.run(desk.for_run("r1")) is None
+    asyncio.run(desk.record_run("r1", "investigate", None))
+    asyncio.run(desk.record_run("r2", "investigate", None))        # one that was read, with nothing ever set
+    assert conn.writes[1:] == [(D.RUN_SQL, ("r1", "investigate", "{}", None))]
+
+
+def test_a_feed_that_could_not_be_made_shorter_is_in_force_and_not_applied():
+    conn = _Conn()
+    asyncio.run(_desk(conn).record_run("r1", "investigate", _choices(feed="short").fell_back("now")))
+    assert conn.writes == [(D.RUN_SQL, ("r1", "investigate", "{}", json.dumps({"feed": "short"})))]
+
+
+def test_a_choice_past_its_end_date_is_a_usual_run_and_the_card_says_it_ended():
+    row = {**ROW, "set_at": T - timedelta(days=60), "until_at": T - timedelta(days=30)}
+    desk = _desk(_Conn([row]))
+    assert asyncio.run(desk.for_run("r1")).levels == {}
+    body = asyncio.run(desk.card())
+    assert body["changed"] == 0 and (body["current"][0]["level"], body["current"][0]["ended"]) == ("normal", "off")
+    assert body["history"][0]["until"] == body["current"][0]["since"] == (T - timedelta(days=30)).isoformat()
+
+
+def test_after_a_failed_copy_the_next_one_reaches_back_in_full():
+    seen = []
+
+    class Down(_Conn):
+        async def fetch(self, sql, *args):
+            seen.extend(args)
+            return await super().fetch(sql, *args)
+
+    conn = Down([ROW])
+    desk = _desk(conn)
+    asyncio.run(desk.for_run("r1"))
+    conn.fail = ("acts",)
+    asyncio.run(desk.for_run("r2"))
+    conn.fail = ()
+    asyncio.run(desk.for_run("r3"))
+    asyncio.run(desk.for_run("r4"))
+    assert seen == [D.SYNC_FIRST_DAYS, D.SYNC_DAYS, D.SYNC_FIRST_DAYS, D.SYNC_DAYS]
 
 
 @pytest.mark.parametrize("conn", [None, _Conn([ROW], fail=("rows",)), _Conn([ROW], fail=("acts",))])
@@ -239,7 +284,7 @@ def test_feed_short_asks_for_five_and_an_old_service_makes_it_a_usual_feed_that_
     assert now.limits == [5] and "made-up 4" in text and "made-up 5" not in text and desk.recorded == [(line, {"feed": "short"})]
     text, desk, now = _run(line, _choices(feed="short"), now=_Now(knows_limit=False))
     assert "made-up 8" in text and "could not be made shorter, so it is as usual" in text and "At most 5 moments" not in text
-    assert desk.recorded == [(line, {})]               # record_run writes no row for a run that nothing changed
+    assert desk.recorded == [(line, {})]
 
 
 def test_more_reads_the_longer_list_and_what_came_of_each(monkeypatch):
@@ -282,9 +327,11 @@ def test_more_of_the_earlier_answer_looks_up_the_run_that_wrote_it(monkeypatch):
 def test_a_choice_of_the_other_kind_of_run_is_not_counted_as_applied():
     conn = _Conn()
     asyncio.run(_desk(conn).record_run("r1", "investigate", _choices(previous_answer="more")))
-    assert conn.writes == []
+    assert conn.writes == [(D.RUN_SQL, ("r1", "investigate", "{}", json.dumps({"previous_answer": "more"})))]
+    conn.writes.clear()
     asyncio.run(_desk(conn).record_run("r1", "self_inquiry", _choices(previous_answer="more", last_runs="off")))
-    assert conn.writes == [(D.RUN_SQL, ("r1", "self_inquiry", json.dumps({"previous_answer": "more"})))]
+    assert conn.writes == [(D.RUN_SQL, ("r1", "self_inquiry", json.dumps({"previous_answer": "more"}),
+                                        json.dumps({"last_runs": "off", "previous_answer": "more"})))]
 
 
 def test_outcomes_that_cannot_be_read_are_none_and_not_no_outcome():

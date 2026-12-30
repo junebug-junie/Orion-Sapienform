@@ -26,12 +26,12 @@ def _text(shown) -> str:
     return " ".join(shown.section("investigate", graph=True))
 
 
-async def _file(conn, setting, level, why, at) -> str:
+async def _file(conn, setting, level, why, at, until=None) -> str:
     """The act of one `dig shown set`, as the ledger stores it."""
     from orion.dig.shown import set_choice
 
     sent: list = []
-    set_choice(setting, level, why, publish=sent.extend, now=at, session_id="turn-1", hub_reading=True)
+    set_choice(setting, level, why, until=until, publish=sent.extend, now=at, session_id="turn-1", hub_reading=True)
     act, note = sent[0].act, sent[1].act.outcome.note
     await conn.execute("INSERT INTO grammar_acts (act_id, actor, verb, object_ref, test_before, session_id, opened_at, outcome_note) "
                        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", act.act_id, act.actor, act.verb, act.object_ref, act.test_before, "turn-1", at, note)
@@ -41,7 +41,8 @@ async def _file(conn, setting, level, why, at) -> str:
 @pytest.mark.asyncio
 async def test_a_choice_from_the_act_to_the_run_and_back():
     asyncpg = pytest.importorskip("asyncpg")
-    from orion.curiosity.shown import CHOICE_ROWS_IN_USE_SQL, NO_OUTCOME, NO_QUESTION, OUTCOMES_SQL, READING_SQL, run_outcome
+    from orion.curiosity.shown import (CHOICE_ROWS_IN_USE_SQL, CHOICE_ROWS_SQL, Choice, NO_OUTCOME, NO_QUESTION, OUTCOMES_SQL,
+                                       READING_SQL, choices_in_force, run_outcome, since_sql)
     from orion.dig.shown import WAITING_SQL
     from scripts.shown_desk import ShownDesk
 
@@ -74,7 +75,7 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             shown = await again.for_run("r2")
             text = _text(shown)
             assert shown.levels == {"feed": "off"} and 'Your reason: "made-up reason"' in text
-            assert "Since then: 1 curiosity run." in text and "0 of 0 since" in text and "Too few" in text
+            assert "Since then: 1 curiosity run with it applied." in text and "0 of 0 since" in text and "Too few" in text
 
             cols = {r["column_name"]: r for r in await conn.fetch(
                 "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
@@ -101,8 +102,15 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
                 await again.record_run(f"new{i}", "investigate", shown)
                 await scored(f"new{i}", now, 0.4, ["finding:made-up-id", "finding:very-old", "prior:p1", "finding:lost", None][i % 5])
             await scored("ancient", now - timedelta(days=60), 0.9, None)
+            # in force and not applied, each in its own way
+            await scored("quiet", now, 0.99, "finding:made-up-id")                              # finished, and no row at all
+            await conn.execute("INSERT INTO orion_shown_run (run_id, line, levels, in_force) VALUES ('u', 'investigate', '{}', NULL), "
+                               "('l', 'investigate', '{}', '{}'), ('a', 'investigate', '{}', '{\"feed\": \"off\"}')")
             text = _text(await again.for_run("r3"))
-            assert "Since then: 11 curiosity runs." in text and "2 of 6 since, 0 of 10 before" in text
+            for words in ("1 finished with no record either way", "1 started while Hub could not read", "1 started before Hub had it",
+                          "1 had nothing for it to change"):
+                assert words in text, words
+            assert "Since then: 11 curiosity runs with it applied." in text and "2 of 6 since, 0 of 10 before" in text
             assert "5 since and 0 before with no nearest writing stored, or one with no date" in text
             assert "0.40 over 10 runs since, 0.60 over 10 before" in text and "does not show the cause" in text
 
@@ -121,8 +129,21 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             await _file(conn, "feed", "normal", None, now)    # undo
             shown = await again.for_run("r4")
             assert shown.levels == {} and "normal since" in _text(shown)
+            # before a later choice: the run with no row fell while this one was in force, so it is in no count
+            await conn.execute("UPDATE curiosity_finding_register SET created_at = $1 WHERE run_id = 'quiet'", now - timedelta(hours=1))
+            held = await conn.fetch(since_sql(Choice("feed", "off", now + timedelta(seconds=1))))
+            by_side = [(r["side"], r["held"]) for r in held]
+            assert by_side.count(("before", "no_record")) == 1 and ("before", "applied") in by_side
+
             card = await again.card()
             assert card["changed"] == 0 and card["history_total"] == 2 and card["history"][0]["level"] == "normal"
+            # an end date goes through the ledger and the table, and ends by itself
+            await _file(conn, "last_runs", "short", "made up", now, until="2099-01-20")
+            assert (await again.for_run("r6")).levels == {"last_runs": "short"}
+            kept = [dict(r) for r in await conn.fetch(CHOICE_ROWS_SQL)]
+            assert choices_in_force(kept, now=datetime(2099, 1, 20, tzinfo=timezone.utc))["last_runs"].ended == "short"
+            await conn.execute("UPDATE orion_shown_choice SET until_at = now() WHERE setting = 'last_runs'")
+            assert (await again.for_run("r7")).levels == {}
             await conn.execute("DROP TABLE orion_shown_choice")
             assert await again.for_run("r5") is None   # unreadable: a normal run
     finally:

@@ -65,7 +65,8 @@ async def test_on_with_a_change_it_is_one_record_that_asks_for_nothing(monkeypat
 
 @pytest.mark.asyncio
 async def test_nothing_changed_not_her_turn_or_unread_says_nothing(monkeypatch):
-    for rows in ([], [{**ROW, "level": "normal"}], [ROW, {**ROW, "choice_id": "act:2", "level": "normal", "set_at": datetime(2026, 12, 31, tzinfo=timezone.utc)}]):
+    ended = {**ROW, "set_at": datetime(2026, 11, 1, tzinfo=timezone.utc), "until_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}
+    for rows in ([], [ended], [{**ROW, "level": "normal"}], [ROW, {**ROW, "choice_id": "act:2", "level": "normal", "set_at": datetime(2026, 12, 31, tzinfo=timezone.utc)}]):
         monkeypatch.setattr(cue, "_rows", lambda rows=rows: rows)
         assert await cue.build_shown_choice_cue("c", JUNIPER, enabled=True) == ""
     monkeypatch.setattr(cue, "_rows", lambda: [ROW])

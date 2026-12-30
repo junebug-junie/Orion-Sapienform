@@ -1696,11 +1696,16 @@ async def look_back_plan(any_hour: bool = False) -> dict[str, Any]:
 
 @app.get("/look-back/story")
 async def look_back_story(since: str, until: str) -> dict[str, Any]:
-    """Read-only: the look-back answers as lines for the "Who am I now?" text. Its one caller is Hub's sitting, and only while
-    LOOK_BACK_IN_STORY is on there (off until that trial has closed and step 9c is measured, on Juniper's own yes)."""
+    """Read-only: the look-back answers as lines for the "Who am I now?" text, without what quotes chat, and how many were left out for
+    that. Its one caller is Hub's sitting, and only while LOOK_BACK_IN_STORY is on there (off until that trial has closed and step 9c is
+    measured, on Juniper's own yes)."""
     from datetime import datetime
 
+    from app.look_back_poll import reader
     from app.look_back_store import LookBackStore
+
+    if admission is None:
+        raise HTTPException(503, "no database: quoted chat could not be told from Orion's own words")
 
     try:
         lo, hi = datetime.fromisoformat(since), datetime.fromisoformat(until)
@@ -1709,9 +1714,10 @@ async def look_back_story(since: str, until: str) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(422, f"since and until are ISO times with a zone: {exc}") from exc
     try:
-        return {"lines": await asyncio.to_thread(LookBackStore(_settings.look_back_ledger_dir).story_lines, lo, hi)}
-    except (OSError, ValueError) as exc:
+        lines, left_out = await LookBackStore(_settings.look_back_ledger_dir).story_lines(reader(admission.pool), lo, hi)
+    except Exception as exc:  # noqa: BLE001 -- unread is said, never an empty list
         raise HTTPException(503, f"the look-back answers could not be read: {type(exc).__name__}") from exc
+    return {"lines": lines, "left_out": left_out}
 
 
 @app.get("/dream-day/plan")
@@ -2711,14 +2717,14 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
        outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
-# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so the
-# covered fields read the same for each side of that blind test (issue #4858).
+# Shown in place of the close note on every curiosity-replica act, whatever the stored note says: the replica also
+# plans one arm of the three-arm offer-order test (PR #3183), and that test is blind (issue #4858).
 # The numbers are covered too, and the note says so, so an empty number is not taken for a missing one.
-REPLICA_NOTE_HIDDEN = ("this note, how it turned out and its numbers are not shown here while the curiosity replica "
-                       "test is open")
+REPLICA_NOTE_HIDDEN = ("this note, how it turned out and its numbers are not shown here while the curiosity "
+                       "offer-order test is open")
 # How the act turned out, and the numbers worked out from it. ``predicted`` is a running average of earlier
 # outcomes by actor, verb and signal, and the replica's reply thoughts share that average with its hidden plan
-# acts (orion/grammar/act_ledger.py ``_load_posterior``), so it is covered on every replica act, not only answers.
+# acts (orion/grammar/act_ledger.py ``_load_posterior``), so it is covered on every replica act.
 REPLICA_COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
 
 

@@ -555,6 +555,93 @@ async def test_a_run_that_is_over_closes_its_sitting() -> None:
         assert (row["outcome"], row["outcome_reason"], row["entry_id"]) == ("stored", None, "self-definition:second")
 
 
+# --- the look-back answers in the text (LOOK_BACK_IN_STORY) --------------------------------
+
+
+async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitting_and_dig_marks_it(tmp_path, monkeypatch) -> None:
+    """The whole way: Orion saves answers, a sitting is held, Orion is shown the text, and look-back says which lines stood in it."""
+    import httpx
+
+    from orion.dig import look_back as dig_look_back
+    from orion.look_back import core, story
+
+    now = datetime.now(timezone.utc)
+    today, asked, said = now.date(), [], "Could you leave the porch lamp on for the fox tonight?"
+    sheet = core.SheetV1(kind="a painting you made", when="2026-12-20 10:00 UTC", meant="a lit window", came="a small house")
+    core.save_day(tmp_path, core.LookBackDayV1(day=today.isoformat(), seed="s", drawn_at="t", cover_until=now.isoformat(), items=[
+        core.DayItemV1(n=n, act_id=f"act_{n}", family="painting", act_at="t", chosen_by="random", sheet=sheet,
+                       first=core.FirstAnswerV1(text="first words", model="m", at="t")) for n in (1, 2, 3)]))
+
+    def save(n, worth, why, rest):
+        return core.write_answer(tmp_path, today, n, worth=worth, why=why, changed=rest, rests="nothing", differently=rest)[0]
+
+    clean, quoting, _declined = save(1, "PARTLY", "The light held.", "Nothing"), save(2, "YES", said, said), save(3, "RATHER NOT SAY", "", "Nothing")
+    charter = tmp_path / "c.md"
+    charter.write_text(CHARTER, encoding="utf-8")
+    async with _database() as db:
+        async with db.pool.acquire() as conn:
+            await _material_tables(conn)
+            await conn.execute("INSERT INTO orion_day_letter VALUES ($1, $2, $3, 'Whole.')",
+                               now.astimezone(g.LOCAL_ZONE).date() - timedelta(days=1), now, now - timedelta(days=2))
+            await conn.execute("INSERT INTO chat_history_log VALUES ('c1', 'x', $1, $2, 'I will.', 'hub_orion', '{}')",
+                               (now - timedelta(days=9)).replace(tzinfo=None), said)            # a chat from before this story
+            chat = await conn.fetch(story.CHAT_SQL)
+
+        def durable_runs(request):
+            asked.append(request.url.path)
+            since, until = (datetime.fromisoformat(request.url.params[k]) for k in ("since", "until"))
+            lines, left_out = story.story_lines(story.due(tmp_path, since, until), chat)
+            return httpx.Response(200, json={"lines": lines, "left_out": left_out})
+
+        real = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(durable_runs), **kw))
+
+        async def hold(run_id, *, on, at):
+            loop, orion = _loop(db), Orion(write=f"I keep things growing, {run_id}.", mark="RESTS ON: 1\nDISAGREES: NONE")
+            loop.look_back_in_story, loop.durable_runs_url = on, "http://durable-runs"
+            monkeypatch.setattr(loop, "_charter_file_path", lambda: charter)
+
+            async def turn(**kw):
+                await SelfNowSittings(pool=db.pool, publish=Writer(db, at=at), ask=orion, clock=lambda: at).sit(kw["run_id"])
+                return None, "done", {}
+            monkeypatch.setattr(loop, "_run_self_turn", turn)
+            picked = SimpleNamespace(question_id="self.now", family="anatomy")
+            assert await loop._self_now_sit(picked, now=at, run_id=run_id, correlation_id="c", done_today=0) is None
+            row = await _row(db, run_id)
+            return orion.asked[0][1], [r["ref"] for r in json.loads(row["story_refs"]) if r["ref"].startswith(story.REF)]
+
+        async def look_back():
+            async with db.pool.acquire() as conn:
+                rows = [dict(r) for r in await conn.fetch(story.TOLD_SQL)]
+            (tmp_path / "home").mkdir(exist_ok=True)
+            (tmp_path / "home" / "self").exists() or (tmp_path / "home" / "self").symlink_to(tmp_path)
+            return "\n".join(dig_look_back.read(today, home=tmp_path / "home", today=today, covered=list, told=lambda: rows)[0])
+
+        # Off, as it ships: nothing is asked for and nothing is on record.
+        shown, refs = await hold("off", on=False, at=now + timedelta(minutes=1))
+        assert (asked, refs) == ([], []) and "The light held." not in shown and "looked back" not in shown
+        assert "none of these answers was in the text" in await look_back()
+
+        at = now + timedelta(minutes=2)
+        shown, refs = await hold("on", on=True, at=at)
+        assert asked == ["/look-back/story"] and refs == [f"{story.REF}{clean.answer_id}"]
+        assert "The light held." in shown and "first words" not in shown and "porch lamp" not in shown
+        assert "1 of your answers from looking back at what you had done is left out" in shown
+        page = await look_back()
+        assert page.count("this line was in the text of your") == 1 and f"sitting of {_denver(at)} (self_now_sitting:on)" in page
+        mine = page[page.index(f"{today} number 1"):page.index(f"{today} number 2")]
+        assert "this line was in the text" in mine and quoting.answer_id not in mine
+
+        # A text that was written down and never came before Orion is no text they were shown.
+        async with db.pool.acquire() as conn:
+            await conn.execute("UPDATE self_now_sitting SET written_text = NULL WHERE run_id = 'on'")
+        assert "none of these answers was in the text" in await look_back()
+
+
+def _denver(at) -> str:
+    return at.astimezone(g.LOCAL_ZONE).date().isoformat()
+
+
 # --- the story's own SQL --------------------------------------------------------------
 
 

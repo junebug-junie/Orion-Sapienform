@@ -39,14 +39,13 @@ answer each of Prime's acts on curiosity once -- a focus question Prime queued, 
 Every answer is an act (actor curiosity.replica.answer -- its own actor, so answers stay out of the
 curiosity.replica family's history in the body economy; nothing bids as it -- verb ask, parent = Prime's act) that closes at once with the
 stance and reason as its note. At most CURIOSITY_REPLICA_ANSWERS_PER_DAY in 24 h, CURIOSITY_REPLICA_ANSWER_REFRACTORY_SEC
-apart, never to an answer. A deterministic share is held back (CURIOSITY_REPLICA_REFUSAL_HOLDBACK_FRACTION,
-CURIOSITY_REPLICA_CHALLENGE_HOLDBACK_FRACTION): recorded, not applied, never shown to Prime. Applied:
+apart, never to an answer. Every answer is delivered:
 
 * refuse a focus: the RPC ``orion:curiosity:replica:focus_refusal:request`` (Hub runs orion/curiosity/focus.py
   ``refuse_focus``; Juniper's focus can never be refused there);
 * refuse a signal: ``prime_charge.PrimeChargeRefusalV1`` in field ``refusal`` of the signal's own hash; the market
   stops applying the charge from the next bid;
-* challenge or refuse (delivered): in the replies view, Redis ``orion:curiosity:replica:replies``, written on every
+* challenge or refuse: in the replies view, Redis ``orion:curiosity:replica:replies``, written on every
   save; Prime reads it (ORGAN REPLIES in its frame; its settle notes name a refusal).
 
 Everything here is best-effort: a failed read shows as a gap in the frame; a failed publish is logged.
@@ -57,7 +56,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -73,8 +71,6 @@ from orion.curiosity.replica.answers import (
     answer_act,
     answer_blocker,
     answer_note,
-    answer_produced,
-    draw_answer_arm,
     focus_target,
     keep_answers,
     question_act_id,
@@ -138,29 +134,12 @@ from orion.schemas.grammar import ActV1
 
 logger = logging.getLogger("orion-mind.curiosity_replica")
 
-# The holdback arm must not reach the reply note. A target id or a stance that itself
-# matches is dropped. If the sentence still matches, the note is empty, so it is not an
-# experience (issue #4882). The match includes the bare words, because this note is only
-# kind, target id, and stance. The reader stays parenthesis-anchored: an answer reason
-# is free text and may contain the word "control".
-_ARM_IN_NOTE = re.compile(
-    r"\((?:treated|control)\b|\b(?:treated|control)\b|\bholdback\b|\breplica_order\b",
-    re.IGNORECASE,
-)
-
 
 def reply_close_note(kind: str, target_id: str, *, stance: str | None, delivered: bool) -> str:
-    """The reply thought's close note. It names the stance and whether it was delivered, never the arm.
-
-    An empty string means the sentence could not be cleaned. The reader drops an empty note, so it
-    does not count as a replica thought."""
+    """The reply thought's close note: the stance, and whether it was delivered."""
     what = f"{stance}, delivered" if stance and delivered else (stance or "no answer made (see notes)")
-    note = f"answered Prime's {kind} {target_id}: {what}"
-    if _ARM_IN_NOTE.search(note):
-        note = f"answered Prime's {kind}: {what}"
-    if _ARM_IN_NOTE.search(note):
-        return ""
-    return note
+    return f"answered Prime's {kind} {target_id}: {what}"
+
 
 PRODUCER = "orion-mind.curiosity_replica"
 CURIOSITY_FAMILY = "durable.curiosity_investigate"
@@ -521,7 +500,7 @@ class ReplicaRuntime(MindLoopRuntime):
     async def _deliver(self, target: TargetV1, stance: str, reason: str, *, source: str, now: datetime,
                        thought_id: Optional[str] = None,
                        deadline_at: Optional[datetime] = None) -> Optional[AnswerRecordV1]:
-        """One answer to one Prime act: checked, drawn, applied (treated refusal) and recorded as a closed act.
+        """One answer to one Prime act: checked, applied and recorded as a closed act.
         None when it may not be made (the reason is a note in the next frame). Never raises. ``deadline_at``:
         the plan's deadline (a focus refusal RPC must end ANSWER_MARGIN_SEC before it)."""
         if not self._answers_on():
@@ -532,11 +511,8 @@ class ReplicaRuntime(MindLoopRuntime):
                         target.target_id, stance, block.code)
             self.state = add_note(self.state, f"I did not answer Prime's {target.kind} {target.target_id}: {block.why}")
             return None
-        arm = draw_answer_arm(target.prime_act_id, stance,
-                              refusal_fraction=float(self.cfg("REFUSAL_HOLDBACK_FRACTION", 0.2)),
-                              challenge_fraction=float(self.cfg("CHALLENGE_HOLDBACK_FRACTION", 0.2)))
-        act = answer_act(target, arm=arm)
-        # The self-monitor gate on the answer, asked before anything is applied (both arms alike).
+        act = answer_act(target)
+        # The self-monitor gate on the answer, asked before anything is applied.
         # Under the answer's own actor (curiosity.replica.answer): its track record, not the plans'.
         d = await self._gate_decide("ask", act.object_ref or "", actor=act.actor)
         if not self._admit(d):
@@ -545,21 +521,20 @@ class ReplicaRuntime(MindLoopRuntime):
                                               f"made: {gate_why(d, self.gate.probe_interval_sec)}")
             return None
         await self._open(act, ANSWER_COMPONENT, at=now)
-        delivered, note = False, ""
-        if arm == "treated" and stance == "refuse":
+        # A challenge reaches Prime through the replies view (saved next); a support changes nothing.
+        delivered, note = True, ""
+        if stance == "refuse":
             if target.kind == "focus":
                 delivered, note = await self._refuse_focus(target, reason, act.act_id, deadline_at=deadline_at)
             else:
                 delivered, note = await self._refuse_signal(target, reason, act.act_id, now)
-        elif arm == "treated":
-            delivered = True   # a challenge reaches Prime through the replies view (saved next); a support changes nothing
         record = AnswerRecordV1(answer_act_id=act.act_id, prime_act_id=target.prime_act_id, kind=target.kind,
-                                target_id=target.target_id, stance=stance, reason=reason, arm=arm, delivered=delivered,
+                                target_id=target.target_id, stance=stance, reason=reason, delivered=delivered,
                                 delivery_note=note[:300], about=target.about[:200], source=source,
                                 thought_id=thought_id, at=now)
         self.state = drop_target(self.state.model_copy(update={"answers": keep_answers(self.state.answers, record)}),
                                  target.prime_act_id)
-        await self._close(act, ANSWER_COMPONENT, produced=answer_produced(record), note=answer_note(record), at=now)
+        await self._close(act, ANSWER_COMPONENT, produced=delivered, note=answer_note(record), at=now)
         logger.info(
             "curiosity_replica_answer prime_act=%s act=%s kind=%s target=%s stance=%s delivered=%s source=%s",
             target.prime_act_id, act.act_id, target.kind, target.target_id, stance, delivered, source,
@@ -661,16 +636,6 @@ class ReplicaRuntime(MindLoopRuntime):
             t = self._current_reply
             return f"woke: Prime's new {t.kind} {t.target_id} (act {t.prime_act_id})"
         return f"woke: plan request for run {self._current.request.run_id}" if self._current else "woke: no request"
-
-    def _thought_close_note(self, woke: str, note: str) -> str:
-        """A reply stores the wake sentence and the conclusion as one note. The wake sentence repeats the
-        target id, so a guard that only saw the conclusion would miss it. An empty conclusion, or a joined
-        sentence that still names an arm, is stored empty: an empty note is not a replica thought."""
-        if woke.startswith("woke: Prime's new "):
-            joined = f"{woke} | {note}" if note else woke
-            if not str(note or "").strip() or _ARM_IN_NOTE.search(joined):
-                return ""
-        return f"{woke} | {note}"
 
     def _want_extras(self) -> dict[str, Any]:
         if self._current is None and self._current_reply is not None:
@@ -791,12 +756,6 @@ class ReplicaRuntime(MindLoopRuntime):
             target = self._current_reply
             record = await self._deliver(target, answer.stance, answer.reason, source="reply", now=self.clock(),
                                          thought_id=thought_id)
-            # The arm is known only after delivery. The thought act opened with test_before NULL
-            # (reply_act, before the model answered). ActV1 is not frozen: this is the same object
-            # the runtime closes. close_act fills a NULL test_before and does not replace one set at open.
-            # The note and this log line do not name the arm (issue #4882).
-            if record is not None:
-                act.test_before = f"holdback:{record.arm}"
             note = reply_close_note(
                 target.kind, target.target_id,
                 stance=record.stance if record is not None else None,

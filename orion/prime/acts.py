@@ -58,8 +58,7 @@ How a nomination closes (both arms on the same rule, so the arms are comparable)
   docs/superpowers/specs/2026-11-04-curiosity-replica-design.md section 9) closes 0 with the note
   ``refused by curiosity.replica: <reason>``, read from the replica's published replies view
   (``organ_refusal``). It stays in the treated arm (intention to treat): Prime's comparison then measures
-  Prime's effect including the organ's right to say no. A held-back refusal is never in the view, so that
-  question is shown to its run and graded as usual.
+  Prime's effect including the organ's right to say no.
 """
 
 from __future__ import annotations

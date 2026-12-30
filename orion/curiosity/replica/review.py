@@ -3,7 +3,7 @@ services/orion-durable-runs/app/commission_graph.py.
 
 A replicant is a viewpoint: the same mind holding one organ's material. This one holds what curiosity has been finding and failing. Prime asks it to
 support, challenge or refuse a finding, and gets one stance and its reason. It answers no act of Prime's here, so nothing of
-orion/curiosity/replica/answers.py applies: no delivery, no holdback, no daily cap of its own. The answer changes nothing by itself.
+orion/curiosity/replica/answers.py applies: no delivery, no daily cap of its own. The answer changes nothing by itself.
 
 It is switched on only when a replicant has been shown to disagree (issue #5099). The fixed cases for that are in
 evals/fixtures/review_cases.json, and ``evals/run_review_eval.py`` runs them through this same prompt and parser.

@@ -1,10 +1,9 @@
 """Readout of the curiosity replica's answers to Prime (design 2026-11-04 section 9, patch 4). Read-only.
 
 Reads the replica's answer acts from ``grammar_acts`` (actor ``curiosity.replica.answer``, verb ``ask``). Each act's close
-note starts with its stance (``refuse: <reason> | ...``, orion/curiosity/replica/answers.py ``answer_note``) and its
-``test_before`` names its holdback arm. Reports:
+note starts with its stance (``refuse: <reason> | ...``, orion/curiosity/replica/answers.py ``answer_note``). Reports:
 
-* answers by stance and arm, and how many treated refusals and challenges were delivered;
+* answers by stance, and how many refusals and challenges were delivered;
 * the guard against an organ that always says no: the refusal rate over the last 20 answers, as of the end of
   each of the last 14 days. ALARM when every one of those 14 days reads above 50% -- bring it back to Juniper
   with these numbers. A day with no answers yet is unknown and breaks the run (never an alarm by itself).
@@ -45,7 +44,7 @@ from orion.schemas.curiosity_replica import ANSWER_ACTOR  # noqa: E402
 
 DEFAULT_POSTGRES_URI = "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney"
 PG_SQL = """
-SELECT act_id, parent_act_id, test_before, opened_at, outcome_value, outcome_note
+SELECT act_id, parent_act_id, opened_at, outcome_value, outcome_note
 FROM grammar_acts
 WHERE actor = %(actor)s AND verb = 'ask' AND opened_at > now() - interval '120 days'
 ORDER BY opened_at ASC
@@ -56,9 +55,7 @@ def parse_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """One answer per act, with its stance (None when the note does not name one: still open or foreign)."""
     out = []
     for r in rows:
-        tb = str(r.get("test_before") or "")
         out.append({"act_id": r.get("act_id"), "at": r.get("opened_at"), "stance": stance_from_note(r.get("outcome_note")),
-                    "arm": tb.split(":", 1)[1] if tb.startswith("holdback:") else None,
                     "produced": r.get("outcome_value"), "note": str(r.get("outcome_note") or "")})
     return out
 
@@ -77,14 +74,13 @@ def daily_rates(answers: Sequence[dict[str, Any]], *, today: datetime, days: int
 
 
 def summarize(answers: Sequence[dict[str, Any]], *, today: datetime) -> dict[str, Any]:
-    by = Counter((a["stance"] or "open", a["arm"] or "?") for a in answers)
-    delivered = sum(1 for a in answers if a["arm"] == "treated" and a["stance"] in ("refuse", "challenge")
-                    and a["note"].endswith("| delivered"))
-    treated = sum(1 for a in answers if a["arm"] == "treated" and a["stance"] in ("refuse", "challenge"))
+    by = Counter(a["stance"] or "open" for a in answers)
+    push = [a for a in answers if a["stance"] in ("refuse", "challenge")]
+    delivered = sum(1 for a in push if a["note"].endswith("| delivered"))
     rates = daily_rates(answers, today=today)
     alarm = refusal_alarm(rates)
-    return {"answers": len(answers), "by_stance_arm": {f"{s}/{a}": n for (s, a), n in sorted(by.items())},
-            "treated_challenge_or_refuse": treated, "delivered": delivered, "daily_refusal_rate": rates,
+    return {"answers": len(answers), "by_stance": dict(sorted(by.items())),
+            "challenge_or_refuse": len(push), "delivered": delivered, "daily_refusal_rate": rates,
             "alarm": alarm,
             "verdict": (f"ALARM: refusal rate above {REFUSAL_RATE_ALARM:.0%} on each of the last {REFUSAL_ALARM_DAYS} "
                         "days -- bring this to Juniper" if alarm else
@@ -117,8 +113,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.json:
         print(json.dumps(report, indent=1, default=str))
     else:
-        print(f"answers: {report['answers']}  {report['by_stance_arm']}")
-        print(f"treated challenges+refusals: {report['treated_challenge_or_refuse']}, delivered: {report['delivered']}")
+        print(f"answers: {report['answers']}  {report['by_stance']}")
+        print(f"challenges+refusals: {report['challenge_or_refuse']}, delivered: {report['delivered']}")
         for day, rate in report["daily_refusal_rate"]:
             print(f"  {day}: {'-' if rate is None else f'{rate:.0%}'}")
         print(report["verdict"])

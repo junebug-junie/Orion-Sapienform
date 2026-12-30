@@ -2649,14 +2649,14 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
        outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
-# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so the
-# covered fields read the same for each side of that blind test (issue #4858).
+# Shown in place of the close note on every curiosity-replica act, whatever the stored note says: the replica also
+# plans one arm of the three-arm offer-order test (PR #3183), and that test is blind (issue #4858).
 # The numbers are covered too, and the note says so, so an empty number is not taken for a missing one.
-REPLICA_NOTE_HIDDEN = ("this note, how it turned out and its numbers are not shown here while the curiosity replica "
-                       "test is open")
+REPLICA_NOTE_HIDDEN = ("this note, how it turned out and its numbers are not shown here while the curiosity "
+                       "offer-order test is open")
 # How the act turned out, and the numbers worked out from it. ``predicted`` is a running average of earlier
 # outcomes by actor, verb and signal, and the replica's reply thoughts share that average with its hidden plan
-# acts (orion/grammar/act_ledger.py ``_load_posterior``), so it is covered on every replica act, not only answers.
+# acts (orion/grammar/act_ledger.py ``_load_posterior``), so it is covered on every replica act.
 REPLICA_COVERED = ("outcome_value", "predicted", "error", "surprise_nats", "surprise_kind")
 
 

@@ -86,6 +86,50 @@ def test_a_push_is_held_for_a_message_and_for_prose_but_not_for_code(monkeypatch
     assert pushed("test", ("test_x.py", "the drive to Quillville")) == []
 
 
+def test_a_push_is_held_for_card_words_and_for_what_she_took_back_without_saying_them(monkeypatch):
+    live, gone = "I keep the green kettle because it whistles in two notes", "The tin one always stays shut up there"
+    marked = set(mesh_edge.runs_to_mark([gone]))
+    asks = []
+
+    def held(folded):
+        asks.append(folded)
+        return any(mesh_edge.run_digest(folded[i:i + n]) in marked for i, n in mesh_edge.mark_spots(len(folded)))
+    cards = MeshEdgeGuard.from_texts([("juniper_card:c1:answer", live)])
+    monkeypatch.setattr(pre_push, "_public_refs", lambda *a: [])
+    monkeypatch.setattr(pre_push, "_git", lambda *a: "commit\n" if a[:2] == ("cat-file", "-t") else "")
+
+    def pushed(message, *added, held=held):
+        monkeypatch.setattr(pre_push, "_commits", lambda *a: [("abc1234", [], message, list(added))])
+        return pre_push.names_in_push("origin", [("refs/heads/x", "a1", "refs/heads/x", "00")], hashes=set(), allow=[],
+                                      people=(), chat=guard().chat, cards=cards, taken_back=mesh_edge.TakenBack(held))
+
+    assert pushed("fix: the kettle page") == []
+    assert pushed(f"docs: {live}") == [f"the message of commit abc1234 ({pre_push.CARD_WORDS})"]
+    assert pushed("docs", ("notes.md", live)) == [f"notes.md in commit abc1234 ({pre_push.CARD_WORDS})"]
+    somewhere = [f"a commit message, a file name or the text of this push ({pre_push.CARD_WORDS})"]     # Hub says yes or no, not where
+    assert pushed(f"docs: {gone}") == pushed("docs", ("notes.md", gone), ("other.md", "fine")) == somewhere
+    assert pushed("test", ("test_x.py", live)) == pushed("test", ("test_x.py", gone)) == []
+    asks.clear()
+    assert pushed("docs: one", *[(f"n{i}.md", f"Line {i} of a page.") for i in range(30)]) == [] and len(asks) == 1     # one ask for a whole push
+
+    def down(digests):
+        raise MeshEdgeUnavailable("no database")
+    with pytest.raises(MeshEdgeUnavailable):        # main() refuses the push on any exception
+        pushed("docs: fine", held=down)
+
+
+def test_a_check_that_fails_after_the_load_holds_every_github_writer():
+    def down(digests):
+        raise MeshEdgeUnavailable("what she took back could not be checked")
+    g = guard(taken_back=mesh_edge.TakenBack(down))
+    text = "A perfectly ordinary comment about the size of the cap."
+    assert "could not be checked" in hook.decide(_bash(f"gh pr comment 5 --body '{text}'"), guard_loader=lambda: g)
+    with pytest.raises(MeshEdgeUnavailable):
+        ticket.scrub(text, hashes=set(), guard=g)
+    with pytest.raises(MeshEdgeUnavailable):
+        mesh_edge.check_outbound(text, surface="email", guard=g)
+
+
 @pytest.fixture
 def turn(monkeypatch, tmp_path):
     """A turn of Orion's: ``turn(text)`` is what Juniper typed (None: its record is missing)."""
@@ -188,7 +232,7 @@ def _database(monkeypatch, rows):
         def __exit__(self, *exc):
             return False
 
-        def execute(self, sql):
+        def execute(self, sql, args=None):
             self.rows = rows.get(sql, [])
             if isinstance(self.rows, Exception):
                 raise self.rows

@@ -22,6 +22,14 @@ def _node(expr: str):
     return json.loads(proc.stdout)
 
 
+def test_the_page_of_past_questions_node_tests() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available: between-us.test.js was NOT executed")
+    got = subprocess.run([node, "--test", str(JS.with_name("between-us.test.js"))], capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stdout[-3000:]
+
+
 def test_person_confirm_card_reads_the_name_from_the_ref() -> None:
     got = _node("""[
       api.isPersonConfirm({source_kind: "vision_person_confirm"}),

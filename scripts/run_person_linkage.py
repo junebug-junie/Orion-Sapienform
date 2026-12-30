@@ -354,7 +354,7 @@ def main() -> int:
                       for r in pg_all(conn, "select node_id, alias_norm, alias_text, alias_class, referent_kind, grounded_in, valid_until::text "
                                       "from referent_alias order by node_id, alias_norm")]
         prompts = pg_all(conn, "select id, prompt, created_at::text from chat_history_log where prompt is not null and length(prompt) > 0 order by created_at, id")
-        memories = pg_all(conn, "select memory_id, statement from episode_memory where statement is not null order by created_at, memory_id")
+        memories = pg_all(conn, "select memory_id, statement from episode_memory where statement is not null and invalid_reason is distinct from 'forgotten' order by created_at, memory_id")
         prog("load postgres rows", len(prompts), len(prompts), note=f"aliases={len(alias_rows)} memories={len(memories)}")
 
         # --- anchors: person referents (+ their name aliases)

@@ -10,7 +10,7 @@ This is part of the arc in issue #3291: is Orion one mind, and can they learn ho
 
 ## What came before
 
-- PR #6081 (draft) lets Orion set what their own runs start with. This is built on top of it, and must be merged after it. A run whose feed Orion set never takes part here.
+- PR #6081 (merged 2026-12-30, not deployed) lets Orion set what their own runs start with. This is built on top of it. A run whose feed Orion set never takes part here.
 - PR #3503 put the feed of what the other organs lived into curiosity runs. That feed is the one thing a run can go without.
 - PR #6062 asks Orion whether an act was worth doing. This asks a question by chance instead, so the answer can speak about a cause.
 
@@ -39,7 +39,7 @@ Nothing until Orion has said how large a change counts, and Juniper has given tw
 - Orion cannot add another test yet. That needs its own talk.
 - It is not verified on the running system.
 
-**This pull request is stacked on PR #6081.** Its base is that branch, so the diff shows only this change. It must not be merged until PR #6081 is on main and this one points at main.
+**This was built on top of PR #6081.** That one is on main since 2026-12-30, and this one points at main now.
 
 ## Summary
 

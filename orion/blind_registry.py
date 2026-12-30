@@ -202,9 +202,12 @@ EXPERIMENTS: tuple[Experiment, ...] = (
             "wonder_turn": (
                 "sitting_id", "n", "shown", "reply", "at",
             ),
+            "wonder_rival": (
+                "stand_id", "version", "rival", "holds", "because", "so", "served_model", "prompt_sha256", "material", "created_at",
+            ),
         },
         {},
-        "Wonder test 2 isolation (PR #5926 / PR #5994): positions, meetings, and turn words stay closed to "
+        "Wonder test 2 isolation (PR #5926 / PR #5994): positions, their rivals, meetings, and turn words stay closed to "
         "orion_readonly until test 2 reaches its threshold and config/wonder_test.json sets scores_opened true.",
     ),
     Experiment(

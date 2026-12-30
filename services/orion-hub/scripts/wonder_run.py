@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Coroutine, Mapping, Optional, Sequence
 from uuid import uuid4
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from orion.cognition.cortex_payload_extract import cortex_payload_truncated
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
@@ -38,12 +40,15 @@ from orion.wonder.hands import scrub
 from scripts.curiosity_ask_juniper import confirm_wonder_answers, release_wonder_answers, take_wonder_answers
 from scripts.harness_governor_client import HarnessGovernorClient
 from scripts.wonder_hands_backend import register_sitting_token, revoke_sitting_token, set_sitting_living_it
+from scripts.wonder_rivals import write_missing_rivals
 
 logger = logging.getLogger("orion-hub.wonder-run")
 DENVER = ZoneInfo("America/Denver")
 WONDER_MOVE_VERB = "wonder_move"
 GOVERNOR_HEALTH_TIMEOUT_SEC = 2.0
 NOW_READER_ORGAN = "wonder"
+RIVAL_CALL_SEC = 90.0
+RIVALS_MAX_SEC = 300.0  # all of them together, after a sitting that has ended
 
 
 async def governor_supports_wonder_binding(governor_url: str) -> bool:
@@ -158,6 +163,34 @@ async def call_wonder_move(
     timeout_sec: float = 45.0,
 ) -> str:
     """Call the cortex verb ``wonder_move`` on route ``wonder`` carrying the sitting's lease/run_id."""
+    payload = await _wonder_move_payload(
+        bus, cortex_request_channel=cortex_request_channel, cortex_result_prefix=cortex_result_prefix, source_ref=source_ref,
+        task=task, writing=writing, prompt=prompt, run_id=run_id, gpu_lease=gpu_lease, timeout_sec=timeout_sec)
+    return str(payload.get("final_text") or "").strip()
+
+
+async def call_wonder_rival(bus: Any, *, prompt: str, **call: Any) -> tuple[str, Optional[str]]:
+    """(the reply, the model that gave it) for one rival of test 2. Same verb, so its words stay out of the traces too."""
+    payload = await _wonder_move_payload(bus, task="rival", prompt=prompt, timeout_sec=RIVAL_CALL_SEC, max_tokens=700, **call)
+    if cortex_payload_truncated(payload):
+        return "", None
+    return str(payload.get("final_text") or "").strip(), (payload.get("metadata") or {}).get("model")
+
+
+async def _wonder_move_payload(
+    bus: Any,
+    *,
+    cortex_request_channel: str,
+    cortex_result_prefix: str,
+    source_ref: Any,
+    task: str,
+    writing: str = "",
+    prompt: str = "",
+    run_id: str,
+    gpu_lease: Optional[GpuLeaseRefV1],
+    timeout_sec: float,
+    max_tokens: int = 200,
+) -> dict[str, Any]:
     corr = uuid4()
     reply_channel = f"{cortex_result_prefix}:{corr}"
     if prompt:
@@ -178,7 +211,7 @@ async def call_wonder_move(
             "llm_route": WONDER_ROUTE,
             "llm_lane": "agent",
             "execution_lane": "background",
-            "max_tokens": 200,
+            "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
             "gateway_read_timeout_sec": timeout_sec,
             "skip_brain_reply_context": True,
@@ -213,9 +246,7 @@ async def call_wonder_move(
     )
     decoded = bus.codec.decode(raw.get("data") if isinstance(raw, dict) else raw)
     payload = decoded.envelope.payload if decoded.ok else None
-    if not isinstance(payload, dict) or not payload.get("ok", False):
-        return ""
-    return str(payload.get("final_text") or "").strip()
+    return payload if isinstance(payload, dict) and payload.get("ok", False) else {}
 
 
 async def run_wonder_grounded_turn(
@@ -488,6 +519,33 @@ async def only_attempt(run_id: str, attempt: Coroutine[Any, Any, str]) -> str:
 
 
 async def execute_wonder_sitting_run(
+    *,
+    pool: Any,
+    bus: Any,
+    source_ref: Any,
+    cortex_request_channel: str,
+    cortex_result_prefix: str,
+    run_id: str,
+    timeout_sec: float,
+    gpu_lease: Optional[GpuLeaseRefV1],
+    **sitting: Any,
+) -> str:
+    """One sitting, then the rivals of test 2 that are still missing, on the same lease. The sitting has ended and is saved by
+    then, so nothing about a rival can change or fail it."""
+    call = {"cortex_request_channel": cortex_request_channel, "cortex_result_prefix": cortex_result_prefix, "source_ref": source_ref,
+            "run_id": run_id, "gpu_lease": gpu_lease}
+    started = time.monotonic()
+    ended = await _run_sitting(pool=pool, bus=bus, timeout_sec=timeout_sec, **call, **sitting)
+    left = min(RIVALS_MAX_SEC, timeout_sec - (time.monotonic() - started) - 30.0)
+    if bus is not None and left > 0:
+        try:
+            await asyncio.wait_for(write_missing_rivals(pool, ask=lambda prompt: call_wonder_rival(bus, prompt=prompt, **call)), left)
+        except Exception as exc:  # noqa: BLE001 -- the next sitting tries again. The type only: a fault can quote what it was given
+            logger.warning("wonder_rivals_stopped sitting=%s err=%s", run_id, type(exc).__name__)
+    return ended
+
+
+async def _run_sitting(
     *,
     pool: Any,
     bus: Any,

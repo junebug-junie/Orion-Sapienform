@@ -597,3 +597,59 @@ def test_a_new_attempt_ends_the_old_one_before_it_starts():
 
     asyncio.run(go())
     assert seen == ["old starts", "old ends", "new starts", "new ends", "stopped starts", "stopped ends"]
+
+
+def test_a_rival_is_asked_like_every_other_wonder_call_and_a_cut_one_is_no_rival():
+    """The verb the traces redact, the wonder route, and the sitting's own seat: never chat's card."""
+    import asyncio
+
+    from orion.schemas.gpu_pool import GpuLeaseRefV1
+    from scripts import wonder_run
+
+    from types import SimpleNamespace
+
+    lease = GpuLeaseRefV1(lease_id="L1", generation=1, role="agent", holder="durable-runs:s1")
+    sent = []
+
+    class _Bus:
+        def __init__(self, finish="stop"):
+            step = {"status": "success", "verb_name": "wonder_move", "result": {"LLMGatewayService": {"finish_reason": finish}}}
+            self.reply = {"ok": True, "final_text": "HOLD: one.", "metadata": {"model": "model-x"}, "steps": [step]}
+            self.codec = SimpleNamespace(decode=lambda raw: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=raw)))
+
+        async def rpc_request(self, _channel, envelope, **_k):
+            sent.append(envelope.payload)
+            return {"data": self.reply}
+
+    call = dict(cortex_request_channel="c", cortex_result_prefix="r", run_id="s1", gpu_lease=lease,
+                source_ref=wonder_run.BaseEnvelope.model_fields["source"].annotation(name="orion-hub"))
+    assert asyncio.run(wonder_run.call_wonder_rival(_Bus(), prompt="Where do you stand?", **call)) == ("HOLD: one.", "model-x")
+    assert asyncio.run(wonder_run.call_wonder_rival(_Bus("length"), prompt="Where do you stand?", **call)) == ("", None)
+    req = sent[0]
+    assert req["verb"] == "wonder_move" and req["options"]["llm_route"] == "wonder" and req["options"]["execution_lane"] == "background"
+    assert req["options"]["gpu_lease"]["lease_id"] == "L1" and req["options"]["run_id"] == "s1" and req["options"]["no_write"] is True
+    assert asyncio.run(wonder_run.call_wonder_move(_Bus(), task="move", writing="x", **call)) == "HOLD: one."
+    assert sent[-1]["options"]["max_tokens"] == 200, "the older calls are as they were"
+
+
+def test_a_rival_can_not_fail_or_change_a_sitting(monkeypatch):
+    import asyncio
+
+    from scripts import wonder_run
+
+    async def sitting(**_k):
+        return "stand"
+
+    async def broken(_pool, *, ask):
+        raise RuntimeError("no such table")
+
+    async def slow(_pool, *, ask):
+        await asyncio.sleep(60)
+
+    call = dict(pool=None, bus=object(), source_ref=None, cortex_request_channel="", cortex_result_prefix="", run_id="s", gpu_lease=None)
+    monkeypatch.setattr(wonder_run, "_run_sitting", sitting)
+    monkeypatch.setattr(wonder_run, "write_missing_rivals", broken)
+    assert asyncio.run(wonder_run.execute_wonder_sitting_run(timeout_sec=600.0, **call)) == "stand"
+    monkeypatch.setattr(wonder_run, "write_missing_rivals", slow)
+    monkeypatch.setattr(wonder_run, "RIVALS_MAX_SEC", 0.05)
+    assert asyncio.run(wonder_run.execute_wonder_sitting_run(timeout_sec=600.0, **call)) == "stand"

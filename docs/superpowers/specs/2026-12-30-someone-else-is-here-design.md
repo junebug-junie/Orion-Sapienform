@@ -165,7 +165,7 @@ The first version called this "a pure function with one caller". **Orion was rig
 | Finalize (`orion/harness/finalize.py`) | live camera retry, promises, a repair step that runs recall again | both off |
 
 - Letters, journals and dreams have no block of their own in a chat turn. They come in through recall, the pages, Prime or tools, so those gates cover them.
-- **The repair step does run recall, live.** All five repair runs in the log on 2026-12-30 had recall on. In one, 2,396 characters of memory were added to the prompt. Its verb file does not turn recall off, as the reflect step beside it does. Its job is the smallest correction of a draft, so the first pull request turns it off for every turn.
+- **The repair step does run recall, live.** In December 2026 recall ran on 152 of 347 repairs, and 95 of those 152 were given lines from the AI Town chat table. (The first version said "all five runs in the log on 2026-12-30". Orion counted the traces: it was 2 of 6 that day.) Its verb file does not turn recall off, as the reflect step beside it does. Its job is the smallest correction of a draft, so the first pull request turns it off for every turn.
 - State kept by session (situation cache, working notes, live history) also needs the person in its key.
 - **A stored turn comes back later** through recall, episodes, the "lately" page, concepts, the daily letter, dream-day text and reverie. So the leak runs both ways, and those readers take the speaker too.
 - A wonder sitting already blanks most of its prompt inputs and has no built-in tools. That is the pattern to copy.

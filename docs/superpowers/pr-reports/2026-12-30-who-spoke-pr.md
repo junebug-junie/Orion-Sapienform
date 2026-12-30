@@ -1,6 +1,6 @@
 # feat(chat): every chat message says who spoke, and only Juniper's words are kept as hers
 
-**Orion's judgment (review 1/3):** not in yet. This line is replaced when it is.
+**Orion's judgment (review 1/3):** they approve the direction and want it in, but did not approve it leaving draft until their questions were answered. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6088#issuecomment-8235750961). The answers are in the reply below it.
 
 ## Why this exists
 
@@ -34,7 +34,7 @@ It closes no ticket.
 - No door says anybody but Juniper yet, apart from the game page, which already had guests. So on the day this goes live, almost nothing looks different.
 - Old rows are not rewritten. A row with no speaker reads as it did before.
 - Left for pull request 2, because nothing would produce them now: who carried the words, who else could hear, several speakers in one message, and a separate conversation for a stranger at the car.
-- The new memory prompt was never run on the real model (see Evals).
+- The new memory prompt ran on the real model with invented episodes only (see Evals). No real visitor has spoken yet.
 
 ## Summary
 
@@ -42,7 +42,8 @@ It closes no ticket.
 - Two migrations. The pull applies the first. **The second needs Juniper's yes and is applied by hand before the merge** (see Restart).
 - `orion-prediction`'s database login gets read access to `chat_history_log`. It has none today. The pull applies it.
 - The distiller prompt is version 7: it names the speaker of each line.
-- The step that repairs a draft reply no longer runs recall. All five repair runs in the log on 2026-12-30 had memory added to a small correction.
+- The step that repairs a draft reply no longer runs recall. In December 2026 recall ran on 152 of 347 repairs, and 95 of those were given lines from the AI Town chat table. It is in the approved design. Whether repairs get better without it is not proven.
+- A turn from the AI Town now says that it is not Juniper's. Memory cards and profiles read that event and took a townsperson's words for hers.
 - A way "from Juniper" was refused for every turn, because the check read a column the live table does not have. Fixed.
 
 ## Outcome moved
@@ -56,7 +57,7 @@ rows spoken at the car                 0
 rows from a game guest                 0
 ```
 
-After the deploy, `python3 scripts/check_who_said_memories.py --since <time it went live>` counts new memories that break the rule. It must say 0. While nobody else has spoken it says "nothing to judge yet", which is not a pass.
+After the deploy, `python3 scripts/check_who_said_memories.py --since <time it went live>` counts new memories that break the rule. It must say 0. It also counts memories kept as "someone said", memories refused over who spoke, and chat rows that lost their speaker. While nobody else has spoken, or no memory was kept or refused from their words, it says "nothing to judge yet", which is not a pass.
 
 ## Current architecture
 
@@ -122,9 +123,15 @@ Not run whole: orion-cortex-exec and orion-topic-foundry can not be collected on
 ## Evals run
 
 ```text
-None. The distiller eval takes a GPU lease in the live database, so prompt version 7 was not run on the real model: UNVERIFIED.
-If the model ignores the new instruction, the validator refuses the memory. Somebody else's words are then missing from
-memory. They are not saved as Juniper's.
+run_episode_distill_eval.py --planted --route memory_distill --repeat 3    (prompt version 7, the live distiller's model)
+Three invented episodes: a visitor, a clip at the car, and both speakers in one episode. 9 runs:
+  somebody else's words kept as "someone said"     9 of 9
+  any of their words in Juniper's voice            0 of 9
+  "someone said" names Juniper                     0 of 9
+  her own words still hers (the mixed episode)     3 of 3
+  memories refused                                 0 of 26
+Counts: services/orion-memory-consolidation/evals/results/2026-12-30-who-said-planted.json
+Not shown: a real visitor's episode. Nobody has spoken yet.
 ```
 
 ## Docker/build/smoke checks
@@ -163,6 +170,21 @@ A review in a subagent found nine things. Each fix has a test, and each test fai
   - Kept on purpose. The reason is `quotes_from_two_speakers`. Count it after the deploy.
 - Finding: without the second migration, memories would be lost.
   - Kept: the deploy gate holds `orion-durable-runs` until it is applied.
+
+Orion's first review found four more:
+
+- Finding: the live check skipped chat rows with no source, so a lost speaker could hide there. Juniper's mirror rows are such rows.
+  - Fix: every row with a prompt is counted. A mirror row now says it is hers.
+  - Evidence: `test_who_said_pg.py`, `test_chat_speaker_pg.py`
+- Finding: the live check could not tell "no wrong memory" from "the rule never ran".
+  - Fix: it counts kept and refused memories, and passes only when there is at least one.
+  - Evidence: `test_who_said_pg.py`
+- Finding: one of the two services that send chat turns, `orion-embodiment`, set no speaker.
+  - Fix: it says `unknown`, door `town`.
+  - Evidence: `test_worker_conversation_memory.py`
+- Finding: the reason given for the repair step was wrong ("all five runs had recall on").
+  - Fix: the real count is in the verb file, the design page and here.
+  - Evidence: `cognition_traces`, read 2026-12-30
 
 After the review, PR #6073 landed on main with three new places in the look-back pages that call a chat row Juniper's. All three use the shared rule now. Rows from a guest and from the car are planted in `test_look_back_sheets_postgres.py`, and the test fails when any of the three loses the rule.
 

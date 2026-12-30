@@ -638,7 +638,7 @@ class HarnessRunner:
             else None
         )
         map_reminder_block: str | None = None
-        pending_way_offers: list[dict[str, Any]] = []
+        held_way_offers: list[dict[str, Any]] = []
         if wonder_binding is None and not getattr(request, "reading_only", False) and notes_session:
             try:
                 from orion.ways.chat_start import build_chat_start_reminder, extract_chat_named_refs
@@ -649,7 +649,7 @@ class HarnessRunner:
                 map_reminder_block = build_chat_start_reminder(
                     refs=chat_refs,
                     turn_id=str(request.correlation_id or ""),
-                    pending_offers=pending_way_offers,
+                    held_offers=held_way_offers,
                 )
             except Exception:  # noqa: BLE001 -- chat-start reminder is fail-open
                 logger.warning("chat_start_map_reminder_failed corr=%s", request.correlation_id, exc_info=True)
@@ -803,11 +803,11 @@ class HarnessRunner:
             outside_content.add("resume")
         outside_content.observe_prompt(prompt)
         try:
-            if pending_way_offers:
+            if held_way_offers:
                 # Only now does the motor start. A turn that died before this offered nothing.
                 try:
-                    from orion.ways.chat_start import record_pending_offers
-                    record_pending_offers(pending_way_offers)
+                    from orion.ways.chat_start import record_held_offers
+                    record_held_offers(held_way_offers)
                 except Exception:  # noqa: BLE001 -- the record is fail-open
                     logger.warning("chat_start_way_offer_not_recorded corr=%s", request.correlation_id, exc_info=True)
             async for event in self.fcc_runner(

@@ -77,13 +77,13 @@ def build_chat_start_reminder(
     pages_by_slug: Mapping[str, dict[str, Any]] | None = None,
     clean_slugs: set[str] | None = None,
     record_offers: bool = True,
-    pending_offers: list[dict[str, Any]] | None = None,
+    held_offers: list[dict[str, Any]] | None = None,
     environ: dict[str, str] | None = None,
 ) -> str | None:
     """Return at most 2 title-only 'On your map:' lines (<=1 way, <=1 page) for a chat turn start, or None.
 
-    With ``pending_offers`` the offers go into that list instead of the record. The caller passes them to
-    ``record_pending_offers`` once the motor starts, so a turn that dies first offered nothing."""
+    With ``held_offers`` the offers go into that list instead of the record. The caller passes them to
+    ``record_held_offers`` once the motor starts, so a turn that dies first offered nothing."""
     if not map_reminder_enabled(environ):
         return None
     ref_list = [r for r in refs if r]
@@ -119,14 +119,14 @@ def build_chat_start_reminder(
              "spot": w.get("matched_spot"), "seat": w.get("seat"), "can_answer": True}
             for w in ways[:1]
         ]
-        if pending_offers is None:
-            record_pending_offers(offers)
+        if held_offers is None:
+            record_held_offers(offers)
         else:
-            pending_offers.extend(offers)
+            held_offers.extend(offers)
     return "\n".join(lines) if lines else None
 
 
-def record_pending_offers(offers: Iterable[Mapping[str, Any]]) -> None:
+def record_held_offers(offers: Iterable[Mapping[str, Any]]) -> None:
     """Write the offers ``build_chat_start_reminder`` held back."""
     for offer in offers:
         append_way_event(**offer)

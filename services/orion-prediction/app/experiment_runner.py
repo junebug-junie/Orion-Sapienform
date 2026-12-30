@@ -1,10 +1,6 @@
 """Switchback experiment runner: Orion performs an action on a randomised schedule and measures it.
 
-Two actuators. ``run_cap:<family>`` (``RunCapHold``; families in app/run_cap.py) holds one family's new starts during
-OFF blocks: Redis key ``orion:physiology:run_cap:<family>``, same TTL and refresh. Its heat guard reads the cabinet
-while its outcome is another series. app/experiment_queue.py starts these.
-
-``vision.focus:<stream_id>`` (``VisionFocus``): during an ON block the runner holds Redis
+One actuator, ``vision.focus:<stream_id>`` (``VisionFocus``), and only an operator starts it. During an ON block the runner holds Redis
 key ``orion:vision:experiment:<stream_id> = on`` (with a short TTL it refreshes every tick); the
 vision frame router reads it and forces that stream's triggered tier (more frames to the GPU,
 captions on detections). During an OFF block the key is absent: normal operation. So the
@@ -22,7 +18,7 @@ Safety:
     analysis ignores it), experiment status -> cancelled.
   * Slow guard: the guard is a forecast build and can take minutes on a busy host. It runs beside the
     ticks, so the key, the lock and the raw heat reading stay fresh meanwhile (issue #5831). It must still
-    answer in time: within the key's TTL while the held arm adds load, else within one guard interval.
+    answer in time: within the key's TTL during an ON block, else within one guard interval.
   * Dead runner: the key's TTL (PREDICTION_EXPERIMENT_OVERRIDE_TTL_SEC) expires on its own; the
     router also ignores an "on" key that has no TTL.
   * Double run: one task per process plus a Redis lock (SET NX EX, refreshed every tick).
@@ -45,11 +41,10 @@ from typing import Any, Awaitable, Callable
 
 import pandas as pd
 
-from orion.schemas.physiology_run_cap import RunCapOverrideV1, run_cap_key
+from orion.schemas.physiology_run_cap import run_cap_key
 
 from app.causal import CausalError, analyze_switchback
 from app.frame import to_grain
-from app.run_cap import KNOB, LEDGER_SETTLE, Subject, subject_of
 from app.series import SeriesSpec, Source
 
 logger = logging.getLogger("orion-prediction.experiment_runner")
@@ -59,7 +54,7 @@ LOCK_KEY = "orion:prediction:experiment:runner"
 # The run in flight, NO TTL: survives any crash so boot-time recover() always finds it. Deleted only
 # once the run has ended and its status is final (completed / cancelled).
 ACTIVE_KEY = "orion:prediction:experiment:active"
-MAX_START_LAG = timedelta(minutes=2)   # a held block that starts later than this is aborted, not mislabelled
+MAX_START_LAG = timedelta(minutes=2)   # an ON block that starts later than this is aborted, not mislabelled
 # Compare-and-set on the lock: only the owner may refresh or release it.
 LUA_REFRESH = ("if redis.call('get', KEYS[1]) == ARGV[1] then "
                "return redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[2]) else return nil end")
@@ -107,8 +102,7 @@ def override_key_for(action: str) -> str:
 def stream_of(action: str) -> str:
     m = ACTION_RE.match(action or "")
     if not m:
-        raise CausalError(f"no actuator for {action!r}; the runner performs vision.focus:<stream_id> "
-                          "and the run caps in app/run_cap.py")
+        raise CausalError(f"no actuator for {action!r}; the runner performs vision.focus:<stream_id>")
     return m.group(1)
 
 
@@ -149,21 +143,14 @@ def _delta(a: dict | None, b: dict | None) -> dict | None:
 class VisionFocus:
     """``vision.focus:<stream_id>``: ON blocks hold the key, OFF is normal operation."""
 
-    held_arm = "on"
-    adds_load = True   # holding it heats the cabinet, so a guard that is slow to answer ends the run sooner
-    bridge = False   # clear the key between two held blocks
-
     def __init__(self, stream_id: str, probe: Any):
         self.stream_id, self.probe, self.key = stream_id, probe, override_key(stream_id)
 
-    def precheck(self, block_min: int, max_off_run: int | None) -> None:
+    def precheck(self) -> None:
         snap = self.probe.snapshot(self.stream_id)
         if snap is not None and not snap["tier_counts"]:
             raise RunnerRefused(422, f"the vision router has dispatched nothing for stream {self.stream_id!r} since boot; "
                                      "check the stream id (an unknown stream would make every ON block a no-op)")
-
-    def value(self, experiment_id: str, index: int, set_at: datetime, now: datetime, ttl: int) -> str:
-        return "on"
 
     def snapshot(self) -> dict | None:
         return self.probe.snapshot(self.stream_id)
@@ -178,52 +165,6 @@ class VisionFocus:
             return (f"ON block {block['index']} produced no triggered:experiment dispatches; "
                     "the override is not taking effect")
         return None
-
-
-class RunCapHold:
-    """``run_cap:<family>``: OFF blocks hold the family's new starts, ON is normal operation. Whether the hold worked is
-    read from the act ledger after the run (app/run_cap.py ``start_check``): its rows arrive too late to judge a block
-    as it ends."""
-
-    held_arm = "off"
-    adds_load = False   # holding it only takes work away
-    bridge = True    # keep holding between two OFF blocks, or a start slips in while the next one is set up
-    stream_id = ""
-
-    def __init__(self, subject: Subject):
-        self.subject, self.key = subject, run_cap_key(subject.family)
-
-    def precheck(self, block_min: int, max_off_run: int | None) -> None:
-        from orion.physiology.run_cap_override import load_bounds
-
-        bound = load_bounds().get(self.subject.family)
-        if bound is None or bound.knob != KNOB or True not in bound.allowed:
-            raise RunnerRefused(422, f"config/physiology/run_cap_overrides.yaml does not let a run hold {self.subject.family}")
-        if timedelta(minutes=block_min) + MAX_START_LAG > timedelta(seconds=bound.max_hold_s):
-            raise RunnerRefused(422, f"a {block_min} min block outlasts the {bound.max_hold_s:g} s hold limit")
-        if max_off_run is None:
-            raise RunnerRefused(422, "a run-cap experiment needs max_off_run")
-
-    def value(self, experiment_id: str, index: int, set_at: datetime, now: datetime, ttl: int) -> str:
-        return RunCapOverrideV1(family=self.subject.family, knob=KNOB, value=True, experiment_id=experiment_id,
-                                block_index=index, phase="block", set_at=set_at,
-                                expires_at=now + timedelta(seconds=ttl), writer=RUNNER_SOURCE).model_dump_json()
-
-    def snapshot(self) -> None:
-        return None
-
-    def notes(self, before: None, after: None) -> dict:
-        return {}
-
-    def block_failure(self, block: dict, notes: dict) -> str | None:
-        return None
-
-
-@dataclass
-class _Held:
-    """The key a held block keeps alive. ``set_at`` is the block's start and never moves."""
-    index: int
-    set_at: datetime
 
 
 @dataclass
@@ -263,7 +204,7 @@ class ExperimentRunner:
         self._task: asyncio.Task | None = None
         self._cancel_reason: str | None = None
         self.state: RunState | None = None
-        self._act: VisionFocus | RunCapHold | None = None
+        self._act: VisionFocus | None = None
         self._guard_run: tuple[asyncio.Task, datetime] | None = None   # the guard running beside the ticks
 
     @property
@@ -276,22 +217,18 @@ class ExperimentRunner:
 
     # --- start ---------------------------------------------------------------------------------
     async def start(self, action: str, series_id: str, block_min: int, n_blocks: int, burn_in_min: int,
-                    seed: int | None = None, start_delay_min: int = 2, *, guard_series_id: str | None = None,
-                    max_off_run: int | None = None) -> dict:
-        """``guard_series_id``: the series whose heat stops the run (default: the outcome itself)."""
+                    seed: int | None = None, start_delay_min: int = 2) -> dict:
         if self._task is not None and not self._task.done():
             raise RunnerRefused(409, f"experiment {self.state.experiment_id} is already running")
-        subject = subject_of(action)
-        act = RunCapHold(subject) if subject is not None else VisionFocus(stream_of(action), self.probe)
-        self.effects.outcome_spec(series_id)
-        spec = self.effects._spec(guard_series_id or series_id, "target")
+        act = VisionFocus(stream_of(action), self.probe)
+        spec = self.effects._spec(series_id, "target")
         t = spec.threshold("experiment_guard")
         if t is None:
             raise RunnerRefused(422, f"{spec.series_id} declares no experiment_guard threshold")
         guard = await self._to_thread(self._guard, spec)
         if not guard.get("safe"):
             raise RunnerRefused(409, {"error": "guard refused", "guard": guard})
-        await self._to_thread(act.precheck, block_min, max_off_run)
+        await self._to_thread(act.precheck)
         if await self.redis.get(ACTIVE_KEY):
             raise RunnerRefused(409, f"{ACTIVE_KEY} names an unfinished run; restart the service to recover it")
         if await self.redis.get(TOWN_HOLD_SCHEDULE_KEY):
@@ -304,7 +241,7 @@ class ExperimentRunner:
         try:
             start_at = _ceil_to(self.clock() + timedelta(minutes=start_delay_min), ALIGN_MIN)
             row = await self._to_thread(self.effects.design_experiment, action, series_id, start_at, block_min,
-                                        n_blocks, burn_in_min, seed, guard_series_id, max_off_run)
+                                        n_blocks, burn_in_min, seed)
             await self.redis.set(ACTIVE_KEY, row["experiment_id"])
             await self.redis.eval(LUA_RELEASE, 1, LOCK_KEY, token)
             if not await self.redis.set(LOCK_KEY, row["experiment_id"], nx=True, ex=self.lock_ttl):
@@ -354,36 +291,30 @@ class ExperimentRunner:
         key = act.key
         segment_start = self.clock()
         logged: list[dict] = []
-        carried: _Held | None = None   # the last block's hold, kept while the next held block is set up
-        blocks = exp["design"]["blocks"]
         try:
-            for i, b in enumerate(blocks):
+            for b in exp["design"]["blocks"]:
                 b0, b1 = _ts(b["start"]), _ts(b["end"])
                 st.block_index, st.arm = None, None
-                on, held = b["arm"] == "on", b["arm"] == act.held_arm
-                adds_load = held and act.adds_load
-                # waiting: watch heat, keep the lock. The guard runs just below for a block that adds load, and as soon
-                # as the block starts for a run cap (a forecast build here would start the hold late).
-                await self._hold(b0, spec, hot, carried, guard_now=not on and not held)
+                on = b["arm"] == "on"
+                # waiting: watch heat, keep the lock. For an ON block the guard runs just below.
+                await self._hold(b0, spec, hot, held=False, guard_now=not on)
                 st.block_index, st.arm = b["index"], b["arm"]
                 segment_start = self.clock()
-                if adds_load:
+                if on:
                     self._drop_guard()
                     fresh = await self._to_thread(self._guard, spec)
                     st.guard_slowest_sec = max(st.guard_slowest_sec or 0.0, (self.clock() - segment_start).total_seconds())
                     self._judge_guard(fresh)              # never add load on a stale "safe"
                 snap0 = await self._to_thread(act.snapshot)
                 actual_start = self.clock()
-                if held and actual_start - b0 > MAX_START_LAG:
-                    raise _Abort(f"{b['arm'].upper()} block {b['index']} would start {actual_start - b0} late; not mislabelling it")
-                carried = _Held(b["index"], actual_start) if held else None
-                if held:
-                    await self._write_key(carried)
-                await self._hold(b1, spec, hot, carried, guard_now=not adds_load)
+                if on and actual_start - b0 > MAX_START_LAG:
+                    raise _Abort(f"ON block {b['index']} would start {actual_start - b0} late; not mislabelling it")
+                if on:
+                    await self.redis.set(key, "on", ex=self.ttl)
+                await self._hold(b1, spec, hot, held=on, guard_now=not on)
                 snap1 = await self._to_thread(act.snapshot)   # before clearing
-                if held and not (act.bridge and i + 1 < len(blocks) and blocks[i + 1]["arm"] == act.held_arm):
+                if on:
                     await self.redis.delete(key)
-                    carried = None
                 slowest = st.guard_slowest_sec        # None: no guard answered since the last block was logged
                 notes = {"actual_start": actual_start.isoformat(),
                          "guard_slowest_sec": None if slowest is None else round(slowest, 1),
@@ -427,25 +358,20 @@ class ExperimentRunner:
         await self._release(key)
         logger.info("experiment_completed id=%s", st.experiment_id)
 
-    async def _write_key(self, held: _Held) -> None:
-        value = self._act.value(self.state.experiment_id, held.index, held.set_at, self.clock(), self.ttl)
-        await self.redis.set(self._act.key, value, ex=self.ttl)
-
-    async def _hold(self, until: datetime, spec: SeriesSpec, hot: float, held: _Held | None,
-                    guard_now: bool = True) -> None:
+    async def _hold(self, until: datetime, spec: SeriesSpec, hot: float, held: bool, guard_now: bool) -> None:
         """Sleep until ``until`` in ticks; each tick refreshes the held key and the lock, checks the heat.
         The guard (a forecast build) starts every ``guard_every`` seconds and runs beside the ticks. One still running
         when this returns is judged by the next call."""
-        patience = self.ttl if held is not None and self._act.adds_load else self.guard_every
+        patience = self.ttl if held else self.guard_every   # an ON block heats the cabinet: a slow guard ends it sooner
         next_guard = self.clock() + (timedelta(0) if guard_now else timedelta(seconds=self.guard_every))
         last_refresh = self.clock()
         while True:
-            if held is not None:
+            if held:
                 now = self.clock()
                 if (now - last_refresh).total_seconds() >= self.ttl:
                     raise _Abort(f"the held key went {now - last_refresh} without a refresh (TTL {self.ttl}s); "
                                  "the block was not held")
-                await self._write_key(held)
+                await self.redis.set(self._act.key, "on", ex=self.ttl)
                 last_refresh = now
             if not await self.redis.eval(LUA_REFRESH, 1, LOCK_KEY, self.state.experiment_id, self.lock_ttl):
                 raise _Abort("lost the runner lock (it expired, or another run took it)")
@@ -530,27 +456,12 @@ class ExperimentRunner:
 
     # --- end of run ----------------------------------------------------------------------------
     async def _finish(self, exp: dict, logged: list[dict]) -> dict:
-        if isinstance(self._act, RunCapHold):   # the last block's starts are still on their way to the ledger
-            await self._settle(_ts(exp["design"]["blocks"][-1]["end"]) + LEDGER_SETTLE)
-            analysis = await self._to_thread(self.effects.analyze_experiment, exp["experiment_id"])
-            d = analysis["details"]
-            return {"analysis": analysis, "manipulation": d.get("manipulation"),
-                    "summary": d.get("summary") or f"{exp['action']}: no estimate ({d.get('reason')})"}
         try:
             analysis = await self._to_thread(self.effects.analyze_experiment, exp["experiment_id"])
         except CausalError as exc:
             analysis = {"error": str(exc)}
         manip = await self._to_thread(self.manipulation_check, exp, logged)
         return {"analysis": analysis, "manipulation": manip, "summary": summarize(exp, analysis, manip)}
-
-    async def _settle(self, until: datetime) -> None:
-        """Wait with the lock held, so no other run starts and changes the same machines. The key is already gone."""
-        while (left := (until - self.clock()).total_seconds()) > 0:
-            try:   # not _safe: it would swallow a cancel here, and a shutdown would wait out the 15 minutes
-                await self.redis.eval(LUA_REFRESH, 1, LOCK_KEY, self.state.experiment_id, self.lock_ttl)
-            except Exception as exc:  # noqa: BLE001 -- the lock only keeps other runs away
-                logger.warning("experiment_runner_settle_refresh_failed %s: %s", type(exc).__name__, exc)
-            await self._sleep(min(self.tick, left))
 
     def manipulation_check(self, exp: dict, logged: list[dict]) -> dict:
         """Did ON blocks actually raise the tier and load the machines? Router dispatch counts per arm

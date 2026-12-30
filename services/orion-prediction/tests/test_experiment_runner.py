@@ -428,6 +428,61 @@ def test_a_slow_guard_still_ends_an_on_block_that_adds_load():
     assert st["status"] == "aborted" and "limit 120 s" in st["abort_reason"] and KEY not in redis.data
 
 
+def _slow_guard(runner, clock, seconds, arm):
+    """Inside blocks of one arm, the guard answers ``seconds`` of clock time after it was asked."""
+    async def to_thread(fn, *a):
+        if fn is runner._guard and runner.state is not None and runner.state.arm == arm:
+            until = clock() + timedelta(seconds=seconds)
+            while clock() < until:
+                await asyncio.sleep(0)
+        return fn(*a)
+    runner._to_thread = to_thread
+
+
+def test_a_slow_guard_in_an_off_block_is_waited_for_and_timed():
+    """Issue #5831: a guard of up to 161 s once ended a run. Nothing heats the cabinet in an OFF block, so it may take that long."""
+    runner, fx, store, redis, clock, design, _ = _world()
+    _slow_guard(runner, clock, 161, "off")
+    asyncio.run(_run(runner))
+    assert runner.status()["status"] == "completed"
+    off = [json.loads(r["notes"])["guard_slowest_sec"] for r in store.ivs if r["arm"] == "off"]
+    assert len(off) == 6 and all(161 <= s <= 240 for s in off)   # judged at the next tick
+    by_start = [json.loads(r["notes"])["guard_slowest_sec"] for r in sorted(store.ivs, key=lambda r: r["started_at"]) if r["arm"]]
+    assert store.effect_rows[0]["details"]["guard_slowest_sec"] == by_start   # the stored result repeats them in block order
+
+
+def test_a_guard_that_never_answers_in_an_off_block_ends_the_run():
+    runner, fx, store, redis, clock, design, _ = _world()
+    _slow_guard(runner, clock, 10**6, "off")
+    eid = asyncio.run(_run(runner))["experiment"]["experiment_id"]
+    st = runner.status()
+    assert st["status"] == "aborted" and "gave no answer in 300 s" in st["abort_reason"]
+    assert store.exps[eid]["status"] == "cancelled" and not {KEY, LOCK_KEY, ACTIVE_KEY} & set(redis.data)
+
+
+def test_heat_ends_the_run_while_a_slow_guard_is_still_running():
+    off = pd.Timestamp(next(b for b in _world()[5]["blocks"] if b["arm"] == "off")["start"])
+    runner, fx, store, redis, clock, *_ = _world(hot_at=off)   # its first hot reading lands inside the guard's 280 s
+    _slow_guard(runner, clock, 280, "off")
+    asyncio.run(_run(runner))
+    assert "hot line" in runner.status()["abort_reason"] and KEY not in redis.data
+    assert clock() < off + timedelta(seconds=280)
+
+
+@pytest.mark.parametrize("notes", [None, "", "started by hand", "[1]", "{}"])
+def test_a_block_logged_without_a_guard_timing_reads_as_none(notes):
+    from app.effects import _guard_slowest
+    assert _guard_slowest({"notes": notes}) is None
+
+
+@pytest.mark.parametrize("family", ["hub.world_pulse_read", "aitown.session", "topic_foundry.run"])
+def test_no_run_can_hold_an_act_family_here(family):
+    runner, fx, store, *_ = _world()
+    with pytest.raises(CausalError, match="no actuator"):
+        asyncio.run(runner.start(f"run_cap:{family}", "test.temp", 20, 12, 10))
+    assert not store.exps
+
+
 def test_the_check_before_an_on_block_is_timed_too():
     runner, fx, store, redis, clock, design, _ = _world()
 

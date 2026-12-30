@@ -460,13 +460,11 @@ class EffectTable:
         return out
 
     def build(self) -> dict:
-        from app.run_cap import PASSED, subject_of, usable
+        from app.run_cap import PASSED, measured_nothing
 
         exps, left_out = [], {}
         for e in self.store.experiments(status="analyzed"):
-            if subject_of(str(e["action"])) is not None and not any(
-                    usable(r) for r in self.store.effects(e["action"], e["series_id"])
-                    if str(r.get("experiment_id")) == str(e["experiment_id"])):
+            if measured_nothing(e, self.store):
                 left_out[str(e["experiment_id"])] = "its start counts do not show that the hold worked"
                 continue
             exps.append(e)

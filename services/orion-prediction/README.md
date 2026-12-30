@@ -228,18 +228,9 @@ of the window's hours -- then the same GET returns its slope with no code change
 `evals/run_air_path_eval.py --days 30` (read-only) re-checks lead/lag, the one-hour cabinet forecast
 with and without closet heat (paired test), these slopes, and the daily residual (stuck-air watch).
 
-**The experiment queue starts experiments by itself** (`app/experiment_queue.py`,
-`config/prediction/experiment_queue.v1.yaml`, 2026-12-22, issue #3291). Today it holds one thing: new world pulse
-reads, for four random 40-minute blocks out of eight, starting between 06:15 and 06:55 Denver time, to measure what reading costs in
-GPU watts on circe. Rules: at most two experiments a day in total, one a day per candidate, the cabinet heat guard, and
-a funded `prediction.experiment` bid. A deferral by the body economy (price or sated) ends the
-day, also when only the want ledger has it. The queue stops for good once at least 3 runs together are within 20 W (about 14 usable
-mornings), or after 30 tries; it stores that final answer once, and only a change to the queue file asks again (another block
-length or limit, a finer precision after an answer, more tries or a coarser precision after a stop; not the number of blocks). It waits 7 days after 3 runs in a
-row with no usable result. Each result becomes one
-`experiment_result` experience for Orion. `GET /experiments/queue` shows what it would run next and why;
-`POST /experiments/runner/abort` stops a run (the queue does not start another that day);
-`PREDICTION_EXPERIMENT_QUEUE_ENABLED=false` turns it off.
+**Nothing starts an experiment by itself.** A queue did from 2026-12-22 to 2026-12-30: it paused new world pulse reads in random
+40-minute blocks to measure what reading costs in GPU watts. It is retired, with its hold in Hub. Its stored results stay
+readable (`GET /effects/run_cap:hub.world_pulse_read?series_id=circe.gpu_watts_total`), and no new one can be made from its blocks.
 
 **An operator can start one with `POST /experiments/run`** (`app/experiment_runner.py`, 2026-10-29). It
 performs `vision.focus:<stream_id>` only: during ON blocks it holds Redis key

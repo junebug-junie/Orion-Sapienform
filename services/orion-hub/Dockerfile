@@ -79,8 +79,6 @@ COPY config/grammar/output_used_families.yaml /app/config/grammar/output_used_fa
 # The GPU pool's route table: a game line (scripts/retro_commentary.py) reads the priority a held turn's calls ask
 # for and refuses to run if it were ever `interactive` (game company patch 3, spec section 4).
 COPY config/gpu_pool.yaml /app/config/gpu_pool.yaml
-# The experiment hold on world pulse reading (orion/world_pulse_read/run_cap_hold.py). Without it, no key is obeyed.
-COPY config/physiology/run_cap_overrides.yaml /app/config/physiology/run_cap_overrides.yaml
 COPY config/projects /app/config/projects
 # Wonder sittings: the questions Orion can be offered, and the voices and challenges (orion/curiosity/wonder_sitting.py,
 # wonder_anchors.py). Without them the wonder step raises inside curiosity's tick, and the lines after it do not run.

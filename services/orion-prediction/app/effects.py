@@ -29,7 +29,7 @@ from app.events import breaks_between
 from app.frame import covariate_series, mask_windows, to_grain, training_slice
 from app.heat_balance import HEAT_BALANCE, HeatBalanceRefused, fit_heat_per_watt, predict_heat, store_fit
 from app.models import build_models, split_seasonalities
-from app.run_cap import LEDGER_SETTLE, hold_failed, pooled, result_details, start_check, subject_of, usable
+from app.run_cap import RETIRED_ACTION, hold_failed, measured_nothing
 from app.series import SeriesSpec
 
 ITS_MODEL = "mstl_ets"
@@ -197,14 +197,12 @@ class Effects:
                 "reason": "ok" if safe else ("probability unknown" if p is None else "too likely to overheat")}
 
     def design_experiment(self, action: str, series_id: str, start_at: datetime, block_min: int, n_blocks: int,
-                          burn_in_min: int, seed: int | None = None, guard_series_id: str | None = None,
-                          max_off_run: int | None = None) -> dict:
-        """``guard_series_id``: the series whose heat guard is recorded, when it is not the outcome."""
+                          burn_in_min: int, seed: int | None = None) -> dict:
         spec = self.outcome_spec(series_id)
         if burn_in_min >= block_min:
             raise CausalError("burn_in_min must be shorter than block_min")
-        guard = self.guard(self._spec(guard_series_id, "target") if guard_series_id else spec)
-        design = design_switchback(start_at, block_min, n_blocks, seed, max_off_run)
+        guard = self.guard(spec)
+        design = design_switchback(start_at, block_min, n_blocks, seed)
         row = {"experiment_id": str(uuid.uuid4()), "action": action, "series_id": series_id,
                "created_at": self.engine.clock(), "burn_in_min": burn_in_min, "design": design, "guard": guard}
         self.store.insert_experiment(row)
@@ -217,22 +215,14 @@ class Effects:
         exp = self.store.experiment(experiment_id)
         if exp is None:
             raise CausalError("unknown experiment")
+        if exp["action"] == RETIRED_ACTION:   # its check of the hold went with it: a new estimate would not say if reading was paused
+            raise CausalError("the experiments that paused reading are retired; their stored results are in /effects")
         # The result lists every block with its arm (details.blocks[].arm), and Orion's read role can read it. Written
         # mid-run, past arms would tell the rest of a balanced design, so nothing is analyzed until every DESIGN block
         # has ended, logged or not (PR #4238 review).
         planned = [pd.Timestamp(b["end"]) for b in (exp.get("design") or {}).get("blocks") or []]
         if planned and max(planned).to_pydatetime() > self.engine.clock():
             raise CausalError("the experiment's design has blocks that have not finished")
-        subject = subject_of(exp["action"])
-        if subject is not None:
-            # One result per experiment, ever: each stored row becomes one experience for Orion.
-            for r in self.store.effects(exp["action"], exp["series_id"]):
-                if str(r.get("experiment_id")) == str(experiment_id) and r["effect"] is not None:
-                    if exp["status"] == "designed":   # stored, but the status write after it failed
-                        self.store.set_experiment_status(experiment_id, "analyzed")
-                    return {**r, "already_stored": True}
-            if planned and max(planned).to_pydatetime() + LEDGER_SETTLE > self.engine.clock():
-                raise CausalError(f"act starts reach the ledger late; analyze {LEDGER_SETTLE} after the last block")
         spec = self.outcome_spec(exp["series_id"])
         logged = [r for r in self.store.interventions(experiment_id=experiment_id, limit=1000) if r["arm"]]
         if not logged:
@@ -250,11 +240,8 @@ class Effects:
         history = self._series(spec, hist_start, first)
         profile = time_of_day_profile(history.dropna(), spec.grain_min) if history.notna().any() else None
         series = self._series(spec, first, last)
-        est = analyze_switchback(series, blocks, exp["burn_in_min"], spec.grain_min, profile, design=exp["design"])
+        est = analyze_switchback(series, blocks, exp["burn_in_min"], spec.grain_min, profile)
         if est.effect is not None:
-            if subject is not None:
-                est.details.update(result_details(exp, subject, spec.unit, est,
-                                                  start_check(self.store, subject, blocks)))
             # How long the heat guard took, block by block (null: none answered). Orion's read role can read this row, not the block notes.
             took = [_guard_slowest(r) for r in sorted(logged, key=lambda r: pd.Timestamp(r["started_at"]))]
             if any(v is not None for v in took):
@@ -306,9 +293,7 @@ class Effects:
         exp = self.store.experiment(experiment_id)
         if exp is None:
             raise CausalError("unknown experiment")
-        if subject_of(exp["action"]) is not None and not any(
-                usable(r) for r in self.store.effects(exp["action"], exp["series_id"])
-                if str(r.get("experiment_id")) == str(experiment_id)):
+        if measured_nothing(exp, self.store):
             raise CausalError("this experiment has no result whose hold was shown to work, so it moved no known watts")
         logged = [r for r in self.store.interventions(experiment_id=experiment_id, limit=1000) if r["arm"]]
         if not logged:
@@ -362,26 +347,16 @@ class Effects:
     # --- the Orion-facing answer --------------------------------------------------------------
     def best_effect(self, action: str, series_id: str) -> dict:
         spec = self.outcome_spec(series_id)
-        rows = [r for r in self.store.effects(action, series_id) if r["effect"] is not None and not hold_failed(r)
-                and (subject_of(action) is None or usable(r))]   # a hold that did not work measured nothing
+        rows = [r for r in self.store.effects(action, series_id) if r["effect"] is not None and not hold_failed(r)]
         exp = [r for r in rows if r["claim_kind"] == "experimental_effect"]
-        subject = subject_of(action)
-        if exp and subject is not None:   # one morning is a wide interval: the answer is all the runs together
-            exp = [r for r in exp if r["details"].get("shape") == exp[0]["details"].get("shape")]   # the newest run's
-            p = pooled(exp)
-            return {"action": action, "series_id": series_id, "unit": spec.unit, "claim_kind": "experimental_effect",
-                    "effect": p["effect"], "ci_lo": p["ci_lo"], "ci_hi": p["ci_hi"],
-                    "p_value": exp[0]["p_value"] if len(exp) == 1 else None, "n": len(exp),
-                    "estimate_ids": [str(r["estimate_id"]) for r in exp],
-                    "summary": (f"{len(exp)} randomised run(s): with {subject.normal}, {series_id} is "
-                                f"{p['effect']:+.1f} {spec.unit} (95% {p['ci_lo']:+.1f}..{p['ci_hi']:+.1f}) against "
-                                f"holding {subject.starts}")}
         if exp:
             r = exp[0]
             out = {"action": action, "series_id": series_id, "unit": spec.unit, "claim_kind": "experimental_effect",
                    "effect": r["effect"], "ci_lo": r["ci_lo"], "ci_hi": r["ci_hi"], "p_value": r["p_value"],
                    "n": r["n"], "estimate_ids": [str(r["estimate_id"])],
                    "summary": f"randomised experiment: {action} changes {series_id} by {r['effect']:+.2f} {spec.unit}"}
+            if action == RETIRED_ACTION:   # "changes" would read backwards: its ON blocks were reading as usual
+                out["summary"] = r["details"].get("summary") or out["summary"]
             heat = self._heat_prediction(str(r["experiment_id"]), series_id) if r.get("experiment_id") else None
             if heat is not None:
                 out["heat_balance_prediction"] = heat

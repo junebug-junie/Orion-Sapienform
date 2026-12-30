@@ -226,26 +226,19 @@ def intervention_effect(series: pd.Series, model: Forecaster, start: datetime, e
 # 3. switchback experiments
 # --------------------------------------------------------------------------------------------
 
-def design_switchback(start_at: datetime, block_min: int, n_blocks: int, seed: int | None = None,
-                      max_off_run: int | None = None) -> dict:
-    """``max_off_run``: never more than this many OFF blocks in a row. The analysis must be given the same limit
-    (``analyze_switchback``), so the design records it."""
+def design_switchback(start_at: datetime, block_min: int, n_blocks: int, seed: int | None = None) -> dict:
     if n_blocks < 2 * MIN_BLOCKS_PER_ARM or n_blocks % 2:
         raise CausalError(f"n_blocks must be even and >= {2 * MIN_BLOCKS_PER_ARM}")
     if block_min < 5:
         raise CausalError("block_min must be >= 5")
     seed = int(seed if seed is not None else uuid.uuid4().int % (2 ** 31))
-    if max_off_run is None:
-        arms = np.array(["on"] * (n_blocks // 2) + ["off"] * (n_blocks // 2))
-        np.random.default_rng(seed).shuffle(arms)
-    else:
-        arms = draw_arm_sequence(n_blocks, max_off_run, np.random.default_rng(seed))
+    arms = np.array(["on"] * (n_blocks // 2) + ["off"] * (n_blocks // 2))
+    np.random.default_rng(seed).shuffle(arms)
     start = start_at.astimezone(timezone.utc)
     blocks = [{"index": i, "arm": str(a), "start": (start + timedelta(minutes=i * block_min)).isoformat(),
                "end": (start + timedelta(minutes=(i + 1) * block_min)).isoformat()}
               for i, a in enumerate(arms)]
-    out = {"seed": seed, "block_min": block_min, "n_blocks": n_blocks, "blocks": blocks}
-    return out if max_off_run is None else {**out, "max_off_run": int(max_off_run)}
+    return {"seed": seed, "block_min": block_min, "n_blocks": n_blocks, "blocks": blocks}
 
 
 def time_of_day_profile(history: pd.Series, grain_min: int) -> pd.Series:
@@ -257,9 +250,9 @@ def time_of_day_profile(history: pd.Series, grain_min: int) -> pd.Series:
 def analyze_switchback(series: pd.Series, blocks: Sequence[dict], burn_in_min: int, grain_min: int,
                        profile: pd.Series | None = None, n_perm: int = 10000, seed: int = 0,
                        design: dict | None = None) -> EffectEstimate:
-    """``design``: the experiment's own design. When it limited OFF blocks in a row (``max_off_run``), the p-value
-    redraws whole arm sequences under that limit, by block ``index``; a free shuffle would count sequences the
-    design could never have drawn."""
+    """``design``: the experiment's own design. The retired experiments on reading limited OFF blocks in a row
+    (``max_off_run``). For those the p-value redraws whole arm sequences under that limit, by block ``index``: a free
+    shuffle would count sequences the design could never have drawn. Nothing new is designed with a limit."""
     from scipy import stats
 
     adj = series

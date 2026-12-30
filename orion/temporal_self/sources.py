@@ -1547,8 +1547,8 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     )
 
 
-# One stored row = one finished run: a town-hold run's pooled nights, or one run-cap morning (orion-prediction
-# app/run_cap.py). ``run_cap_answer`` is the one row that ends a series of mornings, with all of them together.
+# One stored row = one finished run: a town-hold run's pooled nights, or one morning of the
+# retired experiments that paused reading. ``run_cap_answer`` is the one row that would end a series of mornings, with all together.
 # services/orion-durable-runs/app/temporal_self_sources.py builds its SQL from this tuple.
 EXPERIMENT_RESULT_ESTIMATORS = ("family_c_pooled_run", "run_cap_switchback", "run_cap_answer")
 # The row that says whether bringing lost bets back to their beliefs did anything (orion-prediction
@@ -1593,7 +1593,7 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
     verdict = (details.get("manipulation") or {}).get("verdict")
     measured = _finite if verdict == "passed" else (lambda _: None)
     z = measured(details.get("effect_z"))
-    series_end = details["estimator"] == "run_cap_answer"   # at most 60 tries (experiment_queue.Candidate.max_runs)
+    series_end = details["estimator"] == "run_cap_answer"   # at most 60 tries
     targets = details.get("targets") or {}
     lane = targets.get("lane.fast.tier1_hold_s") or {}
     return _event(

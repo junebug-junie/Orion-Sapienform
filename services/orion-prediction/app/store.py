@@ -118,11 +118,6 @@ def _j(value: Any) -> str:
     return json.dumps(value, default=str, allow_nan=False)
 
 
-# Read only after SET LOCAL ROLE orion_readonly (config/integration/postgres_table_writers.yaml).
-WANT_REFUSAL_SQL = ("SELECT reason FROM public.want_ledger WHERE want_id = %s AND outcome <> 'funded' "
-                    "AND reason <> ALL(%s) ORDER BY decided_at LIMIT 1")
-
-
 class PostgresStore:
     def __init__(self, conninfo: str):
         from psycopg.rows import dict_row
@@ -316,29 +311,6 @@ class PostgresStore:
             "SELECT act_id, opened_at, closed_at FROM grammar_acts WHERE actor = 'aitown.session' "
             "AND opened_at < %s AND (closed_at IS NULL OR closed_at > %s) ORDER BY opened_at",
             [until, since], EVENT_READ_TIMEOUT_MS)
-
-    def act_starts(self, actor: str, verb: str, since: datetime, until: datetime) -> list[datetime]:
-        """When each act of one actor started, in [since, until)."""
-        rows = self._read_only(
-            "SELECT opened_at FROM grammar_acts WHERE actor = %s AND verb = %s AND opened_at >= %s AND opened_at < %s "
-            "ORDER BY opened_at", [actor, verb, since, until], EVENT_READ_TIMEOUT_MS)
-        return [r["opened_at"] for r in rows]
-
-    def want_refusal(self, want_id: str, no_answer: Sequence[str]) -> str | None:
-        """Why the body economy said no to this want, or None if it never did. ``no_answer``: reasons that mean it
-        could not decide. Read as orion_readonly, so this login needs no grant on another service's ledger."""
-        import psycopg
-        from psycopg.rows import dict_row
-
-        # Its own application_name: SET LOCAL ROLE does not change usename, and the live drift check would take this
-        # session's reads for the service's own.
-        with psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
-                             application_name="orion-prediction-want-refusal") as conn, conn.transaction():
-            conn.execute("SET TRANSACTION READ ONLY")
-            conn.execute(f"SET LOCAL statement_timeout = {int(EVENT_READ_TIMEOUT_MS)}")
-            conn.execute("SET LOCAL ROLE orion_readonly")
-            r = conn.execute(WANT_REFUSAL_SQL, (want_id, list(no_answer))).fetchone()
-        return r["reason"] if r else None
 
     # --- model runs -----------------------------------------------------------------------
     def insert_runs(self, rows: list[dict]) -> None:

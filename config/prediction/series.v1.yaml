@@ -118,7 +118,7 @@ series:
     max_fill: 15min
     consumers: [scenario, causal-effects]
 
-  # All four GPUs on circe: what the experiment queue measures (config/prediction/experiment_queue.v1.yaml).
+  # All four GPUs on circe: the outcome of the retired experiments on world pulse reading. It keeps their stored results readable.
   - series_id: circe.gpu_watts_total
     role: covariate
     source: {kind: cluster, node: circe, key: gpu_watts_total}

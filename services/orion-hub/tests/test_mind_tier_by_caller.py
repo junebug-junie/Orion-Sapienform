@@ -50,8 +50,6 @@ EXPECTED_ORIGIN = {
     # run_unified_turn hardcodes "juniper" (above): every caller of it inherits Juniper's mark.
     # juniper, except a guest on the game page (scripts/retro_commentary.py prepare_retro_turn)
     ("services/orion-hub/scripts/websocket_handler.py", "_run_lane", "run_unified_turn"): ["if:juniper|else:None"],
-    # The deeper turn behind a short Fluid reply: the same message Juniper typed (a guest never gets this path).
-    ("services/orion-hub/scripts/websocket_handler.py", "_run_deep_turn", "run_unified_turn"): ["juniper"],
     # The explore-talk quiet clock (issue #5034): Orion's unprompted line at the car.
     # None, not "orion" — same reasoning as outreach above: "orion" switches on the
     # curiosity role-teach splice and the self-authored-subject stance note, neither
@@ -71,8 +69,6 @@ EXPECTED_ORIGIN = {
     ("orion/social/scenario_replay.py", "_run_fixture", "build_chat_request"): [None],
     # Direct stance-request builders: the origin rides stance_inputs, not a kwarg.
     ("orion/hub/turn_orchestrator.py", "_execute_unified_turn_body", "StanceReactRequestV1"): [None],
-    # The short path (Fluid, the car clock): orion-thought leaves Mind out on its route.
-    ("orion/hub/thin_turn.py", "_ask_stance", "StanceReactRequestV1"): [None],
     ("services/orion-hub/scripts/unified_turn_stub.py", "run_orion_unified_turn_stub", "StanceReactRequestV1"): [None],
 }
 _TARGETS = ("execute_unified_turn", "run_unified_turn", "build_chat_request", "build_cortex_chat_request",

@@ -120,7 +120,7 @@ async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
         raw = json.loads(''.join(content))
         report.update(chosen_answer(raw))    # before the strict check below, which refuses what live stance would repair
         said = raw.get('stance_harness_slice') if isinstance(raw, dict) else None
-        # As live reads it: None is "did not say, or said a word nobody knows", and sends a thin turn to the full turn.
+        # As live reads it: None is "did not say, or said a word nobody knows".
         report['needs'] = coerce_stance_needs(said.get('needs')) if isinstance(said, dict) else None
         report.update(assess_response(raw, correlation))
         report['passed'] = report.get('finish_reason') == 'stop' and report['valid_stance']

@@ -1,7 +1,4 @@
-"""The deeper reply behind a short one: the motor reads what was already said, and the judge says if it still stands.
-
-Design: docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md.
-"""
+"""What Orion already said to a message before the full turn: the motor reads it, and the judge says if it still stands."""
 from __future__ import annotations
 
 import json
@@ -9,7 +6,7 @@ import json
 import pytest
 
 from orion.harness.finalize import (
-    FIRST_REPLY_FIELD, build_finalize_reflect_context, finalize_reflect_json_schema, finalize_reflect_model_fields,
+    FIRST_REPLY_FIELDS, build_finalize_reflect_context, finalize_reflect_json_schema, finalize_reflect_model_fields,
     maybe_quick_lane_verdict, run_finalize_reflection,
 )
 from orion.harness.prompt_build import build_harness_prompt
@@ -31,10 +28,11 @@ def test_the_motor_reads_what_it_already_said():
 
 
 def test_the_judge_is_asked_only_behind_a_first_reply():
-    assert FIRST_REPLY_FIELD not in finalize_reflect_model_fields()
-    assert FIRST_REPLY_FIELD not in finalize_reflect_json_schema()["properties"]
+    assert not set(FIRST_REPLY_FIELDS) & set(finalize_reflect_model_fields())
+    assert not set(FIRST_REPLY_FIELDS) & set(finalize_reflect_json_schema()["properties"])
     schema = finalize_reflect_json_schema(first_reply=True)
-    assert schema["properties"][FIRST_REPLY_FIELD] == {"type": "boolean"} and FIRST_REPLY_FIELD in schema["required"]
+    for name in FIRST_REPLY_FIELDS:
+        assert schema["properties"][name] == {"type": "boolean"} and name in schema["required"]
     base = dict(correlation_id="c", draft_text="Bench one.", thought=make_thought(), substrate_appraisal=make_appraisal(),
                 repair_overlay=make_repair_overlay(), user_message="which bench?")
     asked = _render(build_finalize_reflect_context(**base, first_reply=FIRST))
@@ -67,3 +65,17 @@ async def test_only_the_judges_own_yes_or_no_is_kept(answer, first, kept):
         user_message="which bench?", cortex_client=judge, first_reply=first)
     assert reflection.reflection_source == "substrate_informed_pass"
     assert reflection.revises_first_reply is kept
+
+
+@pytest.mark.parametrize("revises,adds", [(True, True), (False, False)])
+@pytest.mark.asyncio
+async def test_a_correction_is_never_the_silent_note(revises, adds):
+    """A reply with adds_to_first_reply false is not spoken. One that takes something back always is."""
+    async def judge(_req):
+        return {"final_text": json.dumps({**GOOD_JUDGEMENT, "revises_first_reply": revises, "adds_to_first_reply": False})}
+
+    reflection, _, _ = await run_finalize_reflection(
+        correlation_id="c", draft_text="Bench one.", thought=make_thought(repair_pressure_level=0.9),
+        substrate_appraisal=make_appraisal(surprise_level=0.5), repair_overlay=make_repair_overlay(),
+        user_message="which bench?", cortex_client=judge, first_reply=FIRST)
+    assert reflection.adds_to_first_reply is adds

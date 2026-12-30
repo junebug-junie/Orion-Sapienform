@@ -130,6 +130,12 @@ def render_stance_prompt(user_message: str, *, lived_answers: Sequence[Mapping[s
     )
 
 
+def holds_its_inputs(stance_prompt: str, user_message: str) -> bool:
+    """A render that lost its user message or an identity line is broken, whatever the template says today."""
+    message = prompt_environment().from_string("{{ m | tojson }}").render(m=user_message)
+    return message in stance_prompt and all(line in stance_prompt for group in fallback_identity() for line in group)
+
+
 def curiosity_task(row: Mapping[str, Any], role: str, note: str) -> ReplayTaskV1:
     brief = row["request"]["brief"]
     return ReplayTaskV1(
@@ -137,6 +143,7 @@ def curiosity_task(row: Mapping[str, Any], role: str, note: str) -> ReplayTaskV1
         kind="curiosity",
         source=f"durable_admission_runs:{row['run_id']}",
         user_message=str(brief["prompt"]),
+        origin="needs_brackets",
         stance_prompt=render_stance_prompt(str(brief["prompt"])),
         tools=list(HARNESS_TOOLS),
         timeout_sec=CURIOSITY_TIMEOUT_SEC,
@@ -156,6 +163,7 @@ def self_sense_tasks(row: Mapping[str, Any], role: str, snapshot_label: str) -> 
             kind="self_sense",
             source=f"durable_admission_runs:{row['run_id']}",
             user_message=str(question),
+            origin="system",
             stance_prompt=render_stance_prompt(str(question), lived_answers=lived),
             tools=list(HARNESS_TOOLS),
             timeout_sec=SELF_SENSE_TIMEOUT_SEC,
@@ -181,6 +189,7 @@ def reading_task(row: Mapping[str, Any], seed_row: Mapping[str, Any] | None, rol
         kind="reading",
         source=f"reading_durable_turn:{row['run_id']}",
         user_message=prompt,
+        origin="system",
         stance_prompt=render_stance_prompt(prompt),
         tools=list(READING_TOOLS),
         reading_only=True,
@@ -214,6 +223,7 @@ def stance_task(source_task: ReplayTaskV1, label: str) -> ReplayTaskV1:
         kind="stance_react",
         source=f"stance over {source_task.task_id}",
         user_message=source_task.user_message,
+        origin=source_task.origin,
         stance_prompt=source_task.stance_prompt,
         tools=[],
         timeout_sec=STANCE_TIMEOUT_SEC,

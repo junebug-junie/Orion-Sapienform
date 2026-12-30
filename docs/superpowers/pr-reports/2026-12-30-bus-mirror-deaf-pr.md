@@ -200,6 +200,8 @@ One coroutine read a message, waited for the SQLite commit, counted it, waited f
 services/orion-bus-mirror/tests: 175 passed (148 before this change)
 orion/substrate/tests/test_whole_body_structure_producer.py: 25 passed (22 before)
 services/orion-sql-writer/tests/test_bus_traffic_rollup_sql_shape.py: 14 passed (11 before)
+services/orion-sql-writer/tests, all: 1700 passed, 582 skipped (they need a Postgres)
+The three migrations on a throwaway Postgres 16, the new one twice: the column is there, and a login with SELECT on the table can read it
 Static gates, step by step: 68 passed. Two not run here: the Hub frontend tests (npm has no folder to write to) and the PR sandbox gate
 The listener tests, 24 runs, 6 at a time on a busy host: 24 passed
 The five new listener tests as first written, against the old code: 4 failed, 1 passed

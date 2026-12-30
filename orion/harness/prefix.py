@@ -459,13 +459,15 @@ def compile_harness_prefix(
     _ = answer_contract  # deprecated on unified motor path; kept for signature compat
     if wonder_binding is not None:
         from orion.curiosity.wonder import wonder_prefix as _wonder_prefix
+        from orion.wonder.hands import called_names
 
         now_utc = now if now is not None else datetime.now(timezone.utc)
         tz, tz_label = _juniper_tz()
         when = str(wonder_binding.get("when") or f"{_format_local_time(now_utc, tz)} ({tz_label})")
         place = str(wonder_binding.get("place") or "here")
         holding = str(wonder_binding.get("holding") or "")
-        head = _wonder_prefix(place=place, when=when, holding=holding)
+        head = _wonder_prefix(place=place, when=when, holding=holding,
+                              hands=called_names(allow_living_it=bool(wonder_binding.get("allow_living_it"))))
         return f"{head}\n\n{user_message.strip()}" if user_message.strip() else head
 
     parts: list[str] = [HARNESS_UNIFIED_OPERATOR_BRIEF.strip()]

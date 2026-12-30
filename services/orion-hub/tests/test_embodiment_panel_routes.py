@@ -604,7 +604,7 @@ def test_a_roam_ask_with_no_verb_in_the_build_is_refused_and_not_sent(monkeypatc
 
     has_it = any((Path(r) / "verbs" / f"{roam_mod.ROAM_VERB}.yaml").is_file() for r in roots)
     assert roam_mod._verb_in_this_build() is has_it
-    turn = SimpleNamespace(browser_turn_outside_docker=True, deeper_turn=False, at_the_car=False, origin=None)
+    turn = SimpleNamespace(browser_turn_outside_docker=True, at_the_car=False, origin=None)
     monkeypatch.setattr(roam_mod, "_verb_in_this_build", lambda: False)
     monkeypatch.setattr(roam_mod, "is_docker_network_caller", lambda host: True)
     monkeypatch.setattr(roam_mod.live_turns, "lookup", lambda turn_id: turn)

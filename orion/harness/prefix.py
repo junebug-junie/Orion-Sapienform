@@ -555,12 +555,11 @@ def compile_harness_prefix(
         parts.append(f"Current time: {_format_local_time(now_utc, tz)} ({tz_label})")
         parts.append(f"User message: {user_message.strip()}")
         if first_reply:
-            # The deeper reply behind a short one (orion/hub/thin_turn.py).
             parts.append(
-                "You already gave this short reply to this message, in your own voice, a moment ago:\n"
+                "On autopilot, to let Juniper know you hear her and are working on a response, you already said:\n"
                 f"<first_reply>\n{first_reply.strip()}\n</first_reply>\n"
-                "This turn is the deeper reply to the same message. Do not say the short reply again. "
-                "If what you find now changes what you said there, say so plainly."
+                "You had not thought about her message, looked at anything or done anything yet. This is that response. Do not "
+                "say it again. If it said you did or will do something, or got something wrong, own that in your own words and put it right."
             )
         parts.append(HARNESS_STANCE_GUIDANCE_HEADER)
     parts.extend(stance_lines)

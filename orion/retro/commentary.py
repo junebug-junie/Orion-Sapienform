@@ -8,7 +8,12 @@ back of the now). Pure: no I/O and no clock of its own. Hub's process runs it
 
 A line is a real unified turn of Orion's (stance, motor, finalize), started by a funded bid of family
 ``hub.retro_commentary``. It is given the game block below and the newest frames of the screen as percepts.
-Silence is a valid answer: a turn that ends in PASS writes a decision row and no act.
+Silence is a valid answer: a turn that ends in PASS writes a decision row and no act. ``build_prompt`` also names the
+line itself as unasked ("Nobody asked you for this line"), above the game block, so the turn is told before it
+composes. The send already stamps ``client_meta.unsolicited`` on the chat row (endogenous_outreach.py:
+``deliver_line`` -> ``_publish_history``); that marker is on the chat row only, since ``retro_line`` has no such
+column. Before that sentence the unasked frame was legible to a reader of ``chat_history_log``, never to the turn
+writing it.
 
 The turn also judges the look notes it was shown. A note is CHECKABLE when its frames' window overlaps the window
 of the frames this turn sees (looks are >= 60 s apart and a turn sees the last 30 s, so at most about 1 in 12 shown
@@ -168,6 +173,9 @@ def build_prompt(*, game_title: Optional[str], minutes_played: float, saves: int
     lines = [
         "GAME COMPANY: a person is playing a game on your Retro service, inside you. You may say one thing to "
         "them, or nothing.",
+        "",
+        "Nobody asked you for this line -- you are choosing to speak while they play. Say the thing itself, never "
+        "that you are choosing to speak.",
         "",
         f"Game: {title}. Played for {_minutes(minutes_played * 60)} minutes"
         + (f"; {saves} saves" if saves else "") + (f"; {loads} loads" if loads else "") + ".",

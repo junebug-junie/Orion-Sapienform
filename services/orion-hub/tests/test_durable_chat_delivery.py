@@ -1003,3 +1003,24 @@ def test_a_page_that_joined_a_message_live_chat_took_hears_that(durable):
             assert ["live chat answered" in f["error"] for f in _typed(back, "turn_error")] == [True]
             assert world.live == [chat_id]
     durable(scenario)
+
+
+def test_a_page_that_reconnects_hears_which_waiting_message_may_have_been_read(durable):
+    async def scenario(page, world):
+        chat_id = await _sent(page, world)
+        page.send({**_hers("and the blue one?"), "client_turn_id": "second"})
+        lanes = wh._ACTIVE_TURNS_BY_CONNECTION[page.connection_id]
+        await _until(lambda: any(lane.waiting for lane in lanes.lanes.values()))
+        (second,) = [m for lane in lanes.lanes.values() for m in lane.waiting]
+        second.asked_to = chat_id    # the running turn was offered it
+        await _drop(page)
+        async with _tab(chat_id) as back:
+            (frame,) = [f for f in back.frames if f.get("kind") == "turns_resumed"]
+            assert [t["correlation_id"] for t in frame["turns"]] == [chat_id]
+            assert frame["maybe_read"] == [{"client_turn_id": "second", "correlation_id": second.turn_id, "running": chat_id,
+                                            "waiting": False}]
+            await world.attempt(1, FINAL)
+            await _until(lambda: _ended(back) == [(chat_id, False)])
+        async with _tab(session="sid-other") as stranger:
+            assert [f["maybe_read"] for f in stranger.frames if f.get("kind") == "turns_resumed"] == [[]]
+    durable(scenario)

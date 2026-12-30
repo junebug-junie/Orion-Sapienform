@@ -22,7 +22,7 @@ class CoalitionSnapshotV1(BaseModel):
     broadcast_stale: bool = False
 
 
-# What a turn needs beyond a short reply. look and move can not be done by a thin turn.
+# What answering a turn takes beyond thinking and talking.
 StanceNeed = Literal["tool", "memory", "look", "move"]
 STANCE_NEEDS: tuple[str, ...] = get_args(StanceNeed)
 
@@ -30,7 +30,7 @@ STANCE_NEEDS: tuple[str, ...] = get_args(StanceNeed)
 def coerce_stance_needs(value: object) -> list[str] | None:
     """The stance's ``needs`` list, or None when the stance did not say in words this contract knows.
 
-    None is doubt, not "nothing": the thin turn reads it as "use the unified turn". One unknown word makes the whole
+    None is doubt, not "nothing". One unknown word makes the whole
     answer None, so a need this build does not know is never dropped quietly.
     """
     if not isinstance(value, list):
@@ -69,9 +69,8 @@ class StanceHarnessSliceV1(BaseModel):
     # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
     # None: the producer predates this field (unknown), never read as "not supplied".
     invites_emergence_supplied: bool | None = None
-    # What answering this turn needs beyond a short spoken reply (the thin turn, docs/superpowers/specs/
-    # 2026-12-25-car-low-latency-chat-design.md). []: nothing. None: the stance did not say, or said a word
-    # coerce_stance_needs does not know. Only orion/hub/thin_turn.py reads it; the unified turn does not.
+    # What answering this turn takes beyond thinking and talking, as Orion said it (stance_react.j2). []: nothing. None: the
+    # stance did not say, or said a word coerce_stance_needs does not know. The evals and the head-start comparison read it.
     needs: list[StanceNeed] | None = None
 
 
@@ -330,13 +329,6 @@ class ThoughtEventV1(BaseModel):
     # The stance call failed (pool, model, transport), so ``disposition`` is a placeholder and not Orion's choice. Set by
     # build_stance_react_failure_thought only, never by the stance LLM. ADDITIVE: an old reader drops it.
     stance_failed: bool = False
-    # On orion-thought's answer to a thin request only: it did not put this decision on orion:thought:artifact, so the
-    # caller does, if it answers with it (orion/hub/thin_turn.py). An older orion-thought says nothing here and does put it.
-    # It means whose job the record is. It does not mean that the record exists: the caller may throw the stance away, or
-    # its message may be lost. Whether a decision was stored is read from thought_decision, never from this flag
-    # (scripts/analysis/report_lost_thin_records.py), and the stored one always says false.
-    recorded_by_caller: bool = False
-
     stance_harness_slice: StanceHarnessSliceV1
     grounding_capsule: GroundingCapsuleV1 | None = None
     autonomy_slice: AutonomySliceV1 | None = None

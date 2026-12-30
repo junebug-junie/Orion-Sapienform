@@ -125,9 +125,6 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # Orion's consent to a Claude tool call (2026-11-13): the chat worker at pool priority
         # interactive (Juniper waits on Claude's reply). System-only: see SYSTEM_LLM_ROUTES.
         "prime_consent",
-        # Orion's short answer in Fluid and at the car's clock (orion/hub/thin_turn.py, 2026-12-29): the chat worker at
-        # pool priority interactive, under a name of its own. System-only: see SYSTEM_LLM_ROUTES.
-        "thin_turn",
         # Orion's look at a person's game screen (2026-11-18, game company patch 2): the chat worker at pool
         # priority system, under a hold Hub's Retro gateway takes. System-only: see SYSTEM_LLM_ROUTES.
         "retro_watch",
@@ -181,7 +178,6 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "prime",
     "prime_starved",
     "prime_consent",
-    "thin_turn",
     "retro_watch",
     "judge",
     "understanding_judge",
@@ -294,9 +290,6 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
         # `prime_consent` (2026-11-13): orion-mind's consent call for a Claude tool. Interactive in the
         # pool; a human picking it would jump every system call on the chat worker.
         "prime_consent",
-        # `thin_turn` (2026-12-29): Hub's short path only. By this name the workers treat a stance as one that may be
-        # thrown away, so a human's Compute choice must never carry it.
-        "thin_turn",
         # `retro_watch` (2026-11-18): Hub's look at a game screen. A human picking it would jump Orion's queue.
         "retro_watch",
         # `judge` (2026-11-12): harness finalize's 5b judge off a hold. A human picking it would
@@ -322,10 +315,8 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_
 #: (orion/harness/finalize.py build_finalize_reflect_context).
 # `metacog_perception` (2026-12-25): vision-council scene interpretation reaches
 # cortex-exec as this override. Dropped, the hop would fall through to `quick`.
-# `thin_turn` (2026-12-29): the thin turn (orion/hub/thin_turn.py) names it for its stance and its reply. Dropped here, that
-# stance would run as a full turn's: with Mind's context, and written down as Orion's before Hub has answered with it.
 CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
-    {"quick_embodied", "judge", "understanding_judge", "metacog_perception", "thin_turn"}
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception"}
 )
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:
@@ -491,15 +482,3 @@ def turn_route_for_model_label(resolved_fcc_model_label: object) -> Optional[str
     if resolved_fcc_model_label == DEEP_THINKER_FCC_MODEL_LABEL:
         return DEEP_THINKER_ROUTE
     return None
-
-
-# The thin turn (orion/hub/thin_turn.py) names this route for its stance and its reply. The pool serves it on Orion's main model,
-# as route `chat` (since 2026-12-29; the 9B on `quick_turn` before that). It is no setting, and it must stay a name of its
-# own: by this name orion-thought and orion-cortex-exec know such a request, skip the slow context, and keep back what they would store as
-# Orion's until Hub has answered with it (orion/cognition/thin_turn_hold.py).
-THIN_STANCE_ROUTE = "thin_turn"
-
-
-def is_thin_turn_route(route: object) -> bool:
-    """The caller asked for the thin turn's route: a stance with a few seconds to answer in."""
-    return isinstance(route, str) and route.strip().lower() == THIN_STANCE_ROUTE

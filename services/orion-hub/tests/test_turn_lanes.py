@@ -86,6 +86,7 @@ class _Model:
         self.corr: dict[str, str] = {}
         self.sent_at: dict[str, str] = {}
         self.asked: dict[str, dict] = {}
+        self.on_final: dict[str, dict] = {}    # what else the final frame of this message carries
         self._end: dict[str, asyncio.Future] = {}
 
     async def __call__(self, websocket, *, user_message, correlation_id, continuity_messages, **_kw):
@@ -96,7 +97,8 @@ class _Model:
         self.asked[user_message] = _kw
         self._end[user_message] = asyncio.get_running_loop().create_future()
         reply = await self._end[user_message]
-        frames = [{"type": "final", "correlation_id": correlation_id, "llm_response": reply}] if reply else []
+        frames = [{"type": "final", "correlation_id": correlation_id, "llm_response": reply,
+                   **self.on_final.get(user_message, {})}] if reply else []
         for frame in frames:
             await websocket.send_json(frame)
         self.finished.append(user_message)

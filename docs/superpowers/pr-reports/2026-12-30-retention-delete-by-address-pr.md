@@ -1,6 +1,6 @@
 ## Why this exists
 
-The job that clears old events out of the database every minute kept running out of time. After the deploy of 2026-12-30 it failed 9 times in its first 20 minutes, and it failed again whenever something else was reading the disk hard. When it fails, rows pile up past their 3-day limit.
+The job that clears old events out of the database every minute kept running out of time. After the deploy of 2026-12-30 it failed 10 times in its first 20 minutes, and it failed again whenever something else was reading the disk hard. When it fails, rows pile up past their 3-day limit.
 
 ## The broader arc
 

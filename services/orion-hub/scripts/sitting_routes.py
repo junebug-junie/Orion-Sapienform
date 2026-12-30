@@ -357,8 +357,9 @@ def gate_state(checks: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
     clues = Counter(r["clue"] for r in checks)
     if not clues:
         return None
-    mine = _capped(r for r in checks if r["clue"] == clues.most_common(1)[0][0])
-    return {"checked": len(mine), "needed": CHECKED, "wrong": sum(r["verdict"] == "wrong" for r in mine), "allowed": WRONG,
+    clue = clues.most_common(1)[0][0]
+    mine = _capped(r for r in checks if r["clue"] == clue)
+    return {"clue": CLUES.get(clue, clue), "checked": len(mine), "needed": CHECKED, "wrong": sum(r["verdict"] == "wrong" for r in mine), "allowed": WRONG,
             "passed": any(g.passed for g in gate(checks).values())}
 
 
@@ -426,7 +427,7 @@ async def _state(pool: Any) -> dict[str, Any]:
         new = await picture_answers_ready(conn)
         current = await conn.fetchval(_OPEN_SQL.format(cards=_ALL_CARDS[new]))
         if current:
-            return {"ok": True, "open": await _progress(conn, current, new)}
+            return {"ok": True, "open": await _progress(conn, current, new), "gate": gate_state(await _checks(conn, await _kept(conn)))}
         beliefs, joined, _ = await _pick(conn)
         who = {"who": len(await _pick_who(conn))} if new else {}        # "up to": one of them can be on a card of the other kind
         last = await conn.fetchval(f"SELECT sitting_id FROM {_ALL_CARDS[new]} ORDER BY picked_at DESC LIMIT 1")

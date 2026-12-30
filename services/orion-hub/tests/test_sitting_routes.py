@@ -1182,7 +1182,13 @@ def test_the_state_says_how_far_the_gate_is_and_gives_up_as_a_whole(monkeypatch)
                 "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', 'walkway', 'face', $2, false, 'm1', $3, $3, $4, $3)",
                 f"old{i}", "P" if i < 12 else f"Q{i}", T0, "right" if i < 12 else "wrong")
         await _belief(pool, "Ana")
-        assert (await client.get("/api/sitting")).json()["gate"] == {"checked": 12, "needed": 60, "wrong": 2, "allowed": 1, "passed": False}
+        far = {"clue": "Face", "checked": 12, "needed": 60, "wrong": 2, "allowed": 1, "passed": False}
+        assert (await client.get("/api/sitting")).json()["gate"] == far
+        cid = (await _start(client))["cards"][0]["check_id"]
+        state = (await client.get("/api/sitting")).json()
+        assert state["open"] and state["gate"] == far                        # also while a sitting is open
+        await _answer(client, cid, "right")
+        await _belief(pool, "Ana", at=T0 + timedelta(days=1))
 
         async def stalled(conn):
             await asyncio.sleep(5)

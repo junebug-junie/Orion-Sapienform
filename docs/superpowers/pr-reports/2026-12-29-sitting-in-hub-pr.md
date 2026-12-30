@@ -109,13 +109,19 @@ Orion's review 2/3 (they still approve; seven questions):
   - Fix: 20 s for the whole read, then "please try again". On Hub's Python 3.10 a timeout gave an error 500 before; now it is a 503.
   - Evidence: the same test, run inside Hub's own image: see the tests above
 
+Orion's review 3/3 (they approve; five questions):
+
+- Finding: the line about the gate was missing while a sitting is open, and did not say which clue it is about.
+  - Fix: it is on the tile in every state, and names the clue ("Face: 17 of 60 checks count").
+  - Evidence: `test_the_state_says_how_far_the_gate_is_and_gives_up_as_a_whole`, `sitting.test.js`
+
 ## Restart required
 
 Only orion-hub.
 
 ## Risks / concerns
 
-- **The gate for names from faces cannot open under the rule that runs now.** Live on 2026-12-30: 17 checks count, 2 are wrong, and at most 1 may be wrong over all cameras. A wrong one counts for as long as that rule runs, so more checks do not help. The page now says so. The numbers of the gate, or a new naming rule that starts from zero, are Juniper's decision and not in this PR.
+- **The gate for names from faces cannot open under the rule that runs now.** Live on 2026-12-30: 17 checks count, 2 are wrong (each a single face under 30 pixels wide; none of the 16 right ones is), and at most 1 may be wrong over all cameras. A wrong one counts for as long as that rule runs, so more checks do not help. The page now says so. The numbers of the gate, or a new naming rule that starts from zero, are Juniper's decision and not in this PR.
 - "Can't tell" is final for the score once a sitting is finished: she has seen the results, so a later answer is not blind. It still teaches faces.
 - Undo has never been used on a live "wrong" card (0 of 40 corrections withdrawn). It is tested on Postgres only.
 - An undone "right" or "can't tell" leaves only a log line (`sitting_answer ... before=right verdict=None`), not a row Orion can read. An undone "wrong" keeps its withdrawn correction. A readable history needs a new table and a read grant, so it is Juniper's call.

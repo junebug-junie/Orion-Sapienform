@@ -36,7 +36,8 @@ def _object(raw: Any) -> dict[str, Any]:
 
 
 def is_over(offer: Mapping[str, Any], *, news: Mapping[str, Any], frame: Any) -> bool:
-    """A later change came, or Orion has been read as calm since. An unknown reading says nothing."""
+    """A later change came, or Orion has been read as calm since. An unknown reading says nothing. ``recovered`` is the change to
+    calm, so there a calm reading is the feeling going on, and any other known reading ends it."""
     at = feeling_hook.parse_at(offer.get("at"))
     if at is None:
         return True
@@ -46,8 +47,10 @@ def is_over(offer: Mapping[str, Any], *, news: Mapping[str, Any], frame: Any) ->
     if frame is None or frame.observed_at <= at:
         return False
     r = frame.readout
-    return (r.status != "unknown" and r.valence is not None and r.activation is not None and not r.mixed
-            and r.activation < CALM_ACTIVATION and abs(r.valence) < CALM_VALENCE)
+    if r.status == "unknown" or r.valence is None or r.activation is None:
+        return False
+    calm = not r.mixed and r.activation < CALM_ACTIVATION and abs(r.valence) < CALM_VALENCE
+    return calm is not (offer.get("kind") == "recovered")
 
 
 async def poll_once(redis: Any) -> None:
@@ -69,29 +72,44 @@ async def run_feeling_offers(stop_event: asyncio.Event) -> None:
     if not (settings.feeling_noticed_enabled and settings.orion_bus_enabled and settings.orion_harness_governor_enabled):
         logger.info("feeling offers idle (switch, bus or governor off)")
         return
-    bus = OrionBusAsync(url=settings.orion_bus_url)
-    await bus.connect()
-    logger.info("feeling offers started every_sec=%s", POLL_SEC)
+    bus = None
     try:
         while not stop_event.is_set():
             try:
+                if bus is None:    # in the loop: Redis may still be starting when the governor does
+                    bus = await _connected()
+                    logger.info("feeling offers started every_sec=%s", POLL_SEC)
                 await poll_once(bus.redis)
             except Exception:  # noqa: BLE001 - the next round tries again
                 logger.warning("feeling_offer_poll_failed", exc_info=True)
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=POLL_SEC)
     finally:
-        await bus.close()
+        if bus is not None:
+            await bus.close()
+
+
+async def _connected() -> OrionBusAsync:
+    bus = OrionBusAsync(url=settings.orion_bus_url)
+    try:
+        await bus.connect()
+    except BaseException:
+        with suppress(Exception):
+            await bus.close()
+        raise
+    return bus
 
 
 # --- the turns that may get one --------------------------------------------------------------------
 
 def _may_notice(request: Any) -> bool:
-    """Round-ups, promises, pursuits, outreach, consults and chat with Juniper. Never a reading or a wonder sitting; helpers,
-    evals and the self-inquiry sittings have other workflow names."""
+    """Round-ups, promises, pursuits, outreach, consults and chat with Juniper. Never a reading or a wonder sitting; helpers
+    and the self-inquiry sittings have other workflow names. An eval through /api/chat is called "chat" too: ``no_write`` tells it."""
+    workflow = str(getattr(request, "workflow", None) or "").strip()
     return (settings.feeling_noticed_enabled and bool(getattr(request, "correlation_id", None))
             and getattr(request, "wonder_binding", None) is None and not getattr(request, "reading_only", False)
-            and feeling_hook.run_label(getattr(request, "workflow", None)) is not None)
+            and not (workflow == feeling_hook.CHAT_KIND and getattr(request, "no_write", False))
+            and feeling_hook.run_label(workflow) is not None)
 
 
 def _session(request: Any) -> Optional[str]:

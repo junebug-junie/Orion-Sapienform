@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -124,6 +125,84 @@ def test_a_win_nobody_met_is_ended_even_when_the_next_win_took_its_place_in_redi
         redis.kv[FEELING_WON_REDIS_KEY] = json.dumps({**WON, "transition_id": "later", "at": m(31).isoformat(), "won_at": m(31.5).isoformat()})
         assert await sync.step(m(33)) == 2
         assert [r["payload_json"]["why_none"] for r in await _rows(pool)] == ["no_run", "waiting"]
+
+    asyncio.run(_with_pool(db, scenario))
+
+
+def _met(root):
+    assert hook.write_offer(WON, now=m(1), root=root)
+    assert hook.register_turn("run-1", "session_roundup", now=m(-5), root=root)
+    assert hook.take("run-1", now=m(5), root=root)
+    hook.keep_words("run-1", "invented words", now=m(6), root=root)
+    return root / "offers" / hook.safe_id(TID)
+
+
+def _said(row):
+    p = row["payload_json"]
+    return [r["turn_id"] for r in p["reached"]], p["why_none"], p["words"], p["words_turn_id"]
+
+
+@pytest.mark.parametrize("lose", ["the folder", "run and words", "words cut short", "run cut short", "offer cut short"])
+def test_what_a_row_knows_is_never_lost_with_its_files(db, tmp_path, lose):
+    redis = Redis()
+    redis.kv[FEELING_WON_REDIS_KEY] = json.dumps(WON)
+
+    async def scenario(pool):
+        sync = NoticedSync(lambda: pool, lambda: redis, TZ, tmp_path)
+        folder = _met(tmp_path)
+        assert await sync.step(m(7)) == 1
+        whole = (["run-1"], None, "invented words", "run-1")
+        assert _said((await _rows(pool))[0]) == whole
+        if lose == "the folder":
+            shutil.rmtree(folder)
+        elif lose == "run and words":
+            (folder / "run.json").unlink(), (folder / "words.json").unlink()
+        else:
+            (folder / f"{lose.split()[0]}.json").write_text("{cut sho")
+        for minutes in (8, 60, 1500):
+            assert await sync.step(m(minutes)) == 0
+        assert _said((await _rows(pool))[0]) == whole
+        assert folder.exists() is lose.endswith("cut short")  # what could not be read is not thrown away
+
+    asyncio.run(_with_pool(db, scenario))
+
+
+def test_a_half_read_folder_says_nothing_until_it_can_be_read(db, tmp_path):
+    async def scenario(pool):
+        sync = NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path)
+        folder = _met(tmp_path)
+        kept = (folder / "run.json").read_text()
+        (folder / "run.json").write_text("{cut sho")
+        assert await sync.step(m(60)) == 0 and await _rows(pool) == []  # not "no_run"
+        (folder / "run.json").write_text(kept)
+        assert await sync.step(m(62)) == 1
+        assert _said((await _rows(pool))[0])[0] == ["run-1"]
+
+    asyncio.run(_with_pool(db, scenario))
+
+
+def test_a_removal_that_stopped_halfway_is_finished_and_never_read(tmp_path, monkeypatch):
+    from app import feeling_noticed_store as store
+
+    folder = _met(tmp_path)
+    monkeypatch.setattr(store.shutil, "rmtree", lambda *a, **k: None)  # the process stops right after the rename
+    store.remove_folder(folder)
+    monkeypatch.undo()
+    assert not folder.exists() and store.read_offers(tmp_path) == [] and hook.waiting_for_chat(tmp_path) == []
+    store.clear_gone(tmp_path)
+    assert list((tmp_path / "offers").iterdir()) == []
+
+
+def test_one_row_that_cannot_be_stored_costs_no_other_row(db, tmp_path):
+    async def scenario(pool):
+        sync = NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path)
+        folder = _met(tmp_path)
+        (folder / "words.json").write_text(json.dumps({"text": "a" + chr(0) + "b", "turn_id": "run-1"}))
+        assert hook.write_offer({**WON, "transition_id": "other"}, now=m(1), root=tmp_path)
+        assert await sync.step(m(7)) == 1
+        assert [r["source_ref"] for r in await _rows(pool)] == ["other"]
+        await sync.step(m(3 * 1440))
+        assert folder.exists()  # not stored, so not removed
 
     asyncio.run(_with_pool(db, scenario))
 

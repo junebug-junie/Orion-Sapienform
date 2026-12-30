@@ -116,3 +116,12 @@ def test_one_feeling_gives_one_line_and_the_switch_says_which():
     missed = row("feeling_noticed:b", 2, "feeling_noticed", reached=[])
     page = build([met, missed])
     assert [e.episode_id for e in page.episodes] == ["feeling_noticed:a"] and page.remaining == 0
+
+
+def test_switched_off_the_changes_of_the_days_it_was_on_stay_out():
+    """They were stored without a daily limit, to be counted: a month of them would fill the list."""
+    late_evening = datetime(2026, 12, 12, 5, 0, tzinfo=timezone.utc)    # still the 11th in Denver
+    rows = [{**row("on", 0, "feeling_transition"), "occurred_at": late_evening}, row("other", 0),
+            {**row("off", 0, "feeling_transition"), "occurred_at": late_evening + timedelta(hours=4)}]
+    assert [r["event_id"] for r in C.without_uncounted_days(rows, {"2026-12-11"}, "America/Denver")] == ["other", "off"]
+    assert C.without_uncounted_days(rows, set(), "America/Denver") == rows

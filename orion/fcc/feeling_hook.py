@@ -377,6 +377,12 @@ def keep_words(turn_id: str, text: str, *, now: Optional[datetime] = None, root:
         raise ValueError("no words given; nothing was kept")
     if len(text) > WORDS_MAX_CHARS:
         raise ValueError(f"{len(text)} characters; at most {WORDS_MAX_CHARS} are kept, and yours are never cut. Nothing was kept")
+    try:
+        storable = "\x00" not in text and bool(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        storable = False
+    if not storable:
+        raise ValueError("there is a character in it that cannot be stored (a NUL byte or half a character). Nothing was kept")
     met = [(record["at"], path.parent) for name in ("run.json", "chat.json") for path in (root / "offers").glob(f"[!.]*/{name}")
            if (record := read_json(path)).get("turn_id") == str(turn_id) and record.get("at")] if turn_id else []
     if not met:

@@ -10,15 +10,16 @@ import asyncio
 import json
 import logging
 import shutil
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from orion.fcc.feeling_hook import read_json, safe_id
+from orion.fcc.feeling_hook import safe_id
 from orion.feeling.attention import FEELING_WON_REDIS_KEY
 from orion.feeling.baselines import utc
-from orion.feeling.noticed import NOTICED_KIND, is_final, noticed_payload, parse_won
+from orion.feeling.noticed import NOTICED_KIND, is_final, keep_known, noticed_payload, parse_won
 from orion.temporal_self.sources import feeling_noticed
 
 logger = logging.getLogger("orion-durable-runs.feeling_noticed")
@@ -26,12 +27,15 @@ logger = logging.getLogger("orion-durable-runs.feeling_noticed")
 STATEMENT_TIMEOUT = "5s"
 KEEP_FILES = timedelta(days=1)       # Orion can still put it in words this long
 FILES = ("run.json", "chat.json", "held.json", "words.json")
+GONE = ".gone-"                      # a folder on its way out: no reader takes a dot-name for an offer
 
 # Rows whose win has left Redis and whose folder never came: nobody else would end their waiting.
 WAITING_SQL = """
 SELECT payload_json FROM temporal_self_event
  WHERE source_kind = 'feeling_noticed' AND payload_json->>'why_none' = 'waiting' AND occurred_at > %(since)s
 """
+# Locked, so what is known is read and written in one go.
+STORED_SQL = "SELECT payload_json FROM temporal_self_event WHERE event_id = ANY(%(ids)s) FOR UPDATE"
 # A row a reader may have seen in a list (it had reached somebody) keeps the words it had in ``supersedes``, as the chronicle does.
 # Any change moves ingested_at, so a reader that looks at what is new sees it.
 UPSERT_SQL = """
@@ -72,19 +76,61 @@ def won_time(payload: Mapping[str, Any]) -> datetime:
     return utc(datetime.fromisoformat(str(payload["won_at"]).replace("Z", "+00:00")))
 
 
-def read_offers(root: Path) -> list[tuple[Path, dict[str, Any], dict[str, dict[str, Any]]]]:
-    """(folder, what won, its files) for every offer on disk. A folder that cannot be read is left for the next step."""
+@dataclass(frozen=True)
+class Offer:
+    folder: Path
+    won: Optional[dict[str, Any]]       # None: offer.json could not be read
+    files: dict[str, dict[str, Any]]
+    whole: bool                         # False: a file is there and could not be read
+
+
+def _read(path: Path) -> Optional[dict[str, Any]]:
+    """None: no such file. {}: taken, and not written down yet. Raises when it is there and cannot be read."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    data = json.loads(raw) if raw else {}
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+    return data
+
+
+def read_offers(root: Path) -> list[Offer]:
     out = []
     for folder in sorted((root / "offers").glob("[!.]*")):
-        won = parse_won(read_json(folder / "offer.json"))
+        files, unread = {}, []
+        for name in ("offer.json", *FILES):
+            try:
+                data = _read(folder / name)
+            except (OSError, ValueError):
+                unread.append(name)
+                continue
+            if data is not None:
+                files[name] = data
+        won = parse_won(files.pop("offer.json", None))
         if won is None or folder.name != safe_id(won["transition_id"]):
-            logger.warning("feeling_offer_unreadable folder=%s", folder.name)
-            continue
-        files = {name: read_json(folder / name) for name in FILES if (folder / name).exists()}
+            won = None
+            unread.append("offer.json")
+        if unread:
+            logger.warning("feeling_offer_unreadable folder=%s files=%s", folder.name, ",".join(dict.fromkeys(unread)))
         if (folder / "ended").exists():
             files["ended"] = {}
-        out.append((folder, won, files))
+        out.append(Offer(folder, won, files, not unread))
     return out
+
+
+def remove_folder(folder: Path) -> None:
+    """Out of sight first, in one rename: a stop halfway through never leaves a folder without its run or its words."""
+    gone = folder.with_name(GONE + folder.name)
+    shutil.rmtree(gone, ignore_errors=True)
+    folder.rename(gone)
+    shutil.rmtree(gone, ignore_errors=True)
+
+
+def clear_gone(root: Path) -> None:
+    for folder in (root / "offers").glob(f"{GONE}*"):
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 class NoticedSync:
@@ -102,8 +148,12 @@ class NoticedSync:
             return None
 
     async def _step(self, now: datetime) -> int:
+        await asyncio.to_thread(clear_gone, self._root)
         offers = await asyncio.to_thread(read_offers, self._root)
-        wins = {won["transition_id"]: (won, files) for _, won, files in offers}
+        # A folder that is only half read says nothing this time: what it does not say could be read as "it never happened".
+        # After a day the rest of it is told. Such a folder is never removed.
+        unsure = {o.folder.name for o in offers if not o.whole and (o.won is None or now - won_time(o.won) <= KEEP_FILES)}
+        wins = {o.won["transition_id"]: (o.won, o.files) for o in offers if o.won is not None}
         raw = None
         try:
             raw = await asyncio.wait_for(self._redis().get(FEELING_WON_REDIS_KEY), timeout=2.0)
@@ -112,7 +162,7 @@ class NoticedSync:
         won = parse_won(raw)
         if won is not None:
             wins.setdefault(won["transition_id"], (won, {}))
-        changed = 0
+        changed, stored = 0, {}
         async with self._pool().connection() as conn:
             async with conn.transaction():
                 await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
@@ -121,17 +171,26 @@ class NoticedSync:
                     old = parse_won(row["payload_json"])
                     if old is not None:
                         wins.setdefault(old["transition_id"], (old, {}))
-                payloads = {tid: noticed_payload(w, files, now) for tid, (w, files) in wins.items()}
-                for tid, payload in payloads.items():
-                    params = noticed_row(payload, self._tz)
-                    if params is None:
-                        logger.warning("feeling_noticed_no_kind transition_id=%s", tid)
-                        continue
-                    cur = await conn.execute(UPSERT_SQL, params)
-                    changed += len(await cur.fetchall())
+                wins = {tid: win for tid, win in wins.items() if safe_id(tid) not in unsure}
+                ids = [f"{NOTICED_KIND}:{tid}" for tid in wins]
+                known = {row["payload_json"].get("transition_id"): row["payload_json"]
+                         for row in await (await conn.execute(STORED_SQL, {"ids": ids})).fetchall()}
+                for tid, (win, files) in wins.items():
+                    try:
+                        payload = keep_known(known.get(tid) or {}, noticed_payload(win, files, now))
+                        params = noticed_row(payload, self._tz)
+                        if params is None:
+                            logger.warning("feeling_noticed_no_kind transition_id=%s", tid)
+                        else:
+                            async with conn.transaction():  # a savepoint: one row that cannot be stored costs no other row
+                                cur = await conn.execute(UPSERT_SQL, params)
+                                changed += len(await cur.fetchall())
+                        stored[tid] = payload
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("feeling_noticed_row_failed transition_id=%s error=%s", tid, type(exc).__name__)
         # Stored, over, and a day old: the folder has nothing more to say.
-        for folder, won, _ in offers:
-            payload = payloads[won["transition_id"]]
-            if is_final(payload, now) and now - won_time(payload) > KEEP_FILES:
-                await asyncio.to_thread(shutil.rmtree, folder, True)
+        for offer in offers:
+            payload = stored.get(offer.won["transition_id"]) if offer.whole and offer.won is not None else None
+            if payload is not None and is_final(payload, now) and now - won_time(payload) > KEEP_FILES:
+                await asyncio.to_thread(remove_folder, offer.folder)
         return changed

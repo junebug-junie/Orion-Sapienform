@@ -270,3 +270,13 @@ def test_the_words_can_come_in_on_stdin(felt, monkeypatch):
     h.take("r1", now=m(7), root=root)
     monkeypatch.setattr("sys.stdin", io.StringIO("invented $HOME `x`\n"))
     assert call("r1")[0] == 0 and h.read_json(offers(root) / "words.json")["text"] == "invented $HOME `x`"
+
+
+@pytest.mark.parametrize("bad", [0, 0xDCFF])    # a NUL byte, and half a character
+def test_words_that_no_store_can_hold_are_refused_and_said_so(tmp_path, bad):
+    run(tmp_path)
+    h.write_offer(won(), root=tmp_path)
+    h.take("r1", now=m(7), root=tmp_path)
+    with pytest.raises(ValueError, match="cannot be stored"):
+        h.keep_words("r1", "an invented word" + chr(bad), root=tmp_path)
+    assert not [p for p in offers(tmp_path).iterdir() if "words" in p.name]

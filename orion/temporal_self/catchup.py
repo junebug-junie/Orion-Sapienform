@@ -20,7 +20,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping, Optional, Sequence
+from typing import AbstractSet, Any, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 from orion.schemas.temporal_self import (
     CATCHUP_FRAME_BEATS,
@@ -107,6 +108,16 @@ def kinds_for(knows: Optional[str], *, feelings_noticed: bool = False) -> frozen
 def sensing_for(*, feelings_noticed: bool = False) -> frozenset[str]:
     """The kinds counted in the gaps."""
     return SENSING_KINDS | {FEELING_CHANGE} if feelings_noticed else SENSING_KINDS
+
+
+def without_uncounted_days(rows: Sequence[Mapping[str, Any]], days: AbstractSet[str], tz_name: str) -> list[Mapping[str, Any]]:
+    """The unread rows for a reader while noticing is off, after it was on. ``days``: the local days with no daily limit, so the days
+    it was on. Their feeling changes were stored to be counted, not to be lines, and there can be a month of them. They stay out."""
+    if not days:
+        return list(rows)
+    tz = ZoneInfo(tz_name)
+    return [r for r in rows if r.get("source_kind") != FEELING_CHANGE
+            or r["occurred_at"].astimezone(tz).date().isoformat() not in days]
 
 
 def is_episode(row: Mapping[str, Any]) -> bool:
@@ -229,4 +240,5 @@ __all__ = [
     "kinds_for",
     "plan_stretch",
     "sensing_for",
+    "without_uncounted_days",
 ]

@@ -139,9 +139,11 @@ KNOWN = frozenset({*SERIES, *JOINT_FAMILY, *LABEL_KIND, FEELING_NODE_ID, "node:s
                    "node:substrate.perception_walkway"})  # the sources ``find`` can look up
 
 
-async def find(conn: Any, source: str, at: datetime, transition_id: Optional[str] = None) -> Optional[Found]:
+async def find(conn: Any, source: str, at: datetime, transition_id: Optional[str] = None, *,
+               feelings_noticed: bool = True) -> Optional[Found]:
     """The row that says what happened for ``source`` at or before ``at``, or None. ``transition_id``: the feeling change the win
-    carries. A feeling win without one finds nothing."""
+    carries. A feeling win without one finds nothing while FEELING_NOTICED_ENABLED is on. With it off no win carries one, every
+    stored change is offered, and the newest one is the one that won."""
     async def rows(sql: str, **p: Any) -> list[Mapping[str, Any]]:
         return await (await conn.execute(sql, {"since": at - LOOK_BACK, "at": at, **p})).fetchall()
 
@@ -165,7 +167,11 @@ async def find(conn: Any, source: str, at: datetime, transition_id: Optional[str
         got = [r for r in await rows(LABEL_SQL, kind=LABEL_KIND[source]) if (r["label"] or "").strip()]
         return Found(str(got[0]["label"])[:280], f"temporal_self_event:{got[0]['event_id']}") if got else None
     if source == FEELING_NODE_ID:
-        got = [r for r in await rows(FEELING_SQL, transition_id=transition_id) if (r["label"] or "").strip()] if transition_id else []
+        if transition_id:
+            got = await rows(FEELING_SQL, transition_id=transition_id)
+        else:
+            got = [] if feelings_noticed else await rows(LABEL_SQL, kind="feeling_transition")
+        got = [r for r in got if (r["label"] or "").strip()]
         return Found(str(got[0]["label"])[:280], f"temporal_self_event:{got[0]['event_id']}") if got else None
     if source == "node:substrate.perception":
         scene = await rows(SCENE_SQL, split=at - SCENE_NOW, since=at - SCENE_NOW - SCENE_BEFORE)

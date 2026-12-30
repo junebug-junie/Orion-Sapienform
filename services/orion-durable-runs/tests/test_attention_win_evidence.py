@@ -68,6 +68,9 @@ def test_a_feeling_win_tells_the_change_that_won_or_nothing():
     got = asyncio.run(ev.find(conn, "node:substrate.feeling", T, "tx1"))
     assert got.ref == "temporal_self_event:feeling_transition:tx1" and asked[0][1]["transition_id"] == "tx1"
     assert asyncio.run(ev.find(conn, "node:substrate.feeling", T)) is None and len(asked) == 1  # an old row carries no id
+    # Switched off, no win carries one and every change is offered: the newest is the one that won, as before.
+    got = asyncio.run(ev.find(conn, "node:substrate.feeling", T, feelings_noticed=False))
+    assert got.text == "a later, small change" and asked[-1][1]["kind"] == "feeling_transition"
 
 
 @pytest.mark.parametrize("source", [ev.FEELING_NODE_ID, *ev.SERIES, *ev.JOINT_FAMILY, *ev.LABEL_KIND, "node:substrate.strain", "world:hub",

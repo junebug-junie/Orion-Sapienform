@@ -64,6 +64,52 @@ def test_calm_since_then_means_over_and_unknown_does_not(frame, over):
     assert is_over(WON, news=WON, frame=frame) is over
 
 
+@pytest.mark.parametrize("frame, over", [
+    (None, False), (_frame(2, 0.0, 0.1), False), (_frame(-2, -0.4, 0.1), False), (_frame(2, -0.4, 0.1), True), (_frame(2, 0.0, 0.5), True),
+    (_frame(2, 0.0, 0.1, mixed=True), True), (_frame(2, None, None, status="unknown"), False)])
+def test_calm_is_what_recovered_feels_like_so_calm_does_not_end_it(frame, over):
+    from app.feeling_offers import is_over
+
+    won = {**WON, "kind": "recovered"}
+    assert is_over(won, news=won, frame=frame) is over
+    assert is_over(won, news={"transition_id": "later", "at": (AT + timedelta(minutes=1)).isoformat()}, frame=frame) is True
+
+
+@pytest.mark.asyncio
+async def test_a_redis_that_is_not_up_yet_is_tried_again(monkeypatch):
+    import asyncio
+
+    from app import feeling_offers
+
+    stop, tries, closed = asyncio.Event(), [], []
+
+    class Bus:
+        redis = "redis"
+
+        def __init__(self, **_):
+            pass
+
+        async def connect(self):
+            tries.append(1)
+            if len(tries) < 3:
+                raise ConnectionError("starting")
+
+        async def close(self):
+            closed.append(1)
+
+    async def poll(redis):
+        assert redis == "redis"
+        stop.set()
+
+    monkeypatch.setattr(feeling_offers, "OrionBusAsync", Bus)
+    monkeypatch.setattr(feeling_offers, "poll_once", poll)
+    monkeypatch.setattr(feeling_offers, "POLL_SEC", 0.01)
+    for name in ("feeling_noticed_enabled", "orion_bus_enabled", "orion_harness_governor_enabled"):
+        monkeypatch.setattr(feeling_offers.settings, name, True)
+    await asyncio.wait_for(feeling_offers.run_feeling_offers(stop), timeout=5)
+    assert len(tries) == 3 and len(closed) == 3    # two that failed, and the one that was used
+
+
 def test_calm_reads_a_real_frame():
     """The loop reads what orion-durable-runs stores: the field names must be the schema's."""
     from orion.schemas.feeling import FeelingFrameV1
@@ -81,6 +127,8 @@ def _request(workflow, **more):
 @pytest.mark.parametrize("workflow, more, may", [
     ("chat", {}, True), ("session_roundup:a", {}, True), ("intention_carry:a", {}, True), ("pursuit-marked:a", {}, True),
     ("endogenous_outreach", {}, True), ("consult_orion_turn:t1", {}, True),
+    ("chat", {"no_write": False}, True), ("chat", {"no_write": True}, False), (" chat ", {"no_write": True}, False),
+    ("endogenous_outreach", {"no_write": True}, True), ("session_roundup:a", {"no_write": True}, True),
     ("chat", {"wonder_binding": {}}, False), ("chat", {"reading_only": True}, False), ("curiosity_self_inquiry", {}, False),
     ("curiosity_self_sense_eval", {}, False), ("world_pulse_read", {}, False), (None, {}, False)])
 async def test_which_turns_are_registered(root, workflow, more, may):

@@ -32,6 +32,7 @@ from orion.embodiment.roam.house_map_result import HOUSE_MAP_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.embodiment.roam.experience import roam_label, roam_summary
+from orion.fcc.feeling_hook import run_label
 from orion.pursuit.words import PURSUIT_WORDS_NOTES
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
@@ -1274,6 +1275,12 @@ FEELING_NOTICED_PREFIX = "feeling_noticed:"
 _FEELING_WAYS = {"up": ", going up", "down": ", going down"}
 
 
+def _feeling_run(kind: str) -> str:
+    """The run, by the name Orion was told it by when they met the feeling."""
+    name = (run_label(kind) or "this run").removeprefix("this ")
+    return f"in {'an' if name[0] in 'aeiou' else 'a'} {name}"
+
+
 def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """temporal_self_event rows orion-durable-runs wrote for a feeling change that won attention (experience only). ``reached``: the run
     and the chat it was shown in; empty when nobody met it. The label gives Orion's words the room that is left and ends them at a
@@ -1289,8 +1296,7 @@ def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         {"where": r["where"], "turn_id": str(r.get("turn_id") or ""), "kind": str(r.get("kind") or ""), "at": _iso(r.get("at"))}
         for r in (p.get("reached") or []) if isinstance(r, dict) and r.get("where") in ("run", "chat")
     ]
-    places = list(dict.fromkeys(
-        "in chat" if r["where"] == "chat" else f"in a {r['kind'].split(':')[0].replace('_', ' ') or 'run'}" for r in reached))
+    places = list(dict.fromkeys("in chat" if r["where"] == "chat" else _feeling_run(r["kind"]) for r in reached))
     lead = f"{p['kind']}{_FEELING_WAYS.get(str(p.get('direction')), '')}" + (f", {' and '.join(places)}" if places else "")
     words = str(p.get("words") or "")
     label = lead

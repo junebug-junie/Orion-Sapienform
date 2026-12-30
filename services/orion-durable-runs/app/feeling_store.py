@@ -860,6 +860,38 @@ async def load_daily_rollup(pool: Any, day_id: str) -> Optional[FeelingDailyRoll
     return parsed
 
 
+DAYS_WITHOUT_LIMIT_SQL = "SELECT day_id FROM feeling_daily_rollup WHERE suppressed_by_cap IS NULL AND day_id >= %(since)s"
+LIMIT_COLUMN_SQL = """
+SELECT attnotnull AS required FROM pg_attribute
+ WHERE attrelid = to_regclass('feeling_daily_rollup') AND attname = 'suppressed_by_cap' AND NOT attisdropped
+"""
+
+
+async def days_without_limit(pool: Any, since: datetime) -> set[str]:
+    """The local days on which FEELING_NOTICED_ENABLED was on. Empty when that cannot be read: the list is then as it always was."""
+    try:
+        rows = await _ro_fetchall(pool, DAYS_WITHOUT_LIMIT_SQL, {"since": (utc(since) - timedelta(days=1)).date()})
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_days_without_limit_unread", exc_info=True)
+        return set()
+    return {str(row["day_id"]) for row in rows}
+
+
+async def check_no_limit_migration(pool: Any) -> Optional[bool]:
+    """Said once at start, because no deploy gate can see this migration: without it every rollup write fails while noticing is on.
+    None: it could not be read."""
+    try:
+        rows = await _ro_fetchall(pool, LIMIT_COLUMN_SQL, {})
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_rollup_column_unread", exc_info=True)
+        return None
+    if rows and not rows[0]["required"]:
+        return True
+    logger.error("feeling_rollup_not_migrated: feeling_daily_rollup.suppressed_by_cap cannot be empty, so no daily rollup is stored. "
+                 "Apply services/orion-sql-db/manual_migration_feeling_daily_rollup_no_limit_v1.sql")
+    return False
+
+
 async def record_daily_rollup(
     pool: Any,
     delta: FeelingDailyRollup,

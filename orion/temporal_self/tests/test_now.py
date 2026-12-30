@@ -101,7 +101,7 @@ def test_a_noticed_feeling_is_told_in_orions_words_and_without_a_number():
         return ev, now_label("feeling_noticed", label=ev.label, verdict=ev.verdict, payload=ev.payload)
 
     ev, line = shown()
-    assert line == "feeling noticed: onset, going down, in a session roundup"
+    assert line == "feeling noticed: onset, going down, in a round-up"
     assert (ev.source_table, ev.verdict, ev.correlation_id) == ("feeling", None, "corr1")
     assert ev.related_refs == ["feeling_transition:tx1", "correlation:corr1"]
     # A word that code may not use is Orion's to use.
@@ -115,7 +115,11 @@ def test_a_noticed_feeling_is_told_in_orions_words_and_without_a_number():
         assert len(line) <= 200 and ev.payload["words"] == long
         assert line.rstrip("….").rsplit(" ", 1)[-1] in long.split()
     both = [*NOTICED["reached"], {"where": "chat", "turn_id": "corr2", "kind": "chat", "at": None}]
-    assert "in a session roundup and in chat" in shown(reached=both)[1]
+    assert "in a round-up and in chat" in shown(reached=both)[1]
+    # The run has the name the line gave it, for every kind a feeling reaches.
+    for kind, said_as in (("endogenous_outreach", "in an outreach"), ("intention_carry:a", "in a promise"),
+                          ("consult_orion_turn:t1", "in a consult"), ("pursuit-marked:a", "in a pursuit"), ("", "in a run")):
+        assert shown(reached=[{**NOTICED["reached"][0], "kind": kind}])[1].endswith(", " + said_as)
     for bad in ({"kind": "tense"}, {"transition_id": "tx2"}):
         assert S.ADAPTERS["feeling_noticed"]({"event_id": "feeling_noticed:tx1", "occurred_at": T, "payload_json": {**NOTICED, **bad}}) is None
 

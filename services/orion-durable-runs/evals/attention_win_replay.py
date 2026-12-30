@@ -60,7 +60,8 @@ async def replay(conn, ticks, cache):
     priors, out = [], []
     for w in wo.find_wins(ticks):
         if w.win_id not in cache:
-            found = None if w.source in wo.OWN_PATH else await ev.find(conn, w.source, w.won_at, w.transition_id)
+            found = None if w.source in wo.OWN_PATH else await ev.find(
+                conn, w.source, w.won_at, w.transition_id, feelings_noticed=False)  # no id: a win from before they carried one
             n = (await (await conn.execute(THOUGHTS_SQL, {"since": w.won_at - wo.DAY, "now": w.won_at})).fetchall())[0]["n"]
             own = w.source == "node:substrate.perception" and bool(
                 await (await conn.execute(OFFICE_WANT_SQL, {"won": w.won_at, "first": w.first_at})).fetchall())

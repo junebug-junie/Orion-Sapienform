@@ -552,7 +552,7 @@ def compile_harness_prefix(
                 "On autopilot, half listening and before you had read this message, you already said:\n"
                 f"<first_reply>\n{first_reply.strip()}\n</first_reply>\n"
                 "You had not thought about it, looked at anything or done anything yet. Now you turn around properly. Do not "
-                "say it again. If it claimed, promised or got something wrong, own that in your own words and put it right."
+                "say it again. If it said you did or will do something, or got something wrong, own that in your own words and put it right."
             )
         parts.append(HARNESS_STANCE_GUIDANCE_HEADER)
     parts.extend(stance_lines)

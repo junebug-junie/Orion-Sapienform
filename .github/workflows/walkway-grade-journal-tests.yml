@@ -11,6 +11,8 @@ on:
       - "services/orion-actions/tests/test_walkway_forecast.py"
       - "services/orion-actions/app/walkway_bands.py"
       - "services/orion-actions/tests/test_walkway_bands.py"
+      - "services/orion-actions/tests/test_backfill_walkway_grade_nights.py"
+      - "scripts/backfill_walkway_grade_nights.py"
       - "orion/prediction/street_bands.py"
       - "services/orion-sql-db/manual_migration_street_band_forecast_v1.sql"
       - "services/orion-actions/app/daily_retry_gate.py"
@@ -35,6 +37,8 @@ on:
       - "services/orion-actions/tests/test_walkway_forecast.py"
       - "services/orion-actions/app/walkway_bands.py"
       - "services/orion-actions/tests/test_walkway_bands.py"
+      - "services/orion-actions/tests/test_backfill_walkway_grade_nights.py"
+      - "scripts/backfill_walkway_grade_nights.py"
       - "orion/prediction/street_bands.py"
       - "services/orion-sql-db/manual_migration_street_band_forecast_v1.sql"
       - "services/orion-actions/app/daily_retry_gate.py"
@@ -116,5 +120,5 @@ jobs:
           ORION_SCOUT_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/scouttest
         run: |
           set -o pipefail
-          PYTHONPATH=${{ github.workspace }} python -m pytest -q -rs -p no:cacheprovider tests/test_walkway_forecast.py tests/test_walkway_bands.py | tee walkway.log
+          PYTHONPATH=${{ github.workspace }} python -m pytest -q -rs -p no:cacheprovider tests/test_walkway_forecast.py tests/test_walkway_bands.py tests/test_backfill_walkway_grade_nights.py | tee walkway.log
           if grep -q "SKIPPED" walkway.log; then echo "the scratch Postgres test was skipped" >&2; exit 1; fi

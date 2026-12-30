@@ -479,25 +479,25 @@ def test_scheduler_self_revision_lane_is_retired(monkeypatch, scheduler_fixture)
     ]
 
 
-def _field_topology_carrier():
+def _prompt_profile_carrier():
     from orion.core.schemas.substrate_mutation import MutationPatchV1, MutationProposalV1
 
     return MutationProposalV1(
         lane="operational",
-        mutation_class="field_topology_weight_patch",
+        mutation_class="approved_prompt_profile_variant_promotion",
         risk_tier="low",
-        target_surface="field_topology",
+        target_surface="prompt_profile",
         anchor_scope="orion",
         subject_ref="entity:orion",
         evidence_refs=["telemetry:placeholder"],
         source_signal_ids=["signal:placeholder"],
         source_pressure_id="pressure-carrier-test",
         patch=MutationPatchV1(
-            mutation_class="field_topology_weight_patch",
-            target_surface="field_topology",
-            target_ref="field_topology",
-            patch={"edge_weight_delta": 0.1},
-            rollback_payload={"edge_weight_delta": 0.0},
+            mutation_class="approved_prompt_profile_variant_promotion",
+            target_surface="prompt_profile",
+            target_ref="prompt_profile",
+            patch={"profile_variant_id": "variant-a"},
+            rollback_payload={"profile_variant_id": "variant-base"},
         ),
     )
 
@@ -526,7 +526,7 @@ def test_scheduled_applier_with_no_allowed_classes_applies_nothing() -> None:
     class retired an empty set would have opened apply to every class."""
     from orion.core.schemas.substrate_mutation import MutationDecisionV1
 
-    proposal = _field_topology_carrier()
+    proposal = _prompt_profile_carrier()
     decision = MutationDecisionV1(proposal_id=proposal.proposal_id, action="auto_promote", reason="test")
 
     closed = api_routes._ScheduledCyclePatchApplier(surfaces={}, allow_apply=True, allowed_classes=set())

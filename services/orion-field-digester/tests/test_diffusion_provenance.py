@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from app.digestion.diffusion import apply_diffusion
 
 from orion.schemas.field_state import FieldEdgeV1, FieldStateV1
@@ -199,11 +201,12 @@ def test_multiple_channels_feeding_same_target_use_max_not_sum() -> None:
     assert state.capability_vectors["capability:orchestration"]["pressure"] == 0.45
 
 
-def test_capability_capability_edge_records_capability_id_as_provenance() -> None:
+def test_capability_capability_edge_diffuses_by_its_designed_weight() -> None:
     # capability_capability edges (e.g. capability:transport -> capability:
     # orchestration) have a capability_id as source_id, not a node -- the
     # provenance mechanism is source-agnostic and records whatever
-    # edge.source_id is, node or capability.
+    # edge.source_id is, node or capability. The value is the source times the
+    # weight the topology file gives the edge (0.8 * 0.70); nothing adjusts it.
     edge = FieldEdgeV1(
         source_id="capability:transport",
         target_id="capability:orchestration",
@@ -224,6 +227,8 @@ def test_capability_capability_edge_records_capability_id_as_provenance() -> Non
         state.capability_provenance["capability:orchestration"]["stream_backlog_pressure"]
         == "capability:transport"
     )
+    assert state.capability_vectors["capability:orchestration"]["stream_backlog_pressure"] == pytest.approx(0.56)
+    assert (edge.weight, edge.weight_source, edge.learned_at) == (0.70, "designed", None)
 
 
 def test_confidence_and_available_capacity_derived_from_final_pressure() -> None:

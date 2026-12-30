@@ -39,22 +39,18 @@ def test_causal_geometry_route_and_template_and_bundle_are_standalone() -> None:
     assert 'id="causalGeometryRefreshButton"' in template
     assert 'id="causalGeometrySnapshot"' in template
     assert 'id="causalGeometryHistory"' in template
-    assert 'id="causalGeometryProposals"' in template
     assert "/static/js/causal-geometry.js?v={{HUB_UI_ASSET_VERSION}}" in template
     assert "window.OrionHub" not in script
     assert "'/api/causal-geometry/snapshot'" in script
     assert "'/api/causal-geometry/history?limit=20'" in script
-    assert "'/api/causal-geometry/proposals?limit=50'" in script
-    assert "/adopt" in script
-    assert "/reject" in script
 
     route_paths = {route.path for route in api_routes.router.routes}
     assert "/causal-geometry" in route_paths
     assert "/api/causal-geometry/snapshot" in route_paths
     assert "/api/causal-geometry/history" in route_paths
-    assert "/api/causal-geometry/proposals" in route_paths
-    assert "/api/causal-geometry/proposals/{proposal_id}/adopt" in route_paths
-    assert "/api/causal-geometry/proposals/{proposal_id}/reject" in route_paths
+    # The weight-patch proposals were retired (issue #3291): the page only reads.
+    assert "proposal" not in (template + script).lower()
+    assert not [path for path in route_paths if path.startswith("/api/causal-geometry/proposals")]
 
 
 def test_causal_geometry_js_renders_real_tables_not_raw_json_dumps() -> None:
@@ -82,16 +78,9 @@ def test_causal_geometry_js_renders_real_tables_not_raw_json_dumps() -> None:
     assert "status-insufficient_data" in script
 
 
-def test_causal_geometry_js_surfaces_trial_status_on_proposal_cards() -> None:
-    # orion/substrate/causal_geometry_producer.py appends a "trial_status:<status>"
-    # note to every proposal before enqueueing it -- an operator adopting a proposal
-    # must be able to see whether real trial evaluation backed it, not just a
-    # plausible-looking rationale. This must not be silently dropped in the UI.
+def test_causal_geometry_js_handles_degraded_and_empty_payloads() -> None:
     js_path = HUB_ROOT / "static" / "js" / "causal-geometry.js"
     script = js_path.read_text(encoding="utf-8")
-
-    assert "trial_status:" in script
-    assert "inconclusive" in script
 
     # Degraded/empty payloads must be handled explicitly, not fed straight into a table builder.
     assert "No edges in this snapshot." in script

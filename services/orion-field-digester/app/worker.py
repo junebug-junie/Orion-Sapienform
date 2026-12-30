@@ -15,7 +15,6 @@ from orion.field.queue_contention import (
     ewma_alpha,
 )
 
-from app.digestion.diffusion import get_learned_store
 from app.digestion.queue_contention import (
     default_queue_contention_age_readers,
     default_queue_contention_readers,
@@ -196,8 +195,6 @@ class FieldDigesterWorker:
         result = run_causal_geometry_production_cycle(
             postgres_uri=self._settings.postgres_uri,
             topology_path=self._settings.lattice_path,
-            field_edges=self._lattice.edges,
-            store=get_learned_store(),
             bus_url=self._settings.orion_bus_url,
             bus_enabled=self._settings.orion_bus_enabled,
             service_name=self._settings.service_name,
@@ -209,14 +206,10 @@ class FieldDigesterWorker:
         if result["ok"]:
             logger.info(
                 "causal_geometry_production_cycle_completed snapshot_id=%s "
-                "snapshot_published=%s insufficient_data=%s candidates_found=%d "
-                "proposals_created=%d proposals_skipped_pending_duplicate=%d elapsed_seconds=%s",
+                "snapshot_published=%s insufficient_data=%s elapsed_seconds=%s",
                 result["snapshot_id"],
                 result["snapshot_published"],
                 result["insufficient_data"],
-                result["candidates_found"],
-                result["proposals_created"],
-                result["proposals_skipped_pending_duplicate"],
                 result.get("elapsed_seconds"),
             )
         else:

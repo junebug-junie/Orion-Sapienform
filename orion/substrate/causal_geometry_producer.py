@@ -1,28 +1,20 @@
-"""Causal Geometry v1, follow-up rung: the scheduled Phase A -> Phase B producer.
+"""The scheduled daily causal geometry measurement.
 
-PR #1087 shipped Phase A (`scripts/causal_geometry_report.py`, observed-vs-
-designed measurement) and Phase B (`field_topology_plasticity.py` +
-`field_topology_learned_store.py`, HITL-gated weight-patch proposals), but
-nothing ever called them together on a schedule -- the HITL proposal queue was
-real but permanently empty. `orion/substrate/causal_geometry_engine.py` (Phase
-A's core logic, extracted into an importable module) is new in this same
-follow-up commit, alongside this module. This module is that missing link: one function,
-`run_causal_geometry_production_cycle()`, that a periodic caller (see
-`services/orion-field-digester/app/worker.py`'s `_causal_geometry_producer_loop`)
-invokes to measure, propose, and enqueue.
+`run_causal_geometry_production_cycle()` measures how Orion's channels move
+together, compares that with the designed field topology, and publishes the
+result as a `CausalGeometrySnapshotV2` on the bus. orion-sql-writer stores it in
+`causal_geometry_snapshots`. The caller is
+`services/orion-field-digester/app/worker.py`'s `_causal_geometry_producer_loop`.
 
-This module only *proposes* into the HITL queue via `store.propose()`. It never
-calls `store.adopt()` and never imports `orion.substrate.mutation_apply` --
-same hard constraint as `field_topology_plasticity.py` itself.
+It measures and publishes only. It changes no field weight and proposes none.
 """
 from __future__ import annotations
 
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict
 
-from orion.schemas.field_state import FieldEdgeV1
 from orion.substrate.causal_geometry_bus_publish import publish_snapshot
 from orion.substrate.causal_geometry_channels import fetch_surprise_channels
 from orion.substrate.causal_geometry_engine import (
@@ -36,36 +28,8 @@ from orion.substrate.causal_geometry_engine import (
     load_field_topology,
 )
 from orion.substrate.causal_geometry_links import load_links_twice
-from orion.substrate.field_topology_learned_store import FieldTopologyLearnedWeightsStore
-from orion.substrate.field_topology_plasticity import (
-    MIN_MEANINGFUL_DELTA,
-    propose_field_topology_patches,
-)
-from orion.substrate.mutation_scoring import ClassSpecificScorer
-from orion.substrate.mutation_trials import ReplayCorpusRegistry, SubstrateTrialRunner
 
 logger = logging.getLogger(__name__)
-
-# Stateless and cheap to construct -- a module-level singleton avoids rebuilding
-# it every cycle. No replay corpus is registered for `field_topology_weight_patch`
-# (confirmed: no `ReplayCorpusRegistry` anywhere in this repo has an entry for it),
-# so `run_trial()` always short-circuits to `status="inconclusive"` with
-# `notes=["missing_replay_corpus_or_baseline_metrics"]`. That is expected and
-# correct: the point of wiring this in is that the trial step is genuinely
-# invoked and its (honest, inconclusive) result is recorded on the proposal, not
-# silently skipped. It must never gate or block enqueueing -- adoption is HITL,
-# a trial result here is informational only.
-_TRIAL_RUNNER = SubstrateTrialRunner(
-    scorer=ClassSpecificScorer(),
-    corpus_registry=ReplayCorpusRegistry(corpus_by_class={}, baseline_metric_ref_by_class={}),
-)
-
-# How many pending proposals to scan for de-duplication purposes. Generously
-# above any realistic queue size (proposals only exist for diverging cap->cap
-# edges with a real delta -- see MIN_MEANINGFUL_DELTA) so a legitimately large
-# backlog can't cause a duplicate to slip through list_pending()'s own default
-# limit of 50.
-DEDUP_SCAN_LIMIT = 1000
 
 # Wall-clock cap for one measurement pass. The digester interval is 24h, so a
 # multi-minute N^2 surrogate sweep is fine; a hang is not. Inner pairwise loop
@@ -91,8 +55,6 @@ def run_causal_geometry_production_cycle(
     *,
     postgres_uri: str,
     topology_path: str,
-    field_edges: List[FieldEdgeV1],
-    store: FieldTopologyLearnedWeightsStore,
     bus_url: str,
     bus_enabled: bool = True,
     service_name: str = "orion-field-digester",
@@ -104,24 +66,14 @@ def run_causal_geometry_production_cycle(
     biometrics_node: str = DEFAULT_BIOMETRICS_NODE,
     seed: int = DEFAULT_SEED,
     top_n: int = DEFAULT_TOP_EDGES,
-    min_meaningful_delta: float = MIN_MEANINGFUL_DELTA,
     now: datetime | None = None,
 ) -> Dict[str, Any]:
-    """Measure observed-vs-designed field topology and enqueue new HITL proposals.
+    """Measure observed-vs-designed field topology and publish the snapshot.
 
     Never raises -- every failure mode (Postgres unreachable, topology YAML
-    missing/malformed, a candidate-building error) degrades to a returned
-    summary dict with `ok: False` and an `error` string, exactly like
-    `services/orion-field-digester/app/digestion/diffusion.py`'s
-    `_load_learned_overlay()` degrades a read-path failure to an empty
-    overlay. A scheduled caller should log this summary, not propagate an
-    exception into its own tick loop.
-
-    De-duplication: a proposal is only enqueued for an edge_ref that has no
-    existing *pending* proposal already in the store (checked via
-    `store.list_pending()`). An edge whose prior proposal was already adopted
-    or rejected is eligible to be re-proposed if divergence still exists --
-    only an in-flight pending proposal blocks a new one for the same edge.
+    missing/malformed) degrades to a returned summary dict with `ok: False` and
+    an `error` string. A scheduled caller should log this summary, not propagate
+    an exception into its own tick loop.
     """
     moment = now or datetime.now(timezone.utc)
     window_start = moment - timedelta(hours=window_hours)
@@ -161,9 +113,6 @@ def run_causal_geometry_production_cycle(
             "error": str(exc),
             "snapshot_id": None,
             "insufficient_data": None,
-            "candidates_found": 0,
-            "proposals_created": 0,
-            "proposals_skipped_pending_duplicate": 0,
             "snapshot_published": False,
             "elapsed_seconds": round(time.monotonic() - started, 3),
         }
@@ -179,15 +128,12 @@ def run_causal_geometry_production_cycle(
             "error": "measurement generation invalidated; orphan to_thread skipped publish",
             "snapshot_id": snapshot.snapshot_id,
             "insufficient_data": snapshot.insufficient_data,
-            "candidates_found": 0,
-            "proposals_created": 0,
-            "proposals_skipped_pending_duplicate": 0,
             "snapshot_published": False,
             "elapsed_seconds": round(time.monotonic() - started, 3),
         }
 
-    # Publishing is best-effort and must never fail the measurement/proposal
-    # cycle -- `publish_snapshot()` itself never raises (see
+    # Publishing is best-effort and must never fail the measurement cycle:
+    # `publish_snapshot()` itself never raises (see
     # `causal_geometry_bus_publish.py`'s module docstring), but the result is
     # also guarded here in case of an unexpected error constructing the call.
     try:
@@ -204,52 +150,6 @@ def run_causal_geometry_production_cycle(
         logger.warning("causal_geometry_production_cycle_snapshot_publish_unexpected_error: %s", exc, exc_info=True)
         snapshot_published = False
 
-    try:
-        proposals = propose_field_topology_patches(
-            snapshot, field_edges=field_edges, min_meaningful_delta=min_meaningful_delta
-        )
-        existing_pending_refs = {
-            proposal.patch.target_ref for proposal in store.list_pending(limit=DEDUP_SCAN_LIMIT)
-        }
-        created = 0
-        skipped = 0
-        for proposal in proposals:
-            if proposal.patch.target_ref in existing_pending_refs:
-                skipped += 1
-                continue
-            trial = _TRIAL_RUNNER.run_trial(
-                proposal=proposal,
-                measured_metrics={"divergence_delta": abs(float(proposal.patch.patch.get("edge_weight_delta", 0.0)))},
-            )
-            proposal.notes.append(f"trial_status:{trial.status}")
-            proposal.notes.extend(trial.notes)
-            logger.info(
-                "causal_geometry_proposal_trial_completed proposal_id=%s mutation_class=%s status=%s",
-                proposal.proposal_id, trial.mutation_class, trial.status,
-            )
-            store.propose(proposal)
-            # Two different capability channels can alias to the same physical
-            # (source_id, target_id) edge (see causal_geometry_engine.build_divergence()'s
-            # docstring) -- without this, two such candidates in one `proposals` list would
-            # both pass the check above and both get enqueued, since existing_pending_refs
-            # is otherwise only ever checked against the store's *pre-loop* state.
-            existing_pending_refs.add(proposal.patch.target_ref)
-            created += 1
-    except Exception as exc:
-        logger.warning("causal_geometry_production_cycle_proposal_stage_failed: %s", exc, exc_info=True)
-        return {
-            "ok": False,
-            "stage": "proposal",
-            "error": str(exc),
-            "snapshot_id": snapshot.snapshot_id,
-            "insufficient_data": snapshot.insufficient_data,
-            "candidates_found": 0,
-            "proposals_created": 0,
-            "proposals_skipped_pending_duplicate": 0,
-            "snapshot_published": snapshot_published,
-            "elapsed_seconds": round(time.monotonic() - started, 3),
-        }
-
     return {
         "ok": True,
         "stage": "completed",
@@ -257,8 +157,5 @@ def run_causal_geometry_production_cycle(
         "snapshot_published": snapshot_published,
         "snapshot_id": snapshot.snapshot_id,
         "insufficient_data": snapshot.insufficient_data,
-        "candidates_found": len(proposals),
-        "proposals_created": created,
-        "proposals_skipped_pending_duplicate": skipped,
         "elapsed_seconds": round(time.monotonic() - started, 3),
     }

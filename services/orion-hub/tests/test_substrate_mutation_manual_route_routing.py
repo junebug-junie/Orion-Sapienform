@@ -192,7 +192,7 @@ def test_one_live_surface_invariant_blocks_before_side_effects(routing_manual_fi
     this test itself is what caught the gap), so it can no longer exercise
     this invariant at all. Then carried by `graph_consolidation_param_patch`
     (retired 2026-10-16), then `prediction_expectation_patch` (retired
-    2026-11-03). Now carried by `field_topology_weight_patch` (not retired),
+    2026-11-03). Now carried by `approved_prompt_profile_variant_promotion` (not retired),
     enqueued directly into the same `SUBSTRATE_MUTATION_STORE` the manual
     endpoint reads, so the endpoint's trial/decision/apply half still runs
     on it for real. The active-surface check runs before the trial and the
@@ -200,11 +200,11 @@ def test_one_live_surface_invariant_blocks_before_side_effects(routing_manual_fi
     """
     from orion.core.schemas.substrate_mutation import MutationPatchV1, MutationProposalV1
 
-    surface = "field_topology"
+    surface = "prompt_profile"
     api_routes.SUBSTRATE_MUTATION_STORE._active_surface_by_target[surface] = "existing-adoption"
     proposal = MutationProposalV1(
         lane="operational",
-        mutation_class="field_topology_weight_patch",
+        mutation_class="approved_prompt_profile_variant_promotion",
         risk_tier="low",
         target_surface=surface,
         anchor_scope="orion",
@@ -215,11 +215,11 @@ def test_one_live_surface_invariant_blocks_before_side_effects(routing_manual_fi
         source_signal_ids=["signal:placeholder"],
         source_pressure_id="pressure-carrier-test",
         patch=MutationPatchV1(
-            mutation_class="field_topology_weight_patch",
+            mutation_class="approved_prompt_profile_variant_promotion",
             target_surface=surface,
-            target_ref="field_topology",
-            patch={"edge_weight_delta": 0.1},
-            rollback_payload={"edge_weight_delta": 0.0},
+            target_ref=surface,
+            patch={"profile_variant_id": "variant-a"},
+            rollback_payload={"profile_variant_id": "variant-base"},
         ),
     )
     api_routes.SUBSTRATE_MUTATION_STORE.add_proposal(proposal, priority=60)
@@ -228,7 +228,9 @@ def test_one_live_surface_invariant_blocks_before_side_effects(routing_manual_fi
             dry_run=False,
             apply_enabled=True,
             telemetry=[],
-            class_metrics={"field_topology_weight_patch": {"divergence_delta": 0.1}},
+            class_metrics={
+                "approved_prompt_profile_variant_promotion": {"quality_score_delta": 0.1, "safety_incident_delta": 0.0}
+            },
         ),
         x_orion_operator_token=routing_manual_fixture["token"],
     )

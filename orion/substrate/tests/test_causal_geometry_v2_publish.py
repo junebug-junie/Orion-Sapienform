@@ -140,7 +140,6 @@ def test_live_layer1_names_do_not_match_lattice_capability_channels() -> None:
         DEFAULT_FIELD_TOPOLOGY_PATH,
         build_divergence,
         load_field_topology,
-        plasticity_join_note,
     )
 
     topology = load_field_topology(DEFAULT_FIELD_TOPOLOGY_PATH)
@@ -157,8 +156,6 @@ def test_live_layer1_names_do_not_match_lattice_capability_channels() -> None:
     divergence = build_divergence([edge], [], topology)
     assert [entry for entry in divergence if entry.status == "both"] == []
     assert any(entry.status == "designed_only" for entry in divergence)
-    note = plasticity_join_note(divergence)
-    assert "plasticity_join_matches=0" in note
 
 
 def test_truncated_matrix_notes_name_untested_channels_and_mark_bh_q_partial() -> None:
@@ -182,4 +179,3 @@ def test_truncated_matrix_notes_name_untested_channels_and_mark_bh_q_partial() -
     assert len(pair_results) < planned
     assert any("untested_channels=6" in note for note in snapshot.notes)
     assert any("bh_q_partial=true" in note for note in snapshot.notes)
-    assert any("plasticity_join_matches=0" in note for note in snapshot.notes)

@@ -14,7 +14,6 @@ from orion.schemas.causal_geometry import (
 )
 from orion.schemas.field_state import FieldEdgeV1
 from orion.schemas.registry import _REGISTRY, SCHEMA_REGISTRY, resolve
-from orion.substrate.mutation_contracts import CONTRACTS
 
 
 def _snapshot() -> CausalGeometrySnapshotV1:
@@ -130,13 +129,6 @@ def test_field_edge_v1_accepts_explicit_provenance_fields() -> None:
     dumped = edge.model_dump(mode="json")
     restored = FieldEdgeV1.model_validate(dumped)
     assert restored == edge
-
-
-def test_field_topology_weight_patch_contract_registered() -> None:
-    contract = CONTRACTS["field_topology_weight_patch"]
-    assert contract.auto_promote_default is False
-    assert set(contract.bounds.keys()) == set(contract.allowed_fields)
-    assert contract.allowed_fields == ("edge_weight_delta",)
 
 
 def test_causal_geometry_v2_channel_cataloged() -> None:

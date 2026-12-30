@@ -170,64 +170,68 @@ def _routing_smoke_proposal(*, subject_ref: str, target_value: float = 0.58) -> 
     )
 
 
-_CARRIER_SURFACE = "field_topology"
-_SMOKE_TARGET_DELTA = 0.1
+_CARRIER_CLASS = "approved_prompt_profile_variant_promotion"
+_CARRIER_SURFACE = "prompt_profile"
+_CARRIER_PRESSURE_ID = "pressure:smoke-carrier"
+_SMOKE_VARIANT = "smoke-variant"
 
 
-def _carrier_smoke_proposal(*, subject_ref: str, target_delta: float = _SMOKE_TARGET_DELTA) -> MutationProposalV1:
-    """A field_topology_weight_patch proposal, applied to the in-memory surfaces.
+def _carrier_smoke_proposal(*, subject_ref: str, variant: str = _SMOKE_VARIANT) -> MutationProposalV1:
+    """A prompt-profile variant proposal, applied to the in-memory surfaces.
 
     Steps 2/3 below need an end-to-end apply through the real worker cycle to
     demonstrate the active-surface lock actually releasing. Every
     auto-promotable class is retired (RETIRED_MUTATION_CLASSES):
     routing_threshold_patch 2026-09-05, graph_consolidation_param_patch
-    2026-10-16, prediction_expectation_patch 2026-11-03. field_topology is not
+    2026-10-16, prediction_expectation_patch 2026-11-03. This class is not
     retired and PatchApplier only writes it to its in-memory ``surfaces``
     dict, so no live surface moves.
     """
     return MutationProposalV1(
         lane="operational",
-        mutation_class="field_topology_weight_patch",
+        mutation_class=_CARRIER_CLASS,
         risk_tier="low",
         target_surface=_CARRIER_SURFACE,
         anchor_scope="orion",
         subject_ref=subject_ref,
-        rationale=f"smoke:field_topology_weight_patch delta={target_delta}",
+        rationale=f"smoke:{_CARRIER_CLASS} variant={variant}",
         expected_effect="reduce_runtime_failure",
         evidence_refs=["telemetry:smoke"],
         source_signal_ids=["signal:smoke"],
-        source_pressure_id="pressure:smoke",
+        source_pressure_id=_CARRIER_PRESSURE_ID,
         patch=MutationPatchV1(
-            mutation_class="field_topology_weight_patch",
+            mutation_class=_CARRIER_CLASS,
             target_surface=_CARRIER_SURFACE,
-            target_ref="field_topology",
-            patch={"edge_weight_delta": target_delta},
-            rollback_payload={"edge_weight_delta": 0.0},
+            target_ref=_CARRIER_SURFACE,
+            patch={"profile_variant_id": variant},
+            rollback_payload={"profile_variant_id": "smoke-base"},
         ),
     )
 
 
 class _SmokeDecisionEngine(DecisionEngine):
-    """Smoke-only: auto-promote once every real decision gate has passed.
+    """Smoke-only: auto-promote the carrier once every real gate has passed.
 
     No production class auto-promotes today, so the smoke flips only the
-    final "class not auto-promotable" step to keep demonstrating the
-    active-surface lock and apply mechanics. Every gate before it (retired,
+    final "operator gated class" step, and only for its own carrier proposals,
+    to keep demonstrating the active-surface lock and apply mechanics. Step 1's
+    prompt-profile proposal has a real pressure id, so it still goes to review. Every gate before it (retired,
     patch contract, active surface, evidence, rollback payload, trial,
     replay/baseline) is the real DecisionEngine.
     """
 
     def decide(self, **kwargs) -> MutationDecisionV1:
         decision = super().decide(**kwargs)
-        if decision.reason == "class_not_auto_promotable":
+        carrier = kwargs["proposal"].source_pressure_id == _CARRIER_PRESSURE_ID
+        if carrier and decision.reason == "operator_gated_class":
             return decision.model_copy(
                 update={"action": "auto_promote", "reason": "smoke_carrier", "requires_operator_review": False}
             )
         return decision
 
 
-# Trial evidence injected as measured metrics: field_topology's one metric.
-_PASSING_TRIAL_METRICS = {"divergence_delta": 0.1}
+# Trial evidence injected as measured metrics.
+_PASSING_TRIAL_METRICS = {"quality_score_delta": 0.2, "safety_incident_delta": 0.0}
 
 
 def run_smoke(*, emit: bool = True) -> list[str]:
@@ -251,11 +255,9 @@ def run_smoke(*, emit: bool = True) -> list[str]:
             scorer=ClassSpecificScorer(),
             corpus_registry=ReplayCorpusRegistry(
                 corpus_by_class={
-                    "field_topology_weight_patch": "corpus-field-topology",
                     "approved_prompt_profile_variant_promotion": "corpus-prompt",
                 },
                 baseline_metric_ref_by_class={
-                    "field_topology_weight_patch": "baseline-field-topology",
                     "approved_prompt_profile_variant_promotion": "baseline-prompt",
                 },
             ),
@@ -314,7 +316,7 @@ def run_smoke(*, emit: bool = True) -> list[str]:
                 )
 
         # 2) Auto promote lane with one-live-surface block before side effects.
-        # Carrier is field_topology_weight_patch (see _carrier_smoke_proposal).
+        # Carrier: see _carrier_smoke_proposal.
         surface = _CARRIER_SURFACE
         store._active_surface_by_target[surface] = "existing-adoption"
         blocked_proposal = _carrier_smoke_proposal(subject_ref="entity:carrier")
@@ -345,7 +347,7 @@ def run_smoke(*, emit: bool = True) -> list[str]:
         adopted = any(
             a.proposal_id == allowed_proposal.proposal_id and a.status == "applied" for a in store._adoptions.values()
         )
-        applied = adopted and applier.surfaces.get(surface, {}).get("edge_weight_delta") == _SMOKE_TARGET_DELTA
+        applied = adopted and applier.surfaces.get(surface, {}).get("profile_variant_id") == _SMOKE_VARIANT
         emit_line(
             {
                 "event": "mutation_decision_recorded",
@@ -361,7 +363,7 @@ def run_smoke(*, emit: bool = True) -> list[str]:
         # 4) Rollback payload required before apply.
         # Same carrier as steps 2/3. PatchApplier refuses an empty rollback
         # payload before any class branch, so this never reaches the surface.
-        proposal = _carrier_smoke_proposal(subject_ref="entity:payload", target_delta=0.12)
+        proposal = _carrier_smoke_proposal(subject_ref="entity:payload", variant="smoke-variant-b")
         proposal = proposal.model_copy(update={"patch": proposal.patch.model_copy(update={"rollback_payload": {}})})
         adopt = applier.apply(proposal=proposal, decision=MutationDecisionV1(proposal_id=proposal.proposal_id, action="auto_promote"))
         emit_line(

@@ -86,15 +86,19 @@ class TestImportDiscovery:
         path.write_text("import os\nfrom orion.bus import channels\n")
         assert gate.CONTROL_SURFACE_MODULE not in gate._imported_orion_modules(path)
 
-    def test_transitive_reach_is_followed(self) -> None:
-        """orion-field-digester reaches the control surface only through
-        worker -> causal_geometry_producer -> mutation_trials. A direct-import
-        check reports it clean; it was in the fail-open state the gate exists to
-        catch."""
+    def test_transitive_reach_is_followed(self, tmp_path: Path) -> None:
+        """A service file that imports mutation_trials reaches the control surface
+        through it. A direct-import check reports it clean, which is the fail-open
+        state the gate exists to catch. orion-field-digester was in it until its
+        weight-patch trials were retired (2026-12-30, issue #3291)."""
+        path = tmp_path / "worker.py"
+        path.write_text("from orion.substrate.mutation_trials import SubstrateTrialRunner\n")
+        assert gate.CONTROL_SURFACE_MODULE not in gate._imported_orion_modules(path)
+        assert gate._reaches_control_surface(path, {}, set()) is True
+
+    def test_field_digester_no_longer_reaches_the_control_surface(self) -> None:
         worker = REPO_ROOT / "services" / "orion-field-digester" / "app" / "worker.py"
-        if not worker.exists():
-            pytest.skip("orion-field-digester/app/worker.py not present")
-        assert gate._reaches_control_surface(worker, {}, set()) is True
+        assert gate._reaches_control_surface(worker, {}, set()) is False
 
 
 def test_the_repo_currently_passes_its_own_gate() -> None:

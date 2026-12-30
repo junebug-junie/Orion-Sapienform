@@ -479,55 +479,6 @@ SUBSTRATE_AUTONOMY_LOCAL_CYCLE_LOCK = threading.Lock()
 SUBSTRATE_REVIEW_LOCAL_CYCLE_LOCK = threading.Lock()
 
 
-class _UnavailableCausalGeometryProposalStore:
-    """Fallback used when field_topology_learned_store hasn't landed yet (or fails to build).
-
-    Mirrors the FieldTopologyLearnedWeightsStore interface (source_kind/degraded/last_error/
-    list_pending/adopt/reject) so route code never has to branch on "does the real store exist".
-    Always reports degraded=True; mutating calls raise so operators get a clear 503 instead of a
-    silent no-op that looks like success.
-    """
-
-    def __init__(self, *, error: str) -> None:
-        self._error = error
-
-    def source_kind(self) -> str:
-        return "unavailable"
-
-    def degraded(self) -> bool:
-        return True
-
-    def last_error(self) -> str | None:
-        return self._error
-
-    def list_pending(self, limit: int = 50) -> list:
-        return []
-
-    def adopt(self, proposal_id: str, *, operator_id: str) -> Any:
-        raise RuntimeError(f"causal_geometry_proposal_store_unavailable: {self._error}")
-
-    def reject(self, proposal_id: str, *, operator_id: str, reason: str = "") -> Any:
-        raise RuntimeError(f"causal_geometry_proposal_store_unavailable: {self._error}")
-
-
-def _build_causal_geometry_proposal_store() -> Any:
-    try:
-        from orion.substrate.field_topology_learned_store import FieldTopologyLearnedWeightsStore
-    except Exception as exc:  # module not landed yet (parallel rung), or import-time failure
-        return _UnavailableCausalGeometryProposalStore(error=f"import_failed: {exc}")
-    try:
-        # Must resolve to the same file services/orion-field-digester/app/digestion/diffusion.py
-        # reads via the same env key -- otherwise an operator's adopt() here never reaches that
-        # process's diffusion tick (two separate containers, two separate in-memory stores).
-        sql_db_path = str(os.getenv("FIELD_PLASTICITY_SQL_DB_PATH", "")).strip() or None
-        return FieldTopologyLearnedWeightsStore(sql_db_path=sql_db_path)
-    except Exception as exc:  # construction failure (e.g. missing env/backing store)
-        return _UnavailableCausalGeometryProposalStore(error=f"init_failed: {exc}")
-
-
-CAUSAL_GEOMETRY_PROPOSAL_STORE = _build_causal_geometry_proposal_store()
-
-
 def _thought_debug_enabled() -> bool:
     return str(os.getenv("DEBUG_THOUGHT_PROCESS", "false")).strip().lower() in {"1", "true", "yes", "on"}
 
@@ -775,26 +726,6 @@ class SubstratePolicyAdoptHubRequest(BaseModel):
     target_zones: list[FrontierTargetZoneV1] = Field(default_factory=list)
     operator_only: bool = False
     policy_overrides: SubstratePolicyOverridesV1 = Field(default_factory=SubstratePolicyOverridesV1)
-
-
-class CausalGeometryProposalAdoptRequest(BaseModel):
-    """Operator-invoked adoption of a learned causal-geometry field-topology overlay proposal.
-
-    No autonomous caller in this codebase should ever hit this route -- adopt/reject are
-    operator-invoked only, full stop.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    operator_id: str
-    rationale: str = ""
-
-
-class CausalGeometryProposalRejectRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    operator_id: str
-    reason: str = ""
 
 
 async def _execute_workflow_schedule_management(*, session_id: str, user_id: Optional[str], request: WorkflowScheduleManageRequestV1) -> Dict[str, Any]:
@@ -4458,23 +4389,6 @@ async def _causal_geometry_structure_payload(*, limit: int = 48) -> Dict[str, An
     return {"source": _source_meta(kind="postgres", degraded=False, limit=limit, error=None), "data": data}
 
 
-def _causal_geometry_proposals_payload(*, limit: int = 50) -> Dict[str, Any]:
-    store = CAUSAL_GEOMETRY_PROPOSAL_STORE
-    pending = store.list_pending(limit=limit)
-    return {
-        "source": _source_meta(
-            kind=store.source_kind(),
-            degraded=store.degraded(),
-            limit=limit,
-            error=store.last_error(),
-        ),
-        "data": [
-            item.model_dump(mode="json") if hasattr(item, "model_dump") else item
-            for item in pending
-        ],
-    }
-
-
 def _sql_review_executions_payload(*, limit: int = 50) -> Dict[str, Any]:
     records = SUBSTRATE_REVIEW_TELEMETRY_STORE.query(GraphReviewTelemetryQueryV1(limit=limit))
     return {
@@ -6965,60 +6879,6 @@ async def api_causal_geometry_history(limit: int = Query(default=20, ge=1, le=20
 async def api_causal_geometry_structure(limit: int = Query(default=48, ge=1, le=720)) -> Dict[str, Any]:
     """Hourly Layer 2 rows (whole_body_structure_hourly), newest first. Never 500s."""
     return await _causal_geometry_structure_payload(limit=limit)
-
-
-@router.get("/api/causal-geometry/proposals")
-def api_causal_geometry_proposals(limit: int = Query(default=50, ge=1, le=200)) -> Dict[str, Any]:
-    """Pending learned field-topology overlay proposals awaiting operator review."""
-    return _causal_geometry_proposals_payload(limit=limit)
-
-
-@router.post("/api/causal-geometry/proposals/{proposal_id}/adopt")
-def api_causal_geometry_proposal_adopt(
-    proposal_id: str,
-    request: CausalGeometryProposalAdoptRequest,
-) -> Dict[str, Any]:
-    """Operator-invoked adoption of a pending proposal. No autonomous caller may hit this route."""
-    store = CAUSAL_GEOMETRY_PROPOSAL_STORE
-    try:
-        result = store.adopt(proposal_id, operator_id=request.operator_id)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"causal_geometry_proposal_adopt_failed: {exc}") from exc
-    return {
-        "source": _source_meta(
-            kind=store.source_kind(),
-            degraded=store.degraded(),
-            limit=1,
-            error=store.last_error(),
-        ),
-        "data": result.model_dump(mode="json") if hasattr(result, "model_dump") else result,
-    }
-
-
-@router.post("/api/causal-geometry/proposals/{proposal_id}/reject")
-def api_causal_geometry_proposal_reject(
-    proposal_id: str,
-    request: CausalGeometryProposalRejectRequest,
-) -> Dict[str, Any]:
-    """Operator-invoked rejection of a pending proposal. No autonomous caller may hit this route."""
-    store = CAUSAL_GEOMETRY_PROPOSAL_STORE
-    try:
-        # FieldTopologyLearnedWeightsStore.reject() returns None (no result payload); build a
-        # useful response from status_for() rather than surfacing a bare null.
-        store.reject(proposal_id, operator_id=request.operator_id, reason=request.reason)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"causal_geometry_proposal_reject_failed: {exc}") from exc
-    status_for = getattr(store, "status_for", None)
-    status = status_for(proposal_id) if callable(status_for) else None
-    return {
-        "source": _source_meta(
-            kind=store.source_kind(),
-            degraded=store.degraded(),
-            limit=1,
-            error=store.last_error(),
-        ),
-        "data": {"proposal_id": proposal_id, "status": status},
-    }
 
 
 @router.post("/api/substrate/mutation-runtime/execute-once")

@@ -1,7 +1,7 @@
 """Causal Geometry v1, Phase A core engine: observed-geometry measurement.
 
 Extracted from `scripts/causal_geometry_report.py` (which now imports from here
-and keeps only its CLI wrapper) so the new Phase B producer
+and keeps only its CLI wrapper) so the scheduled producer
 (`orion/substrate/causal_geometry_producer.py`, called periodically from
 `services/orion-field-digester/app/worker.py`) can call the exact same
 measurement logic the standalone report script uses, instead of duplicating it.
@@ -15,8 +15,7 @@ surrogate significance test (see that docstring's "p-value resolution" note
 for two live incidents where a floored p starved BH), and the
 designed-vs-observed
 divergence matching rule (including the `#<capability_channel>` target_id
-disambiguation suffix -- see `orion/substrate/field_topology_plasticity.py`'s
-`_base_target_id()` for the corresponding join-side fix).
+disambiguation suffix).
 """
 from __future__ import annotations
 
@@ -820,7 +819,7 @@ def observed_channel_join_key(channel_id: str) -> str:
     `body:cpu`, `bus:orion:...`, `mind:turns`, `world:...` — none of those suffixes
     equal a capability name in `config/field/orion_field_topology.v1.yaml`
     (`pressure`, `reliability_pressure`, ...). There is no alias map in this repo,
-    so a live V2 snapshot is expected to produce `plasticity_join_matches=0`.
+    so a live V2 snapshot is expected to produce no `status="both"` divergence entry.
     """
     stripped = COPY_MERGE_SUFFIX_RE.sub("", channel_id).rstrip()
     return stripped.split(":", 1)[1] if ":" in stripped else stripped
@@ -846,19 +845,6 @@ def untested_channels_for_truncated_matrix(
                 leftover.add(a)
                 leftover.add(b)
     return sorted(leftover)
-
-
-def plasticity_join_note(divergence: Sequence[CausalGeometryDivergenceEntryV1]) -> str:
-    n_both = sum(1 for entry in divergence if entry.status == "both")
-    n_designed = sum(1 for entry in divergence if entry.status == "designed_only")
-    return (
-        f"plasticity_join_matches={n_both} (status=both). designed_only={n_designed}. "
-        "Layer 1 live names are body:/bus:/mind:/world: (copy-merge may add `(+N copies)`); "
-        "lattice capability names are pressure, reliability_pressure, execution_pressure, "
-        "reasoning_pressure, catalog_drift_pressure. No body/attention→capability alias map "
-        "exists, so a live V2 snapshot is expected to stay at plasticity_join_matches=0 and "
-        "the weight-patch queue stays empty until that map is designed."
-    )
 
 
 def drop_notes_from_counts(table_row_counts: Dict[str, int]) -> List[str]:
@@ -911,14 +897,12 @@ def build_divergence(
 
     Live Layer 1 V2 names (`body:cpu`, `bus:orion:...`, `mind:turns`, ...) do
     not equal those capability names, and this repo has no alias map, so a live
-    snapshot lands every designed edge as `designed_only` and
-    `plasticity_join_matches=0`. Fixture topologies that name observed channels
-    after capability channels still join. Divergence entries for YAML edges get
+    snapshot lands every designed edge as `designed_only`. Fixture topologies
+    that name observed channels after capability channels still join. Divergence entries for YAML edges get
     `#<capability_channel>` appended to target_id to disambiguate the case where
     two different capability channels point at the same (source_id, target_id)
-    YAML edge -- callers matching against the physical lattice edge (e.g.
-    `orion/substrate/field_topology_plasticity.py`) must strip that suffix
-    before joining.
+    YAML edge -- callers matching against the physical lattice edge must strip that
+    suffix before joining.
     """
     cap_index = build_capability_channel_index(topology)
     entries: List[CausalGeometryDivergenceEntryV1] = []
@@ -1179,7 +1163,6 @@ def build_snapshot_v2(
         f"{n_insufficient} below --min-samples={min_samples}, "
         f"{n_scored} scored, {len(edges)} published (top {top_n} by P(real); no BH alpha gate)."
     )
-    notes.append(plasticity_join_note(divergence))
     expected_false = n_scored * alpha
     published_bh_pass = sum(1 for edge in edges if edge.bh_q is not None and edge.bh_q <= alpha)
     published_q = [edge.bh_q for edge in edges if edge.bh_q is not None]

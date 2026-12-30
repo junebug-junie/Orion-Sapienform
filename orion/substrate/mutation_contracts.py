@@ -76,8 +76,20 @@ PARKED_TARGET_SURFACES: frozenset[str] = frozenset()
 # calibrated constants again. The literal stays in MutationClassV1 and the
 # contract below stays so the stored historical proposals still parse and
 # display. Successor: the self-monitor organ (design PR #2827).
+#
+# "field_topology_weight_patch" retired 2026-12-30 (issue #3291). Its producer
+# compared the daily causal geometry snapshot with the designed field topology,
+# but the snapshot's channel names never match a topology channel, so it made 0
+# proposals. The producer, its learned-weight store, the diffusion overlay and
+# the Hub routes are deleted. No stored row has this class, so unlike the
+# classes above it keeps no contract below.
 RETIRED_MUTATION_CLASSES: frozenset[str] = frozenset(
-    {"routing_threshold_patch", "graph_consolidation_param_patch", "prediction_expectation_patch"}
+    {
+        "routing_threshold_patch",
+        "graph_consolidation_param_patch",
+        "prediction_expectation_patch",
+        "field_topology_weight_patch",
+    }
 )
 
 # Single shared reason string for "routing" specifically, for the Hub
@@ -299,17 +311,6 @@ CONTRACTS: dict[MutationClassV1, MutationClassContract] = {
         required_evidence_types=("telemetry:social_continuity",),
         trial_method="operator_review_only",
         evaluation_metrics=("operator_acceptance_rate",),
-        auto_promote_default=False,
-    ),
-    "field_topology_weight_patch": MutationClassContract(
-        mutation_class="field_topology_weight_patch",
-        allowed_targets=("field_topology",),
-        allowed_fields=("edge_weight_delta",),
-        bounds={"edge_weight_delta": (-0.15, 0.15)},
-        risk_tier="low",
-        required_evidence_types=("causal_geometry:snapshot",),
-        trial_method="replay_field_topology_comparison",
-        evaluation_metrics=("divergence_delta",),
         auto_promote_default=False,
     ),
 }

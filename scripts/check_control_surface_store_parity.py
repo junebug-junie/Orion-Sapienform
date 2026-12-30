@@ -88,9 +88,9 @@ def _imported_orion_modules(path: Path) -> set[str]:
 def _reaches_control_surface(path: Path, cache: dict[Path, bool], stack: set[Path]) -> bool:
     """Does this file import the control surface, directly or transitively?
 
-    Transitive matters: orion-field-digester reaches it through
-    causal_geometry_producer -> mutation_trials -> get_chat_reflective_lane_threshold,
-    and a direct-import check reports that service as clean.
+    Transitive matters: a service file that imports only mutation_trials still
+    reaches get_chat_reflective_lane_threshold through it, and a direct-import
+    check reports that service as clean.
     """
     if path in cache:
         return cache[path]

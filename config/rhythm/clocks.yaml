@@ -738,22 +738,6 @@ clocks:
 
   # --- band 5: character, 7 to 30 days ---
 
-  orion-field-digester.plasticity_half_life:
-    organ: body
-    band: 5
-    configured_sec: 604800
-    configured_from: FIELD_PLASTICITY_DECAY_HALF_LIFE_HOURS
-    source:
-      table: UNVERIFIED
-      time_column: UNVERIFIED
-    notes: >
-      Census field plasticity half-life, 7 days.
-      FIELD_PLASTICITY_DECAY_HALF_LIFE_HOURS=168 (604800 s) is a decay
-      constant on the receipt poll, not its own loop. That poll writes
-      substrate_field_state for orion-field-digester.receipt_poll and no
-      separate half-life tick row. Measure table UNVERIFIED. Same organ
-      filing as the digester receipt poll.
-
   orion-durable-runs.integration_measure:
     organ: rhythm
     band: 5

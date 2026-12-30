@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
-import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -50,7 +49,6 @@ RETIRED = {"observer_failure_pressure"}
 
 
 def _load_tree(tree: Path):
-    os.environ["FIELD_PLASTICITY_ENABLED"] = "false"
     for p in (str(tree / "services" / "orion-field-digester"), str(tree)):
         sys.path.insert(0, p)
     from app.digestion.decay import CAPABILITY_DECAY_CHANNELS

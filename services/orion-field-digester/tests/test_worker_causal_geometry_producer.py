@@ -17,7 +17,6 @@ def _make_worker(monkeypatch, *, producer_enabled: str = "false") -> FieldDigest
 
     worker = FieldDigesterWorker.__new__(FieldDigesterWorker)
     worker._settings = settings_mod.get_settings()
-    worker._lattice = MagicMock(edges=["fake-edge-1", "fake-edge-2"])
     return worker
 
 
@@ -25,7 +24,6 @@ def test_producer_tick_is_a_noop_when_disabled(monkeypatch) -> None:
     worker = _make_worker(monkeypatch, producer_enabled="false")
     mock_cycle = MagicMock()
     monkeypatch.setattr(worker_module, "run_causal_geometry_production_cycle", mock_cycle)
-    monkeypatch.setattr(worker_module, "get_learned_store", MagicMock())
 
     worker._causal_geometry_producer_tick()
 
@@ -40,14 +38,9 @@ def test_producer_tick_calls_production_cycle_with_expected_args_when_enabled(mo
             "snapshot_id": "snap-1",
             "snapshot_published": True,
             "insufficient_data": False,
-            "candidates_found": 2,
-            "proposals_created": 1,
-            "proposals_skipped_pending_duplicate": 1,
         }
     )
     monkeypatch.setattr(worker_module, "run_causal_geometry_production_cycle", mock_cycle)
-    mock_store = MagicMock(name="learned-store")
-    monkeypatch.setattr(worker_module, "get_learned_store", lambda: mock_store)
 
     worker._causal_geometry_producer_tick()
 
@@ -55,8 +48,6 @@ def test_producer_tick_calls_production_cycle_with_expected_args_when_enabled(mo
     kwargs = mock_cycle.call_args.kwargs
     assert kwargs["postgres_uri"] == worker._settings.postgres_uri
     assert kwargs["topology_path"] == worker._settings.lattice_path
-    assert kwargs["field_edges"] == worker._lattice.edges
-    assert kwargs["store"] is mock_store
     assert kwargs["bus_url"] == worker._settings.orion_bus_url
     assert kwargs["bus_enabled"] == worker._settings.orion_bus_enabled
     assert kwargs["service_name"] == worker._settings.service_name
@@ -78,13 +69,9 @@ def test_producer_tick_never_raises_on_a_failed_cycle(monkeypatch) -> None:
                 "snapshot_id": None,
                 "snapshot_published": False,
                 "insufficient_data": None,
-                "candidates_found": 0,
-                "proposals_created": 0,
-                "proposals_skipped_pending_duplicate": 0,
             }
         ),
     )
-    monkeypatch.setattr(worker_module, "get_learned_store", MagicMock())
 
     # Must not raise.
     worker._causal_geometry_producer_tick()

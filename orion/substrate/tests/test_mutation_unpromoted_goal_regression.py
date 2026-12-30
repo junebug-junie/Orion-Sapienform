@@ -14,21 +14,21 @@ def _goal_execution_proposal(*, proposal_status: str) -> MutationProposalV1:
     # test is about, so a non-retired class carries it now.
     return MutationProposalV1(
         lane="operational",
-        mutation_class="field_topology_weight_patch",
+        mutation_class="approved_prompt_profile_variant_promotion",
         risk_tier="low",
-        target_surface="field_topology",
+        target_surface="prompt_profile",
         anchor_scope="orion",
         subject_ref="entity:orion",
         source_pressure_id="pressure-1",
-        evidence_refs=["telemetry:field_topology:1"],
+        evidence_refs=["telemetry:prompt_profile:1"],
         source_signal_ids=["signal-1"],
         notes=[f"autonomy_goal_execute:goal-abc", f"autonomy_goal_proposal_status={proposal_status}"],
         patch=MutationPatchV1(
-            mutation_class="field_topology_weight_patch",
-            target_surface="field_topology",
-            target_ref="field_topology",
-            patch={"edge_weight_delta": 0.1},
-            rollback_payload={"edge_weight_delta": 0.0},
+            mutation_class="approved_prompt_profile_variant_promotion",
+            target_surface="prompt_profile",
+            target_ref="prompt_profile",
+            patch={"profile_variant_id": "variant-a"},
+            rollback_payload={"profile_variant_id": "variant-base"},
         ),
     )
 
@@ -47,7 +47,7 @@ def _run_trial(proposal: MutationProposalV1):
             corpus_by_class={proposal.mutation_class: "corpus-v1"},
             baseline_metric_ref_by_class={proposal.mutation_class: "baseline-v1"},
         ),
-    ).run_trial(proposal=proposal, measured_metrics={"divergence_delta": 0.1})
+    ).run_trial(proposal=proposal, measured_metrics={"quality_score_delta": 0.1, "safety_incident_delta": 0.0})
 
 
 def test_mutation_decision_rejects_unpromoted_goal_execution() -> None:

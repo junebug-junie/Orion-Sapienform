@@ -119,34 +119,35 @@ def _direct_routing_proposal(*, target_value: float = 0.58, rollback_value: floa
 # auto-promotable class is retired (RETIRED_MUTATION_CLASSES):
 # routing_threshold_patch 2026-09-05, graph_consolidation_param_patch
 # 2026-10-16, prediction_expectation_patch 2026-11-03. So the carrier is
-# field_topology_weight_patch -- not retired, applied only to the in-memory
-# ``surfaces`` dict (no live write) -- and _CarrierDecisionEngine flips just
-# the final "class not auto-promotable" step. Every gate before it (retired,
-# patch contract, active surface, evidence, rollback payload, trial,
+# approved_prompt_profile_variant_promotion -- not retired, applied only to the
+# in-memory ``surfaces`` dict (no live write) -- and _CarrierDecisionEngine
+# flips just the final "operator gated class" step. Every gate before it
+# (retired, patch contract, active surface, evidence, rollback payload, trial,
 # replay/baseline) is the real DecisionEngine.
-_CARRIER_SURFACE = "field_topology"
-_CARRIER_PASSING_METRICS = {"divergence_delta": 0.1}
+_CARRIER_CLASS = "approved_prompt_profile_variant_promotion"
+_CARRIER_SURFACE = "prompt_profile"
+_CARRIER_PASSING_METRICS = {"quality_score_delta": 0.1, "safety_incident_delta": 0.0}
 
 
-def _carrier_proposal(*, delta: float = 0.1) -> MutationProposalV1:
+def _carrier_proposal(*, variant: str = "variant-a") -> MutationProposalV1:
     return MutationProposalV1(
         lane="operational",
-        mutation_class="field_topology_weight_patch",
+        mutation_class=_CARRIER_CLASS,
         risk_tier="low",
         target_surface=_CARRIER_SURFACE,
         anchor_scope="orion",
         subject_ref="entity:orion",
-        rationale=f"placeholder:field_topology_weight_patch delta={delta}",
+        rationale=f"placeholder:{_CARRIER_CLASS} variant={variant}",
         expected_effect="reduce_runtime_failure",
         evidence_refs=["telemetry:placeholder"],
         source_signal_ids=["signal:placeholder"],
         source_pressure_id="pressure-carrier-test",
         patch=MutationPatchV1(
-            mutation_class="field_topology_weight_patch",
+            mutation_class=_CARRIER_CLASS,
             target_surface=_CARRIER_SURFACE,
-            target_ref="field_topology",
-            patch={"edge_weight_delta": delta},
-            rollback_payload={"edge_weight_delta": 0.0},
+            target_ref=_CARRIER_SURFACE,
+            patch={"profile_variant_id": variant},
+            rollback_payload={"profile_variant_id": "variant-base"},
         ),
     )
 
@@ -156,7 +157,7 @@ class _CarrierDecisionEngine(DecisionEngine):
 
     def decide(self, **kwargs) -> MutationDecisionV1:
         decision = super().decide(**kwargs)
-        if decision.reason == "class_not_auto_promotable":
+        if decision.reason == "operator_gated_class":
             return decision.model_copy(
                 update={"action": "auto_promote", "reason": "test_carrier", "requires_operator_review": False}
             )
@@ -223,6 +224,44 @@ def test_retired_prediction_expectation_history_loads_but_never_applies(tmp_path
     applier = PatchApplier(surfaces={})
     hand_promoted = MutationDecisionV1(proposal_id=loaded.proposal_id, action="auto_promote", reason="test")
     assert applier.apply(proposal=loaded, decision=hand_promoted) is None
+    assert applier.surfaces == {}
+
+
+def test_retired_field_topology_weight_patch_cannot_be_proposed_decided_or_applied() -> None:
+    """field_topology_weight_patch is retired (2026-12-30, issue #3291). A row
+    with that class still parses, but nothing proposes, decides or applies one."""
+    pressure = MutationPressureV1(
+        anchor_scope="orion",
+        subject_ref="entity:orion",
+        target_surface="field_topology",
+        pressure_kind="runtime_drift",
+        pressure_score=6.0,
+        evidence_refs=["telemetry:x"],
+        source_signal_ids=["signal-x"],
+    )
+    plan = ProposalFactory(routing_surface_reader=_routing_surface()).plan_for_pressure(pressure)
+    assert plan.proposal is None
+    assert plan.refusal_reason == "unknown_target_surface"
+
+    carrier = _carrier_proposal()
+    row = carrier.model_dump(mode="json")
+    row.update(mutation_class="field_topology_weight_patch", target_surface="field_topology")
+    row["patch"].update(
+        mutation_class="field_topology_weight_patch",
+        target_surface="field_topology",
+        target_ref="field_topology",
+        patch={"edge_weight_delta": 0.1},
+        rollback_payload={"edge_weight_delta": 0.0},
+    )
+    proposal = MutationProposalV1.model_validate(row)
+    decision = DecisionEngine().decide(
+        proposal=proposal, trial=None, has_replay_and_baseline=True, active_surface_exists=False
+    )
+    assert (decision.action, decision.reason) == ("reject", "mutation_class_retired")
+
+    applier = PatchApplier(surfaces={})
+    hand_promoted = MutationDecisionV1(proposal_id=proposal.proposal_id, action="auto_promote", reason="test")
+    assert applier.apply(proposal=proposal, decision=hand_promoted) is None
     assert applier.surfaces == {}
 
 
@@ -861,7 +900,7 @@ def test_store_allows_only_single_active_mutation_per_surface(tmp_path: Path) ->
 
     # A different (non-noop) change on the same surface, with a passing trial:
     # the only thing standing between it and auto_promote is the live lock.
-    proposal2 = _carrier_proposal(delta=0.12)
+    proposal2 = _carrier_proposal(variant="variant-b")
     assert proposal2 is not None
     decision2 = _CarrierDecisionEngine().decide(
         proposal=proposal2,
@@ -981,8 +1020,8 @@ def test_one_live_mutation_invariant_blocks_before_side_effects() -> None:
         trial_runner=SubstrateTrialRunner(
             scorer=ClassSpecificScorer(),
             corpus_registry=ReplayCorpusRegistry(
-                corpus_by_class={"field_topology_weight_patch": "corpus-v1"},
-                baseline_metric_ref_by_class={"field_topology_weight_patch": "baseline-v1"},
+                corpus_by_class={_CARRIER_CLASS: "corpus-v1"},
+                baseline_metric_ref_by_class={_CARRIER_CLASS: "baseline-v1"},
             ),
         ),
         decision_engine=_CarrierDecisionEngine(),
@@ -1173,7 +1212,7 @@ def test_rollback_continuity_after_reload(tmp_path: Path) -> None:
     adoption = applier.apply(proposal=proposal, decision=decision)
     assert adoption is not None
     assert store.record_adoption(adoption) == []
-    assert applier.surfaces[_CARRIER_SURFACE]["edge_weight_delta"] == 0.1
+    assert applier.surfaces[_CARRIER_SURFACE]["profile_variant_id"] == "variant-a"
     rollback = PostAdoptionMonitor().build_rollback(adoption=adoption, reason="regression")
     store.record_rollback(rollback)
     applier.rollback(adoption=adoption)
@@ -1181,7 +1220,7 @@ def test_rollback_continuity_after_reload(tmp_path: Path) -> None:
     reloaded = SubstrateMutationStore(sql_db_path=str(db))
     assert reloaded.active_surface(_CARRIER_SURFACE) is None
     # The undo restored the rollback payload, not just the lock state.
-    assert applier.surfaces[_CARRIER_SURFACE]["edge_weight_delta"] == 0.0
+    assert applier.surfaces[_CARRIER_SURFACE]["profile_variant_id"] == "variant-base"
     assert any(item["rollback_id"] == rollback.rollback_id for item in reloaded.recent_rollbacks(limit=10))
 
 
@@ -1255,9 +1294,9 @@ def test_surface_reliability_cold_start_then_computed() -> None:
 
     outcomes = ["settled", "settled", "rolled_back"]
     for i, outcome in enumerate(outcomes):
-        # Distinct proposal_id AND delta per iteration: each is a real,
+        # Distinct proposal_id AND variant per iteration: each is a real,
         # separate adoption.
-        proposal = _carrier_proposal(delta=(0.05, 0.1, 0.15)[i]).model_copy(
+        proposal = _carrier_proposal(variant=f"variant-{i}").model_copy(
             update={"proposal_id": f"substrate-mutation-proposal-rel-{i}"}
         )
         store.add_proposal(proposal)

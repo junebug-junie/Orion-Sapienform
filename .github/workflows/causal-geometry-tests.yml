@@ -11,7 +11,6 @@ on:
       - "orion/metrics/coupling_rules.py"
       - "orion/metrics/lineage.py"
       - "tests/test_coupling_metric_definitions.py"
-      - "orion/substrate/field_topology_plasticity.py"
       - "orion/substrate/tests/test_causal_geometry_*.py"
       - "orion/substrate/tests/test_whole_body_structure*.py"
       - "orion/schemas/causal_geometry.py"
@@ -28,7 +27,6 @@ on:
       - "orion/metrics/coupling_rules.py"
       - "orion/metrics/lineage.py"
       - "tests/test_coupling_metric_definitions.py"
-      - "orion/substrate/field_topology_plasticity.py"
       - "orion/substrate/tests/test_causal_geometry_*.py"
       - "orion/substrate/tests/test_whole_body_structure*.py"
       - "orion/schemas/causal_geometry.py"
@@ -69,7 +67,7 @@ jobs:
           cache-dependency-path: |
             services/orion-field-digester/requirements.txt
             requirements-dev.txt
-      - name: Engine, calibration, report, producer, plasticity
+      - name: Engine, calibration, report, producer
         run: |
           python -m pytest -q -p no:cacheprovider \
             orion/substrate/tests/test_causal_geometry_pvalue_calibration.py \
@@ -82,7 +80,6 @@ jobs:
             orion/substrate/tests/test_whole_body_structure.py \
             orion/substrate/tests/test_whole_body_structure_live.py \
             orion/substrate/tests/test_whole_body_structure_producer.py \
-            orion/substrate/tests/test_field_topology_plasticity.py \
             orion/schemas/tests/test_causal_geometry.py \
             tests/test_causal_geometry_report.py \
             tests/test_coupling_metric_definitions.py

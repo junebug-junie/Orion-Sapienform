@@ -23,9 +23,6 @@ then runs BOTH diffusion implementations on that same pre-diffusion state:
           capability whose pressure nothing measured.
   b1      b0, and every unmeasured target channel reads 1.0 (unknown = alarm).
 
-Learned cap->cap weights (FIELD_PLASTICITY_ENABLED) are switched off for both
-implementations, so they read the same designed weights.
-
 Scenarios: natural (as recorded), and simulated outages that drop the live
 input channels the way decay.py's expire_unrefreshed_channels() would.
 
@@ -56,7 +53,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -202,7 +198,6 @@ def readout(state: FieldStateV1) -> dict:
 
 
 def run(dump: Path, limit: int | None = None) -> dict:
-    os.environ.pop("FIELD_PLASTICITY_ENABLED", None)
     lattice = load_lattice(TOPOLOGY)
     stats: dict[str, Counter] = {s: Counter() for s in SCENARIOS}
     legacy_matches_recorded = Counter()

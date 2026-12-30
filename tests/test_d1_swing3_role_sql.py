@@ -239,8 +239,6 @@ def test_compose_stops_shipping_a_superuser_default() -> None:
         assert key in exec_compose
     orch = (REPO / "services" / "orion-cortex-orch" / "docker-compose.yml").read_text(encoding="utf-8")
     assert "RECALL_PG_DSN: ${CORTEX_ORCH_PG_DSN}" in orch
-    digest = (REPO / "services" / "orion-field-digester" / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "SUBSTRATE_CONTROL_PLANE_POSTGRES_URL=${FIELD_DIGESTER_PG_DSN}" in digest
     recall = (REPO / "services" / "orion-recall" / "docker-compose.yml").read_text(encoding="utf-8")
     assert "RECALL_COMPRESSION_PG_DSN=${RECALL_SERVICE_PG_DSN}" in recall
     mind = (REPO / "services" / "orion-mind" / "docker-compose.yml").read_text(encoding="utf-8")

@@ -57,7 +57,6 @@ CENSUS_IDS = {
         "orion-durable-runs.reminiscence",
     },
     5: {
-        "orion-field-digester.plasticity_half_life",
         "orion-durable-runs.personality_half_life",
         "orion-thought.thread_lapse",
         "orion-substrate-runtime.concept_activation_half_life",
@@ -222,8 +221,8 @@ def test_unverified_sources_say_so(repo_root: Path):
 
 
 # The 18 clocks issue #4874 found with a vague UNVERIFIED source.
-# Six now name a table the loop writes. Twelve stay unmeasured, and the
-# note says what was checked.
+# Six now name a table the loop writes. Eleven stay unmeasured, and the
+# note says what was checked. One, the plasticity half-life, was retired.
 _WIRED_AFTER_4874 = {
     "orion-field-digester.receipt_poll": ("substrate_field_state", "generated_at"),
     "orion-office-env.publish": ("office_env_sample", "ts"),
@@ -240,7 +239,6 @@ _STILL_UNMEASURED_AFTER_4874 = {
     "orion-mind.prime_tick",
     "orion-thought.reverie",
     "orion-substrate-runtime.substrate_dynamics",
-    "orion-field-digester.plasticity_half_life",
     "orion-durable-runs.personality_half_life",
     "orion-thought.thread_lapse",
     "orion-substrate-runtime.concept_activation_half_life",

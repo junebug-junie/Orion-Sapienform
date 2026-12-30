@@ -101,18 +101,13 @@ class Settings(BaseSettings):
     notify_base_url: str = Field("http://orion-athena-notify:7140", alias="NOTIFY_BASE_URL")
     notify_api_token: str | None = Field(None, alias="NOTIFY_API_TOKEN")
 
-    # Causal Geometry v1 follow-up: the scheduled Phase A -> Phase B producer
-    # (orion/substrate/causal_geometry_producer.py, run from
-    # app/worker.py's _causal_geometry_producer_loop). Independent of
-    # FIELD_PLASTICITY_ENABLED (which gates *consuming* the learned overlay in
-    # diffusion) -- this gates *producing* proposals into the HITL queue.
-    # Off by default: an operator must opt in explicitly, same posture as
-    # every other plasticity flag in this file.
+    # Daily causal geometry snapshot (orion/substrate/causal_geometry_producer.py, run
+    # from app/worker.py's _causal_geometry_producer_loop). It measures and publishes
+    # only. The FIELD_PLASTICITY_ prefix is historical.
     field_plasticity_producer_enabled: bool = Field(False, alias="FIELD_PLASTICITY_PRODUCER_ENABLED")
-    # 24h: matches the design spec's "deterministic nightly job" framing for
-    # Phase A. This is a full Postgres pull + O(channels^2) lagged-correlation
-    # + surrogate-significance computation, not something to run on the
-    # digester's own ~2s tick cadence.
+    # 24h: matches the design spec's "deterministic nightly job" framing. This is a
+    # full Postgres pull + O(channels^2) lagged-correlation + surrogate-significance
+    # computation, not something to run on the digester's own ~2s tick cadence.
     field_plasticity_producer_interval_hours: float = Field(
         24.0, alias="FIELD_PLASTICITY_PRODUCER_INTERVAL_HOURS"
     )

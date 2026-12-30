@@ -145,12 +145,6 @@ services:
       - ${HOME}/.local/bin/gh.real:/usr/local/bin/gh.real:ro
       - /var/run/docker.sock:/var/run/docker.sock
       #- /mnt/telemetry/models/whisper/${WHISPER_MODEL_SIZE}:/root/.cache/huggingface/hub/models--distil-whisper--${WHISPER_MODEL_SIZE}
-      # FIELD_PLASTICITY_SQL_DB_PATH lives on the same disk as Postgres (a sibling
-      # directory to postgres_data, never inside it), shared with orion-field-digester's
-      # identical mount so both containers see the same sqlite file -- otherwise a Causal
-      # Geometry proposal adopted in this container is invisible to orion-field-digester's
-      # diffusion tick, which runs in a separate container.
-      - ${STORAGE_ROOT:-/mnt/postgres}/field_topology:/mnt/postgres/field_topology
       # Host cabinet sensor snapshot (systemd reader -> /run/orion-sensors/latest.json).
       # Same :ro mount as orion-biometrics; create via scripts/setup_athena_cabinet_sensors.sh.
       - /run/orion-sensors:/run/orion-sensors:ro
@@ -473,7 +467,6 @@ services:
       - SUBSTRATE_CONTROL_SURFACE_HISTORY_MAX_ROWS=${SUBSTRATE_CONTROL_SURFACE_HISTORY_MAX_ROWS:-1000}
       - SUBSTRATE_MUTATION_CONTROL_SQL_DB_PATH=${SUBSTRATE_MUTATION_CONTROL_SQL_DB_PATH:-}
       - SUBSTRATE_MUTATION_OPERATOR_TOKEN=${SUBSTRATE_MUTATION_OPERATOR_TOKEN:-}
-      - FIELD_PLASTICITY_SQL_DB_PATH=${FIELD_PLASTICITY_SQL_DB_PATH:-}
       # Substrate semantic store: default sparql (Fuseki). graphdb = legacy; in_memory via explicit .env.
       - GRAPH_BACKEND=${GRAPH_BACKEND:-fuseki}
       - RDF_STORE_BACKEND=${RDF_STORE_BACKEND:-fuseki}

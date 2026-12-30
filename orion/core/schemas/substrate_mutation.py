@@ -36,10 +36,12 @@ MutationClassV1 = Literal[
     "cognitive_identity_continuity_adjustment",
     "cognitive_stance_continuity_adjustment",
     "cognitive_social_continuity_repair",
-    "field_topology_weight_patch",
     # Retired 2026-11-03 (mutation_contracts.RETIRED_MUTATION_CLASSES). Kept so
     # the stored historical proposals with this class still parse.
     "prediction_expectation_patch",
+    # Retired 2026-12-30 (same set). Kept so a stored row would still parse and
+    # be refused as retired.
+    "field_topology_weight_patch",
 ]
 MutationDecisionActionV1 = Literal["reject", "hold", "require_review", "auto_promote"]
 MutationTrialStatusV1 = Literal["passed", "failed", "inconclusive"]

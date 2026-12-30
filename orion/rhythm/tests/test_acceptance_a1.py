@@ -68,7 +68,6 @@ CENSUS_IDS = {
         "orion-durable-runs.reminiscence",
     },
     5: {
-        "orion-field-digester.plasticity_half_life",
         "orion-durable-runs.personality_half_life",
         "orion-thought.thread_lapse",
         "orion-substrate-runtime.concept_activation_half_life",

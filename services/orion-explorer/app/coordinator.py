@@ -59,6 +59,7 @@ PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database
 # this answer opened got there; "met:another_look": some other look had it first, which proves nothing about this path), or why it was not.
 LOOK_OUT, MET, OWN_LOOK, ANOTHER_LOOK = "look:", "met:", "met:own_look", "met:another_look"
 GRAPH_THINGS = ("referent", "graph_node")
+OUT_OF_TIME_PASSES = 8              # out of database time, a pass comes this many times less often. Under 10: a pass ages the line by 10 passes at most
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
 LOOK_TIME_SPENT = "look_time_spent: this look had"            # its own database time, not a slow database. Says how much was left
@@ -980,6 +981,12 @@ class Coordinator:
 
     # --- the loop, and what it says about itself -------------------------------------------------------------------------------------
 
+    def pause_sec(self) -> float:
+        """Until the next pass. A pass costs about 0.1 s of database time, billed to the next look. Every 15 s that is about what 600 s a day releases,
+        so a coordinator that had run out stayed out. A nudge still wakes it at once, and the normal end of a look is one. A pass that
+        failed is tried again as soon as ever: what it says about time is from the pass before."""
+        return self.s.pass_sec * (OUT_OF_TIME_PASSES if self.last.get("idle") == DATABASE_TIME and not self.last_error else 1)
+
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             self._nudge.clear()
@@ -993,7 +1000,7 @@ class Coordinator:
                 self.last_error = why
             waits = [asyncio.ensure_future(stop.wait()), asyncio.ensure_future(self._nudge.wait())]
             try:
-                await asyncio.wait(waits, timeout=self.s.pass_sec, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait(waits, timeout=self.pause_sec(), return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for w in waits:
                     w.cancel()

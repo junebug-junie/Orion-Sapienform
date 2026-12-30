@@ -29,7 +29,7 @@ the next step goes by it. A sentinel's change still makes no finding while `SCOU
 
 ## What happens, in order
 
-1. Every 15 s, and at once when Prime's presence changes, the coordinator reads that presence. OFF, or not saved for 3 ticks: nothing
+1. Every 15 s (every 2 min while the database time is used up), and at once when Prime's presence or agenda changes, the coordinator reads that presence. OFF, or not saved for 3 ticks: nothing
    starts. A look that is running stores its step and waits. It goes on from there when Prime is back, and time in line does not count.
 2. With Prime present it takes one look, in this order: one Prime asked for; one that was cut; a thing an answer says to look at first; a graph look still owed from a lost login (at most every 2 h); a domain not looked at for 24 h (memory, graph, body, organ,
    intention); the oldest request in line; every second time, a possible link to check; else a drawn mode, *coverage* (longest wait
@@ -157,8 +157,9 @@ PYTHONPATH=../..:. python evals/run_live_look_eval.py --help # cost and findings
 ### The first numbers (2026-12-16 08:57 UTC, 300 looks, nothing written to the live database)
 
 - One look costs 0.10 s of database time on average, choosing included: body 0.21 s, intention 0.10 s, memory 0.09 s, organ 0.07 s. One
-  visit to all 4,235 things in 28 days is 151 looks and about 15 s a day, so the first budget of 600 s is far more than it needs. Seven
-  days of shadow give the budget to propose.
+  visit to all 4,235 things in 28 days is 151 looks and about 15 s a day, so the first budget of 600 s looked like far more than it needs.
+  That left out the passes that start nothing. On 2026-12-29 the looks used 29 s and choosing used 589 s. Since 2026-12-30 the budget is
+  1200 s, and a pass comes every 2 min while no time is left.
 - 300 looks made 127 connections, 14 gaps and 13 bridges. 108 looks opened records of two domains or more.
 - A random pair of named things that no record joins has a bridge in 0.24% of cases, so a bridge still says something.
 - **Convergence cannot fire yet.** No thing has links from two organs (0 of 12,039): memory, reading and curiosity each name their own

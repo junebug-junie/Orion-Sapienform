@@ -97,7 +97,7 @@ class DebtStart:
     last_reason: Optional[str] = None
 
 
-# --- 600 s of database time a day, released evenly --------------------------------------------------------------------
+# --- database time a day (EXPLORER_DB_SECONDS_PER_DAY), released evenly --------------------------------------------------------------------
 
 
 def db_time_left(spent: Iterable[tuple[datetime, float]], now: datetime, *, per_day: float, first: float = 0.0) -> float:

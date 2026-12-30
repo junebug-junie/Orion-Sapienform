@@ -272,6 +272,37 @@ def test_database_time_holds_work_back_and_it_stays_in_line():
     play(go, EXPLORER_DB_SECONDS_PER_DAY=960.0)
 
 
+def test_out_of_database_time_it_looks_less_often_and_a_nudge_still_wakes_it():
+    async def go(co, world, clock, presence):
+        a_line(world, 2)
+        world.cost = 24.0
+        await co.one_pass()
+        assert co.pause_sec() == co.s.pass_sec      # time left, so the next pass comes as always
+        await co.settle()
+        clock.on(minutes=1)
+        assert await co.one_pass() == 0 and co.last["idle"] == "database_time"
+        assert co.pause_sec() == 8 * co.s.pass_sec
+        co.last_error = "the pass after it failed"
+        assert co.pause_sec() == co.s.pass_sec
+        co.last_error = None
+        # The line must not lose waiting time to the longer pause: one pass counts at most 10 times pass_sec.
+        assert co.pause_sec() <= 10 * co.s.pass_sec
+        stop, passes, real = asyncio.Event(), [], co.one_pass
+
+        async def counted():
+            passes.append(await real())
+            stop.set() if len(passes) == 2 else asyncio.get_running_loop().call_later(0.05, co.nudge)
+
+        co.one_pass = counted
+        await asyncio.wait_for(co.run_forever(stop), 5)      # 8 x 15 s without the nudge
+        assert passes == [0, 0]
+        clock.on(hours=3)
+        await real()
+        assert co.pause_sec() == co.s.pass_sec
+        await co.settle()
+    play(go, EXPLORER_DB_SECONDS_PER_DAY=960.0)
+
+
 def test_a_look_stops_at_six_steps_at_its_database_seconds_and_at_its_wall_time(monkeypatch):
     async def go(co, world, clock, presence):
         a_line(world, 20)
@@ -399,7 +430,7 @@ def test_the_loop_says_when_it_can_not_work_and_goes_on():
 
 
 def test_the_shipped_settings_start_the_first_look_and_the_next_ones():
-    """An empty ledger, and one that was empty for days, both hold one look's worth: 25 s an hour alone never would."""
+    """An empty ledger, and one that was empty for days, both hold enough for one look at once. The floor for a small budget is in test_rules.py."""
     async def go(co, world, clock, presence):
         co.s = Settings()
         world.cost = 0.05

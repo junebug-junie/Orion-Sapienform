@@ -1,6 +1,7 @@
 """Links the house writes by itself are wiring, not surplus. Each rule is tied to the code that writes the link."""
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from orion.emergence.model import EmergenceGraph, GraphEdge, GraphNode
 from orion.emergence.projector import (
     WIRED_ACT_OBJECTS,
     WIRED_EXPERIENCE_LINKS,
+    WRITTEN_BY_SQL,
     project_experience_edges,
     project_grammar_acts,
     project_wants_and_pursuits,
@@ -46,12 +48,35 @@ def test_every_wired_link_is_left_out_and_its_neighbours_are_not() -> None:
     assert wired_experience_link("chat", "memory_episode:1", "cites", "orion_want:2") is None
 
 
+# Names WRITTEN_BY_SQL gives, and the writer whose SQL makes the link.
+RELABELLED = {"letter_verify": "curiosity"}
+
+
+def _writers() -> dict[str, str]:
+    """name -> SQL of every LinkWriter call in the real WRITERS tuple, however it is spelled. The SQL must be written in the call."""
+    tree = ast.parse((ROOT / "services/orion-durable-runs/app/experience_graph.py").read_text(encoding="utf-8"))
+    out: dict[str, str] = {}
+    for call in ast.walk(tree):
+        if not (isinstance(call, ast.Call) and getattr(call.func, "id", getattr(call.func, "attr", "")) == "LinkWriter"):
+            continue
+        given = {**dict(zip(("name", "sql"), call.args)), **{k.arg: k.value for k in call.keywords}}
+        name, sql = given["name"], given["sql"]
+        assert isinstance(name, ast.Constant) and name.value not in out, ast.dump(name)
+        assert isinstance(sql, (ast.Constant, ast.JoinedStr)), name.value
+        out[name.value] = sql.value if isinstance(sql, ast.Constant) else "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in sql.values)
+    assert len(out) >= 9
+    return out
+
+
+def _arms(sql: str) -> list[str]:
+    return re.split(r"\bUNION\b(?:\s+ALL)?", sql)
+
+
 def test_each_rule_names_a_link_its_writer_really_writes() -> None:
     """Proof from the writer, not from the names: the SQL of that writer selects this pair and this kind."""
-    text = (ROOT / "services/orion-durable-runs/app/experience_graph.py").read_text(encoding="utf-8")
-    blocks = {m.group(1): m.group(2) for m in re.finditer(r'LinkWriter\("(\w+)", f?"""(.*?)"""', text, re.S)}
+    blocks = _writers()
     for writer, a, kind, b in WIRED_EXPERIENCE_LINKS:
-        parts = [p for p in blocks[writer].split("UNION ALL") if f"'{a}:'" in p and f"'{kind}'" in p]
+        parts = [p for p in _arms(blocks[RELABELLED.get(writer, writer)]) if f"'{a}:'" in p and f"'{kind}'" in p]
         assert parts, (writer, a, kind, b)
         assert b == "*" or any(f"'{b}:'" in p for p in parts), (writer, a, kind, b)
     held = blocks["held"]
@@ -67,7 +92,7 @@ COUNTS_ON_PURPOSE: dict[tuple[str, str], str] = {
     ("memory", "'referent:' || r.node_id"): "a memory and the thing it is about: what the memory is about was read from its words",
     ("reading", "'reading_concept:' || left("): "same part of the house: a reading and its own concept",
     ("curiosity", "'prior:' ||"): "same part of the house: a run and the belief it tested",
-    ("curiosity", "(x->>'kind') || ':' ||"): "whoever wrote the question chose the records it names",
+    ("curiosity", "(x->>'kind') || ':' ||"): "Orion's question chose the records it names. A question code wrote is ``letter_verify``, and wired",
     ("cites", "FROM experience_use u"): "Orion named the record as something they used. Code-picked cites are left out in the SQL",
     ("sight", "'office_session:' || s.session_id AS to_ref"): "same part of the house: the camera and its visit",
     ("sight", "'office_session:' || s.session_id, t.event_id"): "same part of the house: a visit and its own evidence",
@@ -77,24 +102,22 @@ COUNTS_ON_PURPOSE: dict[tuple[str, str], str] = {
     ("pursuit", "w.want_id = p.want_id"): "Orion named the want when they opened the pursuit",
     ("pursuit", "jsonb_array_elements(m.left_refs)"): "Orion named what the pursuit left behind",
 }
-# The ``chat`` arm has two answers. A memory of a chat quotes the turn it had to quote: wired. A memory of a dream quotes the
-# record that Orion's dream picked (orion/memory/dream_day.py), so it has another kind on the far side, and counts.
+# The ``chat`` arm has two answers. A memory of a chat quotes the turn it had to quote: wired. A memory of a dream quotes a record
+# that the dream picked, sometimes a chat turn too: WRITTEN_BY_SQL calls that writer ``dream_ref``, and it counts.
 
 
 def test_every_link_writer_is_wiring_or_counts_on_purpose() -> None:
     """The list is complete, not only right: each SELECT of each writer has exactly one answer."""
-    text = (ROOT / "services/orion-durable-runs/app/experience_graph.py").read_text(encoding="utf-8")
-    blocks = {m.group(1): m.group(2) for m in re.finditer(r'LinkWriter\("(\w+)", f?"""(.*?)"""', text, re.S)}
-    assert len(blocks) == text.count('LinkWriter("') and len(blocks) >= 9
+    blocks = _writers()
     said = set()
     for writer, sql in blocks.items():
-        for arm in sql.split("UNION ALL"):
+        for arm in _arms(sql):
             wired = [r for r in WIRED_EXPERIENCE_LINKS if r[0] == writer and f"'{r[1]}:'" in arm and f"'{r[2]}'" in arm
                      and (r[3] == "*" or f"'{r[3]}:'" in arm)]
             counts = [c for c in COUNTS_ON_PURPOSE if c[0] == writer and c[1] in arm]
             said |= {*wired, *counts}
             assert (len(wired), len(counts)) in ((1, 0), (0, 1)), (writer, wired, counts, arm.strip()[:200])
-    assert said == {*WIRED_EXPERIENCE_LINKS, *COUNTS_ON_PURPOSE}  # and no rule is left over from a writer that is gone
+    assert said == {*(r for r in WIRED_EXPERIENCE_LINKS if r[0] not in RELABELLED), *COUNTS_ON_PURPOSE}  # and no rule is left over from a writer that is gone
 
 
 def test_an_act_naming_its_own_card_is_wiring_and_an_act_naming_a_topic_is_not() -> None:
@@ -188,4 +211,14 @@ def test_both_readers_of_experience_edge_ask_who_wrote_the_link() -> None:
     for path in ("services/orion-durable-runs/app/emergence_projector_loop.py", "orion/emergence/replay.py"):
         text = (ROOT / path).read_text(encoding="utf-8")
         read = text[: text.index("origin = 'earned'")]
-        assert "written_by" in read[read.rindex("from_ref, "):], path
+        assert "{WRITTEN_BY_SQL}" in read[read.rindex("from_ref, "):], path
+
+
+def test_a_question_the_house_wrote_is_wiring_and_a_dreams_own_pick_is_not() -> None:
+    from orion.curiosity.focus import LETTER_VERIFY_CORRELATION_PREFIX
+
+    assert f"'{LETTER_VERIFY_CORRELATION_PREFIX}'" in WRITTEN_BY_SQL and "%" not in WRITTEN_BY_SQL
+    assert _seen([_edge("letter_verify", "curiosity_run:r", "about", "act:a")]) == set()
+    assert _seen([_edge("curiosity", "curiosity_run:r", "about", "act:a")]) == {("curiosity_run:r", "act:a")}
+    assert _seen([_edge("chat", "memory_episode:m", "cites", "chat_turn:c")]) == set()
+    assert _seen([_edge("dream_ref", "memory_episode:m", "cites", "chat_turn:c")]) == {("memory_episode:m", "chat_turn:c")}

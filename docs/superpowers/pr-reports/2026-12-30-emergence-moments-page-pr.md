@@ -150,12 +150,15 @@ leaving out links the house writes. They do not yet approve closing `emergence_m
 - They asked if the list of house-written links is complete. It was not: the act the house matches to a new pursuit still counted.
   - Fix: that link and the one from a run to its reading are now wiring. `test_every_link_writer_is_wiring_or_counts_on_purpose` goes
     through every SELECT of every writer of `experience_edge`, and fails when one has no answer. It does not cover acts that name an object.
+  - A review of that fix found two more, inside links that one writer makes for two reasons. A question that code writes after a letter
+    fix counted as Orion's. A chat turn that a dream picked did not count. Both reads now tell them apart (`WRITTEN_BY_SQL`).
+  - The same review got a new writer past the first form of the test. It now reads the code's structure, not its layout.
 - They asked if anything says that the basis of the counts changed. Nothing did.
   - Fix: the `emergence_graph_backbone` record says so, with the replay run again on the new basis. The rest state still passes.
 - They asked if "Juniper asked" credits her with what Orion did. It could be read so.
   - Fix: the label is "Juniper wrote first", and the page says it does not mean she asked for what came next.
 - They asked which limit was hit, and if a story can vanish. It could, and an id limit cut by the letters of the id, not by age.
-  - Fix: reads keep the newest, and the page names each limit it hit.
+  - Fix: reads keep the newest, each list of ids is cut by itself, and the page names each limit it hit.
 
 ## Restart required
 

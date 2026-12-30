@@ -434,8 +434,18 @@ WIRED_EXPERIENCE_LINKS: dict[tuple[str, str, str, str], str] = {
     ("held", "dream_day", "cites", "memory_episode"): "run_output",     # the ids of the memories that dream stored
     ("curiosity", "reverie_question", "caused", "curiosity_run"): "run_id",  # the run the house gave the question to
     ("reading", "curiosity_run", "caused", "*"): "run_id",              # the run a reading was started from
+    ("letter_verify", "curiosity_run", "about", "*"): "house_question",  # a question code wrote, about an act code picked
     ("pursuit", "act", "caused", "pursuit"): "parent_act",              # the take-on the house matched by turn (pursuit_store._open)
 }
+# ``written_by`` names the reader, and two readers write both kinds of link. Both reads of experience_edge (alias e) select this
+# instead, so the two are told apart by the record the link rests on. No percent signs: one caller passes it to psycopg.
+WRITTEN_BY_SQL = (
+    # A dream picks the records its memories quote, a chat turn included. A memory of a chat quotes the turn it had to quote.
+    "CASE WHEN strpos(e.evidence_ref, ':dream_ref:') > 0 THEN 'dream_ref' "
+    # services/orion-hub/scripts/letter_verify_desk.py queues a question of its own, with origin "self".
+    "WHEN EXISTS (SELECT 1 FROM curiosity_focus_request f WHERE e.evidence_ref = 'curiosity_focus_request:' || f.focus_id "
+    "AND starts_with(f.chat_correlation_id, 'letter_verify:')) THEN 'letter_verify' ELSE e.written_by END AS written_by"
+)
 # (actor, verb, start of object_ref): an act that names the card, call or letter it is itself about.
 WIRED_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ("vision.ask", "ask", "orion_ask:"),             # orion/grammar/camera_ask_acts.py

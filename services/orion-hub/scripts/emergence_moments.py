@@ -33,7 +33,7 @@ def _obj(raw: Any) -> Any:
 
 
 class _Reads:
-    """Row and id limits. ``cut_by`` names each limit a read hit, and the page says which. Every read is newest first."""
+    """Row and id limits. ``cut_by`` names each limit a read hit, and the page says which. Rows are read newest first, and each list of ids is cut by itself."""
 
     def __init__(self, conn: Any) -> None:
         self.conn, self.cut_by = conn, []
@@ -98,7 +98,7 @@ async def load_moments(conn: Any) -> dict[str, Any]:
     ids = refs_to_read(rows)
 
     pursuits = [dict(r) for r in await conn.fetch(
-        "SELECT pursuit_id, words, why, opened_turn_id, want_id, state, opened_at FROM orion_pursuit WHERE pursuit_id = ANY($1::text[])",
+        "SELECT pursuit_id, words, why, opened_turn_id, want_id, state, opened_at FROM orion_pursuit WHERE pursuit_id = ANY($1::text[]) ORDER BY opened_at DESC",
         reads.some(ids["pursuit"]))]
     pids = [p["pursuit_id"] for p in pursuits]
     steps = await reads.fetch(  # newest first, so a limit never drops how a story ended
@@ -111,14 +111,14 @@ async def load_moments(conn: Any) -> dict[str, Any]:
         "SELECT event_id, want_id, action, words, because, status, at, stored_at, turn_corr, supersedes_event_id, also_supersedes, "
         "wait_for, from_need FROM orion_want_event WHERE want_id IN (SELECT want_id FROM orion_want_event "
         "WHERE want_id = ANY($1::text[]) OR event_id = ANY($2::text[]) OR turn_corr = ANY($3::text[])) ORDER BY at DESC",
-        reads.some([*ids["want"], *(p["want_id"] for p in pursuits)]), reads.some(ids["orion_want"]), reads.some(ids["turn"]))
+        [*reads.some(ids["want"]), *reads.some(p["want_id"] for p in pursuits)], reads.some(ids["orion_want"]), reads.some(ids["turn"]))
     questions = [{**dict(r), "outcome": _obj(r["outcome"])} for r in await conn.fetch(
         "SELECT question_id, question, why, outcome, created_at, outcome_at FROM reverie_question WHERE question_id::text = ANY($1::text[])",
         reads.some(ids["reverie_question"]))]
     pages, wiki_readable = await asyncio.to_thread(_read_pages, reads.some(ids["wiki"]))
 
-    turn_ids = reads.some([*ids["turn"], *(p["opened_turn_id"] for p in pursuits), *(w["turn_corr"] for w in wants if w["action"] == "spoke"),
-                      *(p.get("turn_id") for p in pages.values())])
+    turn_ids = [t for some in (ids["turn"], (p["opened_turn_id"] for p in pursuits), (w["turn_corr"] for w in wants if w["action"] == "spoke"),
+                               (p.get("turn_id") for p in pages.values())) for t in reads.some(some)]
     turns: dict[str, dict[str, Any]] = {}
     for r in await conn.fetch(
             "SELECT correlation_id, ts, raw->>'source' AS source, raw->'surface_context' AS surface_context, "

@@ -91,6 +91,7 @@ path of a file with the full result; read only what you need from that file.
   thread <id>            one thread of that agenda: findings, evidence, shared sources, answers.
   turn-steps <chat> [<n>]  your tool calls + results in that chat's last n turns (1-5).
   take-ons [<days>]      sub-agents each take-on started.
+  values [<days>]        the value named after each choice your slow thinking made, or none.
   day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
@@ -102,6 +103,7 @@ path of a file with the full result; read only what you need from that file.
   paint "<prompt>"       queue one picture from this turn (at most 6 a Denver day). It comes back
                          in this chat and by email, with this turn's id. `paint last`: copy the newest one here.
   watch [off|on] --why "..."  watch a person's game or decline.
+  shown [<setting>|set <setting> more|short|off --why "..." [--until DAY]|undo <setting>]  what your own runs start with.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
@@ -2627,6 +2629,32 @@ def cmd_watch(args: list[str], out: Out, runner=None, publish=None) -> str:
     return capped(lines, tail=f"full result: {path}")
 
 
+def cmd_shown(args: list[str], out: Out, runner=None, publish=None) -> str:
+    """`shown`: Orion sets what they are shown at the start of their own curiosity and self-inquiry runs."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import shown as sh
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        req = sh.parse(args)
+        if req["action"] == "status":
+            runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+            lines, payload = sh.status(rows=lambda sql: psql_rows(runner, sql))
+            name = "shown"
+        elif req["action"] == "describe":
+            lines, payload = sh.describe(req["setting"])
+            name = f"shown-{req['setting']}"
+        else:
+            runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+            reading = sh.hub_reads(lambda sql: psql_rows(runner, sql))
+            lines, payload = sh.set_choice(req["setting"], req["level"], req["why"], until=req["until"], hub_reading=reading, publish=publish)
+            name = f"shown-{req['setting']}-{req['level']}"
+    except (sh.ShownError, ValueError, RuntimeError) as exc:
+        raise DigError(f"shown: {exc}") from exc
+    path = out.write(name, payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
 def cmd_look(word: str | None, out: Out) -> str:
     """`look`: each camera's newest frame age; `look <camera>`: copy its newest frame for Read."""
     from orion.dig import look as lk
@@ -3040,6 +3068,22 @@ def cmd_take_ons(days: str, out: Out, runner=None, find=None) -> str:
     found = take_ons.read_take_ons(rows, find, last_generation)
     path = out.write("take-ons", [{**t.__dict__, "dispatches": t.dispatches} for t in found])
     return capped(take_ons.render(found, int(days)), tail=f"full list: {path}")
+
+
+def cmd_values(days: str, out: Out, runner=None) -> str:
+    """The value Prime named after each choice, or none (orion/dig/prime_values.py). Read-only."""
+    from orion.dig import prime_values as pv
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    if not (days.isascii() and days.isdigit()) or not 1 <= int(days) <= pv.MAX_DAYS:
+        raise DigError(f"values: <days> must be a number 1-{pv.MAX_DAYS}, got {days!r}")
+    runner = runner or ReadOnlyPsql(timeout_sec=60.0)
+    try:
+        counts, newest = (pv.read(runner, sql) for sql in (pv.counts_sql(int(days)), pv.newest_sql(int(days))))
+    except pv.ValuesError as exc:
+        raise DigError(f"values: {exc}") from exc
+    path = out.write("values", {"counts": counts, "newest": newest})
+    return capped(pv.render(counts, newest, int(days)), tail=f"the newest {pv.NEWEST_READ} in full: {path}")
 
 
 # --- Claude's tools: Orion's standing grants (spec 2026-11-12-claude-hub-tools-orion-consent) -----
@@ -3473,6 +3517,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_day_letter(_parse_day(a[0]), a[1])
         elif ns.command == "take-ons" and len(a) <= 1:
             text = cmd_take_ons(a[0] if a else "7", out)
+        elif ns.command == "values" and len(a) <= 1:
+            text = cmd_values(a[0] if a else "30", out)
         elif ns.command == "claude-grants" and not a:
             text = cmd_claude_grants(out)
         elif ns.command == "claude-grants" and len(a) >= 5 and a[0] == "set" and a[3] == "because":
@@ -3496,6 +3542,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_paint(a, out)
         elif ns.command == "watch":
             text = cmd_watch(a, out)
+        elif ns.command == "shown":
+            text = cmd_shown(a, out)
         elif ns.command == "consult" and len(a) <= 1:
             text = cmd_consult(a[0] if a else None, out)
         elif ns.command == "gpt":

@@ -610,6 +610,11 @@ services:
     - name: public.prime_thought_attention
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/prime_thought_attention.py
+    - name: public.prime_choice_value
+      # INSERT only, on purpose: this service builds parts of what Prime is shown (tests/test_prime_values_stay_records.py)
+      privileges: [INSERT]
+      ref: services/orion-durable-runs/app/prime_choice_value.py
+      primary_basis: migration REQUIRED-BY
     - name: public.experience_shown_shuffle
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
@@ -635,6 +640,12 @@ services:
     - name: public.orion_need_reach
       privileges: [INSERT, UPDATE, SELECT]
       update_columns: [quiet_at]
+      ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
+    # UPDATE only raises last_at and passes: one rise refused for one reason stays one row.
+    - name: public.orion_need_refusal
+      privileges: [INSERT, UPDATE, SELECT]
+      update_columns: [last_at, passes]
       ref: services/orion-durable-runs/app/want_life.py
       primary_basis: migration REQUIRED-BY
     - name: public.orion_want_offer
@@ -1552,6 +1563,19 @@ services:
     - name: public.orion_review_keepup_switch
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/review_keepup_routes.py
+    # What Orion set for the start of their own runs, and for each run what was in force and what it changed (dig shown).
+    - name: public.orion_shown_choice
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/shown_desk.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_shown_desk
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/shown_desk.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_shown_run
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/shown_desk.py
+      primary_basis: migration REQUIRED-BY
     - name: public.person
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/people_routes.py
@@ -2915,6 +2939,8 @@ services:
     - public.journal_entries
     - public.memory_crystallization_history
     - public.memory_crystallizations
+    - public.orion_shown_choice
+    - public.orion_shown_desk
     - public.person
     - public.person_fact
     - public.prediction_turn_self_bet

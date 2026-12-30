@@ -22,7 +22,7 @@ from orion.attention import win_offers as wo  # noqa: E402
 T = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 M, H = timedelta(minutes=1), timedelta(hours=1)
 MIGRATIONS = ["manual_migration_prime_thought_attention_v1.sql", "manual_migration_attention_win_offer_v1.sql",
-              "manual_migration_prime_presence_v1.sql", "manual_migration_prime_thought_attention_reads_v1.sql",
+              "manual_migration_prime_presence_v1.sql", "manual_migration_prime_thought_attention_reads_v1.sql", "manual_migration_prime_thought_attention_wants_v1.sql",
               "manual_migration_attention_test_progress_v1.sql"]
 SOURCES = """
 CREATE TABLE substrate_attention_broadcast_log (log_id text, generated_at timestamptz, projection_json jsonb);

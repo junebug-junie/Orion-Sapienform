@@ -20,6 +20,8 @@ LIFE = MIGRATION.with_name("manual_migration_orion_want_life_v1.sql")
 ROLLBACK = MIGRATION.with_name("manual_migration_orion_want_life_v1_rollback.sql")
 NEED = MIGRATION.with_name("manual_migration_orion_need_reach_v1.sql")
 NEED_ROLLBACK = MIGRATION.with_name("manual_migration_orion_need_reach_v1_rollback.sql")
+# What dig reads beside them: a want's pursuits, what Prime was shown, and the rises that made no offer.
+READ_TOO = [MIGRATION.with_name(f"manual_migration_{n}.sql") for n in ("orion_pursuit_v1", "prime_thought_attention_v1", "prime_thought_attention_wants_v1", "orion_need_refusal_v1")]
 GRANT = REPO / "scripts" / "sql" / "2026-12-24_grant_orion_readonly_orion_want_life.sql"
 T = datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc)
 # The tables dig's reads join (only the columns they read).
@@ -211,7 +213,8 @@ def test_the_life_of_a_want_on_the_real_ddl():
             W.require_life(Runner(), "needs")
         assert q(W.show_sql(wid))[0]["serves"] is None  # dig may be ahead of this one too
         for _ in range(2):
-            _run(engine, NEED)
+            for path in (NEED, *READ_TOO):
+                _run(engine, path)
         (old,) = q(W.show_sql(wid))
         assert old["about"] == [] and old["wait_for"] is None and old["words"] == "a town"
 
@@ -309,7 +312,7 @@ def test_the_read_grant_names_every_column_of_the_tables_of_a_wants_life():
     pytest.importorskip("psycopg2")
     import re
 
-    tables = ("orion_want_touch", "orion_want_touch_mark", "orion_want_offer", "orion_need_reach")
+    tables = ("orion_want_touch", "orion_want_touch_mark", "orion_want_offer", "orion_need_reach", "orion_need_refusal")
     named = re.compile(r"\b(?:" + "|".join(tables) + r")\b")
     later = [p for p in sorted(LIFE.parent.glob("manual_migration_*.sql"))
              if p != LIFE and not p.stem.endswith("_rollback") and named.search(p.read_text(encoding="utf-8"))]
@@ -380,6 +383,8 @@ def test_a_need_that_reached_for_a_want_on_the_real_ddl():
             if path == LIFE:
                 with engine.begin() as c:
                     c.exec_driver_sql("CREATE TABLE orion_project (project_id text, title text, status text, opened_at timestamptz)")
+            _run(engine, path)
+        for path in READ_TOO:
             _run(engine, path)
         with engine.begin() as c:
             for ddl in (*JOINED, "CREATE TABLE grammar_acts (act_id text, actor text, verb text, object_ref text, goal_ref text, "

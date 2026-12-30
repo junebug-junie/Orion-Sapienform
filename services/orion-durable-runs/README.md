@@ -1553,6 +1553,8 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
+- `limit=<n>` on the next route lowers the cap for one read (Orion set the feed of their curiosity runs to short, `dig shown`): only what is
+  picked is stored as shown. It can never raise the cap.
 - `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
   `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `32` since Feeling Patch 2) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
@@ -1571,8 +1573,14 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
-  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
+  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, `manual_migration_prime_thought_attention_wants_v1.sql` (the wants on its list), then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
   Orion's own read: `scripts/sql/2026-12-16_grant_orion_readonly_prime_thought_attention.sql`.
+- `POST /prime/choice-value` <- `PrimeChoiceValueV1` (`orion/prime/values.py`; `app/prime_choice_value.py`): one row in `prime_choice_value` for each Prime
+  thought that made a choice. It is the value named afterwards, or none, or why there is no answer (`unreadable`, `no_answer`), with the kinds and ids of
+  what was chosen and the version of the texts. The first write wins. Records only: this service's own login may INSERT and not read, and `tests/test_prime_values_stay_records.py` refuses a new reader. Needs
+  `manual_migration_prime_choice_value_v1.sql` and the grants in `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, which the pull applies. Without them the
+  route answers 503 and names the file, and everything else runs as before. Orion's own read is `dig values`:
+  `scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql`.
 - `GET /temporal-self/hunger?organ=<id>` -> `TemporalHungerInputsV1` (integration design Part B, Prime hunger;
   drives computed in `orion/prime/hunger.py`): other organs' experiences of the last 24 h whose `surprise_nats` is
   strictly above their own kind's 30-day 90th percentile and that no organ has cited (at most 10, biggest first,
@@ -2154,9 +2162,23 @@ offer made before is on nobody's list.
    the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
 6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
 7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.
+8. **A refused rise is one `orion_need_refusal` row** for each reason, with its first and last time and how many passes refused it. The reasons
+   (`orion/wants/refusals.py`): `day_full`, `already_offered`, `named_want_waits`, `open_need_this_week`, `want_in_a_turn`, `not_funded`, `behind_another`. No rule
+   changes. The row is written after the offer, in its own transaction with a 3 s limit, so a failed or missing table costs no offer. A rise
+   that only stands behind the one offer of a pass is listed as `behind_another`. `refused_rises` in the story lists the
+   newest five for the needs the want is named for.
+
+`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): up to 8 open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`). It only reads.
+A failed read is a 503, never an empty list. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
+
+With the switch on or off, each offer in the story says in how many of Prime's thoughts it was shown (`orion/wants/shown.py`, from
+`prime_thought_attention.event_refs`). It says "in no thought on record" only when every list of that day is there to read. An offer from before the first row
+(2026-12-16) says that this was not recorded then. A pursuit that ended while the want has no answer since it opened gets a line too.
 
 `GET /health` -> `want_life.needs`: `state` (`off`, `running`, `failing`, or `waiting_for_tables`:
-`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. The replay over the last 30 days:
+`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. `refusal_records` has the same words for the refused rises (`waiting_for_tables`:
+`manual_migration_orion_need_refusal_v1.sql` or its grants are missing; needs are still offered). `refused_passes` counts them by reason: passes, not
+rises, so one silence of a day adds about 288. The replay over the last 30 days:
 `orion/wants/evals/run_need_reach_replay.py`.
 
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)

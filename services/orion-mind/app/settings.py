@@ -281,6 +281,14 @@ class Settings(BaseSettings):
     # A need can bring a want Orion named for it, or come as an open need (orion/prime/wants.py; design 2026-12-25-need-reaches-want).
     # orion-durable-runs has the same setting and makes the offers; both must be true. false = Prime's frame and prompt are as before.
     ORION_NEED_REACH_ENABLED: bool = Field(default=False, alias="ORION_NEED_REACH_ENABLED")
+    # Prime can take up a want of Orion's that nothing offered (orion/prime/wants_menu.py;
+    # docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, amendment of 2026-12-30).
+    # Needs PRIME_INTENTION_TAKE_ON_ENABLED and event mode. false = no read, no section in the frame, no move.
+    PRIME_WANTS_MENU_ENABLED: bool = Field(default=False, alias="PRIME_WANTS_MENU_ENABLED")
+    # After a thought that made a choice has ended, a second question: was one of the duties or articles at work in it, or none
+    # (orion/prime/values.py; the same amendment, part 4). Nothing of it is ever given to Prime at a thought, so it is not in
+    # orion/prime/reads.py. false = no second call and no record.
+    PRIME_VALUES_ENABLED: bool = Field(default=False, alias="PRIME_VALUES_ENABLED")
     # The work agenda (issue #5158, app/prime_agenda.py). Where the explorers' findings are read (GET /exploration/findings). Empty = the agenda is
     # off: no read, no section in the frame, no thread, no wake.
     PRIME_EXPLORER_URL: str = Field(default="http://orion-athena-explorer:8133", alias="PRIME_EXPLORER_URL")

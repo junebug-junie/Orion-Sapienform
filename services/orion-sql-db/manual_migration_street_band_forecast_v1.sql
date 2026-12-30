@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-prediction, orion-actions
+-- ORION-MIGRATION-REQUIRED-BY: orion-prediction, orion-actions, orion-durable-runs
 -- The walkway by parts of the day: what Orion said about people, dogs and the mail truck, and what came.
 -- Design: docs/superpowers/specs/2026-12-30-street-bands-design.md. Model: orion/prediction/street_bands.py.
 -- flat_p is the guess with no knowledge of the hour; beating it is the test.

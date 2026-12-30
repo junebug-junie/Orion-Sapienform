@@ -80,7 +80,7 @@ def outcome_terms(stated_p: float, happened: bool) -> OutcomeTerms:
 
 def subject_kind(subject_key: str) -> str | None:
     head = str(subject_key or "").split(":", 1)[0]
-    return head if head in ("individual", "label") else None
+    return head if head in ("individual", "label", "band") else None
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,7 @@ class StreetRhythmOutcome:
     scored_at: datetime
     stated_p: float
     terms: OutcomeTerms
-    key_age_days: float | None   # individual: window_start - first sighting; label: None
+    key_age_days: float | None   # individual: window_start - first sighting; label, band: None
 
     def event(self) -> dict[str, Any]:
         """The ``prediction.street_rhythm_surprise.v1`` payload (orion/schemas/prediction.py)."""
@@ -151,8 +151,9 @@ class StreetRhythmLive:
     queue their events for the bus. Read-only on the database. In-memory dedupe: a restart republishes
     the last 30 min once, which the substrate fold absorbs (it keys samples by expectation_id)."""
 
-    def __init__(self, store: Any, *, clock=None):
+    def __init__(self, store: Any, *, bands: bool = False, clock=None):
         self._store = store
+        self._bands = bands   # also read the graded bands (street_band_forecast, app/street_bands.py)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._seen: dict[str, datetime] = {}
         self._pending: list[dict[str, Any]] = []
@@ -166,7 +167,8 @@ class StreetRhythmLive:
         now = _aware(self._clock())
         since = now - PUBLISH_MAX_AGE
         self._seen = {k: t for k, t in self._seen.items() if t >= since}
-        rows = self._store.street_rhythm_outcomes(since)
+        rows = self._store.street_rhythm_outcomes(since) + (
+            self._store.street_band_outcomes(since) if self._bands else [])
         queued = 0
         for row in rows:
             eid = str(row.get("expectation_id") or "")
@@ -181,11 +183,6 @@ class StreetRhythmLive:
             queued += 1
         self.last = {"at": now.isoformat(), "rows": len(rows), "queued": queued}
         return queued
-
-    def queue(self, outcome: StreetRhythmOutcome) -> None:
-        """A forecast graded in this process (app/street_bands.py): same surprise, same event."""
-        self._pending.append(outcome.event())
-        self._bump("scored_band")
 
     def take_pending_events(self) -> list[dict[str, Any]]:
         out, self._pending = self._pending, []

@@ -868,9 +868,9 @@ Needs `manual_migration_person_record_v1.sql`; without it the step reports
 `orion/person_model/evals/run_person_record_backfill_eval.py --live <dsn>`.
 
 **Rhythm loop** (`app/vision_rhythm.py`, every `VISION_RHYTHM_INTERVAL_SEC`,
-default 900 s). Subjects are individuals and the labels in
-`VISION_RHYTHM_LABELS` (arrivals from `vision_scene_inventory`: first positive
-window after `VISION_RHYTHM_ARRIVAL_GAP_SEC` without one). Per
+default 900 s). Subjects are individuals, except cars nobody has
+named (2026-12-30: the camera cannot tell cars apart). Parts of the day (people,
+dogs, the mail truck) are predicted by orion-prediction, `street_band_forecast`. Per
 (stream, subject, weekday/weekend/any) it fits a circular kernel density over
 local minute-of-day and emits `vision_percept_expectation` rows for the next
 24 h only with >= 5 occurrences over >= 5 distinct days, each window itself

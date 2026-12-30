@@ -644,7 +644,7 @@ perception prediction error. The room camera has no forecast, so it has no count
 - **Refused, never scored as misses**: unscorable windows (the camera did not watch), and
   `individual:` subjects with no sighting in the 7 days before the window (`stale_key`) or no
   sighting at all (`unknown_key`; a re-anchor can remove a key, #3388). Label subjects
-  (`label:vehicle`, `label:mail truck`) are classes and have no stale rule.
+  (`label:vehicle`, `label:mail truck`; not stated any more since 2026-12-30) are classes and have no stale rule.
 - **Publish**: every `PREDICTION_STREET_RHYTHM_TICK_SEC` (60 s), each new outcome scored in the last
   30 min goes out as one `prediction.street_rhythm_surprise.v1` on
   `orion:prediction:street_rhythm_surprise`. Kill switch `PREDICTION_STREET_RHYTHM_EVENTS_ENABLED` (on).
@@ -657,6 +657,25 @@ perception prediction error. The room camera has no forecast, so it has no count
   misses at stated p >= 0.9. It also reports the refusal rate, n per calibration bucket, excess by key
   age, and the correlation with walkway scene change and the street alarm. CI runs it on the committed
   14-day fixture (`evals/fixtures/street_rhythm_2026-11-25.json`, ids hashed, no names).
+
+## The walkway by parts of the day (`app/street_bands.py`, 2026-12-30)
+
+How likely is a person, a dog or the mail truck between 9 and 12 tomorrow? Design:
+`docs/superpowers/specs/2026-12-30-street-bands-design.md`. Model: `orion/prediction/street_bands.py`.
+
+- **State**: after 22:10 local, 15 rows for tomorrow (3 kinds x 5 bands: 6-9, 9-12, 12-15, 15-18, 18-22), from the
+  same band on the 28 days before. For people also a range of how many times someone came by. That counts arrivals (in
+  view after five minutes without one), never heads. A band with under 10 watched days states nothing. A row is written
+  once, before its band opens. `flat_p` beside each chance is the guess that knows only how busy the street is.
+- **Grade**: 10 minutes after a band ends. `met` if it came; `missed` only when the camera delivered at least 80 % of
+  the band's minutes, otherwise `unscorable`.
+- **Out**: rows in `street_band_forecast`; each graded one also goes out as `prediction.street_rhythm_surprise.v1` with
+  `subject_kind: band`. orion-substrate-runtime must know that word first, so it is deployed before this service.
+- **Reader**: orion-actions' nightly walkway entries (22:30 local), and the self-monitor (`vision.street_bands`).
+- **Switch**: `PREDICTION_STREET_BANDS_ENABLED` (on). It runs with `PREDICTION_STREET_RHYTHM_EVENTS_ENABLED=false` too;
+  then nothing is published. `/health` `street_bands` shows the last pass.
+- **Eval** (reads only): `PREDICTION_PG_DSN=... python evals/run_street_bands_replay_eval.py --days 14` replays the model
+  against the flat guess. Keep it only if it wins for people and the mail truck after 14 days live.
 
 ## Family A: every body and room reading at once
 

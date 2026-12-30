@@ -867,12 +867,6 @@ class Settings(BaseSettings):
     # A window the camera watched for less than this fraction of is graded
     # unscorable, not missed.
     vision_rhythm_min_coverage: float = Field(0.8, alias="VISION_RHYTHM_MIN_COVERAGE")
-    # Label subjects (from vision_scene_inventory counts). An arrival is the
-    # first window with count > 0 after at least VISION_RHYTHM_ARRIVAL_GAP_SEC
-    # without one -- a debounced 0 -> >0, so detector flicker is not an arrival.
-    vision_rhythm_labels: str = Field("vehicle,package,mail truck", alias="VISION_RHYTHM_LABELS")
-    vision_rhythm_label_streams: str = Field("walkway", alias="VISION_RHYTHM_LABEL_STREAMS")
-    vision_rhythm_arrival_gap_sec: float = Field(300.0, alias="VISION_RHYTHM_ARRIVAL_GAP_SEC")
     # The expect key (orion:vision:expect:<stream>) is refreshed on its own,
     # cheap clock -- the open-window query and SET/DEL only, no fitting -- so
     # steering starts within this many seconds of a window opening rather

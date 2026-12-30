@@ -24,10 +24,6 @@ from app.vision_rhythm import RhythmConfig, run_one_expect_refresh, run_one_rhyt
 logger = logging.getLogger("sql-writer.vision_rhythm_loop")
 
 
-def _csv(raw: str) -> tuple[str, ...]:
-    return tuple(p.strip() for p in (raw or "").split(",") if p.strip())
-
-
 def rhythm_config(settings: Settings) -> RhythmConfig:
     return RhythmConfig(
         min_occurrences=int(settings.vision_rhythm_min_occurrences),
@@ -37,9 +33,6 @@ def rhythm_config(settings: Settings) -> RhythmConfig:
         min_confidence=float(settings.vision_rhythm_min_confidence),
         max_per_subject=int(settings.vision_rhythm_max_per_subject),
         score_lag_sec=float(settings.vision_rhythm_score_lag_sec),
-        labels=_csv(settings.vision_rhythm_labels),
-        label_streams=_csv(settings.vision_rhythm_label_streams),
-        arrival_gap_sec=float(settings.vision_rhythm_arrival_gap_sec),
         local_tz=str(settings.vision_local_tz),
         min_coverage=float(settings.vision_rhythm_min_coverage),
     )

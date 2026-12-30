@@ -7,7 +7,8 @@ street_band_forecast. One pass per tick of the street rhythm loop (app/main.py):
 2. state what is missing: today's bands that have not begun, and tomorrow's once today's last band can be graded.
    The nightly journal (orion-actions, 22:30 local) reads both.
 
-A row is written once, before its band opens, and never restated.
+A row is written once, before its band opens, and never restated. The surprise of a graded band is read back from
+the table by app/street_rhythm.py, like every other walkway forecast.
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.street_rhythm import StreetRhythmLive, StreetRhythmOutcome, outcome_terms
 from orion.prediction import street_bands as sb
 
 logger = logging.getLogger("orion-prediction.street_bands")
@@ -38,9 +38,8 @@ def forecast_id(subject: str, f: sb.BandForecast) -> str:
 
 
 class StreetBands:
-    def __init__(self, store: Any, surprise: StreetRhythmLive | None = None, *, clock=None):
+    def __init__(self, store: Any, *, clock=None):
         self._store = store
-        self._surprise = surprise
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._tz = ZoneInfo(sb.LOCAL_TZ)
         self._not_before: dict[Any, datetime] = {}
@@ -68,16 +67,9 @@ class StreetBands:
             cov = sb.band_coverage(minutes, r["window_start"].astimezone(timezone.utc),
                                    r["window_end"].astimezone(timezone.utc))
             status = sb.score(count, cov)
-            if not self._store.score_street_band(r["forecast_id"], status=status, actual_count=count, coverage=cov,
-                                                 in_range=sb.in_range(count, cov, r["count_low"], r["count_high"]),
-                                                 scored_at=now):
-                continue
-            n += 1
-            if self._surprise is not None and status in ("met", "missed"):
-                self._surprise.queue(StreetRhythmOutcome(
-                    expectation_id=f"street_band_forecast:{r['forecast_id']}", subject_key=f"band:{r['subject']}",
-                    subject_kind="band", window_start=r["window_start"], window_end=r["window_end"], scored_at=now,
-                    stated_p=float(r["p"]), terms=outcome_terms(float(r["p"]), status == "met"), key_age_days=None))
+            n += self._store.score_street_band(r["forecast_id"], status=status, actual_count=count, coverage=cov,
+                                               in_range=sb.in_range(count, cov, r["count_low"], r["count_high"]),
+                                               scored_at=now)
         return n
 
     def _issue(self, now: datetime) -> int:

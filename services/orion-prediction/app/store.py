@@ -1288,6 +1288,20 @@ class PostgresStore:
             "scored_at = %s WHERE forecast_id = %s AND status = 'open' RETURNING forecast_id",
             (status, actual_count, coverage, in_range, scored_at, forecast_id)))
 
+    def street_band_outcomes(self, since: datetime, until: datetime | None = None,
+                             stream_id: str = "walkway") -> list[dict]:
+        """Graded bands in the shape of ``street_rhythm_outcomes``, for the same surprise."""
+        sql = ("SELECT 'street_band_forecast:' || forecast_id AS expectation_id, stream_id, 'band:' || subject AS "
+               "subject_key, window_start, window_end, p AS confidence, status, scored_at, "
+               "NULL::timestamptz AS last_seen_before, NULL::timestamptz AS first_seen_before "
+               "FROM street_band_forecast WHERE stream_id = %s AND status IN ('met', 'missed', 'unscorable') "
+               "AND scored_at >= %s")
+        args: list = [stream_id, since]
+        if until is not None:
+            sql += " AND scored_at < %s"
+            args.append(until)
+        return self._read_only(sql + " ORDER BY scored_at, forecast_id", args, STREET_RHYTHM_READ_TIMEOUT_MS)
+
     # --- Street rhythm surprise (app/street_rhythm.py; read-only, vision_* are orion-sql-writer's) -----
     # Kept in its own block, apart from the Juniper-reachable reads.
     def street_rhythm_outcomes(self, since: datetime, until: datetime | None = None,

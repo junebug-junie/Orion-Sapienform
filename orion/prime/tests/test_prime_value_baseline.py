@@ -79,6 +79,13 @@ def test_a_handful_of_answers_is_not_dead():
     assert low < 8 / 60 < high and m.gap_interval(4, 12, 60) == pytest.approx((-high, -low), abs=1e-6)
 
 
+def test_works_is_only_about_the_texts_it_was_asked_with():
+    got = m.verdict(rows(GAP_SHOWN))
+    assert m.for_texts(got, {"v1"}, "v1")["verdict"] == "works"
+    for asked, now in (({"v1"}, "v2"), ({"v1", "v2"}, "v2"), ({"v1"}, None)):
+        assert m.for_texts(got, asked, now)["verdict"] == "unclear"
+
+
 def test_answers_that_can_not_be_read_are_counted_and_enough_of_them_is_dead():
     bad = [{**r, "real": {"status": "unreadable", "value_id": None}} for r in rows([(None, None)] * 12)]
     got = m.verdict(bad + rows([(IDS[n % 11], None) for n in range(28)]))

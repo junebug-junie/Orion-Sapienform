@@ -75,6 +75,17 @@ def test_a_line_says_where_the_want_was_said_and_marks_a_graded_prompt():
     assert "in a turn of kind session roundup)" in line("session_roundup:session-roundup-20261223T0200") and "in a turn with no record" in line(None)
 
 
+def test_a_want_said_only_into_a_graded_prompt_is_listed_only_while_it_is_held():
+    """Orion's rule (review of PR #6079)."""
+    said_in = {"g": "curiosity_self_sense_eval", "g2": "curiosity_self_sense_eval:run-3", "c": "chat", "lost": None}
+    events = [event(1, turn_corr="g"), event(2, turn_corr="g2"), event(2, "held", at=T - timedelta(days=1), turn_corr="c"), event(3, turn_corr="c"),
+              event(4, turn_corr="g"), event(4, "changed", turn_corr="c"), event(5, turn_corr="lost"), event(6, turn_corr="no such turn")]
+    graded = wm.only_graded(events, said_in)
+    assert graded == {wid(1), wid(2)}               # 4 has words from a chat too. A turn with no record is not taken for a graded one
+    got = wm.draw(events, busy=(), day=DAY, graded=graded)
+    assert ids(got)[0] == wid(2) and set(ids(got)) == {wid(n) for n in (2, 3, 4, 5, 6)} and got.open_wants == 5
+
+
 def test_its_concern_has_the_form_every_offer_of_a_want_has():
     ref = wm.offer_ref(wid(1), "thought-1")
     assert want_id_of(ref) == wid(1) and goal_ref_of(ref) == f"want:{wid(1)}" and ref != wm.offer_ref(wid(1), "thought-2")

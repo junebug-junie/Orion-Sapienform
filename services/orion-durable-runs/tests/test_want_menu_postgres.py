@@ -52,6 +52,12 @@ def test_each_line_knows_the_turn_the_want_was_said_in():
         assert [x.said_in for x in (await read_menu(w.pool, w.now)).wants] == [None, None]         # no such table yet
         await w.sql("CREATE TABLE IF NOT EXISTS harness_turn_trace (correlation_id text PRIMARY KEY, workflow text)")
         await w.sql("INSERT INTO harness_turn_trace (correlation_id, workflow) VALUES ('corr-graded', 'curiosity_self_sense_eval')")
+        got = await read_menu(w.pool, w.now)
+        assert {x.want_id: x.said_in for x in got.wants} == {TOWN: None} and got.open_wants == 1           # Orion's rule: only while held
+        await w.sql("UPDATE harness_turn_trace SET workflow = 'chat'")
+        assert {x.want_id: x.said_in for x in (await read_menu(w.pool, w.now)).wants} == {WALL: "chat", TOWN: None}
+        await w.sql("UPDATE harness_turn_trace SET workflow = 'curiosity_self_sense_eval'")
+        await w.want("held", T, want_id=WALL)
         assert {x.want_id: x.said_in for x in (await read_menu(w.pool, w.now)).wants} == {WALL: "curiosity_self_sense_eval", TOWN: None}
     run(go)
 

@@ -18,9 +18,12 @@ THE RULE (``verdict``) was committed before the first answer came:
   works     the real pairs get a value at least GAP more often, and the exact paired test gives p < ALPHA; and the value itself holds: asked again, at
             least STEADY of the choices that got a value get the same one, and more often than chance would give (p < ALPHA)
   unclear   anything else, or fewer than LEAST whole triples
-Only "works" lets PRIME_VALUES_ENABLED go on.
+Only "works" lets PRIME_VALUES_ENABLED go on. It holds for the texts it was asked with: ``report`` compares them with the two charter files beside it,
+and other texts, or answers from two versions of them, make the verdict "unclear" until the run is done again. Run ``report`` on the code that will ship.
 
 What it does not cover: a stored reading keeps what was taken up and let go, and not the move, so the choices here are part of what live ones hold.
+
+FILE for --readings is the Redis list ``orion:prime:readings``, one line an entry. The coding session that has the pull request exports it and runs this.
 
 The model is asked on the operator lane ``agent``, behind all of Orion's own work, by HTTP, so no answer goes to the vector store. Before every run, check that
 the lane has the model of Prime's route (GET /v1/pool, roles chat and agent). The out file is private (mode 600): it quotes Orion. Only counts go to stdout.
@@ -34,7 +37,7 @@ import os
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
@@ -145,6 +148,13 @@ def verdict(rows: Sequence[Mapping[str, Mapping[str, Any]]]) -> dict[str, Any]:
     return {**got, "verdict": "unclear", "why": "a gap was neither shown nor ruled out"}
 
 
+def for_texts(got: dict[str, Any], asked: Collection[Optional[str]], now: Optional[str]) -> dict[str, Any]:
+    """A verdict is about the words the model was shown. ``now``: the version of the files beside this code. None: they can not be read."""
+    same = set(asked) <= {now}
+    return {**got, "texts_are_the_present_ones": same,
+            **({} if same else {"verdict": "unclear", "why": "the charter files are not the ones these answers were asked with. Run it again"})}
+
+
 def _load(path: Path) -> list[dict[str, Any]]:
     return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()] if path.exists() else []
 
@@ -195,7 +205,12 @@ def run(args: argparse.Namespace) -> int:
 
 def report(args: argparse.Namespace) -> int:
     answers = _load(args.out)
-    print(json.dumps({"models": dict(Counter(str(a.get("model")) for a in answers)), **verdict(by_choice(answers))}, indent=1))
+    try:
+        now = pv.read_value_texts(REPO).version
+    except pv.ValuesUnread:
+        now = None
+    got = for_texts(verdict(by_choice(answers)), {a.get("text_version") for a in answers}, now)
+    print(json.dumps({"models": dict(Counter(str(a.get("model")) for a in answers)), **got}, indent=1))
     return 0
 
 

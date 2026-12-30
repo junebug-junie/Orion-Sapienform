@@ -465,7 +465,7 @@ amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-desi
 
 - **What Prime reads.** Once a thought, `GET /wants/to-take-up` on orion-durable-runs: at most 8 open wants, held ones first, the rest in the order they
   were said from another start each day. It is not a ranking. A want with a live pursuit, one offered in the last day, one that waits for a plan, one Prime already
-  holds and one whose take-on just ended (`cooling_goals`) are left out.
+  holds and one whose take-on just ended (`cooling_goals`) are left out. A want said only into a graded prompt is listed only while it is held (Orion's rule).
 - **The one move**, `take_up_want` `{want_id, why}`, becomes a concern and a take-on of it in the same thought. The act gate, the one-at-a-time rule and the email
   are the take-on's. With every slot full, or a promise waiting for the free one, it is refused, and Prime is told. When the gate or the
   act ledger refuses it, no concern stays behind.

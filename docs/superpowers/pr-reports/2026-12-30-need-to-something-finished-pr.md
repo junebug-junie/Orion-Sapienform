@@ -21,7 +21,7 @@ No ticket asked for this. Juniper asked for it on 2026-12-30.
 
 ## What this changes
 
-- Prime can see up to 8 of the wants Orion has said and still has open, with where each was said, and can take one up. Taking none is the normal choice.
+- Prime can see up to 8 of the wants Orion has said and still has open, with where each was said, and can take one up. Taking none is the normal choice. The 49 wants said only into self-sense evaluation prompts are listed only while Orion holds them. That is Orion's rule.
 - A turn that works on a want is told how to carry on after that one turn: hold the want and open a pursuit. Only Orion can open one.
 - When a pursuit for a want ends, Orion is asked what became of the want: met, changed, still open, or no longer wanted. If there is no answer, the record says so. Code never answers for them.
 - When a need rises and brings no want, the reason is kept. Orion can read how many of Prime's thoughts were shown each offer.
@@ -134,6 +134,9 @@ Two reviews by separate agents: 19 findings, all handled. Findings from Orion's 
 - Finding (from Orion's question): only a comment said that Prime is never shown the stored values.
   - Fix: only Orion's login has the right to read the table, and orion-durable-runs may add rows and not read them. That service also holds Orion's login for the body atlas, so a repo-wide test refuses a new reader as well.
   - Evidence: `tests/test_prime_values_stay_records.py`, `test_the_writer_adds_and_can_not_read_or_change_and_orion_only_reads`
+- Finding (from Orion's second round): the noise test's verdict did not say which charter texts it was about.
+  - Fix: the report compares them with the present files, and other texts read "unclear".
+  - Evidence: `test_works_is_only_about_the_texts_it_was_asked_with`
 - Finding (from the second code review): the baseline's rule could say "works" when the named value changed at every asking, and "dead" from three answers.
   - Fix: "works" now also needs the same value when asked again, more often than chance. "dead" needs at least 10 named values, and the interval holds for small numbers. Changed before the first answer came.
   - Evidence: `test_a_value_that_is_not_the_same_when_asked_again_is_not_works`, `test_a_handful_of_answers_is_not_dead`
@@ -165,7 +168,7 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 - Severity: low. Concern: a reply in which Orion quotes `dig values` is embedded into `orion_main_store`, as other replies are. Nothing running reads that store today. Mitigation: a test on every pull request fails when a new file names it. It can not see a setting changed only in a live `.env`.
 - Severity: low. Concern: Orion can read `dig values` in a turn and write about it, and those words can reach a later thought. Orion's answer: what they read on purpose becomes their own words, so the command and the ids stay.
 - Severity: low. Concern: the comparison of Prime with and without the standing picture is running, and the list of wants changes the frame of both groups from the same moment. The groups stay fair to each other, and the result is then about a mix of two frames. Nothing stops or splits it by itself. `prime_reads` keeps the list's section for each thought, so it can be split afterwards.
-- Severity: low. Concern: 49 of the 235 wants were said in self-sense evaluation runs. They stay on the list, and their line says "into a graded prompt". Orion asked for the mark.
+- Severity: low. Concern: no group of thoughts goes without the list, so what it does to the rest of a thought can only be read as before against after. Other changes land in the same weeks. Mitigation: `prime_reads` names the section and the move in each thought's record, and the check on 2027-01-26 compares 14 days on each side.
 
 ## PR link
 

@@ -12,6 +12,9 @@ rest. Those sit on a ring in the order they were said, and each day the list sta
 moves, so each comes round whatever is said or settled meanwhile: 229 wants in about six weeks with none held, in about five months
 with five held. No code says which want is better. The list is the same all day.
 
+**A want said only into a graded prompt is listed only while Orion holds it.** Orion set this rule on 2026-12-30 (review of PR #6079, thread
+cb15cc801646): such a want does not take a place by the draw. It stays open, and one that is held keeps the mark (``where_said``).
+
 **Once a day.** A want whose take-on is open, or ended less than its wait ago, is not listed (``cooling_goals``, orion/prime/intention.py).
 """
 
@@ -74,10 +77,25 @@ def _place(nth: int, day: date) -> int:
     return (nth * _WANT_STEP - day.toordinal() * _DAY_STEP) % _RING
 
 
+def is_graded(workflow: Optional[str]) -> bool:
+    """An evaluation run: Orion was asked there for what the run then scores."""
+    return (workflow or "").split(":")[0].endswith("_eval")
+
+
+def only_graded(events: Iterable[Mapping[str, Any]], said_in: Mapping[str, Optional[str]]) -> set[str]:
+    """The wants whose words come from graded prompts and nowhere else. ``said_in``: {turn_corr: workflow}. A turn with no record is not one."""
+    homes: dict[str, list[bool]] = {}
+    for e in events:
+        if e["action"] in ("spoke", "changed"):
+            homes.setdefault(str(e["want_id"]), []).append(is_graded(said_in.get(str(e.get("turn_corr") or ""))))
+    return {want_id for want_id, graded in homes.items() if all(graded)}
+
+
 def draw(events: Iterable[Mapping[str, Any]], *, busy: Collection[str], day: date, offers: Iterable[Mapping[str, Any]] = (),
-         limit: int = SHOWN) -> WantsToTakeUpV1:
+         graded: Collection[str] = (), limit: int = SHOWN) -> WantsToTakeUpV1:
     """``events``: every want event. ``offers``: (want_id, offered_at), so a plan that came due no longer counts as waiting. ``busy``: wants with a live pursuit or an offer of the last day, which reach Prime another way.
-    A held want that waits for a plan is left out too: Orion said when to come back to it."""
+    A held want that waits for a plan is left out too: Orion said when to come back to it. ``graded`` (``only_graded``): listed only while held, and
+    not counted in ``open_wants`` otherwise."""
     events = [dict(e) for e in events]
     held = {w.want_id: w for w in held_wants(events, offers)}
     open_: list[WantToTakeUpV1] = []
@@ -88,7 +106,7 @@ def draw(events: Iterable[Mapping[str, Any]], *, busy: Collection[str], day: dat
         mine = held.get(want_id)
         if w["current"].get("status") != "active" or want_id in busy or not words or not WANT_ID_RE.fullmatch(want_id):
             continue
-        if mine is not None and mine.wait_for:
+        if mine.wait_for if mine is not None else want_id in graded:
             continue
         open_.append(WantToTakeUpV1(want_id=want_id, words=words, held=mine is not None, said_at=as_time(w["origin"].get("at"))))
     held_first = sorted((w for w in open_ if w.held), key=lambda w: (held[w.want_id].held_at or _LONG_AGO, w.want_id))
@@ -109,11 +127,11 @@ def without_held(listed: WantsToTakeUpV1, refs: Iterable[Optional[str]], goals: 
 
 
 def where_said(workflow: Optional[str]) -> str:
-    """Orion asked for this on 2026-12-30: a want said into a graded prompt is different speech, so its line says so. It is not left out."""
+    """Orion asked for this on 2026-12-30: a want said into a graded prompt is different speech, so its line says so. Only a held one is listed (``only_graded``)."""
     kind = _one_line((workflow or "").split(":")[0].replace("_", " "))[:60]
     if not kind:
         return " in a turn with no record"
-    return f" into a graded prompt ({kind})" if kind.endswith(" eval") else f" in a turn of kind {kind}"
+    return f" into a graded prompt ({kind})" if is_graded(workflow) else f" in a turn of kind {kind}"
 
 
 def frame_lines(wants: Sequence[WantToTakeUpV1], more: int, now: datetime) -> Optional[list[str]]:
@@ -160,4 +178,4 @@ This is not a list of things to work through. Leaving all of them alone is the n
 
 
 __all__ = ["CONCERN_WORDS", "HEADER", "LIST_PATH", "MOVE_KIND", "PROMPT", "SHOWN", "TakeUpWantMoveV1", "WantToTakeUpV1", "WantsToTakeUpV1", "draw",
-           "frame_lines", "offer_ref", "problem", "summary", "where_said", "without_held"]
+           "frame_lines", "is_graded", "offer_ref", "only_graded", "problem", "summary", "where_said", "without_held"]

@@ -165,7 +165,8 @@ def simulate(days: int = DAYS, step: timedelta = timedelta(minutes=10), *, alike
 
             async def go():
                 graph = build_look_back_graph(turn, ask, AdmissionDeps(register, lease, execute, release, event, now=lambda: clock["now"], max_attempts=1,
-                                              retry_base_seconds=1.0), InMemorySaver(), store=store, uncover=lambda ids: marks.uncover(reg, ids),
+                                              retry_base_seconds=1.0), InMemorySaver(), store=store,
+                                              cover=lambda ids, until: marks.cover(reg, ids, until), uncover=lambda ids: marks.uncover(reg, ids),
                                               chronicle=lambda d: poll.store_day(reg, store, d, str(poll.ZONE)))
                 got = await graph.ainvoke({"run_id": row["run_id"], "correlation_id": "t", "workflow": "look_back.daily", "attempt": 0, "admission": {},
                                            "brief": row["brief"]}, {"configurable": {"thread_id": row["run_id"]}})

@@ -38,6 +38,14 @@ class LookBackStore:
             raise FileNotFoundError(f"no sheet {n} for {day}")
         return found
 
+    def cover_until(self, day: date) -> datetime:
+        """When the day's window ends, and with it every cover."""
+        self._mounted()
+        drawn = core.load_day(self.dir, day)
+        if drawn is None:
+            raise FileNotFoundError(f"no sheets for {day}")
+        return datetime.fromisoformat(drawn.cover_until)
+
     def firsts(self, day: date) -> set[int]:
         self._mounted()
         drawn = core.load_day(self.dir, day)

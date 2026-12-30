@@ -22,9 +22,9 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Literal, Optional, Sequence
+from typing import Any, ClassVar, Iterable, Literal, Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from orion.schemas.look_back_run import LOOK_BACK_MAX_ITEMS
 
@@ -79,6 +79,18 @@ class _M(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class _Later(_M):
+    """A shape that got fields after its first files were written. A later field at its default is not stored: a day drawn by older code stays
+    readable for that code when this code saves it again. Orion's turn and this service can run different versions during a deploy."""
+
+    LATER: ClassVar[tuple[str, ...]] = ()
+
+    @model_serializer(mode="wrap")
+    def _leave_out_defaults(self, handler: Any) -> dict[str, Any]:
+        fields = type(self).model_fields
+        return {k: v for k, v in handler(self).items() if k not in self.LATER or v != fields[k].get_default(call_default_factory=True)}
+
+
 class AfterRecordV1(_M):
     n: int = Field(ge=1)
     ref: str
@@ -86,9 +98,10 @@ class AfterRecordV1(_M):
     text: str
 
 
-class SheetV1(_M):
+class SheetV1(_Later):
     """The facts of one act. No grade, score or "used" mark is in it (orion/look_back/gather.py ``without_marks``)."""
 
+    LATER = ("searched",)
     kind: str
     when: str
     meant: str
@@ -117,7 +130,8 @@ class MarksBackV1(_M):
 PAGE_VERSION = 2
 
 
-class DayItemV1(_M):
+class DayItemV1(_Later):
+    LATER = ("page", "work")
     n: int = Field(ge=1, le=LOOK_BACK_MAX_ITEMS)
     act_id: str
     family: Family
@@ -307,13 +321,24 @@ def day_path(self_dir: str | Path, day: date | str) -> Path:
 
 def load_day(self_dir: str | Path, day: date | str) -> Optional[LookBackDayV1]:
     path = day_path(self_dir, day)
-    return LookBackDayV1.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
+    return _read_day(path) if path.exists() else None
+
+
+def _read_day(path: Path) -> LookBackDayV1:
+    try:
+        return LookBackDayV1.model_validate_json(path.read_text(encoding="utf-8"))
+    except (ValidationError, UnicodeDecodeError) as exc:
+        # Where and what kind, never the value: it can hold Orion's words.
+        first = exc.errors(include_input=False, include_url=False)[0] if isinstance(exc, ValidationError) else {"type": "not_text", "loc": ()}
+        why = ("it was written by a newer version of this code: this one does not know the field " if first["type"] == "extra_forbidden"
+               else f"{first['type']} at ") + (".".join(map(str, first["loc"])) or "the start")
+        raise LookBackError(f"the day file {path.name} cannot be read here: {why}. Nothing was saved.") from None
 
 
 def load_days(self_dir: str | Path) -> list[LookBackDayV1]:
     """Every drawn day, oldest first. A file that does not read raises: a lost day would let an act be asked twice."""
     root = Path(self_dir) / DAY_DIR
-    return [LookBackDayV1.model_validate_json(p.read_text(encoding="utf-8")) for p in sorted(root.glob("????-??-??.json"))]
+    return [_read_day(p) for p in sorted(root.glob("????-??-??.json"))]
 
 
 def save_day(self_dir: str | Path, day: LookBackDayV1) -> None:

@@ -45,8 +45,11 @@ async def draw_day(fetch: Fetch, self_dir: str | Path, *, day: date, now: dateti
     again = core.due_recheck(self_dir, day)
     if again is not None:
         a, old = again
+        work = old.work
+        if not work and a.family == "concern" and (act := await act_by_id(fetch, a.act_id)) is not None:
+            work = await work_of(fetch, act)      # the item is older than this field. The sheet and its page version stay as they were
         found.append(dict(act_id=a.act_id, family=a.family, act_at=a.act_at, chosen_by="random", recheck_of=a.answer_id, sheet=old.sheet, page=old.page, run_id=old.run_id,
-                          work=old.work))
+                          work=work))
     # Shuffled, so the place in the day does not say which one is a second asking.
     random.Random(core.seed_of(day) + ":order").shuffle(found)
     return core.LookBackDayV1(day=day.isoformat(), seed=core.seed_of(day), drawn_at=now.isoformat(), cover_until=cover_until.isoformat(),

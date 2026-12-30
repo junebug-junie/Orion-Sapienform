@@ -33,13 +33,33 @@ SELECT substr(r ->> 'ref', {len(REF) + 1}) AS answer_id, s.run_id,
 """
 RUN = 6           # so many words in a row that also stand in a message are a quote
 RUN_IN_MARKS = 3  # and so many between quotation marks
-_IN_MARKS = re.compile(r'["“”]([^"“”]+)["“”]')
+# Where quoted words can begin: at every quotation mark that does not only close, double or single, whatever its partner is. A stray mark
+# then hides nothing. A mark right after a letter is an apostrophe or a closing one, unless it is a double one with a letter after it.
+_OPENS = re.compile(r"""(?<!\w)["“”„«»'‘’‚‹›`](?=[^\w\s]*\w)|["“”„«»](?=\w)|(?<!\S)["“”„«»](?=\s)""")
+# Where they can end: the next mark that is no apostrophe, any later one, or a break in the sentence.
+_ENDS = re.compile(r"""["“”„«»`]|(?<!\w)['‘’‚‹›]|['‘’‚‹›](?!\w)|[.,;:!?…—–()\[\]\n]|$""")
 _LEFT_OUT = {"why": "why", "changed": "what changed", "differently": "what you would do differently"}
 
 
 def _runs(plain: str) -> set[str]:
     words = plain.split()
     return {" ".join(words[i:i + RUN]) for i in range(len(words) - RUN + 1)}
+
+
+def _marked(text: str) -> set[str]:
+    """What can stand between quotation marks: from each opening one to each place it can end, ``RUN_IN_MARKS`` words or more. ``RUN`` words
+    are found without marks, so nothing longer is needed."""
+    ends, out = [m.start() for m in _ENDS.finditer(text)], set()
+    for opening in _OPENS.finditer(text):
+        for end in ends:
+            if end < opening.end():
+                continue
+            said = _plain(text[opening.end():end])
+            if len(said.split()) >= RUN:
+                break
+            if len(said.split()) >= RUN_IN_MARKS:
+                out.add(said)
+    return out
 
 
 class Chat:
@@ -51,9 +71,7 @@ class Chat:
         self.text = "\n".join(f" {m} " for m in messages)
 
     def quoted_in(self, text: str) -> bool:
-        marked = (_plain(q) for q in _IN_MARKS.findall(text))
-        return not self.runs.isdisjoint(_runs(_plain(text))) or any(
-            f" {said} " in self.text for said in marked if len(said.split()) >= RUN_IN_MARKS)
+        return not self.runs.isdisjoint(_runs(_plain(text))) or any(f" {said} " in self.text for said in _marked(text))
 
 
 def may_enter(a: core.LookedBackV1) -> bool:

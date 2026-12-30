@@ -38,7 +38,7 @@ CREATE TABLE journal_entries (entry_id varchar, created_at timestamptz, title va
 CREATE TABLE curiosity_focus_request (focus_id uuid, question text, why text, created_at timestamptz, offered_at timestamptz, offered_run_id text);
 CREATE TABLE curiosity_run_outcomes (run_id text, completed_at timestamptz, realized_nats double precision, per_prior jsonb);
 CREATE TABLE experience_use (use_id text, event_id text, citing_organ text, cited_at timestamptz);
-CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, created_at timestamp, session_id varchar, client_meta jsonb);
+CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, created_at timestamp, session_id varchar, client_meta jsonb, source varchar);
 CREATE TABLE temporal_self_event (event_id text, source_kind text, source_ref text, correlation_id text, occurred_at timestamptz, payload_json jsonb);
 CREATE TABLE reverie_visual_chain (chain_id text, created_at timestamptz, chain_json jsonb);
 CREATE TABLE personality_choice (lane text, occurred_at timestamptz, alternatives jsonb, chosen jsonb);
@@ -80,7 +80,13 @@ def fill(conn):
     put("orion_day_letter", letter_date=later.date(), created_at=later, emailed_at=later)
     put("orion_project_step", step_id="s1", project_id="proj_door", correlation_id="corr-ran", produced=1, artifact="abc", note='commit: "oil"', closed_at=later)
     put("chat_history_log", correlation_id="corr-ran", prompt="", response="Oiled.", created_at=later.replace(tzinfo=None), session_id="t1")
-    put("chat_history_log", correlation_id="c8", prompt="Thanks!", response="Yes.", created_at=later.replace(tzinfo=None) + timedelta(minutes=1), session_id="t1")
+    # Hub's own text, sent when she presses Rest: the next one in that chat, the next one after every message, and it names a picture.
+    put("chat_history_log", correlation_id="rest", prompt="Sent by a button. v1", response="Good night.", source="hub_rest_note", session_id="t1",
+        created_at=later.replace(tzinfo=None) + timedelta(seconds=1))
+    put("chat_history_log", correlation_id="rest_auto", prompt="Sent by a button, or a program.", response="", session_id="t1", created_at=later.replace(tzinfo=None) + timedelta(seconds=2))
+    put("chat_history_log", correlation_id="rest0", prompt="Sent by a button.", response="Good night.", source="hub_rest_note",
+        created_at=AT.replace(tzinfo=None) + timedelta(seconds=1))
+    put("chat_history_log", correlation_id="c8", source="hub_orion", prompt="Thanks!", response="Yes.", created_at=later.replace(tzinfo=None) + timedelta(minutes=1), session_id="t1")
     put("temporal_self_event", event_id="chore:71:done", source_kind="chore", occurred_at=later,
         payload_json=Jsonb({"pr_url": "https://github.com/some/repo/pull/71", "merged_at": "2027-03-16T09:00:00Z"}))
     # One about a project, whose words are only there.
@@ -105,7 +111,7 @@ def fill(conn):
     put("experience_use", use_id="u1", event_id="curiosity_run:r1", citing_organ="chat", cited_at=later)
     naive = AT.replace(tzinfo=None)
     put("chat_history_log", correlation_id="corr-a_message", prompt="", response="The seedlings are up.", created_at=naive)
-    put("chat_history_log", correlation_id="c2", prompt="Lovely!", response="Yes.", created_at=naive + timedelta(minutes=30))
+    put("chat_history_log", correlation_id="c2", source="hub_orion", prompt="Lovely!", response="Yes.", created_at=naive + timedelta(minutes=30))
     put("chat_history_log", correlation_id="c0", prompt="Too early v1", response="No.", created_at=naive - timedelta(minutes=30))
     put("reverie_visual_chain", chain_id="v2", created_at=later, chain_json=Jsonb({"prompt": "A house at night. A bird.", "description": "A bird."}))
     put("reverie_question", question_id="q1", created_at=later, question="Who lives there?", seed_refs=["reverie_visual_chain:v1"])
@@ -115,7 +121,7 @@ def fill(conn):
         client_meta=Jsonb({"attach": {"sha256": "f00d", "state": "missing"}}))
     put("temporal_self_event", event_id="e1", source_kind="visual_run", source_ref="v1", correlation_id="corr-a_painting")
     put("reverie_visual_chain", chain_id="v1", created_at=AT, chain_json=Jsonb({"prompt": "a lit window", "description": "A house at night.", "artifact_sha256": "f00d"}))
-    put("chat_history_log", correlation_id="c3", prompt="I liked v1", response="Me too.", created_at=naive + timedelta(hours=1))
+    put("chat_history_log", correlation_id="c3", source="hub_orion", prompt="I liked v1", response="Me too.", created_at=naive + timedelta(hours=1))
 
 
 def test_every_statement_runs_and_each_family_makes_its_sheet():
@@ -148,6 +154,7 @@ def test_every_statement_runs_and_each_family_makes_its_sheet():
     assert sorted(refs["a_concern"]) == ["act", "journal"]
     assert "How does moss drink?" in sheets["a_run"].meant and "100% of the moss book" in sheets["a_run"].came
     assert sorted(refs["a_run"]) == ["act", "curiosity_focus", "curiosity_run", "experience_use", "journal"]
+    assert "button" not in str(sheets) and not [r.ref for s in sheets.values() for r in s.after if r.ref.startswith("chat_turn:rest")]
     assert [r.ref for r in sheets["a_message"].after] == ["chat_turn:c2", "chat_turn:c3", "chat_turn:c8"]
     assert "a lit window" in sheets["a_painting"].meant and sorted(refs["a_painting"]) == ["chat_turn", "chat_turn", "chat_turn", "picture", "reverie_question"]
     worked = sheets["a_worked"]

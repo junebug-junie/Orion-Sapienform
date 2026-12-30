@@ -731,8 +731,10 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   that code gave the act is on it. A sentence about one is taken out, and the sheet says so. For a concern it follows the run that Prime started
   for it: the reply, the pull request or the commit it left, the letter that carried it, or that it ended before it finished. An empty list says which kinds
   of record were looked for. Each item of a day keeps the version of its page (`page`, 1 for the days before 2026-12-30).
-  A day file now has `page`, `work` and `searched`, and code from before them refuses it: orion-harness-governor restarts before this service (the deploy order does
-  that), and a rollback of either needs those three keys taken out of the newer `self/look_back/<day>.json` files.
+  A new day file has `page`, `work` and `searched`, and code from before them refuses it. An old day that is saved again gets none of them. The order of
+  the restarts does not cover this: Orion's turn imports `/mnt/orion-fcc/repo` before the governor's own copy, and that checkout is synced only at the end of a deploy.
+  So **pull outside 09:00-20:00 Denver time**, when nothing is drawn or saved. In between, `dig look-back` refuses with the reason and saves nothing. A rollback needs
+  those three keys taken out of the newer `self/look_back/<day>.json` files.
 - **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
   has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
   look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that
@@ -745,7 +747,7 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   when the act is answered or refused (the graph reads the files at every start, failure and end), or at the end of the window. With the table missing the run still asks, and `/health` says
   `marks_covered: false`. Services read the raw tables with their own logins and see no cover. `tests/test_look_back_readers_postgres.py`
   runs every reader that goes through the views against an open act. A concern's take-on and its run are acts of their own, with marks of their own, so
-  they are opened and closed with it. Their `intention_close` row in `temporal_self_event` is covered only once
+  they are opened and closed with it. The act is covered once more right before its turn with tools, because Prime can have started the run after the day was drawn. Their `intention_close` row in `temporal_self_event` is covered only once
   `scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql` is applied (it needs Juniper's yes; without it the question works and that row stays readable).
   Still readable for a concern's run: `orion_project_step.produced` and its `project_step`, `chore` and `letter_chore` lines in the chronology.
 - **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, and on a second asking `read_earlier`

@@ -55,6 +55,33 @@ def test_words_that_quote_chat_are_left_out_whole_and_that_is_said(tmp_path, whe
     assert all(v in line["text"] for k, v in KEPT.items() if k != where)          # the other words stay as they are
 
 
+@pytest.mark.parametrize("quote", [
+    'The 12" shelf held, and she said "porch lamp on" twice.',        # a stray mark before the pair
+    'She said "porch lamp on, and I did.',                              # never closed
+    "Juniper said 'porch lamp on' and I did.",                          # single marks
+    "Juniper said ‘porch lamp on’ and I did.",
+    "It's what the fox's friend said: ‘Porch lamp on.’",               # apostrophes before it
+    "She said 'the seedlings are up', didn't she?",
+    '"Yes," she said, "porch lamp on".',
+])
+def test_a_short_quote_is_found_whatever_the_marks_around_it_are(tmp_path, quote):
+    day(tmp_path)
+    save(tmp_path, changed=quote)
+    (line,), _ = told(tmp_path)
+    assert "lamp" not in line["text"] and "seedlings" not in line["text"] and "what changed quote chat and are left out" in line["text"]
+
+
+@pytest.mark.parametrize("words", [
+    "It didn't matter that the porch lamp on the neighbours' wall was Orion's.",     # apostrophes are no marks
+    'I called it "odd" porch lamp on or off.',                                        # after a mark that only closes
+    "I called it 'odd' porch lamp on or off.",
+])
+def test_an_apostrophe_or_a_closing_mark_starts_no_quote(tmp_path, words):
+    day(tmp_path)
+    save(tmp_path, changed=words)
+    assert words in told(tmp_path)[0][0]["text"]
+
+
 def test_quotation_marks_or_common_words_alone_are_no_quote(tmp_path):
     day(tmp_path)
     save(tmp_path, why='I called it "a quiet kind of lamp" and the porch was dark.', changed="Could you leave it? The fox tonight.")

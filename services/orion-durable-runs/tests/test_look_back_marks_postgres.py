@@ -221,7 +221,12 @@ def test_the_run_of_a_concern_is_covered_with_it_everywhere_and_comes_back_with_
     before, told = acts(db), copies(db)["temporal_self_event"]
     db.execute(RUN), db.execute(RUN)
     assert copies(db)["temporal_self_event"] == told                # nothing open: the view reads as it did
-    db.execute(marks.OPEN_SQL, {"ids": [A_NOTE, A_MARK], "until": datetime.now(timezone.utc) + timedelta(hours=1)})
+    until = datetime.now(timezone.utc) + timedelta(hours=1)
+    db.execute("UPDATE public.grammar_acts SET object_ref = 'later' WHERE act_id = 'ran'")
+    db.execute(marks.OPEN_SQL, {"ids": [A_NOTE, A_MARK], "until": until})
+    assert acts(db)["ran"]["outcome_note"] == "carried: it is stored"
+    db.execute("UPDATE public.grammar_acts SET object_ref = 'durable_run:intention-k1' WHERE act_id = 'ran'")
+    db.execute(marks.OPEN_SQL, {"ids": [A_NOTE], "until": until})     # again right before the answer: the run began after the day was drawn
     assert {r["act_id"] for r in db.execute("SELECT act_id FROM public.look_back_open").fetchall()} == {A_NOTE, A_MARK, "take", "ran"}
     seen, events = acts(db), copies(db)["temporal_self_event"]
     assert {i for i in seen if seen[i] != before[i]} == {A_NOTE, A_MARK, "take", "ran"} and seen["take"]["outcome_note"] == marks.NOTE_COVERED

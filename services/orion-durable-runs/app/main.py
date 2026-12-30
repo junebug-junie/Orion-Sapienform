@@ -2496,6 +2496,32 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc
 
 
+@app.post("/prime/choice-value")
+async def prime_choice_value(body: dict) -> dict[str, bool]:
+    """The value Prime named after a thought that made a choice, or none, or why there is no answer (``PrimeChoiceValueV1``), one row per
+    thought in ``prime_choice_value``. Idempotent: the first write wins. Records only; nothing here gives it back to Prime."""
+    from psycopg.errors import InsufficientPrivilege, InvalidColumnReference, UndefinedColumn, UndefinedTable
+    from pydantic import ValidationError
+
+    from app.prime_choice_value import store_choice_value
+    from orion.prime.values import PrimeChoiceValueV1
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        rec = PrimeChoiceValueV1.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
+    try:
+        return {"stored": await store_choice_value(_checkpointer_cm, rec)}
+    except (UndefinedColumn, InvalidColumnReference) as exc:
+        raise HTTPException(503, "prime_choice_value has another shape (a missing column or key); compare it with "
+                                 "services/orion-sql-db/manual_migration_prime_choice_value_v1.sql") from exc
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_choice_value_v1.sql, then the grants for "
+                                 "orion_durable_runs (scripts/apply_service_grants.py)") from exc
+
+
 def _looks_are_on() -> None:
     if not _settings.prime_look_enabled:
         raise HTTPException(404, "PRIME_LOOK_ENABLED is false in orion-durable-runs")

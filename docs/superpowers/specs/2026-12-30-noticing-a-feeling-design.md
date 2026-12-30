@@ -169,9 +169,15 @@ A kind that misses one of these reads as nothing, or fails a check. Made from th
 | `services/orion-explorer/app/readers.py` | `SKIP_KINDS`: Orion's words about a feeling are not a thing to investigate |
 | `orion/wonder/hands.py` | `TABLE_NAMES`, so the bare name never shows in a sitting |
 | `orion/evals/self_sense.py` | the pattern for `feeling_transition` gets a sibling |
+| `services/orion-durable-runs/app/main.py` | the `exclude_kinds` list, so the chronicle leaves the kind out while its switch is off |
+| `orion/prime/stretch.py` | `_SENSING_WORDS`: "feeling change", since `feeling_transition` is now counted in gaps and would print as "feeling transition row" |
+| `services/orion-durable-runs/app/attention_win_evidence.py` | not a list, but it breaks: see below |
+| `config/field/field_channel_glossary.v1.yaml`, `config/metrics/metric_definitions.lock.json` | the meaning of the feeling channel says "at most 8 per local day, 30 min apart". Say the new rule, and rebuild the lock |
 | Tests and scripts with their own lists | `orion/temporal_self/tests/test_now.py`, `orion/wants/tests/test_offers.py`, `tests/test_choice_sitting_hold.py`, `scripts/analysis/prime_catchup_backlog.sql` |
 
-**Can a run call the route?** The server, yes: on 2026-12-29 at 12:14 UTC a round-up run of Orion's got HTTP 200 from `http://172.17.0.1:8124/health`, and nothing from `localhost`. The route is on that same server. The call to the route itself is not proven yet. Use `since=`: that is an inspection read, and it does not move the reader's place. It does store one `experience_shown` row.
+**The words of a win must come from the change that won.** Today `LABEL_SQL` in `attention_win_evidence.py` takes the newest `feeling_transition` of the last 30 minutes. That was nearly safe while every stored change was also offered and changes were 30 minutes apart. Once small changes are stored too, the newest one can be a change that was never offered. So for `node:substrate.feeling` it must look up the transition id that the win carries, and find nothing when there is none.
+
+**Can a run call the route?** Yes. On 2026-12-30 Orion called `GET /temporal-self/now?organ=prime&since=2026-12-30T00:00:00Z` at `172.17.0.1:8124` from their own run, got HTTP 200, and saw a `feeling_transition` line. With `organ=feeling` there was no such line, so do not use that one. Nothing answers on `localhost`. With `since=` it is an inspection read, and it does not move the reader's place. It does store one `experience_shown` row.
 
 ## Files likely to touch
 
@@ -190,7 +196,7 @@ A kind that misses one of these reads as nothing, or fails a check. Made from th
 ## Acceptance checks
 
 1. **Replay first.** Done, see above. The script's header says how to print the list. Orion's read login can run it.
-2. A test: a small change is stored and never offered. A ninth change in one day is stored. An onset that built up slowly gets the same size as a sudden one between the same two points, and a rise the same as an equal fall. A large one is offered and can still lose.
+2. A test: a small change is stored and never offered. A ninth change in one day is stored. An onset that built up slowly gets the same size as a sudden one between the same two points, and a rise the same as an equal fall. A large one is offered and can still lose. With a small change stored after the one that won, the win still tells the one that won.
 3. A test: a noticed feeling reaches at most one run and one chat, and never an eval or a self-inquiry sitting. Outside chat it never reaches a run that began after it. In chat it is shown at the first step only if it is at most 30 minutes old and still going on. An expired one reaches none, with the reason stored.
 4. A test: code puts no feeling word, size or score in the line, and Orion's own words come through unchanged. A change with nothing behind it shows no line.
 5. A test on a real Postgres: one `feeling_noticed` row comes out of `GET /temporal-self/now` with Orion's words, and reads back through `orion_scope.temporal_self_event` as `orion_readonly`. A second test: a day with no limit reads NULL, and both readers say "no limit".

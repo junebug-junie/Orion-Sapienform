@@ -294,12 +294,6 @@ routes:    # what llm-gateway callers say -> class (+ priority). Every gateway r
   # same warm worker as Prime. Interactive because Juniper is waiting on Claude's reply. Never the fast
   # or metacog lanes. System-only (orion/llm/routes.py).
   prime_consent: {class: chat, priority: interactive}
-  # thin_turn (2026-12-29, docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md): Orion's short answer in Hub's Fluid
-  # mode and at the car's clock (orion/hub/thin_turn.py): one stance, one reply. The same worker and priority as `chat`, which
-  # has one slot and never cuts a running call short: a short answer waits for the call in flight (one step of a full
-  # turn, a thought of Prime's) and goes before the next (orion/gpu_pool/tests/test_thin_turn_route.py). A name of its own
-  # because orion-thought and cortex-exec know by it that this stance may be thrown away. System-only (orion/llm/routes.py).
-  thin_turn: {class: chat, priority: interactive}
   # Orion's look at a person's game screen (2026-11-18, game company patch 2, docs/superpowers/specs/2026-11-16-game-
   # company-watch-and-commentary-design.md section 3): 4 stills, <= 160 tokens, one call a minute at most. Class chat:
   # the only sighted lane (the quick lane's model invented chests and doors in step 0). `system`: below Juniper's turn,

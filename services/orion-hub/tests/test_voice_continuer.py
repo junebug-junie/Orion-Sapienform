@@ -364,7 +364,7 @@ def test_a_page_can_not_say_that_it_is_the_car(talk):
     talk.run(scenario)
 
 
-@pytest.mark.parametrize("extra", [{}, {"mode": "brain"}, {"mode": "fluid"}])
+@pytest.mark.parametrize("extra", [{}, {"mode": "brain"}])
 def test_what_she_says_at_the_car_goes_to_orions_full_turn(talk, car, monkeypatch, extra):
     """The Pi's clip names no mode, and Hub decides: also for an older program there. It can not ask for another lane."""
     async def thread(history, *, session_id):
@@ -372,7 +372,6 @@ def test_what_she_says_at_the_car_goes_to_orions_full_turn(talk, car, monkeypatc
         history[1:] = [{"role": "user", "content": "typed before"}, {"role": "assistant", "content": "answered before"}]
         return 2
     monkeypatch.setattr(wh, "_rehydrate_connection_history", thread)
-    monkeypatch.setattr(wh.settings, "HUB_THIN_TURN_DESK_ENABLED", True, raising=False)
 
     async def scenario(page, model):
         page.send(CAR_HELLO)

@@ -569,23 +569,6 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   assert.deepEqual(page.calls.find((c) => c.path === '/api/embodiment/operator').body, {op: 'talk', talk_seconds: 5});
 });
 
-test('the short answer first is there only while the Hub offers it, and is the Hub picker itself', {skip}, async (t) => {
-  const page = harness(t);
-  let on = null;
-  globalThis.OrionHubChat = {ready: () => true, say: async () => {}, fluid: () => on, setFluid: (value) => { on = value; }};
-  t.after(() => { delete globalThis.OrionHubChat; });
-  const panel = P.mount();
-  await panel.open();
-  const box = page.q('fluid');
-  assert.equal(box.parentElement.style.display, 'none', 'the switch is off: nothing to choose');
-  on = false;
-  await panel.open();
-  assert.equal(box.parentElement.style.display, '');
-  box.checked = true;
-  box.dispatchEvent(new page.dom.window.Event('change'));
-  assert.deepEqual([on, box.checked], [true, true]);
-});
-
 test('the camera says it is not reachable, and stops asking when the view is off or the panel is closed', {skip}, async (t) => {
   const page = harness(t);
   const panel = P.mount();

@@ -83,7 +83,7 @@ def build_chat_start_reminder(
     """Return at most 2 title-only 'On your map:' lines (<=1 way, <=1 page) for a chat turn start, or None.
 
     With ``pending_offers`` the offers go into that list instead of the record. The caller passes them to
-    ``record_pending_offers`` once the prompt goes to a model, so a turn that dies first offered nothing."""
+    ``record_pending_offers`` once the motor starts, so a turn that dies first offered nothing."""
     if not map_reminder_enabled(environ):
         return None
     ref_list = [r for r in refs if r]

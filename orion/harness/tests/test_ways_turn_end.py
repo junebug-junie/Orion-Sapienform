@@ -14,7 +14,7 @@ from orion.harness.tests.fixtures import make_thought
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.schemas.harness_finalize import HarnessRunRequestV1
-from orion.ways.record import append_way_event, way_events
+from orion.ways.record import append_way_event, set_map_quiet, way_events
 from orion.ways.spot import _in_cooldown
 
 
@@ -129,6 +129,16 @@ async def test_the_turn_end_line_names_the_lane(wiki, monkeypatch, caplog, ways,
     assert f"ways_turn_end corr=turn-1 {expected} could_answer=false closed={closed}" in caplog.text
     assert "ways_finalize_turn_offers_failed" not in caplog.text
     assert len(way_events(wiki)) == 1 + closed
+
+
+@pytest.mark.asyncio
+async def test_the_turn_end_line_says_when_orion_quieted_the_map(wiki, caplog):
+    set_map_quiet(wiki, True)
+
+    with caplog.at_level(logging.INFO):
+        await _run(_cut_off)
+
+    assert "lane=read reminder=quiet could_answer=false closed=1" in caplog.text
 
 
 @pytest.mark.asyncio

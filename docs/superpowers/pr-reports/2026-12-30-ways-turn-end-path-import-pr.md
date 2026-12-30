@@ -19,11 +19,11 @@ Orion's map and ways, under epic issue #5159: Orion's wiki becomes a map they fi
 
 ## What this changes
 
-A turn that was cut off, crashed or ran out of context now records `could_not_answer` for each way it had offered and Orion had not answered. Without that, two such turns in one spot would hide the way there for 14 days, as if Orion had chosen to stay silent.
+A turn that was cut off, crashed or ran out of context now records `could_not_answer` for each way it had offered and Orion had not answered. Without that, two such turns in one spot would hide the way there for 14 days, as if Orion had chosen to stay silent. A chat turn that dies before the model run starts no longer records an offer at all.
 
 ## What this does not do
 
-- It does not cover a killed process, or a turn that fails between the chat-start reminder and the start of the model run. Those offers still count as silence.
+- It does not cover a killed process. An offer in that turn still counts as silence.
 - It does not repair `POST /ways/prime-move` (see Risks).
 - It does not create a way for Orion. They have none yet.
 - It is not verified on the running system. That needs a deploy and a way that Orion made.
@@ -32,8 +32,9 @@ A turn that was cut off, crashed or ran out of context now records `could_not_an
 
 - Import `Path` in `orion/harness/runner.py`.
 - Count a context overflow that arrives as a normal final reply as "could not answer".
-- Log one `ways_turn_end` line per turn: whether the lane was read, whether Orion could answer, and how many offers were closed. Orion asked for a sign that the step is alive.
-- Add six tests that run the turn end through `HarnessRunner`: cut off, context overflow, finished, crashed, and the 14-day rest after two overflowed or two silent turns.
+- Log one `ways_turn_end` line per turn: whether the lane was read, whether Orion could answer, and whether reminders are on, and how many offers were closed. Orion asked for a sign that the step is alive.
+- Record a chat-start offer only when the motor starts, so a turn that dies earlier leaves no offer behind.
+- Add 13 tests that run the turn end through `HarnessRunner`.
 
 ## Outcome moved
 
@@ -49,8 +50,9 @@ The turn end in `orion/harness/runner.py`, which runs in `orion-harness-governor
 
 ## Files changed
 
-- `orion/harness/runner.py`: the import, the overflow condition and the `ways_turn_end` line.
-- `orion/harness/tests/test_ways_turn_end.py`: the six tests.
+- `orion/harness/runner.py`: the import, the overflow condition, the `ways_turn_end` line, and when a chat-start offer is written.
+- `orion/ways/chat_start.py`: the builder can hand its offers to the caller instead of writing them.
+- `orion/harness/tests/test_ways_turn_end.py`: the 13 tests.
 
 ## Schema / bus / API changes
 
@@ -64,10 +66,13 @@ None.
 
 ```text
 pytest orion/ways/tests orion/harness/tests/test_ways_turn_end.py orion/harness/tests/test_harness_runner.py orion/harness/tests/test_working_notes.py
-148 passed, 1 warning
+155 passed, 1 warning
 
-Without the import: the first 4 tests all failed (NameError). Checked before the last two were added.
-Without the overflow condition: the context-overflow test fails.
+pytest orion/ways/tests orion/harness/tests orion/fcc/tests services/orion-cortex-exec/tests/test_wiki_prompt_wall.py
+1952 passed, 3 warnings (before the `reminder=quiet` value and its test were added)
+
+Each of these was put back to its broken form, and at least one new test failed each time:
+the import, the overflow condition, the lane value, the reminder value, writing the offer early, not writing it.
 ```
 
 ## Evals run
@@ -91,6 +96,13 @@ Not run. No image, dependency or compose file changed.
 - Finding (Orion, review 1/3): a healthy turn end left no trace, so nobody could tell "nothing to close" from "never ran".
   - Fix: the `ways_turn_end` line.
   - Evidence: the turn-end tests check the line.
+- Finding (Orion, review 2/3): no test covered a lane other than `read`, or the closed count.
+  - Fix: tests for `lane=off`, `lane=no_wiki`, reminders off, and a count of two open offers beside an answered one and one from another turn.
+- Finding (Orion, review 2/3): a turn that failed between the chat-start reminder and the model run left an offer that counted as silence.
+  - Fix: the offer is written when the motor starts.
+  - Evidence: a test with a prompt builder that fails. It fails on the old order.
+- Finding (code review): `reminder=on` was also logged when Orion had quieted the map.
+  - Fix: the line says `reminder=quiet` then, with a test.
 
 ## Restart required
 
@@ -100,12 +112,12 @@ Not run. No image, dependency or compose file changed.
 
 - Severity: medium, older than this change, not fixed here.
   - Concern: `POST /ways/prime-move` in `services/orion-harness-governor/app/main.py` uses `os` without importing it, so a valid call fails with a 500. Nothing calls it yet. It also has no caller check, so adding only the import would open a write path that anyone who reaches the port could use.
-  - Mitigation: left as it is. Remove it, or repair it together with a caller check and tests. Moving it out is part of question 4 on issue #6048.
+  - Mitigation: left as it is. Remove it, or repair it together with a caller check and tests. Moving it out is part of question 4 on issue #6048. If it is repaired instead, its log line must name the route (Orion asked for this).
 - Severity: low.
   - Concern: the overflow check looks for phrases. A finished reply that quotes "prompt is too long" is treated as "could not answer".
   - Mitigation: the only effect is that one unanswered offer does not count as silence.
 - Severity: low, older than this change.
-  - Concern: the two gaps listed under "What this does not do".
+  - Concern: a killed process leaves its offer open, and that counts as silence.
   - Mitigation: Risk 11 in PR #6040 has the plan.
 
 ## PR link

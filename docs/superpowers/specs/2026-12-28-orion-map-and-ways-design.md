@@ -195,7 +195,7 @@ Orion can disagree with it, in its `unless` or by resting it, and Juniper sees t
 
 A way that feels right because only its hits are remembered is worse than none.
 
-1. **Everything has a denominator.** The page shows: offered, used, skipped, unanswered, worked, did not, cannot tell, expired (`never_settled` after 14 days).
+1. **Everything has a denominator.** The page shows: offered, used, skipped, unanswered, silent in review, could not answer, worked, did not, cannot tell, expired (a use with no outcome after 14 days, counted when the page is read). Offers minus the closed ones are turns whose process was killed.
 2. **Skips are graded too.** When Orion skipped a way and the thing went fine, `went` can say so. The page then shows *with it* and *without it* side by side, with the counts and no verdict line.
 3. **Prompted and unprompted uses are shown apart.** Otherwise reminders would make their own evidence.
 4. **It is said that this is no experiment.** Orion chooses when to use a way, so easy spots may get it more often. The page says "not a fair comparison".
@@ -239,7 +239,7 @@ Ways are the most dangerous page kind, because they tell a later turn what to do
 | `use`, `skip`, `went` | **count, on any turn.** The row keeps the turn's mark, and the way's page says how many came from marked turns. Words given with them (`--expect`, `--because`) are not shown by themselves later |
 | `rest`, `quiet`, `speak` | work, on any turn |
 | `wiki wrong` | brings up the shape in this turn. Its note on the page waits, as words do |
-| say nothing | counts as any silence, because the turn could have answered. **Except in a review turn** (a session round-up): there silence never counts, and a way tied to nothing but pull requests is not shown. Orion asked for both; Juniper's yes of 2026-12-30, issue #6048 |
+| say nothing | counts as any silence, because the turn could have answered. **Except in a review turn** (a session round-up): there silence never counts, and a way tied to nothing but pull requests is not shown. The offer is closed as "silent in review". A way about reviewing reaches a review through a file, a page or a shape, and `wiki way` says so when it is written with pull requests only. Orion asked for both; Juniper's yes of 2026-12-30, issue #6048 |
 
 This matters most for `gh`: every such read marks the turn, and most of them are Orion's reviews. The price is that a page can talk Orion into `went worked`. That can move a clean way up a seat. It cannot change what the way says.
 

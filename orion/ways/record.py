@@ -3,7 +3,7 @@
 Spec: docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md (sections 2, 5, 6, 7, 9, 10).
 Files (all inside wiki_root, no new Postgres table):
   - .about.jsonl   : page -> external ref ties (waiting=True when added on a marked turn)
-  - .ways.jsonl    : offered / used / skipped / went / unanswered / could_not_answer / rested / unrested / wrong events
+  - .ways.jsonl    : offered / used / skipped / went / unanswered / silent_in_review / could_not_answer / rested / unrested / wrong events
   - .clears.jsonl  : Juniper's one-click version clears in Hub
   - .map_prefs.json: Orion's own quiet/speak toggle
 """
@@ -16,7 +16,7 @@ import re
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -30,6 +30,7 @@ WAY_DOMAIN = "mind:ways"
 WAY_BODY = "mind"
 WAY_TOPICS: frozenset[str] = frozenset({"thing", "question", "making", "how-i-am"})
 JUNIPER_PRIOR = {"successes": 3.0, "failures": 0.0}
+USE_EXPIRES_AFTER = timedelta(days=14)
 
 # Outcome refs that grade Orion on Juniper's reaction, merge, or review (section 5 & check 11).
 _REFUSED_OUTCOME_PREFIXES = (
@@ -389,10 +390,12 @@ def open_uses_for_way(root: Path, slug: str, *, turn_id: str | None = None) -> l
     return out
 
 
-def way_stats(root: Path, slug: str) -> dict[str, int]:
-    """Full denominator for section 7 (against superstition)."""
+def way_stats(root: Path, slug: str, *, now: datetime | None = None) -> dict[str, int]:
+    """Full denominator for section 7 (against superstition). ``expired`` is read, not written: uses with no outcome after USE_EXPIRES_AFTER."""
     rows = way_events(root, slug)
-    offered = unanswered = could_not_answer = used = skipped = worked = did_not = cannot_tell = expired = 0
+    cutoff = (now or datetime.now(timezone.utc)) - USE_EXPIRES_AFTER
+    expired = sum(str(r.get("at") or "") < cutoff.strftime("%Y-%m-%dT%H:%M:%SZ") for r in open_uses_for_way(root, slug))
+    offered = unanswered = silent_in_review = could_not_answer = used = skipped = worked = did_not = cannot_tell = 0
     prompted_used = unprompted_used = code_settled = orion_settled = marked_events = 0
     after_skip_worked = after_skip_did_not = 0
     for r in rows:
@@ -403,6 +406,8 @@ def way_stats(root: Path, slug: str) -> dict[str, int]:
             offered += 1
         elif ev == "unanswered":
             unanswered += 1
+        elif ev == "silent_in_review":
+            silent_in_review += 1
         elif ev == "could_not_answer":
             could_not_answer += 1
         elif ev == "used":
@@ -427,8 +432,6 @@ def way_stats(root: Path, slug: str) -> dict[str, int]:
                     did_not += 1
                 elif outcome in ("cannot-tell", "cannot_tell"):
                     cannot_tell += 1
-                elif outcome == "expired":
-                    expired += 1
             if r.get("settled_by") == "code":
                 code_settled += 1
             else:
@@ -438,6 +441,7 @@ def way_stats(root: Path, slug: str) -> dict[str, int]:
         "used": used,
         "skipped": skipped,
         "unanswered": unanswered,
+        "silent_in_review": silent_in_review,
         "could_not_answer": could_not_answer,
         "worked": worked,
         "did_not": did_not,
@@ -456,8 +460,8 @@ def way_stats(root: Path, slug: str) -> dict[str, int]:
 def finalize_turn_offers(root: Path, *, turn_id: str, completed: bool) -> list[dict[str, Any]]:
     """At turn end, close each way offered in this turn that was neither used nor skipped: ``unanswered`` when the turn
     finished, ``could_not_answer`` when it did not. Only ``unanswered`` feeds the 14-day silence rule, so an offer whose
-    process was killed counts as nothing. A review turn that finished writes no row: silence there is no answer
-    (Juniper's yes of 2026-12-30, issue #6048)."""
+    process was killed counts as nothing. A review turn that finished writes ``silent_in_review``, which rests nothing:
+    silence there is no answer (Juniper's yes of 2026-12-30, issue #6048)."""
     tid = (turn_id or "").strip()
     if not tid:
         return []
@@ -468,7 +472,7 @@ def finalize_turn_offers(root: Path, *, turn_id: str, completed: bool) -> list[d
     answered = {
         str(r.get("slug") or "")
         for r in rows
-        if r.get("event") in ("used", "skipped", "could_not_answer", "unanswered") and str(r.get("turn_id") or "") == tid
+        if r.get("event") in ("used", "skipped", "could_not_answer", "unanswered", "silent_in_review") and str(r.get("turn_id") or "") == tid
     }
     written: list[dict[str, Any]] = []
     for o in offered_rows:
@@ -476,12 +480,11 @@ def finalize_turn_offers(root: Path, *, turn_id: str, completed: bool) -> list[d
         if not slug or slug in answered:
             continue
         answered.add(slug)
-        if completed and o.get("review"):
-            continue
+        closing = "could_not_answer" if not completed else "silent_in_review" if o.get("review") else "unanswered"
         written.append(
             append_way_event(
                 root,
-                "unanswered" if completed else "could_not_answer",
+                closing,
                 slug,
                 turn_id=tid,
                 spot=o.get("spot"),

@@ -121,6 +121,15 @@ def test_outcome_refusals_hook_allowlist_and_prediction_gate(tmp_path: Path):
     assert is_hook_turn_allowed("session_roundup:pr-6010")
     assert is_hook_turn_allowed("pursuit:pursuit_0123456789ab")
     assert not is_hook_turn_allowed("world_pulse:1")
+    # The tags and the durable names of the same turns, from the schemas that own them.
+    from orion.schemas import consult_turn_run, intention, orion_pursuit, session_roundup_run
+    for name in (
+        orion_pursuit.PURSUIT_TURN_TAG, orion_pursuit.PURSUIT_TURN_MARKED_TAG, orion_pursuit.PURSUIT_TURN_WORKFLOW,
+        intention.INTENTION_CARRY_TAG, intention.INTENTION_CARRY_WORKFLOW,
+        consult_turn_run.CONSULT_ORION_TURN_TAG, consult_turn_run.CONSULT_ORION_TURN_WORKFLOW,
+        session_roundup_run.SESSION_ROUNDUP_TAG, session_roundup_run.SESSION_ROUNDUP_WORKFLOW,
+    ):
+        assert is_hook_turn_allowed(name) and is_hook_turn_allowed(f"{name}:x1"), name
     assert not is_hook_turn_allowed("field_notes:pr-6010")
     assert not is_hook_turn_allowed("eval:something")
 
@@ -183,3 +192,12 @@ def test_a_review_turn_hides_only_the_ways_tied_to_nothing_but_pull_requests(tmp
 
     assert shown(False) == {"w-pr", "w-file", "w-shape"}
     assert shown(True) == {"w-file", "w-shape"}
+
+
+def test_a_use_with_no_outcome_is_counted_as_expired_after_14_days(tmp_path: Path):
+    append_way_event(tmp_path, "used", "w", turn_id="t1", bet_id="b1")
+    append_way_event(tmp_path, "used", "w", turn_id="t2", bet_id="b2")
+    append_way_event(tmp_path, "went", "w", turn_id="t2", bet_id="b2", outcome="worked")
+    today = datetime.now(timezone.utc)
+    assert way_stats(tmp_path, "w", now=today + timedelta(days=13))["expired"] == 0
+    assert way_stats(tmp_path, "w", now=today + timedelta(days=15))["expired"] == 1

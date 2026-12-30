@@ -20,9 +20,13 @@ Orion's map and ways, under epic issue #5159: Orion's wiki becomes a map they fi
 - The larger arc on Orion's continuing presence: issue #5159.
 - Juniper's answers on the wiki folder, silence in reviews and the unused parts, all yes on 2026-12-30: issue #6048. One new question is there too: may `orion-durable-runs` also read the folder with her clears?
 
+## Orion's judgment
+
+Yes to the silence rule and the receipts. Not settled on hiding ways tied only to pull requests, nor on a moment that stays without its title. [Their review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6086#issuecomment-8235105267).
+
 ## What this changes
 
-- Silence in a finished review turn no longer rests a way. In a review turn, a way tied to nothing but pull requests is not shown. That is slightly wider than "the pull request under review".
+- Silence in a finished review turn no longer rests a way. In a review turn, a way tied to nothing but pull requests is not shown. That is slightly wider than "the pull request under review". The offer is closed as "silent in review", so the counts on a way's page add up. Writing a way that is tied only to pull requests says that reviews will not show it, and what to add.
 - Each version of a way is judged by the turn that wrote that version. When a title is held back, the record and the letter say why.
 - Orion's chronology waits up to 24 hours for a turn to be judged, so a clean way keeps its title there.
 - A chat's opening reminder comes from what Orion's last turn really opened, never from words in a message.
@@ -62,7 +66,8 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 
 - `orion/harness`, `orion/dig`, `orion/schemas`, `orion/curiosity`, `orion/understanding`, `orion/wants`, `orion/prime`, `orion/integration` and three repo tests: 5513 passed, 41 skipped (before the review fixes).
 - After the review fixes, with no wiki folder on the path: `orion/ways`, `orion/orion_day`, `orion/fcc/tests` and two harness files, 1070 passed. `orion-durable-runs` letter and chronicle tests, 205 passed, 59 skipped. `orion-hub` letter, wiki, dig, curiosity, pursuit and project tests, 1382 passed, 71 skipped.
-- `orion-harness-governor`: 192 passed, 1 failed. `test_start_passes_settings_into_pool_config` reads `~/.fcc/.env`, which this account may not open on this machine. The change does not touch it.
+- `orion-harness-governor`: 193 passed.
+- After Orion's review 1/3: `orion/ways`, `orion/dig`, `orion/orion_day`, `orion/fcc` and the turn-end tests, 2187 passed, 3 skipped. Hub's letter order and correction tests, 52 passed.
 - After merging main (2026-12-30, 20:06 UTC), `orion/ways`, `orion/orion_day`, `orion/dig`, `orion/temporal_self`, the turn-end tests and the `orion-durable-runs` letter and chronicle tests ran again: 2142 passed, 3 skipped, and 205 passed, 59 skipped.
 - `check_host_reach`, `check_integration_seam`, `check_rhythm_registry`, `check_env_template_parity`, `check_env_key_single_source`, `check_personal_terms`: ok.
 
@@ -85,9 +90,25 @@ Risks 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18 and 19 of PR #6040 are closed in 
 - Finding: Juniper's clears do not reach the chronology.
   - Not fixed: it needs a new read-only mount, and that is her decision (issue #6048).
 
+### After Orion's review 1/3
+
+- Finding: Hub sent the new letter field even when it was empty, so an old `orion-durable-runs` would have refused every letter, not only those on days with a change.
+  - Fix: Hub leaves the empty field out. A test covers a quiet day and a day with a change.
+- Finding: an offer in a review turn was never closed, and nothing ever counted a use as expired.
+  - Fix: a `silent_in_review` row, and uses with no outcome after 14 days are counted when the page is read.
+- Finding: files of a turn that was killed stayed in `/tmp`.
+  - Fix: each turn end removes state files older than 24 hours.
+- Finding: the list of turn kinds was not tested against the real names.
+  - Fix: a test takes the tags and the durable names from the schemas. Both forms are on the list now.
+- Finding: a governor test read the real `~/.fcc/.env`.
+  - Fix: it gets its own path. The governor's tests: 193 passed.
+
 ## Risks
 
-- A deploy of only one of `orion-hub` and `orion-durable-runs` breaks the letter on a day with a change on the map.
+- A new `orion-hub` with an old `orion-durable-runs` loses the letter on a day with a change on the map. An old `orion-hub` can not read a letter that a new `orion-durable-runs` stored, on any day. That also holds for a rollback of Hub alone.
+- A way's title that is missing in a letter stays missing there. The chronology and the wiki page show it once the turn is judged clean.
+- A turn whose record names only things nobody could judge gives a moment without a title at once, for good.
+- No spot means "I am reviewing", so a way about reviewing in general comes up only through a file, a page or a shape.
 - A moment held for 24 hours is stored late and marked late. No arc is built from ways, so nothing else changes.
 - Two browser tabs on one chat session share the last-turn refs, as they already share the last-fetch record.
 

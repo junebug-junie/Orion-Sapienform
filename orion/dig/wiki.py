@@ -1333,7 +1333,7 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
         lines.append(
             f"record (not a fair comparison): offered={st['offered']} used={st['used']} "
             f"(prompted={st['prompted_used']}, unprompted={st['unprompted_used']}) "
-            f"skipped={st['skipped']} unanswered={st['unanswered']} could-not-answer={st['could_not_answer']} "
+            f"skipped={st['skipped']} unanswered={st['unanswered']} silent-in-review={st['silent_in_review']} could-not-answer={st['could_not_answer']} "
             f"worked={st['worked']} did-not={st['did_not']} cannot-tell={st['cannot_tell']} expired={st['expired']}"
         )
         settled_parts = ([f"code={st['code_settled']}"] if st["code_settled"] else []) + [
@@ -2736,4 +2736,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
     lines, payload = write_page(slug, title, "\n".join(body_lines), environ, kind="way", from_who=from_who, topic=topic)
     if _turn_is_currently_marked(tid, environ):
         lines.append("note: this turn is already marked, so this way will not be offered until rewritten in a clean turn or cleared by Juniper in Hub.")
+    if ats and not shapes and all(a.startswith("pr:") for a in ats):
+        lines.append("note: this way is tied only to pull requests, so your review turns do not show it. To meet it there, tie it to "
+                     "something else you touch in a review: --at file:<path>, --at <page>, or --shape <shape>.")
     return f"wiki-way-{slug}", lines, payload

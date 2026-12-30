@@ -28,10 +28,14 @@ ALLOWED_HOOK_TURN_KINDS: frozenset[str] = frozenset({
     "pursuit",
     "pursuit-marked",
     "session_roundup",
-    "session_roundup.orion_turn",
     "intention_carry",
     "endogenous_outreach",
     "consult_orion_turn",
+    # The durable names of the same turns. A real turn carries the tag above; a change to that must not switch reminders off.
+    "pursuit.turn",
+    "session_roundup.orion_turn",
+    "intention.carry",
+    "consult.orion_turn",
 })
 
 
@@ -70,7 +74,7 @@ def _lower80(successes: float, failures: float, *, from_juniper: bool = False) -
 
 def _in_cooldown(events: list[dict[str, Any]], spot: str, now: datetime) -> bool:
     """14-day cooldown in one spot after a skip, or two offers that code recorded as ``unanswered`` when their turn finished.
-    An offer with no closing row (a killed process, a review turn) is no silence."""
+    An offer with no closing row (a killed process) or one closed as ``silent_in_review`` is no silence."""
     cutoff = now - timedelta(days=COOLDOWN_DAYS)
     spot_events = [e for e in events if (e.get("spot") or "") == spot]
     recent_unanswered = 0

@@ -478,6 +478,10 @@ def test_durable_brief_omits_empty_corrections_for_an_older_durable_runs():
 
     empty = payload(material)
     assert "corrections" not in empty["brief"]["material"]
+    # The same for a day with no change on Orion's map: an older durable-runs would refuse even a null.
+    assert material.ways is None and "ways" not in empty["brief"]["material"]
+    way = {"moments": [{"slug": "a-way", "verdict": "rested", "at": material.window_start}]}
+    assert payload(type(material).model_validate({**material.model_dump(), "ways": way}))["brief"]["material"]["ways"]["moments"]
     with_rows = payload(asyncio.run(fx.gather.gather_orion_day(
         fx.FakeConn(corrections=fx.CORRECTIONS), fx.LETTER_DATE, now=datetime(2026, 9, 30, 14, 30, tzinfo=timezone.utc))))
     assert with_rows["brief"]["material"]["corrections"][0]["correction_id"] == fx.CORRECTION_ID

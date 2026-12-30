@@ -15,7 +15,7 @@ from orion.harness.tests.fixtures import make_thought
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.schemas.harness_finalize import HarnessRunRequestV1
-from orion.ways.record import append_way_event, set_map_quiet, way_events
+from orion.ways.record import append_way_event, set_map_quiet, way_events, way_stats
 from orion.ways.spot import _in_cooldown
 
 
@@ -237,7 +237,9 @@ async def test_silence_in_a_finished_review_turn_is_no_answer(wiki):
 
         await _run(motor, tid)
 
-    assert [r["event"] for r in way_events(wiki, "r-way")] == ["offered", "offered"]
+    assert [r["event"] for r in way_events(wiki, "r-way")] == ["offered", "silent_in_review", "offered", "silent_in_review"]
+    stats = way_stats(wiki, "r-way")
+    assert (stats["offered"], stats["silent_in_review"], stats["unanswered"]) == (2, 2, 0)
     assert _in_cooldown(way_events(wiki, "r-way"), "pr:1", datetime.now(timezone.utc)) is False
 
 

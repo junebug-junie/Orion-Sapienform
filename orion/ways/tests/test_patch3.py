@@ -227,8 +227,58 @@ def test_the_hook_marks_a_review_turns_offer_and_hides_a_way_tied_only_to_pull_r
     said = look("session_roundup", "rev-1")
     assert "[[wider]]" in said and "[[pr-only]]" not in said
     [offer] = way_events(root)
-    assert offer["review"] is True and finalize_turn_offers(root, turn_id="rev-1", completed=True) == []
+    assert offer["review"] is True
+    assert [e["event"] for e in finalize_turn_offers(root, turn_id="rev-1", completed=True)] == ["silent_in_review"]
 
     assert "[[pr-only]]" in look("chat", "chat-1")
     assert all("review" not in e for e in way_events(root) if e["turn_id"] == "chat-1")
     assert finalize_turn_offers(root, turn_id="chat-1", completed=True)
+
+
+def test_a_way_about_reviewing_reaches_the_next_review_of_another_pull_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Orion's question on PR #6086: it was born in the review of one pull request, and is tied to a file they read in reviews."""
+    monkeypatch.setattr("orion.dig.wiki.turn_marks", lambda ts: {t: False for t in ts})
+    root = tmp_path / "wiki"
+    _seed_clean_way(root, "review-the-runner", "Read the turn end first")
+    for name in ("review-the-runner.md", "review-the-runner.v1.md"):
+        (root / name).write_text((root / name).read_text(encoding="utf-8") + "at: pr:6014 file:orion/harness/runner.py\n", encoding="utf-8")
+
+    def look(tool: str, tool_input: dict) -> str:
+        out = handle_post_tool_use(
+            {"tool_name": tool, "tool_input": tool_input},
+            environ={**ON, "ORION_DIG_HOME": str(tmp_path), "ORION_TURN_CORRELATION_ID": "rev-2",
+                     "ORION_TURN_WORKFLOW": "session_roundup", "ORION_MAP_REMINDER_ENABLED": "true"},
+            state_dir=tmp_path / "state", wiki_root=root)
+        return out["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    assert look("Bash", {"command": "gh pr view 7000"}) == ""
+    assert "[[review-the-runner]]" in look("Read", {"file_path": "/mnt/scripts/Orion-Sapienform/orion/harness/runner.py"})
+
+
+def test_writing_a_way_tied_only_to_pull_requests_says_that_reviews_do_not_show_it(tmp_path: Path) -> None:
+    from orion.dig import wiki
+
+    env = {**ON, "ORION_DIG_HOME": str(tmp_path), "ORION_TURN_CORRELATION_ID": "t-1", "ORION_DIG_WIKI_ENABLED": "true"}
+    words = ["--when", "reviewing", "--try", "the diff first", "--because", "the text lags", "--topic", "thing", "--at", "pr:6014"]
+
+    def said(slug: str, *more: str) -> str:
+        return "\n".join(wiki.run(["way", slug, *words, *more], env)[1])
+
+    assert "your review turns do not show it" in said("only-prs")
+    assert "your review turns do not show it" not in said("with-a-file", "--at", "file:orion/harness/runner.py")
+
+
+def test_a_turn_end_removes_the_files_of_turns_that_never_reached_theirs(tmp_path: Path) -> None:
+    import os
+    import time
+
+    from orion.fcc.map_reminder_hook import STATE_MAX_AGE_SEC, take_turn_checks
+
+    old = time.time() - STATE_MAX_AGE_SEC - 60
+    for name in ("dead.checks", "dead.json", "other.txt"):
+        (tmp_path / name).write_text("..", encoding="utf-8")
+        os.utime(tmp_path / name, (old, old))
+    (tmp_path / "running.checks").write_text("...", encoding="utf-8")
+    (tmp_path / "mine.checks").write_text(".", encoding="utf-8")
+    assert take_turn_checks("mine", state_dir=tmp_path) == 1
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["other.txt", "running.checks"]

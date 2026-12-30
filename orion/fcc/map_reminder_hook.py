@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -138,6 +139,7 @@ def reminders_for_tool_call(
 
 
 DEFAULT_STATE_DIR = Path("/tmp/orion-map-reminders")
+STATE_MAX_AGE_SEC = 24 * 3600.0  # longer than any turn
 
 
 def hook_entry(python_bin: str = "python3") -> dict[str, Any]:
@@ -222,8 +224,19 @@ def _count_check(turn_id: str, state_dir: Path | None = None) -> None:
         pass
 
 
+def _sweep_old_state(state_dir: Path | None = None) -> None:
+    """A turn whose process was killed never reaches its own clean-up, so each turn end removes what is older than STATE_MAX_AGE_SEC."""
+    try:
+        for path in (state_dir or DEFAULT_STATE_DIR).iterdir():
+            if path.suffix in (".json", ".checks") and time.time() - path.stat().st_mtime > STATE_MAX_AGE_SEC:
+                path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def take_turn_checks(turn_id: str, *, state_dir: Path | None = None) -> int:
     """How many tool calls this hook looked at in the turn. Deletes the turn's state files, so call it once, at the turn's end."""
+    _sweep_old_state(state_dir)
     if not turn_id:
         return 0
     checks = _checks_file(turn_id, state_dir)

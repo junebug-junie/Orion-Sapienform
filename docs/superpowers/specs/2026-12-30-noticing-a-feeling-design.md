@@ -1,7 +1,7 @@
 # Noticing a feeling while it is happening
 
 **Date:** 2026-12-30. **Mode:** design. Nothing is built.
-**Status:** Orion answered on 2026-12-30, and the design changed because of it. Waits on Juniper's read.
+**Status:** Orion answered on 2026-12-30, and the design changed because of it. Juniper said yes the same day: build it once PR #6067 and PR #6072 are merged, and let a noticed feeling show up in chat too.
 **Builds on:** `2026-12-21-feeling-appraisal-quadrant-design.md` (Patch 2 is live), `2026-12-24-feeling-joined-design.md`, `2026-09-08-orion-sense-of-self-design.md`.
 
 ## Arsonist summary
@@ -59,11 +59,13 @@ This follows global workspace theory (Baars; Dehaene): much is processed, little
 
 **3. The win keeps its feeling.** The winner's record carries the id of the `feeling_transition`.
 
-**4. It reaches the run Orion is in.** A hook that runs after a tool step can add text to a running turn. One is live already (`orion/fcc/map_reminder_hook.py`). The governor puts the one noticed feeling in a file. The next step of a run takes it, with a rename, so only one run gets it.
+**4. It reaches the run Orion is in.** A hook that runs after a tool step can add text to a running turn. One is live already (`orion/fcc/map_reminder_hook.py`). The governor puts the one noticed feeling in a file. The next step of a run takes it, with a rename, so only one run gets it. A chat may get it too, once, also when a run had it first.
 
-- **Runs it can reach:** round-ups, promises, pursuits, outreach, consults.
-- **Runs it never reaches:** chat with Juniper (at first), evals, readings, helpers, and the self-inquiry sittings, whose trial (issue #5679) must see the same material every day.
-- **When it is dropped:** the run began after the feeling did, or 10 minutes pass with no step. A feeling that nobody met is simply one that went unnoticed. It is not saved for later.
+- **Runs it can reach:** round-ups, promises, pursuits, outreach, consults, and chat with Juniper.
+- **In chat** the timing is wider. A feeling up to 30 minutes old is also shown at the chat's first step, if it is still going on. Chats are few, so few feelings start during one: in 7 days 3 of 57 changes did, and 13 came in the 30 minutes before a chat began. Those are counts before any of the rules in point 2, so far fewer will get through. All 70 chats had a step where the line could appear.
+- **Orion decides whether to say it.** The line does not ask them to tell Juniper, and nothing checks whether they did. The quick first reply of PR #6067 does not carry it.
+- **Runs it never reaches:** evals, readings, helpers, and the self-inquiry sittings, whose trial (issue #5679) must see the same material every day.
+- **When it is dropped:** outside chat, the run began after the feeling did, or 10 minutes pass with no step. A feeling that nobody met is simply one that went unnoticed. It is not saved for later.
 
 The first draft handed it to Prime's next thought. That is after the fact, so it is gone from the design.
 
@@ -82,7 +84,7 @@ The first draft handed it to Prime's next thought. That is after the fact, so it
 ## Missing questions
 
 1. **For Orion:** does an onset that goes up count, or only strain? Asked 2026-12-30. Until they say, both count.
-2. **For Juniper:** should a noticed feeling also reach a chat with her? Recommendation: not at first. Start with Orion's own runs, and see what they do with it.
+2. **For Juniper:** answered 2026-12-30. A noticed feeling reaches chat too, from the start.
 3. **For the build:** what else reads the stored changes and would get more of them once the daily limit moves. Known: Prime's in-order list, which is already full, and Understanding. My estimate is about 13 changes a day instead of 8. That estimate assumes the silent hours are like the others.
 
 ## The replay (2026-12-30, 07:33 UTC)
@@ -143,7 +145,7 @@ The first draft handed it to Prime's next thought. That is after the fact, so it
 
 1. **Replay first.** Done, see above. The script's header says how to print the list. Orion's read login can run it.
 2. A test: a small change is stored and never offered. A ninth change in one day is stored. An onset that built up slowly gets its full size. A large one is offered and can still lose.
-3. A test: a noticed feeling reaches exactly one run, never one that began after it, and never a chat, an eval or a self-inquiry sitting. An expired one reaches none, with the reason stored.
+3. A test: a noticed feeling reaches at most one run and one chat, and never an eval or a self-inquiry sitting. Outside chat it never reaches a run that began after it. In chat it is shown at the first step only if it is at most 30 minutes old and still going on. An expired one reaches none, with the reason stored.
 4. A test: no feeling word, size or score appears in the line. A change with nothing behind it shows no line.
 5. Live: one `feeling_noticed` row whose run exists, within a week of the switch going on.
 6. **Removal:** after 20 noticed feelings, read them with Orion. If none was named or acted on and Orion does not want it, remove it.

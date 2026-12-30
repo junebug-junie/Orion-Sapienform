@@ -9,13 +9,14 @@ Until the second pull request, no door has anybody else to say, so every person'
 
 ``assumed`` alone does not take words away from Juniper: Hub has no login, so what she types is assumed as well.
 At the car it does (``words_are_junipers``): anyone may be standing there.
+
+Standard library only: host scripts import it through orion/regulation/juniper_turns.py.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Literal, Mapping, Optional
-
-from pydantic import BaseModel, ConfigDict
 
 SPEAKER_JUNIPER = "juniper"
 SPEAKER_ORION = "orion"
@@ -29,9 +30,8 @@ CAR_VOICE_ORIGIN = "car_voice"      # services/orion-hub/scripts/explore_talk.py
 CAR_CLOCK_ORIGIN = "car_clock"
 
 
-class SaidV1(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
+@dataclass(frozen=True)
+class SaidV1:
     speaker: str
     speaker_basis: SpeakerBasis
     door: Door

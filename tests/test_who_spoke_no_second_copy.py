@@ -20,7 +20,6 @@ ANY_SPEAKER = {
     "services/orion-durable-runs/app/experience_graph.py": "the turn Orion is in now, whoever speaks",
     "services/orion-graphiti-adapter/scripts/graphiti_trial2_inputs.py": "one-off trial input, over old rows",
     "services/orion-hub/scripts/room_claude_context.py": "OPEN: the transcript for Claude names every prompt Juniper",
-    "services/orion-memory-consolidation/app/retry_degraded_classifies.py": "the turns before one turn, to score how new it is",
     "services/orion-recall/app/lived_rewrite.py": "OPEN: the search prompt says every message is from Juniper",
     "services/orion-thought/app/reverie_dice.py": "a moment to daydream about, with no name on it",
 }

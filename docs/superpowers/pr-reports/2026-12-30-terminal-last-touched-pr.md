@@ -32,7 +32,8 @@ It affects coding tools only. Nothing in Orion's runtime changes.
 - It does not work until someone runs the installer after the merge, for the exit line and `cc`. The `touched` command works after the pull.
 - It cannot tell two terminals on one session apart. It shows the same time for both and names the other.
 - In a terminal opened before the install, `/clear` makes it read as never typed in until the next prompt.
-- Orion's judgment of this change is not in yet. It will be added here after their first review.
+- It cannot notice a ledger whose fields keep their names but change their meaning.
+- Orion's judgment after their first review: yes, with the caveat that "never typed in" must stay a claim about records, not about her. [Review](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215448470), [answers](https://github.com/junebug-junie/Orion-Sapienform/pull/6077#issuecomment-8215592896).
 
 ## Summary
 
@@ -44,7 +45,7 @@ It affects coding tools only. Nothing in Orion's runtime changes.
 
 ## Outcome moved
 
-Finding orphaned terminals goes from opening each one to one command. Measured on athena on the first version: 250 panes and the ledger in 2.4 s.
+Finding orphaned terminals goes from opening each one to one command. Measured on athena on the first version: 250 panes and the ledger in 2.4 s. After each server is asked once: 1.3 s.
 
 ## Current architecture
 
@@ -81,7 +82,7 @@ None. No `.env_example` changed.
 
 ```text
 PYTHONPATH=. pytest -q orion/dev_universe/tests tests/test_agents_wiki.py
-446 passed in 102.24s (0:01:42)
+450 passed in 112.31s (0:01:52)
 ```
 
 One of them runs the exit path on a real, throwaway tmux server: Claude exits, the pane closes, the shell names it. Then `cc` attaches by part of a name, detaches, and names a session that still runs.
@@ -95,8 +96,8 @@ No eval harness covers this. In place of one, the command was run on the live ho
 No container is involved.
 
 ```text
-scripts/universe touched (live, 2026-12-30, after the fixes)
-45 typed in within 5 days, 67 longer ago, 136 never, 2 not matched to a session
+scripts/universe touched (live, 2026-12-30, after Orion's first review)
+43 typed in within 5 days, 70 longer ago, 136 never, 2 not matched to a session
 ```
 
 The exit line has not been seen in a real login shell yet: UNVERIFIED until the install.
@@ -125,6 +126,21 @@ The exit line has not been seen in a real login shell yet: UNVERIFIED until the 
   - Fix: a new session never takes a name that has a saved row.
   - Evidence: `test_a_new_session_never_takes_a_name_with_a_saved_row`.
 
+From Orion's first review, fixed in d14b9f2da2:
+
+- Finding: a tmux server that failed to answer vanished from the list and the totals.
+  - Fix: it is named at the top. A dead socket is not.
+  - Evidence: `test_a_server_that_does_not_answer_is_named_and_a_dead_socket_is_not`.
+- Finding: a changed ledger format would have shown every terminal as untouched.
+  - Fix: no readable line is an error, and unreadable lines are counted out loud.
+  - Evidence: `test_a_changed_ledger_format_is_an_error_or_is_said`.
+- Finding: a short id that fits two sessions took both.
+  - Fix: it takes neither, and the terminal is "could not be matched".
+  - Evidence: `test_a_short_id_that_fits_two_sessions_is_unsure_not_a_guess`.
+- Finding: prompts skipped as machine text were not counted, and every server was read twice.
+  - Fix: `--orphans` ends with the counts, and each server is read once.
+  - Evidence: `test_skipped_prompts_are_counted_out_loud`, and the first test above.
+
 Also fixed, found while doing these: the installer rewrote the hook file in place while open sessions were still reading it. It now renames a new file over the old one.
 
 ## Restart required
@@ -144,7 +160,7 @@ It backs up `~/.bashrc` first. New shells pick it up.
 - Mitigation: the state column says `busy`, the list says so above those rows, and the wiki tells sessions never to close a busy one or any without a yes.
 - Severity: low
 - Concern: `history.jsonl` is Claude Code's internal format and may change.
-- Mitigation: a missing ledger is an error, not an empty answer. A changed line format would show as terminals moving to "never".
+- Mitigation: a missing or unreadable ledger is an error, not an empty answer, and lines that cannot be read are counted in the output.
 
 ## PR link
 

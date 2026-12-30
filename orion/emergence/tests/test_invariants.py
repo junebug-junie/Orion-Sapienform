@@ -170,3 +170,29 @@ def test_diachronic_reach_does_not_follow_an_edge_with_no_recorded_carrier() -> 
     want = next(s for s in find_diachronic_reach(g) if s.seed_ref == "want:w")
     assert want.metrics["downstream_nodes"] == 1
     assert want.metrics["unknown_carrier_edges_not_followed"] == 2
+
+
+def test_naming_where_a_finding_came_from_makes_no_sighting() -> None:
+    """Orion types ``--from``. It is counted as a link and never as a pattern. The same link in the page's own words can be one."""
+
+    def graph(meta: dict[str, str]) -> EmergenceGraph:
+        g = EmergenceGraph()
+        g.add_node(GraphNode(ref="pursuit:p", kind="pursuit", surface="pursuit", ts="2026-12-20T00:00:00Z"))
+        g.add_node(GraphNode(ref="wiki:f", kind="wiki", surface="wiki", ts="2026-12-22T00:00:00Z"))
+        for i in range(12):     # enough common pairs for a rare one to stand out
+            g.add_node(GraphNode(ref=f"act:{i}", kind="act", surface="act"))
+            g.add_node(GraphNode(ref=f"chat_turn:{i}", kind="turn", surface="chat"))
+            g.add_edge(GraphEdge(src=f"act:{i}", dst=f"chat_turn:{i}", rel="CITES", layer="designed", source_id=f"d{i}"))
+            for n in range(2):
+                g.add_edge(GraphEdge(src=f"act:{i}", dst=f"chat_turn:{i}", rel="CITES", layer="observed", source_id=f"o{i}{n}"))
+        g.add_edge(GraphEdge(src="wiki:f", dst="pursuit:p", rel="CITES", layer="observed", ts="2026-12-22T00:00:00Z", source_id="from",
+                             meta={"carried_by": "self", **meta}))
+        return g
+
+    def about_the_page(summary):
+        return {s.invariant for s in summary.sightings if "wiki:f" in s.path_refs}
+
+    typed, in_words = evaluate_all_invariants(graph({"found_in": "pursuit"})), evaluate_all_invariants(graph({}))
+    assert about_the_page(typed) == set()
+    assert about_the_page(in_words) == {"topology_divergence", "cross_surface_bridge", "diachronic_reach"}
+    assert typed.edge_count == in_words.edge_count and typed.observed_edge_count == in_words.observed_edge_count

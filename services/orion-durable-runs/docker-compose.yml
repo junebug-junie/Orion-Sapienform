@@ -25,6 +25,8 @@ services:
       # Structure-only carried body atlas cache for Hub's Body visualizer (PR #5952).
       # Lives outside self/ so Hub reads only atlas_latest.json and never touches self ledgers.
       - ${BODY_LENS_CACHE_HOST:-/mnt/orion-fcc/body_lens}:${BODY_LENS_CACHE_DIR:-/mnt/orion-fcc/body_lens}
+      # Orion's scratch wiki, read-only, for the emergence projector (app/emergence_projector_loop.py).
+      - ${ORION_EMERGENCE_WIKI_HOST:-/mnt/orion-fcc/wiki}:${ORION_EMERGENCE_WIKI_DIR:-/mnt/orion-fcc/wiki}:ro
       # Deployed main, read-only, for the review-brief body map. Decision recorded 2026-12-06
       # on PR #4495: keep the whole checkout. The live atlas reads channels, config, and
       # service compose across this tree; the importer scan reads services/**/*.py. A narrower
@@ -319,7 +321,9 @@ services:
       - ORION_EMERGENCE_PROJECTOR_ENABLED=${ORION_EMERGENCE_PROJECTOR_ENABLED:-true}
       - ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC=${ORION_EMERGENCE_PROJECTOR_INTERVAL_SEC:-1800.0}
       - ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS=${ORION_EMERGENCE_PROJECTOR_WINDOW_DAYS:-30}
-      - ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR:-}
+      # The off switch. No colon: an empty value stays empty, and then the projector reads no wiki. The mount above keeps its colon, because
+      # a mount with an empty target would stop compose.
+      - ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR-/mnt/orion-fcc/wiki}
 
 networks:
   app-net:

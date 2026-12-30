@@ -112,6 +112,8 @@ The first draft handed it to Prime's next thought. That is after the fact, so it
 
 `scripts/analysis/feelings_that_stand_out.sql` holds the first draft's count, with one line for all kinds.
 
+**The replay again, by the code as built and with no daily limit (2026-12-30, `replay_feeling.py --days 14 --no-daily-limit`).** Stored: 12.4 a day, most 18. Offered: 6.0 a day, most 11. The replay starts with nothing to compare with, so its first days are high. Offered on the last 7 full days: 10, 11, 5, 3, 6, 1, 4, which is 5.7 a day; on the last 5 of them 3.8. That is more than the 4 guessed above and under the 8 that turns the switch off. Not offered: 44 for their kind, 42 in the smaller half, 4 about the body only.
+
 **What to watch.** Not how often a feeling wins: 9 of the 10 wins were against nothing else. Watch how many reached a run, beside how many happened, and `won_over_another` in `feeling_attention_reach.sql`. These rules do not by themselves make a feeling beat another candidate.
 
 **Why it rarely wins against another** (`scripts/analysis/feeling_lost_contests.sql`, 2026-12-30 11:56 UTC). A feeling stood in 13 contests with something else eligible. It won 1 and lost 12:

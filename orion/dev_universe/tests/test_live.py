@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 from orion.dev_universe import live
 
@@ -39,6 +40,21 @@ def test_interactive_in_tmux_is_openable_others_say_why(tmp_path):
     assert by["s-tmux"]["open"] == {"tmux": "cc-sky-0001", "attached": 1} and by["s-tmux"]["status"] == "busy"
     assert by["s-ssh"]["open"] is None and "outside tmux" in by["s-ssh"]["why_not"]
     assert by["s-bg"]["open"] is None and by["s-bg"]["status"] == "blocked"
+
+
+def test_a_server_that_did_not_answer_changes_why_a_session_cannot_be_opened(tmp_path):
+    (tmp_path / "cc-hung-0003").touch()
+    base = _runner([{"pid": 12, "kind": "interactive", "sessionId": "s"}], {})
+
+    def run(cmd):
+        if "cc-hung-0003" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 15)
+        return base(cmd)
+
+    out = live.live_sessions(run, socket_dir=tmp_path)
+    assert out["not_answering"] == {"cc-hung-0003": "timed out"}
+    why = out["sessions"][0]["why_not"]
+    assert "1 tmux servers did not answer" in why and "outside tmux" not in why
 
 
 def test_unavailable_live_list_is_reported_not_empty_success(tmp_path):

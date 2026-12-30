@@ -126,7 +126,7 @@ None. Orion answered all three on 2026-12-30.
 ## Proposed schema / API changes
 
 - `orion_shown_choice`: one row per choice, copied from the act (actor `orion.shown_choice`, verb `regulate`, object `shown:<setting>`, `test_before` `shown:<level>`, with ` until:<date>` when there is an end). `until_at` is NULL for a choice that stands.
-- `orion_shown_run`: one row per run once Orion ever set something, with `in_force`, `levels` and `delivered`. "Runs since" is counted from `levels`.
+- `orion_shown_run`: one row per run once Orion ever set something, with `in_force`, `levels` and `delivered`. "Runs since" is counted from `in_force` and `levels`.
 - `orion_shown_desk`: one row, when Hub last read the choices.
 - `GET /temporal-self/now` takes an optional `limit`. Without it nothing changes.
 - `GET /api/shown`, read-only.

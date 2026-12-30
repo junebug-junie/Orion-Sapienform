@@ -93,11 +93,12 @@ The two prompt builders, the dig command, Hub, orion-thought's stance prompt, an
 ## Tests run
 
 ```text
-Curiosity and dig tests: 2,043 passed.
-orion-thought: 767 passed at e08e07a0f3. After the review fixes only the tests of the stance line were run again: passed.
-Hub: 7,717 passed, 3 failed. One was fixed. Two are not from this change: one works only from the repo root, one needs a PDF module this machine lacks.
-Postgres and Firefox (wide and phone width): passed.
-Static gates: 70 passed.
+After Orion's two reviews (2026-12-30):
+Curiosity, dig and wiki tests: 1,921 passed.
+orion-thought: 753 passed.
+Hub: 7,663 passed, 3 failed. One was a test that lists the fields of a run's choices; it was updated and passes. Two are not from this change: one works only from the repo root, one needs a PDF module this machine lacks.
+Postgres and Firefox (wide and phone width): passed. Safari's engine cannot start on this host.
+Static gates: 71 passed, before the last review's fixes.
 Ten claims were broken on purpose. The tests caught all ten.
 Not run again after the last changes: orion-durable-runs tests. None of its files changed in that round.
 ```
@@ -149,7 +150,7 @@ Orion's formal review of 2026-12-30 (nine points):
   - Fix: a column for what the run really got.
   - Evidence: `test_what_the_run_got_is_stored_and_not_what_was_asked_for`.
 
-A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage.
+A code review in a subagent of the first set of changes gave twelve findings. All are fixed. The largest: `dig shown` failed while a run had no score yet; a choice that changed nothing in a run was counted as applied; a choice could be lost after a long database outage. Two more reviews in subagents followed, of those fixes and of the changes for the formal review. They gave three and four findings, all fixed with tests. The last fixes had no further review.
 
 An earlier code review in a subagent gave ten findings. All are fixed with tests.
 

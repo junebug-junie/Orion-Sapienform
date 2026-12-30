@@ -5,7 +5,7 @@
 -- orion_shown_choice: one row per choice Orion made with `dig shown`, copied by Hub from the act ledger
 --   (grammar_acts, actor orion.shown_choice). The newest row of a setting is in force. Rows are kept: they are the past changes.
 -- orion_shown_run: one row per run since Orion first set something. in_force is what Hub read when the run started, levels is what
---   was really applied in it. "Runs since" is counted from levels, never guessed from the clock. in_force NULL: Hub could not read
+--   was really applied in it. "Runs since" is counted from both, never guessed from the clock. in_force NULL: Hub could not read
 --   the choices, so the run was a usual one. A run with no row at all is not known either way.
 --
 -- orion_shown_desk: one row, stamped by Hub each minute while HUB_CURIOSITY_SHOWN_CHOICE_ENABLED is on. An old stamp means that no

@@ -301,7 +301,8 @@ runs AS (
          THEN 'no_record' ELSE 'applied' END
   FROM curiosity_finding_register f
   WHERE f.created_at < {at} AND f.created_at >= {at} - interval '{int(settings.before_days)} days'
-    AND NOT EXISTS (SELECT 1 FROM orion_shown_run r WHERE r.run_id = f.run_id AND r.levels ->> '{choice.setting}' IS NOT NULL))
+    AND NOT EXISTS (SELECT 1 FROM orion_shown_run r WHERE r.run_id = f.run_id AND (r.levels ->> '{choice.setting}' IS NOT NULL
+                                                                         OR r.in_force ->> '{choice.setting}' IS NOT NULL)))
 SELECT runs.side, runs.line, runs.held, (f.run_id IS NOT NULL)::int AS recorded, f.question_ref, f.novelty,
   CASE WHEN f.nearest_ref IS NULL THEN NULL
        WHEN split_part(f.nearest_ref, ':', 1) NOT IN ('finding', 'lived_answer', 'self_definition') THEN 'other'
@@ -348,6 +349,7 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
     need = settings.min_scored_runs
     began: dict[str, int] = {}
     changed: dict[str, int] = {}
+    began_fixed: dict[str, int] = {}
     ran: dict[tuple[str, str], int] = {}
     fixed: dict[tuple[str, str], int] = {}
     nearest: dict[tuple[str, str], list[str]] = {}
@@ -361,7 +363,8 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
         known_question = key[0] != "self_inquiry" or ref.startswith("self_question:")
         never = key[0] == "self_inquiry" and known_question and untouched_question(ref.partition(":")[2], settings)
         if held == "no_record" and key[1] == "after" and never:
-            continue                                   # no choice could change it
+            fixed[key] = fixed.get(key, 0) + 1         # no choice could change it, so it never has a row
+            continue
         if held not in READ and not (key[1] == "before" and (never or not known_question)):
             gaps.setdefault(key, {})[held] = gaps.get(key, {}).get(held, 0) + 1
             continue
@@ -372,6 +375,7 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
             continue
         if never or not known_question:
             fixed[key] = fixed.get(key, 0) + 1
+            began_fixed[key[0]] = began_fixed.get(key[0], 0) + (key[1] == "after")
             continue
         ran[key] = ran.get(key, 0) + 1
         if r.get("nearest"):
@@ -405,9 +409,9 @@ def what_happened_since(rows: Iterable[Mapping[str, Any]], settings: Optional[Se
             text += " As shares of 1: " + _reading(own[after] / known[after] - own[before] / known[before], error, 2)
         out.append(text)
         blank = ran.get(after, 0) - known[after], ran.get(before, 0) - known[before]
-        left = []
-        if began[line] - ran.get(after, 0) - fixed.get(after, 0):
-            left.append(f"{began[line] - ran.get(after, 0) - fixed.get(after, 0)} since with no finding record (not finished, or none was written)")
+        left, unscored = [], began[line] - ran.get(after, 0) - began_fixed.get(line, 0)
+        if unscored:
+            left.append(f"{unscored} since with no finding record (not finished, or none was written)")
         if any(blank):
             left.append(f"{blank[0]} since and {blank[1]} before with no nearest writing stored, or one with no date")
         if fixed.get(after) or fixed.get(before):
@@ -534,10 +538,14 @@ class RunShown:
         force and not applied (a note short enough already, an answer that does not exist, a feed nobody could read). ``view``: the
         worldview as read. ``previous``: the last answer. A feed that is off counts as applied: nobody asked what was in it.
         ``delivered`` is what the run got, also when that is not what the setting asks for (a longer list that could not be read)."""
+        from orion.curiosity.self_inquiry import SELF_DEFINITION_TEXT_CAP
+        from orion.text_fit import fit_to_budget
+
         read = graph_enabled and view is not None and not view.is_unavailable
         seen = shown_view(view, self)
         answer = " ".join(str(getattr(previous, "content", "") or "").split()) if graph_enabled else ""
         cap = self.limit("previous_lived", "answer_chars")
+        whole = len(fit_to_budget(str(previous.content).strip(), SELF_DEFINITION_TEXT_CAP)) if answer else 0
         changed = {
             "continuation": read and view.continuation is not None and view.continuation.continue_line and seen.continuation != view.continuation,
             "thread": read and max(len(view.recent_runs), len(seen.recent_runs)) >= 2 and (
@@ -551,7 +559,7 @@ class RunShown:
             "continuation": len(note.continue_note or "") if note is not None and note.continue_line else 0,
             "thread": len(seen.recent_runs) if read and len(seen.recent_runs) >= 2 else 0,
             "now": len(now.items) if now is not None else 0,
-            "previous_lived": 0 if self.level("previous_lived") == OFF else len(answer) if cap is None else min(len(answer), cap),
+            "previous_lived": 0 if self.level("previous_lived") == OFF else cap if cap is not None and len(answer) > cap else whole,
         }
         settings = self.settings or load_settings()
         sections = {sid: settings.settings[sid].sections for sid in (*self.levels, *self.as_usual)}

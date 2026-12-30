@@ -369,6 +369,9 @@ def test_the_same_questions_are_left_out_on_both_sides():
     text = " ".join(S.what_happened_since(rows))
     assert "0 of 10 since, 0 of 0 before" in text and "10 since, and 0 in the 30 days before" in text
     assert "1 since and 13 before whose question is never changed or not stored" in text
+    # a trial's sitting never has a row, so it comes as no_record: left out and counted, and never as a missing finding record
+    text = " ".join(S.what_happened_since(rows + _scored("after", 4, 0.4, "self_inquiry", "self_question:self.now", held="no_record")))
+    assert "5 since and 13 before whose question is never changed" in text and "with no finding record" not in text and "no record either way" not in text
 
 
 def test_in_force_is_never_told_as_applied_and_the_rest_is_said_with_its_reason():
@@ -437,6 +440,9 @@ def test_what_the_run_got_is_stored_and_not_what_was_asked_for():
     got = shown.really_changed(view=_view(), now=NOW, feed_on=True, graph_enabled=True, previous=PreviousLivedAnswer(content=ANSWER, evidence=[]))
     # the longer list could not be read: the usual five, not eight
     assert got.delivered == {"last_runs": 5, "feed": 1, "previous_answer": 400, "continue_note": len(FOLLOW_UP)}
+    long = PreviousLivedAnswer(content="A made-up sentence of an answer. " * 100, evidence=[])
+    more = replace(_shown({"previous_answer": "more"}), outcomes={}).really_changed(view=_view(), now=NOW, feed_on=True, graph_enabled=True, previous=long)
+    assert 1000 < more.delivered["previous_answer"] <= 1200     # the prompt fits an answer to its reading budget
     back = _shown({"feed": "short"}).fell_back("now").really_changed(view=_view(), now=NOW, feed_on=True, graph_enabled=True)
     assert back.levels == {} and back.delivered == {"feed": 1}
     off = _shown(FEED_OFF).really_changed(view=_view(), now=None, feed_on=True, graph_enabled=True)

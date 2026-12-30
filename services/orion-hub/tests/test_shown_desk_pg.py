@@ -129,6 +129,14 @@ async def test_a_choice_from_the_act_to_the_run_and_back():
             await conn.execute("UPDATE orion_shown_desk SET read_at = now() - interval '6 minutes'")
             assert not await conn.fetch(READING_SQL) and not await conn.fetch(CHOICE_ROWS_IN_USE_SQL)
 
+            # a run under an earlier choice that changed nothing in it was not a run at normal
+            sql = since_sql(Choice("feed", "short", now + timedelta(minutes=1)))
+            first = [r["held"] for r in await conn.fetch(sql) if r["side"] == "before"]
+            await scored("idle", now, 0.9, None)
+            await conn.execute("INSERT INTO orion_shown_run (run_id, line, levels, in_force) VALUES ('idle', 'investigate', '{}', '{\"feed\": \"off\"}')")
+            assert [r["held"] for r in await conn.fetch(sql) if r["side"] == "before"] == first
+            await conn.execute("DELETE FROM curiosity_finding_register WHERE run_id = 'idle'")
+
             # with the switch off a run says so from the same tables, and leaves no row
             before = await conn.fetchval("SELECT count(*) FROM orion_shown_run")
             quiet = ShownDesk(pool_provider=lambda: pool, on=False)

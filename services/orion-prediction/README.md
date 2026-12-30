@@ -666,16 +666,18 @@ How likely is a person, a dog or the mail truck between 9 and 12 tomorrow? Desig
 - **State**: after 22:10 local, 15 rows for tomorrow (3 kinds x 5 bands: 6-9, 9-12, 12-15, 15-18, 18-22), from the
   same band on the 28 days before. For people also a range of how many times someone came by. That counts arrivals (in
   view after five minutes without one), never heads. A band with under 10 watched days states nothing. A row is written
-  once, before its band opens. `flat_p` beside each chance is the guess that knows only how busy the street is.
+  once, before its band opens. `flat_p` beside each chance is the guess that knows only how busy the street is: arrivals
+  spread evenly over the watched hours of these five bands, so 6 to 22, never the night.
 - **Grade**: 10 minutes after a band ends. `met` if it came; `missed` only when the camera delivered at least 80 % of
   the band's minutes, otherwise `unscorable`.
 - **Out**: rows in `street_band_forecast`; each graded one also goes out as `prediction.street_rhythm_surprise.v1` with
-  `subject_kind: band`. orion-substrate-runtime must know that word first, so it is deployed before this service.
+  `subject_kind: band`. An orion-substrate-runtime from before 2026-12-30 does not know that word: it counts the event
+  in `invalid_total` and drops it.
 - **Reader**: orion-actions' nightly walkway entries (22:30 local), and the self-monitor (`vision.street_bands`).
 - **Switch**: `PREDICTION_STREET_BANDS_ENABLED` (on). It runs with `PREDICTION_STREET_RHYTHM_EVENTS_ENABLED=false` too;
   then nothing is published. `/health` `street_bands` shows the last pass.
 - **Eval** (reads only): `PREDICTION_PG_DSN=... python evals/run_street_bands_replay_eval.py --days 14` replays the model
-  against the flat guess. Keep it only if it wins for people and the mail truck after 14 days live.
+  against the flat guess. After 14 days live, a kind that does not win is dropped from `SUBJECTS`.
 
 ## Family A: every body and room reading at once
 

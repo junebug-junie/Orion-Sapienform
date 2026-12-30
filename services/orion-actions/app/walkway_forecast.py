@@ -237,6 +237,7 @@ def build_forecast_seed(
     min_support_days: int,
     days_watched: int,
     bands: dict[str, Any] | None = None,
+    bands_unread: bool = False,
 ) -> dict[str, Any] | None:
     """Rows in, seed out -- or None when there is nothing honest to say.
 
@@ -295,6 +296,7 @@ def build_forecast_seed(
             "enough_days": False,
             "expectations_below_support": below_support,
             "lines": [
+                *([walkway_bands.UNREAD_LINE] if bands_unread else []),
                 f"I do not have enough days yet to expect anyone or anything in particular "
                 f"on the walkway tomorrow. My camera watched the street on {days_watched} of the last "
                 f"{WATCH_LOOKBACK_DAYS} days, and a prediction needs the same thing "
@@ -320,7 +322,7 @@ def build_forecast_seed(
     forecasts.sort(key=lambda f: f["around"] or "")
     forecasts = forecasts[:MAX_LINES]
 
-    lines = list(bands["lines"]) if bands else []
+    lines = list(bands["lines"]) if bands else [walkway_bands.UNREAD_LINE] if bands_unread else []
     lines += [
         "Tomorrow on the walkway I expect: "
         + "; ".join(f"{f['subject']} around {f['around']}" for f in forecasts)
@@ -503,6 +505,7 @@ def build_grade_seed(
     day: date,
     tz: ZoneInfo,
     bands: dict[str, Any] | None = None,
+    bands_unread: bool = False,
 ) -> dict[str, Any] | None:
     """Today's expectations with their verdicts. None when there were none and no ``bands``
     (``walkway_bands.grade_part``) either.
@@ -538,7 +541,7 @@ def build_grade_seed(
     totals = {w: n for w in ("confirmed", "disconfirmed", "unscored") if (n := sum(g["verdict"] == w for g in graded))}
     # Said first and kept by every tier. The seed used to hold only the sum, and the entry for 2026-12-29 called it
     # "90 confirmed" when 47 were.
-    head_lines = list(bands["lines"]) if bands else []
+    head_lines = list(bands["lines"]) if bands else [walkway_bands.UNREAD_LINE] if bands_unread else []
     if graded or pending:
         head_lines.append("In all: " + ", ".join(
             [f"{n} {w}" for w, n in totals.items()] + ([f"{len(pending)} not scored yet"] if pending else [])) + ".")
@@ -849,7 +852,7 @@ async def collect_walkway_jobs(
     local midnight keeps reading its own day, not the new one.
 
     When the parts of the day cannot be read, the grade and the forecast wait for the next
-    try. On ``last_read_try`` they are built without them.
+    try. On ``last_read_try`` they are built without them, and say so (``walkway_bands.UNREAD_LINE``).
     """
     skips: list[str] = []
     jobs: list[WalkwayJournalJob] = []
@@ -903,13 +906,14 @@ async def collect_walkway_jobs(
     band_forecast, band_grade = await _read_bands(dsn, stream_id=stream_id, today=today, tomorrow=tomorrow, skips=skips)
     if "bands_unreadable" in skips and not last_read_try:
         return jobs, skips
+    bands_unread = bool({"bands_unreadable", "bands_unusable"} & set(skips))
     if grade_rows or band_grade:
         calibration = await fetch_rows(
             dsn, CALIBRATION_SQL,
             {"stream_id": stream_id, "days": CALIBRATION_LOOKBACK_DAYS},
             label="walkway_calibration",
         ) or []
-        grade = build_grade_seed(grade_rows, calibration, day=today, tz=tz, bands=band_grade)
+        grade = build_grade_seed(grade_rows, calibration, day=today, tz=tz, bands=band_grade, bands_unread=bands_unread)
         if grade is not None:
             jobs.append(
                 WalkwayJournalJob(
@@ -944,6 +948,7 @@ async def collect_walkway_jobs(
             min_support_days=min_support_days,
             days_watched=days_watched,
             bands=band_forecast,
+            bands_unread=bands_unread,
         )
         if forecast is None:
             skips.append("forecast_no_sightings")

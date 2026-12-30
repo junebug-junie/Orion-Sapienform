@@ -7,7 +7,7 @@ against what came, and for people how often the count was inside the stated rang
     cd services/orion-prediction && PREDICTION_PG_DSN=postgresql://... PYTHONPATH=../..:. \\
         python evals/run_street_bands_replay_eval.py --days 29 --check
 
-``--check`` exits 1 unless people and the mail truck both beat the flat guess. That is the rule for keeping the model
+``--check`` exits 1 unless people, dogs and the mail truck each beat the flat guess. That is the rule for keeping a kind
 (docs/superpowers/specs/2026-12-30-street-bands-design.md, "Accepted when" 4). There is no committed fixture: when
 people walk past one house is not for a public repo. CI runs the planted-street tests in tests/test_street_bands.py.
 """
@@ -27,7 +27,7 @@ sys.path[:0] = [str(SERVICE), str(SERVICE.parents[1])]
 from orion.prediction import street_bands as sb  # noqa: E402
 from orion.prediction.surprisal import log_loss  # noqa: E402
 
-MUST_BEAT_FLAT = ("person", "mail truck")
+MUST_BEAT_FLAT = sb.SUBJECTS   # each kind on its own: one that does not beat it is dropped
 
 
 def replay(days: list[date], arrivals: dict, minutes: dict, tz: ZoneInfo) -> list[dict]:

@@ -8,7 +8,8 @@ What is predicted: an ARRIVAL, the first moment a kind of thing is in view after
 camera cannot tell one car from another, and nobody can name them, so cars are not a subject. The mail truck
 is a kind the detector knows, not one particular car.
 
-Every forecast carries a FLAT guess beside it: the chance if arrivals were spread evenly over the day. Beating
+Every forecast carries a FLAT guess beside it: the chance if arrivals were spread evenly over the watched
+hours of these five bands (6 to 22, night left out). Beating
 that guess is the only evidence that Orion knows the street's hours and not just how busy it is.
 """
 

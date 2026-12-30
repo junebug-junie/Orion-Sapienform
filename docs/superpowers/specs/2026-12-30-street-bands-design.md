@@ -25,7 +25,10 @@ dogs 13 % less. An 80 % range for how many times someone came by held 76 to 79 %
 3. **orion-actions**: the nightly forecast says the bands; the grade says what was right, what was wrong, what the range
    missed, which chances move for tomorrow, and how it compares with the flat guess.
 4. **Surprise**: band outcomes go into the existing street rhythm event (`subject_kind: band`). The node stays in shadow
-   until its 7-day check passes (issue #4165).
+   until its 7-day check passes (issue #4165). Passing is not enough: about 105 writes a week is under the 200 that
+   attention asks of a node with no calm rule, so it would never be attended. Going live also needs its entry in
+   `orion/substrate/calm_band.py`, which needs no count. A test holds the two together. The check itself wants 100
+   scored outcomes in 7 days, so a week with several unwatched bands cannot pass it.
 
 "How many times" counts arrivals: in view after five minutes without one. It is not a head count, and the words must say so.
 
@@ -50,9 +53,12 @@ About 98 % of the rows in `vision_percept_expectation` were unnamed cars or `lab
 - **Risk:** the 28 days of history were partly watched at the faster rate that key turns on. Slower watching could see
   fewer short visits, and the chances would then be too high until the history rolls over. After the deploy, compare
   arrivals per band before and after, for a week.
+  Baseline, 2026-12-02 to 12-29: every band was watched 60 of 60 minutes an hour (lowest band 59.7), on all 28 days.
+  In the last 14 days the key was off for 1,999 minutes, all at night. Every one of them still had a frame, at 12
+  frames a minute instead of 23. So bands do not become `unscorable` from this; a very short visit can be missed.
 
 If the bands cannot be read at night, both entries wait and the read is tried three times. After that they go out
-without the bands. The entry never says "not enough days" about the street as a whole.
+without the bands, and their first line says that those guesses could not be read. The entry never says "not enough days" about the street as a whole.
 
 ## Not in it
 
@@ -63,5 +69,8 @@ to the "caught my attention" score.
 
 1. 15 rows a day in `street_band_forecast`, each with `issued_at < window_start`, all graded the same night.
 2. No new `vision_percept_expectation` row for an unnamed car, and no new question about one.
-3. Both nightly entries name the bands; the grade act closes with `outcome_value=1`.
-4. After 14 days, log loss is lower than the flat guess for people and the mail truck. If not, say so and retire it.
+3. Both nightly entries name the bands; the grade act closes with `outcome_value=1` and `bands=15` in its note. The 1
+   means that the entry was written, not that anything could be scored: a day of only `unscored` still gives 1.
+4. After 14 days, log loss is lower than the flat guess, for people, dogs and the mail truck each on its own. A kind that
+   does not beat it is dropped from `SUBJECTS`: no chance in the entries and nothing to the surprise node. If people and
+   the mail truck both fail, the model is retired. (Orion's review: dogs were not in this rule.)

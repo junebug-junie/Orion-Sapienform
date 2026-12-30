@@ -158,6 +158,9 @@ def test_unreadable_bands_hold_both_entries_until_the_last_try(monkeypatch) -> N
     assert [j.trigger.trigger_kind for j in jobs] == ["walkway_grade", "walkway_forecast"] and "bands_unreadable" in skips
     # Fourteen watched days and no named subject: it may not say that it knows too little of the street as a whole.
     assert "anyone or anything in particular" in jobs[1].trigger.prompt_seed
+    for job in jobs:   # and it says first what is missing, so it cannot pass for the whole grade or forecast
+        assert json.loads(job.trigger.prompt_seed)["lines"][0] == wb.UNREAD_LINE
+        assert "bands" not in json.loads(job.trigger.prompt_seed)
 
 
 def test_the_scheduler_passes_the_last_try_after_two_failed_reads() -> None:

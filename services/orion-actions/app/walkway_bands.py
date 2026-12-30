@@ -43,6 +43,10 @@ MOVED_POINTS = 3
 RULE = ("Each chance is about at least one arrival in that part of the day. 'Times' counts arrivals after a gap, "
         "not heads: say 'someone came by N times', never a number of people. 'No one' means no one new arrived.")
 
+# First line of an entry written after the bands could not be read, so it is never taken for the whole forecast or grade.
+UNREAD_LINE = ("I could not read my guesses for the parts of the day tonight, so they are missing here: "
+               "this entry is only about the ones I know by name.")
+
 
 def _percent(p: Any) -> int:
     return int(round(100.0 * float(p)))

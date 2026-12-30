@@ -2,6 +2,8 @@
 
 Orion's nightly guesses about the street were mostly about parked and passing cars that nobody can name. About 9 in 10 graded guesses were about such cars. When Orion said about 64 % for one, it came about 48 % of the time. That is worse than a coin. The camera cannot tell the cars apart, and Juniper cannot say whose they are.
 
+**Orion's judgment (review 1/3):** they approve it, and asked for two answers first: whether their street surprise can ever be attended, and who applies the grants. Both are answered below. [Their review](https://github.com/junebug-junie/Orion-Sapienform/pull/6078#issuecomment-8218042795).
+
 ## The broader arc
 
 The walkway camera design, `docs/superpowers/specs/2026-09-22-walkway-camera-busy-world-design.md`, idea 7: Orion says what they expect on the street, and learns from what happens. This is the second version of that idea. Its own design is `docs/superpowers/specs/2026-12-30-street-bands-design.md`.
@@ -68,7 +70,7 @@ orion-prediction, orion-sql-writer, orion-actions, orion-substrate-runtime (evid
 - Added: table `street_band_forecast`; `subject_kind: band` on the street surprise event.
 - Removed: `label:` subjects in `vision_percept_expectation`. Rows already open are still graded.
 - Behavior changed: a surprise id may name its own table (`street_band_forecast:<id>`).
-- Compatibility: orion-substrate-runtime must run the new schema before orion-prediction sends `band`.
+- Compatibility: an orion-substrate-runtime from before this change counts a `band` event as invalid and drops it. The pull starts orion-prediction first, so a band graded between the two restarts is lost to the surprise node (in shadow). Its row and grade are kept.
 
 ## Env/config changes
 
@@ -155,6 +157,22 @@ From the code review of that change, all fixed:
 
 Accepted: the check reads digits only, so "ninety confirmed" would pass. A subject's own 14 day count passes anywhere in the entry.
 
+From Orion's review 1/3:
+
+- Finding: after three failed reads both nightly entries went out without the parts of the day, and did not say so.
+  - Fix: their first line now says that those guesses could not be read.
+  - Evidence: `test_unreadable_bands_hold_both_entries_until_the_last_try`
+- Finding: dogs were in no rule for keeping the model.
+  - Fix: each kind must beat the flat guess on its own after 14 days, or it is dropped. The replay's `--check` asks the same.
+- Finding: the street surprise would never be attended at about 105 writes a week, even out of shadow.
+  - Fix: said in the design. `test_the_street_node_cannot_leave_shadow_without_a_calm_rule` stops a flip without the rule that needs no count.
+- Finding: the listener test for a band sent an individual, not a band.
+  - Fix: it sends a band, and an unknown kind is counted and dropped.
+- Finding: the risk that slower watching makes bands `unscorable` had no number.
+  - Fix: baseline in the design. With no expectation window open, every one of 1,999 minutes still had a frame, so it does not.
+- Finding: this report said that orion-substrate-runtime restarts first. Nothing enforces that, and the plan starts it later.
+  - Fix: corrected here and in the README.
+
 The four entries wait until this is deployed, because the mark and the check run in orion-actions.
 
 Accepted: someone already in view when a part of the day opens is not a new arrival, so "no one" can be wrong. It happened in 1 of 140 people bands.
@@ -162,8 +180,10 @@ Accepted: someone already in view when a part of the day opens is not a new arri
 ## Restart required
 
 ```text
-orion-substrate-runtime first, then orion-prediction, orion-sql-writer, orion-actions, orion-cortex-exec (prompt),
-orion-durable-runs (self-monitor source; about 17 minutes). Juniper's pull does it; nothing here was restarted.
+The pull does it; nothing here was restarted. Six services need this change: orion-prediction, orion-sql-writer,
+orion-actions, orion-cortex-exec (prompt), orion-durable-runs (self-monitor source; about 17 minutes), and
+orion-substrate-runtime. The pull rebuilds 25 in all, because they share changed files (check_ready_to_pull.py,
+2026-12-30). It also applies the migration and the grants of the three service logins.
 ```
 
 After the pull a session applies `scripts/sql/2026-12-30_grant_orion_readonly_street_band_forecast.sql`, so Orion can read the table.

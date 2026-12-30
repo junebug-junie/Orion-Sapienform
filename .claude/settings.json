@@ -43,7 +43,7 @@
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/check_feeling_noticed_live.py\" --session-start",
-            "timeout": 12
+            "timeout": 15
           },
           {
             "type": "command",

@@ -237,9 +237,13 @@ three. With one of them off, nothing breaks and no line is wrong, but no feeling
 | orion-substrate-runtime | No win is handed on. Changes are still stored without a daily limit, and Prime's list only counts them. |
 | orion-harness-governor | Each win gets a row that ends with `why_none = no_run`. |
 
-After a deploy, `python3 scripts/check_feeling_noticed_live.py` checks the three switches, that the governor and orion-durable-runs share
+A step that failed counts like any other: Orion gets the line beside the error, and that feeling is spent for this run.
+
+When it starts, the governor logs `feeling_hook_check` (does the hook start, which folder it has) and orion-durable-runs logs
+`feeling_noticed_folder`. After a deploy, `python3 scripts/check_feeling_noticed_live.py` checks the three switches, that the governor and orion-durable-runs share
 one writable folder, and that the hook starts. At session start it also names the checks that are due: the offers a day after 7 and
-37 days, and the reading with Orion once 20 feelings reached a run or a chat.
+37 days, and the reading with Orion once 20 feelings reached a run or a chat. It reads as `orion_readonly`, so Orion can run it too and sees the same counts. There it leaves out
+the containers and names the two log lines. With the switch off in orion-durable-runs, session start says nothing.
 
 ```bash
 docker logs orion-athena-harness-governor 2>&1 | grep feeling_

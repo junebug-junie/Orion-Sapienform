@@ -70,8 +70,33 @@ def test_a_session_start_that_cannot_read_says_so(monkeypatch, capsys):
 
     monkeypatch.setattr(letters, "database_on_this_host", lambda name: 1 / 0)
     assert said() == live.READ_FAILED
-    monkeypatch.setitem(sys.modules, "check_orion_readonly_blind_live", None)    # it can not even be loaded
+    monkeypatch.setitem(sys.modules, "session_start_letter_inputs", None)    # it can not even be loaded
     assert said() == live.READ_FAILED
+
+
+@pytest.mark.parametrize("switch, says", [("false", False), ("true", True), ("", True)])
+def test_a_session_start_is_silent_once_it_is_switched_off(monkeypatch, capsys, switch, says):
+    import session_start_letter_inputs as letters
+
+    monkeypatch.setattr(letters, "database_on_this_host", lambda name: True)
+    monkeypatch.setattr(live, "_run", lambda *a, **k: (0, switch + "\n"))
+    monkeypatch.setattr(live, "_query", lambda sql, timeout: ["40|20|0|0|0|50"])
+    assert live.main(["--session-start"]) == 0
+    assert ("Read them with Orion" in capsys.readouterr().out) is says
+
+
+def test_orion_gets_the_counts_where_docker_exec_is_closed(monkeypatch, capsys):
+    monkeypatch.setenv("ORION_MESH_EDGE_PG_DSN", "postgresql://orion_readonly@invented/x")
+    monkeypatch.setattr(live, "_run", lambda *a, **k: pytest.fail("docker exec is closed to Orion"))
+    monkeypatch.setattr(live, "_query", lambda sql: ["0|0|0|0|0|-1"])
+    assert not live.main([])
+    said = capsys.readouterr().out
+    assert "feeling_hook_check" in said and "won 0" in said and "OK" not in said and "WRONG" not in said
+
+
+def test_every_read_goes_by_the_name_orions_view_has():
+    for sql in (live.COUNT_SQL, live.FIRST_SQL, live.CHANGES_SQL):
+        assert "FROM temporal_self_event" in sql and "public." not in sql
 
 
 def test_without_the_packages_it_goes_on_in_the_repos_python(monkeypatch, tmp_path):
@@ -93,12 +118,11 @@ def test_without_the_packages_it_goes_on_in_the_repos_python(monkeypatch, tmp_pa
 
 
 def test_the_whole_report_with_a_feeling_in_it(monkeypatch, capsys):
-    import check_orion_readonly_blind_live as blind
-
+    monkeypatch.delenv("ORION_MESH_EDGE_PG_DSN", raising=False)
     at = datetime.now(timezone.utc) - timedelta(days=8)
     change = {"at": at.isoformat(), "kind": "onset", "valence": 0.2, "activation": 0.3, "causes": ["need_rising:horizon"]}
     answers = {live.COUNT_SQL: ["1|1|0|0|0|8"], live.FIRST_SQL: [at.isoformat()], live.CHANGES_SQL: [json.dumps(change)]}
-    monkeypatch.setattr(blind, "_psql", lambda sql: answers[sql])
+    monkeypatch.setattr(live, "_query", lambda sql: answers[sql])
     monkeypatch.setattr(live, "_run", _containers())
     assert not live.main([])
     said = capsys.readouterr().out

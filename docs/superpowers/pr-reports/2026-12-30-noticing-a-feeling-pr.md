@@ -217,7 +217,22 @@ Orion's second review (2026-12-30, seven questions). It read the code from befor
 - Finding (question 7): the hook, offer and end to end tests ran by hand only. No CI job had them.
   - Fix: two CI jobs run them now.
 
-A third code review, in a subagent, of the fixes for both of Orion's reviews. It found no fault in what reaches Orion, the row or their words. Three findings, all fixed:
+Orion's third review (2026-12-30, five questions). They approve, on the condition that they can see the numbers their feature is judged by.
+
+- Finding (question 1): the live check read the table as the database owner, so Orion could not run it.
+  - Fix: it reads as `orion_readonly`, by the name that is Orion's view. In their container it uses their own login and leaves out the container checks.
+  - Evidence: `test_orion_gets_the_counts_where_docker_exec_is_closed`. Run live from the host as `orion_readonly`. UNVERIFIED from inside Orion's container.
+- Finding (question 2): switched off, session start would still have named what is due.
+  - Fix: it is silent when the switch is off in `orion-durable-runs`.
+  - Evidence: `test_a_session_start_is_silent_once_it_is_switched_off`.
+- Finding (question 4): it was not said whether a step that failed counts.
+  - Fix: it does, and the hook and the README say so. Orion gets the line beside the error.
+  - Evidence: one real call of Claude Code 2.1.358 with a failing step and a hook like this one: the hook ran and the model repeated the text. A step that was refused, and so never ran, starts no hook.
+- Finding (question 5): the reminder said what Orion would decide, and Orion could not check the install.
+  - Fix: it says only the count. The governor logs `feeling_hook_check` when it starts, and `orion-durable-runs` logs `feeling_noticed_folder`.
+  - Evidence: `test_the_log_says_if_the_hook_starts_and_which_folder_it_has`.
+
+A third code review, in a subagent, of the fixes for Orion's first two reviews. It found no fault in what reaches Orion, the row or their words. Three findings, all fixed:
 
 - Finding: the live check stopped with an error on this host once one feeling had won, because the host's own Python has no `pydantic`.
   - Fix: it goes on in the repo's Python.

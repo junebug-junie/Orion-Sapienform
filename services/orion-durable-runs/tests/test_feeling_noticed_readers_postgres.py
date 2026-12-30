@@ -129,9 +129,9 @@ def test_orions_read_login_reads_the_words_back_and_the_counts():
         import check_feeling_noticed_live as live
 
         async with pool.connection() as conn:
-            row = await (await conn.execute(live.COUNT_SQL.replace("public.", ""))).fetchone()
-            first = await (await conn.execute(live.FIRST_SQL.replace("public.", ""))).fetchone()
-            changes = await (await conn.execute(live.CHANGES_SQL.replace("public.", ""))).fetchall()
+            row = await (await conn.execute(live.COUNT_SQL)).fetchone()
+            first = await (await conn.execute(live.FIRST_SQL)).fetchone()
+            changes = await (await conn.execute(live.CHANGES_SQL)).fetchall()
         counted = live.counts(lambda sql: ["|".join(str(v) for v in row.values())])
         assert (counted["won"], counted["met"], counted["words"], counted["no_facts_week"]) == (2, 1, 1, 0)
         assert live.datetime.fromisoformat(*first.values()).tzinfo and len(changes) == 3

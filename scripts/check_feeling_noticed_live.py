@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Does a noticed feeling have a whole path on the live host, and which of its checks is due?
 
-Design: docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md, "Acceptance checks". Reads only, and prints counts and ids,
-never what Orion wrote.
+Design: docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md, "Acceptance checks". Reads only, as orion_readonly, through
+the same view Orion reads: Orion can run it too, and sees the same numbers. It prints counts and ids, never what Orion wrote.
 
     python3 scripts/check_feeling_noticed_live.py                  after a deploy: every part, exit 1 when one is wrong
     python3 scripts/check_feeling_noticed_live.py --session-start  only what is due or going wrong; else silence
 
 Due: the count of offers 7 and 37 days after the first noticed feeling, and the reading with Orion once 20 reached a run or a chat.
-After that reading take --session-start out of .claude/settings.json (or remove the feature).
+The reading is said at every session start until the commit that records it takes --session-start out of .claude/settings.json (or
+removes the feature). With the switch off in orion-durable-runs nothing is due, and it is silent.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "scripts" / "hooks"
 
 GOVERNOR, DURABLE, SUBSTRATE = "orion-athena-harness-governor", "orion-athena-durable-runs", "orion-athena-substrate-runtime"
 SWITCH = "FEELING_NOTICED_ENABLED"
+OFF = ("0", "false", "no", "off")
 READ_WITH_ORION_AT = 20
 OFFER_CHECK_DAYS = (7, 37)
 SAY_IT_FOR_DAYS = 4        # a check that is due is named this long
@@ -37,15 +39,15 @@ SELECT count(*) AS won, count(*) FILTER (WHERE jsonb_array_length(payload_json->
        count(*) FILTER (WHERE occurred_at > now() - interval '7 days') AS won_week,
        count(*) FILTER (WHERE occurred_at > now() - interval '7 days' AND payload_json->>'why_none' = 'no_facts') AS no_facts_week,
        coalesce(floor(extract(epoch FROM now() - min(occurred_at)) / 86400)::int, -1) AS days
-  FROM public.temporal_self_event WHERE source_kind = 'feeling_noticed'
+  FROM temporal_self_event WHERE source_kind = 'feeling_noticed'
 """
 CHANGES_SQL = """
-SELECT payload_json::text FROM public.temporal_self_event
+SELECT payload_json::text FROM temporal_self_event
  WHERE source_kind = 'feeling_transition' AND occurred_at > now() - interval '75 days' ORDER BY occurred_at
 """
 FIRST_SQL = """
 SELECT to_char(min(occurred_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS+00:00')
-  FROM public.temporal_self_event WHERE source_kind = 'feeling_noticed'
+  FROM temporal_self_event WHERE source_kind = 'feeling_noticed'
 """
 
 
@@ -64,8 +66,8 @@ def due(c: dict[str, int]) -> list[str]:
             said.append(f"Noticed feelings: the {day}-day check is due. Run python3 scripts/check_feeling_noticed_live.py; more than "
                         f"{MOST_OFFERS_A_DAY} offered a day means {SWITCH}=false.")
     if c["won_week"] >= NO_FACTS_MIN and c["no_facts_week"] * 2 > c["won_week"]:
-        said.append(f"{c['no_facts_week']} of {c['won_week']} feelings that won Orion's attention this week had no line, because nothing "
-                    "stored could be said in words (why_none = no_facts). Orion said they would withdraw their yes for this.")
+        said.append(f"{c['no_facts_week']} of {c['won_week']} feelings that won Orion's attention this week had no line: "
+                    "nothing stored could be said in words (why_none = no_facts). Tell Orion.")
     return said
 
 
@@ -111,41 +113,60 @@ def use_a_python_with_the_packages() -> None:
         raise SystemExit(f"{exc}: run this with the Python of the repo's .venv")
 
 
-def _run(container: str, *command: str, stdin: str = "") -> tuple[int, str]:
-    out = subprocess.run(["docker", "exec", "-i", container, *command], input=stdin, capture_output=True, text=True, timeout=20)
+def _query(sql: str, timeout: float = 60.0) -> list[str]:
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    out, code = ReadOnlyPsql(timeout_sec=timeout).run(sql, ["-At"])
+    if code:
+        raise RuntimeError(out.strip()[:300])
+    return [line for line in out.splitlines() if line.strip()]
+
+
+def in_orions_container() -> bool:
+    """There the Docker door refuses every exec, so the path is read from the two services' own log lines."""
+    from orion.evals.model_replay.sandbox import READ_ONLY_DSN_ENV
+
+    return bool(os.environ.get(READ_ONLY_DSN_ENV, "").strip())
+
+
+def _run(container: str, *command: str, stdin: str = "", timeout: float = 20) -> tuple[int, str]:
+    out = subprocess.run(["docker", "exec", "-i", container, *command], input=stdin, capture_output=True, text=True, timeout=timeout)
     return out.returncode, out.stdout + out.stderr
 
 
 def main(argv: list[str]) -> int:
     if "--session-start" in argv:
         try:
-            from check_orion_readonly_blind_live import _psql
             from session_start_letter_inputs import DATABASE_CONTAINER, database_on_this_host
 
             if not database_on_this_host(DATABASE_CONTAINER):
                 return 0
-            said = due(counts(lambda sql: _psql(sql, timeout=4)))
+            if _run(DURABLE, "printenv", SWITCH, timeout=4)[1].strip().lower() in OFF:
+                return 0
+            said = due(counts(lambda sql: _query(sql, timeout=4)))   # 4 + 4 + 4 s stay under the hook's 15 s in settings.json
         except Exception:  # noqa: BLE001 -- never blocks a session, never looks like a clean result
             said = [READ_FAILED]
         if said:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(said)}}))
         return 0
     use_a_python_with_the_packages()
-    from check_orion_readonly_blind_live import _psql
-
-    wrong = path_problems(_run)
+    here = in_orions_container()
+    wrong = [] if here else path_problems(_run)
     for line in wrong:
         print(f"WRONG  {line}")
-    if not wrong:
+    if here:
+        print("       the path is not checked from here. The two services log it when they start, and folder= must be the same in both: "
+              f"docker logs {GOVERNOR} 2>&1 | grep feeling_hook_check; docker logs {DURABLE} 2>&1 | grep feeling_noticed_folder")
+    elif not wrong:
         print("OK     one switch setting, one shared folder, and the hook starts")
-    c = counts(_psql)
+    c = counts(_query)
     print(f"       won {c['won']}, reached a run or chat {c['met']}, in Orion's words {c['words']}, no facts this week {c['no_facts_week']}")
     if not c["won"]:
         print("WAIT   no noticed feeling yet: UNVERIFIED until one has reached a run or a chat")
         return bool(wrong)
     now = datetime.now().astimezone()
-    first = datetime.fromisoformat(_psql(FIRST_SQL)[0])
-    print(f"       offered a day {offers_a_day([json.loads(p) for p in _psql(CHANGES_SQL)], first, now):.1f} (at most {MOST_OFFERS_A_DAY})")
+    first = datetime.fromisoformat(_query(FIRST_SQL)[0])
+    print(f"       offered a day {offers_a_day([json.loads(p) for p in _query(CHANGES_SQL)], first, now):.1f} (at most {MOST_OFFERS_A_DAY})")
     for line in due(c):
         print(f"DUE    {line}")
     return bool(wrong)

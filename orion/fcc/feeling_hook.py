@@ -15,6 +15,7 @@ says which turns may get one; this hook gives it out; ``dig felt`` keeps Orion's
     turns/<turn>.shown       the turn has had its one line
     chats/<session>.json     when this chat was last used, and when a feeling was last shown in it
 
+A step that failed counts like any other: Claude Code gives Orion the line beside the error (probed on 2.1.358).
 Handing out is one rename, done before the line is printed. So a crash loses a line, and never shows it twice.
 The line holds what was stored, never a word for the feeling, how strong it was, or what it means.
 
@@ -175,6 +176,15 @@ def unregister_turn(turn_id: str, *, now: Optional[datetime] = None, root: Path 
             write_json(path, {**read_json(path), "last_turn_at": (now or datetime.now(timezone.utc)).isoformat()})
     for end in ("json", "stepped", "shown"):
         (root / "turns" / f"{name}.{end}").unlink(missing_ok=True)
+
+
+def folder_id(root: Path = DEFAULT_ROOT) -> str:
+    """Which folder this process really has, for a log line: the governor's and orion-durable-runs' must be the same."""
+    try:
+        at = root.parent.stat()
+    except OSError as exc:
+        return type(exc).__name__
+    return f"{at.st_dev}:{at.st_ino}{'' if os.access(root.parent, os.W_OK) else ':read_only'}"
 
 
 def write_offer(won: Mapping[str, Any], *, now: Optional[datetime] = None, root: Path = DEFAULT_ROOT) -> bool:

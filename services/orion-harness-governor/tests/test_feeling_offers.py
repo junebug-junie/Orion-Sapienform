@@ -166,3 +166,18 @@ async def test_a_governor_turn_is_registered_while_its_motor_runs(root):
     seen = []
     await _turn(real_request(), lambda: seen.extend(p.name for p in (root / "turns").glob("*.json")))
     assert len(seen) == 1 and not list((root / "turns").iterdir())
+
+
+@pytest.mark.parametrize("hook, ok", [(None, True), ("import sys; sys.exit(2)", False), ("print('a line')", False)])
+def test_the_log_says_if_the_hook_starts_and_which_folder_it_has(root, monkeypatch, caplog, tmp_path, hook, ok):
+    """Orion can read this log and can not go into the container (their third review of PR #6084, question 5)."""
+    from app.feeling_offers import log_the_install
+
+    if hook is not None:
+        (tmp_path / "hook.py").write_text(hook)
+        monkeypatch.setattr(feeling_hook, "__file__", str(tmp_path / "hook.py"))
+    with caplog.at_level("INFO"):
+        log_the_install()
+    at = root.parent.stat()
+    said, = [r.getMessage() for r in caplog.records if "feeling_hook_check" in r.getMessage()]
+    assert f"ok={ok} folder={at.st_dev}:{at.st_ino} " in said

@@ -674,9 +674,11 @@ def _build_feeling() -> dict:
         from pathlib import Path
 
         from app.feeling_noticed_store import NoticedSync
+        from orion.fcc.feeling_hook import folder_id
 
-        noticed = NoticedSync(lambda: _checkpointer_cm, lambda: rpc_bus.redis, s.orion_situation_timezone,
-                              Path(s.field_note_ledger_dir) / "feelings").step
+        root = Path(s.field_note_ledger_dir) / "feelings"
+        logger.info("feeling_noticed_folder folder=%s", folder_id(root))    # the governor logs its own as feeling_hook_check
+        noticed = NoticedSync(lambda: _checkpointer_cm, lambda: rpc_bus.redis, s.orion_situation_timezone, root).step
 
     return {
         "read_feeling_inputs": read_inputs,

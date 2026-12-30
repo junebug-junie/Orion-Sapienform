@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import subprocess
+import sys
 from contextlib import suppress
 from datetime import datetime
 from typing import Any, Mapping, Optional
@@ -69,10 +71,22 @@ async def poll_once(redis: Any) -> None:
                 (folder / "ended").touch()
 
 
+def log_the_install() -> None:
+    """Starts the hook once, with no turn, as Claude Code would. Said in the log because Orion can read that, and can not go in here."""
+    try:
+        out = subprocess.run([sys.executable, "-S", feeling_hook.__file__], input="{}", capture_output=True, text=True, timeout=10)
+        ok, said = out.returncode == 0 and not (out.stdout + out.stderr).strip(), (out.stdout + out.stderr).strip()[:200]
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        ok, said = False, type(exc).__name__
+    logger.log(logging.INFO if ok else logging.ERROR, "feeling_hook_check ok=%s folder=%s said=%r", ok,
+               feeling_hook.folder_id(feeling_hook.DEFAULT_ROOT), said)
+
+
 async def run_feeling_offers(stop_event: asyncio.Event) -> None:
     if not (settings.feeling_noticed_enabled and settings.orion_bus_enabled and settings.orion_harness_governor_enabled):
         logger.info("feeling offers idle (switch, bus or governor off)")
         return
+    await asyncio.to_thread(log_the_install)
     bus = None
     try:
         while not stop_event.is_set():

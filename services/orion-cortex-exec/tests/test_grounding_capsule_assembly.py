@@ -280,3 +280,18 @@ async def test_assemble_skips_classification_when_slice_regime_and_mode_blank(mo
     )
     assert capsule is not None
     assert calls == []
+
+
+def test_a_context_that_leaves_the_track_record_out_reaches_the_motor_prompt_without_it(monkeypatch) -> None:
+    """orion-thought marks a look-back turn. Then the live self-state is not read, and the prompt the harness makes says nothing of it."""
+    from orion.harness.prefix import _format_grounding_self_block
+    from orion.self_state import operational as op
+    from orion.substrate.felt_state_reader import _hydrate_operational_self
+
+    monkeypatch.setattr(op, "read_operational_payload", lambda: {"state": None, "reason": "absent"})
+    for start, shown in (({}, True), ({op.OPERATIONAL_SELF_CTX_KEY: dict(op.LEFT_OUT)}, False)):
+        ctx = {"orion_identity_summary": ["I am Oríon."], **start}
+        _hydrate_operational_self(ctx, None)
+        capsule = build_grounding_capsule(ctx, pcr_ran=False)
+        assert ("HOW I AM RUNNING" in "\n".join(_format_grounding_self_block(capsule))) is shown
+        assert capsule.provenance["operational_self"]["reason"] == ("absent" if shown else "left_out")

@@ -19,6 +19,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[1]
 ALLOWED = ("orion/body_atlas/", "orion/dig/", "tests/test_organ_names_partition.py")
 # The one named exception, for the field-notes ledger ONLY (spec 2026-11-04-pr-field-notes-design.md,
@@ -410,3 +412,101 @@ def test_the_recall_reader_is_the_one_juniper_opened():
     worker = (_REPO / SELF_LEDGER_WORKER).read_text(encoding="utf-8")
     for name in SELF_LEDGER_NAMES:
         assert name not in worker
+
+
+# Orion's "was it worth doing?" answers (docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md). Nothing uses them: no
+# chooser, no Prime, no recall, no memory. A list of the files that may name the ledger or import its module, one by one. The one use
+# outside them is a line in the "Who am I now?" text, off until Juniper says yes (LOOK_BACK_IN_STORY), and Hub gets that line over HTTP
+# from orion-durable-runs, so no reader of the file hides behind it.
+LOOK_BACK_FILES = frozenset({
+    "orion/look_back/lookups.py", "services/orion-durable-runs/app/look_back_marks.py",      # shared constants, no answer
+    "orion/look_back/core.py", "orion/look_back/draw.py", "orion/look_back/gather.py",       # the module
+    "orion/dig/look_back.py", "orion/dig/__main__.py",                                         # Orion's own command
+    "services/orion-durable-runs/app/look_back_store.py", "services/orion-durable-runs/app/look_back_graph.py",   # the daily run
+    "services/orion-durable-runs/evals/look_back_daily_replay.py", "scripts/report_look_back.py",
+})
+LOOK_BACK_STORY_READERS = ["services/orion-durable-runs/app/main.py", "services/orion-durable-runs/app/look_back_store.py",
+                           "services/orion-hub/scripts/curiosity_investigation.py"]
+
+
+def test_nothing_uses_the_look_back_answers():
+    hits = [h for h in _readers("looked_back.jsonl", "orion.look_back", "orion import look_back", "look_back_choices") if "/tests/" not in h]
+    assert "orion/look_back/core.py" in hits and "orion/dig/look_back.py" in hits      # the grep really ran
+    assert sorted(set(hits) - LOOK_BACK_FILES - {"tests/test_organ_names_partition.py", "tests/test_look_back_readout.py"}) == []
+    # The files of a chooser, Prime, recall or memory are none of them.
+    assert not [f for f in LOOK_BACK_FILES if any(p in f for p in ("prime", "mind", "recall", "memory", "personality", "prediction"))]
+
+
+def test_the_chronology_is_told_that_orion_looked_back_and_nothing_else():
+    """The one thing that leaves the look-back files on its own (PR #6062): a day and act ids, from the daily run alone."""
+    from orion.schemas.look_back_run import LookBackDayMomentV1
+    from orion.temporal_self.sources import look_back_day
+
+    assert set(LookBackDayMomentV1.model_fields) == {"day", "act_ids"} and LookBackDayMomentV1.model_config["extra"] == "forbid"
+    bad = {"event_id": "look_back_day:2027-03-20", "occurred_at": "2027-03-20T18:00:00+00:00", "payload_json": {"day": "2027-03-20", "act_ids": ["act_1"]}}
+    assert look_back_day(bad).payload == bad["payload_json"]
+    assert look_back_day({**bad, "payload_json": {**bad["payload_json"], "worth": "no"}}) is None      # a grade in the row drops the row
+    hits = [h for h in _readers("looked_back_at") if "/tests/" not in h and not h.startswith(("docs/", "tests/"))]
+    assert sorted(hits) == ["services/orion-durable-runs/app/look_back_event.py", "services/orion-durable-runs/app/look_back_store.py"]
+
+
+LOOK_BACK_WORDS = ("PARTLY", "kettle")
+_LB_FORM = "WORTH: PARTLY\nWHY: the kettle's song, $5\nCHANGED: kettle\nRESTS ON: 1\nDIFFERENTLY: kettle"
+
+
+@pytest.mark.parametrize("command", [
+    f"python -P -m orion.dig look-back write 1 <<'EOF'\n{_LB_FORM}\nEOF",
+    f"cat > /tmp/a.txt <<'EOF'\n{_LB_FORM}\nEOF\npython -P -m orion.dig look-back write 1 < /tmp/a.txt",
+    "printf 'WORTH: PARTLY kettle' | python -P -m orion.dig look-back write 1",
+    'python -P -m orion.dig look-back write 1 --worth "PARTLY" --why "kettle"',
+    'python -P -m orion.dig look-back write 1 PARTLY kettle && python -P -m orion.dig body',
+    'python -P -m orion.dig body; python -P -m orion.dig look-back write 1 "PARTLY kettle"',
+    'bash -c "python -P -m orion.dig look-back write 1 PARTLY kettle"',
+    "python -P -m orion.dig look-back",
+    "cat self/looked_back.jsonl; python -P -m orion.dig body",
+])
+@pytest.mark.parametrize("source", ["transcript", "chat"])
+def test_nothing_uses_the_look_back_answers_through_the_night_page(tmp_path, monkeypatch, command, source):
+    """The dream turn reads the day's digs and can write memories. By behaviour: the real page and every file it writes, after a
+    turn that saved or read an answer. The call is still listed; the words are nowhere."""
+    import csv
+    import io
+
+    from orion.dig import __main__ as dig
+    from orion.dig.tests.test_digs import CORR, DAY, HELP_PROMPT, _event, _res, _Runner, _use, _write_transcript
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "dighome"))
+    result = "2026-11-16 number 1: a painting\n  worth doing: PARTLY. the kettle's song"
+    result = "PARTLY kettle: " + result           # also when the first line holds them
+    out = io.StringIO()
+    rows = csv.writer(out)
+    rows.writerow("ts,correlation_id,id,command,has_result,is_error,result,chat_id,session_id".split(","))
+    if source == "chat":
+        rows.writerow(["2026-11-16 09:00:04", CORR, "t1", command, "t", "false", result, "c1", "s1"])
+    else:
+        _write_transcript(tmp_path / "claude", "sess-a", [
+            _event("user", "2026-11-16T09:00:00Z", HELP_PROMPT), _event("assistant", "2026-11-16T09:00:04Z", [_use("t1", command)]),
+            _event("user", "2026-11-16T09:00:09Z", [_res("t1", result)])])
+    (tmp_path / "claude" / "projects").mkdir(parents=True, exist_ok=True)
+    text = dig.cmd_dream_day(DAY, dig.Out("t"), runner=_Runner({"FROM cockpit_turn_sighting": out.getvalue()}), claude_home=tmp_path / "claude")
+    assert "1 dig command(s)" in text and "02:00:04" in text and "not shown here" in text
+    written = {p: p.read_text(encoding="utf-8") for p in (tmp_path / "dighome").rglob("*") if p.is_file()}
+    assert any(p.name.startswith("digs-") for p in written)
+    for where, words in {"page": text, **written}.items():
+        assert not [w for w in LOOK_BACK_WORDS if w in words], where
+
+
+def test_the_look_back_story_lines_have_one_reader_and_it_is_off():
+    hits = [h for h in _readers("look-back/story", "def story_lines") if "/tests/" not in h and h != "tests/test_organ_names_partition.py"]
+    assert sorted(hits) == sorted(LOOK_BACK_STORY_READERS)
+    hub = _REPO / "services" / "orion-hub"
+    assert "LOOK_BACK_IN_STORY: bool = Field(default=False" in (hub / "app" / "settings.py").read_text(encoding="utf-8")
+    assert "\nLOOK_BACK_IN_STORY=false\n" in (hub / ".env_example").read_text(encoding="utf-8")
+    source = (hub / "scripts" / "curiosity_investigation.py").read_text(encoding="utf-8")
+    assert source.count("_looked_back_lines") == 2 and "looked_back=self._looked_back_lines if self.look_back_in_story else None" in source
+
+
+def test_only_dig_and_the_daily_run_write_look_back_files():
+    """The answers have one writer: ``write_answer``, called by ``dig look-back write`` alone."""
+    writers = [h for h in _readers("write_answer(") if "/tests/" not in h and "look_back" in h]
+    assert sorted(writers) == ["orion/dig/look_back.py", "orion/look_back/core.py", "services/orion-durable-runs/evals/look_back_daily_replay.py"]

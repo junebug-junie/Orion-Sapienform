@@ -388,6 +388,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'camera_answer' AND source_table = 'prime_look'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # A day of looking back: the rows app/look_back_event.py wrote itself.
+    SourceQuery("look_back_day", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'look_back_day' AND source_table = 'look_back'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Rest mode: the rows app/rest_transitions.py wrote itself.
     SourceQuery("rest_transition", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event

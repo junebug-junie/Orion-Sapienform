@@ -37,6 +37,10 @@ from pathlib import Path
 from typing import Callable
 
 GRANT_FILE = Path(__file__).resolve().parent / "sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql"
+# The same view as it stands since the daily look-back: the same columns, with an act's marks covered while Orion is asked about it. Where
+# its table is live, a repair runs this file too, or the repair itself would take the cover off in silence.
+COVER_FILE = Path(__file__).resolve().parent / "sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"
+COVER_LIVE_SQL = "SELECT to_regclass('public.look_back_open') IS NOT NULL"
 VIEW_RE = re.compile(r"CREATE OR REPLACE VIEW orion_scope\.substrate_action_outcomes AS\s+SELECT (.+?)\s+"
                      r"FROM public\.substrate_action_outcomes;", re.S)
 LIVE_SQL = ("SELECT column_name FROM information_schema.columns "
@@ -102,11 +106,13 @@ NEVER = ("arm",)
 
 
 def apply_grant_file() -> None:
-    """Re-apply the grant file. It is one BEGIN ... COMMIT, so a failure (say, its migration is not applied yet and
-    the view names a column the table lacks) changes nothing."""
-    with GRANT_FILE.open() as fh:
-        subprocess.run([*psql_cmd(stdin=True), "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
-                       capture_output=True, text=True, check=True, timeout=120)
+    """Re-apply the grant file, then the covering file where it was applied before. Each is one BEGIN ... COMMIT, so a failure (say, its
+    migration is not applied yet and the view names a column the table lacks) changes nothing."""
+    live = subprocess.run([*psql_cmd(), "-Atc", COVER_LIVE_SQL], capture_output=True, text=True, check=True, timeout=60)
+    for path in (GRANT_FILE, *((COVER_FILE,) if live.stdout.strip() == "t" else ())):
+        with path.open() as fh:
+            subprocess.run([*psql_cmd(stdin=True), "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
+                           capture_output=True, text=True, check=True, timeout=120)
 
 
 def _why(exc: BaseException) -> str:

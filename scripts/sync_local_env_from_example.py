@@ -516,6 +516,8 @@ SYNC_PREFIXES = (
     "PR_FIELD_NOTES_",
     # Daily reminiscence Patch 2 (orion-durable-runs overnight tick + reminiscence.episode runs, 2026-11-07).
     "REMINISCENCE_",
+    # The daily look-back (orion-durable-runs tick + look_back.daily runs) and its story switch in orion-hub, 2026-12-29.
+    "LOOK_BACK_",
     # The day dream Patch 2 (orion-durable-runs night tick + dream.day runs, 2026-11-18).
     "DREAM_DAY_",
     # Understanding Step 1a, the shadow (orion-durable-runs, 2026-12-23).

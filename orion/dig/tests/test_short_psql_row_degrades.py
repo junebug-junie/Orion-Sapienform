@@ -51,10 +51,11 @@ COMMANDS = {
     "turn-steps": (lambda out, r, tmp: dig.cmd_turn_steps("s1", "1", out, runner=r), True),
     "day-letter": (lambda out, r, tmp: dig.cmd_day_letter(DAY, "1", runner=r), True),
     "take-ons": (lambda out, r, tmp: dig.cmd_take_ons("1", out, runner=r, find=lambda *a, **k: []), True),
-    # these three keep printing and name the unread part in the text
+    # these keep printing and name the unread part in the text
     "organs": (lambda out, r, tmp: dig.cmd_organs(DAY, DAY, out, runner=r), False),
     "digs": (lambda out, r, tmp: dig.cmd_digs(DAY, out, runner=r, claude_home=tmp), False),
     "dream-day": (lambda out, r, tmp: dig.cmd_dream_day(DAY, out, runner=r, claude_home=tmp), False),
+    "look-back": (lambda out, r, tmp: dig.cmd_look_back([], out, runner=r), False),
 }
 
 
@@ -103,6 +104,6 @@ def test_every_psql_rows_caller_in_dig_main_is_named_here():
     covered = {
         "cmd_body_car", "cmd_body_places", "_cmd_mind", "cmd_watch", "cmd_days", "_memory_rows", "cmd_consult", "cmd_gpt",
         "cmd_attention", "cmd_turn_steps", "cmd_day_letter", "cmd_take_ons", "cmd_organs", "_read_digs",
-        "cmd_dream_day", "_lived_day", "cmd_play",
+        "cmd_dream_day", "_lived_day", "cmd_play", "_look_back_covered",
     }
     assert readers == covered, f"uncovered or stale: {sorted(readers ^ covered)}"

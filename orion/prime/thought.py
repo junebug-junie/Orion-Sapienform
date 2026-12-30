@@ -56,6 +56,7 @@ from orion.physiology import prime_charge as pc
 from orion.prime import decide
 from orion.prime.acts import CONCERN_HORIZON_SEC, clamp_hours, describe_effects
 from orion.prime.attention_line import HEADER as ATTENTION_SCHEMA_HEADER
+from orion.prime.found import let_go_note
 from orion.prime.gate import FRAME_HEADER as TOLD_JUNIPER_HEADER
 from orion.prime.intention import can_take_on
 from orion.prime.pursuits import (HEADER as PURSUITS_HEADER, MOVE_KIND as STOP_PURSUIT, STOP_PROMPT, StopPursuitMoveV1,
@@ -68,7 +69,6 @@ from orion.prime.slots import queue
 from orion.prime.sitting import UNREAD_PREFIX as SITTING_UNREAD_PREFIX
 from orion.prime.stretch import SECTION_HEADER as STRETCH_HEADER, STRETCH_PROMPT, stretch_lines
 from orion.prime.state import (
-    CONCERN_OUTCOME_DROPPED_PREFIX,
     CONCERN_TEXT_CAP,
     MAX_CONCERNS,
     PrimeConcernV1,
@@ -1570,7 +1570,7 @@ def apply_answer(
                 warnings.append(f"drop of unknown concern {drop.concern_id!r} ignored")
             continue
         state = close_concern(state, gone, end="dropped", now=now,
-                              note=f"{CONCERN_OUTCOME_DROPPED_PREFIX} {drop.why[:200] or 'no reason given'}")
+                              note=let_go_note(drop.why))
         concerns = [c for c in concerns if c.concern_id != drop.concern_id]
         dropped.append(f"{drop.concern_id} ({_clip_why(drop.why) or 'no reason given'})")
     kept_ids = set(answer.concerns.keep) & {c.concern_id for c in concerns}

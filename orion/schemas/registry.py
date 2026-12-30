@@ -988,6 +988,7 @@ from orion.schemas.intention import (
 )
 from orion.schemas.pr_field_note_run import PrFieldNoteBriefV1
 from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
+from orion.schemas.look_back_run import LookBackRunBriefV1
 from orion.schemas.reminiscence_run import ReminiscenceRunBriefV1
 from orion.schemas.dream_day import DreamDayAnswerV1, DreamDayBriefV1, DreamDayV1
 from orion.schemas.integration_measure import IntegrationMeasureRunBriefV1, IntegrationMeasureV1
@@ -1317,6 +1318,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # DurableRunRequestV1. Hub submits it; durable-runs writes the dig line.
     "PrReviewBriefRunBriefV1": PrReviewBriefRunBriefV1,
     "ReminiscenceRunBriefV1": ReminiscenceRunBriefV1,
+    "LookBackRunBriefV1": LookBackRunBriefV1,
     "DreamDayBriefV1": DreamDayBriefV1,
     "DreamDayAnswerV1": DreamDayAnswerV1,
     "DreamDayV1": DreamDayV1,

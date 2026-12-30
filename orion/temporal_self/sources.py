@@ -1167,6 +1167,26 @@ def camera_answer(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     )
 
 
+def look_back_day(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows orion-durable-runs wrote for a day of looking back (experience only). Its time is the last answer's."""
+    from orion.schemas.look_back_run import LOOK_BACK_EVENT_TABLE, LookBackDayMomentV1
+
+    event_id = str(row.get("event_id") or "")
+    try:
+        moment = LookBackDayMomentV1.model_validate(_json(row.get("payload_json")))
+    except ValueError:
+        moment = None
+    if moment is None or event_id != f"look_back_day:{moment.day}":
+        _log.warning("look_back_day_row_dropped event_id=%s", event_id[:80])
+        return None
+    n = len(moment.act_ids)
+    return _event(
+        kind="look_back_day", table=LOOK_BACK_EVENT_TABLE, ref=moment.day.isoformat(), at=row.get("occurred_at"), tz_name=tz_name,
+        related_refs=[f"act:{a}" for a in moment.act_ids], label=f"looked back at {n} earlier act{'s' if n > 1 else ''}",
+        payload=moment.model_dump(mode="json"),
+    )
+
+
 REST_EVENT_PREFIX = "rest_transition:"
 _REST_WORDS = {"resting": "went to rest", "waking": "is waking", "awake": "is awake again"}
 
@@ -2988,6 +3008,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "who_told": who_told,
     "understanding_version": understanding_version,
     "wonder_sitting": wonder_sitting,
+    "look_back_day": look_back_day,
 }
 
 
@@ -3006,7 +3027,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "exploration_finding", "feeling_transition",
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction", "who_told",
-                                   "camera_answer", "understanding_version", "way_moment", "wonder_sitting"})
+                                   "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",
@@ -3014,7 +3035,7 @@ EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_
                                     "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice",
                                     "cockpit_turn_sighting", "vision_name_correction", "vision_who_told",
-                                    "prime_look", "understanding_version", "wiki_ways", "wonder_sitting"})
+                                    "prime_look", "understanding_version", "wiki_ways", "wonder_sitting", "look_back"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

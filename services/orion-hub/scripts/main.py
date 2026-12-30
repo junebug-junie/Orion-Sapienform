@@ -869,6 +869,7 @@ async def startup_event():
                 self_pinned_floor_days=settings.HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS,
                 voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
                 self_now_enabled=settings.HUB_CURIOSITY_SELF_NOW_ENABLED,
+                look_back_in_story=settings.LOOK_BACK_IN_STORY,
                 wonder_enabled=settings.HUB_CURIOSITY_WONDER_ENABLED,
                 wonder_daily_cap=settings.HUB_CURIOSITY_WONDER_DAILY_CAP,
                 wonder_min_cooldown_sec=settings.HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC,

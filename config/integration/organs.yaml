@@ -196,15 +196,16 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   memory:
-    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, topic_foundry.run,
+    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, durable.look_back, topic_foundry.run,
            orion.memory_hold]
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
-    temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
-    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
+    temporal_sources: [memory_episode, consolidation_window_close, body_change_review, look_back_day]
+    # look_back_day (2026-12-29): that Orion looked back at things they did, and at which acts. Never what they said of them.
+    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, durable.look_back, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
-    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
+    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, look_back.daily, compactor.digest, pr.field_note, pr.review_brief]
     # Living memory build 1 (2026-12-25): a hold (dig hold / letgo) and a void of a false mark (dig unmark) are Orion's choices, filed as the act orion.memory_hold. A use
     # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
     channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void"]
@@ -592,6 +593,7 @@ chronology:
     goal_episode: {category: point_receipt, why: "single field-goal verdict record; not a stretch of activity"}
     hub_browse: {category: high_frequency, why: "high-frequency Hub page pings; reaches chronology only when winning broadcast attention ticks"}
     integration_measure: {category: point_receipt, why: "weekly whole-mind integration census number"}
+    look_back_day: {category: point_receipt, why: "receipt that Orion looked back at a few of their own acts that day; the acts themselves are already in the chronology"}
     name_correction: {category: point_receipt, why: "single face-name correction by Juniper"}
     name_told: {category: point_receipt, why: "single camera face-name carried into a turn"}
     who_told: {category: point_receipt, why: "Juniper named one visit no camera could name"}

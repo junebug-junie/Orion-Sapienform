@@ -59,6 +59,18 @@ def test_a_record_points_by_edge_by_its_own_refs_and_by_its_run(db):
     run(go)
 
 
+def test_that_orion_looked_back_at_an_act_is_no_news_about_the_act(db):
+    from app.readers import NAMED_SQL, NO_NEWS
+    event(db, "look_back_day:2026-12-16", "look_back_day", related=["act:a", "act:b"])
+    event(db, "curiosity_run:n", "curiosity_run", related=["act:b"])
+
+    async def go(r):
+        got = await r.rows(NAMED_SQL, refs=["act:a", "act:b"], lo=NOW - timedelta(hours=1), skip=[], no=sorted(NO_NEWS))
+        assert [x["ref"] for x in got] == ["act:b"]
+    run(go)
+    assert openable("look_back_day:2026-12-16") is None
+
+
 def test_a_read_that_fails_is_unavailable_with_its_reason(db):
     async def go(r):
         got = await r.open(MEMORY, domain="memory")             # episode_memory is not in this database

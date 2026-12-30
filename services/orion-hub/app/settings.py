@@ -1447,6 +1447,10 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
     )
+    # The look-back answers ("was it worth doing?", docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md) as
+    # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
+    # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
+    LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
     # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
     # Off parks the line. The tick still waits until one want has gone the whole way.
     HUB_CURIOSITY_WONDER_ENABLED: bool = Field(

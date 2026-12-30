@@ -123,6 +123,7 @@ ADDED_LATER: dict[str, str] = {
     "pursuit_moment": "added 2026-12-26, after the parts were frozen; left out on 2026-12-26 for having no history yet",
     "way_moment": "added 2026-12-29, after the parts were frozen; left out on 2026-12-29 for having no history yet",
     "wonder_sitting": "added 2026-12-27, after the parts were frozen; left out on 2026-12-27 for having no history yet",
+    "look_back_day": "added 2026-12-29, after the parts were frozen; left out on 2026-12-29 for having no history yet",
     "understanding_version": "added 2026-12-24, after the parts were frozen; left out because the events a version is made of already count",
 }
 

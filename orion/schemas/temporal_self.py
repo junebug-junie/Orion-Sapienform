@@ -294,6 +294,11 @@ TemporalSourceKind = Literal[
     # One finished wonder sitting (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
     # Experience only, no magnitude: salience NULL. The label never quotes the page or a position.
     "wonder_sitting",
+    # One day on which Orion looked back at things they did and said whether each was worth doing (docs/superpowers/specs/2026-12-24-ask-orion-
+    # was-it-worth-doing-design.md). orion-durable-runs inserts the row itself (app/look_back_event.py, source_table look_back): the day and
+    # the act ids, never a grade or a word of an answer. Experience only, no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1
+    # (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes one.
+    "look_back_day",
 ]
 
 ArcKind = Literal[

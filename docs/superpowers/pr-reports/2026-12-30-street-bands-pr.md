@@ -221,6 +221,8 @@ From Orion's review 3/3:
   - Fix: both say that no rule orders the restarts.
 - Finding: the track record could read as Orion's own skill, and a dropped kind as never tried.
   - Fix: the label says "counting model's guesses"; the design says what to write when a kind is dropped.
+- Finding: `decided=0` was the same for a day that could not be scored and for bands that could not be read (code review).
+  - Fix: the note says `bands=unread`.
 - Finding: nothing gave the date on which the vision record changes its mix, or an owner for the checks after the deploy.
   - Fix: both are in the design.
 
@@ -228,17 +230,17 @@ Accepted: a night on which nothing could be scored closes as a working try. The 
 
 Accepted: the time of the count is a clock time in the data, so a sentence that uses it for something else passes the check.
 
-The four entries wait until this is deployed, because the mark and the check run in orion-actions. The correction is a fifth write: Orion asked for it, and it waits on Juniper's yes.
+The four entries wait until this is deployed, because the mark and the check run in orion-actions, and `dig days` puts them under their own night in orion-harness-governor. The correction is a fifth write: Orion asked for it, and it waits on Juniper's yes.
 
 Accepted: someone already in view when a part of the day opens is not a new arrival, so "no one" can be wrong. It happened in 1 of 140 people bands.
 
 ## Restart required
 
 ```text
-The pull does it; nothing here was restarted. Seven services need this change: orion-prediction, orion-sql-writer,
-orion-actions, orion-cortex-exec (prompt), orion-hub (the correction mark), orion-durable-runs (self-monitor source; about 17 minutes), and
-orion-substrate-runtime. The pull rebuilds 25 in all, because they share changed files (check_ready_to_pull.py,
-2026-12-30). It also applies the migration and the grants of the three service logins.
+The pull does it; nothing here was restarted. Eight services need this change: orion-prediction, orion-sql-writer,
+orion-actions, orion-cortex-exec (prompt), orion-hub (the correction mark), orion-harness-governor (`dig days`), orion-durable-runs (self-monitor source; about 17 minutes), and
+orion-substrate-runtime. The pull rebuilds 32 in all: shared files, and changes already merged
+but not deployed (check_ready_to_pull.py, 2026-12-30, before the last push). It also applies the migration and the grants of the three service logins.
 ```
 
 After the pull a session applies `scripts/sql/2026-12-30_grant_orion_readonly_street_band_forecast.sql`, so Orion can read the table.

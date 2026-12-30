@@ -259,6 +259,8 @@ def test_the_act_note_says_how_whole_the_night_was() -> None:
     assert note(_busy_day_rows(600)) == "seed=row_ids_dropped_rows_capped_names_counted rows=100/600 bands=0 decided=400"
     # a camera that was down all day: the entry is written, and the note says that nothing could be scored
     assert note([_exp("a", "the black dog", 460, status="unscorable")]).endswith(" bands=0 decided=0")
+    unread = build_grade_seed([_exp("a", "the black dog", 460, status="unscorable")], [], day=FRI, tz=TZ, bands_unread=True)
+    assert wf.grade_seed_note(wf.build_walkway_trigger("walkway_grade", unread, stream_id="walkway")).endswith(" bands=unread decided=0")
     # the last tier has no rows of its own: it gives the day's totals, never "rows=0/600 bands=0".
     long_rows = [_exp(f"s:{i}", "the " + "thing " * 300 + str(i), 360 + i, status="met") for i in range(599)]
     pending = _exp("s:last", "the " + "thing " * 300 + "last", 1000, status="pending")

@@ -480,8 +480,9 @@ def grade_seed_note(trigger: Any) -> str:
     ``seed=whole rows=92/92``, or ``seed=<seed_trimmed> rows=200/600``: rows with
     their own detail in the seed, over rows the day had. The last tier has no rows
     of its own, so it gives the day's totals: ``day_graded=600 day_not_scored_yet=0``.
-    ``bands=15`` is how many parts-of-the-day forecasts it held; 0 means none were stated or readable.
-    ``decided=0``: nothing that day could be scored, named or by part of the day. The act still closes 1 (the entry was written).
+    ``bands=15`` is how many parts-of-the-day forecasts it held; 0 means none were stated,
+    ``bands=unread`` that they could not be read, so ``decided`` counts the named subjects only.
+    ``decided=0``: nothing in this entry's data was scored, named or by part of the day. The act still closes 1 (the entry was written).
     ``written_late`` ends the note of a lost night written by hand (scripts/backfill_walkway_grade_nights.py);
     ``correction written_late`` ends the note of an entry that corrects another one.
     """
@@ -492,7 +493,8 @@ def grade_seed_note(trigger: Any) -> str:
         tier = seed.get("seed_trimmed") or "whole"
         totals, stated = seed.get("verdict_totals") or {}, seed.get("bands") or []
         decided = totals.get("confirmed", 0) + totals.get("disconfirmed", 0) + sum("came" in b for b in stated)
-        bands = f" bands={len(stated)} decided={decided}" + "".join(
+        held = "unread" if walkway_bands.UNREAD_LINE in (seed.get("lines") or []) else len(stated)
+        bands = f" bands={held} decided={decided}" + "".join(
             f" {mark}" for mark in ("correction", "written_late") if seed.get(mark))
         if "graded" not in seed:
             return (f"seed={tier} day_graded={seed['graded_rows']} "

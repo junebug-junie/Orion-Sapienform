@@ -591,7 +591,7 @@ BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.exper
 
 # Orion's tests on their own mind (issue #3291) open test by test, not at one closing time: (table never readable, its hidden columns,
 # the view that shows the rows of ended tests).
-SELF_TEST_DRAWS = (("public.orion_self_test_draw", ("lost", "feed_shuffled"), "orion_scope.orion_self_test_draw"),)
+SELF_TEST_DRAWS = (("public.orion_self_test_draw", ("lost", "elsewhere"), "orion_scope.orion_self_test_draw"),)
 
 # The comparison of modes (issue #5157) hides columns, not rows, and only while it runs: (the table never readable, the view,
 # the column, its window). No closing time stored: the test has not started and the column is open.

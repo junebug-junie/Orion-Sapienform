@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional
 
@@ -56,6 +57,7 @@ class ShownDesk:
         self.timeout_sec = float(timeout_sec)
         self._synced_once = False
         self._task: Optional[asyncio.Task] = None
+        self.unread: deque[str] = deque(maxlen=50)     # runs whose choices could not be read: no test may draw them
 
     # --- the copy -----------------------------------------------------------------------------------
     async def start(self) -> None:
@@ -126,6 +128,7 @@ class ShownDesk:
             choices = S.choices_in_force(await asyncio.wait_for(self._with_conn(read), timeout=self.timeout_sec))
             return S.run_shown(choices, await self._since(choices))
         except Exception as exc:  # noqa: BLE001
+            self.unread.append(run_id)
             logger.warning("shown_choice_unreadable step=run run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
             return None
 

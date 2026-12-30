@@ -151,9 +151,9 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "orion_self_test",
         ("orion/self_tests/draw.py:next_loss",),
         {},
-        {"orion_self_test_draw": ("lost", "feed_shuffled")},
-        "Which run went without the feed of other organs' moments (design of 2026-12-30, issue #3291; no live run draws yet). The view "
-        "shows a row once its test has ended, and never whether the feed was shuffled (now_shuffle).",
+        {"orion_self_test_draw": ("lost", "elsewhere")},
+        "Which run went without the feed of other organs' moments (design of 2026-12-30, issue #3291; Hub draws, and "
+        "only while HUB_SELF_TESTS_ENABLED is on and Juniper said yes to the test). The view shows a row once its test has ended.",
         still_known="Orion can notice inside a run that a section is not there, and a run that was shown no feed leaves no record of one. "
         "What is hidden is that a draw did it. Do not call Orion blind inside the run.",
     ),

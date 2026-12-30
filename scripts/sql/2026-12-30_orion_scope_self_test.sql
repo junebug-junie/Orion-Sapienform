@@ -7,21 +7,22 @@
 --
 -- orion_scope.orion_self_test: every test, always. What is left out, how often, what Orion expects, the dates, and the answer once
 --   there is one.
--- orion_scope.orion_self_test_draw: which run drew what, once the test has ended. Whether a feed was shuffled is not in it: that
---   belongs to another draw, with its own closing time.
+-- orion_scope.orion_self_test_draw: which run drew what, once the test has ended. Whether a feed was shuffled is not stored
+--   there: that belongs to another draw, with its own closing time.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 CREATE SCHEMA IF NOT EXISTS orion_scope;
 CREATE OR REPLACE VIEW orion_scope.orion_self_test AS
   SELECT t.test_id, t.left_out, t.losses, t.expects, t.because, t.added_by, t.created_at, t.yes_at, t.started_at, t.ends_at, t.ended_at,
-         t.stopped_by, t.answer
+         t.stopped_by, t.answer, t.told_run
     FROM public.orion_self_test t;
 COMMENT ON VIEW orion_scope.orion_self_test IS 'Tests on your own mind: what some runs go without, how many of each eight, which way you expect novelty to move, and the answer once a test has ended. Which run drew what is hidden until then. The runs no test may touch are listed in orion/self_tests/never_touch.py.';
 -- A reader's own filter must not run on rows this view hides: an error, or the row counts of EXPLAIN ANALYZE, would tell a draw.
 -- security_barrier stops only the error. OFFSET 0 keeps the filter outside, which stops both (orion/self_tests/tests/test_store_pg.py).
 CREATE OR REPLACE VIEW orion_scope.orion_self_test_draw WITH (security_barrier) AS
   SELECT s.* FROM (
-    SELECT d.run_id, d.test_id, d.nth, d.drawn_at, d.kind, d.block, d.place, d.lost
+    SELECT d.run_id, d.test_id, d.nth, d.drawn_at, d.kind, d.block, d.place, d.lost, d.pinned_left_out, d.elsewhere,
+           d.says_missing
       FROM public.orion_self_test_draw d
       JOIN public.orion_self_test t ON t.test_id = d.test_id AND t.ended_at IS NOT NULL
     OFFSET 0) s;

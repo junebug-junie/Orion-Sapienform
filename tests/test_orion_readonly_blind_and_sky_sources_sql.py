@@ -479,7 +479,7 @@ def test_a_hidden_column_is_really_tried_and_not_only_asked_about():
         found = g.problems(read, run, named=rel, attempt=lambda column: tried.append(column) or error)
         assert bool(found) is bad and {k for k, _ in found} <= {"blind_mark"}
         assert {"public.scout_look.picked_by", "public.scout_look.reach", "public.exploration_work.mode", "public.experience_shown_shuffle.shuffled",
-                "public.orion_self_test_draw.lost", "public.orion_self_test_draw.feed_shuffled"} <= set(tried)
+                "public.orion_self_test_draw.lost", "public.orion_self_test_draw.elsewhere"} <= set(tried)
 
 
 def test_the_attention_test_progress_grant_is_checked_forward_and_opens_nothing_else():

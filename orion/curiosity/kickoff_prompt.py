@@ -1640,8 +1640,11 @@ def build_kickoff_prompt(
     prior_finding_bets: Sequence = (),
     readable_tables: Sequence[str] = (),
     shown: Optional[RunShown] = None,
+    self_test_answer: Sequence[str] = (),
 ) -> str:
     """Assemble the whole invitation.
+
+    ``self_test_answer``: the answer to a test on Orion's own mind, in the first run after it (Hub self_test_desk). Lines, or nothing.
 
     ``shown`` (orion.curiosity.shown.RunShown): what Orion set to short or off for the start of their own runs, and the
     section that says so. None (nothing ever changed, the switch off, or unreadable) is the usual prompt.
@@ -1713,6 +1716,7 @@ def build_kickoff_prompt(
     if shown is not None:
         lines += shown.section("investigate", graph=writable, missing=shown.what_is_missing(
             "investigate", view=as_read, now=now, graph_enabled=graph_enabled))
+    lines += self_test_answer
     opens = shown is None or shown.opens_on_note
     if graph_enabled:
         if writable:

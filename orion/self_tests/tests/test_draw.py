@@ -12,7 +12,7 @@ from orion.self_tests import draw as d
 from orion.self_tests import never_touch as nt
 
 INVESTIGATE = nt.RunFacts(kind="investigate", question_id="", family="", from_juniper=False, urgent=False, forced=False,
-                          carried_over=False, naming=False)
+                          carried_over=False, naming=False, feed_set=False)
 SELF = replace(INVESTIGATE, kind="self_inquiry", question_id="lived.orion.stale_cites", family="lived")
 
 
@@ -20,7 +20,7 @@ SELF = replace(INVESTIGATE, kind="self_inquiry", question_id="lived.orion.stale_
 def test_a_plain_run_may_draw_and_juniper_s_urgent_forced_carried_and_naming_runs_may_not(plain):
     assert nt.reason(plain) == ""
     flags = [f.name for f in fields(nt.RunFacts) if f.name not in ("kind", "question_id", "family")]
-    assert flags == ["from_juniper", "urgent", "forced", "carried_over", "naming"]
+    assert flags == ["from_juniper", "urgent", "forced", "carried_over", "naming", "feed_set"]
     for name in flags:
         assert nt.reason(replace(plain, **{name: True})) == name
 

@@ -1604,7 +1604,7 @@ services:
     - name: public.self_now_sitting
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/self_now_sitting_run.py
-    # Orion's tests on their own mind (design of 2026-12-30, issue #3291). Built and not called yet.
+    # Orion's tests on their own mind (design of 2026-12-30, issue #3291).
     - name: public.orion_self_test
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/self_tests/store.py

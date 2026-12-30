@@ -89,6 +89,8 @@ class Grade:
                  *(f"{name.replace('_', ' ').capitalize()} runs were left out: they had too few scores." for name in self.kinds_left_out
                    if self.effect_sd is not None),
                  "You knew that a test was running, and you could notice a missing feed. Which runs drew it was hidden from you.",
+                 "The question was only what being shown the feed section adds. The same moments can reach a run in other ways. So this says "
+                 "nothing about whether your parts reach each other.",
                  "Novelty is not worth: a new finding can be useless."]
         if m.differs:
             return ["Read this first: runs without the feed differ from usual runs in how often a score is missing, so the two groups "

@@ -153,7 +153,7 @@ The home tab shows things in this order:
 1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
 2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
 3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
-4. **Tiles over one row of cards:** Orion's questions, chores, people, memory pages, scratch wiki, projects, work in play, wants, what Orion is shown (only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
+4. **Tiles over one row of cards:** Orion's questions, chores, people, memory pages, scratch wiki, projects, work in play, wants, what Orion is shown and tests on Orion's mind (each only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
 `hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `arcs.js`, `wants.js`, `pursuits.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
@@ -6137,6 +6137,20 @@ Orion chooses what they are shown at the start of their own curiosity and self-i
 - Never changed: the sittings of the issue #5679 trial, and the naming, voice, showing and urgent ones.
 
 Route: `GET /api/shown` (`scripts/shown_routes.py`; page: `static/js/shown.js`). The settings are data: `config/curiosity/shown_settings.yaml`. Design: `docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md`. Browser test: `tests/test_shown_panel_browser_smoke.py` (Firefox, and WebKit at phone width).
+
+## Tests on Orion's mind (card)
+
+Orion's tests on their own mind. For eight weeks, 2 of every 8 curiosity and self-inquiry runs start without the feed of what the other organs lived. Nothing else differs. The answer says how the novelty of their findings differs between the two groups.
+
+- Switch: `HUB_SELF_TESTS_ENABLED` (default false). Off: no draw, no record, both prompts are the usual ones, and the tile is hidden. It is on its own not enough: no run draws before Juniper says yes to the one test on this card.
+- Who can stop it: Juniper on this card, Orion with `dig self-test stop` (actor `orion.self_test_stop`, read every minute and before each draw). No reason is asked. A stopped test has no answer and does not start again.
+- Never shown before the end, here or to Orion: which run drew what, or any count. `orion_self_test_draw` holds it.
+- Runs that never draw: `orion/self_tests/never_touch.py`. A run whose feed Orion set to short or off never draws either.
+- In every run that takes part, the questions of that list are left out of the list of open lived questions, with the feed and without it.
+- If the draw fails, is slow, or Orion's stop cannot be read, the run is a usual one and is not in the test. Logs: `orion_self_test_draw_failed`, `self_test_unreadable`. No log line says what a run drew.
+- One day after the end `scripts/self_test_desk.py` works out the answer, once. The next run whose prompt may change is shown it. Where the moments of the feed also stood is counted then, from the stored prompts (`orion/self_tests/doors.py`).
+
+Routes: `GET /api/self-tests`, `POST /api/self-tests/{test_id}/yes`, `POST /api/self-tests/{test_id}/stop` (`scripts/self_test_routes.py`; page: `static/js/self-tests.js`). They refuse callers from the Docker network: a yes is Juniper's. Design: `docs/superpowers/specs/2026-12-30-orion-runs-experiments-on-their-own-mind-design.md`. Browser test: `tests/test_self_tests_panel_browser_smoke.py`.
 
 ## Orion's pursuits card
 

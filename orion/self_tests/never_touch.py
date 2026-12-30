@@ -2,7 +2,8 @@
 
 A run on this list never draws. It gets the prompt it would have had without a test, and it is not counted.
 
-Not covered yet: an open curiosity run is shown some of these questions too, and may revise an answer (see the design, "Open").
+An open curiosity run is not asked one of these questions, but it is shown a list of open lived questions and may revise an answer. So in
+every run that takes part, with the feed or without it, the questions named here are left out of that list.
 """
 from __future__ import annotations
 
@@ -53,6 +54,7 @@ class RunFacts:
     forced: bool
     carried_over: bool    # its question was handed to it: by an earlier run, or by Prime
     naming: bool          # Orion chooses a name
+    feed_set: bool        # Orion set the feed to short or off themselves (dig shown), or whether they did could not be read
 
 
 def reason(facts: RunFacts) -> str:
@@ -63,7 +65,7 @@ def reason(facts: RunFacts) -> str:
             raise TypeError(f"{f.name} must be {want.__name__}, and is {value!r}")
     if facts.kind not in KINDS:
         return "another kind of run"
-    for name in ("from_juniper", "urgent", "forced", "carried_over", "naming"):
+    for name in ("from_juniper", "urgent", "forced", "carried_over", "naming", "feed_set"):
         if getattr(facts, name):
             return name
     if facts.kind == "self_inquiry" and not facts.question_id:

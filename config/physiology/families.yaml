@@ -71,6 +71,12 @@ families:
       Orion setting what they are shown at the start of their own curiosity and self-inquiry runs, from inside a turn
       (`dig shown`, orion/dig/shown.py, 2026-12-30). A choice made inside a turn that already won its slot, like
       orion.watch_choice: never bids. The act row (verb regulate, Orion's own words as the note) is the record; Hub reads it.
+  orion.self_test_stop:
+    tier: 0
+    priority: perception
+    note: >-
+      Orion stopping a test on their own mind, from inside a turn (`dig self-test stop`, orion/dig/self_test.py, 2026-12-30). A choice
+      made inside a turn that already won its slot, like orion.shown_choice: never bids. The act row (verb regulate) is the record; Hub reads it.
   orion.memory_hold:
     tier: 0
     priority: perception

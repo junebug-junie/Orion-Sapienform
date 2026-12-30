@@ -127,11 +127,18 @@ __orion_cc_show_brief() {
 case "${1:-}" in
   track)
     name="$2" pid="$3"
+    # /clear gives the same terminal a new session id. The earlier ones stay as was= lines, so
+    # "universe touched" still finds what was typed here before it.
+    last="" was=""
     while kill -0 "$pid" 2>/dev/null; do
       f="$sessions/$pid.json"
       if [ -f "$f" ]; then
         sid=$(field "$f" sessionId) cwd=$(field "$f" cwd)
-        [ -n "$sid" ] && printf 'session=%s\ncwd=%s\n' "$sid" "$cwd" > "$dir/$name.live.tmp" && mv "$dir/$name.live.tmp" "$dir/$name.live"
+        if [ -n "$sid" ]; then
+          [ -n "$last" ] && [ "$last" != "$sid" ] && was="${was}was=$last"$'\n'
+          last="$sid"
+          printf 'session=%s\ncwd=%s\n%s' "$sid" "$cwd" "$was" > "$dir/$name.live.tmp" && mv "$dir/$name.live.tmp" "$dir/$name.live"
+        fi
       fi
       sleep 5
     done

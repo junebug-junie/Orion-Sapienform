@@ -43,13 +43,14 @@ def _agent(sid, pid, status="idle", days=30.0):
 
 
 def _report(tmp_path, run, socks, hist, **kw):
-    kw.setdefault("args_of", lambda pid: frozenset())
+    kw.setdefault("args_of", lambda pid: ())
+    kw.setdefault("sessions_dir", tmp_path / "sessions")
     return json.loads(touched.report(tmp_path, kw.pop("days", 5), as_json=True, history=hist, run=run,
                                      socket_dir=socks, now=NOW, **kw))
 
 
 def _names(groups):
-    return {k: [r["tmux"] for r in groups[k]] for k in ("recent", "old", "never")}
+    return {k: [r["tmux"] for r in groups[k]] for k in ("recent", "old", "never", "unsure") if k != "unsure" or groups[k]}
 
 
 def test_open_terminals_are_grouped_by_her_last_prompt(tmp_path):
@@ -74,14 +75,14 @@ def test_a_prompt_from_the_command_line_is_not_a_touch(tmp_path):
     brief = "Juniper asked for this session.\nRead the brief."
     run, socks = _world(tmp_path, [_agent("a", 1), _agent("b", 2)], {"cc-a": 1, "cc-b": 2})
     hist = _history(tmp_path / "h", ("a", 1, brief), ("b", 2, brief), ("b", 1, "ok go"))
-    got = _report(tmp_path, run, socks, hist, args_of=lambda pid: frozenset(["claude", "--", brief]))
+    got = _report(tmp_path, run, socks, hist, args_of=lambda pid: ("claude", "--", brief))
     assert _names(got) == {"recent": ["cc-b"], "old": [], "never": ["cc-a"]}
 
 
 def test_launch_args_reads_a_real_process_and_survives_a_dead_one():
     import os
     assert any("pytest" in a or "python" in a for a in touched.launch_args(os.getpid()))
-    assert touched.launch_args(2**30) == frozenset()
+    assert touched.launch_args(2**30) == ()
 
 
 def test_a_terminal_whose_claude_ended_is_still_listed(tmp_path):
@@ -97,8 +98,43 @@ def test_without_claudes_live_list_the_saved_id_is_used_and_the_gap_is_said(tmp_
     (tmp_path / "ended").mkdir()
     (tmp_path / "ended" / "cc-a.live").write_text("session=a\ncwd=/r\n")
     hist = _history(tmp_path / "h", ("a", 1, "yes"))
-    out = touched.report(tmp_path, 5, history=hist, run=run, socket_dir=socks, now=NOW)
+    out = touched.report(tmp_path, 5, history=hist, run=run, socket_dir=socks, sessions_dir=tmp_path / "sessions", args_of=lambda pid: (),
+                         now=NOW)
     assert "no claude" in out and "unknown  cc cc-a" in out
+
+
+FULL = "ee4cdd70-2e13-4298-b80f-30988aeceb76"
+
+
+def test_a_session_parked_in_the_background_keeps_her_touches(tmp_path):
+    """cc-past-daydream-pictures-c48f, 2026-12-30: her prompts were under the parked job's id."""
+    run, socks = _world(tmp_path, [{**_agent(FULL, 99), "kind": "background"}], {"cc-a": 1, "cc-b": 2})
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "1.json").write_text(json.dumps({"sessionId": "old", "parkedJobId": FULL[:8]}))
+    hist = _history(tmp_path / "h", (FULL, 4, "yes"))
+    got = _report(tmp_path, run, socks, hist, args_of=lambda pid: ("claude", "attach", FULL[:8]) if pid == 2 else ())
+    assert sorted(_names(got)["recent"]) == ["cc-a", "cc-b"] and not got["never"] and not got["unsure"]
+    assert got["recent"][0]["state"] == "idle"
+    assert got["recent"][0]["same_session"] == [got["recent"][1]["tmux"]]
+
+
+def test_a_terminal_with_no_known_session_is_unsure_not_never(tmp_path):
+    run, socks = _world(tmp_path, [], {"cc-a": 1})
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "1.json").write_text("")  # cc-main-86d6: a running Claude with an empty file
+    hist = _history(tmp_path / "h", ("x", 1, "yes"))
+    assert _names(_report(tmp_path, run, socks, hist)) == {"recent": [], "old": [], "never": [], "unsure": ["cc-a"]}
+    out = touched.report(tmp_path, 5, orphans=True, history=hist, run=run, socket_dir=socks, args_of=lambda pid: (),
+                         sessions_dir=tmp_path / "sessions", now=NOW)
+    assert "started ?  unknown  cc cc-a" in out.split("look before you close one:")[1]
+
+
+def test_a_touch_from_before_clear_counts(tmp_path):
+    run, socks = _world(tmp_path, [_agent("new", 1)], {"cc-a": 1})
+    (tmp_path / "ended").mkdir()
+    (tmp_path / "ended" / "cc-a.live").write_text("session=new\ncwd=/r\nwas=first\nwas=old\n")
+    got = _report(tmp_path, run, socks, _history(tmp_path / "h", ("first", 9, "hi"), ("old", 1, "/clear")))
+    assert _names(got)["recent"] == ["cc-a"]
 
 
 def test_a_half_written_line_is_skipped_but_a_missing_ledger_is_an_error(tmp_path):
@@ -112,7 +148,7 @@ def test_a_half_written_line_is_skipped_but_a_missing_ledger_is_an_error(tmp_pat
 def test_the_text_names_the_command_that_opens_each_one(tmp_path):
     run, socks = _world(tmp_path, [_agent("a", 1), _agent("b", 2, "busy", days=2)], {"cc-a": 1, "cc-b": 2})
     hist = _history(tmp_path / "h", ("a", 1, "line one\nline\x1b[31m two"))
-    kw = dict(history=hist, run=run, socket_dir=socks, args_of=lambda pid: frozenset(), now=NOW)
+    kw = dict(history=hist, run=run, socket_dir=socks, sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
     out = touched.report(tmp_path, 5, **kw)
     assert "1.0d  idle     cc cc-a  title a" in out and "line one line[31m two" in out
     assert "cc cc-b" not in out and "1 you never typed in" in out and "--orphans" in out

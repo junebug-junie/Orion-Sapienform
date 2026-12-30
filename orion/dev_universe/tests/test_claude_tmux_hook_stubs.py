@@ -435,3 +435,40 @@ def test_installer_accepts_tmux_3_4(tmp_path):
     assert "#{window_name}" in written
     assert "export KEEP=1" in rc.read_text()
     assert "# >>> orion claude-tmux >>>" in rc.read_text()
+
+
+def test_track_keeps_the_id_a_terminal_had_before_clear(tmp_path):
+    import json
+    import subprocess
+    import time
+    from pathlib import Path
+
+    hook = Path(__file__).resolve().parents[3] / "scripts" / "claude_tmux_hook.sh"
+    sessions, ended = tmp_path / "sessions", tmp_path / "ended"
+    sessions.mkdir()
+    fast = tmp_path / "bin"
+    fast.mkdir()
+    (fast / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.05\n")
+    (fast / "sleep").chmod(0o755)
+    claude = subprocess.Popen(["/bin/sleep", "30"])
+    env = {"PATH": f"{fast}:/usr/bin:/bin", "HOME": str(tmp_path), "ORION_CC_ENDED_DIR": str(ended),
+           "CLAUDE_SESSIONS_DIR": str(sessions)}
+    track = subprocess.Popen(["bash", str(hook), "track", "cc-x", str(claude.pid)], env=env)
+
+    def saved_after(sid):
+        (sessions / f"{claude.pid}.json").write_text(json.dumps({"sessionId": sid, "cwd": "/r"}))
+        for _ in range(200):
+            text = (ended / "cc-x.live").read_text() if (ended / "cc-x.live").exists() else ""
+            if f"session={sid}\n" in text:
+                return text
+            time.sleep(0.05)
+        raise AssertionError("track never saved " + sid)
+
+    try:
+        assert saved_after("one") == "session=one\ncwd=/r\n"
+        assert saved_after("two") == "session=two\ncwd=/r\nwas=one\n"
+        assert saved_after("three") == "session=three\ncwd=/r\nwas=one\nwas=two\n"
+    finally:
+        claude.kill()
+        claude.wait()
+        track.wait(timeout=10)

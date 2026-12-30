@@ -114,7 +114,11 @@ def test_installer_round_trip(tmp_path):
     env = {**os.environ, "BASHRC": str(rc), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "HOME": str(tmp_path)}
     script = REPO / "scripts" / "install_claude_tmux.sh"
     first = subprocess.run([str(script)], env=env, check=True, capture_output=True, text=True)
-    subprocess.run([str(script)], env=env, check=True, capture_output=True)  # idempotent
+    hook_path = tmp_path / "cfg" / "orion" / "claude-tmux-hook.sh"
+    with hook_path.open() as running:  # a "track" process keeps reading the script it started with
+        before = hook_path.read_text()
+        subprocess.run([str(script)], env=env, check=True, capture_output=True)  # idempotent
+        assert os.fstat(running.fileno()).st_ino != hook_path.stat().st_ino and running.read() == before
     text = rc.read_text()
     assert text.count(">>> orion claude-tmux >>>") == 1 and "export KEEP=1" in text and "claude() {" in text
     conf = (tmp_path / "cfg" / "orion" / "claude-tmux.conf").read_text()
@@ -793,8 +797,23 @@ def test_leaving_a_running_session_says_it_still_runs(tmp_path):
         "Left cc-main-1a2b (still running). Back in: cc cc-main-1a2b\n")
 
 
-def test_a_session_that_never_started_is_not_called_left(tmp_path):
-    assert _left(tmp_path, "cc-main-1a2b", alive=False, rc=1) == ""
+@pytest.mark.parametrize("alive", [True, False])
+def test_a_failed_attach_or_start_is_not_called_left(tmp_path, alive):
+    assert _left(tmp_path, "cc-main-1a2b", alive=alive, rc=1) == ""
+
+
+def test_a_new_session_never_takes_a_name_with_a_saved_row(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-x-0001.txt").write_text("status=7\nsession=old\n")
+    log = tmp_path / "log"
+    log.write_text("")
+    run = tmp_path / "run.sh"
+    run.write_text(f'source "{FN}"\n__orion_cc_name() {{ if [ -e "{tmp_path}/n" ]; then printf cc-x-0002; '
+                   f'else : > "{tmp_path}/n"; printf cc-x-0001; fi; }}\nclaude\n')
+    env = {"PATH": _stub_path(tmp_path), "LOG": str(log), "HOME": str(tmp_path), "ORION_CC_ENDED_DIR": str(ended)}
+    subprocess.run(["script", "-qec", f"bash {run}", "/dev/null"], env=env, cwd=tmp_path, capture_output=True, timeout=20)
+    assert "new-session -s cc-x-0002" in log.read_text() and "new-session -s cc-x-0001" not in log.read_text()
 
 
 def test_installed_cc_replaces_a_hand_written_one_above_it(tmp_path):

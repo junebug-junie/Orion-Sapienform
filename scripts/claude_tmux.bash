@@ -115,7 +115,8 @@ __orion_cc_say_left() {
   local name="$1" rc="${2:-0}" row sid cwd
   row="$__orion_cc_ended_dir/$name.txt"
   if [ ! -f "$row" ] && tmux -L "$name" has-session 2>/dev/null; then
-    printf 'Left %s (still running). Back in: cc %s\n' "$name" "$name"
+    # A failed attach never went in, so there is nothing to say.
+    [ "$rc" = 0 ] && printf 'Left %s (still running). Back in: cc %s\n' "$name" "$name"
     return 0
   fi
   [ -f "$row" ] || row="$__orion_cc_ended_dir/$name.live"
@@ -180,7 +181,8 @@ claude() {
   fi
   local name conf_args=() tries=0
   name=$(__orion_cc_name)
-  while tmux -L "$name" has-session 2>/dev/null && [ $tries -lt 5 ]; do
+  # A saved row under this name belongs to an older session: its exit status and id are not ours.
+  while { [ -f "$__orion_cc_ended_dir/$name.txt" ] || tmux -L "$name" has-session 2>/dev/null; } && [ $tries -lt 5 ]; do
     name=$(__orion_cc_name)
     tries=$((tries + 1))
   done

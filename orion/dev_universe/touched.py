@@ -21,20 +21,21 @@ from orion.dev_universe import live as live_mod
 from orion.dev_universe.control.budget import machine_typed
 
 HISTORY = Path.home() / ".claude" / "history.jsonl"
+SESSIONS_DIR = Path.home() / ".claude" / "sessions"
 DEFAULT_DAYS = 5.0
 DAY = 86400.0
 
 
-def launch_args(pid: int) -> frozenset[str]:
+def launch_args(pid: int) -> tuple[str, ...]:
     """The words a running process was started with; empty when it is gone."""
     try:
-        return frozenset(Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0"))
+        return tuple(Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0"))
     except OSError:
-        return frozenset()
+        return ()
 
 
 def last_touches(path: Path | None = None,
-                 launched: dict[str, frozenset[str]] | None = None) -> dict[str, dict[str, Any]]:
+                 launched: dict[str, tuple[str, ...]] | None = None) -> dict[str, dict[str, Any]]:
     """session id -> {at, text} of the last prompt a person submitted there. launched holds each
     running session's own command line, whose prompt nobody typed. A missing or unreadable
     ledger raises OSError: an empty answer would call every terminal an orphan."""
@@ -55,45 +56,78 @@ def last_touches(path: Path | None = None,
     return out
 
 
-def _saved(ended_dir: Path, name: str) -> tuple[str | None, bool]:
-    """(session id, Claude has ended) from the files scripts/claude_tmux_hook.sh keeps."""
+def _saved(ended_dir: Path, name: str) -> tuple[list[str], bool]:
+    """(session ids, newest first; Claude has ended) from the files scripts/claude_tmux_hook.sh
+    keeps. A was= line is an id this terminal had before a /clear."""
     for suffix, ended in ((".txt", True), (".live", False)):
         try:
-            text = (ended_dir / f"{name}{suffix}").read_text()
+            lines = (ended_dir / f"{name}{suffix}").read_text().splitlines()
         except OSError:
             continue
-        return next((ln[8:] for ln in text.splitlines() if ln.startswith("session=")), None), ended
-    return None, False
+        ids = [ln[8:] for ln in lines if ln.startswith("session=")]
+        return [i for i in ids + [ln[4:] for ln in reversed(lines) if ln.startswith("was=")] if i], ended
+    return [], False
+
+
+def _own_file_ids(sessions_dir: Path, pid: int) -> list[str]:
+    """The ids in Claude's own file for this process. A session parked in the background goes on
+    under parkedJobId (a short id), while the pane keeps the old sessionId."""
+    try:
+        d = json.loads((sessions_dir / f"{pid}.json").read_text())
+        return [i for i in (d.get("parkedJobId"), d.get("sessionId")) if isinstance(i, str) and i]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def pane_ids(pid: int, name: str, args: tuple[str, ...], agent: dict[str, Any] | None, known: list[str],
+             ended_dir: Path, sessions_dir: Path) -> tuple[list[str], bool]:
+    """Every session id tied to this terminal, and whether Claude in it has ended. A short id
+    is widened to the full ones that start with it."""
+    saved, ended = _saved(ended_dir, name)
+    attached = [b for a, b in zip(args, args[1:]) if a == "attach"]
+    raw = attached + ([agent["session_id"]] if agent else []) + _own_file_ids(sessions_dir, pid) + saved
+    ids: list[str] = []
+    for i in raw:
+        ids += [i] if len(i) >= 36 else [k for k in known if len(i) >= 8 and k.startswith(i)] or [i]
+    return list(dict.fromkeys(ids)), ended and agent is None
 
 
 def terminals(touches: dict[str, dict[str, Any]], live: dict[str, Any], panes: dict[int, dict[str, Any]],
-              ended_dir: Path) -> list[dict[str, Any]]:
+              ids_of: dict[int, tuple[list[str], bool]]) -> list[dict[str, Any]]:
     by_pid = {s["pid"]: s for s in live.get("sessions") or [] if s.get("pid") is not None}
+    by_sid = {s["session_id"]: s for s in live.get("sessions") or []}
     rows = []
     for pid, pane in panes.items():
-        s = by_pid.get(pid)
-        if s:
-            sid, state = s["session_id"], s.get("status") or "running"
-        else:
-            sid, ended = _saved(ended_dir, pane["tmux"])
-            state = "ended" if ended else "unknown"
+        ids, ended = ids_of[pid]
+        s = by_pid.get(pid) or (None if ended else next((by_sid[i] for i in ids if i in by_sid), None))
+        sid = max((i for i in ids if i in touches), key=lambda i: touches[i]["at"], default=ids[0] if ids else None)
         t = touches.get(sid or "") or {}
         started = (s or {}).get("started_at")
-        rows.append({"tmux": pane["tmux"], "session_id": sid, "state": state, "attached": pane["attached"],
+        rows.append({"tmux": pane["tmux"], "session_id": sid, "attached": pane["attached"],
+                     "state": (s.get("status") or "running") if s else "ended" if ended else "unknown",
                      "title": (s or {}).get("name"), "cwd": (s or {}).get("cwd"),
                      "started_at": started / 1000 if isinstance(started, (int, float)) else None,
                      "touched_at": t.get("at"), "last_text": t.get("text")})
+    for r in rows:  # the ledger names a session, so it cannot say which of two terminals she used
+        r["same_session"] = [o["tmux"] for o in rows if r["session_id"] and o is not r
+                             and o["session_id"] == r["session_id"]]
     return rows
 
 
 def split(rows: list[dict[str, Any]], days: float, now: float) -> dict[str, list[dict[str, Any]]]:
-    """recent (newest first), old (longest untouched first), never (oldest start first)."""
+    """recent (newest first), old (longest untouched first), never (oldest start first), and
+    unsure: no touch was found, but the terminal's session is not known for certain either."""
     cut = now - days * DAY
     typed = [r for r in rows if r["touched_at"] is not None]
+    rest = sorted((r for r in rows if r["touched_at"] is None),
+                  key=lambda r: (r["started_at"] is None, r["started_at"] or 0, r["tmux"]))
+
+    def lost(r: dict[str, Any]) -> bool:
+        return not r["session_id"] or r["state"] == "unknown"
+
     return {"recent": sorted((r for r in typed if r["touched_at"] >= cut), key=lambda r: -r["touched_at"]),
             "old": sorted((r for r in typed if r["touched_at"] < cut), key=lambda r: r["touched_at"]),
-            "never": sorted((r for r in rows if r["touched_at"] is None),
-                            key=lambda r: (r["started_at"] is None, r["started_at"] or 0, r["tmux"]))}
+            "never": [r for r in rest if not lost(r)], "unsure": [r for r in rest if lost(r)]}
 
 
 def ago(at: float | None, now: float) -> str:
@@ -111,7 +145,8 @@ def _clip(text: str, n: int) -> str:
 def _line(r: dict[str, Any], now: float) -> str:
     when = ago(r["touched_at"], now) if r["touched_at"] is not None else f"started {ago(r['started_at'], now)}"
     said = f'  "{_clip(r["last_text"], 50)}"' if r["last_text"] else ""
-    return f"  {when:>7}  {r['state']:<7}  cc {r['tmux']}  {_clip(r['title'] or '', 40)}{said}".rstrip()
+    same = f"  (same session as {', '.join(r['same_session'])})" if r["same_session"] else ""
+    return f"  {when:>7}  {r['state']:<7}  cc {r['tmux']}  {_clip(r['title'] or '', 40)}{said}{same}".rstrip()
 
 
 def render(groups: dict[str, list[dict[str, Any]]], days: float, now: float, *, orphans: bool = False,
@@ -123,24 +158,35 @@ def render(groups: dict[str, list[dict[str, Any]]], days: float, now: float, *, 
     if not orphans:
         out.append(f"{n['recent']} open terminals you typed in during the last {d} days, newest first:")
         out += [_line(r, now) for r in groups["recent"]]
-        out.append(f"Also open: {n['old']} you last typed in longer ago, {n['never']} you never typed in. "
+        out.append(f"Also open: {n['old']} you last typed in longer ago, {n['never']} you never typed in, "
+                   f"{n['unsure']} that could not be matched to a session. "
                    f"To list those: scripts/universe touched --orphans --days {d}")
     else:
         out.append(f"{n['old']} open terminals you last typed in more than {d} days ago, longest first:")
         out += [_line(r, now) for r in groups["old"]]
         out.append(f"{n['never']} open terminals you never typed in, oldest first. Most were started by a handoff. "
-                   "One that says busy is working now:")
+                   "One that says busy is working now. One you used and then cleared with /clear can be here too:")
         out += [_line(r, now) for r in groups["never"]]
+        out.append(f"{n['unsure']} open terminals that could not be matched to a session. You may have typed in "
+                   "these, so look before you close one:")
+        out += [_line(r, now) for r in groups["unsure"]]
     return "\n".join(out)
 
 
 def report(state: Path, days: float = DEFAULT_DAYS, *, orphans: bool = False, as_json: bool = False,
            history: Path | None = None, run=live_mod._run, socket_dir: Path | None = None,
-           args_of=launch_args, now: float | None = None) -> str:
-    live = live_mod.live_sessions(run, socket_dir)
-    launched = {s["session_id"]: args_of(s["pid"]) for s in live["sessions"] if isinstance(s.get("pid"), int)}
-    touches = last_touches(history, launched)
-    rows = terminals(touches, live, live_mod.tmux_panes(run, socket_dir), state / "ended")
+           sessions_dir: Path | None = None, args_of=launch_args, now: float | None = None) -> str:
+    live, panes = live_mod.live_sessions(run, socket_dir), live_mod.tmux_panes(run, socket_dir)
+    by_pid = {s["pid"]: s for s in live["sessions"] if s.get("pid") is not None}
+    known = list(dict.fromkeys([*last_touches(history), *(s["session_id"] for s in live["sessions"])]))
+    ids_of, launched = {}, {}
+    for pid, pane in panes.items():
+        args = args_of(pid)
+        ids_of[pid] = pane_ids(pid, pane["tmux"], args, by_pid.get(pid), known, state / "ended",
+                               sessions_dir or SESSIONS_DIR)
+        for i in ids_of[pid][0]:
+            launched[i] = launched.get(i, ()) + args
+    rows = terminals(last_touches(history, launched), live, panes, ids_of)
     now = time.time() if now is None else now
     groups = split(rows, days, now)
     if as_json:

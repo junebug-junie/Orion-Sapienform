@@ -107,6 +107,15 @@ def test_orions_outreach_has_only_a_message_event_and_still_says_orion(chat):
     assert chat.row("plain", SAID) == (None, None, None)
 
 
+def test_junipers_mirror_has_only_a_message_event_and_still_says_juniper(chat):
+    chat.migrate()
+    chat.message("mirror", "user", "### Collapse Mirror", {"collapse_mirror_you": True})
+    assert chat.row("mirror", SAID) == tuple(HERS.values())
+    # Any other line of a person's waits for its turn event. If that is lost, the live check counts the row.
+    chat.message("alone", "user", "hi", {"mode": "orion"})
+    assert chat.row("alone", SAID) == (None, None, None)
+
+
 def test_a_row_from_before_the_columns_is_junipers(chat):
     chat.turn("old")
     chat.migrate()

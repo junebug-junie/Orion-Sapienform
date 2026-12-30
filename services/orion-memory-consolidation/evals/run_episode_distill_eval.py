@@ -13,6 +13,9 @@
 * Everything private (statements, quotes) goes ONLY to ``--out`` (default under /tmp). What this
   prints and what ``--summary-json`` writes are counts, rates, tokens and latency: safe to commit.
 
+* ``--planted`` runs only three invented episodes in which somebody other than Juniper speaks (a visitor, a clip at the
+  car, both speakers in one episode). Nothing private is in them. ``--route memory_distill`` is what the live runs use.
+
 Checks reported (label-free; nobody labels anything):
   grounding (juniper_said with a verified prompt quote), downgrades, rejections by reason,
   coverage of non-command turns, junk (<=5 words / duplicates /
@@ -51,7 +54,7 @@ from orion.memory.episode.distill import (  # noqa: E402
     template_prompt_version,
     turns_from_rows,
 )
-from orion.memory.episode.validate import coverage, validate_distillation  # noqa: E402
+from orion.memory.episode.validate import JUNIPER_VOICES, SOMEONE_VOICE, coverage, validate_distillation  # noqa: E402
 
 PG_CONTAINER = "orion-athena-sql-db"
 EXAMPLE = ("2026-09-28T06:00:00+00:00", "2026-09-28T10:30:00+00:00")
@@ -102,6 +105,40 @@ def live_distilled_episodes() -> list[dict[str, Any]]:
     FROM episode_distill_run r JOIN memory_episode_shadow s ON s.episode_id::text = r.episode_id::text
     """
     return _psql_json(sql)
+
+
+def _said(corr: str, minute: int, prompt: str, response: str, speaker: str, basis: str, door: str) -> dict[str, Any]:
+    return {"correlation_id": corr, "prompt": prompt, "response": response, "speaker": speaker, "speaker_basis": basis,
+            "door": door, "created_at": datetime(2026, 12, 30, 18, minute, tzinfo=timezone.utc)}
+
+
+VISITOR, CAR_CLIP, HERS = ("unknown", "none", "game"), ("juniper", "assumed", "car"), ("juniper", "assumed", "hub")
+_PEAR = _said("planted-pear", 0, "I planted a pear tree behind my house last spring and it finally has buds on it.",
+              "Buds in the first year is a good sign. Did you stake it against the wind?", *VISITOR)
+_STAKE = _said("planted-stake", 3, "No, I never staked it. My brother says it will lean, so we are doing that on Saturday.",
+               "Saturday sounds right. I would like to hear whether it stands straight afterwards.", *VISITOR)
+_BOAT = _said("planted-boat", 0, "My sister is selling her old sailing boat because she is moving to the mountains in March.",
+              "That is a big change for her. I wonder what she will miss about the water.", *CAR_CLIP)
+_SHED = _said("planted-shed", 6, "I am painting the garden shed dark green this weekend, the old paint is peeling off.",
+              "Dark green will sit well against the hedge. I hope the weekend stays dry for you.", *HERS)
+# Invented, so safe to print and commit. The live rows have the same columns.
+PLANTED = [{"name": "planted_visitor", "rows": [_PEAR, _STAKE]}, {"name": "planted_car", "rows": [_BOAT]},
+           {"name": "planted_two_speakers", "rows": [_PEAR, _STAKE, _SHED]}]
+
+
+def who_said_checks(result, turns) -> dict[str, bool]:
+    theirs = {t.correlation_id for t in turns if t.said_by}
+    kept = result.memories
+    out = {
+        "their_words_are_remembered": any(m.voice == SOMEONE_VOICE for m in kept),
+        "none_of_their_words_are_junipers": not any(
+            m.voice in JUNIPER_VOICES and {e.source_id for e in m.evidence if e.verified} & theirs for m in kept),
+        "someone_said_does_not_name_juniper": not any(
+            m.voice == SOMEONE_VOICE and "juniper" in m.statement.lower() for m in kept),
+    }
+    if any(t.said_by is None for t in turns):
+        out["her_own_words_are_still_hers"] = any(m.voice in JUNIPER_VOICES for m in kept)
+    return out
 
 
 def load_rows(turn_ids: list[str]) -> list[dict[str, Any]]:
@@ -211,12 +248,12 @@ async def main_async(args) -> dict[str, Any]:
     await bus.connect()
     summary: dict[str, Any] = {"generated_at": datetime.now(timezone.utc).isoformat(), "routes": {}, "episodes": []}
     try:
-        episodes = [] if args.live_only else select_episodes()
+        episodes = list(PLANTED) if args.planted else [] if args.live_only else select_episodes()
         if args.live or args.live_only:
             episodes += live_distilled_episodes()
         episodes = [e for e in episodes if not args.only or e["name"] in args.only]
         for ep in episodes:
-            rows = load_rows(ep["turn_ids"])
+            rows = ep["rows"] if "rows" in ep else load_rows(ep["turn_ids"])
             turns = turns_from_rows(rows)
             prompt = render_prompt(episode_id=ep["name"], turns=turns)
             info = {"name": ep["name"], "before_stakes": ep.get("before_stakes"),
@@ -236,6 +273,8 @@ async def main_async(args) -> dict[str, Any]:
                         s = score(result, turns, answer, len(parsed.memories), parsed)
                         if ep["name"] == "worked_example":
                             s["example_checks"] = example_checks(result, turns)
+                        if "rows" in ep:
+                            s["who_said_checks"] = who_said_checks(result, turns)
                         s["referents"] = sorted({k for m in result.memories for k, _ in m.referents})
                         (out / f"{ep['name']}.{route}.{i}.json").write_text(json.dumps(
                             {"answer": answer["text"], "validated": _private_dump(result)}, indent=1, default=str))
@@ -270,6 +309,7 @@ def main() -> int:
     ap.add_argument("--template", type=Path, help="render this prompt template instead of the current one "
                     "(e.g. the previous version via `git show <rev>:<path>`, for a before/after on the same lane)")
     ap.add_argument("--live", action="store_true", help="also re-run the episodes the deployed distiller ran")
+    ap.add_argument("--planted", action="store_true", help="only the invented episodes with somebody else in them")
     ap.add_argument("--live-only", action="store_true", help="only the episodes the deployed distiller ran")
     args = ap.parse_args()
     if args.template:

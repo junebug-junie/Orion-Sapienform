@@ -1799,6 +1799,10 @@ def _ensure_chat_history_from_message(
             values.update(speaker=said.speaker, speaker_basis=said.speaker_basis, door=said.door)
     else:
         return True
+    # Juniper's own mirror, shown in the chat as hers, has no turn event either (Hub collapse_mirror_chat_reply.py).
+    if role == "user" and isinstance(client_meta, dict) and client_meta.get("collapse_mirror_you") is True:
+        said = said_at_door(source=None, prompt=content, client_meta=client_meta)
+        values.update(speaker=said.speaker, speaker_basis=said.speaker_basis, door=said.door)
     if session_id:
         values["session_id"] = str(session_id)
     if memory_status:

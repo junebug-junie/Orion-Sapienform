@@ -13,7 +13,7 @@ priority: high
 requires_gpu: true
 requires_memory: false
 # The repair makes the smallest correction to a draft it already has. Recall put unrelated memories in its prompt:
-# all five repair runs in the log on 2026-12-30 had recall on, and one got 2,396 characters of it.
+# in December 2026 recall ran on 152 of 347 repairs, and 95 of those 152 were given lines from the AI Town chat table.
 recall_enabled: false
 # Raised 300000 -> 540000 with RESPONSE_REPAIR_TIMEOUT_SEC (2026-09-15).
 # Keep in lockstep with harness-governor's outer repair wait.

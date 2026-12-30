@@ -6,10 +6,13 @@ after --since (give the time the first pull request went live):
 
   checked     memories in Juniper's voices whose quoted chat message has a recorded speaker
   wrong       of those, the ones that quote somebody else's message, or none of hers. Must be 0
-  no speaker  chat messages stored without a speaker. Must be 0. A row with no prompt has no words to give anybody, and
-              one with no source is an automatic entry, not chat (orion/memory/episode/name_aliases.py)
+  no speaker  chat messages stored without a speaker, whatever their source. Must be 0. A row with no prompt has no words
+              to give anybody. Without a speaker a row reads as Juniper's, so this is how a lost one is seen afterwards
+  kept        memories stored as "someone said"
+  refused     memories the validator refused because of who spoke
 
-While nobody else has spoken there is nothing to judge, and that is never a pass.
+While nobody else has spoken, or no memory was kept or refused from their words, there is nothing to judge. That is
+never a pass: "no wrong memory" and "the rule never ran" are two different answers.
 
     python scripts/check_who_said_memories.py --since 2027-01-02T09:00:00-07:00
 
@@ -28,11 +31,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from orion.memory.episode.validate import JUNIPER_VOICES  # noqa: E402
+from orion.memory.episode.validate import JUNIPER_VOICES, SOMEONE_VOICE  # noqa: E402
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql  # noqa: E402
 
 PASSED, FAILED, NOTHING_YET, UNREADABLE = 0, 1, 2, 3
 _VOICES = ", ".join(f"'{v}'" for v in sorted(JUNIPER_VOICES))
+# The reasons orion/memory/episode/validate.py gives when who spoke is why a memory is refused.
+WHO_SPOKE_REASONS = ("quotes_from_two_speakers", "somebody_elses_words_labelled_as_junipers",
+                     "somebody_elses_words_labelled_as_orions", "someone_said_without_their_quote", "said_by_not_migrated")
+_REASONS = ", ".join(f"'{r}'" for r in WHO_SPOKE_REASONS)
 _SOMEBODY = f"(c.speaker IS DISTINCT FROM '{SPEAKER_ORION}' AND NOT {words_are_junipers_sql('c')})"
 COUNTS_SQL = f"""
 WITH cited AS (
@@ -46,19 +53,25 @@ WITH cited AS (
 SELECT json_build_object(
   'checked', (SELECT count(*) FROM cited),
   'wrong', (SELECT count(*) FROM cited WHERE quotes_somebody OR NOT quotes_her),
-  'no_speaker', (SELECT count(*) FROM said c WHERE c.speaker IS NULL AND c.source IS NOT NULL
+  'no_speaker', (SELECT count(*) FROM said c WHERE c.speaker IS NULL
                  AND length(trim(coalesce(c.prompt, ''))) > 0),
+  'kept', (SELECT count(*) FROM episode_memory WHERE voice = '{SOMEONE_VOICE}' AND created_at >= '{{since}}'::timestamptz),
+  'refused', (SELECT count(*) FROM episode_memory_event WHERE op = 'rejected_invalid' AND reason IN ({_REASONS})
+              AND created_at >= '{{since}}'::timestamptz),
   'somebody_else', (SELECT count(*) FROM said c WHERE {_SOMEBODY})) AS counts
 """
 
 
 def judge(counts: dict[str, int]) -> tuple[int, str]:
     numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, chat messages with no speaker {counts['no_speaker']}, "
-               f"messages from somebody else {counts['somebody_else']}")
+               f"messages from somebody else {counts['somebody_else']}, memories kept as someone said {counts['kept']}, "
+               f"refused over who spoke {counts['refused']}")
     if counts["wrong"] or counts["no_speaker"]:
         return FAILED, f"FAILED: {numbers}"
     if not counts["somebody_else"]:
         return NOTHING_YET, f"nothing to judge yet, nobody else has spoken: {numbers}"
+    if not counts["kept"] and not counts["refused"]:
+        return NOTHING_YET, f"nothing to judge yet, no memory was kept or refused from their words: {numbers}"
     return PASSED, f"passed: {numbers}"
 
 

@@ -58,7 +58,7 @@ async def _all(pool, sql, *args):
 async def _verdict(pool):
     async with pool.connection() as conn:
         sql = []
-        check(SINCE, lambda s: sql.append(s) or dict(checked=0, wrong=0, no_speaker=0, somebody_else=0))
+        check(SINCE, lambda s: sql.append(s) or dict(checked=0, wrong=0, no_speaker=0, somebody_else=0, kept=0, refused=0))
         row = await (await conn.execute(sql[0])).fetchone()
         return check(SINCE, lambda _s: row["counts"])
 
@@ -82,6 +82,9 @@ def test_two_speakers_and_a_car_clip_give_someone_said_and_the_live_check_passes
         async with pool.connection() as conn:
             await _chat(conn, "two-2", THEIRS, "unknown")
             await _chat(conn, "car-1", THEIRS, "car, assumed")
+        # They have spoken, but no memory was made from it: "0 wrong" would say nothing about the rule.
+        code, text = await _verdict(pool)
+        assert code == NOTHING_YET and "no memory was kept or refused" in text
         shed = quote("t1", "I am painting the garden shed")
         boat = dict(text="My sister is selling her boat")
         await _distill(pool, "two", ["two-1", "two-2"],
@@ -105,14 +108,17 @@ def test_two_speakers_and_a_car_clip_give_someone_said_and_the_live_check_passes
                                                      ("rejected_invalid", "somebody_elses_words_labelled_as_junipers", 2)]
         code, text = await _verdict(pool)
         assert code == PASSED and "checked 1, wrong 0" in text and "somebody else 2" in text
+        assert "kept as someone said 2" in text and "refused over who spoke 3" in text
         # The check can fail: her voice put on the stranger's row, then a message nobody signed.
         await _all(pool, "UPDATE episode_memory SET voice = 'juniper_said' WHERE episode_id = 'car' RETURNING 1")
         code, text = await _verdict(pool)
         assert code == FAILED and "checked 2, wrong 1" in text
         await _all(pool, "UPDATE episode_memory SET voice = 'someone_said' WHERE episode_id = 'car' RETURNING 1")
-        await _all(pool, "UPDATE chat_history_log SET speaker = NULL WHERE id = 'two-1' RETURNING 1")
-        code, text = await _verdict(pool)
-        assert code == FAILED and "no speaker 1" in text
+        # A row that lost its speaker reads as hers. One that lost its source as well is not excused.
+        for source in ("source", "NULL"):
+            await _all(pool, f"UPDATE chat_history_log SET speaker = NULL, source = {source} WHERE id = 'two-1' RETURNING 1")
+            code, text = await _verdict(pool)
+            assert code == FAILED and "no speaker 1" in text
 
     asyncio.run(_with_db(body))
 

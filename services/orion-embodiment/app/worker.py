@@ -42,6 +42,7 @@ from orion.embodiment.speech import (
 from orion.embodiment.dead_chat import should_abandon_dead_chat
 from orion.journaler.schemas import JournalTriggerV1
 from orion.schemas.chat_history import ChatHistoryTurnEnvelope, ChatHistoryTurnV1
+from orion.schemas.said import SPEAKER_UNKNOWN
 from orion.schemas.social_chat import SocialRoomTurnV1
 from orion.schemas.embodiment import (
     EMBODIMENT_OUTCOME_KIND,
@@ -599,6 +600,10 @@ class EmbodimentWorker:
                 response=response_text,
                 session_id=f"aitown:{convo_id}",
                 client_meta=chat_client_meta,
+                # A townsperson's words, never Juniper's. The town table stores no speaker; the event's readers do read it.
+                speaker=SPEAKER_UNKNOWN,
+                speaker_basis="none",
+                door="town",
             )
             chat_env = ChatHistoryTurnEnvelope(
                 source=self._service_ref(),

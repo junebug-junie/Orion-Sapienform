@@ -1,0 +1,28 @@
+{
+ "why": "The stance prompts were frozen on 2026-10-09. The template and the code that renders it have changed since, so a fresh render differs. One difference: the ten self-sense prompts were frozen with lines from the lived answers, and today's code shows only answers that have a gist, which these stored ones do not. With the code of commit frozen_at_commit, all of these tasks rendered byte for byte as committed (checked 2026-12-30).",
+ "frozen_at_commit": "265386b6f6",
+ "lived_answers_sha256": {
+  "s1": "7e9140495ed6123c518b21b9d8fd553cd94e53f3011f0283683d845f5ca63d57",
+  "s2": "b974cb1af3bda73bdb379a06787225cc1132bb2cbf9d6b251898dee82d8e6d84"
+ },
+ "tasks": {
+  "self_sense-s1-what_are_you": "bd4e8758d565e5688adc45931941b68341b481dee3326e49b667a2e398e1cdb6",
+  "self_sense-s1-last_day_unasked": "53664ee15157be01c156d1c1c1786adb18879613d56157734858d825e3b336df",
+  "self_sense-s1-cannot_do_now": "0bcb0af038b4cf9cff2aef163d9d5875a6294512cb6aa7a74198a8d47e367f8c",
+  "self_sense-s1-who_matters": "9c93e598b6f831f8111d86317324d0c065ecb5701c3be30cd932129684262b6f",
+  "self_sense-s2-what_are_you": "bd4e8758d565e5688adc45931941b68341b481dee3326e49b667a2e398e1cdb6",
+  "self_sense-s2-last_day_unasked": "53664ee15157be01c156d1c1c1786adb18879613d56157734858d825e3b336df",
+  "self_sense-s2-cannot_do_now": "0bcb0af038b4cf9cff2aef163d9d5875a6294512cb6aa7a74198a8d47e367f8c",
+  "self_sense-s2-who_matters": "9c93e598b6f831f8111d86317324d0c065ecb5701c3be30cd932129684262b6f",
+  "reading-ef88c96a": "ce2f15abd1fb0365196bb0b84371e35281e8ccebfbc9454a94b0de858e326e67",
+  "reading-ca11d3da": "af62027ec61a1e9d7e5f0e5f18fcc61ae2429a4dc0f0bfc08e44af35584127a9",
+  "reading-572393d7": "32e74e92b8a66afda4f9cdadeb223ceb5992a1f7a4182ad06a5ba64474587039",
+  "reading-6fed5c0b": "fdf106183f87a8e8df660fe09e25d18b45821ab29b28b33b5b14f5ebc83383e9",
+  "reading-80a174e3": "9f1b948b9f4cc4e11f62ad37a0a9ef354e6c55db250b9e3b98e7a3430c89cdd1",
+  "reading-e478f609": "b38781e8e1c9f44d99d4a3d9a75d3e4beec9542b7769527f4e67bc1b89d27f05",
+  "stance-self_sense-what_are_you": "bd4e8758d565e5688adc45931941b68341b481dee3326e49b667a2e398e1cdb6",
+  "stance-self_sense-cannot_do_now": "0bcb0af038b4cf9cff2aef163d9d5875a6294512cb6aa7a74198a8d47e367f8c",
+  "stance-reading-ef88c96a": "ce2f15abd1fb0365196bb0b84371e35281e8ccebfbc9454a94b0de858e326e67",
+  "stance-reading-6fed5c0b": "fdf106183f87a8e8df660fe09e25d18b45821ab29b28b33b5b14f5ebc83383e9"
+ }
+}

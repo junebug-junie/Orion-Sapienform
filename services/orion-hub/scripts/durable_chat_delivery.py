@@ -32,7 +32,6 @@ from orion.hub import chat_turn_path as path
 from orion.hub.chat_turn_idempotency import shown_pictures_of
 from orion.hub.durable_chat_reply import attempt_run, run_with_text, saved_reply
 from orion.hub.durable_chat_submit import submit_durable_chat_turn
-from orion.hub.turn_depth import deep_link_fields
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
 from scripts.turn_cancel import cancel_in_flight_turn
 
@@ -147,6 +146,12 @@ async def message_for(chat_id: str, session_id: str) -> AsyncIterator[ChatMessag
             _MESSAGES.pop(chat_id, None)
 
 
+def running_attempt(chat_id: str) -> Optional[str]:
+    """The turn id of the attempt that answers this message now, or None when it is not a durable one."""
+    message = _MESSAGES.get(chat_id)
+    return message.attempt_id if message is not None else None
+
+
 class AttemptPage:
     """The socket one attempt writes to (``run_unified_turn``)."""
 
@@ -225,8 +230,18 @@ class AttemptPage:
 
 def _final_frame(message: ChatMessage, text: str, *, turn_id: Optional[str], attempt: Optional[int], **extra: Any) -> dict[str, Any]:
     return {"type": "final", "correlation_id": message.chat_id, "attempt_correlation_id": turn_id, "attempt": attempt,
-            "mode": "orion", "llm_response": text, "finalize_ran": True,
-            **deep_link_fields(message.brief.client_meta if message.brief is not None else None), **extra}
+            "mode": "orion", "llm_response": text, "finalize_ran": True, **extra}
+
+
+async def _known_extras(pool: Any, turn_id: Optional[str]) -> dict[str, Any]:
+    """From the attempt's own record: which other messages this reply answers, or that it has nothing to add."""
+    from orion.hub.turn_orchestrator import reply_extras
+
+    try:
+        return reply_extras(await attempt_run(pool, turn_id))
+    except Exception:  # noqa: BLE001 -- the reply is shown all the same, and a message it read may get a turn of its own
+        logger.warning("durable_chat_reply_extras_unread turn=%s", turn_id, exc_info=True)
+        return {}
 
 
 async def show_saved(message: ChatMessage, pool: Any, bus: Any, text: str, *, turn_id: Optional[str], attempt: Optional[int],
@@ -235,7 +250,7 @@ async def show_saved(message: ChatMessage, pool: Any, bus: Any, text: str, *, tu
     async with message.deciding:
         if message.over:
             return
-        frame = _final_frame(message, text, turn_id=turn_id, attempt=attempt, **extra)
+        frame = _final_frame(message, text, turn_id=turn_id, attempt=attempt, **await _known_extras(pool, turn_id), **extra)
         pictures = await shown_pictures_of(bus, chat_correlation_id=message.chat_id)
         if pictures:
             frame["attachments"] = pictures

@@ -92,7 +92,7 @@ def test_a_browser_shaped_turn_from_a_docker_caller_is_not_hers(monkeypatch):
 def test_what_is_said_at_the_car_is_never_a_browser_turn(monkeypatch, payload, origin):
     """The car's own program could write a surface too. The turn origin is what Hub stamped on the checked socket."""
     turn = _run_turn(monkeypatch, utterance_origin="juniper", payload=payload, turn_origin=origin)
-    assert (turn.browser_turn_outside_docker, turn.deeper_turn, turn.at_the_car) == (False, False, True)
+    assert (turn.browser_turn_outside_docker, turn.at_the_car) == (False, True)
 
 
 def test_a_retro_game_turn_cannot_move_the_car(monkeypatch):

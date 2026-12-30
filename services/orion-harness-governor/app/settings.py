@@ -96,6 +96,11 @@ class HarnessGovernorSettings(BaseSettings):
         "orion:harness:run:cancel",
         alias="CHANNEL_HARNESS_RUN_CANCEL",
     )
+    # Hub hands over a message Juniper sent while a turn runs (app/interject_listener.py).
+    channel_harness_run_interject: str = Field(
+        "orion:harness:run:interject",
+        alias="CHANNEL_HARNESS_RUN_INTERJECT",
+    )
     # Draft-first display (spec L8): the grounded draft, published before the
     # finalize judge when the Hub asks (HarnessRunRequestV1.draft_preview).
     channel_harness_run_draft_preview: str = Field(

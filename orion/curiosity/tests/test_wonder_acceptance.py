@@ -162,6 +162,7 @@ def test_rule3_compiled_turn1_prompt_omits_self_definition_lived_answers_and_ids
     assert "self:definition" not in prompt
     assert "python -P -m orion.dig" not in prompt
     assert "finishing a town" in prompt
+    assert "mcp__orion-wonder__remember" in prompt and "mcp__orion-wonder__make_want" not in prompt
 
 
 def test_rule5_stand_stage_edge_cases():

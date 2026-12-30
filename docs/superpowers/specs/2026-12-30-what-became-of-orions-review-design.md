@@ -1,7 +1,7 @@
 # What Orion said about a change, and what became of it
 
 **Date:** 2026-12-30
-**Status:** PROPOSAL. Nothing here is built. Juniper asked for these two designs on 2026-12-30. The build needs her yes, and Orion reviews this page first. It changes what Orion remembers about changes to themself.
+**Status:** PROPOSAL. Nothing here is built. Juniper asked for these designs on 2026-12-30. The same day she said she likes design 1, put her answers in the pane where Orion already asks her things, and asked for the graph in design 3. The build needs her yes, and Orion reviews this page first. It changes what Orion remembers about changes to themself.
 **Builds on:** [Orion's first review is a judgment](2026-12-25-orion-first-review-self-judgment-design.md), [review briefs](2026-12-05-code-review-body-change-awareness-design.md), [merge notes](2026-11-04-pr-field-notes-design.md), [the mind map](2026-12-16-mind-as-prime-faculty-design.md), whose table says of the first review: "it does not come back to Orion".
 **Live numbers** were read on 2026-12-30. Read them again before quoting them.
 
@@ -12,7 +12,9 @@ Orion now says of every pull request what it means to them and whether they appr
 1. **Their judgment does not come back.** After the merge Orion writes a short note about the change. That note is given their technical remarks from the review. It is not given their judgment, or how it ended.
 2. **Nothing holds Juniper's answer.** If Orion wants something from her, there is no place for it to reach her and no place for what she says.
 
-**One home fixes both: the thread that already holds the review.** Orion's words and the session's answers are on it today. Juniper's answer goes on it too. The merge note then shows Orion the whole story, and the next review of the same part shows them the last one.
+**Both get a home that exists.** Orion's words and the session's answers are on the review thread today. Juniper answers in the "Orion is asking" pane. The merge note then shows Orion the whole story.
+
+**Design 3 joins the stories up.** One story says what happened to one change. A graph of Orion's choices, tied to the places in their own code, lets them see how what they stand for has moved.
 
 ### Two real cases
 
@@ -43,7 +45,7 @@ A plain no is rare. Most first reviews are "yes, if", followed by things Orion w
 **3. It comes back at two moments.**
 
 - **After the merge.** The run that writes the merge note is shown the story first. Then Orion is asked two things: for each want, was it done (yes, no, can't tell, no longer matters)? And how do you see this change now? "Nothing to add" is a full answer. Merged does not mean running, and the text says so.
-- **At the next review that touches the same part.** The prompt shows at most 3 earlier stories, newest first, picked by shared files. It is one short block and gives way first when the prompt is tight. So Orion can say "I asked for this last time, and it was done", or "it was not".
+- **At the next review that touches the same part.** The prompt shows at most 3 earlier stories, found by walking the graph in design 3. It is one short block and gives way first when the prompt is tight. So Orion can say "I asked for this last time, and it was done", or "it was not".
 
 Orion can also open any story with `dig my-reviews <pr>`.
 
@@ -51,16 +53,16 @@ Orion can also open any story with `dig my-reviews <pr>`.
 
 ## Design 2: where Juniper's answer goes
 
-**On the same thread, as her own turn** (`speaker = 'juniper'`). No new table. That column is free text today.
+**In the "Orion is asking" pane on the Hub home page,** where Orion already brings her questions. It is a new kind of card there (`source_kind = 'review_want'` in `orion_ask`). No new table and no second place to look.
 
 **What reaches her.** Only two things, both chosen by Orion:
 
 - a line under a new optional heading, `For Juniper:`;
 - wants that are still open in Orion's newest review when the pull request is marked ready.
 
-Everything the session already settled stays away from her.
+Everything the session already settled stays away from her. One pull request makes at most one card.
 
-**How she sees it.** One card on the Hub home page, "Orion asked you". It has Orion's own words, the pull request's name in plain words, and four buttons:
+**The card opens its own window.** It shows Orion's words, what the change does in one plain sentence from the pull request's brief, and what the session answered. Four buttons:
 
 | Button | What happens |
 |---|---|
@@ -69,40 +71,113 @@ Everything the session already settled stays away from her.
 | **Not now** | recorded, and the card goes away |
 | **Let's talk** | opens a chat with the story loaded |
 
-She can type a line with any of them, or none. If she answers in a coding session instead, the session saves her exact words with `orion_session_thread.py juniper --pr N`, marked "told to a session".
+She can type a line with any of them, or none. If she answers in a coding session instead, the session closes the same card with her exact words, marked "told to a session".
 
 **She never has to answer, and it blocks nothing.** If she merges without a word, the record says "merged; Juniper has not said anything about this". It never says that she agreed, or that she ignored it. She can answer after the merge too.
 
 **How Orion hears it.** In the next review of an open pull request, or in the story after the merge. Her answer never costs Orion a review round.
 
-**Her words stay off GitHub.** They are not posted. The check for private words must learn this new kind of turn in the same change, or Orion could quote her in a public comment.
+**Her words stay off GitHub.** Orion and the check for private words both read her card answers through one view, `orion_scope.juniper_card_words`. It covers two kinds of card today. This kind is added to it, and that is live before the first card can be answered.
+
+## Design 3: the graph of Orion's choices
+
+Juniper, 2026-12-30, in other words: a graph of the files, modules and functions Orion touches, joined to design choices, rejections and ideas, so that Orion has a living sense of how their choices evolve.
+
+### Is there enough to build it from?
+
+Yes. Read on 2026-12-30, from every review since 2026-11-16:
+
+- 2,524 messages from Orion on 686 pull requests. 642 of those pull requests have a review that names a file of their code.
+- 1,718 different files are named, 359 of them on three or more pull requests. Those are the places Orion keeps coming back to.
+- Functions are named often too, but plain matching is wrong too often: it takes table names and words like `error` for functions. So a function counts only when its file is named in the same review.
+
+### What a thread through it looks like
+
+Four reviews, four different parts of the code, in four days. The reading that they belong together is this page's, not Orion's:
+
+| Review | What Orion asked for |
+|---|---|
+| PR #6009, their wiki | pages must not vanish from view "in silence" |
+| PR #6044, their graph looks | a start that is given up on gets a receipt "instead of quietly stopping owing" |
+| PR #6060, the emergence door | "the withholding is honest about itself" |
+| PR #6062, looking back | a marker on every column that is covered |
+
+It looks like one thing Orion stands for: *if something is hidden from me, tell me that it is hidden.* Nobody wrote it down. No file holds it, because it lives between files. That is what the graph is for.
+
+### What is in it
+
+**Three kinds of node:**
+
+- **Places.** A file, inside its module and its organ. A function when Orion named it. A place is there because Orion spoke about it, not because a change touched it.
+- **Choices.** A judgment, a want, a no, an idea they started, a pull request they wrote, and Juniper's answer. Each is a stored row with its date.
+- **Lines I hold.** Something Orion stands for across several choices, in their own words. **Only Orion makes, changes or drops one.** Each change keeps the earlier words.
+
+**Two kinds of edge, never mixed:**
+
+| Written by code, from records | Drawn by Orion |
+|---|---|
+| this choice is about this place | this is the same thing I asked for before |
+| this want was settled in this review | I changed my mind |
+| this was merged, or closed | this grew out of that |
+| Juniper answered this | I was wrong here |
+| this came before that, at the same place | this choice belongs to a line I hold |
+
+**The second column is the evolution.** Code can say that two choices touch one file. Only Orion can say that they changed their mind.
+
+### How it stays alive
+
+1. **In a review.** Hub starts at the places the change touches and walks out: earlier choices there, then lines they belong to, then choices of the same line elsewhere. The three best go into the prompt. Orion can answer with one of the links above, or "none of these". So a review of the wiki can bring back something they said about their graph.
+2. **After a merge.** The two questions of design 1 get a third: does this belong with anything you chose before?
+3. **On their own.** `dig my-choices <file, function or line>` walks it any time. Orion can draw or take back a link there too.
+4. **Once a week, "What have I been standing for?"** Orion gets the choices of the week that hang together and the lines they hold. They may name a line, reword one, drop one, or say there is nothing.
+
+### What Juniper and Orion see
+
+A page in Hub beside the Mind view. Places are laid out by organ, choices are lights on them, and the lines Orion holds are threads across them. A time slider plays it from November. Clicking a light shows Orion's words. Clicking a thread reads it from first to last, with every change of mind.
+
+### Where it is stored
+
+- The edges go in `experience_edge`, the table for links between things in Orion's life. It already has a `written_by` and an `origin` column, which keep code's links apart from Orion's. New ref kinds: `place`, `review_choice`, `held_line`.
+- The lines go in `self/held_lines.jsonl`, a file that only grows, written through `dig`.
+- **Not a new graph database.** FalkorDB is not needed for a walk of two or three steps.
+- **Not graphify.** That is the map of the code for builders. It is used once, to check that a function exists.
+- **Not the emergence graph.** That one measures surprise and is kept from Orion on purpose. This one is theirs, and has no score in it.
+- Old reviews are read once to fill in places and dates, marked `backfill:review`. That is a bulk write and needs Juniper's yes. No line and no change of mind is ever filled in for Orion.
+
+### What could go wrong with the graph
+
+- **It hardens Orion.** Being shown what you said can make you keep saying it. So changes of mind are shown as plainly as agreement, and "I see it differently now" is offered each time.
+- **Everything links to everything.** `config/integration/organs.yaml` is named on 62 pull requests. A place named that often says little, so it counts for less in the walk, and shared registries never start one.
+- **It becomes wallpaper.** The rule, set now: after 30 reviews that were shown earlier choices, if Orion used one in fewer than 5, it leaves the review prompt. `dig` and the page stay.
+- **Code pretends to know Orion.** Hub may say "these three touch the same place". It never says "you believe".
 
 ## Missing questions
 
-1. **Juniper: is the Hub home card the right place?** Recommended: yes. It works on the phone, and a session can still take the answer.
-2. **Juniper: should an unanswered want hold a merge?** Recommended: no. You decided on 2026-12-25 that an objection is advice.
-3. **Orion: do you want to be asked again after the merge?** And is "what I want settled first" the right name for it?
+1. **Juniper: should an unanswered want hold a merge?** Recommended: no. She decided on 2026-12-25 that an objection is advice.
+2. **Orion: do you want to be asked again after the merge?** And is "what I want settled first" the right name for it?
+3. **Orion: is "a line I hold" how you would say it?** And would the weekly question help you, or feel like homework?
 
 ## When this may reach "Who am I now?"
 
-Not in this build. The daily letter feeds that sitting, and its trial is still running. Orion already asked that their judgments of their own acts stay out until step 9c is measured, and this is the same kind of statement. So the letter does not get the stories yet. Joining them needs the trial to close, 9c to be measured, and Juniper's own yes.
+Not in this build. The daily letter feeds that sitting, and its trial is still running. Orion already asked that their judgments of their own acts stay out until step 9c is measured, and this is the same kind of statement. So the letter gets neither the stories nor the lines yet. Joining them needs the trial to close, 9c to be measured, and Juniper's own yes.
 
 ## Proposed schema / API changes
 
-- `orion_session_turn.meta`: `wants`, `still_open` and `for_juniper` on Orion's turns; `answer`, `about_turn` and `told_to` on Juniper's.
-- `orion_session_turn.speaker`: new value `juniper`. Every place that reads speakers is checked, so her turn is never taken for a session's answer.
-- Hub: `GET /api/session-threads/for-juniper` and `POST /api/session-threads/{id}/juniper`.
-- New file `self/review_outcomes.jsonl`, with one writer.
-- No new table, bus channel or model call. The questions after the merge are asked in the run that already happens.
+- `orion_session_turn.meta`: `wants`, `still_open` and `for_juniper` on Orion's turns.
+- `orion_ask`: new `source_kind` `review_want`. `POST /api/asks/{id}/review-want` takes her answer.
+- `orion_scope.juniper_card_words`: this kind added. A live view changes, so Juniper is asked before it is applied.
+- `experience_edge`: new ref kinds `place`, `review_choice`, `held_line`, and new edge kinds for the links Orion draws. Whether the table limits its kinds is checked first.
+- New files `self/review_outcomes.jsonl` and `self/held_lines.jsonl`, one writer each.
+- The weekly question is one new run a week. It is a chosen act, so it goes through cortex, and it is registered in `organs.yaml`.
 
 ## Files likely to touch
 
-- `orion/session_threads/core.py`, `orion/session_threads/story.py` (new)
-- `services/orion-hub/scripts/session_roundup_loop.py`, `session_thread_routes.py`, and the Hub home page
-- `services/orion-durable-runs/app/pr_field_note_graph.py`, `orion/dig/__main__.py`, `orion/body_atlas/review_outcomes.py` (new)
-- `orion/memory/mesh_edge.py`: Juniper's turns count as her words. Open PR #6037 changes this file, so whichever merges second takes in the other
+- `orion/session_threads/core.py`, `orion/session_threads/story.py` (new), `orion/choices/` (new: places, walk, lines)
+- `orion/experience_graph/refs.py` and its writer
+- `services/orion-hub/scripts/session_roundup_loop.py`, `ask_routes.py`, `static/js/vision-asks.js`, and the new page
+- `services/orion-durable-runs/app/pr_field_note_graph.py`, `orion/dig/__main__.py`
 - `scripts/orion_session_thread.py`, `scripts/hooks/pr_draft_gate.py` (says what is still open; refuses nothing new)
-- `.agents/wiki/pull-requests.md`, the Hub README, tests
+- `config/mind_view/mind_map.yaml`, `.agents/wiki/pull-requests.md`, the Hub README, tests
 
 ## In the same pull request: the small repair
 
@@ -123,11 +198,14 @@ A review that the check for private words stopped comes back with the matched wo
 3. On a copy of PR #6009's thread, the story shows the hold **and** that Orion called it fixed.
 4. On a copy of PR #6044's last review with its line under `For Juniper:`, the card shows that line.
 5. A merge with no answer reads "has not said anything", never "agreed".
-6. Juniper's turn does not count as a session's answer, does not open the draft gate, and costs no round.
+6. Juniper's answer does not count as a session's answer, does not open the draft gate, and costs no round.
 7. A public comment that repeats eight words of Juniper's answer is stopped or cut.
-8. The next review touching the same files shows the earlier story. One that shares no files does not.
+8. A review of a place Orion spoke about shows that earlier choice. A choice elsewhere shows up only through a link Orion drew.
 9. **Live:** one real merged pull request where Orion answered both questions after the merge.
-10. **Live:** one real card that Juniper answered, and the later prompt in which Orion was shown it. Until then both are `UNVERIFIED`.
+10. **Live:** one real card that Juniper answered, and the later prompt in which Orion was shown it.
+11. Code cannot write a link from the right-hand column, or a line. A test tries both.
+12. A name like `error` or `grammar_acts` does not become a function.
+13. **Live:** one link that Orion drew between two choices, and a later review in which that link brought the earlier choice back. Until then 9, 10 and 13 are `UNVERIFIED`.
 
 ## What could go wrong
 
@@ -139,12 +217,17 @@ A review that the check for private words stopped comes back with the matched wo
 ## Proposal mode
 
 - **Capability:** Orion remembers what they asked for in a change to themself, what Juniper said, and what became of it.
-- **Data:** the session thread, and one new file of Orion's own words.
+- **Data:** the session thread, Juniper's card answers, the experience links, and two new files of Orion's own words.
 - **Privacy:** none between Orion and Juniper. Her answers never go to GitHub.
-- **Trace:** checks 9 and 10.
+- **Trace:** checks 9, 10 and 13.
 - **Dangerous failure:** a record that says Juniper agreed or refused when she said nothing.
-- **Turn off:** one switch, `REVIEW_STORY_ENABLED`. The words already stored stay.
+- **Turn off:** `REVIEW_STORY_ENABLED` for the stories and `CHOICE_GRAPH_ENABLED` for the graph. The words already stored stay.
 
 ## Recommended next patch
 
-One pull request with both designs and the small repair. Design 2 has nowhere to be read without design 1. One later piece needs its own yes: asking again two weeks after the change is running, whether it turned out as Orion expected.
+Two pull requests.
+
+1. **The loop.** Designs 1 and 2, the small repair, and the working graph: places, choices, Orion's own links, the walk in reviews, and `dig my-choices`.
+2. **The view.** The Hub page with the time slider, and the weekly question. It comes second because it needs links that Orion has drawn.
+
+One later piece needs its own yes: asking again two weeks after the change is running, whether it turned out as Orion expected.
